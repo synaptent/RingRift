@@ -12,8 +12,8 @@
 ## Overview
 
 - Transport: Socket.IO on the same host/port as the HTTP API.
-- Authentication: JWT provided as `socket.handshake.auth.token` or `?token=...`
-  in the connection query string (see `src/server/websocket/server.ts`).
+- Authentication: JWT provided as `socket.handshake.auth.token`; a `?token=...` in the address is refused
+  (see `src/server/websocket/server.ts`).
 - Game rooms: clients join a game-specific room via `join_game`.
 - Lobby stream: clients subscribe via `lobby:subscribe` for lobby broadcasts.
 

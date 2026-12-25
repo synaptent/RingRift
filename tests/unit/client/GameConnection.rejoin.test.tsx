@@ -175,6 +175,21 @@ it.each([
   ['absent markers', { board: { ...gameState.board, markers: undefined } }],
   ['broken territory map', { board: { ...gameState.board, collapsedSpaces: [] } }],
   ['absent players', { players: undefined }],
+  ['missing waiting player', { gameStatus: 'waiting', players: [null] }],
+  [
+    'too many seats',
+    {
+      players: Array.from({ length: 5 }, (_, index) => ({
+        ...game.players[0],
+        playerNumber: index + 1,
+      })),
+    },
+  ],
+  ['empty active roster', { players: [] }],
+  ['one active player', { players: game.players.slice(0, 1) }],
+  ['null player', { players: [game.players[0], null, game.players[2]] }],
+  ['duplicate active seat', { players: [game.players[0], game.players[0]] }],
+  ['missing paused seat', { gameStatus: 'paused', players: [game.players[0], game.players[2]] }],
 ] as const)('keeps the old board and the original Retry deadline on %s', (_, change) => {
   const { socket, result, board, join } = session();
   tick(9999);
@@ -196,6 +211,25 @@ it.each([
   expect(result.current.shell.connectionStatus).toBe('connected');
   expect(result.current.room.gameState?.board.size).toBe(gameState.board.size);
 });
+
+it.each(['active', 'paused', 'waiting'] as const)(
+  'recovers with a valid %s roster without imposing player order or a full lobby',
+  (gameStatus) => {
+    const { socket, result } = session();
+    const players =
+      gameStatus === 'waiting' ? game.players.slice(0, 1) : [...game.players].reverse();
+    act(() => {
+      socket.emit('game_state', {
+        ...snapshot,
+        data: { gameId, gameState: { ...gameState, gameStatus, players } },
+      });
+    });
+    tick(10000);
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    expect(result.current.room.gameState?.gameStatus).toBe(gameStatus);
+    expect(result.current.room.gameState?.players).toEqual(players);
+  }
+);
 
 it('gives a second network interruption its own full wait and cleans up on unmount', () => {
   const { result, loseAndReturn, unmount } = session();

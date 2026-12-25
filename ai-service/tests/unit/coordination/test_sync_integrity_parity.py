@@ -20,8 +20,6 @@ from app.coordination.sync_integrity import (
     compute_file_checksum,
     compute_remote_checksum,
     prepare_database_for_transfer,
-    quarantine_corrupted_db,
-    verify_and_retry_sync,
     verify_checksum,
     verify_sync_checksum,
 )
@@ -142,14 +140,34 @@ def test_prepare_database_for_transfer_invalidates_cache_when_wal_reappears(tmp_
     ok1, _ = prepare_database_for_transfer(db_path)
     assert ok1 is True
 
-    # Simulate a WAL sidecar appearing without altering main db_path size/mtime
+    # Reopen in WAL mode with autocheckpoint disabled and leave an uncheckpointed write on disk.
     wal_path = Path(str(db_path) + "-wal")
-    wal_path.write_bytes(b"dirty-wal-frames")
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA wal_autocheckpoint=0")
+        conn.execute("INSERT INTO games VALUES (2, 'from-wal')")
+        conn.commit()
+        saved_db = db_path.read_bytes()
+        saved_wal = wal_path.read_bytes()
+    finally:
+        conn.close()
+    db_path.write_bytes(saved_db)
+    wal_path.write_bytes(saved_wal)
+    assert wal_path.exists() and wal_path.stat().st_size > 0
 
     ok2, msg2 = prepare_database_for_transfer(db_path)
     assert ok2 is True
     assert "cached" not in msg2.lower()
     assert not wal_path.exists()
+    check_conn = sqlite3.connect(str(db_path))
+    try:
+        assert check_conn.execute("SELECT id, val FROM games ORDER BY id").fetchall() == [
+            (1, "ok"),
+            (2, "from-wal"),
+        ]
+    finally:
+        check_conn.close()
 
 
 def test_prepare_database_cache_rejects_nan_timestamp_in_marker(tmp_path) -> None:
@@ -264,75 +282,6 @@ async def test_verify_sync_checksum_uses_full_hash_for_large_remote_files(tmp_pa
 
     assert ok is True, f"Remote verification falsely mismatched due to fast-vs-full hash: {err}"
     mock_fast.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_verify_and_retry_sync_honors_max_retries_and_quotes_remote_rm() -> None:
-    """verify_and_retry_sync must:
-    1) Loop up to max_retries times (not stop after 1 retry when max_retries=3)
-    2) shlex.quote dest_path in the remote 'rm -f' command.
-    """
-    verify_results = iter([
-        (False, "mismatch 1"),
-        (False, "mismatch 2"),
-        (True, ""),
-    ])
-    sync_calls = 0
-
-    async def flaky_sync() -> bool:
-        nonlocal sync_calls
-        sync_calls += 1
-        return True
-
-    rm_cmds: list[tuple[str, ...]] = []
-
-    async def fake_exec(*cmd, **kwargs):
-        rm_cmds.append(cmd)
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.communicate = AsyncMock(return_value=(b"", b""))
-        return proc
-
-    dest = "/data/bad'; rm -rf /; #.db"
-    with (
-        patch(
-            "app.coordination.sync_integrity.verify_sync_checksum",
-            new=AsyncMock(side_effect=lambda **kw: next(verify_results)),
-        ),
-        patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
-        patch("app.coordination.sync_integrity._emit_sync_checksum_failed", new=AsyncMock()),
-    ):
-        ok, err = await verify_and_retry_sync(
-            "/local/src.db",
-            dest,
-            ssh_host="10.0.0.5",
-            sync_func=flaky_sync,
-            max_retries=3,
-        )
-
-    assert ok is True, f"Expected retry #2 to succeed, got: {err}"
-    assert sync_calls == 2
-    assert len(rm_cmds) == 2
-    assert f"rm -f '{dest}'" not in rm_cmds[0][-1]
-
-
-def test_quarantine_corrupted_db_avoids_same_second_collision_and_rejects_dir(tmp_path) -> None:
-    """quarantine_corrupted_db must not overwrite an existing quarantined file within the same
-    second, and must return None when given a directory.
-    """
-    assert quarantine_corrupted_db(tmp_path) is None
-
-    db1 = tmp_path / "corrupt.db"
-    db1.write_bytes(b"first-corrupt")
-    with patch("app.coordination.sync_integrity.time.time", return_value=1700000000.0):
-        q1 = quarantine_corrupted_db(db1)
-        db1.write_bytes(b"second-corrupt")
-        q2 = quarantine_corrupted_db(db1)
-
-    assert q1 is not None and q2 is not None
-    assert q1 != q2
-    assert q1.read_bytes() == b"first-corrupt"
-    assert q2.read_bytes() == b"second-corrupt"
 
 
 def test_atomic_file_write_uses_unique_temp_path_and_decodes_bytes_stderr(tmp_path) -> None:

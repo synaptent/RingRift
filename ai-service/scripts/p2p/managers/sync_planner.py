@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from app.config.coordination_defaults import PeerDefaults, SQLiteDefaults
+from app.utils.file_names import is_pulled_copy
 from app.utils.remote_database import replace_database
 from scripts.p2p.db_helpers import p2p_db_connection
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
@@ -384,6 +385,8 @@ class SyncPlanner(EventSubscriptionMixin):
                 for file_path in self.data_directory.glob(pattern):
                     if not file_path.is_file():
                         continue
+                    if is_pulled_copy(file_path, self.data_directory / "games"):
+                        continue  # Its node has it already
 
                     try:
                         stat = file_path.stat()

@@ -42,6 +42,7 @@ from app.coordination.health_check_helper import HealthCheckHelper
 from app.coordination.contracts import CoordinatorStatus
 from app.config.thresholds import SQLITE_TIMEOUT, SQLITE_CONNECT_TIMEOUT
 from app.db.move_data_validator import MIN_MOVES_REQUIRED
+from app.utils.file_names import is_pulled_copy
 from app.utils.sqlite_utils import connect_safe
 
 logger = logging.getLogger(__name__)
@@ -594,6 +595,9 @@ class DataConsolidationDaemon(HandlerBase):
 
             # Find all .db files
             for db_path in search_dir.glob("**/*.db"):
+                if is_pulled_copy(db_path, self.config.data_dir):
+                    continue  # The pull step checks and merges these itself
+
                 # Skip actual canonical databases (we don't want to merge canonical into itself)
                 # Only skip files that ARE canonical DBs (canonical_<board>_<n>p.db in the
                 # canonical directory), not imported files that happen to have "canonical"

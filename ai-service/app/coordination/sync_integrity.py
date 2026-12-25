@@ -65,8 +65,9 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Literal
 
@@ -95,6 +96,34 @@ _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 def _sqlite_readonly_uri(db_path: Path) -> str:
     """Build a properly percent-encoded read-only SQLite file URI."""
     return f"{db_path.resolve().as_uri()}?mode=ro"
+
+
+def _connect_to_check(db_path: Path, timeout: float) -> sqlite3.Connection:
+    """Open a database for reading, also one in WAL mode that has no -wal file.
+
+    macOS's own SQLite can't open that with mode=ro, though it is how a closed database
+    is left and how a pulled one arrives.
+    """
+    conn = sqlite3.connect(_sqlite_readonly_uri(db_path), uri=True, timeout=timeout)
+    try:
+        conn.execute("PRAGMA schema_version").fetchone()
+        return conn
+    except sqlite3.OperationalError as e:
+        conn.close()
+        has_wal = db_path.with_name(db_path.name + "-wal").exists()
+        if getattr(e, "sqlite_errorcode", None) != sqlite3.SQLITE_CANTOPEN or has_wal:
+            raise
+    except BaseException:
+        conn.close()
+        raise
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=rw", uri=True, timeout=timeout)
+    try:
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA schema_version").fetchone()
+        return conn
+    except BaseException:
+        conn.close()
+        raise
 
 
 def _validate_positive_timeout(timeout: float, name: str = "timeout_seconds") -> float:
@@ -453,7 +482,68 @@ def verify_checksum(
 _SQLITE_HEADER_MAGIC = b"SQLite format 3\x00"
 
 
-def _run_fast_integrity_check(db_path: Path) -> tuple[bool, list[str]]:
+class IntegrityStatus(str, Enum):
+    """Three-way outcome for SQLite integrity verification.
+
+    - HEALTHY: SQLite confirmed the database is intact.
+    - DAMAGED: SQLite itself reported corruption or a non-database file
+      (PRAGMA integrity_check/quick_check returned rows other than "ok",
+      or SQLite raised SQLITE_CORRUPT / SQLITE_NOTADB).
+    - NOT_CHECKED: Could not complete the check (locked, timed out,
+      permission denied, missing, I/O error, or fast-check heuristic).
+    """
+
+    HEALTHY = "healthy"
+    DAMAGED = "damaged"
+    NOT_CHECKED = "not_checked"
+
+
+class SqliteIntegrityResult(tuple):
+    """Two-element ``(is_valid, errors)`` tuple carrying a 3-way ``status``.
+
+    Existing callers that unpack ``is_valid, errors = check_sqlite_integrity(...)``
+    continue to receive ``(True, [])`` for healthy databases and ``(False, errors)``
+    otherwise, while callers that act on corruption can inspect ``result.status``.
+    """
+
+    status: IntegrityStatus
+
+    def __new__(
+        cls,
+        is_valid: bool,
+        errors: list[str],
+        status: IntegrityStatus,
+    ) -> SqliteIntegrityResult:
+        obj = super().__new__(cls, (is_valid, errors))
+        obj.status = status
+        return obj
+
+    @property
+    def is_valid(self) -> bool:
+        return bool(self[0])
+
+    @property
+    def errors(self) -> list[str]:
+        return self[1]
+
+    @property
+    def is_damaged(self) -> bool:
+        return self.status == IntegrityStatus.DAMAGED
+
+    @property
+    def is_not_checked(self) -> bool:
+        return self.status == IntegrityStatus.NOT_CHECKED
+
+
+def _is_sqlite_damage_error(exc: BaseException) -> bool:
+    """Return True only when SQLite itself reported SQLITE_CORRUPT or SQLITE_NOTADB."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    if not isinstance(code, int):
+        return False
+    return (code & 0xFF) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+def _run_fast_integrity_check(db_path: Path) -> SqliteIntegrityResult:
     """Run fast partial integrity check (Dec 2025).
 
     This performs minimal validation that completes in <1 second even for
@@ -480,10 +570,14 @@ def _run_fast_integrity_check(db_path: Path) -> tuple[bool, list[str]]:
         with open(db_path, "rb") as f:
             header = f.read(16)
             if header != _SQLITE_HEADER_MAGIC:
-                return False, [f"Invalid SQLite header: {header[:16]!r}"]
+                return SqliteIntegrityResult(
+                    False,
+                    [f"Invalid SQLite header: {header[:16]!r}"],
+                    IntegrityStatus.NOT_CHECKED,
+                )
 
         # Step 2-5: Open and run quick queries (explicitly closed in finally)
-        conn = sqlite3.connect(_sqlite_readonly_uri(db_path), uri=True, timeout=5)
+        conn = _connect_to_check(db_path, timeout=5)
         cursor = conn.cursor()
         cursor.execute("PRAGMA busy_timeout = 2000")
 
@@ -517,29 +611,39 @@ def _run_fast_integrity_check(db_path: Path) -> tuple[bool, list[str]]:
 
         if errors:
             logger.warning(f"[SyncIntegrity] Fast check found issues in {db_path}: {errors}")
-            return False, errors
+            return SqliteIntegrityResult(False, errors, IntegrityStatus.NOT_CHECKED)
 
-        return True, []
+        return SqliteIntegrityResult(True, [], IntegrityStatus.HEALTHY)
 
     except sqlite3.OperationalError as e:
+        status = (
+            IntegrityStatus.DAMAGED
+            if _is_sqlite_damage_error(e)
+            else IntegrityStatus.NOT_CHECKED
+        )
         error_msg = f"Database inaccessible during fast check: {e}"
         logger.warning(f"[SyncIntegrity] {error_msg} for {db_path}")
-        return False, [error_msg]
+        return SqliteIntegrityResult(False, [error_msg], status)
 
     except sqlite3.DatabaseError as e:
+        status = (
+            IntegrityStatus.DAMAGED
+            if _is_sqlite_damage_error(e)
+            else IntegrityStatus.NOT_CHECKED
+        )
         error_msg = f"Database error during fast check: {e}"
         logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-        return False, [error_msg]
+        return SqliteIntegrityResult(False, [error_msg], status)
 
     except OSError as e:
         error_msg = f"File I/O error during fast check: {e}"
         logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-        return False, [error_msg]
+        return SqliteIntegrityResult(False, [error_msg], IntegrityStatus.NOT_CHECKED)
 
     except Exception as e:  # noqa: BLE001
         error_msg = f"Unexpected error during fast check: {e}"
         logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-        return False, [error_msg]
+        return SqliteIntegrityResult(False, [error_msg], IntegrityStatus.NOT_CHECKED)
 
     finally:
         if conn is not None:
@@ -552,7 +656,7 @@ def check_sqlite_integrity(
     timeout_seconds: float = 30.0,
     use_quick_check: bool = False,
     use_fast_check: bool = False,
-) -> tuple[bool, list[str]]:
+) -> SqliteIntegrityResult:
     """Run SQLite integrity check on a database with timeout protection.
 
     This performs integrity validation with three modes:
@@ -571,8 +675,9 @@ def check_sqlite_integrity(
             - Does NOT verify B-tree structure
 
     Returns:
-        Tuple of (is_valid, error_messages)
-        - is_valid: True if database passes integrity check
+        SqliteIntegrityResult (2-tuple of ``(is_valid, error_messages)`` with
+        a ``.status`` of ``IntegrityStatus.HEALTHY``, ``DAMAGED``, or ``NOT_CHECKED``).
+        - is_valid: True only if status is HEALTHY
         - error_messages: List of error messages (empty if valid)
 
     Note:
@@ -593,10 +698,20 @@ def check_sqlite_integrity(
     timeout_seconds = _validate_positive_timeout(timeout_seconds, "timeout_seconds")
 
     if not db_path.exists():
-        return False, [f"Database file not found: {db_path}"]
+        return SqliteIntegrityResult(
+            False, [f"Database file not found: {db_path}"], IntegrityStatus.NOT_CHECKED
+        )
 
     if not db_path.is_file():
-        return False, [f"Path is not a file: {db_path}"]
+        return SqliteIntegrityResult(
+            False, [f"Path is not a file: {db_path}"], IntegrityStatus.NOT_CHECKED
+        )
+
+    # Merely opening an empty database deletes the -wal file beside it, with the games in it
+    if not db_path.stat().st_size:
+        return SqliteIntegrityResult(
+            False, [f"Database file is empty: {db_path}"], IntegrityStatus.NOT_CHECKED
+        )
 
     # Dec 2025: Fast check mode - validates header and basic structure only
     # This is 10x faster than full integrity_check for large databases
@@ -605,13 +720,14 @@ def check_sqlite_integrity(
 
     # Dec 2025: Run integrity check in thread with timeout to prevent hangs
     deadline = time.monotonic() + timeout_seconds
+    busy_timeout_ms = max(0, min(5000, int(timeout_seconds * 1000)))
 
-    def _run_integrity_check() -> tuple[bool, list[str]]:
+    def _run_integrity_check() -> SqliteIntegrityResult:
         """Execute integrity check in separate thread for timeout support."""
         conn: sqlite3.Connection | None = None
         try:
             # Open read-only with percent-encoded URI and explicit close in finally
-            conn = sqlite3.connect(_sqlite_readonly_uri(db_path), uri=True, timeout=min(10.0, timeout_seconds))
+            conn = _connect_to_check(db_path, timeout=min(10.0, timeout_seconds))
             if hasattr(conn, "set_progress_handler"):
                 conn.set_progress_handler(
                     lambda: 1 if time.monotonic() >= deadline else 0,
@@ -620,7 +736,7 @@ def check_sqlite_integrity(
             cursor = conn.cursor()
 
             # Set busy timeout for locked database handling
-            cursor.execute("PRAGMA busy_timeout = 5000")
+            cursor.execute(f"PRAGMA busy_timeout = {busy_timeout_ms}")
 
             # Run integrity check (quick_check is faster but less thorough)
             pragma = "quick_check" if use_quick_check else "integrity_check"
@@ -631,26 +747,39 @@ def check_sqlite_integrity(
             # SQLite returns a single row with "ok" if everything is fine
             # Otherwise, returns multiple rows describing errors
             if len(results) == 1 and results[0][0] == "ok":
-                return True, []
-            else:
-                errors = [str(row[0]) for row in results]
-                logger.warning(f"[SyncIntegrity] Database {db_path} integrity check failed: {errors}")
-                return False, errors
+                return SqliteIntegrityResult(True, [], IntegrityStatus.HEALTHY)
+            if not results:
+                error_msg = f"PRAGMA {pragma} returned no rows"
+                logger.warning(f"[SyncIntegrity] {error_msg} for {db_path}")
+                return SqliteIntegrityResult(False, [error_msg], IntegrityStatus.NOT_CHECKED)
+            errors = [str(row[0]) for row in results]
+            logger.warning(f"[SyncIntegrity] Database {db_path} integrity check failed: {errors}")
+            return SqliteIntegrityResult(False, errors, IntegrityStatus.DAMAGED)
 
         except sqlite3.OperationalError as e:
+            status = (
+                IntegrityStatus.DAMAGED
+                if _is_sqlite_damage_error(e)
+                else IntegrityStatus.NOT_CHECKED
+            )
             error_msg = f"Database locked or inaccessible: {e}"
             logger.warning(f"[SyncIntegrity] {error_msg} for {db_path}")
-            return False, [error_msg]
+            return SqliteIntegrityResult(False, [error_msg], status)
 
         except sqlite3.DatabaseError as e:
+            status = (
+                IntegrityStatus.DAMAGED
+                if _is_sqlite_damage_error(e)
+                else IntegrityStatus.NOT_CHECKED
+            )
             error_msg = f"Database error: {e}"
             logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-            return False, [error_msg]
+            return SqliteIntegrityResult(False, [error_msg], status)
 
         except Exception as e:  # noqa: BLE001
             error_msg = f"Unexpected error: {e}"
             logger.error(f"[SyncIntegrity] {error_msg} for {db_path}")
-            return False, [error_msg]
+            return SqliteIntegrityResult(False, [error_msg], IntegrityStatus.NOT_CHECKED)
 
         finally:
             if conn is not None:
@@ -667,7 +796,7 @@ def check_sqlite_integrity(
         timed_out = True
         error_msg = f"Integrity check timed out after {timeout_seconds}s (database may be corrupted or very large)"
         logger.warning(f"[SyncIntegrity] {error_msg} for {db_path}")
-        return False, [error_msg]
+        return SqliteIntegrityResult(False, [error_msg], IntegrityStatus.NOT_CHECKED)
     finally:
         executor.shutdown(wait=not timed_out, cancel_futures=True)
 
@@ -869,6 +998,10 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
     if not db_path.exists():
         return False, f"Database not found: {db_path}"
 
+    # Imported here, as it loads the game engine
+    from app.coordination.canonical_schema import refuse_damaged
+    from app.coordination.pulled_databases import PulledDatabaseError, fold_wal_in, has_unsaved_games
+
     # Check VACUUM cache - skip if recently VACUUMed and unchanged
     cached_entry = _load_vacuum_cache_entry(db_path)
     if cached_entry is not None:
@@ -879,54 +1012,39 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
         )
         return True, "Database already prepared (cached)"
 
-    conn = None
     try:
-        conn = sqlite3.connect(str(db_path))
-        with conn:
-            # Check current journal mode
-            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
-            logger.info(f"[TransferSafety] {db_path.name}: current journal mode = {mode}")
+        if Path(f"{db_path}-journal").exists() and not Path(f"{db_path}-wal").exists():
+            # Reading brings a database back to order that a crash left in the middle of a write
+            with closing(sqlite3.connect(str(db_path))) as conn:
+                conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        fold_wal_in(db_path)
+    except (PulledDatabaseError, sqlite3.Error, OSError) as e:
+        return False, f"Not ready for transfer: {e}"
 
-            # Checkpoint any WAL data
-            if mode.upper() == "WAL":
-                logger.info(f"[TransferSafety] {db_path.name}: checkpointing WAL...")
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-
-            # Switch to DELETE mode (simpler, no sidecar files)
-            conn.execute("PRAGMA journal_mode=DELETE")
-            conn.commit()
-
-            # VACUUM to consolidate database
-            logger.info(f"[TransferSafety] {db_path.name}: running VACUUM...")
+    try:
+        with closing(sqlite3.connect(str(db_path), isolation_level=None)) as conn:
             conn.execute("VACUUM")
-            conn.commit()
+        compacted = True
     except sqlite3.Error as e:
-        return False, f"SQLite error: {e}"
-    except (OSError, PermissionError, ValueError, TypeError) as e:
-        return False, f"Unexpected error: {e}"
-    finally:
-        if conn is not None and hasattr(conn, "close"):
-            with suppress(sqlite3.Error, OSError):
-                conn.close()
+        # VACUUM needs as much free space again. Without it, the file is only larger. But it
+        # also fails for a damaged file, which would replace a good copy on another node.
+        try:
+            with closing(sqlite3.connect(str(db_path))) as conn:
+                refuse_damaged(conn, db_path)
+        except sqlite3.Error as damage:
+            return False, f"Not ready for transfer: {damage}"
+        logger.warning(f"[TransferSafety] {db_path.name} is sent without VACUUM: {e}")
+        compacted = False
 
     try:
-        # Verify no WAL files remain
-        wal_path = Path(f"{db_path}-wal")
-        shm_path = Path(f"{db_path}-shm")
-        if wal_path.exists():
-            wal_path.unlink()
-            logger.info(f"[TransferSafety] Removed orphaned WAL file: {wal_path}")
-        if shm_path.exists():
-            shm_path.unlink()
-            logger.info(f"[TransferSafety] Removed orphaned SHM file: {shm_path}")
-
-        # Update VACUUM cache after the DB reaches its final post-VACUUM state.
-        _store_vacuum_cache_entry(db_path, time.time())
-
-        logger.info(f"[TransferSafety] ✓ {db_path.name}: prepared for transfer")
-        return True, "Database prepared for transfer"
-    except (OSError, PermissionError, ValueError, TypeError) as e:
+        if has_unsaved_games(db_path):  # Another program has opened it since
+            return False, f"{db_path} is in use"
+        if compacted:
+            _store_vacuum_cache_entry(db_path, time.time())
+    except OSError as e:
         return False, f"Unexpected error: {e}"
+    logger.info(f"[TransferSafety] ✓ {db_path.name}: prepared for transfer")
+    return True, "Database prepared for transfer"
 
 
 def atomic_file_write(
@@ -1064,7 +1182,7 @@ def verified_database_copy(
             success, msg = prepare_database_for_transfer(source_path)
             if not success:
                 logger.warning(f"[TransferSafety] Could not prepare source: {msg}")
-                # Continue anyway - copying an unprepared DB is better than not copying
+                return False, f"Could not prepare source database: {msg}"
 
         # Step 2: Compute source checksum
         source_checksum = compute_file_checksum(source_path)
@@ -1289,6 +1407,17 @@ async def compute_remote_checksum(
         return None
 
 
+class ChecksumVerificationResult(tuple):
+    """``(success, error)``, which also tells whether both checksums could be computed."""
+
+    is_not_checked: bool
+
+    def __new__(cls, success: bool, error: str, is_not_checked: bool = False) -> ChecksumVerificationResult:
+        result = super().__new__(cls, (success, error))
+        result.is_not_checked = is_not_checked
+        return result
+
+
 async def verify_sync_checksum(
     source_path: str,
     dest_path: str,
@@ -1297,7 +1426,7 @@ async def verify_sync_checksum(
     ssh_key: str = "~/.ssh/id_cluster",
     algorithm: HashAlgorithm = "md5",
     use_fast_checksum: bool = True,
-) -> tuple[bool, str]:
+) -> ChecksumVerificationResult:
     """Verify file checksums match after sync operation.
 
     Compares checksums between source and destination files. Supports both
@@ -1314,7 +1443,7 @@ async def verify_sync_checksum(
             remote verification always uses full file hash to match remote md5sum/sha256sum)
 
     Returns:
-        Tuple of (success, error_message)
+        Tuple of (success, error_message), with is_not_checked if a checksum is missing
         - success: True if checksums match
         - error_message: Empty string on success, error details on failure
 
@@ -1329,7 +1458,7 @@ async def verify_sync_checksum(
         success, error = await verify_sync_checksum(
             "/data/source.db",
             "/data/games/source.db",
-            ssh_host="192.168.1.100",
+            ssh_host="192.0.2.100",
         )
     """
     source = Path(source_path)
@@ -1345,7 +1474,11 @@ async def verify_sync_checksum(
         else:
             source_checksum = compute_file_checksum(source, algorithm=algorithm)
     except (OSError, ValueError) as e:
-        return False, f"Failed to compute source checksum: {e}"
+        return ChecksumVerificationResult(
+            False,
+            f"Failed to compute source checksum: {e}",
+            is_not_checked=True,
+        )
 
     # Compute destination checksum
     if ssh_host:
@@ -1358,19 +1491,31 @@ async def verify_sync_checksum(
             algorithm=algorithm,
         )
         if dest_checksum is None:
-            return False, f"Failed to compute remote checksum on {ssh_host}:{dest_path}"
+            return ChecksumVerificationResult(
+                False,
+                f"Failed to compute remote checksum on {ssh_host}:{dest_path}",
+                is_not_checked=True,
+            )
     else:
         # Local file
         dest = Path(dest_path)
         if not dest.exists():
-            return False, f"Destination file not found: {dest_path}"
+            return ChecksumVerificationResult(
+                False,
+                f"Destination file not found: {dest_path}",
+                is_not_checked=True,
+            )
         try:
             if use_sampled and dest.stat().st_size > 100 * 1024 * 1024:
                 dest_checksum = compute_fast_checksum(dest, algorithm=algorithm)
             else:
                 dest_checksum = compute_file_checksum(dest, algorithm=algorithm)
         except (OSError, ValueError) as e:
-            return False, f"Failed to compute destination checksum: {e}"
+            return ChecksumVerificationResult(
+                False,
+                f"Failed to compute destination checksum: {e}",
+                is_not_checked=True,
+            )
 
     # Compare checksums
     if not hmac.compare_digest(source_checksum.lower(), dest_checksum.lower()):
@@ -1379,131 +1524,36 @@ async def verify_sync_checksum(
             f"dest={dest_checksum[:16] if dest_checksum else 'None'}..."
         )
         logger.error(f"[SyncIntegrity] {error_msg}")
-        return False, error_msg
+        return ChecksumVerificationResult(False, error_msg)
 
     logger.debug(f"[SyncIntegrity] Checksum verified: {source_path} -> {dest_path}")
-    return True, ""
+    return ChecksumVerificationResult(True, "")
 
 
-async def verify_and_retry_sync(
+async def verify_pushed_copy(
     source_path: str,
     dest_path: str,
     ssh_host: str,
     ssh_user: str = "ubuntu",
     ssh_key: str = "~/.ssh/id_cluster",
-    sync_func=None,
-    max_retries: int = 1,
-) -> tuple[bool, str]:
-    """Verify sync checksum and retry if verification fails.
+) -> ChecksumVerificationResult:
+    """Compare a database with the copy just pushed to a node, and announce a difference.
 
-    This is the main entry point for checksum-verified sync operations.
-    After a sync completes, it:
-    1. Verifies the checksum matches
-    2. If mismatch, deletes the corrupted file and retries sync up to max_retries times
-    3. Emits SYNC_CHECKSUM_FAILED event if all retries fail
-
-    Args:
-        source_path: Path to source file
-        dest_path: Path to destination file on remote host
-        ssh_host: Remote SSH host
-        ssh_user: SSH username
-        ssh_key: Path to SSH private key
-        sync_func: Async callable to execute the sync (takes no args, returns bool)
-        max_retries: Number of retry attempts (default: 1)
-
-    Returns:
-        Tuple of (success, error_message)
-
-    Example:
-        async def do_rsync():
-            result = await rsync_to_target(source, target)
-            return result.success
-
-        success, error = await verify_and_retry_sync(
-            "/data/source.db",
-            "/data/games/source.db",
-            ssh_host="192.168.1.100",
-            sync_func=do_rsync,
-        )
+    A copy that differs should not be deleted or pushed again at once: a program there may
+    have saved a game in it, and a push doesn't look for such games. The next regular push
+    still replaces it.
     """
-    import asyncio
-
-    # First verification
-    success, error = await verify_sync_checksum(
+    result = await verify_sync_checksum(
         source_path=source_path,
         dest_path=dest_path,
         ssh_host=ssh_host,
         ssh_user=ssh_user,
         ssh_key=ssh_key,
     )
-
-    if success:
-        return True, ""
-
-    # Checksum failed - retry if sync_func provided
-    if sync_func is None or max_retries < 1:
-        return False, error
-
-    ssh_key_expanded = os.path.expanduser(ssh_key)
-    quoted_dest = shlex.quote(dest_path)
-
-    last_error = error
-    for attempt in range(1, max_retries + 1):
-        logger.warning(
-            f"[SyncIntegrity] Checksum verification failed (attempt {attempt}/{max_retries}), "
-            f"attempting cleanup and retry: {last_error}"
-        )
-
-        # Delete corrupted file on remote (with shlex.quote & subprocess reaping)
-        proc = None
-        try:
-            delete_cmd = [
-                "ssh",
-                "-i", ssh_key_expanded,
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "ConnectTimeout=10",
-                "-o", "BatchMode=yes",
-                f"{ssh_user}@{ssh_host}",
-                f"rm -f -- {quoted_dest}",
-            ]
-            proc = await asyncio.create_subprocess_exec(
-                *delete_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await asyncio.wait_for(proc.communicate(), timeout=30.0)
-        except asyncio.CancelledError:
-            await _reap_subprocess(proc)
-            raise
-        except Exception as e:  # noqa: BLE001
-            await _reap_subprocess(proc)
-            logger.warning(f"[SyncIntegrity] Failed to delete corrupted file: {e}")
-
-        # Retry sync
-        try:
-            retry_success = await sync_func()
-            if not retry_success:
-                last_error = "Retry sync failed"
-                continue
-        except Exception as e:  # noqa: BLE001
-            last_error = f"Retry sync error: {e}"
-            continue
-
-        # Verify again after retry
-        success, error = await verify_sync_checksum(
-            source_path=source_path,
-            dest_path=dest_path,
-            ssh_host=ssh_host,
-            ssh_user=ssh_user,
-            ssh_key=ssh_key,
-        )
-        if success:
-            logger.info(f"[SyncIntegrity] Checksum verified after retry: {source_path} -> {ssh_host}:{dest_path}")
-            return True, ""
-        last_error = f"Checksum verification failed after retry: {error}"
-
-    await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, last_error)
-    return False, last_error
+    success, error = result
+    if not success and not result.is_not_checked:
+        await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, error)
+    return result
 
 
 async def _emit_sync_checksum_failed(
@@ -1533,63 +1583,6 @@ async def _emit_sync_checksum_failed(
 
 
 # =============================================================================
-# Quarantine Functions (Phase 7 - December 29, 2025)
-# =============================================================================
-
-
-def quarantine_corrupted_db(db_path: Path) -> Path | None:
-    """Move corrupted database to quarantine directory.
-
-    Phase 7 - December 29, 2025: Quarantine corrupted databases to prevent them
-    from participating in sync operations and potentially spreading corruption.
-
-    Args:
-        db_path: Path to the corrupted database file
-
-    Returns:
-        Path to the quarantined file, or None if quarantine failed
-    """
-    if not db_path.exists():
-        logger.warning(f"[SyncIntegrity] Cannot quarantine - file not found: {db_path}")
-        return None
-    if not db_path.is_file():
-        logger.warning(f"[SyncIntegrity] Cannot quarantine - path is not a file: {db_path}")
-        return None
-
-    try:
-        quarantine_dir = db_path.parent / "quarantine"
-        quarantine_dir.mkdir(exist_ok=True)
-
-        # Add timestamp (plus collision suffix if needed) to avoid overwriting earlier evidence
-        timestamp = int(time.time())
-        base_name = f"{db_path.name}.{timestamp}"
-        dest = quarantine_dir / base_name
-        counter = 1
-        while dest.exists():
-            base_name = f"{db_path.name}.{timestamp}.{counter}"
-            dest = quarantine_dir / base_name
-            counter += 1
-
-        # Move the database file
-        shutil.move(str(db_path), str(dest))
-        logger.warning(f"[SyncIntegrity] Quarantined corrupted DB: {db_path} -> {dest}")
-
-        # Also move associated WAL and SHM files if they exist
-        for suffix in ["-wal", "-shm", "-journal"]:
-            wal_path = db_path.parent / f"{db_path.name}{suffix}"
-            if wal_path.exists():
-                wal_dest = quarantine_dir / f"{base_name}{suffix}"
-                shutil.move(str(wal_path), str(wal_dest))
-                logger.debug(f"[SyncIntegrity] Quarantined WAL/SHM: {wal_path}")
-
-        return dest
-
-    except (OSError, PermissionError, shutil.Error) as e:
-        logger.error(f"[SyncIntegrity] Failed to quarantine {db_path}: {e}")
-        return None
-
-
-# =============================================================================
 # Module Exports
 # =============================================================================
 
@@ -1597,8 +1590,11 @@ __all__ = [
     "DEFAULT_CHUNK_SIZE",
     "LARGE_CHUNK_SIZE",
     "LARGE_DB_THRESHOLD",
+    "ChecksumVerificationResult",
     "IntegrityCheckResult",
     "IntegrityReport",
+    "IntegrityStatus",
+    "SqliteIntegrityResult",
     "atomic_file_write",
     "check_sqlite_integrity",
     "compute_db_checksum",
@@ -1606,10 +1602,9 @@ __all__ = [
     "compute_file_checksum",
     "compute_remote_checksum",
     "prepare_database_for_transfer",
-    "quarantine_corrupted_db",
     "verified_database_copy",
-    "verify_and_retry_sync",
     "verify_checksum",
+    "verify_pushed_copy",
     "verify_sync_checksum",
     "verify_sync_integrity",
 ]

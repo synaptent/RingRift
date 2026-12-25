@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import subprocess
 import time
 import uuid
@@ -367,6 +368,10 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             # Generate or validate job_id
             if job_id:
                 job_id = str(job_id)
+                if not re.fullmatch(r"\w[\w.-]*", job_id):
+                    # It becomes the name of the job's folder
+                    self._log_error(f"Not starting job {job_id!r}: the id may only have letters, digits, _, . and -")
+                    return None
                 jobs_lock = getattr(self._p2p, "jobs_lock", None)
                 local_jobs = getattr(self._p2p, "local_jobs", {})
                 if jobs_lock is not None:
@@ -616,11 +621,15 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         elif board_arg == "hexagonal":
             num_games = 100
 
+        # A folder of this job alone, for its games.db
         output_dir = Path(
             getattr(self._p2p, "ringrift_path", "."),
             "ai-service",
             "data",
-            "games",
+            "selfplay",
+            "p2p_gpu",
+            f"{board_arg}_{num_players}p",
+            job_id,
         )
 
         venv_python = Path(self._get_ai_service_path(), "venv", "bin", "python")
@@ -628,19 +637,20 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
         cmd = [
             python_exec,
-            self._get_script_path("run_gpu_selfplay.py"),
+            self._get_script_path("store_run_gpu_selfplay.py"),
             "--board", board_arg,
             "--num-players", str(num_players),
             "--num-games", str(num_games),
             "--output-dir", str(output_dir),
         ]
+        gpu_engine_mode = "nnue-guided"  # The simulator's default, which it also writes into its games
+        cmd += ["--engine-mode", gpu_engine_mode]
 
         # GPU selection
         effective_cuda_devices = cuda_visible_devices
         if effective_cuda_devices is None or not str(effective_cuda_devices).strip():
             effective_cuda_devices = self._auto_select_gpu("gpu_selfplay")
 
-        gpu_engine_mode = "gumbel-mcts"
         result = self._spawn_selfplay_job(
             job_id=job_id,
             job_type=job_type,

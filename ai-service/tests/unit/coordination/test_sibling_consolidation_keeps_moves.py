@@ -22,7 +22,7 @@ from app.db import GameReplayDB
 from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
-from tests.unit.coordination.test_data_consolidation_keeps_games import _hide_last_moves
+from tests.unit.coordination.test_data_consolidation_keeps_games import _free_used_pages, _hide_last_moves
 
 SQUARE8_2P = (BoardType.SQUARE8, 2)
 
@@ -204,6 +204,19 @@ def test_source_that_lost_its_moves_does_not_keep_a_good_copy_out(kind: str, tmp
     assert _merge(kind, daemon, lost, canonical)["merged"] == 0
     assert _merge(kind, daemon, _make_db(tmp_path / "good.db", {"g1": SQUARE8_2P}), canonical)["merged"] == 1
     assert _moves_by_game(canonical) == {"g1": _expected(SQUARE8_2P)}
+
+
+@pytest.mark.parametrize("kind", ["cluster", "comprehensive"])
+def test_damaged_canonical_database_is_not_touched(kind: str, tmp_path: Path) -> None:
+    daemon = _make_daemon(kind, tmp_path)
+    canonical = _make_db(tmp_path / "canonical" / "canonical_square8_2p.db", {"old": SQUARE8_2P})
+    _free_used_pages(canonical)
+    before = canonical.read_bytes()
+
+    with pytest.raises(sqlite3.DatabaseError, match="is damaged"):
+        _merge(kind, daemon, _make_db(tmp_path / "a.db", {"a": SQUARE8_2P}), canonical)
+
+    assert canonical.read_bytes() == before
 
 
 @pytest.mark.parametrize("kind", ["cluster", "comprehensive"])

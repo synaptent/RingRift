@@ -127,12 +127,13 @@ async def test_try_fetch_npz_from_cluster_cleans_partial_temp_file(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_try_local_jsonl_export_promotes_temp_output_on_success(monkeypatch, tmp_path):
+@pytest.mark.parametrize("board", ["hex8", "hexagonal"])
+async def test_try_local_jsonl_export_promotes_temp_output_on_success(monkeypatch, tmp_path, board):
     """Successful local export should write via temp path then rename into place."""
     from scripts.p2p.work_executors import training_executor
 
     ai_service_root = tmp_path
-    jsonl_dir = ai_service_root / "data" / "selfplay" / "p2p_gpu" / "hex8_2p"
+    jsonl_dir = ai_service_root / "data" / "selfplay" / "p2p_gpu" / f"{board}_2p"
     jsonl_dir.mkdir(parents=True)
     for idx in range(5):
         (jsonl_dir / f"game_{idx}.jsonl").write_text("{}\n")
@@ -141,7 +142,7 @@ async def test_try_local_jsonl_export_promotes_temp_output_on_success(monkeypatc
     script_path.parent.mkdir(parents=True)
     script_path.write_text("# placeholder\n")
 
-    final_path = ai_service_root / "data" / "training" / "hex8_2p.npz"
+    final_path = ai_service_root / "data" / "training" / f"{board}_2p.npz"
     seen: dict[str, Path] = {}
 
     async def fake_exec(*cmd, **kwargs):
@@ -155,8 +156,8 @@ async def test_try_local_jsonl_export_promotes_temp_output_on_success(monkeypatc
 
     result = await training_executor._try_local_jsonl_export(
         ai_service_root,
-        "hex8_2p",
-        "hex8",
+        f"{board}_2p",
+        board,
         2,
     )
 

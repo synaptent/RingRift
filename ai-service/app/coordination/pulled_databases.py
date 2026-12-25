@@ -1,0 +1,272 @@
+"""What happens to a game database after it was pulled from another node.
+
+A pulled copy may only be deleted once every game in it is in the canonical database, or
+in a newer copy from the same node. Everything here blocks, so call it in a thread.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from collections import Counter
+from contextlib import closing
+from pathlib import Path
+
+from app.config.thresholds import SQLITE_TIMEOUT
+from app.coordination.canonical_schema import (
+    _GAME_TABLES,
+    _OTHER_GAME_TABLES,
+    CREATE_MOVES_TRIGGER,
+    DROP_MOVES_TRIGGER,
+    LostMovesError,
+    _columns,
+    _is_same_game,
+    _open_read_only,
+    copy_game_data,
+    ensure_canonical_schema,
+    find_game_not_in_canonical,
+    read_moves,
+    read_start,
+    refuse_damaged,
+)
+from app.db.move_data_validator import MIN_MOVES_REQUIRED
+from app.utils.sqlite_utils import connect_safe
+
+SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+FINISHED_STATUSES = ("completed", "finished", "complete", "victory")
+MAX_SET_ASIDE = 3
+
+
+class PulledDatabaseError(RuntimeError):
+    """A pulled database can't be merged or moved. Every file is still where it was."""
+
+
+def _sidecars(db_path: Path) -> list[Path]:
+    paths = (db_path.with_name(db_path.name + suffix) for suffix in SIDECAR_SUFFIXES)
+    return [path for path in paths if path.exists()]
+
+
+def _find_unsaved(db_path: Path) -> Path | None:
+    """Return a file next to a database that may hold games which the database doesn't have.
+
+    macOS's own SQLite leaves a -shm file and an empty -wal behind. They hold none.
+    """
+    paths = (path for path in _sidecars(db_path) if not path.name.endswith("-shm") and path.stat().st_size)
+    return next(paths, None)
+
+
+def has_unsaved_games(db_path: Path) -> bool:
+    """Tell whether games may be in a file next to a database, so that it is not complete alone."""
+    return _find_unsaved(db_path) is not None
+
+
+def delete_pulled(db_path: Path) -> None:
+    """Delete a pulled copy, with the files SQLite made next to it."""
+    db_path.unlink(missing_ok=True)
+    for sidecar in _sidecars(db_path):
+        sidecar.unlink(missing_ok=True)
+
+
+def _count_finished_games(db_path: Path) -> int:
+    """Return the number of finished games. Raises if the database is damaged."""
+    if not db_path.stat().st_size:  # SQLite would delete a -wal next to it
+        raise PulledDatabaseError(f"{db_path} is empty")
+    marks = ",".join("?" * len(FINISHED_STATUSES))
+    with _open_read_only(db_path) as conn:
+        refuse_damaged(conn, db_path)
+        return conn.execute(f"SELECT COUNT(*) FROM games WHERE game_status IN ({marks})", FINISHED_STATUSES).fetchone()[0]
+
+
+def fold_wal_in(db_path: Path) -> None:
+    """Bring the games in a -wal file into the database, so that it can be moved alone.
+
+    SQLite only leaves WAL mode if no other program has the database open in that mode, and
+    then empties or removes the -wal itself. Nothing is deleted here.
+    """
+    if db_path.with_name(db_path.name + "-journal").exists():
+        raise PulledDatabaseError(f"{db_path} has a rollback journal")
+    wal = db_path.with_name(db_path.name + "-wal")
+    if wal.exists() and wal.stat().st_size:
+        with db_path.open("rb") as file:
+            if file.read(20)[18:] != b"\x02\x02":  # Not in WAL mode, or empty: SQLite would delete the -wal
+                raise PulledDatabaseError(f"{wal} doesn't belong to {db_path.name}")
+    try:
+        # mode=rw, as a database that has just gone must not be made anew
+        uri = f"{db_path.resolve().as_uri()}?mode=rw"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+            mode = conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
+    except sqlite3.Error as e:
+        raise PulledDatabaseError(f"the -wal of {db_path} can't be brought in: {e}") from e
+    if mode != "delete":
+        raise PulledDatabaseError(f"{db_path} is in use")
+    if unsaved := _find_unsaved(db_path):
+        raise PulledDatabaseError(f"{unsaved} is still there")
+
+
+def _copy_new_games(pulled: Path, canonical: Path) -> int:
+    """Copy the finished games that canonical doesn't have, and return how many."""
+    merged = 0
+    with _open_read_only(pulled) as source, connect_safe(
+        canonical, timeout=SQLITE_TIMEOUT, row_factory=None
+    ) as target:
+        # All in one transaction, so that a failed merge puts the trigger back
+        target.execute("BEGIN IMMEDIATE")
+        target.execute(DROP_MOVES_TRIGGER)
+        known = {row[0] for row in target.execute("SELECT game_id FROM games")}
+        columns = ",".join(sorted((_columns(source, "games") & _columns(target, "games")) - {"consolidated_at"}))
+        # An unfinished game would keep out its finished version, which has the same id
+        finished = ",".join("?" * len(FINISHED_STATUSES))
+        ids = source.execute(
+            f"SELECT game_id FROM games WHERE game_status IN ({finished})", FINISHED_STATUSES
+        ).fetchall()
+        for (game_id,) in ids:
+            if game_id in known:
+                continue
+            row = source.execute(f"SELECT {columns} FROM games WHERE game_id = ?", (game_id,)).fetchone()
+            target.execute("SAVEPOINT pulled_game")
+            try:
+                target.execute(
+                    f"INSERT INTO games ({columns},consolidated_at) VALUES ({','.join('?' * len(row))},?)",
+                    (*row, time.time()),
+                )
+                copy_game_data(source, target, game_id)
+                complete = len(read_moves(target, game_id)) >= MIN_MOVES_REQUIRED
+            except Exception:  # Any error, or a part of the game would stay
+                if not target.in_transaction:
+                    raise  # SQLite has undone the whole transaction, not just this game
+                complete = False
+            if not complete:
+                target.execute("ROLLBACK TO pulled_game")
+            target.execute("RELEASE pulled_game")
+            merged += complete
+        target.execute(CREATE_MOVES_TRIGGER)
+        target.commit()
+    return merged
+
+
+def merge_pulled(pulled: Path, canonical: Path) -> tuple[int, str | None]:
+    """Merge a pulled database into canonical, which is made if there is none.
+
+    Returns the number of new games, and why the pulled copy must be kept. Only if that
+    is None does canonical have every game of it, each read back and compared.
+    """
+    merged = 0
+    try:
+        if not _count_finished_games(pulled):
+            return 0, "it has no finished game yet"
+        ensure_canonical_schema(canonical)
+        merged = _copy_new_games(pulled, canonical)
+        missing = find_game_not_in_canonical(pulled, lambda _board, _players: canonical)
+    except (PulledDatabaseError, LostMovesError, sqlite3.Error, OSError) as e:
+        return merged, str(e)
+    if missing is not None:
+        return merged, f"{canonical.name} doesn't have game {missing} as it is in the pulled copy"
+    return merged, None
+
+
+def _has_same_rows(old: sqlite3.Connection, new: sqlite3.Connection, game_id: str) -> bool:
+    """Tell whether the newer copy has every row of a game unchanged, readable or not."""
+    for table in ("games", *_GAME_TABLES, *_OTHER_GAME_TABLES):
+        columns = sorted(_columns(old, table))
+        if columns:
+            query = f"SELECT {','.join(columns)} FROM {table} WHERE game_id = ?"
+            rows = Counter(old.execute(query, (game_id,)))
+            if rows and not set(columns) <= _columns(new, table):
+                return False
+            if rows and not rows <= Counter(new.execute(query, (game_id,))):
+                return False
+    return True
+
+
+def _has_all_games_of(newer: Path, older: Path) -> bool:
+    """Tell whether a newer copy has every game of an older one, or a later point of it."""
+    try:
+        with _open_read_only(newer) as new, _open_read_only(older) as old:
+            if old.execute("PRAGMA integrity_check(1)").fetchone()[0] != "ok":
+                return False
+            for table in (*_GAME_TABLES, *_OTHER_GAME_TABLES):
+                if not _columns(old, table):
+                    continue
+                without_game = f"SELECT DISTINCT game_id FROM {table} WHERE game_id NOT IN (SELECT game_id FROM games)"
+                if not all(_has_same_rows(old, new, game_id) for (game_id,) in old.execute(without_game).fetchall()):
+                    return False
+            known = {row[0] for row in new.execute("SELECT game_id FROM games")}
+            for game_id, status in old.execute("SELECT game_id, game_status FROM games").fetchall():
+                if game_id not in known:
+                    return False
+                if _is_same_game(old, new, game_id) or _has_same_rows(old, new, game_id):
+                    continue
+                if status in FINISHED_STATUSES:
+                    return False
+                rows = old.execute("SELECT COUNT(*) FROM game_moves WHERE game_id = ?", (game_id,)).fetchone()[0]
+                moves = read_moves(old, game_id)
+                if len(moves) != rows or read_moves(new, game_id)[:rows] != moves:
+                    return False
+                start = read_start(old, game_id)
+                if start is not None and start != read_start(new, game_id):
+                    return False
+        return True
+    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError, EOFError):
+        return False
+
+
+def set_aside(db_path: Path, node_dir: Path) -> Path:
+    """Move a copy into a new folder of its own, under its name, and return its new path."""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    number = 0
+    while True:
+        folder = node_dir / (f"older-{stamp}-{number}" if number else f"older-{stamp}")
+        try:
+            folder.mkdir()
+            break
+        except FileExistsError:
+            number += 1
+    moved = []
+    try:
+        for path in (*_sidecars(db_path), db_path):
+            path.rename(folder / path.name)
+            moved.append(path)
+    except OSError:
+        for path in moved:
+            (folder / path.name).rename(path)
+        folder.rmdir()
+        raise
+    return folder / db_path.name
+
+
+def check_kept(kept: Path) -> None:
+    """Raise if the next pull couldn't take the place of a kept copy, or stand beside it.
+
+    Called before a download, as its file would otherwise be set aside at every round. The
+    limit covers every other reason for that, such as a damaged database.
+    """
+    older = list(kept.parent.glob(f"older-*/{kept.name}"))
+    if len(older) >= MAX_SET_ASIDE:
+        raise PulledDatabaseError(
+            f"{len(older)} older copies of {kept.name} are in {kept.parent}. It isn't pulled again before "
+            "their games are merged or somebody has looked at them"
+        )
+    if kept.exists():
+        fold_wal_in(kept)
+    elif unsaved := _find_unsaved(kept):
+        raise PulledDatabaseError(f"{kept} is gone, but {unsaved.name} may hold its games")
+
+
+def keep_pulled(fresh: Path, node_dir: Path) -> Path:
+    """Keep a copy that couldn't be merged completely, and return its new path.
+
+    It replaces the one kept before from this node only if it has all of its games.
+    Otherwise that one is set aside, so that at most one copy is added each time the
+    node loses games, rather than one at every pull.
+    """
+    kept = node_dir / fresh.name
+    fold_wal_in(fresh)
+    check_kept(kept)
+    if kept.exists() and not _has_all_games_of(fresh, kept):
+        set_aside(kept, node_dir)
+    return fresh.replace(kept)
+
+
+def kept_databases(node_dir: Path) -> list[Path]:
+    """Return the copies of a node's databases that couldn't be merged completely."""
+    return sorted([*node_dir.glob("*.db"), *node_dir.glob("older-*/*.db")])
