@@ -3305,6 +3305,7 @@ def _has_anomalies(records: list[GameRecord]) -> bool:
     }
     anomalous_prefixes = (
         "step_exception:",
+        "error_reset",
         "reset_exception:",
         "ai_selected_illegal_move:",
         "illegal_move_for_phase:",
