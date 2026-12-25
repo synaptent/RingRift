@@ -14,6 +14,8 @@ on:
       - 'scripts/validate-deployment-config.ts'
       - 'monitoring/**'
       - 'scripts/validate-monitoring-configs.sh'
+      - 'scripts/run-db-backup-restore-drill.ts'
+      - 'prisma/**'
   pull_request:
     paths:
       - 'docker-compose*.yml'
@@ -23,6 +25,8 @@ on:
       - 'scripts/validate-deployment-config.ts'
       - 'monitoring/**'
       - 'scripts/validate-monitoring-configs.sh'
+      - 'scripts/run-db-backup-restore-drill.ts'
+      - 'prisma/**'
   # Lets a GitHub merge queue run this check on the combined result.
   merge_group:
 
@@ -199,6 +203,86 @@ jobs:
           fi
 
           echo "✅ Common configuration checks completed"
+
+  # Runs the whole drill on a database that exists only in this job.
+  backup-restore-drill:
+    name: Backup and Restore Drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The pull request has already run it; the merge queue does not wait for it.
+    if: github.event_name != 'merge_group'
+    env:
+      DATABASE_URL: postgresql://ringrift:password@localhost:5432/ringrift
+      DATABASE_URL_RESTORE: postgresql://ringrift:password@localhost:5432/ringrift_restore_drill
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node toolchain
+        uses: ./.github/actions/setup-node
+        with:
+          run-prisma-generate: 'true'
+
+      - name: Start a database with a few made-up rows
+        run: |
+          docker compose up -d postgres
+          timeout 60 bash -c 'until docker compose exec -T postgres pg_isready -h localhost -U ringrift; do sleep 1; done'
+          npx prisma migrate deploy
+          docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U ringrift -d ringrift <<'SQL'
+          INSERT INTO users (id, email, username, "passwordHash", "updatedAt") VALUES
+            ('u1', 'one@example.test', 'one', 'none', now()),
+            ('u2', 'two@example.test', 'two', 'none', now()),
+            ('u3', 'three@example.test', 'three', 'none', now());
+          INSERT INTO games (id, "boardType", "maxPlayers", "timeControl", "player1Id", "player2Id", "updatedAt")
+            VALUES ('g1', 'square8', 2, '{"initialTime": 600, "increment": 5}', 'u1', 'u2', now());
+          SQL
+
+      - name: Run the drill
+        run: TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/run-db-backup-restore-drill.ts --env ci
+
+      - name: Check that a used, the original or another server's database is refused
+        run: |
+          set -o pipefail
+          drill() {
+            if TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/run-db-backup-restore-drill.ts "$@" 2>&1 | tee refused.txt; then
+              echo "The drill should have failed."; exit 1
+            fi
+          }
+          drill --env second
+          grep 'ringrift_restore_drill.* already exists' results/ops/db_backup_restore.second.*.json
+          drill --env original --restoreDatabaseUrl "$DATABASE_URL"
+          grep 'Refusing to restore into ringrift' refused.txt
+          docker run -d --name elsewhere -p 5433:5432 -e POSTGRES_USER=ringrift -e POSTGRES_PASSWORD=password postgres:15-alpine
+          timeout 60 bash -c 'until docker exec elsewhere pg_isready -h localhost -U ringrift; do sleep 1; done'
+          drill --env elsewhere --restoreDatabaseUrl "${DATABASE_URL_RESTORE/5432/5433}"
+          grep 'Refusing this restore address: it leads to a different server' refused.txt
+          if ls backups/original_drill_* backups/elsewhere_drill_* 2>/dev/null; then exit 1; fi
+
+      - name: Check that damaged copies fail
+        run: |
+          copy=$(ls backups/ci_drill_*.sql)
+          sed '0,/^CREATE TABLE/s//CREATE DAMAGED TABLE/' "$copy" > command.sql
+          sed '/^u2\t/s/\t1200\t/\tdamaged\t/' "$copy" > row.sql
+          sed '/^u3\t/d' "$copy" > missing.sql
+          for file in command row missing; do ! cmp -s "$copy" $file.sql || exit 1; done
+          TS_NODE_PROJECT=tsconfig.server.json npx ts-node -e "
+            import { compareWithSource, runRestoreFromBackup } from './scripts/run-db-backup-restore-drill';
+            (async () => {
+              const command = await runRestoreFromBackup('damaged_command', 'command.sql');
+              const row = await runRestoreFromBackup('damaged_row', 'row.sql');
+              const missing = await runRestoreFromBackup('missing_user', 'missing.sql');
+              const contents = await compareWithSource('missing_user');
+              console.log({ command: command.stderr, row: row.stderr, missing: missing.exitCode, contents });
+              const refused = [command, row].every((result) => result.exitCode === 3);
+              const noticed = !contents.ok && contents.differentTables.join() === 'users';
+              process.exit(refused && missing.exitCode === 0 && noticed ? 0 : 1);
+            })();
+          "
+
+      - name: Show the report
+        if: always()
+        run: cat results/ops/db_backup_restore.ci.*.json
 
   # Optional: Build test to ensure Docker images can be built
   build-test:
