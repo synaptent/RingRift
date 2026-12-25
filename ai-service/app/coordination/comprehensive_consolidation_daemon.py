@@ -31,6 +31,7 @@ import asyncio
 import logging
 import sqlite3
 import time
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,7 @@ from app.coordination.canonical_schema import (
     CREATE_MOVES_TRIGGER,
     DROP_MOVES_TRIGGER,
     _connect_read_only,
+    cannot_be_read,
     copy_game_data,
     ensure_canonical_schema,
     read_moves,
@@ -54,7 +56,13 @@ from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.event_utils import make_config_key
 from app.coordination.event_emission_helpers import safe_emit_event
-from app.utils.game_discovery import GameDiscovery, DatabaseInfo, ALL_BOARD_TYPES, ALL_PLAYER_COUNTS
+from app.utils.game_discovery import (
+    ALL_BOARD_TYPES,
+    ALL_PLAYER_COUNTS,
+    BOARD_TYPE_ALIASES,
+    DatabaseInfo,
+    GameDiscovery,
+)
 from app.config.thresholds import SQLITE_TIMEOUT
 from app.utils.sqlite_utils import connect_safe
 
@@ -149,6 +157,7 @@ class ComprehensiveConsolidationStats:
     games_invalid: int = 0
     games_left_out: dict[str, int] = field(default_factory=dict)  # Failed the replay check, by reason
     games_waiting: int = 0  # Not checked yet. They have neither failed nor got in
+    files_with_errors: int = 0  # Couldn't be read or merged. Nobody knows what is in them
     p2p_sources_queried: int = 0
     start_time: float = 0.0
     end_time: float = 0.0
@@ -158,7 +167,7 @@ class ComprehensiveConsolidationStats:
     @property
     def complete(self) -> bool:
         """Tell whether the round looked at every game."""
-        return self.success and not self.games_waiting
+        return self.success and not self.games_waiting and not self.files_with_errors
 
     @property
     def duration_seconds(self) -> float:
@@ -320,6 +329,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
         sweep_start = time.time()
         total_merged = 0
         all_stats: dict[str, ComprehensiveConsolidationStats] = {}
+        failed_configs: list[str] = []
 
         try:
             # Emit sweep started event
@@ -348,6 +358,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
 
                 if isinstance(result, Exception):
                     logger.warning(f"[ComprehensiveConsolidation] Error for {config_key}: {result}")
+                    failed_configs.append(config_key)
                     continue
 
                 if result:
@@ -358,7 +369,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
             await asyncio.to_thread(self._save_tracking_records)
 
             # Emit completion event
-            await self._emit_sweep_complete(all_stats, sweep_start)
+            await self._emit_sweep_complete(all_stats, sweep_start, failed_configs)
 
         except Exception as e:
             logger.error(f"[ComprehensiveConsolidation] Sweep failed: {e}")
@@ -367,11 +378,13 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
             self._last_sweep_total_merged = total_merged
 
             warn_about_failing_files()
-            waiting = sum(s.games_waiting for s in all_stats.values())
-            if waiting:
-                logger.info(
+            unfinished = [config_key for config_key, stats in all_stats.items() if not stats.complete]
+            if unfinished or failed_configs:
+                logger.warning(
                     f"[ComprehensiveConsolidation] Sweep not finished: "
-                    f"{waiting} games wait for the replay check in the next one, {total_merged} merged"
+                    f"{sum(s.games_waiting for s in all_stats.values())} games wait for the replay check in the "
+                    f"next one, {sum(s.files_with_errors for s in all_stats.values())} files had errors, "
+                    f"{total_merged} merged. Not finished: {', '.join([*unfinished, *failed_configs])}"
                 )
             elif total_merged > 0:
                 logger.info(
@@ -450,10 +463,12 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
                         existing_ids.update(merge_stats.get("new_ids", set()))
 
                     except Exception as e:
-                        logger.debug(f"[ComprehensiveConsolidation] Error merging {db_info.path}: {e}")
+                        logger.warning(f"[ComprehensiveConsolidation] Error merging {db_info.path}: {e}")
+                        replay.files_with_errors.add(db_info.path)
 
                 stats.games_left_out = dict(replay.failed)
                 stats.games_waiting = replay.waiting
+                stats.files_with_errors = len(replay.files_with_errors)
 
                 # Update tracking record
                 await asyncio.to_thread(
@@ -519,6 +534,15 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
             db for db in all_dbs
             if "canonical" not in db.path.name.lower()
             and db.game_count > 0
+        ]
+        # A file that can't be read is found with 0 games, too. The merge then fails and reports it
+        sources += [
+            db for db in self._discovery.find_all_databases()
+            if not db.game_count
+            and "canonical" not in db.path.name.lower()
+            and db.board_type in (None, *BOARD_TYPE_ALIASES.get(board_type, [board_type]))
+            and db.num_players in (None, num_players)
+            and cannot_be_read(db.path)
         ]
 
         return sources
@@ -717,6 +741,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
             stats["merged"] = 0
             stats["new_ids"] = set()
             logger.warning(f"[ComprehensiveConsolidation] Nothing merged from {source_db}: {e}")
+            replay.files_with_errors.add(source_db)
         finally:
             if source_conn:
                 source_conn.close()
@@ -844,6 +869,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
         self,
         all_stats: dict[str, ComprehensiveConsolidationStats],
         start_time: float,
+        failed_configs: Collection[str] = (),
     ) -> None:
         """Emit COMPREHENSIVE_CONSOLIDATION_COMPLETE event."""
         total_merged = sum(s.games_merged for s in all_stats.values())
@@ -858,7 +884,8 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
                 "total_games_scanned": total_scanned,
                 "total_games_left_out": sum(sum(s.games_left_out.values()) for s in all_stats.values()),
                 "total_games_waiting": sum(s.games_waiting for s in all_stats.values()),
-                "complete": not any(s.games_waiting for s in all_stats.values()),
+                "total_files_with_errors": sum(s.files_with_errors for s in all_stats.values()),
+                "complete": not failed_configs and all(s.complete for s in all_stats.values()),
                 "configs_processed": len(all_stats),
                 "per_config_stats": {
                     k: {
@@ -890,6 +917,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
                     "games_merged": s.games_merged,
                     "games_left_out": s.games_left_out,
                     "games_waiting": s.games_waiting,
+                    "files_with_errors": s.files_with_errors,
                     "sources_scanned": s.sources_scanned,
                     "success": s.success,
                     "complete": s.complete,

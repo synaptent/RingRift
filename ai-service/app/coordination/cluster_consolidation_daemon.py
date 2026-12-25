@@ -55,6 +55,7 @@ from app.coordination.canonical_replay_check import (
 from app.coordination.canonical_schema import (
     CREATE_MOVES_TRIGGER,
     DROP_MOVES_TRIGGER,
+    _columns,
     _connect_read_only,
     _open_read_only,
     copy_game_data,
@@ -140,8 +141,14 @@ class SyncStats:
     games_duplicate: int = 0
     games_left_out: int = 0  # Failed the replay check
     games_waiting: int = 0  # Not checked yet. They have neither failed nor got in
+    files_with_errors: int = 0  # Couldn't be read or merged. Nobody knows what is in them
     duration_seconds: float = 0.0
     errors: list[str] = field(default_factory=list)
+
+    @property
+    def complete(self) -> bool:
+        """Tell whether the cycle had no error and looked at every game that is here."""
+        return not (self.games_waiting or self.files_with_errors or self.errors)
 
 
 class ClusterConsolidationDaemon(HandlerBase):
@@ -349,6 +356,8 @@ class ClusterConsolidationDaemon(HandlerBase):
             stats.games_duplicate = merge_stats.get("duplicate", 0)
             stats.games_left_out = merge_stats.get("left_out", 0)
             stats.games_waiting = merge_stats.get("waiting", 0)
+            stats.files_with_errors = len(merge_stats["files_with_errors"])
+            stats.errors.extend(merge_stats["errors"])
             warn_about_failing_files()
 
         except Exception as e:
@@ -365,10 +374,11 @@ class ClusterConsolidationDaemon(HandlerBase):
 
             if stats.nodes_synced > 0 or stats.games_merged > 0:
                 logger.info(
-                    f"[ClusterConsolidation] Cycle {'not finished' if stats.games_waiting else 'complete'}: "
+                    f"[ClusterConsolidation] Cycle {'complete' if stats.complete else 'not finished'}: "
                     f"synced {stats.nodes_synced}/{stats.nodes_attempted} nodes, "
                     f"merged {stats.games_merged} games, "
                     f"{stats.games_left_out} left out by the replay check, {stats.games_waiting} waiting for it, "
+                    f"{stats.files_with_errors} files with errors, "
                     f"duration={stats.duration_seconds:.1f}s"
                 )
 
@@ -654,7 +664,7 @@ class ClusterConsolidationDaemon(HandlerBase):
             logger.debug(f"[ClusterConsolidation] rsync error: {e}")
             return False
 
-    async def _merge_all_configs(self) -> dict[str, int]:
+    async def _merge_all_configs(self) -> dict[str, Any]:
         """Merge all synced databases into canonical databases.
 
         Uses INSERT OR IGNORE for deduplication (preserves existing data).
@@ -662,7 +672,7 @@ class ClusterConsolidationDaemon(HandlerBase):
         Returns:
             Dict with merge statistics
         """
-        stats = {"merged": 0, "duplicate": 0, "left_out": 0, "waiting": 0, "errors": 0}
+        stats = {"merged": 0, "duplicate": 0, "left_out": 0, "waiting": 0, "files_with_errors": set(), "errors": []}
 
         # Find all synced databases
         synced_dbs = list(self._daemon_config.synced_dir.glob("*.db"))
@@ -686,18 +696,21 @@ class ClusterConsolidationDaemon(HandlerBase):
                 stats["duplicate"] += config_stats.get("duplicate", 0)
                 stats["left_out"] += config_stats.get("left_out", 0)
                 stats["waiting"] += config_stats.get("waiting", 0)
+                files_with_errors = config_stats.get("files_with_errors", set())
+                stats["files_with_errors"] |= files_with_errors  # The same file can fail for several configs
 
                 if config_stats.get("merged", 0) > 0:
                     await self._emit_consolidation_complete(
                         config_key=config_key,
                         games_merged=config_stats["merged"],
                         games_waiting=config_stats.get("waiting", 0),
+                        files_with_errors=len(files_with_errors),
                         canonical_db=str(canonical_db),
                     )
 
             except Exception as e:
                 logger.warning(f"[ClusterConsolidation] Merge error for {config_key}: {e}")
-                stats["errors"] += 1
+                stats["errors"].append(f"{config_key}: {e}")
 
         return stats
 
@@ -750,7 +763,7 @@ class ClusterConsolidationDaemon(HandlerBase):
         2. Duplicate game_ids are silently ignored
         3. Only new games are added
         """
-        stats = {"merged": 0, "duplicate": 0, "scanned": 0, "left_out": 0, "waiting": 0}
+        stats: dict[str, Any] = {"merged": 0, "duplicate": 0, "scanned": 0, "left_out": 0, "waiting": 0}
 
         # Ensure canonical DB has correct schema
         ensure_canonical_schema(canonical_db)
@@ -760,6 +773,7 @@ class ClusterConsolidationDaemon(HandlerBase):
 
         # Before the canonical database is locked, as it takes long
         replay = ReplayRound(canonical_db, self._daemon_config.replay_check_seconds)
+        stats["files_with_errors"] = replay.files_with_errors
         passed: dict[Path, dict[str, str]] = {}
         for source_db in synced_dbs:
             try:
@@ -767,6 +781,7 @@ class ClusterConsolidationDaemon(HandlerBase):
                 passed[source_db] = replay.check(source_db, new_ids).passed
             except Exception as e:
                 logger.warning(f"[ClusterConsolidation] Nothing merged from {source_db}: {e}")
+                replay.files_with_errors.add(source_db)
         stats["left_out"] = sum(replay.failed.values())
         stats["waiting"] = replay.waiting
         if not any(passed.values()):
@@ -795,11 +810,14 @@ class ClusterConsolidationDaemon(HandlerBase):
 
                     # Update existing_ids with new games
                     existing_ids.update(source_stats.get("new_ids", set()))
+                    if source_stats.get("broke_off"):
+                        replay.files_with_errors.add(source_db)
 
                 except Exception as e:
                     if not target_conn.in_transaction:
                         raise
                     logger.warning(f"[ClusterConsolidation] Nothing more merged from {source_db}: {e}")
+                    replay.files_with_errors.add(source_db)
 
             target_conn.execute(CREATE_MOVES_TRIGGER)
             target_conn.commit()
@@ -808,6 +826,7 @@ class ClusterConsolidationDaemon(HandlerBase):
             if target_conn and target_conn.in_transaction:
                 target_conn.rollback()
             stats["merged"] = 0
+            replay.files_with_errors.update(path for path, games in passed.items() if games)
             logger.error(f"[ClusterConsolidation] Merge failed for {config_key}: {e}")
         finally:
             if target_conn:
@@ -826,6 +845,8 @@ class ClusterConsolidationDaemon(HandlerBase):
         """Return the finished games of a config that canonical doesn't have, and count the others in stats."""
         new_ids = []
         with _open_read_only(source_db) as source_conn:
+            if not {"board_type", "num_players"} <= _columns(source_conn, "games"):
+                return new_ids  # It is for something else
             for game_id, total_moves in source_conn.execute("""
                 SELECT game_id, total_moves FROM games
                 WHERE board_type = ? AND num_players = ?
@@ -940,6 +961,7 @@ class ClusterConsolidationDaemon(HandlerBase):
             if not target_conn.in_transaction:
                 raise  # SQLite has undone the whole merge, not just this database
             logger.warning(f"[ClusterConsolidation] Nothing more merged from {source_db}: {e}")
+            stats["broke_off"] = True
         finally:
             if source_conn:
                 source_conn.close()
@@ -964,6 +986,7 @@ class ClusterConsolidationDaemon(HandlerBase):
         games_merged: int,
         canonical_db: str,
         games_waiting: int = 0,
+        files_with_errors: int = 0,
     ) -> None:
         """Emit CONSOLIDATION_COMPLETE event."""
         safe_emit_event(
@@ -973,7 +996,8 @@ class ClusterConsolidationDaemon(HandlerBase):
                 "games_merged": games_merged,
                 "canonical_db": canonical_db,
                 "games_waiting": games_waiting,
-                "complete": not games_waiting,
+                "files_with_errors": files_with_errors,
+                "complete": not games_waiting and not files_with_errors,
                 "timestamp": time.time(),
                 "source": "cluster_consolidation",
             },
@@ -997,6 +1021,8 @@ class ClusterConsolidationDaemon(HandlerBase):
                     "games_merged": s.games_merged,
                     "games_left_out": s.games_left_out,
                     "games_waiting": s.games_waiting,
+                    "files_with_errors": s.files_with_errors,
+                    "complete": s.complete,
                     "duration": s.duration_seconds,
                 }
                 for s in recent_stats

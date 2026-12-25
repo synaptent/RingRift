@@ -35,7 +35,9 @@ from app.coordination.canonical_replay_check import (
 from app.coordination.canonical_schema import (
     CREATE_MOVES_TRIGGER,
     DROP_MOVES_TRIGGER,
+    _columns,
     _connect_read_only,
+    _open_read_only,
     copy_game_data,
     ensure_canonical_schema,
     find_game_not_in_canonical,
@@ -47,7 +49,7 @@ from app.coordination.event_utils import make_config_key, parse_config_key
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.coordination.health_check_helper import HealthCheckHelper
 from app.coordination.contracts import CoordinatorStatus
-from app.config.thresholds import SQLITE_TIMEOUT, SQLITE_CONNECT_TIMEOUT
+from app.config.thresholds import SQLITE_TIMEOUT
 from app.db.move_data_validator import MIN_MOVES_REQUIRED
 from app.utils.file_names import is_pulled_copy
 from app.utils.sqlite_utils import connect_safe
@@ -123,6 +125,7 @@ class ConsolidationStats:
     games_invalid: int = 0
     games_left_out: dict[str, int] = field(default_factory=dict)  # Failed the replay check, by reason
     games_waiting: int = 0  # Not checked yet. They have neither failed nor got in
+    files_with_errors: int = 0  # Couldn't be read or merged. Nobody knows what is in them
     start_time: float = 0.0
     end_time: float = 0.0
     success: bool = False
@@ -131,7 +134,7 @@ class ConsolidationStats:
     @property
     def complete(self) -> bool:
         """Tell whether the round looked at every game."""
-        return self.success and not self.games_waiting
+        return self.success and not self.games_waiting and not self.files_with_errors
 
     @property
     def duration_seconds(self) -> float:
@@ -440,6 +443,7 @@ class DataConsolidationDaemon(HandlerBase):
                             f"{stats.games_duplicate} duplicates, "
                             f"{sum(stats.games_left_out.values())} left out by the replay check, "
                             f"{stats.games_waiting} waiting for it, "
+                            f"{stats.files_with_errors} files with errors, "
                             f"duration={stats.duration_seconds:.1f}s"
                         )
                     else:
@@ -535,7 +539,9 @@ class DataConsolidationDaemon(HandlerBase):
 
                 except Exception as e:
                     logger.warning(f"[DataConsolidationDaemon] Error merging {source_db}: {e}")
+                    replay.files_with_errors.add(source_db)
 
+            stats.files_with_errors = len(replay.files_with_errors)
             stats.games_left_out = dict(replay.failed)
             stats.games_waiting = replay.waiting
             if replay.waiting:
@@ -601,6 +607,7 @@ class DataConsolidationDaemon(HandlerBase):
                 total_games=len(existing_ids),
                 games_left_out=stats.games_left_out,
                 games_waiting=stats.games_waiting,
+                files_with_errors=stats.files_with_errors,
             )
 
         except Exception as e:
@@ -655,10 +662,11 @@ class DataConsolidationDaemon(HandlerBase):
         return list(source_dbs)
 
     def _has_games_for_config(self, db_path: Path, board_type: str, num_players: int) -> bool:
-        """Check if a database has games for the specified config."""
-        # December 27, 2025: Use context manager to prevent connection leaks
+        """Check if a database has games for the specified config, or may have some but can't be read."""
         try:
-            with connect_safe(db_path, timeout=SQLITE_CONNECT_TIMEOUT, row_factory=None) as conn:
+            with _open_read_only(db_path) as conn:
+                if not {"board_type", "num_players"} <= _columns(conn, "games"):
+                    return False
                 cursor = conn.execute("""
                     SELECT COUNT(*) FROM games
                     WHERE board_type = ? AND num_players = ?
@@ -667,7 +675,7 @@ class DataConsolidationDaemon(HandlerBase):
                 count = cursor.fetchone()[0]
                 return count > 0
         except (sqlite3.Error, OSError):
-            return False
+            return db_path.exists()  # The merge then fails and reports it
 
     def _get_canonical_db_path(self, board_type: str, num_players: int) -> Path:
         """Get the path to the canonical database for a config."""
@@ -895,7 +903,8 @@ class DataConsolidationDaemon(HandlerBase):
             target_conn.commit()
 
         except sqlite3.Error as e:
-            logger.warning(f"[DataConsolidationDaemon] Database error during merge: {e}")
+            logger.warning(f"[DataConsolidationDaemon] Database error during merge of {source_db}: {e}")
+            replay.files_with_errors.add(source_db)
             stats["merged"] = 0
             stats["new_ids"] = set()
         finally:
@@ -1006,8 +1015,12 @@ class DataConsolidationDaemon(HandlerBase):
         total_games: int,
         games_left_out: dict[str, int],
         games_waiting: int,
+        files_with_errors: int,
     ) -> None:
-        """Emit CONSOLIDATION_COMPLETE event. Its "complete" is False if games still wait for the replay check."""
+        """Emit CONSOLIDATION_COMPLETE event.
+
+        Its "complete" is False if games still wait for the replay check, or a file couldn't be read or merged.
+        """
         safe_emit_event(
             "consolidation_complete",
             {
@@ -1019,7 +1032,8 @@ class DataConsolidationDaemon(HandlerBase):
                 "total_games": total_games,
                 "games_left_out": games_left_out,
                 "games_waiting": games_waiting,
-                "complete": not games_waiting,
+                "files_with_errors": files_with_errors,
+                "complete": not games_waiting and not files_with_errors,
                 "timestamp": time.time(),
                 "source": "data_consolidation_daemon",
             },
@@ -1074,6 +1088,7 @@ class DataConsolidationDaemon(HandlerBase):
                     "games_merged": s.games_merged,
                     "games_left_out": s.games_left_out,
                     "games_waiting": s.games_waiting,
+                    "files_with_errors": s.files_with_errors,
                     "success": s.success,
                     "complete": s.complete,
                     "duration": s.duration_seconds,

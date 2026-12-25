@@ -11,7 +11,7 @@ import json
 import logging
 import sqlite3
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -114,7 +114,7 @@ def ensure_canonical_schema(db_path: Path) -> None:
             if side_file.exists() and side_file.stat().st_size:  # SQLite would delete it
                 raise sqlite3.DatabaseError(f"{db_path} has no games, but {side_file.name} may hold them")
     else:
-        _refuse_damaged_canonical(db_path)
+        refuse_damaged_file(db_path)
         _refuse_lost_moves(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -266,8 +266,8 @@ def refuse_damaged(source: sqlite3.Connection, source_db: Path) -> None:
         raise sqlite3.DatabaseError(f"{source_db} is damaged: {damage}")
 
 
-def _refuse_damaged_canonical(db_path: Path) -> None:
-    """Do the same for a canonical database, but not again until it has changed.
+def refuse_damaged_file(db_path: Path) -> None:
+    """Do the same for a file, but not again until it has changed.
 
     The check reads the whole file, and the daemons come back every few minutes.
     """
@@ -480,8 +480,23 @@ def import_version(import_db: Path) -> tuple[int, ...]:
     return tuple(value for stat in stats if stat.st_size for value in (stat.st_mtime_ns, stat.st_size))
 
 
-def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, int], Path]) -> str | None:
+def cannot_be_read(db_path: Path) -> bool:
+    """Tell whether a file may hold games that can't be read, so that it isn't just one without games."""
+    try:
+        with _open_read_only(db_path) as conn:
+            if {"board_type", "num_players"} <= _columns(conn, "games"):
+                conn.execute("SELECT COUNT(*) FROM games WHERE board_type IS NULL").fetchone()
+    except (sqlite3.Error, OSError):
+        return db_path.exists()
+    return False
+
+
+def find_game_not_in_canonical(
+    import_db: Path, canonical_path: Callable[[str, int], Path], except_for: Collection[str] = ()
+) -> str | None:
     """Return the first game of an import that its canonical database doesn't hold as it is.
+
+    Doesn't look for the games in except_for.
 
     Each game is read back from both. Canonical must have the same moves and result. It
     must also have these, if the import has them: the starting position, move_probs, rng_seed,
@@ -522,20 +537,20 @@ def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, i
                 return game_ids[0]
             with _open_read_only(canonical_path(*config)) as canonical:
                 known = {row[0] for row in canonical.execute("SELECT game_id FROM games")}
-            missing = next((game_id for game_id in game_ids if game_id not in known), None)
+            missing = next((game_id for game_id in game_ids if game_id not in known and game_id not in except_for), None)
             if missing is not None:
                 return missing
         for config, game_ids in games.items():
             with _open_read_only(canonical_path(*config)) as canonical:
                 for game_id in game_ids:
-                    if not _is_same_game(source, canonical, game_id):
+                    if game_id not in except_for and not _is_same_game(source, canonical, game_id):
                         return game_id
 
         # Last, as it reads the whole files. A damaged canonical may lose games later, even
         # if it still has all of them now.
         refuse_damaged(source, import_db)
         for config in games:
-            _refuse_damaged_canonical(canonical_path(*config))
+            refuse_damaged_file(canonical_path(*config))
         not_copied = {
             table: source.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             for table in ("game_history_entries", "game_nnue_features")
