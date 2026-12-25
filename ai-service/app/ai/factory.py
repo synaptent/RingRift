@@ -1385,6 +1385,7 @@ class AIFactory:
         temperature: float = 0.1,  # For hybrid mode
         eval_mode: str = "heuristic",  # For gpu/tensor modes: heuristic, nn, hybrid
         allow_fresh_weights: bool = False,
+        nn_model_id: str | None = None,
     ) -> Any:
         """Create MCTS AI with specified acceleration mode.
 
@@ -1413,12 +1414,14 @@ class AIFactory:
             eval_mode: Evaluation mode for gpu/tensor - "heuristic", "nn", "hybrid"
             allow_fresh_weights: Allow standard mode to initialize without a local
                 checkpoint. Useful for offline tests and experiments.
+            nn_model_id: Network that standard mode loads, by its file or its name in
+                models/. None means the default one for the board and player count.
 
         Returns:
             MCTS instance appropriate for the selected mode
 
         Raises:
-            ValueError: If mode is not recognized
+            ValueError: If mode is not recognized, or can't load the named network itself
 
         Examples:
             # Standard CPU-based Gumbel MCTS (human games D8+)
@@ -1447,6 +1450,8 @@ class AIFactory:
             raise ValueError(f"top_k must be >= 1, got {top_k}")
         if not math.isfinite(temperature) or temperature <= 0:
             raise ValueError(f"temperature must be finite and > 0, got {temperature}")
+        if nn_model_id and (mode.lower() != "standard" or neural_net is not None):
+            raise ValueError("nn_model_id is only for standard mode without a neural_net: it would be ignored")
 
         import torch
 
@@ -1496,6 +1501,7 @@ class AIFactory:
                 use_neural_net=neural_net is not None,
                 allow_fresh_weights=allow_fresh_weights,
                 num_players=max(2, min(4, num_players)),
+                nn_model_id=nn_model_id,
             )
             mcts = GumbelMCTSAI(
                 player_number, config, board_type_enum, neural_net=neural_net
