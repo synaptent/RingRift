@@ -5088,8 +5088,8 @@ class NeuralNetAI(BaseAI):
         checkpoints to disk. Architecture parameters are inferred from tensor
         shapes in the state_dict.
 
-        Weights don't say which feature version they were trained with, so the
-        caller passes it in ``config.feature_version``. On hex boards the inputs
+        Before version 4, weights don't say which feature version they were trained
+        with, so the caller passes it in ``config.feature_version``. On hex boards the inputs
         depend on it; without it the network is refused. Square boards get the
         same inputs in versions 1 to 3 and don't need it.
 
@@ -5323,7 +5323,7 @@ class NeuralNetAI(BaseAI):
         self.model.eval()
 
         if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
-            self._hex_encoder = self._hex_encoder_for_weights(conv1_weight, board_type)
+            self._hex_encoder = self._hex_encoder_for_weights(conv1_weight, board_type, version or asked)
 
         self._initialized_board_type = board_type
         self.loaded_checkpoint_path = "<in-memory>"
@@ -5335,20 +5335,20 @@ class NeuralNetAI(BaseAI):
             num_players_override,
         )
 
-    def _hex_encoder_for_weights(self, conv1_weight: Any, board_type: BoardType) -> Any:
+    def _hex_encoder_for_weights(self, conv1_weight: Any, board_type: BoardType, version: int | None) -> Any:
         """The encoder a hex network from memory was trained with. Never guesses."""
         from app.training.encoding import get_encoder_for_board_type
 
-        if getattr(self.config, "feature_version", None) is None:
+        if version is None:
             raise ValueError(
                 f"A {board_type.value} network from memory needs its feature version (AIConfig.feature_version): "
-                "the weights don't record which inputs they were trained with."
+                "before version 4, the weights don't record which inputs they were trained with."
             )
         channels = int(conv1_weight.shape[1])
         encoder = {40: "v2", 64: "v3"}.get(channels)
         if encoder is None:
             raise ValueError(f"No hex encoder makes the {channels} input channels of this network")
-        return get_encoder_for_board_type(board_type, encoder, self.feature_version)
+        return get_encoder_for_board_type(board_type, encoder, version)
 
     def _maybe_rebuild_model_to_match_checkpoint(
         self,

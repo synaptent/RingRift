@@ -22,7 +22,7 @@ from app.ai.feature_versions import (
     set_network_feature_version,
     weights_feature_version,
 )
-from app.ai.neural_net import NeuralNetAI, RingRiftCNN_v2, RingRiftCNN_v4, v5_heavy
+from app.ai.neural_net import HexNeuralNet_v3, NeuralNetAI, RingRiftCNN_v2, RingRiftCNN_v4, v5_heavy
 from app.ai.unified_loader import UnifiedModelLoader
 from app.models import AIConfig, BoardType
 from app.training import checkpointing, generate_data, model_factory, train_model_init
@@ -30,6 +30,7 @@ from app.training.checkpointing import AsyncCheckpointer, load_weights_only, sav
 from app.training.config import TrainConfig
 from app.training.data_loader import StreamingDataLoader, merge_data_files
 from app.training.encoder_registry import get_encoder_for_model
+from app.training.encoding import get_encoder_for_board_type
 from app.training.enhancements.checkpoint_averaging import CheckpointAverager, average_checkpoints
 from app.training.export_cache import merge_npz_files
 from app.training.game_gauntlet import create_neural_ai
@@ -281,6 +282,35 @@ def test_a_network_in_memory_is_refused_if_another_version_is_asked_for(monkeypa
     config = AIConfig(difficulty=5, nn_state_dict=small_network(4).state_dict(), feature_version=2)
     with pytest.raises(ValueError, match=MIX):
         NeuralNetAI(1, config, board_type=BoardType.SQUARE8)._ensure_model_initialized(BoardType.SQUARE8, 3)
+
+
+def hex_network(version):
+    network = HexNeuralNet_v3(board_size=9, num_players=3, num_res_blocks=1, num_filters=16)
+    set_network_feature_version(network, version)
+    return network
+
+
+@pytest.mark.parametrize("asked", [None, 4])
+def test_a_hex_network_in_memory_gets_the_inputs_of_version_4(monkeypatch, asked):
+    """Its weights say so, also when nobody passes the version on."""
+    monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
+    config = AIConfig(difficulty=5, nn_state_dict=hex_network(4).state_dict(), feature_version=asked)
+    ai = NeuralNetAI(1, config, board_type=BoardType.HEX8)
+    ai._ensure_model_initialized(BoardType.HEX8, 3)
+    assert ai.inputs_feature_version == ai.feature_version == 4
+    state = create_initial_state(BoardType.HEX8, num_players=3)
+    expected = get_encoder_for_board_type(BoardType.HEX8, "v3", 4).encode_state(state)
+    for found, part in zip(ai._extract_features(state), expected, strict=True):
+        np.testing.assert_array_equal(found, part)
+
+
+@pytest.mark.parametrize("recorded, asked, reason", [
+    (4, 2, MIX), (2, 4, MIX), (2, None, "needs its feature version"), (None, None, "needs its feature version")])
+def test_a_hex_network_in_memory_is_refused_without_its_own_version(monkeypatch, recorded, asked, reason):
+    monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
+    config = AIConfig(difficulty=5, nn_state_dict=hex_network(recorded).state_dict(), feature_version=asked)
+    with pytest.raises(ValueError, match=reason):
+        NeuralNetAI(1, config, board_type=BoardType.HEX8)._ensure_model_initialized(BoardType.HEX8, 3)
 
 
 @pytest.mark.parametrize("load_weights", [
