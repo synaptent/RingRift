@@ -794,6 +794,15 @@ Maximum concurrent syncs across cluster.
 
 Sync lock timeout in seconds.
 
+### `RINGRIFT_S3_ENABLED`
+
+| Property | Default | Description                      |
+| -------- | ------- | -------------------------------- |
+| Type     | `bool`  | Off (`1`, `true`, `yes` or `on`) |
+
+Lets P2P upload candidate models to S3: after a training, and at its start those that S3 doesn't
+have yet. While it is off, they stay on the computer that trained them, and the log says so.
+
 ### `RINGRIFT_S3_BUCKET`
 
 | Property | Default  | Description                |
