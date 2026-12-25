@@ -23,15 +23,18 @@ Usage:
 """
 from __future__ import annotations
 
-
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
 import os
+import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -281,8 +284,14 @@ def cleanup_corrupted_models(
                 if backup_dir:
                     backup_dir.mkdir(parents=True, exist_ok=True)
                     backup_path = backup_dir / path.name
-                    path.rename(backup_path)
-                    logger.info(f"  Moved to backup: {path.name}")
+                    if backup_path.exists():
+                        stem, suffix = path.stem, path.suffix
+                        idx = 1
+                        while (backup_dir / f"{stem}_{idx}{suffix}").exists():
+                            idx += 1
+                        backup_path = backup_dir / f"{stem}_{idx}{suffix}"
+                    shutil.move(str(path), str(backup_path))
+                    logger.info(f"  Moved to backup: {backup_path.name}")
                 else:
                     path.unlink()
                     logger.info(f"  Removed: {path.name}")
@@ -397,8 +406,13 @@ def validate_model_after_save(model_path: Path, expected_keys: list[str] | None 
         if checkpoint is None:
             return False
 
-        # Check expected keys if provided
-        if expected_keys and isinstance(checkpoint, dict):
+        # Check expected keys if provided — fail closed if checkpoint is not a dict
+        if expected_keys:
+            if not isinstance(checkpoint, dict):
+                logger.warning(
+                    f"Expected dict checkpoint for keys {expected_keys}, got {type(checkpoint).__name__}"
+                )
+                return False
             for key in expected_keys:
                 if key not in checkpoint:
                     logger.warning(f"Missing expected key '{key}' in checkpoint")
@@ -437,16 +451,18 @@ def safe_model_save(
     """
     import torch
 
-    save_path = Path(save_path)
-    temp_path = save_path.with_suffix('.pth.tmp')
+    save_path = Path(save_path).resolve()
+    save_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = save_path.with_name(
+        f".{save_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
 
     try:
-        # Save to temporary file
-        torch.save(checkpoint, temp_path)
-
-        # Ensure data is flushed to disk
-        # This is important for NFS and network filesystems
-        os.sync()
+        # Save to unique sibling temporary file and fsync only that file
+        with open(temp_path, "wb") as f:
+            torch.save(checkpoint, f)
+            f.flush()
+            os.fsync(f.fileno())
 
         # Validate if requested
         if validate and not validate_model_after_save(temp_path):
@@ -456,7 +472,7 @@ def safe_model_save(
             return False
 
         # Atomic move to final destination
-        temp_path.rename(save_path)
+        os.replace(temp_path, save_path)
 
         logger.debug(f"Successfully saved and validated: {save_path}")
         return True
@@ -464,7 +480,8 @@ def safe_model_save(
     except Exception as e:
         logger.error(f"Failed to save model {save_path}: {e}")
         if not backup_on_fail:
-            temp_path.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                temp_path.unlink(missing_ok=True)
         return False
 
 
@@ -487,30 +504,31 @@ def run_remote_validation(host: str, models_dir: str = "/root/ringrift/ai-servic
 
     import yaml
     with open(hosts_config_path) as f:
-        hosts = yaml.safe_load(f)
+        raw_hosts = yaml.safe_load(f) or {}
 
-    if host not in hosts:
+    hosts = raw_hosts.get("hosts", raw_hosts) if isinstance(raw_hosts, dict) else {}
+    if not isinstance(hosts, dict) or host not in hosts:
         logger.error(f"Unknown host: {host}")
         return None
 
     host_config = hosts[host]
-    ssh_host = host_config.get('ssh_host', host_config.get('host'))
+    ssh_host = host_config.get('ssh_host') or host_config.get('host') or host_config.get('tailscale_ip')
+    if not ssh_host:
+        logger.error(f"No SSH host address configured for {host}")
+        return None
+    ssh_user = host_config.get('ssh_user', 'root')
     ssh_port = host_config.get('ssh_port', 22)
 
-    # Build validation script to run remotely
-    remote_script = f'''
-import sys
-import json
+    # The script contains single quotes itself, so quote it and the folder for the remote shell
+    remote_script = """
+import sys, json
 from pathlib import Path
 
 sys.path.insert(0, '/root/ringrift/ai-service')
-
 results = []
-models_dir = Path("{models_dir}")
-
-for model_path in models_dir.glob("*.pth"):
-    result = {{"path": str(model_path), "size": model_path.stat().st_size}}
-
+models_dir = Path(sys.argv[1])
+for model_path in sorted(models_dir.glob("*.pth")):
+    result = {"path": str(model_path), "size": model_path.stat().st_size}
     if result["size"] == 0:
         result["valid"] = False
         result["error"] = "Zero-byte file"
@@ -525,17 +543,16 @@ for model_path in models_dir.glob("*.pth"):
         except Exception as e:
             result["valid"] = False
             result["error"] = str(e)[:100]
-
     results.append(result)
-
 print(json.dumps(results))
-'''
+"""
+    remote_cmd = f"python3 -c {shlex.quote(remote_script)} {shlex.quote(str(models_dir))}"
 
     try:
         cmd = [
             "ssh", "-o", "ConnectTimeout=30", "-p", str(ssh_port),
-            f"root@{ssh_host}",
-            f"python3 -c '{remote_script}'"
+            f"{ssh_user}@{ssh_host}",
+            remote_cmd,
         ]
 
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
@@ -544,8 +561,13 @@ print(json.dumps(results))
             logger.error(f"Remote validation failed: {result.stderr}")
             return None
 
+        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        if not lines:
+            logger.error(f"Remote validation produced empty output for {host}")
+            return None
+
         # Parse results
-        remote_results = json.loads(result.stdout.strip().split('\n')[-1])
+        remote_results = json.loads(lines[-1])
 
         report = ValidationReport()
         for r in remote_results:
@@ -590,8 +612,11 @@ def main():
     if args.host:
         logger.info(f"Running validation on remote host: {args.host}")
         report = run_remote_validation(args.host)
-        if report:
-            report.print_summary()
+        if report is None:
+            sys.exit(1)
+        report.print_summary()
+        if report.corrupted_models > 0:
+            sys.exit(1)
         return
 
     # Local validation
@@ -662,6 +687,7 @@ class ModelHygieneChecker:
         self.auto_cleanup = auto_cleanup
         self.log_only = log_only
         self.last_check_time = 0.0
+        self.checks_performed = 0
         self.corrupted_count = 0
         self.cleaned_count = 0
 
@@ -681,6 +707,7 @@ class ModelHygieneChecker:
             return {"skipped": True}
 
         self.last_check_time = current_time
+        self.checks_performed += 1
 
         # Run scan
         report = scan_models(self.models_dir, parallel=True, max_workers=2)
@@ -718,7 +745,7 @@ class ModelHygieneChecker:
         return {
             "total_corrupted_found": self.corrupted_count,
             "total_cleaned": self.cleaned_count,
-            "checks_performed": int(self.last_check_time > 0),
+            "checks_performed": self.checks_performed,
         }
 
 

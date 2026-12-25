@@ -1,0 +1,11 @@
+# Tests that fail on main, measured on GitHub's Ubuntu machines on 24 Dec 2026.
+#
+# scripts/run-python-unit-tests.sh leaves these out of the required "Python Unit
+# Tests" job, but still runs them and warns when one passes. To take a test off the
+# list, fix it and delete its line in the same pull request; the job then requires
+# it to pass. Please do not add a test here to get a pull request through.
+#
+# "random" after a test means that it sometimes passes, so no warning is given.
+
+# Written for planned code: app.distributed.registries does not exist.
+tests/unit/distributed/pending/test_registries.py

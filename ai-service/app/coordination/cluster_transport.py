@@ -1034,7 +1034,7 @@ class ClusterTransport:
                 )
                 form.add_field("path", relative_path)
 
-                async with session.post(url, headers=cluster_auth_headers(), data=form) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), data=form) as resp:
                     if resp.status == 404:
                         # Endpoint not implemented on remote
                         return TransportResult(
@@ -1154,7 +1154,7 @@ class ClusterTransport:
 
         try:
             timeout = aiohttp.ClientTimeout(total=self.operation_timeout)
-            async with aiohttp.ClientSession(timeout=timeout) as session, session.get(url, headers=cluster_auth_headers()) as resp:
+            async with aiohttp.ClientSession(timeout=timeout) as session, session.get(url, headers=cluster_auth_headers(url)) as resp:
                 if resp.status == 404:
                     return TransportResult(
                         success=False,

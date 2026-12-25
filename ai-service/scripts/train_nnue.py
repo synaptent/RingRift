@@ -69,6 +69,7 @@ from app.ai.nnue import (
     get_feature_dim,
     get_nnue_model_path,
     nnue_checkpoint_metadata,
+    without_spectral_norm,
 )
 from app.models import BoardType
 from app.training.distributed import (
@@ -254,10 +255,11 @@ def report_training_metrics(
         ]
 
         # Try to post to orchestrator
+        url = f"http://{orchestrator_host}:{orchestrator_port}/metrics/record"
         for metric in metrics:
             try:
                 resp = requests.post(
-                    f"http://{orchestrator_host}:{orchestrator_port}/metrics/record", headers=cluster_auth_headers(),
+                    url, headers=cluster_auth_headers(url),
                     json=metric,
                     timeout=2,
                 )
@@ -287,6 +289,20 @@ def parse_board_type(value: str) -> BoardType:
     if key not in mapping:
         raise ValueError(f"Unknown board type: {value}")
     return mapping[key]
+
+
+# Several of these spoil the training without any message, so --distributed
+# stops until they are fixed.
+DISTRIBUTED_FAULTS = """--distributed is turned off, because training on several GPUs has known faults.
+These spoil the training without any message:
+  - a single process goes through the data in the same order every epoch
+  - with --streaming, --balanced-sampling, --per or --hard-example-mining, every process trains on the same samples
+  - --transfer-freeze-epochs freezes nothing
+  - the reported training loss is the sum over the processes, not the mean
+These stop or hang it:
+  - every process asks for its own training slot, and only one is allowed
+  - --stochastic-depth, --auxiliary-targets, --knowledge-distill, --adaptive-batch
+Train without --distributed instead."""
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -445,7 +461,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--balanced-sampling",
         action="store_true",
-        help="Use phase-balanced sampling (25% early, 35% mid, 40% late game)",
+        help="Use phase-balanced sampling (25%% early, 35%% mid, 40%% late game)",
     )
     parser.add_argument(
         "--streaming",
@@ -616,7 +632,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--value-whitening",
         action="store_true",
-        help="Enable value head whitening for more stable training (+2-3% accuracy)",
+        help="Enable value head whitening for more stable training (+2-3%% accuracy)",
     )
     parser.add_argument(
         "--value-whitening-momentum",
@@ -627,7 +643,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--ema",
         action="store_true",
-        help="Enable Model EMA (Exponential Moving Average) for better generalization (+1-2% accuracy)",
+        help="Enable Model EMA (Exponential Moving Average) for better generalization (+1-2%% accuracy)",
     )
     parser.add_argument(
         "--ema-decay",
@@ -638,7 +654,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--stochastic-depth",
         action="store_true",
-        help="Enable stochastic depth regularization (+1-2% accuracy)",
+        help="Enable stochastic depth regularization (+1-2%% accuracy)",
     )
     parser.add_argument(
         "--stochastic-depth-prob",
@@ -649,12 +665,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--adaptive-warmup",
         action="store_true",
-        help="Use adaptive warmup based on dataset size (+3-5% stability)",
+        help="Use adaptive warmup based on dataset size (+3-5%% stability)",
     )
     parser.add_argument(
         "--hard-example-mining",
         action="store_true",
-        help="Enable hard example mining for focused training (+4-6% on difficult positions)",
+        help="Enable hard example mining for focused training (+4-6%% on difficult positions)",
     )
     parser.add_argument(
         "--hard-example-top-k",
@@ -677,7 +693,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--online-bootstrap",
         action="store_true",
-        help="Enable online bootstrapping with soft labels (+5-8% accuracy)",
+        help="Enable online bootstrapping with soft labels (+5-8%% accuracy)",
     )
     parser.add_argument(
         "--bootstrap-temperature",
@@ -768,7 +784,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--prefetch-gpu",
         action="store_true",
-        help="Enable GPU prefetching for improved throughput (+15-25%)",
+        help="Enable GPU prefetching for improved throughput (+15-25%%)",
     )
     parser.add_argument(
         "--use-attention",
@@ -840,7 +856,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--compression-ratio",
         type=float,
         default=0.1,
-        help="Gradient compression ratio (default: 0.1 = keep top 10%)",
+        help="Gradient compression ratio (default: 0.1 = keep top 10%%)",
     )
     parser.add_argument(
         "--quantized-eval",
@@ -924,7 +940,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--distributed",
         action="store_true",
-        help="Enable distributed training with DDP (launch with torchrun)",
+        help="Train on several GPUs. Turned off for now: stops with a list of known faults",
     )
     parser.add_argument(
         "--lr-scale",
@@ -1204,7 +1220,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # Add ramdrive storage options
     add_ramdrive_args(parser)
 
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.distributed:
+        parser.error(DISTRIBUTED_FAULTS)
+    return args
 
 
 def find_optimal_batch_size(
@@ -1436,12 +1455,17 @@ class ModelEMA:
     The EMA model often generalizes better than the final training model.
     Typical accuracy improvement: 1-2%.
 
+    The first updates use a smaller decay, (1 + n) / (10 + n) after n updates,
+    until it reaches ``decay``. A fixed 0.999 would leave 82% of the untrained
+    starting weights in the average after 200 steps, and 37% after 1,000.
+
     Reference: 'Averaging Weights Leads to Wider Optima' (UAI 2018)
     """
 
     def __init__(self, model: nn.Module, decay: float = 0.999, device: torch.device | None = None):
         self.decay = decay
         self.device = device
+        self.updates = 0
         self.shadow = {}
         self.backup = {}
 
@@ -1454,9 +1478,11 @@ class ModelEMA:
     @torch.no_grad()
     def update(self, model: nn.Module) -> None:
         """Update EMA weights after each training step."""
+        self.updates += 1
+        decay = min(self.decay, (1 + self.updates) / (10 + self.updates))
         for name, param in model.named_parameters():
             if param.requires_grad and name in self.shadow:
-                self.shadow[name].mul_(self.decay).add_(param.data, alpha=1 - self.decay)
+                self.shadow[name].mul_(decay).add_(param.data, alpha=1 - decay)
 
     def apply_shadow(self, model: nn.Module) -> None:
         """Apply EMA weights to model (for evaluation)."""
@@ -1475,6 +1501,39 @@ class ModelEMA:
     def get_shadow_model_state(self) -> dict[str, torch.Tensor]:
         """Get EMA weights as state dict."""
         return {k: v.clone() for k, v in self.shadow.items()}
+
+
+def companion_path(save_path: str, suffix: str) -> str:
+    """Name of a second file saved beside the network: net.pt and _ema give net_ema.pt.
+
+    Only the ending of the file name counts. Without .pt or .pth, .pt is added,
+    so that the result is never save_path itself.
+    """
+    root, ending = os.path.splitext(save_path)
+    return f"{root}{suffix}{ending}" if ending in (".pt", ".pth") else f"{save_path}{suffix}.pt"
+
+
+def exported_states(
+    model: nn.Module, model_ema: ModelEMA | None = None,
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor] | None]:
+    """The trained and the averaged weights, in the plain form players load."""
+    # Quantization-aware training adds helper entries that a plain network refuses.
+    state = {
+        key: value for key, value in model.state_dict().items()
+        if "fake_quant" not in key and "activation_post_process" not in key
+    }
+    if model_ema is None:
+        return without_spectral_norm(state), None
+    # Averaging runs on the multi-GPU wrapper, which prefixes every name.
+    averaged = {key.removeprefix("module."): value for key, value in model_ema.get_shadow_model_state().items()}
+    # Validation ran the averaged weights with the model's own buffers: the
+    # spectral-norm vectors and the batch-norm statistics.
+    return without_spectral_norm(state), without_spectral_norm({**state, **averaged})
+
+
+def transfer_source_name(name: str, source_state: dict[str, torch.Tensor]) -> str:
+    """Where a parameter is in a source file: spectral-norm models are saved plain."""
+    return name if name in source_state else name.removesuffix("_orig")
 
 
 # Training enhancements are imported from consolidated module for maintainability.
@@ -1600,25 +1659,18 @@ class Lookahead(optim.Optimizer):
         self._step_count = 0
         self.slow_weights = []
         for group in self.param_groups:
-            slow_group = []
-            for p in group['params']:
-                if p.requires_grad:
-                    slow_group.append(p.data.clone())
-            self.slow_weights.append(slow_group)
+            # One entry for every parameter: some may be frozen later, and released again.
+            self.slow_weights.append([p.data.clone() for p in group['params']])
 
     def step(self, closure=None):
         loss = self.optimizer.step(closure)
         self._step_count += 1
         if self._step_count % self.k == 0:
-            for group_idx, group in enumerate(self.param_groups):
-                slow_group = self.slow_weights[group_idx]
-                param_idx = 0
-                for p in group['params']:
+            for group, slow_group in zip(self.param_groups, self.slow_weights, strict=True):
+                for p, slow in zip(group['params'], slow_group, strict=True):
                     if p.requires_grad:
-                        slow = slow_group[param_idx]
                         slow.add_(p.data - slow, alpha=self.alpha)
                         p.data.copy_(slow)
-                        param_idx += 1
         return loss
 
     def state_dict(self):
@@ -3543,6 +3595,7 @@ class NNUETrainer:
         self.gradient_clipper = None  # AdaptiveGradientClipper
         self.noise_injector = None    # GradientNoiseInjector
         self.bootstrapper = None      # OnlineBootstrapper
+        self.model_ema = None         # ModelEMA, updated after every optimizer step
 
         # Choose optimizer: LARS for distributed large-batch, AdamW otherwise
         initial_lr = learning_rate if lr_schedule != "warmup_cosine" else 1e-7
@@ -3718,11 +3771,17 @@ class NNUETrainer:
                 if self.noise_injector is not None:
                     self.noise_injector.add_noise(self.model.parameters(), self.current_epoch)
 
+                stepped = True
                 if self.scaler is not None:
+                    scale = self.scaler.get_scale()
                     self.scaler.step(self.optimizer)
                     self.scaler.update()
+                    # The scaler skips a step with infinite gradients, and only then lowers its scale.
+                    stepped = self.scaler.get_scale() >= scale
                 else:
                     self.optimizer.step()
+                if stepped and self.model_ema is not None:
+                    self.model_ema.update(self.model)
                 self.optimizer.zero_grad()
 
             # Track unscaled loss for reporting
@@ -4229,8 +4288,9 @@ def train_nnue(
             transferred = 0
             skipped = 0
             for name, param in model.named_parameters():
-                if name in source_state:
-                    source_param = source_state[name]
+                source_name = transfer_source_name(name, source_state)
+                if source_name in source_state:
+                    source_param = source_state[source_name]
                     if param.shape == source_param.shape:
                         param.data.copy_(source_param)
                         transferred += 1
@@ -4351,7 +4411,7 @@ def train_nnue(
 
         # Move model to device and wrap with DDP
         model = model.to(device)
-        model = wrap_model_ddp(model, device_ids=[device.index] if device.index is not None else None)
+        model = wrap_model_ddp(model, device)
 
         # Replace sampler with DistributedSampler if not streaming
         if not streaming and train_sampler is None:
@@ -4421,6 +4481,7 @@ def train_nnue(
     model_ema = None
     if ema:
         model_ema = ModelEMA(model, decay=ema_decay, device=device)
+        trainer.model_ema = model_ema
         logger.info(f"Model EMA enabled (decay={ema_decay})")
 
     # Hard example mining for focused training
@@ -4649,10 +4710,9 @@ def train_nnue(
         trainer.gradient_accumulation = gradient_accumulation
         logger.info(f"Progressive accumulation: {gradient_accumulation} -> {base_accumulation} over {warmup_epochs} epochs")
 
-    # Cyclic LR setup - store initial LR for cycling
+    # Cyclic LR setup - keep the scheduled rates, without the waves
     if cyclic_lr:
-        for param_group in trainer.optimizer.param_groups:
-            param_group['initial_lr'] = param_group['lr']
+        scheduled_lrs = [param_group['lr'] for param_group in trainer.optimizer.param_groups]
         logger.info(f"Cyclic LR enabled: period={cyclic_lr_period} epochs")
 
     # Progressive validation setup
@@ -4695,14 +4755,9 @@ def train_nnue(
                 # Unfreeze all params
                 for param in model.parameters():
                     param.requires_grad = True
+                # The optimizer has held every parameter since before the freeze and skipped
+                # those without a gradient. A new one would lose the learning-rate schedule.
                 logger.info(f"Transfer learning: unfroze {len(transfer_frozen_params)} params at epoch {epoch + 1}")
-                # Reinitialize optimizer to include newly unfrozen params
-                initial_lr = learning_rate if trainer.lr_schedule != "warmup_cosine" else 1e-7
-                trainer.optimizer = optim.AdamW(
-                    model.parameters(),
-                    lr=initial_lr,
-                    weight_decay=weight_decay,
-                )
 
         # Enable QAT at the specified epoch
         if qat and not qat_enabled and epoch >= qat_start_epoch:
@@ -4739,13 +4794,6 @@ def train_nnue(
         elif progressive_accum and epoch == warmup_epochs:
             trainer.gradient_accumulation = base_accumulation
             logger.info(f"Progressive accumulation complete: now using {base_accumulation}")
-
-        # Cyclic LR: apply triangular modulation
-        if cyclic_lr and epoch >= warmup_epochs:
-            cycle_factor = get_cyclic_lr_factor(epoch, warmup_epochs, cyclic_lr_period)
-            for param_group in trainer.optimizer.param_groups:
-                base_lr = param_group.get('initial_lr', param_group['lr'])
-                param_group['lr'] = base_lr * cycle_factor
 
         # Dynamic batch scheduling: adjust batch size per epoch
         if batch_scheduler is not None:
@@ -4801,10 +4849,6 @@ def train_nnue(
                     logger.warning(f"Anomaly summary: {anomaly_summary['total_anomalies']} total, "
                                    f"types: {anomaly_summary.get('by_type', {})}")
 
-        # Update Model EMA after training epoch
-        if model_ema is not None:
-            model_ema.update(model)
-
         # Reduce train loss across all processes for distributed training
         if distributed:
             train_loss_tensor = torch.tensor(train_loss, device=device)
@@ -4826,7 +4870,16 @@ def train_nnue(
         if model_ema is not None:
             model_ema.restore(model)
 
+        # The scheduler works out the next rate from the current one, so it must not see the waves
+        if cyclic_lr:
+            for param_group, scheduled_lr in zip(trainer.optimizer.param_groups, scheduled_lrs, strict=True):
+                param_group['lr'] = scheduled_lr
         trainer.update_scheduler(val_loss)
+        if cyclic_lr:
+            scheduled_lrs = [param_group['lr'] for param_group in trainer.optimizer.param_groups]
+            cycle_factor = get_cyclic_lr_factor(epoch + 1, warmup_epochs, cyclic_lr_period)
+            for param_group in trainer.optimizer.param_groups:
+                param_group['lr'] *= cycle_factor
 
         # Update hard example mining errors
         if hard_miner is not None and (epoch + 1) % 2 == 0:  # Every 2 epochs
@@ -4918,14 +4971,11 @@ def train_nnue(
 
             # Save best model (only on main process for distributed training)
             if not distributed or is_main_process():
-                os.makedirs(os.path.dirname(save_path), exist_ok=True)
+                os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
                 # Get model state dict (unwrap DDP if needed)
-                if distributed and hasattr(model, 'module'):
-                    model_state = model.module.state_dict()
-                    arch_version = model.module.ARCHITECTURE_VERSION
-                else:
-                    model_state = model.state_dict()
-                    arch_version = model.ARCHITECTURE_VERSION
+                raw_model = model.module if distributed and hasattr(model, 'module') else model
+                model_state, ema_state = exported_states(raw_model, model_ema)
+                arch_version = raw_model.ARCHITECTURE_VERSION
 
                 checkpoint = {
                     "model_state_dict": model_state,
@@ -4939,7 +4989,7 @@ def train_nnue(
 
                 # Save EMA weights if available (often better for inference)
                 if model_ema is not None:
-                    checkpoint["ema_state_dict"] = model_ema.get_shadow_model_state()
+                    checkpoint["ema_state_dict"] = ema_state
 
                 # Save value whitening stats if available
                 if value_whitener is not None:
@@ -4950,9 +5000,9 @@ def train_nnue(
 
                 # Also save EMA model separately for direct deployment
                 if model_ema is not None:
-                    ema_path = save_path.replace('.pt', '_ema.pt').replace('.pth', '_ema.pth')
+                    ema_path = companion_path(save_path, "_ema")
                     ema_checkpoint = {
-                        "model_state_dict": model_ema.get_shadow_model_state(),
+                        "model_state_dict": ema_state,
                         "hidden_dim": hidden_dim,
                         "num_hidden_layers": num_hidden_layers,
                         "epoch": epoch + 1,
@@ -4994,9 +5044,7 @@ def train_nnue(
             quantized_model = convert_qat_model(raw_model)
 
             # Save quantized model
-            qat_model_path = save_path.replace('.pt', '_qat_int8.pt').replace('.pth', '_qat_int8.pth')
-            if qat_model_path == save_path:
-                qat_model_path = save_path + '_qat_int8.pt'
+            qat_model_path = companion_path(save_path, "_qat_int8")
 
             checkpoint = {
                 "model_state_dict": quantized_model.state_dict(),
@@ -5096,7 +5144,7 @@ def train_nnue(
         pruned_model, prune_stats = pruner.prune_model(model)
 
         # Save pruned model
-        pruned_path = save_path.replace(".pt", "_pruned.pt")
+        pruned_path = companion_path(save_path, "_pruned")
         torch.save({
             "state_dict": pruned_model.state_dict(),
             "feature_dim": get_feature_dim(board_type),
@@ -5268,7 +5316,7 @@ def main(argv: list[str] | None = None) -> int:
 
     model_id = args.model_id or f"nnue_{board_type.value}_{args.num_players}p"
     save_path = args.save_path or str(get_nnue_model_path(board_type, args.num_players))
-    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
 
     # Count available samples (unless demo mode)
     if not args.demo and db_paths:

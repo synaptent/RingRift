@@ -1,5 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import type { GameState } from '../../shared/types/game';
+import type { SerializedGameState } from '../../shared/engine/contracts/serialization';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import { saveCurrentGameState, exportScenarioToFile } from '../sandbox/statePersistence';
 import { Dialog } from './ui/Dialog';
@@ -10,15 +11,27 @@ export interface SaveStateDialogProps {
   isOpen: boolean;
   onClose: () => void;
   gameState: GameState | null;
+  /** The position before the first move, read when the game is saved. */
+  getOpening?: (() => SerializedGameState | null) | undefined;
   onSaved?: (scenario: LoadableScenario) => void;
 }
 
-export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
-  isOpen,
+export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({ isOpen, ...props }) =>
+  isOpen ? <SaveStateForm {...props} /> : null;
+
+function SaveStateForm({
   onClose,
   gameState,
+  getOpening,
   onSaved,
-}) => {
+}: Omit<SaveStateDialogProps, 'isOpen'>) {
+  // The host supplies a snapshot per revision. AI turns can continue while
+  // the player names a position or makes space to retry a local save.
+  // Its opening is read from the same game, even if the board has closed since.
+  const [{ position, readOpening }, setKept] = useState({
+    position: gameState,
+    readOpening: getOpening,
+  });
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [exportToFile, setExportToFile] = useState(false);
@@ -28,20 +41,20 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
 
   const [pendingExport, setPendingExport] = useState<LoadableScenario | null>(null);
 
-  useEffect(() => {
-    if (!isOpen) {
+  if (!pendingExport && gameState && gameState.id !== position?.id) {
+    setKept({ position: gameState, readOpening: getOpening });
+    setError(null);
+    if (position) {
       setName('');
       setDescription('');
       setExportToFile(false);
-      setError(null);
-      setPendingExport(null);
     }
-  }, [isOpen]);
+  }
 
   const handleSave = () => {
     let scenario = pendingExport;
     if (!scenario) {
-      if (!gameState) {
+      if (!position) {
         setError('No game state available to save');
         return;
       }
@@ -53,9 +66,10 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
       setSaving(true);
       setError(null);
       try {
-        scenario = saveCurrentGameState(gameState, {
+        scenario = saveCurrentGameState(position, {
           name: name.trim(),
           description: description.trim() || undefined,
+          opening: readOpening?.(),
         });
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to save game state');
@@ -86,11 +100,9 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
     handleSave();
   };
 
-  if (!isOpen) return null;
-
   return (
     <Dialog
-      isOpen={isOpen}
+      isOpen
       onClose={onClose}
       labelledBy="save-state-title"
       initialFocusRef={nameInputRef}
@@ -100,6 +112,11 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
       <h2 id="save-state-title" className="text-xl font-bold text-ink mb-4">
         Save Game State
       </h2>
+      {position && !pendingExport && (
+        <p className="mb-4 text-sm text-slate-300">
+          This saves the game as it was when you opened this window.
+        </p>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
@@ -157,6 +174,6 @@ export const SaveStateDialog: React.FC<SaveStateDialogProps> = ({
       </form>
     </Dialog>
   );
-};
+}
 
 export default SaveStateDialog;

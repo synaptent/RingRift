@@ -19,6 +19,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from app.ai.neural_net.square_architectures import RingRiftCNN_v2
 from app.ai.unified_loader import (
     InferredModelConfig,
     ModelArchitecture,
@@ -92,7 +93,7 @@ class TestCorruptedFileHandling:
             temp_path.unlink()
 
     def test_partially_corrupted_state_dict_non_strict_mode(self):
-        """Partially corrupted state_dict should partially load in non-strict mode."""
+        """An incomplete file loads only when random weights are allowed."""
         partial_state = {
             "conv1.weight": torch.randn(96, 56, 3, 3),
             "res_blocks.0.conv1.weight": torch.randn(96, 96, 3, 3),
@@ -104,8 +105,9 @@ class TestCorruptedFileHandling:
 
         try:
             loader = UnifiedModelLoader(device="cpu")
-            # Non-strict mode should allow partial loading
-            loaded = loader.load(temp_path, board_type=BoardType.SQUARE8, strict=False)
+            with pytest.raises(RuntimeError, match=r"lacks .* weights"):
+                loader.load(temp_path, board_type=BoardType.SQUARE8, strict=False)
+            loaded = loader.load(temp_path, board_type=BoardType.SQUARE8, strict=False, allow_fresh=True)
             assert loaded.model is not None
         finally:
             temp_path.unlink()
@@ -214,7 +216,7 @@ class TestIncompatibleBoardTypeLoading:
 
         try:
             loader = UnifiedModelLoader(device="cpu")
-            loaded = loader.load(temp_path, board_type=BoardType.SQUARE8, strict=False)
+            loaded = loader.load(temp_path, board_type=BoardType.SQUARE8, strict=False, allow_fresh=True)
 
             # Config should be inferred from checkpoint (HEX8), not override
             # The loader respects the checkpoint's architecture
@@ -261,7 +263,7 @@ class TestIncompatibleBoardTypeLoading:
         try:
             loader = UnifiedModelLoader(device="cpu")
             # Should load but warn about mismatch
-            loaded = loader.load(temp_path, board_type=BoardType.SQUARE8, strict=False)
+            loaded = loader.load(temp_path, board_type=BoardType.SQUARE8, strict=False, allow_fresh=True)
             assert loaded.model is not None
             # Policy size will be mismatched
             assert loaded.config.policy_size == 59000
@@ -588,17 +590,19 @@ class TestConfigInference:
         assert config.is_lite_variant is False
 
 
+def _complete_weights():
+    """All weights of a CNN_V2 network; an incomplete one is not cached."""
+    return RingRiftCNN_v2(
+        board_size=8, in_channels=14, global_features=20, num_res_blocks=1, num_filters=96, policy_size=7000, num_players=2
+    ).state_dict()
+
+
 class TestCachingBehavior:
     """Tests for model caching functionality."""
 
     def test_cache_hit_returns_same_model(self):
         """Second load of same path should hit cache."""
-        state = {
-            "conv1.weight": torch.randn(96, 56, 3, 3),
-            "res_blocks.0.conv1.weight": torch.randn(96, 96, 3, 3),
-            "policy_fc2.weight": torch.randn(7000, 384),
-            "value_fc2.weight": torch.randn(2, 128),
-        }
+        state = _complete_weights()
 
         with tempfile.NamedTemporaryFile(suffix=".pth", delete=False) as f:
             temp_path = Path(f.name)
@@ -617,12 +621,7 @@ class TestCachingBehavior:
 
     def test_cache_disabled_loads_fresh(self):
         """With cache disabled, should load fresh each time."""
-        state = {
-            "conv1.weight": torch.randn(96, 56, 3, 3),
-            "res_blocks.0.conv1.weight": torch.randn(96, 96, 3, 3),
-            "policy_fc2.weight": torch.randn(7000, 384),
-            "value_fc2.weight": torch.randn(2, 128),
-        }
+        state = _complete_weights()
 
         with tempfile.NamedTemporaryFile(suffix=".pth", delete=False) as f:
             temp_path = Path(f.name)
@@ -645,12 +644,7 @@ class TestCachingBehavior:
         # Create 3 temporary checkpoints
         paths = []
         for i in range(3):
-            state = {
-                "conv1.weight": torch.randn(96, 56, 3, 3),
-                "res_blocks.0.conv1.weight": torch.randn(96, 96, 3, 3),
-                "policy_fc2.weight": torch.randn(7000, 384),
-                "value_fc2.weight": torch.randn(2, 128),
-            }
+            state = _complete_weights()
             f = tempfile.NamedTemporaryFile(suffix=f"_{i}.pth", delete=False)
             paths.append(Path(f.name))
             torch.save({"model_state_dict": state}, f.name)
@@ -671,12 +665,7 @@ class TestCachingBehavior:
 
     def test_clear_cache(self):
         """clear_cache should empty the cache and free memory."""
-        state = {
-            "conv1.weight": torch.randn(96, 56, 3, 3),
-            "res_blocks.0.conv1.weight": torch.randn(96, 96, 3, 3),
-            "policy_fc2.weight": torch.randn(7000, 384),
-            "value_fc2.weight": torch.randn(2, 128),
-        }
+        state = _complete_weights()
 
         with tempfile.NamedTemporaryFile(suffix=".pth", delete=False) as f:
             temp_path = Path(f.name)
@@ -699,12 +688,7 @@ class TestUnifiedLoaderHardeningRegressions:
     def test_cache_hit_still_enforces_expected_architecture(self, tmp_path):
         from app.ai.unified_loader import ArchitectureMismatchError
 
-        state = {
-            "conv1.weight": torch.randn(96, 56, 3, 3),
-            "res_blocks.0.conv1.weight": torch.randn(96, 96, 3, 3),
-            "policy_fc2.weight": torch.randn(7000, 384),
-            "value_fc2.weight": torch.randn(2, 128),
-        }
+        state = _complete_weights()
         ckpt = tmp_path / "cached_v2.pth"
         torch.save({"model_state_dict": state}, ckpt)
 
@@ -724,12 +708,7 @@ class TestUnifiedLoaderHardeningRegressions:
             UnifiedModelLoader.clear_cache()
 
     def test_max_cache_size_zero_does_not_raise_stop_iteration(self, tmp_path):
-        state = {
-            "conv1.weight": torch.randn(96, 56, 3, 3),
-            "res_blocks.0.conv1.weight": torch.randn(96, 96, 3, 3),
-            "policy_fc2.weight": torch.randn(7000, 384),
-            "value_fc2.weight": torch.randn(2, 128),
-        }
+        state = _complete_weights()
         ckpt = tmp_path / "zero_cache.pth"
         torch.save({"model_state_dict": state}, ckpt)
 

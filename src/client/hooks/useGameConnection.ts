@@ -13,8 +13,9 @@
  * - Easy to mock for testing components
  */
 
-import { useMemo, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useGame, ConnectionStatus, DisconnectedPlayer } from '../contexts/GameContext';
+import { isServerQuiet, SERVER_QUIET_AFTER_MS } from '../utils/serverQuiet';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -69,11 +70,8 @@ export interface GameConnectionState extends ConnectionHealth, ConnectionActions
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Constants
+// Connection health
 // ═══════════════════════════════════════════════════════════════════════════
-
-/** Heartbeat staleness threshold in milliseconds */
-const HEARTBEAT_STALE_THRESHOLD_MS = 8000;
 
 function computeConnectionHealth(
   connectionStatus: ConnectionStatus,
@@ -84,10 +82,7 @@ function computeConnectionHealth(
     lastHeartbeatAt !== null && Number.isFinite(lastHeartbeatAt)
       ? Math.max(0, now - lastHeartbeatAt)
       : null;
-  const isStale =
-    timeSinceHeartbeat !== null &&
-    timeSinceHeartbeat > HEARTBEAT_STALE_THRESHOLD_MS &&
-    connectionStatus === 'connected';
+  const isStale = isServerQuiet(connectionStatus, lastHeartbeatAt, now);
 
   const isHealthy = connectionStatus === 'connected' && !isStale;
   const isDisconnected = connectionStatus === 'disconnected';
@@ -129,6 +124,27 @@ function computeConnectionHealth(
   };
 }
 
+/** Works the health out again when a check falls due, so a warning needs no click. */
+function useConnectionHealth(): ConnectionHealth {
+  const { connectionStatus, lastHeartbeatAt } = useGame();
+  const [checkedAt, setCheckedAt] = useState(0);
+  const health = useMemo(
+    () => computeConnectionHealth(connectionStatus, lastHeartbeatAt),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- checkedAt is the passing of time
+    [connectionStatus, lastHeartbeatAt, checkedAt]
+  );
+
+  const waiting = connectionStatus === 'connected' && !health.isStale;
+  useEffect(() => {
+    if (!waiting || lastHeartbeatAt === null || !Number.isFinite(lastHeartbeatAt)) return;
+    const due = lastHeartbeatAt + SERVER_QUIET_AFTER_MS - Date.now();
+    const timer = window.setTimeout(() => setCheckedAt(Date.now()), Math.max(0, due) + 50);
+    return () => window.clearTimeout(timer);
+  }, [waiting, lastHeartbeatAt]);
+
+  return health;
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Hook Implementation
 // ═══════════════════════════════════════════════════════════════════════════
@@ -162,7 +178,6 @@ function computeConnectionHealth(
 export function useGameConnection(): GameConnectionState {
   const {
     gameId,
-    connectionStatus,
     lastHeartbeatAt,
     error,
     isConnecting: _isConnecting,
@@ -172,11 +187,7 @@ export function useGameConnection(): GameConnectionState {
     gameEndedByAbandonment,
   } = useGame();
 
-  // Derive connection health
-  const connectionHealth = useMemo(
-    (): ConnectionHealth => computeConnectionHealth(connectionStatus, lastHeartbeatAt),
-    [connectionStatus, lastHeartbeatAt]
-  );
+  const connectionHealth = useConnectionHealth();
 
   // Stable action references
   const stableConnectToGame = useCallback(
@@ -221,12 +232,7 @@ export function useGameConnection(): GameConnectionState {
  * ```
  */
 export function useConnectionStatus(): ConnectionHealth {
-  const { connectionStatus, lastHeartbeatAt } = useGame();
-
-  return useMemo(
-    (): ConnectionHealth => computeConnectionHealth(connectionStatus, lastHeartbeatAt),
-    [connectionStatus, lastHeartbeatAt]
-  );
+  return useConnectionHealth();
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -246,10 +252,5 @@ export function useConnectionStatus(): ConnectionHealth {
  * ```
  */
 export function useIsConnected(): boolean {
-  const { connectionStatus, lastHeartbeatAt } = useGame();
-
-  return useMemo(
-    () => computeConnectionHealth(connectionStatus, lastHeartbeatAt).isHealthy,
-    [connectionStatus, lastHeartbeatAt]
-  );
+  return useConnectionHealth().isHealthy;
 }

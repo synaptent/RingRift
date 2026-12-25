@@ -3,18 +3,14 @@
 Elo Database Synchronization Service
 
 Keeps unified_elo.db synchronized across all cluster nodes.
-Multi-transport support: Tailscale (preferred), aria2 (parallel), HTTP fallback.
+Matches and databases travel by HTTP.
 
 Architecture:
 - The coordinator (configured in distributed_hosts.yaml) is the authoritative Elo source
 - Each node runs this script as a daemon to push new matches
-- Coordinator merges and recalculates Elo ratings
-- Updated database is distributed back to all nodes via multi-transport
-
-Transport Priority:
-1. Tailscale direct (fastest for mesh network)
-2. aria2 parallel download (for large dbs, multiple sources)
-3. HTTP direct (fallback)
+- Coordinator adds the new matches and rates each one
+- A node that pulls adds the coordinator's matches and takes over its ratings. Its own
+  newer matches stay, and are rated on top
 
 Usage:
     # Run as sync daemon (worker mode) - auto-discovers coordinator:
@@ -46,10 +42,9 @@ import argparse
 import asyncio
 import hashlib
 import json
+import logging
 import os
-import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import threading
@@ -67,15 +62,13 @@ sys.path.insert(0, str(ROOT))
 
 from app.config.cluster_auth import load_cluster_auth_token
 from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
-from app.config.thresholds import ELO_K_FACTOR, INITIAL_ELO_RATING, get_pinned_baseline_rating
-from app.distributed.aria2_transport import aria2_input_entry, data_server_headers
-from app.training.elo_algorithms import compute_elo_update, pairwise_base_k, pairwise_results
-from app.training.elo_match_layout import (
-    insert_new_matches,
-    iso_timestamp,
-    normalize_match,
-    table_columns,
-)
+from app.distributed.aria2_transport import data_server_headers
+from app.training.elo_aliases import resolve_participant_alias
+from app.training.elo_match_layout import iso_timestamp, normalize_match, table_columns
+from app.training.elo_merge import merge_matches, take_in_database
+from app.training.elo_rebuild import copy_database
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_DB_PATH = ROOT / "data" / "unified_elo.db"
 SYNC_STATE_FILE = ROOT / "data" / "elo_sync_state.json"
@@ -88,85 +81,10 @@ DEFAULT_PORT = 8766
 # Transport timeouts
 TAILSCALE_TIMEOUT = 10
 HTTP_TIMEOUT = 30
-ARIA2_TIMEOUT = 120
 
 # A match is stamped a little before it is saved, so each push looks back this
 # far past the previous one. Matches sent twice are dropped by their id.
 SYNC_OVERLAP_SEC = 60
-
-
-# ============================================
-# Safe Database Operations (WAL-aware)
-# ============================================
-
-def safe_replace_wal_database(source_path: Path, dest_path: Path, backup: bool = True) -> bool:
-    """Safely replace a WAL-mode SQLite database.
-
-    SQLite WAL mode uses 3 files: .db, .db-wal, .db-shm
-    All must be handled together to prevent corruption.
-
-    Args:
-        source_path: Path to source database file
-        dest_path: Path to destination database file
-        backup: Whether to create a backup of existing destination
-
-    Returns:
-        True if replacement succeeded, False otherwise
-    """
-    wal_path = Path(str(dest_path) + '-wal')
-    shm_path = Path(str(dest_path) + '-shm')
-
-    try:
-        # Create backup if requested
-        if backup and dest_path.exists():
-            backup_path = Path(str(dest_path) + '.backup')
-            shutil.copy(dest_path, backup_path)
-
-        # Delete stale WAL/SHM files BEFORE replacing main DB
-        if wal_path.exists():
-            wal_path.unlink()
-        if shm_path.exists():
-            shm_path.unlink()
-
-        # Replace main DB atomically when possible
-        if source_path != dest_path:
-            os.replace(source_path, dest_path)
-
-        # Verify integrity
-        conn = sqlite3.connect(str(dest_path))
-        result = conn.execute("PRAGMA integrity_check").fetchone()[0]
-        conn.close()
-
-        if result != "ok":
-            print(f"Warning: Database integrity check returned: {result}")
-            return False
-
-        return True
-
-    except Exception as e:
-        print(f"Error replacing database: {e}")
-        return False
-
-
-def checkpoint_wal_database(db_path: Path) -> bool:
-    """Checkpoint WAL to ensure all data is in main database file.
-
-    This should be called before copying/syncing a WAL-mode database.
-
-    Args:
-        db_path: Path to database file
-
-    Returns:
-        True if checkpoint succeeded, False otherwise
-    """
-    try:
-        conn = sqlite3.connect(str(db_path))
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.close()
-        return True
-    except Exception as e:
-        print(f"Warning: WAL checkpoint failed: {e}")
-        return False
 
 
 # ============================================
@@ -348,99 +266,6 @@ def check_node_reachable(ip: str, port: int = DEFAULT_PORT, timeout: int = 5) ->
         return False
 
 
-# ============================================
-# Multi-Transport Support
-# ============================================
-
-def check_aria2_available() -> bool:
-    """Check if aria2c is available for parallel downloads."""
-    return shutil.which("aria2c") is not None
-
-
-def pull_with_aria2(sources: list[str], output_path: Path, timeout: int = ARIA2_TIMEOUT) -> bool:
-    """Pull database using aria2 with multiple sources for parallel download."""
-    if not sources:
-        return False
-
-    # Create temp file for download
-    temp_dir = Path(tempfile.mkdtemp())
-    temp_file = temp_dir / "unified_elo.db"
-
-    cmd = [
-        "aria2c",
-        "--max-connection-per-server=16",
-        "--split=4",
-        "--min-split-size=1M",
-        f"--timeout={timeout}",
-        "--connect-timeout=10",
-        "--max-tries=3",
-        "--auto-file-renaming=false",
-        "--allow-overwrite=true",
-        "--quiet=true",
-        # The token goes through standard input, not the process list
-        "--input-file=-",
-    ]
-
-    try:
-        entry = aria2_input_entry(
-            sources, temp_file.name, directory=temp_dir, headers=data_server_headers(*sources)
-        )
-        result = subprocess.run(
-            cmd, input=entry, capture_output=True, text=True, timeout=timeout + 30
-        )
-
-        if result.returncode == 0 and temp_file.exists():
-            # Verify the database
-            conn = sqlite3.connect(str(temp_file))
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM match_history")
-            count = cursor.fetchone()[0]
-            conn.close()
-
-            if count > 0:
-                shutil.copy(temp_file, output_path)
-                shutil.rmtree(temp_dir, ignore_errors=True)
-                return True
-
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        return False
-
-    except Exception as e:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        print(f"aria2 download failed: {e}")
-        return False
-
-
-def get_node_db_url(ip: str, port: int = DEFAULT_PORT) -> str:
-    """Get URL for a node's Elo database."""
-    return f"http://{ip}:{port}/db"
-
-
-def discover_available_sources(timeout: int = 5) -> list[str]:
-    """Discover all available Elo database sources in the cluster."""
-    targets = get_all_sync_targets()
-    available = []
-
-    def check_source(target):
-        ip = target['ip']
-        port = target['port']
-        if check_node_reachable(ip, port, timeout):
-            return get_node_db_url(ip, port)
-        return None
-
-    with ThreadPoolExecutor(max_workers=10) as executor:
-        futures = {executor.submit(check_source, t): t for t in targets}
-        for future in as_completed(futures, timeout=timeout + 5):
-            try:
-                url = future.result()
-                if url:
-                    available.append(url)
-            except (ConnectionError, TimeoutError, RuntimeError):
-                pass
-
-    return available
-
-
 def get_db_hash(db_path: Path) -> str:
     """Get hash of match_history for change detection."""
     conn = sqlite3.connect(db_path)
@@ -484,138 +309,18 @@ def save_sync_timestamp(ts: float):
         json.dump(state, f)
 
 
-def get_pairings(match: dict[str, Any]) -> list[tuple[str, str, str | None]]:
-    """Get the (player, player, winner) results to rate for a normalized match.
-
-    EloService only stores pairs. A match of 3 or 4 that EloDatabase stored whole
-    is split by its rankings, as EloServiceFacade does before it saves one.
-    """
-    names, winner = json.loads(match['participant_ids']), match['winner']
-    if len(names) == 2:
-        return [(match['participant_a'], match['participant_b'], winner)]
-    rankings = match.get('rankings')
-    if isinstance(rankings, str):
-        rankings = json.loads(rankings)
-    if rankings:
-        return pairwise_results(names, rankings)
-    if winner in names:
-        # The others lost to the winner, but nothing says how they did against each other
-        return [(winner, name, winner) for name in names if name != winner]
-    return pairwise_results(names, [0] * len(names))
-
-
 def resolve_alias(cursor: sqlite3.Cursor, participant_id: str) -> str:
     """Follow EloService's participant_aliases to the primary id of the same model."""
-    seen = {participant_id}
-    while True:
-        row = cursor.execute(
-            "SELECT primary_participant_id FROM participant_aliases"
-            " WHERE alias_participant_id = ? LIMIT 1", (participant_id,)
-        ).fetchone()
-        if not row or row[0] in seen:
-            return participant_id
-        participant_id = row[0]
-        seen.add(participant_id)
+    return resolve_participant_alias(cursor, participant_id)
 
 
-def start_rating(
-    cursor: sqlite3.Cursor, participant_id: str, board_type: str, num_players: int, has_aliases: bool
-) -> tuple[float, int]:
-    """Get the rating and game count a player starts a match with, as EloService.get_rating() does.
-
-    Adds the player to elo_ratings if needed.
-    """
-    pinned = get_pinned_baseline_rating(participant_id)
-    source = participant_id
-    if has_aliases and pinned is None:
-        source = resolve_alias(cursor, participant_id)
-    stats = cursor.execute("""
-        SELECT rating, games_played, wins, losses, draws FROM elo_ratings
-        WHERE participant_id = ? AND board_type = ? AND num_players = ?
-    """, (source, board_type, num_players)).fetchone() or (INITIAL_ELO_RATING, 0, 0, 0, 0)
-    rating = stats[0] if pinned is None else float(pinned)
-    cursor.execute("""
-        INSERT OR IGNORE INTO elo_ratings
-        (participant_id, board_type, num_players, rating, games_played, wins, losses, draws)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (participant_id, board_type, num_players, rating, *stats[1:]))
-    return rating, stats[1]
-
-
-def merge_matches_into_db(db_path: Path, new_matches: list[dict]):
-    """Merge new matches into database and update Elo ratings.
-
-    The ratings come out as if EloService had recorded the same matches in the
-    same order. Ratings that no new match touches stay as they are.
-
-    The matches and the database can each have either match_history layout.
-    Matches that the database already has are skipped.
-
-    Uses explicit transaction to ensure atomicity - if anything fails,
-    the entire batch is rolled back to prevent database corruption.
-    """
-    if not new_matches:
-        return 0
-
-    conn = sqlite3.connect(db_path)
-    conn.isolation_level = None  # Manual transaction control
-    cursor = conn.cursor()
-    inserted = 0
-
+def merge_matches_into_db(db_path: Path, new_matches: list[dict]) -> int:
+    """Add the matches that the database lacks, rate them, and return how many were added."""
     try:
-        cursor.execute("BEGIN IMMEDIATE")  # Lock DB for writes
-
-        rating_columns = table_columns(cursor, 'elo_ratings')
-        has_aliases = bool(table_columns(cursor, 'participant_aliases'))
-
-        for match in insert_new_matches(cursor, new_matches):
-            # Update Elo ratings with the same arithmetic as EloService.record_match()
-            board_type = match['board_type']
-            num_players = match['num_players']
-            for p_a, p_b, winner in get_pairings(match):
-                rating_a, games_a = start_rating(cursor, p_a, board_type, num_players, has_aliases)
-                rating_b, games_b = start_rating(cursor, p_b, board_type, num_players, has_aliases)
-                update = compute_elo_update(
-                    participant_a=p_a,
-                    participant_b=p_b,
-                    winner=winner,
-                    rating_a=rating_a,
-                    rating_b=rating_b,
-                    games_a=games_a,
-                    games_b=games_b,
-                    base_k=pairwise_base_k(float(ELO_K_FACTOR), num_players),
-                    get_pinned_baseline_rating_fn=get_pinned_baseline_rating,
-                )
-                for pid, new_elo, score in [(p_a, update.new_rating_a, update.score_a),
-                                            (p_b, update.new_rating_b, update.score_b)]:
-                    key = (pid, board_type, num_players)
-                    cursor.execute("""
-                        UPDATE elo_ratings SET
-                            rating = ?,
-                            games_played = games_played + 1,
-                            wins = wins + ?,
-                            losses = losses + ?,
-                            draws = draws + ?,
-                            last_update = ?
-                        WHERE participant_id = ? AND board_type = ? AND num_players = ?
-                    """, (new_elo, score == 1.0, score == 0.0, score == 0.5, time.time(), *key))
-                    if 'peak_rating' in rating_columns:
-                        cursor.execute("""
-                            UPDATE elo_ratings SET peak_rating = MAX(COALESCE(peak_rating, rating), rating)
-                            WHERE participant_id = ? AND board_type = ? AND num_players = ?
-                        """, key)
-
-            inserted += 1
-
-        cursor.execute("COMMIT")
+        return merge_matches(db_path, new_matches)[0]
     except Exception as e:
-        cursor.execute("ROLLBACK")
         print(f"Error merging matches, rolled back: {e}")
         raise
-    finally:
-        conn.close()
-
-    return inserted
 
 
 def push_to_coordinator(coordinator: str, db_path: Path, port: int = 8766):
@@ -642,64 +347,49 @@ def push_to_coordinator(coordinator: str, db_path: Path, port: int = 8766):
         print(f"Push failed: {e}")
 
 
-def pull_from_coordinator(coordinator: str, db_path: Path, port: int = DEFAULT_PORT, use_aria2: bool = True):
-    """Pull latest database from coordinator with multi-transport support.
+def pull_from_coordinator(coordinator: str, db_path: Path, port: int = DEFAULT_PORT):
+    """Take over the coordinator's ratings and matches, as a push from there does.
 
-    Transport priority:
-    1. aria2 with multiple sources (if available and use_aria2=True)
-    2. Direct HTTP from coordinator
+    Matches that the coordinator does not have yet stay, and are rated on top. The
+    database from before is saved as *.backup. It is only downloaded from the
+    coordinator, because the databases of other nodes differ from it.
     """
-    # Try aria2 first if available
-    if use_aria2 and check_aria2_available():
-        print("Discovering available Elo sources...")
-        sources = discover_available_sources()
-
-        # Ensure coordinator is in sources (prioritize it)
-        coordinator_url = get_node_db_url(coordinator, port)
-        if coordinator_url not in sources:
-            sources.insert(0, coordinator_url)
-        elif sources[0] != coordinator_url:
-            sources.remove(coordinator_url)
-            sources.insert(0, coordinator_url)
-
-        if len(sources) >= 2:
-            print(f"Using aria2 with {len(sources)} sources for parallel download")
-            if pull_with_aria2(sources, db_path):
-                conn = sqlite3.connect(str(db_path))
-                cursor = conn.cursor()
-                cursor.execute("SELECT COUNT(*) FROM match_history")
-                count = cursor.fetchone()[0]
-                conn.close()
-                print(f"Pulled database with {count} matches via aria2")
-                save_sync_timestamp(time.time())
-                return
-            else:
-                print("aria2 failed, falling back to direct HTTP")
-
-    # Fallback: direct HTTP
-    url = f"http://{coordinator}:{port}/db"
-
+    started = time.time()
+    received = None
     try:
-        with urllib.request.urlopen(cluster_request(url), timeout=HTTP_TIMEOUT) as response:
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.db') as f:
-                f.write(response.read())
-                temp_path = f.name
-
-        # Verify the downloaded database
-        conn = sqlite3.connect(temp_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM match_history")
-        count = cursor.fetchone()[0]
-        conn.close()
-
-        if not safe_replace_wal_database(Path(temp_path), db_path, backup=True):
-            print("Warning: Database replacement failed integrity checks.")
-
-        print(f"Pulled database with {count} matches from {coordinator}")
-        save_sync_timestamp(time.time())
-
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        # Beside the database, because it becomes the database if there is none yet
+        with (
+            urllib.request.urlopen(
+                cluster_request(f"http://{coordinator}:{port}/db"), timeout=HTTP_TIMEOUT
+            ) as response,
+            tempfile.NamedTemporaryFile(
+                dir=db_path.parent, prefix=f"{db_path.name}.", suffix=".incoming", delete=False
+            ) as file,
+        ):
+            received = Path(file.name)
+            file.write(response.read())
+        if db_path.exists():
+            copy_database(db_path, Path(f"{db_path}.backup"))
+        result = take_in_database(db_path, received)
     except Exception as e:
-        print(f"Pull failed: {e}")
+        print(f"Pull failed, so {db_path} was not changed: {e}")
+        return
+    finally:
+        if received is not None:
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                Path(f"{received}{suffix}").unlink(missing_ok=True)
+
+    print(f"Pulled {result['added']} new matches and the ratings from {coordinator}")
+    if result.get("dropped"):
+        print(f"{len(result['dropped'])} ratings were dropped or lost games: "
+              f"{', '.join(result['dropped'])}. {db_path}.backup has them until the next pull")
+    if result["only_here"]:
+        print(f"{result['only_here']} matches are only here. The next push sends them")
+        # Also if an earlier push reached other nodes, but not the coordinator
+        save_sync_timestamp(min(get_last_sync_timestamp(), result["only_here_since"] - 1))
+    else:
+        save_sync_timestamp(started - SYNC_OVERLAP_SEC)
 
 
 class SyncHandler(ClusterTokenHandler):
@@ -1052,14 +742,14 @@ def cluster_sync_push(db_path: Path):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Elo Database Synchronization - Multi-transport cluster sync",
+        description="Elo Database Synchronization",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Modes:
   coordinator   Run as sync coordinator server (receives pushes)
   worker        Run as sync daemon, periodically pushing to coordinator
   push          One-time push local matches to coordinator
-  pull          One-time pull database from coordinator (uses aria2 if available)
+  pull          One-time merge of the coordinator's matches and ratings into this node
   cluster-sync  Push matches to all reachable nodes in cluster
   status        Show sync status across all cluster nodes
 
@@ -1083,7 +773,8 @@ Examples:
     parser.add_argument('--port', type=int, default=DEFAULT_PORT, help='Sync port')
     parser.add_argument('--interval', type=int, default=300, help='Sync interval in seconds (worker mode)')
     parser.add_argument('--db', type=Path, default=DEFAULT_DB_PATH, help='Database path')
-    parser.add_argument('--no-aria2', action='store_true', help='Disable aria2 for pull operations')
+    # Without effect: a pull no longer uses aria2. Older commands may still pass it
+    parser.add_argument('--no-aria2', action='store_true', help=argparse.SUPPRESS)
 
     args = parser.parse_args()
 
@@ -1126,7 +817,7 @@ Examples:
         if not coordinator:
             print("Error: --coordinator required for pull mode")
             sys.exit(1)
-        pull_from_coordinator(coordinator, args.db, args.port, use_aria2=not args.no_aria2)
+        pull_from_coordinator(coordinator, args.db, args.port)
 
     elif args.mode == 'cluster-sync':
         cluster_sync_push(args.db)

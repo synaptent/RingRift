@@ -31,11 +31,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import math
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
@@ -209,6 +212,30 @@ def evaluate_checkpoint(
     return results
 
 
+def _atomic_copy2(src: Path, dst: Path) -> None:
+    """Atomically copy src to dst via a same-directory temp file + os.replace."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        try:
+            if src.resolve() == dst.resolve():
+                return
+        except OSError:
+            pass
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as dst_f, open(src, "rb") as src_f:
+            shutil.copyfileobj(src_f, dst_f)
+            dst_f.flush()
+            os.fsync(dst_f.fileno())
+        shutil.copystat(src, tmp_path)
+        os.replace(tmp_path, dst)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def select_best_checkpoint(
     candidate_id: str,
     models_dir: str = "models",
@@ -217,6 +244,8 @@ def select_best_checkpoint(
     num_players: int = 2,
     min_random_win_rate: float = DEFAULT_MIN_RANDOM_WIN_RATE,
     min_heuristic_win_rate: float = DEFAULT_MIN_HEURISTIC_WIN_RATE,
+    *,
+    allow_unqualified_fallback: bool = False,
 ) -> tuple[Path | None, list[dict[str, Any]]]:
     """Evaluate all checkpoints and select the best one by Elo.
 
@@ -255,6 +284,19 @@ def select_best_checkpoint(
 
             vs_random = result['vs_random']['win_rate']
             vs_heuristic = result['vs_heuristic']['win_rate']
+            est_elo = result.get('estimated_elo')
+
+            metrics_finite = all(
+                not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+                for v in (vs_random, vs_heuristic, est_elo)
+            )
+            if not metrics_finite:
+                result["qualified"] = False
+                print(
+                    f"  STATUS: DISQUALIFIED (non-finite metrics: "
+                    f"random={vs_random!r}, heuristic={vs_heuristic!r}, elo={est_elo!r})"
+                )
+                continue
 
             print(f"  Win rate: {result['win_rate']:.1%}")
             print(f"  vs Random: {vs_random:.1%}", end="")
@@ -269,7 +311,7 @@ def select_best_checkpoint(
             else:
                 print(" [OK]")
 
-            print(f"  Estimated Elo: {result['estimated_elo']:.0f}")
+            print(f"  Estimated Elo: {est_elo:.0f}")
 
             # Check baseline gating
             passes_gating = (
@@ -282,8 +324,8 @@ def select_best_checkpoint(
                 qualified_checkpoints.append((ckpt, result))
                 print("  STATUS: QUALIFIED")
 
-                if result["estimated_elo"] > best_elo:
-                    best_elo = result["estimated_elo"]
+                if est_elo > best_elo:
+                    best_elo = est_elo
                     best_checkpoint = ckpt
             else:
                 result["qualified"] = False
@@ -308,11 +350,14 @@ def select_best_checkpoint(
         print("  2. Training longer or with more diverse data")
         print("  3. Checking for training issues (data quality, hyperparameters)")
 
-        # Fall back to loss-best (original checkpoint) if no qualified checkpoints
-        main_ckpt = Path(models_dir) / f"{candidate_id}.pth"
-        if main_ckpt.exists():
-            print(f"\nFalling back to loss-best checkpoint: {main_ckpt.name}")
-            return main_ckpt, all_results
+        # Fail closed by default so disqualified checkpoints are never promoted
+        # as _elo_best.pth unless caller explicitly opts in.
+        if allow_unqualified_fallback:
+            main_ckpt = Path(models_dir) / f"{candidate_id}.pth"
+            if main_ckpt.exists():
+                print(f"\nFalling back to loss-best checkpoint: {main_ckpt.name}")
+                return main_ckpt, all_results
+        return None, all_results
 
     return best_checkpoint, all_results
 
@@ -340,7 +385,7 @@ def main():
     parser.add_argument(
         "--board-type",
         default="square8",
-        choices=["square8", "square19", "hexagonal"],
+        choices=["square8", "square19", "hex8", "hexagonal"],
         help="Board type",
     )
     parser.add_argument(
@@ -377,6 +422,7 @@ def main():
     board_type_map = {
         "square8": BoardType.SQUARE8,
         "square19": BoardType.SQUARE19,
+        "hex8": BoardType.HEX8,
         "hexagonal": BoardType.HEXAGONAL,
     }
 
@@ -406,7 +452,7 @@ def main():
 
         if args.copy_best:
             best_path = Path(args.models_dir) / f"{args.candidate_id}_elo_best.pth"
-            shutil.copy2(best_ckpt, best_path)
+            _atomic_copy2(best_ckpt, best_path)
             print(f"Copied to: {best_path}")
     else:
         print("No valid checkpoints found")

@@ -28,6 +28,7 @@ import contextlib
 import os
 import sqlite3
 import subprocess
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -216,13 +217,84 @@ def _check_integrity_with_interrupt(
         return False, result[0] if result else "unknown error"
 
 
+# Files that belong to a database. -wal and -journal can hold data the main file lacks.
+_SIDECARS = ("-wal", "-shm", "-journal")
+
+
+@contextlib.contextmanager
+def _writers_blocked(db_path: Path) -> Iterator[None]:
+    """Keep other processes from writing to a database while it is replaced.
+
+    Raises sqlite3.OperationalError if the database is in use or cannot be opened,
+    because it may then be healthy. SQLite can't write to a file it can't read, so
+    such a file needs no lock.
+    """
+    before = db_path.stat()
+    uri = f"{db_path.resolve().as_uri()}?mode=rw"
+    conn = sqlite3.connect(uri, uri=True, timeout=10.0, isolation_level=None)
+    try:
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError:
+            pass  # Too damaged to lock
+        if not os.path.samestat(before, db_path.stat()):
+            raise OSError("another process replaced it")
+        yield
+    finally:
+        conn.close()
+
+
 def _archive_with_sidecars(db_path: Path, backup_path: Path) -> None:
-    """Move a database and its -wal/-shm files, which may hold recent commits."""
-    db_path.rename(backup_path)
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(f"{db_path}{suffix}")
-        if sidecar.exists():
-            sidecar.rename(f"{backup_path}{suffix}")
+    """Move a database and its sidecars, without ever leaving a file nameless.
+
+    Every file gets its new name before any loses its old one, and the main file comes
+    last, so an archived database is always complete. Were it moved first, another
+    process could open the old name, find a -wal that does not belong to its new
+    database, and delete it. An error leaves the originals in place.
+    """
+    linked: list[tuple[Path, Path]] = []
+    try:
+        for suffix in (*_SIDECARS, ""):
+            live, backup = Path(f"{db_path}{suffix}"), Path(f"{backup_path}{suffix}")
+            if not suffix or live.exists():
+                os.link(live, backup)
+                linked.append((live, backup))
+    except OSError:
+        for live, backup in linked:
+            if live.exists() and live.samefile(backup):
+                backup.unlink()
+        raise
+    for live, backup in reversed(linked):
+        # Another process may have started a new file under the old name.
+        if live.exists() and live.samefile(backup):
+            live.unlink()
+
+
+def _remove_with_sidecars(db_path: Path) -> None:
+    """Remove a partial database file and any SQLite sidecars."""
+    for suffix in ("", *_SIDECARS):
+        Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+
+
+def _import_dump(dump: bytes, rebuilt_path: Path) -> bool:
+    """Build a new database from a dump. Leaves nothing behind if that fails."""
+    ok = False
+    try:
+        result = subprocess.run(
+            ["sqlite3", str(rebuilt_path)],
+            input=dump,
+            capture_output=True,
+            timeout=600
+        )
+        ok = result.returncode == 0 and check_database_integrity(rebuilt_path)[0]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        if not ok:
+            _remove_with_sidecars(rebuilt_path)
+    return ok
 
 
 def recover_corrupted_database(
@@ -232,10 +304,14 @@ def recover_corrupted_database(
     """Attempt to recover a corrupted database using .dump and reimport.
 
     This function:
-    1. Dumps the database to SQL using sqlite3 .dump command
-    2. Archives the corrupted original to a 'corrupted' subdirectory
-    3. Reimports the dump into a new database file
-    4. Verifies the recovered database
+    1. Blocks writers. A database that is in use is left alone
+    2. Dumps the database to SQL using sqlite3 .dump command
+    3. Builds and verifies a new database next to the archive, not at db_path,
+       where another process may meanwhile save new games
+    4. Archives the corrupted original to a 'corrupted' subdirectory
+    5. Puts the new database at db_path, unless another process started one there
+
+    The original is never deleted, only moved to the archive.
 
     Args:
         db_path: Path to the corrupted database
@@ -245,49 +321,52 @@ def recover_corrupted_database(
         True if recovery succeeded, False otherwise
     """
     corrupted_dir = db_path.parent / "corrupted"
-    corrupted_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_path = corrupted_dir / f"{db_path.stem}_{timestamp}.db.corrupted"
+    # No .db ending, so nothing picks it up as a game database
+    rebuilt_path = Path(f"{backup_path}.rebuilt")
 
     try:
-        # Try to dump the database
-        result = subprocess.run(
-            ["sqlite3", str(db_path), ".dump"],
-            capture_output=True,
-            timeout=300
-        )
-        if result.returncode != 0 or not result.stdout:
-            # Dump failed - just archive the corrupted file
-            print(f"{log_prefix} Cannot dump {db_path.name}, archiving corrupted file")
+        corrupted_dir.mkdir(parents=True, exist_ok=True)
+        with _writers_blocked(db_path):
+            dump = subprocess.run(
+                ["sqlite3", str(db_path), ".dump"],
+                capture_output=True,
+                timeout=300
+            )
+            # After a read error the dump ends in ROLLBACK, which imports as an empty database
+            if (
+                dump.returncode != 0
+                or not dump.stdout
+                or dump.stdout.rstrip().endswith(b"ROLLBACK; -- due to errors")
+            ):
+                print(f"{log_prefix} Cannot dump {db_path.name}, archiving corrupted file")
+                _archive_with_sidecars(db_path, backup_path)
+                return False
+
+            rebuilt = _import_dump(dump.stdout, rebuilt_path)
             _archive_with_sidecars(db_path, backup_path)
+
+        if not rebuilt:
+            print(f"{log_prefix} Recovery failed for {db_path.name}, kept backup at {backup_path}")
             return False
-
-        # Archive the corrupted original
-        _archive_with_sidecars(db_path, backup_path)
-
-        # Reimport from dump
-        new_db_path = db_path
-        result = subprocess.run(
-            ["sqlite3", str(new_db_path)],
-            input=result.stdout,
-            capture_output=True,
-            timeout=600
-        )
-        if result.returncode == 0:
-            # Verify the recovered database
-            is_healthy, _ = check_database_integrity(new_db_path)
-            if is_healthy:
-                print(f"{log_prefix} Successfully recovered {db_path.name}")
-                return True
-
-        # Recovery failed - remove partial file
-        if new_db_path.exists():
-            new_db_path.unlink()
-        print(f"{log_prefix} Recovery failed for {db_path.name}, kept backup at {backup_path}")
-        return False
+        try:
+            os.link(rebuilt_path, db_path)  # Unlike a rename, never replaces a file
+        except OSError as e:
+            print(
+                f"{log_prefix} Could not put {db_path.name} back: {e}. "
+                f"The recovered database is at {rebuilt_path}"
+            )
+            return False
+        rebuilt_path.unlink()
+        print(f"{log_prefix} Successfully recovered {db_path.name}")
+        return True
 
     except subprocess.TimeoutExpired:
         print(f"{log_prefix} Recovery timed out for {db_path.name}")
+        return False
+    except sqlite3.OperationalError as e:
+        print(f"{log_prefix} Left {db_path.name} in place, it is in use or cannot be opened: {e}")
         return False
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"{log_prefix} Recovery error for {db_path.name}: {e}")
@@ -347,6 +426,10 @@ def check_and_repair_databases(
         results["checked"] += 1
         is_healthy, error_msg = check_database_integrity(db_path)
 
+        if not is_healthy and "database is locked" in error_msg:
+            print(f"{log_prefix} Skipped {db_path.name}, another process is using it")
+            continue
+
         if is_healthy:
             results["healthy"] += 1
         else:
@@ -362,14 +445,15 @@ def check_and_repair_databases(
             else:
                 # Just move to corrupted directory without recovery attempt
                 corrupted_dir = db_path.parent / "corrupted"
-                corrupted_dir.mkdir(parents=True, exist_ok=True)
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 backup_path = corrupted_dir / f"{db_path.stem}_{timestamp}.db.corrupted"
                 try:
-                    db_path.rename(backup_path)
+                    corrupted_dir.mkdir(parents=True, exist_ok=True)
+                    with _writers_blocked(db_path):
+                        _archive_with_sidecars(db_path, backup_path)
                     results["failed"] += 1  # Counts as failed since no recovery attempted
                     print(f"{log_prefix} Moved corrupted DB to {backup_path}")
-                except OSError as e:
+                except (OSError, sqlite3.OperationalError) as e:
                     print(f"{log_prefix} Failed to move corrupted DB: {e}")
 
     return results

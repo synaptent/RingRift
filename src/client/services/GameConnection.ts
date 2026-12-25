@@ -20,11 +20,61 @@ import type {
   RematchRequestClientPayload,
   RematchResponseClientPayload,
   PositionEvaluationPayload,
+  PlayerJoinedPayload,
   PlayerDisconnectedPayload,
   PlayerReconnectedPayload,
 } from '../../shared/types/websocket';
-import type { Move, PlayerChoice } from '../../shared/types/game';
+import { BOARD_CONFIGS, type Move, type PlayerChoice } from '../../shared/types/game';
 import type { GameConnection, GameEventHandlers, ConnectionStatus } from '../domain/GameAPI';
+
+// Hydration defaults missing maps to empty ones. A partial frame must
+// neither erase the retained board nor end the wait for a room snapshot.
+function hasBoardSnapshot(state: GameStateUpdateMessage['data']['gameState']): boolean {
+  const board = state?.board;
+  if (!board || board.type !== state.boardType || !Array.isArray(state.players)) return false;
+  if (!Number.isInteger(board.size) || board.size !== BOARD_CONFIGS[board.type]?.size) return false;
+  return [board.stacks, board.markers, board.collapsedSpaces].every(
+    (map) => map !== null && typeof map === 'object' && !Array.isArray(map)
+  );
+}
+
+function isFinalBoard(state: GameStateUpdateMessage['data']['gameState']): boolean {
+  return ['completed', 'finished', 'abandoned'].includes(state.gameStatus);
+}
+
+function hasFinalSeats({ players }: GameStateUpdateMessage['data']['gameState']): boolean {
+  if (players.length < 2 || players.length > 4) return false;
+  const seats = new Set(players.map((player) => player?.playerNumber));
+  for (let seat = 1; seat <= players.length; seat++) {
+    if (!seats.has(seat)) return false;
+  }
+  return true;
+}
+
+const endingReasons = new Set<GameOverMessage['data']['gameResult']['reason']>([
+  'ring_elimination',
+  'territory_control',
+  'last_player_standing',
+  'timeout',
+  'resignation',
+  'draw',
+  'abandonment',
+  'game_completed',
+]);
+
+// A result alone can close a retained board. When the server also sends a
+// final position it must be safe to hydrate before retiring live actions.
+function hasGameEnding(data: GameOverMessage['data'], knownSeats?: number): boolean {
+  const { gameResult, gameState } = data;
+  if (!endingReasons.has(gameResult?.reason)) return false;
+  if (gameState !== undefined) {
+    if (!hasBoardSnapshot(gameState)) return false;
+    if (!isFinalBoard(gameState) || !hasFinalSeats(gameState)) return false;
+  }
+  const { winner } = gameResult;
+  const seatCount = gameState?.players.length ?? knownSeats ?? 4;
+  return winner === undefined || (Number.isInteger(winner) && winner >= 1 && winner <= seatCount);
+}
 
 /**
  * Socket.IO-backed implementation of the GameConnection domain API.
@@ -59,6 +109,10 @@ export class SocketGameConnection implements GameConnection {
   }
 
   private stopSession: (() => void) | undefined;
+  private readonly onPing = () => this.handlers.onHeartbeat?.();
+  // A result can arrive before the final board. Retain the ending across
+  // transport retries for this room. An accepted rematch gets a new room.
+  private boardRoom: { id: string; seats: number | undefined; ended: boolean } | null = null;
 
   async connect(targetGameId: string): Promise<void> {
     // If already connected to this game, do nothing.
@@ -66,7 +120,12 @@ export class SocketGameConnection implements GameConnection {
       return;
     }
 
+    // A same-room retry keeps the previous board visible. Unlike the first
+    // join, the shell cannot infer that we are waiting from an empty game ID.
+    const retained = this.boardRoom?.id === targetGameId ? this.boardRoom : null;
+    let needsSnapshot = retained !== null;
     this.disconnect();
+    this.boardRoom = retained;
     this.setStatus('connecting');
 
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
@@ -88,7 +147,12 @@ export class SocketGameConnection implements GameConnection {
       socket.emit('join_game', payload);
     };
 
-    this.stopSession = bindSocketSession(
+    let rejoinTimer: ReturnType<typeof setTimeout> | undefined;
+    const cancelWait = () => {
+      clearTimeout(rejoinTimer);
+      rejoinTimer = undefined;
+    };
+    const unbind = bindSocketSession(
       socket,
       (err) => {
         // An active socket failed in transport and will try again by itself.
@@ -99,22 +163,64 @@ export class SocketGameConnection implements GameConnection {
       () => this.setStatus('reconnecting')
     );
 
+    // Another socket may share the Manager, so disconnect() removes this again.
+    socket.io.on('ping', this.onPing);
+    this.stopSession = () => {
+      cancelWait();
+      unbind();
+    };
+
     socket.on('connect', () => {
       this._gameId = targetGameId;
-      this.setStatus('connected');
+      cancelWait();
+      if (needsSnapshot) {
+        // Match the first-board grace period. Expose manual Retry without
+        // starting another connection or discarding a late room reply.
+        rejoinTimer = setTimeout(() => {
+          if (this.socket === socket && needsSnapshot) this.setStatus('disconnected');
+        }, 10_000);
+        this.setStatus('reconnecting');
+      } else {
+        this.setStatus('connected');
+      }
       emitJoinGame();
     });
 
+    const matchesRoom = (data: GameStateUpdateMessage['data'] | GameOverMessage['data']) =>
+      data?.gameId === targetGameId &&
+      (data.gameState?.id === undefined || data.gameState.id === targetGameId);
+
     socket.on('game_state', (payload: GameStateUpdateMessage) => {
+      if (this.socket !== socket || !matchesRoom(payload?.data)) return;
+      const { gameState } = payload.data;
+      if (!hasBoardSnapshot(gameState)) return;
+      const ended = isFinalBoard(gameState);
+      if (ended ? !hasFinalSeats(gameState) : this.boardRoom?.ended) return;
+      cancelWait();
+      needsSnapshot = false;
+      this.boardRoom = { id: targetGameId, seats: gameState.players.length, ended };
       this.handlers.onGameState(payload);
       this.setStatus('connected');
     });
 
     socket.on('game_over', (payload: GameOverMessage) => {
+      if (this.socket !== socket || !matchesRoom(payload?.data)) return;
+      if (!hasGameEnding(payload.data, this.boardRoom?.seats)) return;
+      this.boardRoom = {
+        id: targetGameId,
+        seats: payload.data.gameState?.players.length ?? this.boardRoom?.seats,
+        ended: true,
+      };
+      if (needsSnapshot) {
+        cancelWait();
+        needsSnapshot = false;
+        this.setStatus('connected');
+      }
       this.handlers.onGameOver(payload);
     });
 
     socket.on('player_choice_required', (choice: PlayerChoice) => {
+      if (this.socket !== socket || this.boardRoom?.ended) return;
       this.handlers.onChoiceRequired(choice);
     });
 
@@ -139,6 +245,7 @@ export class SocketGameConnection implements GameConnection {
     });
 
     socket.on('decision_phase_timeout_warning', (payload: DecisionPhaseTimeoutWarningPayload) => {
+      if (this.socket !== socket || this.boardRoom?.ended) return;
       if (this.handlers.onDecisionPhaseTimeoutWarning) {
         this.handlers.onDecisionPhaseTimeoutWarning(payload);
       }
@@ -168,6 +275,11 @@ export class SocketGameConnection implements GameConnection {
       }
     });
 
+    socket.on('player_joined', (payload: PlayerJoinedPayload) => {
+      if (this.socket !== socket || payload?.data?.gameId !== targetGameId) return;
+      this.handlers.onPlayerJoined?.(payload);
+    });
+
     socket.on('player_disconnected', (payload: PlayerDisconnectedPayload) => {
       if (this.handlers.onPlayerDisconnected) {
         this.handlers.onPlayerDisconnected(payload);
@@ -181,10 +293,16 @@ export class SocketGameConnection implements GameConnection {
     });
 
     socket.on('error', (payload: WebSocketErrorPayload) => {
+      if (needsSnapshot && payload?.event === 'join_game') {
+        cancelWait();
+        this.setStatus('disconnected');
+      }
       this.handlers.onError(payload);
     });
 
     socket.on('disconnect', (reason) => {
+      cancelWait();
+      needsSnapshot = this.boardRoom?.id === targetGameId;
       this.handlers.onDisconnect(reason);
       this.setStatus(socket.active ? 'reconnecting' : 'disconnected');
       // Keep socket instance to allow Socket.IO auto-reconnect unless
@@ -205,11 +323,13 @@ export class SocketGameConnection implements GameConnection {
     this.stopSession = undefined;
     if (this.socket) {
       const socket = this.socket;
+      socket.io.off('ping', this.onPing);
       socket.disconnect();
       socket.removeAllListeners?.();
       this.socket = null;
     }
     this._gameId = null;
+    this.boardRoom = null;
     this.setStatus('disconnected');
   }
 

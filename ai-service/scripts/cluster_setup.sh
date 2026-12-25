@@ -148,10 +148,11 @@ cmd_setup() {
     py_minor=$(echo "$py_version" | cut -d. -f2)
 
     local python_cmd="python3"
-    if [[ "$py_major" -lt 3 ]] || { [[ "$py_major" -eq 3 ]] && [[ "$py_minor" -lt 10 ]]; }; then
-        log_warn "Default Python ${py_version} is too old (need 3.10+)"
+    if [[ "$py_major" -lt 3 ]] || { [[ "$py_major" -eq 3 ]] && [[ "$py_minor" -lt 11 ]]; }; then
+        log_warn "Default Python ${py_version} is too old (need 3.11 or newer)"
         # Look for newer Python
-        for ver in 3.13 3.12 3.11 3.10; do
+        python_cmd=""
+        for ver in 3.13 3.12 3.11; do
             if ssh "$host" "which python${ver} &>/dev/null"; then
                 python_cmd="python${ver}"
                 log_info "Found ${python_cmd}"
@@ -164,6 +165,10 @@ cmd_setup() {
                 break
             fi
         done
+        if [[ -z "$python_cmd" ]]; then
+            log_error "No Python 3.11 or newer found on ${host}. Install one, then run this again."
+            exit 1
+        fi
     fi
 
     # Set up venv
@@ -284,8 +289,8 @@ cmd_status() {
         if health=$(ssh -n -o BatchMode=yes -o ConnectTimeout=3 "$host" \
             "curl -sf --max-time 5 http://127.0.0.1:8765/health" 2>/dev/null); then
             local tasks
-            tasks=$(echo "$health" | sed -n 's/.*"tasks_completed":\s*\([0-9]*\).*/\1/p' || echo "?")
-            log_ok "${host} - Worker running (tasks: ${tasks})"
+            tasks=$(echo "$health" | sed -n 's/.*"tasks_completed":[[:space:]]*\([0-9]*\).*/\1/p')
+            log_ok "${host} - Worker running (tasks: ${tasks:-?})"
         elif timeout 3 ssh -o BatchMode=yes "$host" "pgrep -f cluster_worker.py" &>/dev/null; then
             log_warn "${host} - Worker process running but HTTP not responding"
         elif timeout 3 nc -z "$host" 22 2>/dev/null; then

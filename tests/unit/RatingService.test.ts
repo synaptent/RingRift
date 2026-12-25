@@ -1114,6 +1114,7 @@ describe('RatingService', () => {
         rating: 1200,
         gamesPlayed: 10,
         gamesWon: 5,
+        isActive: true,
       });
       mockPrisma.user.count.mockRejectedValue(new Error('Count query failed'));
 

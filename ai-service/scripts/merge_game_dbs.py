@@ -61,10 +61,12 @@ From the ``ai-service`` root::
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sqlite3
 import sys
+import tempfile
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -80,44 +82,65 @@ from app.models import GameState, Move
 MERGE_STATE_FILE = ".merge_state.json"
 
 
+def _merge_state_path(output_path: str) -> Path:
+    """Return a per-output merge state file path to avoid cross-output collisions."""
+    out = Path(output_path)
+    return out.parent / f".{out.name}{MERGE_STATE_FILE}"
+
+
 def _enable_wal_mode(db_path: str) -> None:
     """Enable WAL mode for better concurrency and crash recovery."""
     try:
-        conn = sqlite3.connect(db_path)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA cache_size=-64000")  # 64MB cache
-        conn.close()
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA cache_size=-64000")  # 64MB cache
     except (sqlite3.Error, OSError, PermissionError) as e:
         print(f"[merge_game_dbs] Warning: Could not enable WAL mode: {e}")
 
 
 def _load_merge_state(output_path: str) -> dict[str, Any]:
     """Load merge state from previous run for crash recovery."""
-    state_file = Path(output_path).parent / MERGE_STATE_FILE
+    state_file = _merge_state_path(output_path)
     if state_file.exists():
         try:
             with open(state_file) as f:
-                return json.load(f)
+                loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    return loaded
         except (FileNotFoundError, OSError, PermissionError, json.JSONDecodeError):
             pass
     return {"processed_dbs": [], "seen_game_ids": []}
 
 
 def _save_merge_state(output_path: str, state: dict[str, Any]) -> None:
-    """Save merge state for crash recovery."""
-    state_file = Path(output_path).parent / MERGE_STATE_FILE
+    """Save merge state atomically for crash recovery."""
+    state_file = _merge_state_path(output_path)
     state["updated_at"] = datetime.now().isoformat()
+    tmp_path: Path | None = None
     try:
-        with open(state_file, "w") as f:
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{state_file.name}.",
+            suffix=".tmp",
+            dir=str(state_file.parent),
+        )
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, state_file)
     except Exception as e:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
         print(f"[merge_game_dbs] Warning: Could not save merge state: {e}")
 
 
 def _clear_merge_state(output_path: str) -> None:
     """Clear merge state after successful completion."""
-    state_file = Path(output_path).parent / MERGE_STATE_FILE
+    state_file = _merge_state_path(output_path)
     try:
         if state_file.exists():
             state_file.unlink()
@@ -176,81 +199,102 @@ def _merge_single_db(
     stats = {"total": 0, "merged": 0, "skipped_conflict": 0, "skipped_dedupe": 0, "errors": 0}
     src_label = os.path.basename(src_path)
 
-    for game_meta, initial_state, moves in src_db.iterate_games():
-        stats["total"] += 1
-        game_id = game_meta.get("game_id")
-        if not game_id:
-            stats["errors"] += 1
-            print(f"[merge_game_dbs] WARNING: Game without game_id in {src_path}, skipping")
-            continue
+    try:
+        # Without a limit of its own, iterate_games() stops after 10,000 games
+        for game_meta, initial_state, moves in src_db.iterate_games(limit=sys.maxsize):
+            stats["total"] += 1
+            original_game_id = game_meta.get("game_id")
+            if not original_game_id:
+                stats["errors"] += 1
+                print(f"[merge_game_dbs] WARNING: Game without game_id in {src_path}, skipping")
+                continue
 
-        # Cross-source deduplication
-        if seen_game_ids is not None:
-            if game_id in seen_game_ids:
+            game_id = original_game_id
+
+            # Cross-source deduplication (do not record until store_game succeeds,
+            # so a corrupt copy in src1 does not block a valid copy in src2)
+            if seen_game_ids is not None and original_game_id in seen_game_ids:
                 stats["skipped_dedupe"] += 1
                 continue
-            seen_game_ids.add(game_id)
 
-        # Conflict handling (game already in destination)
-        existing = dest_db.get_game_metadata(game_id)
-        if existing is not None:
-            if on_conflict == "skip":
-                stats["skipped_conflict"] += 1
-                continue
-            elif on_conflict == "rename":
-                new_game_id = str(uuid.uuid4())
-                print(
-                    f"[merge_game_dbs] INFO: Renaming conflicting game_id "
-                    f"{game_id} -> {new_game_id} from {src_label}"
+            # Conflict handling (game already in destination)
+            existing = dest_db.get_game_metadata(game_id)
+            if existing is not None:
+                if on_conflict == "skip":
+                    stats["skipped_conflict"] += 1
+                    if seen_game_ids is not None:
+                        seen_game_ids.add(original_game_id)
+                    continue
+                elif on_conflict == "rename":
+                    new_game_id = str(uuid.uuid4())
+                    print(
+                        f"[merge_game_dbs] INFO: Renaming conflicting game_id "
+                        f"{game_id} -> {new_game_id} from {src_label}"
+                    )
+                    game_id = new_game_id
+                else:
+                    stats["errors"] += 1
+                    print(
+                        f"[merge_game_dbs] ERROR: Unknown on_conflict policy {on_conflict!r}, "
+                        f"skipping game {game_id} from {src_label}"
+                    )
+                    continue
+
+            # Decode existing metadata_json if present (guard non-dict JSON values)
+            raw_meta_json = game_meta.get("metadata_json")
+            metadata: dict[str, Any] = {}
+            if raw_meta_json:
+                try:
+                    parsed = json.loads(raw_meta_json)
+                    if isinstance(parsed, dict):
+                        metadata = parsed
+                except (json.JSONDecodeError, TypeError):
+                    metadata = {}
+
+            # Ensure source and provenance tagging
+            if "source" not in metadata:
+                metadata["source"] = game_meta.get("source") or "merged"
+            # Track origin DB for later analysis
+            if "merged_from_db" not in metadata:
+                metadata["merged_from_db"] = src_label
+
+            try:
+                final_state = _load_final_state(
+                    src_db,
+                    original_game_id,
+                    game_meta,
+                    initial_state,
+                    moves,
                 )
-                game_id = new_game_id
+                dest_db.store_game(
+                    game_id=game_id,
+                    initial_state=initial_state,
+                    final_state=final_state,
+                    moves=moves,
+                    metadata=metadata,
+                    store_history_entries=bool(store_history_entries),
+                    compress_states=bool(compress_states),
+                )
                 if seen_game_ids is not None:
+                    seen_game_ids.add(original_game_id)
                     seen_game_ids.add(game_id)
-            else:
+                stats["merged"] += 1
+            except Exception as e:
                 stats["errors"] += 1
                 print(
-                    f"[merge_game_dbs] ERROR: Unknown on_conflict policy {on_conflict!r}, "
-                    f"skipping game {game_id} from {src_label}"
+                    f"[merge_game_dbs] ERROR: Failed to merge game {original_game_id} "
+                    f"from {src_label}: {e}"
                 )
-                continue
-
-        # Decode existing metadata_json if present
-        raw_meta_json = game_meta.get("metadata_json")
-        metadata: dict[str, Any] = {}
-        if raw_meta_json:
-            try:
-                metadata = json.loads(raw_meta_json)
-            except (json.JSONDecodeError, TypeError):
-                metadata = {}
-
-        # Ensure source and provenance tagging
-        if "source" not in metadata:
-            metadata["source"] = game_meta.get("source") or "merged"
-        # Track origin DB for later analysis
-        if "merged_from_db" not in metadata:
-            metadata["merged_from_db"] = src_label
-
-        try:
-            final_state = _load_final_state(
-                src_db,
-                game_meta["game_id"],
-                game_meta,
-                initial_state,
-                moves,
+        if src_db.unreadable_games:
+            stats["errors"] += len(src_db.unreadable_games)
+            print(
+                f"[merge_game_dbs] ERROR: Left out {len(src_db.unreadable_games)} games "
+                f"whose moves can't be read from {src_label}"
             )
-            dest_db.store_game(
-                game_id=game_id,
-                initial_state=initial_state,
-                final_state=final_state,
-                moves=moves,
-                metadata=metadata,
-                store_history_entries=bool(store_history_entries),
-                compress_states=bool(compress_states),
-            )
-            stats["merged"] += 1
-        except Exception as e:
-            stats["errors"] += 1
-            print(f"[merge_game_dbs] ERROR: Failed to merge game {game_meta['game_id']} " f"from {src_label}: {e}")
+    finally:
+        with contextlib.suppress(Exception):
+            if hasattr(src_db, "close"):
+                src_db.close()
 
     return stats
 
@@ -336,65 +380,69 @@ def main() -> None:
         _enable_wal_mode(args.output)
 
     dest_db = GameReplayDB(args.output)
+    try:
+        total_stats = {"total": 0, "merged": 0, "skipped_conflict": 0, "skipped_dedupe": 0, "errors": 0}
 
-    total_stats = {"total": 0, "merged": 0, "skipped_conflict": 0, "skipped_dedupe": 0, "errors": 0}
+        # Load previous state for crash recovery
+        merge_state = _load_merge_state(args.output) if args.resume else {"processed_dbs": [], "seen_game_ids": []}
+        processed_dbs = set(merge_state.get("processed_dbs", []))
 
-    # Load previous state for crash recovery
-    merge_state = _load_merge_state(args.output) if args.resume else {"processed_dbs": [], "seen_game_ids": []}
-    processed_dbs = set(merge_state.get("processed_dbs", []))
+        # Initialize cross-source deduplication set if enabled
+        seen_game_ids: set[str] | None = None
+        if args.dedupe_by_game_id:
+            seen_game_ids = set(merge_state.get("seen_game_ids", []))
 
-    # Initialize cross-source deduplication set if enabled
-    seen_game_ids: set[str] | None = None
-    if args.dedupe_by_game_id:
-        seen_game_ids = set(merge_state.get("seen_game_ids", []))
+        print(f"[merge_game_dbs] Merging {len(args.db)} database(s) into {args.output}")
+        if args.resume and processed_dbs:
+            print(f"[merge_game_dbs] Resuming: {len(processed_dbs)} DBs already processed")
+        if args.dedupe_by_game_id:
+            print("[merge_game_dbs] Cross-source deduplication enabled")
+        if args.wal_mode:
+            print("[merge_game_dbs] WAL mode enabled for crash recovery")
+        if args.store_history_entries:
+            print(
+                "[merge_game_dbs] WARNING: --store-history-entries enabled; output DBs can grow very large.",
+                file=sys.stderr,
+            )
 
-    print(f"[merge_game_dbs] Merging {len(args.db)} database(s) into {args.output}")
-    if args.resume and processed_dbs:
-        print(f"[merge_game_dbs] Resuming: {len(processed_dbs)} DBs already processed")
-    if args.dedupe_by_game_id:
-        print("[merge_game_dbs] Cross-source deduplication enabled")
-    if args.wal_mode:
-        print("[merge_game_dbs] WAL mode enabled for crash recovery")
-    if args.store_history_entries:
-        print(
-            "[merge_game_dbs] WARNING: --store-history-entries enabled; output DBs can grow very large.",
-            file=sys.stderr,
-        )
+        compress_states = bool(args.compress_states) and not bool(args.no_compress_states)
 
-    compress_states = bool(args.compress_states) and not bool(args.no_compress_states)
+        for src in args.db:
+            # Skip already processed DBs when resuming
+            src_norm = os.path.normpath(os.path.abspath(src))
+            if src_norm in processed_dbs:
+                print(f"[merge_game_dbs] Skipping (already processed): {src}")
+                continue
+            if not os.path.exists(src):
+                print(f"[merge_game_dbs] WARNING: Source DB not found: {src}, skipping")
+                continue
 
-    for src in args.db:
-        # Skip already processed DBs when resuming
-        src_norm = os.path.normpath(os.path.abspath(src))
-        if src_norm in processed_dbs:
-            print(f"[merge_game_dbs] Skipping (already processed): {src}")
-            continue
-        if not os.path.exists(src):
-            print(f"[merge_game_dbs] WARNING: Source DB not found: {src}, skipping")
-            continue
+            print(f"[merge_game_dbs] Processing source DB: {src}")
+            stats = _merge_single_db(
+                dest_db,
+                src,
+                on_conflict=args.on_conflict,
+                seen_game_ids=seen_game_ids,
+                store_history_entries=bool(args.store_history_entries),
+                compress_states=compress_states,
+            )
+            for key in total_stats:
+                total_stats[key] += stats.get(key, 0)
 
-        print(f"[merge_game_dbs] Processing source DB: {src}")
-        stats = _merge_single_db(
-            dest_db,
-            src,
-            on_conflict=args.on_conflict,
-            seen_game_ids=seen_game_ids,
-            store_history_entries=bool(args.store_history_entries),
-            compress_states=compress_states,
-        )
-        for key in total_stats:
-            total_stats[key] += stats.get(key, 0)
+            # Save state after each DB for crash recovery
+            processed_dbs.add(src_norm)
+            _save_merge_state(args.output, {
+                "processed_dbs": list(processed_dbs),
+                "seen_game_ids": list(seen_game_ids) if seen_game_ids else [],
+                "total_stats": total_stats,
+            })
 
-        # Save state after each DB for crash recovery
-        processed_dbs.add(src_norm)
-        _save_merge_state(args.output, {
-            "processed_dbs": list(processed_dbs),
-            "seen_game_ids": list(seen_game_ids) if seen_game_ids else [],
-            "total_stats": total_stats,
-        })
-
-    # Clear state file on successful completion
-    _clear_merge_state(args.output)
+        # Clear state file on successful completion
+        _clear_merge_state(args.output)
+    finally:
+        with contextlib.suppress(Exception):
+            if hasattr(dest_db, "close"):
+                dest_db.close()
 
     print("\n[merge_game_dbs] Merge complete.")
     print(f"  Total games seen:     {total_stats['total']}")

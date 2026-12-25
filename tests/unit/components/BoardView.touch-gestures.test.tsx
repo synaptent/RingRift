@@ -1,8 +1,7 @@
-import React from 'react';
-import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BoardView } from '../../../src/client/components/BoardView';
-import { BoardState, Position } from '../../../src/shared/types/game';
+import type { BoardState } from '../../../src/shared/types/game';
 
 // Touch timing constants (must match BoardView.tsx)
 const LONG_PRESS_DELAY_MS = 500;
@@ -23,8 +22,8 @@ function createEmptyBoardState(type: 'square8' | 'square19' | 'hexagonal' = 'squ
 }
 
 // Helper to create touch events
-function createTouchEvent(type: string, target: Element, options: Partial<Touch> = {}) {
-  const touch = {
+function createTouch(target: Element, options: Partial<Touch> = {}): Touch {
+  return {
     identifier: 0,
     target,
     clientX: 100,
@@ -38,8 +37,11 @@ function createTouchEvent(type: string, target: Element, options: Partial<Touch>
     rotationAngle: 0,
     force: 1,
     ...options,
-  } as Touch;
+  };
+}
 
+function createTouchEvent(type: string, target: Element, options: Partial<Touch> = {}) {
+  const touch = createTouch(target, options);
   return new TouchEvent(type, {
     bubbles: true,
     cancelable: true,
@@ -148,6 +150,75 @@ describe('BoardView Touch Gestures', () => {
       });
 
       expect(onCellContextMenu).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe.each(['square8', 'hex8'] as const)('%s long press with a native menu', (boardType) => {
+    function setup() {
+      const press = jest.fn();
+      const menu = jest.fn();
+      const click = jest.fn();
+      const { container } = render(
+        <BoardView
+          boardType={boardType}
+          board={{
+            ...createEmptyBoardState(),
+            type: boardType,
+            size: boardType === 'hex8' ? 9 : 8,
+          }}
+          onCellLongPress={press}
+          onCellContextMenu={menu}
+          onCellClick={click}
+        />
+      );
+      const [cell, other] = Array.from(container.querySelectorAll('button[data-x]'));
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      return { cell, other, press, menu, click };
+    }
+
+    it.each([400, 600])('handles the gesture once with contextmenu at %i ms', (elapsed) => {
+      const { cell, press, menu } = setup();
+      act(() => {
+        jest.advanceTimersByTime(elapsed);
+      });
+      expect(fireEvent.contextMenu(cell)).toBe(false);
+      act(() => {
+        jest.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+      });
+      fireEvent(cell, createTouchEvent('touchend', cell));
+      expect(press).toHaveBeenCalledTimes(1);
+      expect(menu).not.toHaveBeenCalled();
+    });
+
+    it('ignores the touch follow-up after release but keeps mouse, keyboard and new touches', () => {
+      const { cell, other, press, menu, click } = setup();
+      act(() => {
+        jest.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+      });
+      fireEvent.contextMenu(other);
+      expect(menu).toHaveBeenCalledTimes(1);
+      fireEvent(cell, createTouchEvent('touchend', cell));
+      for (const type of ['contextmenu', 'click']) {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 });
+        if (type === 'contextmenu') {
+          Object.defineProperty(event, 'pointerType', { value: 'touch' });
+        } else {
+          Object.defineProperty(event, 'sourceCapabilities', { value: { firesTouchEvents: true } });
+        }
+        fireEvent(cell, event);
+      }
+      expect(menu).toHaveBeenCalledTimes(1);
+      expect(click).not.toHaveBeenCalled();
+      fireEvent.contextMenu(cell, { button: 2 });
+      fireEvent.click(cell, { detail: 0 });
+      expect(menu).toHaveBeenCalledTimes(2);
+      expect(click).toHaveBeenCalledTimes(1);
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      act(() => {
+        jest.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+      });
+      fireEvent(cell, createTouchEvent('touchend', cell));
+      expect(press).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -295,18 +366,13 @@ describe('BoardView Touch Gestures', () => {
       const cell = screen.getAllByRole('button')[0];
 
       // Start with multi-touch (should be ignored)
+      const touches = [createTouch(cell), createTouch(cell, { identifier: 1 })];
       const multiTouchEvent = new TouchEvent('touchstart', {
         bubbles: true,
         cancelable: true,
-        touches: [
-          { identifier: 0, target: cell } as Touch,
-          { identifier: 1, target: cell } as Touch,
-        ],
-        targetTouches: [
-          { identifier: 0, target: cell } as Touch,
-          { identifier: 1, target: cell } as Touch,
-        ],
-        changedTouches: [{ identifier: 0, target: cell } as Touch],
+        touches,
+        targetTouches: touches,
+        changedTouches: [touches[0]],
       });
       fireEvent(cell, multiTouchEvent);
 

@@ -44,7 +44,9 @@ function spaceAt(board: HTMLElement, x: number, y: number): Position | null {
  */
 export function useStackDrag(options: Options) {
   const latest = useRef(options);
+  const gesture = useRef<{ cancel: () => void; stop: () => void } | null>(null);
   useLayoutEffect(() => {
+    if (options.drag?.player !== latest.current.drag?.player) gesture.current?.cancel();
     latest.current = options;
   });
 
@@ -55,7 +57,6 @@ export function useStackDrag(options: Options) {
   const ghostRef = useRef<HTMLDivElement>(null);
   const point = useRef({ x: 0, y: 0 });
   const endedAt = useRef(-Infinity);
-  const stopRef = useRef<(() => void) | null>(null);
 
   /** Moves the carried stack without drawing the whole board again. */
   const follow = useCallback(() => {
@@ -67,7 +68,7 @@ export function useStackDrag(options: Options) {
     ghost.style.transform = `translate(${x}px, ${y}px)`;
   }, []);
   useLayoutEffect(follow, [dragged, follow]);
-  useEffect(() => () => stopRef.current?.(), []);
+  useEffect(() => () => gesture.current?.stop(), []);
 
   const start = (e: React.PointerEvent, from: Position) => {
     const { drag, selected } = latest.current;
@@ -75,22 +76,30 @@ export function useStackDrag(options: Options) {
     // A finger on any other stack may be scrolling the page.
     if (e.pointerType === 'touch' && !(selected && positionsEqual(selected, from))) return;
 
-    stopRef.current?.();
+    gesture.current?.stop();
     const { pointerId, clientX, clientY } = e;
     let moving = false;
+    let cancelled = false;
+
+    // A release over the original stack can still produce a click and place a
+    // ring. Keep listening for that release even after putting the stack down.
+    const cancel = () => {
+      cancelled = true;
+      setDragged(null);
+    };
 
     const pickUp = () => {
       const picked = latest.current.selected;
       if (picked && positionsEqual(picked, from)) return;
       if (picked && latest.current.onClearSelection) flushSync(latest.current.onClearSelection);
-      latest.current.onCellClick?.(from);
+      if (!cancelled) latest.current.onCellClick?.(from);
     };
     const onMove = (ev: PointerEvent) => {
-      if (ev.pointerId !== pointerId) return;
+      if (cancelled || ev.pointerId !== pointerId) return;
       point.current = { x: ev.clientX, y: ev.clientY };
       if (!moving) {
         if (Math.hypot(ev.clientX - clientX, ev.clientY - clientY) < DRAG_START_PX) return;
-        if (!latest.current.drag) return stop();
+        if (!latest.current.drag) return cancel();
         moving = true;
         setDropped(null);
         setDragged(from);
@@ -101,8 +110,9 @@ export function useStackDrag(options: Options) {
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
       stop();
-      if (!moving || !boardRef.current) return;
+      if ((!moving && !cancelled) || !boardRef.current) return;
       endedAt.current = Date.now();
+      if (cancelled) return;
       const to = spaceAt(boardRef.current, ev.clientX, ev.clientY);
       const now = latest.current;
       if (!to || !now.drag || positionsEqual(to, from)) return;
@@ -118,21 +128,24 @@ export function useStackDrag(options: Options) {
       if (ev.pointerId === pointerId) stop();
     };
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') stop();
+      if (ev.key === 'Escape') cancel();
     };
+    // A reused pointer after a missed release belongs to a fresh press.
     const stop = () => {
+      window.removeEventListener('pointerdown', onCancel, true);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('keydown', onKey);
-      stopRef.current = null;
+      gesture.current = null;
       setDragged(null);
     };
+    window.addEventListener('pointerdown', onCancel, true);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     window.addEventListener('keydown', onKey);
-    stopRef.current = stop;
+    gesture.current = { cancel, stop };
   };
 
   /** Letting go over the space the stack came from is not a press on it. */

@@ -76,7 +76,7 @@ def notify_p2p(event_type: str, payload: dict) -> bool:
         req = urllib.request.Request(
             url,
             data=data,
-            headers={"Content-Type": "application/json", **cluster_auth_headers()},
+            headers={"Content-Type": "application/json", **cluster_auth_headers(url)},
             method="POST",
         )
 

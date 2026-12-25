@@ -30,6 +30,7 @@ class TestHybridTreePolicyAICorrectnessRegressions:
         )
         ai._gpu_available = False
         ai._model_loaded = True  # skip disk lookup
+        monkeypatch.setattr(ai, "_get_top_k_moves", lambda _state, moves: moves)
 
         moves = ai.rules_engine.get_valid_moves(state, 1)
         # Pick 2 placements at distinct cells (both keep current_player == 1 in movement phase)
@@ -100,8 +101,9 @@ class TestHybridTreePolicyAICorrectnessRegressions:
         mstate = MutableGameState.from_immutable(state)
         assert ai._negamax(mstate, depth=-1, alpha=float("-inf"), beta=float("inf")) == pytest.approx(7.0)
 
-    def test_create_hybrid_ai_sets_board_size_for_non_square8(self):
+    def test_create_hybrid_ai_sets_board_size_for_non_square8(self, monkeypatch):
         """create_hybrid_ai must populate _board_size for square19/hex8/hexagonal."""
+        monkeypatch.setattr(HybridTreePolicyAI, "load_policy_model", lambda self, path=None: None)
         ai_sq19 = create_hybrid_ai(1, board_type="square19", num_players=2, model_path="/nonexistent/model.pt")
         assert ai_sq19._board_type == BoardType.SQUARE19
         assert ai_sq19._board_size == 19
@@ -110,21 +112,15 @@ class TestHybridTreePolicyAICorrectnessRegressions:
         assert ai_hex8._board_type == BoardType.HEX8
         assert ai_hex8._board_size == 9
 
-    def test_missing_policy_model_only_attempts_load_once(self, monkeypatch):
-        """When default policy model is missing, select_move should not retry disk I/O every turn."""
+    def test_no_move_without_the_policy_network(self):
+        """It used to search the first moves of the list, in list order."""
         state = _make_state(BoardType.SQUARE8, 2)
         ai = HybridTreePolicyAI(player_number=1, config=AIConfig(difficulty=5, think_time=50), top_k=2, search_depth=1)
-        ai._gpu_available = False
 
-        calls = 0
-        orig_load = ai.load_policy_model
-
-        def counting_load(model_path=None):
-            nonlocal calls
-            calls += 1
-            return orig_load("/nonexistent/definitely_missing_model.pt")
-
-        monkeypatch.setattr(ai, "load_policy_model", counting_load)
-        ai.select_move(state)
-        ai.select_move(state)
-        assert calls == 1
+        with pytest.raises(FileNotFoundError):
+            ai.load_policy_model("/nonexistent/definitely_missing_model.pt")
+        ai._model_loaded = True
+        with pytest.raises(RuntimeError, match="no policy network"):
+            ai.select_move(state)
+        with pytest.raises(FileNotFoundError):
+            create_hybrid_ai(1, board_type="hex8", num_players=2, model_path="/nonexistent/model.pt")

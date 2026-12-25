@@ -2,6 +2,10 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
+import {
+  SandboxGameTools,
+  type SandboxGameToolsProps,
+} from '../../../src/client/components/sandbox/SandboxGameTools';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Mocks
@@ -549,6 +553,141 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     });
   });
 
+  describe('host replay exit', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      mockReconstructStateAtMove.mockImplementation((_record, index) => ({
+        gameStatus: 'active',
+        currentPhase: 'movement',
+        index,
+      }));
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    type Engine = NonNullable<SandboxGameToolsProps['sandboxEngine']>;
+
+    async function openBrowser(accepted: boolean) {
+      // The real tools panel stays expanded when the host makes the board playable.
+      function Host({ engine }: { engine: Engine }) {
+        const [replaying, setReplaying] = React.useState(false);
+        const props: Partial<SandboxGameToolsProps> = {
+          config: {
+            boardType: 'square8',
+            numPlayers: 2,
+            aiDifficulties: [4, 4],
+            playerTypes: ['human', 'human'],
+          },
+          boardName: 'Small square',
+          gameState: null,
+          isLoggedIn: true,
+          pendingLocalGames: 0,
+          syncState: { status: 'idle', nextRetryAt: null },
+          autoSaveGames: true,
+          gameSaveStatus: 'saved-local',
+          overlays: {
+            showMovementGrid: false,
+            showValidTargets: false,
+            showLineOverlays: false,
+            showTerritoryOverlays: false,
+          },
+          showAdvancedSidebarPanels: true,
+          onAdvancedPanelsToggle: jest.fn(),
+          sandboxEngine: engine,
+          isInReplayMode: replaying,
+          onReplayModeChange: setReplaying,
+          onReplayStateChange: mockOnStateChange,
+          onReplayAnimationChange: mockOnAnimationChange,
+          onForkFromReplay: async (position) => {
+            mockOnForkFromPosition(position);
+            if (await Promise.resolve(accepted)) setReplaying(false);
+          },
+        };
+        return <SandboxGameTools {...(props as SandboxGameToolsProps)} />;
+      }
+      const original = {} as Engine;
+      const page = render(<Host engine={original} />);
+      await act(async () => {
+        fireEvent.click(screen.getByText('Game Replay'));
+      });
+      return (engine = original) => page.rerender(<Host engine={engine} />);
+    }
+
+    it('keeps a delayed recording from taking over a replacement sandbox', async () => {
+      const update = await openBrowser(false);
+      let finish!: () => void;
+      mockGetGameHistory.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve({ gameId: 'game-1', moves: [] });
+        })
+      );
+      const select = () => mockGameListProps.mock.calls.at(-1)?.[0].onSelectGame('game-1');
+      act(() => {
+        select();
+      });
+      const signal = mockGetGameHistory.mock.calls[0][1] as AbortSignal;
+      update();
+      expect(signal.aborted).toBe(false);
+      expect(screen.getByText(/Preparing replay/)).toBeVisible();
+
+      update({} as Engine);
+      await act(async () => finish());
+      expect(mockAdaptHistoryToGameRecord).not.toHaveBeenCalled();
+      expect(signal.aborted).toBe(true);
+      expect(screen.queryByText(/Preparing replay/)).toBeNull();
+      expect(screen.getByTestId('game-list')).toBeVisible();
+
+      await act(async () => {
+        select();
+      });
+      expect(screen.getByText('Exit Replay')).toBeEnabled();
+    });
+
+    async function startFork(accepted: boolean) {
+      await openBrowser(accepted);
+      const list = mockGameListProps.mock.calls.at(-1)?.[0];
+      await act(async () => {
+        list.onSelectGame('game-1');
+      });
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(screen.getByTestId('move-history')).toHaveAttribute('data-current-index', '0');
+      await act(async () => {
+        fireEvent.click(screen.getByText('Fork'));
+      });
+      expect(mockOnForkFromPosition).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
+    }
+
+    it('releases the controls, timer and keyboard when a fork succeeds', async () => {
+      await startFork(true);
+      expect(screen.queryByText('Exit Replay')).toBeNull();
+      expect(screen.getByTestId('game-list')).toBeInTheDocument();
+      expect(mockOnAnimationChange).toHaveBeenLastCalledWith(null);
+      mockOnStateChange.mockClear();
+      act(() => {
+        jest.advanceTimersByTime(3000);
+      });
+      for (const key of [' ', 'ArrowRight', 'Escape']) {
+        expect(fireEvent.keyDown(window, { key })).toBe(true);
+      }
+      expect(mockOnStateChange).not.toHaveBeenCalled();
+    });
+
+    it('keeps the selected position paused for retry after a refused fork', async () => {
+      await startFork(false);
+      act(() => {
+        jest.advanceTimersByTime(3000);
+      });
+      expect(screen.getByTestId('move-history')).toHaveAttribute('data-current-index', '0');
+      expect(screen.getByText('Fork')).toBeEnabled();
+      expect(fireEvent.keyDown(window, { key: 'ArrowRight' })).toBe(false);
+      expect(screen.getByTestId('move-history')).toHaveAttribute('data-current-index', '1');
+    });
+  });
+
   describe('pending replay selection', () => {
     function select(id = 'game-1') {
       const list = mockGameListProps.mock.calls.at(-1)?.[0] as {
@@ -570,6 +709,63 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
         render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
       });
     });
+
+    it.each([
+      ['current row', 1],
+      ['step button', 1],
+      ['arrow key', 1],
+      ['scrubber', 1],
+      ['start button', 0],
+    ] as const)(
+      'holds the position chosen with the %s until Play resumes',
+      async (control, move) => {
+        await act(async () => select());
+        jest.useFakeTimers();
+        try {
+          fireEvent.click(screen.getByText('4x'));
+          fireEvent.click(screen.getByLabelText('Play'));
+          const advance = (ms: number) => {
+            act(() => {
+              jest.advanceTimersByTime(ms);
+            });
+          };
+          const position = screen.getByLabelText('Playback position', { selector: 'input' });
+          if (control === 'current row' || control === 'start button') {
+            advance(250);
+            expect(position).toHaveValue('1');
+          }
+          advance(249);
+          switch (control) {
+            case 'current row':
+              fireEvent.click(screen.getByTestId('move-0'));
+              break;
+            case 'step button':
+              fireEvent.click(screen.getByLabelText('Step forward'));
+              break;
+            case 'arrow key':
+              fireEvent.keyDown(window, { key: 'ArrowRight' });
+              break;
+            case 'scrubber':
+              fireEvent.change(position, { target: { value: '1' } });
+              break;
+            case 'start button':
+              fireEvent.click(screen.getByLabelText('Jump to start'));
+              break;
+          }
+          expect(position).toHaveValue(String(move));
+          advance(1000);
+          expect(position).toHaveValue(String(move));
+
+          fireEvent.click(screen.getByLabelText('Play'));
+          advance(249);
+          expect(position).toHaveValue(String(move));
+          advance(1);
+          expect(position).toHaveValue(String(move + 1));
+        } finally {
+          jest.useRealTimers();
+        }
+      }
+    );
 
     describe('recorded result label', () => {
       it.each([
@@ -804,15 +1000,50 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
         await act(async () => {
           select();
         });
-        const last = { id: 'backend-replay-2', type: 'place', to: { x: 1, y: 0 }, playerNumber: 2 };
+        const last = {
+          id: expect.stringMatching(/^backend-replay-2-/),
+          type: 'place',
+          to: { x: 1, y: 0 },
+          playerNumber: 2,
+        };
         expect(mockOnAnimationChange).toHaveBeenLastCalledWith(last);
         fireEvent.click(screen.getByTestId('move-0'));
         expect(mockOnAnimationChange).toHaveBeenLastCalledWith(
-          expect.objectContaining({ id: 'backend-replay-1', playerNumber: 1 })
+          expect.objectContaining({
+            id: expect.stringMatching(/^backend-replay-1-/),
+            playerNumber: 1,
+          })
         );
         fireEvent.click(screen.getByTestId('move-1'));
         expect(mockOnAnimationChange).toHaveBeenLastCalledWith(last);
       });
+
+      it.each(['Home', 'ArrowLeft'])(
+        'plays the same capture again after %s clears the animation',
+        async (key) => {
+          const fixture = mockAdaptHistoryToGameRecord();
+          const [first, second] = fixture.movesForDisplay;
+          const from = { x: 1, y: 3 };
+          mockAdaptHistoryToGameRecord.mockReturnValueOnce({
+            ...fixture,
+            movesForDisplay: [
+              { ...first, type: 'no_movement_action' },
+              { ...second, type: 'overtaking_capture', from },
+            ],
+          });
+          await act(async () => {
+            select();
+          });
+          const capture = mockOnAnimationChange.mock.calls.at(-1)?.[0];
+          expect(capture).toMatchObject({ type: 'capture', from, to: second.to });
+          fireEvent.keyDown(window, { key });
+          expect(mockOnAnimationChange).toHaveBeenLastCalledWith(null);
+          fireEvent.keyDown(window, { key: 'End' });
+          const repeated = mockOnAnimationChange.mock.calls.at(-1)?.[0];
+          expect(repeated).toEqual({ ...capture, id: expect.any(String) });
+          expect(repeated.id).not.toBe(capture.id);
+        }
+      );
 
       it('uses the origin and destination from a final capture', async () => {
         const fixture = mockAdaptHistoryToGameRecord();
@@ -826,7 +1057,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           select();
         });
         expect(mockOnAnimationChange).toHaveBeenLastCalledWith({
-          id: 'backend-replay-2',
+          id: expect.stringMatching(/^backend-replay-2-/),
           type: 'capture',
           from,
           to: second.to,
@@ -835,7 +1066,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       });
 
       it.each([{ type: 'no_movement_action' }, { to: undefined }])(
-        'clears a final action without a board target %j',
+        'keeps the preceding placement settled on a final action without a board target %j',
         async (change) => {
           const fixture = mockAdaptHistoryToGameRecord();
           const [first, second] = fixture.movesForDisplay;
@@ -846,7 +1077,13 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           await act(async () => {
             select();
           });
-          expect(mockOnAnimationChange).toHaveBeenLastCalledWith(null);
+          expect(mockOnAnimationChange).toHaveBeenLastCalledWith({
+            id: expect.any(String),
+            type: 'place',
+            to: first.to,
+            playerNumber: first.player,
+            settled: true,
+          });
         }
       );
     });
@@ -965,6 +1202,32 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       });
       mockReconstructStateAtMove.mockClear();
     }
+
+    it.each([false, true])(
+      'does not restart the final capture on End at the last step (held: %s)',
+      async (held) => {
+        const fixture = mockAdaptHistoryToGameRecord();
+        const [first, second] = fixture.movesForDisplay;
+        mockAdaptHistoryToGameRecord.mockReturnValueOnce({
+          ...fixture,
+          movesForDisplay: [first, { ...second, type: 'overtaking_capture', from: { x: 1, y: 3 } }],
+        });
+        await openRecording();
+        fireEvent.keyDown(window, { key: 'Home' });
+        fireEvent.keyDown(window, { key: 'End' });
+        expect(mockOnAnimationChange).toHaveBeenLastCalledWith(
+          expect.objectContaining({ type: 'capture' })
+        );
+        mockOnAnimationChange.mockClear();
+        mockReconstructStateAtMove.mockClear();
+        for (let i = 0; i < (held ? 45 : 1); i++) {
+          act(() => jest.advanceTimersByTime(33));
+          fireEvent.keyDown(window, { key: 'End', repeat: held });
+        }
+        expect(mockOnAnimationChange).not.toHaveBeenCalled();
+        expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+      }
+    );
 
     it.each(['button', 'space'])(
       'can play from the final frame with %s and restart after completion',

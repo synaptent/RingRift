@@ -22,7 +22,6 @@ from app.training import elo_api
 from app.training.elo_service import EloService
 
 BOARD = ("square8", 2)
-REMOTE_DB = "/root/ringrift/ai-service/data/unified_elo.db"
 
 
 def _service(path: Path) -> EloService:
@@ -385,23 +384,18 @@ def test_manager_inserts_pushed_matches_once(tmp_path, make_manager, kind):
 
 @pytest.fixture
 def ssh(tmp_path, monkeypatch):
-    """Replace ssh with a program that runs the command here, on a given file."""
+    """Replace ssh with a program that runs the command here, in a home folder with this code."""
     program = tmp_path / "bin" / "ssh"
     program.parent.mkdir()
-    program.write_text(
-        f"#!{sys.executable}\n"
-        "import os, subprocess, sys\n"
-        "command = sys.argv[-1]\n"
-        f"assert {REMOTE_DB!r} in command\n"
-        f"command = command.replace({REMOTE_DB!r}, os.environ['TEST_REMOTE_DB'])\n"
-        # The remote login folder is not the repository
-        "os.chdir('/')\n"
-        "sys.exit(subprocess.run(['/bin/sh', '-c', command]).returncode)\n"
-    )
+    program.write_text('#!/bin/sh\nfor command; do :; done\ncd "$HOME" && exec /bin/sh -c "$command"\n')
     program.chmod(0o755)
+    root = tmp_path / "home" / "ringrift" / "ai-service"
+    (root / "data").mkdir(parents=True)
+    (root / "app").symlink_to(Path(elo_sync_manager.__file__).parents[1])
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("PATH", f"{program.parent}:{Path(sys.executable).parent}:/usr/bin:/bin")
     monkeypatch.delenv("PYTHONPATH", raising=False)
-    return lambda path: monkeypatch.setenv("TEST_REMOTE_DB", str(path))
+    return lambda path: (root / "data" / "unified_elo.db").symlink_to(path)
 
 
 @pytest.mark.parametrize("kind", KINDS)

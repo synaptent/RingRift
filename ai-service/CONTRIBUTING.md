@@ -23,7 +23,7 @@ Thank you for your interest in contributing to RingRift! This document provides 
 
 ### Prerequisites
 
-- Python 3.10+ (Docker/CI uses 3.11)
+- Python 3.11 or newer (Docker and CI use 3.11)
 - Git
 - (Optional) NVIDIA GPU with CUDA for training
 
@@ -47,8 +47,7 @@ source venv/bin/activate  # On Windows: venv\Scripts\activate
 ### 2. Install Dependencies
 
 ```bash
-pip install -r requirements.txt
-pip install -r requirements-dev.txt  # If available
+pip install -r requirements-dev.txt
 ```
 
 ### 3. Install Pre-commit Hooks (Recommended)

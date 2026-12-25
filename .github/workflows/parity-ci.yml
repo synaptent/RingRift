@@ -53,7 +53,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # TS replay requires Node.js and npm dependencies
       - name: Setup Node toolchain
@@ -66,13 +66,13 @@ jobs:
           python-version: '3.11'
           extra-index-url: ''
 
-      - name: Check full turn transitions and ordered state fingerprints
+      - name: Check full turn transitions, ordered state fingerprints and allowed moves
         working-directory: ai-service
         env:
           PYTHONPATH: '.'
           RINGRIFT_FORCE_CPU: '1'
         run: |
-          python -m pytest -q tests/parity/test_full_turn_phase_sequence_parity.py tests/parity/test_hash_parity.py tests/test_ring_order_fingerprint.py
+          python -m pytest -q tests/parity/test_full_turn_phase_sequence_parity.py tests/parity/test_hash_parity.py tests/test_ring_order_fingerprint.py tests/parity/test_allowed_moves_parity.py
           cd ..
           node --import tsx tests/scripts/generate_current_turn_reference.ts --check
 
@@ -129,7 +129,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -189,7 +189,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -253,7 +253,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node

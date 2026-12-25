@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """Dynamic Space Manager for Training Nodes.
 
-This script provides intelligent disk space management and data distribution:
+This script provides disk space management and data distribution:
 - Monitors disk usage on training nodes
-- Automatically cleans up low-quality or old data when space is tight
+- Automatically cleans up old logs, old training checkpoints, and caches when space is tight (game databases are never deleted)
 - Can pull data from S3 when training nodes need specific configs
 - Syncs NPZ files from OWC to training nodes
 
 Features:
 - Proactive cleanup (starts at 60% instead of waiting for 70%)
 - S3 restore for missing training data
-- Config-aware: only keeps data relevant to pending training
-- Quality-based retention: keeps high-quality data longer
 
 Usage:
     # Check all training nodes and clean if needed
@@ -153,13 +151,14 @@ async def get_node_disk_status(node: TrainingNode) -> DiskStatus | None:
 
 
 async def cleanup_node_data(node: TrainingNode, status: DiskStatus) -> int:
-    """Clean up data on a node to reduce disk usage.
+    """Clean up logs, old checkpoints, and caches on a node to reduce disk usage.
+
+    Game databases in data/games are left in place.
 
     Strategy:
     1. Delete old logs (> 7 days)
-    2. Delete empty databases
-    3. Archive low-quality databases
-    4. Delete training checkpoints (keep latest 3)
+    2. Delete old training checkpoints (keep latest 3 per config)
+    3. Clear pip and torch caches
 
     Returns: GB freed
     """
@@ -167,32 +166,16 @@ async def cleanup_node_data(node: TrainingNode, status: DiskStatus) -> int:
 
     logger.info(f"Cleaning up {node.name} (usage: {status.usage_percent:.1f}%)")
 
-    # 1. Delete old logs
-    code, output = run_ssh(
+    # 1. Delete old logs, except those that app/utils/game_files.py would keep
+    run_ssh(
         node.ssh_target,
-        f"find {node.data_path}/logs -name '*.log' -mtime +7 -delete 2>/dev/null; echo 'Done'"
+        f"find {node.data_path}/logs -name '*.log' -mtime +7 "
+        "! -iname '*.db*' ! -iname '*.jsonl*' ! -iname '*.sqlite*' ! -iname '*.bak*' ! -ipath '*quarantine*' "
+        "-delete 2>/dev/null; echo 'Done'",
     )
 
-    # 2. Delete empty databases
-    code, output = run_ssh(
-        node.ssh_target,
-        f"""
-        for db in {node.data_path}/data/games/*.db; do
-            if [ -f "$db" ]; then
-                count=$(sqlite3 "$db" "SELECT COUNT(*) FROM games" 2>/dev/null || echo "0")
-                if [ "$count" = "0" ]; then
-                    rm -f "$db" "$db-wal" "$db-shm"
-                    echo "Deleted empty: $db"
-                fi
-            fi
-        done
-        """
-    )
-    if output:
-        logger.info(f"  {output}")
-
-    # 3. Clean old training checkpoints (keep latest 3 per config)
-    code, output = run_ssh(
+    # 2. Clean old training checkpoints (keep latest 3 per config)
+    run_ssh(
         node.ssh_target,
         f"""
         for config_dir in {node.data_path}/models/*/; do
@@ -204,8 +187,8 @@ async def cleanup_node_data(node: TrainingNode, status: DiskStatus) -> int:
         """
     )
 
-    # 4. Clean pip cache and other temp files
-    code, output = run_ssh(
+    # 3. Clean pip cache and other temp files
+    run_ssh(
         node.ssh_target,
         "rm -rf ~/.cache/pip ~/.cache/torch 2>/dev/null; echo 'Cache cleared'"
     )

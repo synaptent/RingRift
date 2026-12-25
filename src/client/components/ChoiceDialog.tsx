@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import type { BoardType, PlayerChoice, Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
 import { getChoiceViewModel, type ChoiceViewModel } from '../adapters/choiceViewModels';
+import { useChoiceRevision } from '../hooks/useChoiceRevision';
 import { getCountdownSeverity } from '../utils/countdown';
 import { SpacesPicture, eachSpaceOnce } from './SpacesPicture';
 import { Button } from './ui/Button';
@@ -109,7 +110,10 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
       squareRankFromBottom: true,
     });
 
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const revision = useChoiceRevision(choice);
+
+  const [submittedChoice, setSubmittedChoice] = useState<PlayerChoice | null>(null);
+  const isSubmitting = !!choice && submittedChoice === choice;
   const [focusedOptionIndex, setFocusedOptionIndex] = useState(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -122,16 +126,22 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
 
   // Reset focused option when choice changes
   useEffect(() => {
-    setIsSubmitting(false);
+    setSubmittedChoice(null);
     setFocusedOptionIndex(0);
     if (!choice?.id) return;
     const optionButtons = getOptionButtons();
     optionButtons[0]?.focus();
-  }, [choice?.id, getOptionButtons]);
+  }, [choice, getOptionButtons]);
 
   const handleDialogKeyDown = useCallback(
     (event: React.KeyboardEvent) => {
       if (event.defaultPrevented) return;
+
+      // Focus moves to the next prompt while the previous key can still be down.
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+        event.preventDefault();
+        return;
+      }
 
       // Arrow key navigation between option buttons
       const optionButtons = getOptionButtons();
@@ -202,7 +212,11 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
       className="w-full max-w-md"
       onKeyDown={handleDialogKeyDown}
     >
-      <div ref={dialogRef} className="space-y-4 rounded-2xl bg-raised p-5 text-ink shadow-xl">
+      <div
+        key={revision}
+        ref={dialogRef}
+        className="space-y-4 rounded-2xl bg-raised p-5 text-ink shadow-xl"
+      >
         <div className="space-y-1">
           <h2 id="choice-dialog-title" className="font-display text-xl font-bold">
             {resolvedChoiceViewModel.copy.title}
@@ -228,7 +242,7 @@ export const ChoiceDialog: React.FC<ChoiceDialogProps> = ({
                 disabled={isSubmitting}
                 onClick={() => {
                   if (isSubmitting) return;
-                  setIsSubmitting(true);
+                  setSubmittedChoice(choice);
                   onSelectOption(choice, option.value);
                 }}
                 onFocus={() => handleOptionFocus(index)}

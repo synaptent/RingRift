@@ -35,6 +35,7 @@ jest.mock('../../../src/client/services/GameSyncService', () => ({
   GameSyncService: {
     start: jest.fn(),
     stop: jest.fn(),
+    refreshPendingCount: () => Promise.resolve(mockGetPendingCount()).catch(() => undefined),
     subscribe: jest.fn((callback: (state: { pendingCount: number }) => void) => {
       mockSubscribers.push(callback);
       return () => {
@@ -253,6 +254,30 @@ describe('useSandboxPersistence', () => {
       }
       return { ...hook, finish };
     }
+
+    it('saves at once, but says so only when the last move has been shown', async () => {
+      mockStoreGameLocally.mockResolvedValue({ success: true });
+      const engine = createMockEngine();
+      const { result, rerender } = renderHook(
+        (ending: boolean) =>
+          useSandboxPersistence({
+            engine,
+            playerTypes: ['human', 'ai'],
+            numPlayers: 2,
+            serverPersistenceEnabled: false,
+            ending,
+          }),
+        { initialProps: false }
+      );
+      (engine.getVictoryResult as jest.Mock).mockReturnValue({ winner: 1, reason: 'territory' });
+      await act(async () => rerender(true));
+      expect(mockStoreGameLocally).toHaveBeenCalledTimes(1);
+      expect(result.current.gameSaveStatus).toBe('saved-local');
+      expect(toast.success).not.toHaveBeenCalled();
+      await act(async () => rerender(false));
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      expect(toast.success).toHaveBeenCalledWith('Game saved on this device');
+    });
 
     it('never reads the account queue after saving a guest game', async () => {
       mockStoreGameLocally.mockResolvedValue({ success: true });
@@ -675,7 +700,9 @@ describe('useSandboxPersistence', () => {
           localOnly: true,
           skipServerSync: true,
           syncPolicy: 'local_only',
-        })
+        }),
+        undefined,
+        expect.any(AbortSignal)
       );
       expect(result.current.pendingLocalGames).toBe(0);
     });

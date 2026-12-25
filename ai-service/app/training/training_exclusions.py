@@ -51,18 +51,23 @@ def source_is_reserved(raw: object) -> bool:
     return any(token in str(raw or "").lower() for token in tokens)
 
 
+def is_sqlite(path: str | Path) -> bool:
+    source = Path(path)
+    if not source.is_file():
+        return False
+    with source.open("rb") as stream:
+        return stream.read(16) == b"SQLite format 3\x00"
+
+
 def reserved_in_sources(paths) -> set[str]:
     """Inspect source memberships before filtering, deduplication or capping."""
-    from app.training.export_source_policy import _is_truthy_db_value, _metadata_dict_from_game_meta
+    from app.training.export_source_policy import _is_truthy_db_value, _metadata_dict_from_game_meta, has_human_player
 
     reserved = set()
     for path in paths:
         source = Path(path)
-        if not source.is_file():
-            continue  # The reader decides how missing inputs are handled.
-        with source.open("rb") as stream:
-            if stream.read(16) != b"SQLite format 3\x00":
-                continue  # Other replay formats use per-record checks.
+        if not is_sqlite(source):
+            continue  # The reader decides how missing inputs are handled. Other formats use per-record checks.
         with closing(sqlite3.connect(source.absolute().as_uri() + "?mode=ro", uri=True)) as db:
             fields = {row[1] for row in db.execute("PRAGMA table_info(games)")}
             optional = ("source", "metadata_json", "excluded_from_training")
@@ -76,6 +81,7 @@ def reserved_in_sources(paths) -> set[str]:
                     or source_is_reserved(meta.get("source"))
                     or _is_truthy_db_value(excluded)
                     or _is_truthy_db_value(meta.get("excluded_from_training"))
+                    or has_human_player(meta)
                     or has_reserved_id(meta)
                     or is_reserved_id(str(identifier))
                 ):

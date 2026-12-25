@@ -21,9 +21,12 @@ The script will:
 """
 
 import argparse
+import contextlib
 import os
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 # Architecture specifications
 ARCHITECTURES = {
@@ -82,7 +85,12 @@ def run_export(
 
     config_key = f"{board_type}_{num_players}p"
     output_filename = f"arch_comparison_{config_key}_{architecture.replace('-', '')}.npz"
-    output_path = os.path.join(output_dir, output_filename)
+    resolved_output_dir = Path(output_dir).resolve()
+    resolved_output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = resolved_output_dir / output_filename
+    # Stage export into a fresh sibling temp file so a no-op exporter cannot
+    # silently verify a stale pre-existing NPZ.
+    tmp_output = resolved_output_dir / f".{output_path.stem}.{os.getpid()}.{time.time_ns()}.tmp.npz"
 
     # Build export command
     cmd = [
@@ -90,7 +98,7 @@ def run_export(
         "--board-type", board_type,
         "--num-players", str(num_players),
         "--encoder-version", arch_spec["encoder_version"],
-        "--output", output_path,
+        "--output", str(tmp_output),
     ]
 
     if use_discovery:
@@ -119,9 +127,15 @@ def run_export(
         pass  # Fail open if coordinator unavailable
 
     try:
+        ai_service_root = Path(__file__).resolve().parent.parent
+        env = os.environ.copy()
+        existing_py = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{ai_service_root}{os.pathsep}{existing_py}" if existing_py else str(ai_service_root)
+
         result = subprocess.run(
             cmd,
-            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            cwd=str(ai_service_root),
+            env=env,
             capture_output=True,
             text=True,
             timeout=3600,  # 1 hour timeout
@@ -130,13 +144,17 @@ def run_export(
         if result.returncode != 0:
             return False, f"Export failed: {result.stderr}"
 
-        # Verify the output file exists and has correct channels
-        if os.path.exists(output_path):
+        # Verify the newly created staged file has correct channels and non-zero samples
+        if tmp_output.is_file() and tmp_output.stat().st_size > 0:
             expected_channels = get_expected_channels_for_architecture(
                 board_type,
                 architecture,
             )
-            return verify_npz_channels(output_path, expected_channels)
+            ok, msg = verify_npz_channels(str(tmp_output), expected_channels)
+            if not ok:
+                return False, msg
+            os.replace(tmp_output, output_path)
+            return True, msg.replace(str(tmp_output), str(output_path))
         else:
             return False, f"Output file not created: {output_path}"
 
@@ -145,6 +163,8 @@ def run_export(
     except Exception as e:
         return False, f"Export error: {e}"
     finally:
+        with contextlib.suppress(OSError):
+            tmp_output.unlink(missing_ok=True)
         if _release_slot:
             try:
                 _coord.release(_config_key)
@@ -153,33 +173,40 @@ def run_export(
 
 
 def verify_npz_channels(npz_path: str, expected_channels: int) -> tuple[bool, str]:
-    """Verify NPZ has correct channel count."""
+    """Verify NPZ has non-zero samples and the expected channel count."""
     try:
         import numpy as np
 
-        data = np.load(npz_path, allow_pickle=True)
+        try:
+            npz_ctx = np.load(npz_path, allow_pickle=False)
+        except ValueError:
+            npz_ctx = np.load(npz_path, allow_pickle=True)
 
-        # Check for features/boards key
-        features_key = None
-        for key in ["features", "boards"]:
-            if key in data:
-                features_key = key
-                break
+        with npz_ctx as data:
+            # Check for features/boards key
+            features_key = None
+            for key in ["features", "boards"]:
+                if key in data:
+                    features_key = key
+                    break
 
-        if features_key is None:
-            return False, f"No features/boards key in {npz_path}"
+            if features_key is None:
+                return False, f"No features/boards key in {npz_path}"
 
-        features = data[features_key]
-        actual_channels = features.shape[1] if features.ndim == 4 else features.shape[0]
+            features = data[features_key]
+            if features.ndim < 2 or len(features) == 0:
+                return False, f"Empty or malformed features array in {npz_path}: shape={features.shape}"
 
-        if actual_channels != expected_channels:
-            return False, (
-                f"Channel mismatch: {npz_path} has {actual_channels} channels, "
-                f"expected {expected_channels}"
-            )
+            actual_channels = features.shape[1] if features.ndim == 4 else features.shape[0]
 
-        num_samples = len(features)
-        return True, f"{npz_path} ({num_samples:,} samples, {actual_channels} channels)"
+            if actual_channels != expected_channels:
+                return False, (
+                    f"Channel mismatch: {npz_path} has {actual_channels} channels, "
+                    f"expected {expected_channels}"
+                )
+
+            num_samples = len(features)
+            return True, f"{npz_path} ({num_samples:,} samples, {actual_channels} channels)"
 
     except Exception as e:
         return False, f"Verification error: {e}"

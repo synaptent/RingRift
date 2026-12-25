@@ -6,12 +6,14 @@ December 2025: Created as part of training pipeline infrastructure verification.
 
 import asyncio
 import pytest
+import json
 import sqlite3
 import tempfile
 import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from app.coordination.canonical_schema import ensure_canonical_schema
 from app.coordination.data_consolidation_daemon import (
     DataConsolidationDaemon,
     ConsolidationConfig,
@@ -82,6 +84,7 @@ def source_db(temp_data_dir):
             position_q INTEGER,
             position_r INTEGER,
             move_type TEXT,
+            move_json TEXT,
             PRIMARY KEY (game_id, move_number)
         )
     """)
@@ -98,9 +101,11 @@ def source_db(temp_data_dir):
         # Add moves
         for move in range(i + 5):
             conn.execute("""
-                INSERT INTO game_moves (game_id, move_number, player, position_q, position_r)
-                VALUES (?, ?, ?, ?, ?)
-            """, (game_id, move, move % 2, move, move + 1))
+                INSERT INTO game_moves (game_id, move_number, player, position_q, position_r, move_type, move_json)
+                VALUES (?, ?, ?, ?, ?, 'place_ring', ?)
+            """, (game_id, move, move % 2, move, move + 1, json.dumps({
+                "id": f"m{move}", "type": "place_ring", "player": move % 2, "to": {"x": move, "y": move + 1},
+            })))
 
     conn.commit()
     conn.close()
@@ -328,7 +333,7 @@ class TestDataConsolidationDaemon:
     async def test_ensure_canonical_schema(self, daemon, temp_data_dir):
         """Test canonical schema creation."""
         canonical_path = temp_data_dir / "canonical_test.db"
-        daemon._ensure_canonical_schema(canonical_path)
+        ensure_canonical_schema(canonical_path)
 
         assert canonical_path.exists()
 

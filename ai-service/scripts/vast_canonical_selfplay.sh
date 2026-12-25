@@ -143,7 +143,7 @@ setup_python() {
     
     # Install Python dependencies
     pip install --upgrade pip wheel
-    pip install -r requirements.txt
+    pip install -r requirements-dev.txt
     
     log_info "Python environment ready"
 }

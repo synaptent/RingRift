@@ -1,5 +1,6 @@
 import React from 'react';
 import { BoardView, type MoveAnimationData } from '../BoardView';
+import type { BoardClaim, BoardDeparture } from '../../utils/boardPlayback';
 import type { StackDrag } from '../board/useStackDrag';
 import type { BoardState, Position } from '../../../shared/types/game';
 import type {
@@ -9,13 +10,19 @@ import type {
 
 export interface SandboxBoardSectionProps {
   boardState: BoardState;
+  liveSession?: object;
   boardViewModel: BoardViewModel;
   selectedPosition: Position | undefined;
   validTargets: Position[];
   /** Replays only show the board, so nothing on it can be pressed. */
   isInReplayMode: boolean;
+  /** The sandbox history slider shows snapshots without move animations. */
+  isViewingHistory?: boolean;
   pendingAnimation: MoveAnimationData | null;
   replayAnimation: MoveAnimationData | null;
+  /** What the live game shows happening besides a move. */
+  claim?: BoardClaim | undefined;
+  leaving?: BoardDeparture | undefined;
   chainCapturePath: Position[] | undefined;
   /** The space that shakes because the last press did nothing. */
   shakingCellKey: string | null;
@@ -42,12 +49,16 @@ export interface SandboxBoardSectionProps {
 /** The board of a game that runs in this browser, live or as a replay. */
 export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   boardState,
+  liveSession,
   boardViewModel,
   selectedPosition,
   validTargets,
   isInReplayMode,
+  isViewingHistory = false,
   pendingAnimation,
   replayAnimation,
+  claim,
+  leaving,
   chainCapturePath,
   shakingCellKey,
   overlays,
@@ -63,13 +74,20 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   onShowBoardControls,
 }) => {
   const square = boardState.type === 'square8' || boardState.type === 'square19';
-  const live = !isInReplayMode;
+  const mode = isViewingHistory ? 'history' : isInReplayMode ? 'replay' : 'live';
+  const live = mode === 'live';
+  const animation = live ? pendingAnimation : isViewingHistory ? null : replayAnimation;
   return (
     <div className="flex min-w-0 justify-center overflow-clip">
       <BoardView
         boardType={boardState.type}
         board={boardState}
-        viewModel={boardViewModel}
+        traceMode={mode}
+        liveSession={liveSession}
+        // Leave the live game's marks off the board during review.
+        {...(live && { viewModel: boardViewModel })}
+        {...(live && chainCapturePath && { chainCapturePath })}
+        {...(live && decisionHighlights && { decisionHighlights })}
         selectedPosition={live ? selectedPosition : undefined}
         validTargets={live ? validTargets : []}
         onCellClick={live ? onCellClick : undefined}
@@ -84,11 +102,11 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
         squareRankFromBottom={square}
         showLineOverlays={overlays.showLineOverlays}
         showTerritoryRegionOverlays={overlays.showTerritoryOverlays}
-        pendingAnimation={(live ? pendingAnimation : replayAnimation) ?? undefined}
+        pendingAnimation={animation ?? undefined}
+        claim={live ? claim : undefined}
+        leaving={live ? leaving : undefined}
         onAnimationComplete={live ? onAnimationComplete : onReplayAnimationComplete}
-        chainCapturePath={live ? chainCapturePath : undefined}
         shakingCellKey={live ? shakingCellKey : null}
-        decisionHighlights={live ? decisionHighlights : undefined}
       />
     </div>
   );

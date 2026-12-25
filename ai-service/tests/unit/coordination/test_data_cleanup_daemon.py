@@ -1,9 +1,6 @@
 """Tests for Data Cleanup Daemon.
 
-Tests the automatic data cleanup functionality that:
-- Quarantines databases with quality < 30%
-- Deletes databases with quality < 10%
-- Logs all cleanup actions to audit file
+Checks that it reports poor quality databases, and never moves or deletes one.
 
 December 27, 2025: Created as part of coordination test coverage improvement.
 """
@@ -51,12 +48,10 @@ def mock_config(temp_data_dir):
     return CleanupConfig(
         enabled=True,
         scan_interval_seconds=60,
-        quality_threshold_delete=0.1,
-        quality_threshold_quarantine=0.3,
+        quality_threshold_report=0.3,
         move_coverage_threshold=0.1,
         quality_sample_size=5,
         data_dir=temp_data_dir,
-        min_games_before_delete=10,
         require_canonical_pattern=False,  # Allow cleanup of all DBs for testing
     )
 
@@ -126,8 +121,7 @@ class TestCleanupConfig:
         """Test default configuration values."""
         config = CleanupConfig()
         assert config.enabled is True
-        assert config.quality_threshold_delete == 0.1
-        assert config.quality_threshold_quarantine == 0.3
+        assert config.quality_threshold_report == 0.3
         assert config.move_coverage_threshold == 0.1
         assert config.require_canonical_pattern is True
 
@@ -135,14 +129,10 @@ class TestCleanupConfig:
         """Test custom configuration values."""
         config = CleanupConfig(
             enabled=False,
-            quality_threshold_delete=0.05,
-            quality_threshold_quarantine=0.2,
-            min_games_before_delete=500,
+            quality_threshold_report=0.2,
         )
         assert config.enabled is False
-        assert config.quality_threshold_delete == 0.05
-        assert config.quality_threshold_quarantine == 0.2
-        assert config.min_games_before_delete == 500
+        assert config.quality_threshold_report == 0.2
 
 
 # =============================================================================
@@ -205,18 +195,14 @@ class TestCleanupStats:
         """Test stats initialize to zero."""
         stats = CleanupStats()
         assert stats.items_scanned == 0
-        assert stats.items_quarantined == 0
-        assert stats.databases_deleted == 0
-        assert stats.games_quarantined == 0
+        assert stats.databases_reported == 0
 
     def test_backward_compat_aliases(self):
         """Test backward compatibility aliases."""
         stats = CleanupStats()
         stats.items_scanned = 10
-        stats.items_quarantined = 3
 
         assert stats.databases_scanned == 10
-        assert stats.databases_quarantined == 3
 
     def test_record_database_scan(self):
         """Test recording database scans."""
@@ -224,21 +210,6 @@ class TestCleanupStats:
         stats.record_database_scan(5)
         assert stats.items_scanned == 5
         assert stats.last_scan_time > 0
-
-    def test_record_database_quarantine(self):
-        """Test recording quarantine operations."""
-        stats = CleanupStats()
-        stats.record_database_quarantine(databases=2, games=100)
-        assert stats.items_quarantined == 2
-        assert stats.games_quarantined == 100
-
-    def test_record_database_delete(self):
-        """Test recording delete operations."""
-        stats = CleanupStats()
-        stats.record_database_delete(databases=1, games=50)
-        assert stats.databases_deleted == 1
-        assert stats.items_cleaned == 1
-        assert stats.games_deleted == 50
 
 
 # =============================================================================
@@ -279,18 +250,6 @@ class TestDataCleanupDaemonInit:
 
 class TestDaemonLifecycle:
     """Tests for daemon lifecycle."""
-
-    @pytest.mark.asyncio
-    async def test_start_creates_quarantine_dir(self, daemon, temp_data_dir):
-        """Test that start creates quarantine directory."""
-        quarantine_dir = temp_data_dir / "quarantine"
-        assert not quarantine_dir.exists()
-
-        with patch.object(daemon, "_run_cycle", new_callable=AsyncMock):
-            await daemon.start()
-
-        assert quarantine_dir.exists()
-        await daemon.stop()
 
     @pytest.mark.asyncio
     async def test_start_disabled(self, mock_config):
@@ -368,17 +327,17 @@ class TestDatabaseAssessment:
         assert assessment.total_games == 50
         assert assessment.sampled_games > 0
 
-    def test_assess_database_quality_module_missing(self, daemon, temp_data_dir):
-        """Test fallback when quality module not available."""
+    @pytest.mark.asyncio
+    async def test_nothing_is_reported_without_the_quality_module(self, daemon, temp_data_dir):
+        """A full database must not be reported as one without games."""
         db_path = temp_data_dir / "test.db"
         create_test_database(db_path, num_games=20)
 
         with patch.dict("sys.modules", {"app.quality.unified_quality": None}):
-            with patch("builtins.__import__", side_effect=ImportError):
-                assessment = daemon._assess_database(db_path)
+            await daemon._scan_and_cleanup()
 
-        assert assessment.quality_score == 0.5  # Default fallback
-        assert "Quality module not available" in assessment.issues
+        assert daemon._cleanup_stats.databases_reported == 0
+        assert not daemon._audit_path.exists()
 
 
 # =============================================================================
@@ -414,70 +373,56 @@ class TestScanAndCleanup:
             )
             await daemon._scan_and_cleanup()
 
-        # Should not quarantine or delete canonical
-        assert daemon._cleanup_stats.databases_quarantined == 0
-        assert daemon._cleanup_stats.databases_deleted == 0
+        assert daemon._cleanup_stats.databases_reported == 0
+        assert not daemon._audit_path.exists()
 
     @pytest.mark.asyncio
-    async def test_scan_quarantines_low_quality(self, daemon, temp_data_dir):
-        """Test that low quality databases are quarantined."""
-        db_path = temp_data_dir / "bad.db"
-        create_test_database(db_path, num_games=50)
+    @pytest.mark.parametrize(
+        "games, quality, coverage, reason",
+        [
+            (100, 0.05, 0.9, "Low quality: 0.05"),
+            (50, 0.9, 0.05, "Low move coverage: 5.0%"),
+            (0, 0.0, 0.0, "No games"),
+        ],
+    )
+    async def test_scan_reports_once_and_changes_nothing(
+        self, daemon, temp_data_dir, games, quality, coverage, reason
+    ):
+        db_path = temp_data_dir / "poor.db"
+        create_test_database(db_path, num_games=games)
+        before = db_path.read_bytes()
+        assessment = DatabaseAssessment(str(db_path), games, quality, coverage, 0.9)
 
-        # Ensure quarantine directory exists (normally created by _on_start)
-        (temp_data_dir / "quarantine").mkdir(parents=True, exist_ok=True)
-
-        with patch.object(daemon, "_assess_database") as mock_assess:
-            mock_assess.return_value = DatabaseAssessment(
-                path=str(db_path),
-                total_games=50,
-                quality_score=0.15,  # Below quarantine threshold
-                move_coverage=0.9,
-                valid_victory_types=0.9,
-            )
+        with patch.object(daemon, "_assess_database", return_value=assessment):
             await daemon._scan_and_cleanup()
+            assert (await daemon.scan_now()) == {"scanned": 1, "reported": 1}
 
-        assert daemon._cleanup_stats.databases_quarantined == 1
-        assert not db_path.exists()
-        assert (temp_data_dir / "quarantine" / "bad.db").exists()
+        entries = [json.loads(line) for line in daemon._audit_path.read_text().splitlines()]
+        assert [(e["action"], e["reason"]) for e in entries] == [("report", reason)]
+        assert db_path.read_bytes() == before
+        assert sorted(p.name for p in temp_data_dir.iterdir()) == ["cleanup_audit.jsonl", "poor.db"]
 
     @pytest.mark.asyncio
-    async def test_scan_deletes_very_low_quality(self, daemon, temp_data_dir):
-        """Test that very low quality databases are deleted."""
-        db_path = temp_data_dir / "terrible.db"
-        create_test_database(db_path, num_games=100)  # Over min_games_before_delete
+    async def test_a_real_scan_does_not_change_the_file(self, daemon, temp_data_dir):
+        db_path = temp_data_dir / "poor.db"
+        create_test_database(db_path, num_games=20, quality=0.1)
+        before = db_path.read_bytes()
 
-        with patch.object(daemon, "_assess_database") as mock_assess:
-            mock_assess.return_value = DatabaseAssessment(
-                path=str(db_path),
-                total_games=100,
-                quality_score=0.05,  # Below delete threshold
-                move_coverage=0.9,
-                valid_victory_types=0.9,
-            )
-            await daemon._scan_and_cleanup()
+        await daemon._scan_and_cleanup()
 
-        assert daemon._cleanup_stats.databases_deleted == 1
-        assert not db_path.exists()
+        assert daemon._cleanup_stats.databases_reported == 1
+        assert db_path.read_bytes() == before
 
     @pytest.mark.asyncio
-    async def test_scan_skips_delete_under_min_games(self, daemon, temp_data_dir):
-        """Test that deletion is skipped for small databases."""
-        db_path = temp_data_dir / "small.db"
-        create_test_database(db_path, num_games=5)  # Under min_games_before_delete
+    async def test_a_program_can_save_its_first_game_after_the_scan(self, daemon, temp_data_dir):
+        db_path = temp_data_dir / "new.db"
+        create_test_database(db_path, num_games=0)
 
-        with patch.object(daemon, "_assess_database") as mock_assess:
-            mock_assess.return_value = DatabaseAssessment(
-                path=str(db_path),
-                total_games=5,
-                quality_score=0.05,  # Very low quality
-                move_coverage=0.9,
-                valid_victory_types=0.9,
-            )
-            await daemon._scan_and_cleanup()
+        await daemon._on_start()
+        await daemon._scan_and_cleanup()
 
-        assert daemon._cleanup_stats.databases_deleted == 0
-        assert db_path.exists()  # Not deleted due to low game count
+        with sqlite3.connect(db_path) as conn:  # Fails if the file was moved
+            conn.execute("INSERT INTO games (game_id) VALUES ('first')")
 
 
 # =============================================================================
@@ -547,14 +492,14 @@ class TestStatusAndMetrics:
         """Test get_status returns expected fields."""
         daemon._running = True
         daemon._cleanup_stats.items_scanned = 100
-        daemon._cleanup_stats.items_quarantined = 5
+        daemon._cleanup_stats.databases_reported = 5
 
         status = daemon.get_status()
 
         assert status["running"] is True
         # January 2026: HandlerBase migrated - cleanup stats are under cleanup_stats key
         assert status["cleanup_stats"]["databases_scanned"] == 100
-        assert status["cleanup_stats"]["databases_quarantined"] == 5
+        assert status["cleanup_stats"]["databases_reported"] == 5
         assert "config" in status
         assert "directories" in status
 
@@ -701,7 +646,7 @@ class TestAuditLogging:
             issues=["Low quality"],
         )
 
-        daemon._log_audit_action("delete", temp_data_dir / "test.db", assessment, "Test reason")
+        daemon._log_audit_action("report", temp_data_dir / "test.db", assessment, "Test reason")
 
         # Check audit file was written
         with open(daemon._audit_path) as f:
@@ -709,7 +654,7 @@ class TestAuditLogging:
 
         assert len(lines) == 1
         entry = json.loads(lines[0])
-        assert entry["action"] == "delete"
+        assert entry["action"] == "report"
         assert entry["reason"] == "Test reason"
         assert entry["quality_score"] == 0.1
 
@@ -729,8 +674,7 @@ class TestScanNow:
             result = await daemon.scan_now()
 
         assert "scanned" in result
-        assert "quarantined" in result
-        assert "deleted" in result
+        assert "reported" in result
 
     @pytest.mark.asyncio
     async def test_scan_now_tracks_deltas(self, daemon, temp_data_dir):

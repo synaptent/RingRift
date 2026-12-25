@@ -45,41 +45,35 @@ def manager() -> JobCoordinationManager:
 
 
 class TestDispatchQueuedWork:
-    """Tests for push dispatch policy enforcement."""
+    """Tests for what the leader may push to a node."""
 
     @pytest.mark.asyncio
-    async def test_skips_selfplay_push_dispatch_when_role_disallows(
+    @pytest.mark.parametrize("work_type", ["selfplay", "gauntlet"])
+    async def test_never_pushes_work_that_nodes_claim_themselves(
         self,
         manager: JobCoordinationManager,
+        work_type: str,
     ) -> None:
-        """Trainer-role nodes must not receive pushed selfplay work."""
         peer = manager._peers["gh200-8"]
+        peer.node_id = "node-that-may-play"  # The settings let gh200-8 train only
         session = MagicMock()
         session.post = AsyncMock()
 
         with patch(
             "scripts.p2p.network.get_client_session",
             return_value=_SessionContext(session),
-        ), patch(
-            "app.config.node_roles.node_allows_work_type",
-            return_value=False,
-        ) as mock_gate:
+        ):
             dispatched = await manager.dispatch_queued_work(
                 peer,
                 {
                     "work_id": "work-123",
-                    "work_type": "selfplay",
+                    "work_type": work_type,
                     "config": {"board_type": "hex8", "num_players": 2},
                 },
             )
 
         assert dispatched is False
         session.post.assert_not_called()
-        mock_gate.assert_called_once_with(
-            "gh200-8",
-            "selfplay",
-            config_key="hex8_2p",
-        )
 
 
 class TestScheduleDiverseSelfplay:

@@ -80,8 +80,7 @@ def test_client(mock_accelerator):
     app = FastAPI()
     app.include_router(router)
 
-    # Patch the import inside the route functions
-    with patch("app.training.feedback_accelerator.get_feedback_accelerator", return_value=mock_accelerator):
+    with patch("app.routes.training.running_feedback_accelerator", return_value=mock_accelerator):
         yield TestClient(app)
 
 
@@ -296,23 +295,38 @@ class TestGetEloVelocityEndpoint:
         assert data["lookback_hours"] == 48.0
 
     def test_get_velocity_accelerator_not_available(self, test_client):
-        """Should return 503 when accelerator not available."""
-        with patch(
-            "app.training.feedback_accelerator.get_feedback_accelerator",
-            side_effect=ImportError("Module not found"),
-        ):
-            app = test_client.app
+        """Should say that the accelerator is not running."""
+        with patch("app.routes.training.running_feedback_accelerator", return_value=None):
             response = test_client.get("/training/hex8_2p/velocity")
             assert response.status_code == 503
-            assert "FeedbackAccelerator not available" in response.json()["detail"]
+            assert response.json()["detail"] == "FeedbackAccelerator not running"
 
     def test_get_velocity_unexpected_error(self, test_client, mock_accelerator):
-        """Should return 500 on unexpected error."""
+        """Should return 500 on unexpected error, without the internal error text."""
         mock_accelerator.get_config_momentum.side_effect = RuntimeError("Database error")
 
         response = test_client.get("/training/hex8_2p/velocity")
         assert response.status_code == 500
-        assert "Database error" in response.json()["detail"]
+        assert response.json()["detail"] == "Failed to compute Elo velocity"
+
+    @pytest.mark.parametrize("value", ["0", "-5", "8760.5", "nan", "inf", "-inf"])
+    def test_get_velocity_rejects_lookback(self, test_client, value):
+        """Should refuse a lookback that is not above 0 and at most a year."""
+        response = test_client.get(f"/training/hex8_2p/velocity?lookback_hours={value}")
+        assert response.status_code == 422
+
+    def test_get_velocity_lookback_changes_only_the_echo(self, test_client):
+        """Should give the same values for every lookback: it is not used in the calculation."""
+        day = test_client.get("/training/hex8_2p/velocity?lookback_hours=24").json()
+        year = test_client.get("/training/hex8_2p/velocity?lookback_hours=8760").json()
+        assert (day.pop("lookback_hours"), year.pop("lookback_hours")) == (24.0, 8760.0)
+        assert day == year
+
+    def test_get_velocity_games_never_negative(self, test_client, mock_momentum):
+        """Should report no games when the recorded count went down."""
+        mock_momentum.elo_history = [MagicMock(games_played=120), MagicMock(games_played=0)]
+        response = test_client.get("/training/hex8_2p/velocity")
+        assert response.json()["games_in_period"] == 0
 
     def test_get_velocity_empty_elo_history(self, test_client, mock_accelerator, mock_momentum):
         """Should handle empty elo history."""
@@ -363,14 +377,11 @@ class TestGetMomentumEndpoint:
         assert "No momentum data" in response.json()["detail"]
 
     def test_get_momentum_accelerator_not_available(self, test_client):
-        """Should return 503 when accelerator not available."""
-        with patch(
-            "app.training.feedback_accelerator.get_feedback_accelerator",
-            side_effect=ImportError("Module not found"),
-        ):
-            app = test_client.app
+        """Should say that the accelerator is not running."""
+        with patch("app.routes.training.running_feedback_accelerator", return_value=None):
             response = test_client.get("/training/hex8_2p/momentum")
             assert response.status_code == 503
+            assert response.json()["detail"] == "FeedbackAccelerator not running"
 
     def test_get_momentum_unexpected_error(self, test_client, mock_accelerator, mock_momentum):
         """Should return 500 on unexpected error."""
@@ -378,6 +389,7 @@ class TestGetMomentumEndpoint:
 
         response = test_client.get("/training/hex8_2p/momentum")
         assert response.status_code == 500
+        assert response.json()["detail"] == "Failed to read momentum status"
 
 
 class TestGetTrainingStatusEndpoint:
@@ -410,14 +422,11 @@ class TestGetTrainingStatusEndpoint:
         assert data["configs"] == {}
 
     def test_get_status_accelerator_not_available(self, test_client):
-        """Should return 503 when accelerator not available."""
-        with patch(
-            "app.training.feedback_accelerator.get_feedback_accelerator",
-            side_effect=ImportError("Module not found"),
-        ):
-            app = test_client.app
+        """Should say that the accelerator is not running."""
+        with patch("app.routes.training.running_feedback_accelerator", return_value=None):
             response = test_client.get("/training/status")
             assert response.status_code == 503
+            assert response.json()["detail"] == "FeedbackAccelerator not running"
 
     def test_get_status_unexpected_error(self, test_client, mock_accelerator):
         """Should return 500 on unexpected error."""
@@ -425,6 +434,7 @@ class TestGetTrainingStatusEndpoint:
 
         response = test_client.get("/training/status")
         assert response.status_code == 500
+        assert response.json()["detail"] == "Failed to read training status"
 
 
 class TestGetFeedbackStatusEndpoint:
@@ -460,14 +470,11 @@ class TestGetFeedbackStatusEndpoint:
         assert data["recommended_multiplier"] == 1.0
 
     def test_get_feedback_accelerator_not_available(self, test_client):
-        """Should return 503 when accelerator not available."""
-        with patch(
-            "app.training.feedback_accelerator.get_feedback_accelerator",
-            side_effect=ImportError("Module not found"),
-        ):
-            app = test_client.app
+        """Should say that the accelerator is not running."""
+        with patch("app.routes.training.running_feedback_accelerator", return_value=None):
             response = test_client.get("/training/feedback")
             assert response.status_code == 503
+            assert response.json()["detail"] == "FeedbackAccelerator not running"
 
     def test_get_feedback_unexpected_error(self, test_client, mock_accelerator):
         """Should return 500 on unexpected error."""
@@ -475,6 +482,7 @@ class TestGetFeedbackStatusEndpoint:
 
         response = test_client.get("/training/feedback")
         assert response.status_code == 500
+        assert response.json()["detail"] == "Failed to read feedback status"
 
     def test_get_feedback_partial_data(self, test_client, mock_accelerator):
         """Should handle partial recommendation data."""

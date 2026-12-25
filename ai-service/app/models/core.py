@@ -742,6 +742,24 @@ class AIConfig(BaseModel):
         "turn. full: also leave out moves that let the opponent win next turn. "
         "None: off.",
     )
+    race_scoring: bool = Field(
+        False,
+        alias="raceScoring",
+        description="MinimaxAI and DescentAI, two players on square8 and hex8. "
+        "True: value positions by the ring race (static_value in "
+        "app/ai/turn_race.py) and load no value network. Positions the "
+        "compiled turn search does not cover get the hand evaluation. Off for "
+        "every level.",
+    )
+    network_history: Optional[Literal["blank", "copies", "real"]] = Field(
+        None,
+        alias="networkHistory",
+        description="What fills the three earlier positions in the main "
+        "network's input (app/ai/position_history.py). real: the positions "
+        "before this one, as in training. None: the network's entry in "
+        "NETWORK_HISTORY, or else each player's old filling (blank; copies of "
+        "the position now for MCTS on hex boards).",
+    )
     turn_tactics: Optional[bool] = Field(
         default=None,
         description="DescentAI only. True: before searching, play a win "

@@ -1267,9 +1267,9 @@ groups:
           component: training-data
         annotations:
           summary: 'Timeout games detected in training data ({{ $value }} games at limit {{ $labels.limit }})'
-          description: 'Database {{ $labels.db_name }} contains {{ $value }} games that hit the {{ $labels.limit }} move limit. These are likely timeout games that should be filtered.'
+          description: 'Database {{ $labels.db_name }} contains {{ $value }} games that hit the {{ $labels.limit }} move limit. Inspect them and exclude truncated games at export time rather than deleting them.'
           runbook_url: 'https://github.com/ringrift/ringrift/blob/main/docs/runbooks/DATA_QUALITY.md#timeout-games'
-          impact: 'Training data contamination will degrade model performance. Run filter_timeout_games.py immediately.'
+          impact: 'Training on truncated games can degrade model performance. Exclude them during training export with export_replay_dataset.py --require-completed instead of deleting games from the database.'
 
       # -------------------------------------------------------------------------
       # Low Quality Score

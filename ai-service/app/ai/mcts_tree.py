@@ -771,7 +771,8 @@ class MCTSSearchSupportMixin:
 
             state_hash = game_state.zobrist_hash or 0
             if self.transposition_table.get(state_hash) is None:
-                self.transposition_table.put(state_hash, (value, policy_vec))
+                # A copy: the row can be a view that keeps its whole batch in memory.
+                self.transposition_table.put(state_hash, (value, np.array(policy_vec)))
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):
             record_fallback()
             logger.debug("Failed to seed root priors", exc_info=True)

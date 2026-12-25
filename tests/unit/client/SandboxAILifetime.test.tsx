@@ -27,11 +27,12 @@ function game() {
   engine.configureOpponents(false);
   return engine;
 }
-const mountLoop = () =>
+const mountLoop = (whenShown?: (moves: number) => Promise<void>) =>
   renderHook(() =>
     useSandboxAILoop({
       setSelected: jest.fn(),
       setValidTargets: jest.fn(),
+      whenShown,
     })
   );
 
@@ -304,6 +305,25 @@ describe('sandbox AI ownership', () => {
     expect(secondCall).toHaveBeenCalledTimes(1);
     expect(firstCall).toHaveBeenCalledTimes(1);
     expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+  });
+
+  it('waits until the board has shown a move before the computer plays the next one', async () => {
+    mockGame = new ClientSandboxEngine({
+      config: { boardType: 'hex8', numPlayers: 2, playerKinds: ['ai', 'ai'] },
+      interactionHandler: { requestChoice: jest.fn() },
+    });
+    const turn = jest.spyOn(mockGame, 'maybeRunAITurn').mockResolvedValue();
+    let shown!: () => void;
+    const whenShown = jest.fn(() => new Promise<void>((resolve) => (shown = resolve)));
+    const host = mountLoop(whenShown);
+    const pending = host.result.current.runSandboxAiTurnLoop();
+    await waitFor(() => expect(whenShown).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(turn).toHaveBeenCalledTimes(1);
+    shown();
+    await waitFor(() => expect(turn).toHaveBeenCalledTimes(2));
+    host.unmount();
+    await pending;
   });
 
   it.each([{ fallbackUsed: true }, { difficulty: 2 }])(

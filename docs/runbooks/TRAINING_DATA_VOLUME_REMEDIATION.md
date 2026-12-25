@@ -49,7 +49,7 @@ cd ai-service
 python3 -m venv venv
 source venv/bin/activate
 pip install --upgrade pip wheel
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
 
 ### 3. Sync Local Code Changes to Cluster

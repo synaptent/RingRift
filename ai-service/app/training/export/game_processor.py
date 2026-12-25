@@ -715,6 +715,7 @@ class GameIterator:
                         logger.info(f"Reached max_games limit ({self.config.max_games})")
                         return
 
+            stats.games_skipped += len(db.unreadable_games)
             logger.info(f"  -> {db_games} games from {os.path.basename(db_path)}")
 
     def reset(self) -> None:

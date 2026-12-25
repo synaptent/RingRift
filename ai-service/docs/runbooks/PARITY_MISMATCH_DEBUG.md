@@ -218,12 +218,14 @@ python scripts/check_ts_python_replay_parity.py \
 # Run full parity test suite
 pytest tests/parity/ -v
 
-# Generate fresh games with validation
+# Generate fresh games and compare them with the TypeScript engine
 python scripts/generate_gumbel_selfplay.py \
   --board hex8 \
-  --games 100 \
-  --validate-parity \
-  --fail-fast
+  --num-games 100 \
+  --db data/games/hex8_parity.db
+python scripts/check_ts_python_replay_parity.py \
+  --db data/games/hex8_parity.db \
+  --fail-on-divergence
 ```
 
 ---

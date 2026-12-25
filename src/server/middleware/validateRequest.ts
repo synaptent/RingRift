@@ -24,10 +24,11 @@ export function validateBody<T>(schema: ZodSchema<T>) {
   return (req: Request, _res: Response, next: NextFunction): void => {
     try {
       req.body = schema.parse(req.body);
-      next();
     } catch (err) {
       next(err);
+      return;
     }
+    next();
   };
 }
 
@@ -49,11 +50,12 @@ export function validateQuery<T>(schema: ZodSchema<T>) {
   return (req: Request, _res: Response, next: NextFunction): void => {
     try {
       validatedQueryByRequest.set(req, schema.parse(req.query));
-      next();
     } catch (err) {
       validatedQueryByRequest.delete(req);
       next(err);
+      return;
     }
+    next();
   };
 }
 
@@ -86,9 +88,10 @@ export function validateParams<T>(schema: ZodSchema<T>) {
   return (req: Request, _res: Response, next: NextFunction): void => {
     try {
       req.params = schema.parse(req.params) as typeof req.params;
-      next();
     } catch (err) {
       next(err);
+      return;
     }
+    next();
   };
 }

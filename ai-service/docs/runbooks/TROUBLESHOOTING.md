@@ -260,11 +260,14 @@ sqlite3 data/games/selfplay.db "PRAGMA integrity_check;"
    sqlite3 data/games/selfplay.db "PRAGMA wal_checkpoint(TRUNCATE);"
    ```
 
-4. **As last resort, copy database:**
+4. **As last resort, work on a copy:**
+
    ```bash
-   sqlite3 data/games/selfplay.db ".backup data/games/selfplay_backup.db"
-   mv data/games/selfplay_backup.db data/games/selfplay.db
+   sqlite3 data/games/selfplay.db ".backup 'data/games/selfplay_copy.db'"
    ```
+
+   Point the reading program at the copy. Don't move the copy over the original, as an older version of this
+   page did: games that another program saves in the meantime would be lost.
 
 ---
 

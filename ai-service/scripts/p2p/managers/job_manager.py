@@ -99,6 +99,7 @@ except ImportError:
 # Import mixin for consolidated event handling (Dec 28, 2025)
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 from app.config.cluster_auth import cluster_auth_headers
+from scripts.p2p.selfplay_pauses import pause_key, selfplay_pauses
 
 if TYPE_CHECKING:
     from ..models import ClusterJob, ImprovementLoopState, NodeInfo
@@ -394,6 +395,14 @@ class JobManager(EventSubscriptionMixin):
         "nn-minimax", "nn-descent", "gnn", "hybrid",
         "gmo", "ebmo", "ig-gmo", "cage",
         "multigame-gumbel",  # Feb 2026: batched multi-game Gumbel MCTS
+    }
+
+    # Engine modes that are never started, with the reason
+    REFUSED_ENGINE_MODES = {
+        "multigame-gumbel": (
+            "run_multigame_gumbel_selfplay.py plays on a simplified board, without the line, territory "
+            "and further-capture steps. It may start again once it plays by the full rules"
+        ),
     }
 
     # CPU-compatible engine modes (can run on any node)
@@ -707,7 +716,7 @@ class JobManager(EventSubscriptionMixin):
             timeout = ClientTimeout(total=30)
 
             async with ClientSession(timeout=timeout) as session:
-                async with session.post(url, headers=cluster_auth_headers(), json=config) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json=config) as resp:
                     if resp.status == 200:
                         # Sprint 15.1.1: Record success for per-transport CB
                         record_peer_transport_success(peer_ip, "http")
@@ -2170,7 +2179,46 @@ class JobManager(EventSubscriptionMixin):
         engine_extra_args: dict[str, Any] | None = None,
         model_version: str = "v2",
         cuda_device: int | None = None,
-    ) -> None:
+    ) -> bool:
+        """Run a self-play job, unless its combination is paused. See _run_gpu_selfplay_job.
+
+        Returns:
+            True if the job finished without an error.
+        """
+        key = pause_key(board_type, num_players, engine_mode)
+        if (wait := selfplay_pauses.remaining(key)) > 0:
+            logger.info(f"Skipping selfplay job {job_id}: {key} is paused for {wait:.0f} more seconds")
+            return False
+
+        started_at = selfplay_pauses.now()
+        try:
+            succeeded = await self._run_gpu_selfplay_job(
+                job_id=job_id,
+                board_type=board_type,
+                num_players=num_players,
+                num_games=num_games,
+                engine_mode=engine_mode,
+                engine_extra_args=engine_extra_args,
+                model_version=model_version,
+                cuda_device=cuda_device,
+            )
+        except Exception:  # A cancelled job is not counted
+            selfplay_pauses.record(key, started_at, succeeded=False)
+            raise
+        selfplay_pauses.record(key, started_at, succeeded)
+        return succeeded
+
+    async def _run_gpu_selfplay_job(
+        self,
+        job_id: str,
+        board_type: str,
+        num_players: int,
+        num_games: int,
+        engine_mode: str,
+        engine_extra_args: dict[str, Any] | None = None,
+        model_version: str = "v2",
+        cuda_device: int | None = None,
+    ) -> bool:
         """Run selfplay job with appropriate script based on engine mode.
 
         For simple modes (random, heuristic, nnue-guided): use run_gpu_selfplay.py (GPU-optimized)
@@ -2201,7 +2249,7 @@ class JobManager(EventSubscriptionMixin):
                 error=f"disk_space_check_failed: {space_reason}",
                 board_type=board_type, num_players=num_players,
             )
-            return
+            return False
 
         # Jan 2026: Default to gumbel-mcts for high-quality training data
         effective_mode = engine_mode or "gumbel-mcts"
@@ -2210,6 +2258,16 @@ class JobManager(EventSubscriptionMixin):
             num_players=num_players,
             engine_mode=effective_mode,
         )
+
+        if effective_mode in self.REFUSED_ENGINE_MODES:
+            reason = f"engine mode '{effective_mode}' is refused: {self.REFUSED_ENGINE_MODES[effective_mode]}"
+            logger.error(f"Not starting selfplay job {job_id}: {reason}")
+            self._emit_task_event(
+                "TASK_FAILED", job_id, "selfplay",
+                error=reason,
+                board_type=board_type, num_players=num_players,
+            )
+            return False
 
         # December 2025: GPU availability check using GPU_REQUIRED_ENGINE_MODES
         # This prevents wasting compute on GPU-required modes when no GPU is available
@@ -2257,14 +2315,14 @@ class JobManager(EventSubscriptionMixin):
                 )
                 effective_mode = "maxn"  # High-quality CPU mode
 
-        # January 2026: Mixed opponent mode uses scripts/selfplay.py with --engine mixed
+        # January 2026: Mixed opponent mode uses scripts/selfplay.py with --engine-mode mixed
         # This provides actual diverse opponents (random, heuristic, mcts, minimax, etc.)
         # to break weak-vs-weak training cycles for starved configs
         if effective_mode in ("mixed", "mixed-opponents"):
             script_path = self._get_script_path("selfplay.py")
             if not os.path.exists(script_path):
                 logger.warning(f"Selfplay script not found: {script_path}")
-                return
+                return False
 
             cmd = [
                 sys.executable,
@@ -2272,47 +2330,13 @@ class JobManager(EventSubscriptionMixin):
                 "--board", board_type,
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
-                "--engine", "mixed",  # Use MixedOpponentSelfplayRunner
-                "--output", str(output_dir / "games.db"),
+                "--engine-mode", "mixed",  # Use MixedOpponentSelfplayRunner
+                "--record-db", str(output_dir / "games.db"),
                 "--seed", str(int(time.time() * 1000) % 2**31),
             ]
             logger.info(
                 f"Using mixed opponent selfplay for {board_type}_{num_players}p "
                 f"(job {job_id}) - diverse opponents for better training signal"
-            )
-
-        elif effective_mode == "multigame-gumbel":
-            # February 2026: Batched multi-game Gumbel MCTS for 10-20x throughput
-            script_path = self._get_script_path("run_multigame_gumbel_selfplay.py")
-            if not os.path.exists(script_path):
-                logger.warning(f"Multigame Gumbel script not found: {script_path}")
-                return
-
-            simulation_budget = 800
-            if engine_extra_args and "budget" in engine_extra_args:
-                simulation_budget = engine_extra_args["budget"]
-
-            batch_size = engine_extra_args.get("batch_size", 64) if engine_extra_args else 64
-            model_elo = engine_extra_args.get("model_elo", 0) if engine_extra_args else 0
-
-            cmd = [
-                sys.executable,
-                script_path,
-                "--board", board_type,
-                "--num-players", str(num_players),
-                "--num-games", str(num_games),
-                "--batch-size", str(batch_size),
-                "--simulation-budget", str(simulation_budget),
-                "--db", str(output_dir / "games.db"),
-                "--model-version", model_version,
-                "--seed", str(int(time.time() * 1000) % 2**31),
-            ]
-            if model_elo > 0:
-                cmd.extend(["--model-elo", str(model_elo)])
-            logger.info(
-                f"Using multigame Gumbel selfplay for {board_type}_{num_players}p "
-                f"(job {job_id}) - batch={batch_size}, budget={simulation_budget}"
-                f"{f', model_elo={model_elo}' if model_elo > 0 else ''}"
             )
 
         elif effective_mode in self.SEARCH_ENGINE_MODES:
@@ -2321,7 +2345,7 @@ class JobManager(EventSubscriptionMixin):
             script_path = self._get_script_path("generate_gumbel_selfplay.py")
             if not os.path.exists(script_path):
                 logger.warning(f"Gumbel selfplay script not found: {script_path}")
-                return
+                return False
 
             # December 2025: Get budget from engine_extra_args if provided (for large board mix)
             # Jan 2026: Increased to 800 - AlphaZero minimum for quality training data
@@ -2360,7 +2384,7 @@ class JobManager(EventSubscriptionMixin):
             script_path = self._get_script_path("run_gpu_selfplay.py")
             if not os.path.exists(script_path):
                 logger.warning(f"GPU selfplay script not found: {script_path}")
-                return
+                return False
 
             # Map engine modes: run_gpu_selfplay.py supports: random-only, heuristic-only, nnue-guided
             # For GPU-accelerated modes (gumbel-mcts, mcts, etc.), we use heuristic-only base mode
@@ -2501,7 +2525,8 @@ class JobManager(EventSubscriptionMixin):
                             engine_mode=effective_mode,  # Dec 29 2025: For bandit feedback
                         )
                     else:
-                        error_msg = stderr.decode()[:500]
+                        # The reason stands at the end, after the program's log
+                        error_msg = stderr.decode(errors="replace").strip()[-500:]
                         logger.warning(f"Selfplay job {job_id} failed: {error_msg}")
                         self.active_jobs["selfplay"][job_id]["status"] = "failed"
                         # Dec 30, 2025 (P5.3): Mark job as failed in Raft
@@ -2540,6 +2565,7 @@ class JobManager(EventSubscriptionMixin):
 
                     # Remove from active jobs
                     del self.active_jobs["selfplay"][job_id]
+            return proc.returncode == 0
 
         except asyncio.TimeoutError:
             # December 28, 2025: Use centralized process cleanup
@@ -2646,6 +2672,7 @@ class JobManager(EventSubscriptionMixin):
             logger.warning(f"Selfplay job {job_id} interrupted: {type(e).__name__}: {e}")
             self._emit_task_event("TASK_FAILED", job_id, "selfplay", error=str(e), board_type=board_type)
             raise
+        return False
 
     async def run_distributed_selfplay(self, job_id: str) -> None:
         """Coordinate distributed selfplay for improvement loop.
@@ -2774,7 +2801,7 @@ class JobManager(EventSubscriptionMixin):
 
         for attempt in range(max_retries):
             try:
-                async with session.post(url, headers=cluster_auth_headers(), json=payload, timeout=timeout) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json=payload, timeout=timeout) as resp:
                     if resp.status == 200:
                         result = await resp.json()
                         # Sprint 15.1.1: Record success to per-transport circuit breaker
@@ -3983,7 +4010,7 @@ class JobManager(EventSubscriptionMixin):
             return []
 
         try:
-            async with session.post(url, headers=cluster_auth_headers(), json=payload, timeout=timeout) as resp:
+            async with session.post(url, headers=cluster_auth_headers(url), json=payload, timeout=timeout) as resp:
                 if resp.status == 200:
                     # Sprint 15.1.1: Record success for per-transport CB
                     if host:

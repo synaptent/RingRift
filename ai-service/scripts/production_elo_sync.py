@@ -96,7 +96,7 @@ async def pull_database(
     """
     url = f"{coordinator_url}{endpoint}"
     try:
-        async with session.get(url, headers=cluster_auth_headers()) as resp:
+        async with session.get(url, headers=cluster_auth_headers(url)) as resp:
             if resp.status == 200:
                 content = await resp.read()
                 if content:

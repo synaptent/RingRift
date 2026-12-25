@@ -11,6 +11,7 @@
  * - Initializes player times when clock is enabled
  * - Applies time increment when turns change
  * - Decrements the active player's clock each second
+ * - Starts a turn's clock once the computer's move before it has been shown
  * - Reports the player to move once their clock reaches zero
  *
  * DO NOT add rules logic here - it belongs in `src/shared/engine/`.
@@ -47,6 +48,7 @@ interface PausedClock {
   historyLen: number;
   timeControl: SandboxTimeControl;
   times: Record<number, number>;
+  timesByMove: Map<number, Record<number, number>>;
   runningHuman: number | null;
 }
 
@@ -75,7 +77,7 @@ function resumeClock(key: object, game: GameState) {
   ) {
     times[runningHuman] += timeControl.incrementMs;
   }
-  return { times, timeControl };
+  return { times, timeControl, timesByMove: saved.timesByMove };
 }
 
 /**
@@ -109,12 +111,15 @@ export interface UseSandboxClockReturn {
  * @param gameState - The current game state (or null if no game active)
  * @param initiallyEnabled - Restore the retained game's setting before the first tick
  * @param engine - Stable identity of the board retained across local navigation
+ * @param showingComputer - The board is still playing a computer's move. A turn that
+ *   starts meanwhile costs no time until that is over
  * @returns Clock state and control functions
  */
 export function useSandboxClock(
   gameState: GameState | null,
   initiallyEnabled = true,
-  engine?: object | null
+  engine?: object | null,
+  showingComputer = false
 ): UseSandboxClockReturn {
   // Clock enabled toggle - enabled by default so sandbox games show a timer
   const [clockEnabled, setClockEnabled] = useState(initiallyEnabled);
@@ -141,9 +146,13 @@ export function useSandboxClock(
     restored && gameState ? gameState.currentPlayer : null
   );
 
+  // The turn has passed, but the board still shows how the computer moved.
+  const waitingForBoardRef = useRef(false);
+
   // Reset player times (e.g., when toggling clock or starting new game)
   const resetPlayerTimes = useCallback(() => {
     setPlayerTimes({});
+    waitingForBoardRef.current = false;
     turnStartTimeRef.current = null;
     prevCurrentPlayerRef.current = null;
   }, []);
@@ -166,16 +175,17 @@ export function useSandboxClock(
       (prevGameIdRef.current !== null && gameId !== prevGameIdRef.current));
 
   // What the clocks showed at the start of each turn, by number of moves played.
-  const timesByMoveRef = useRef(new Map<number, Record<number, number>>());
+  // Undo needs the earlier balances even after the player leaves and returns.
+  // Keep them with the engine, including when its final balance is zero.
+  const timesByMoveRef = useRef(restored?.timesByMove ?? new Map<number, Record<number, number>>());
   let earlierTimes = playerTimes;
   if (isTakenBack) {
-    let nearest = -1;
-    timesByMoveRef.current.forEach((times, move) => {
-      if (move <= historyLen && move > nearest) {
-        nearest = move;
-        earlierTimes = times;
-      }
-    });
+    // A reopened save has no times from before it was opened. Going back past
+    // that point gives back the times it opened with, the earliest recorded.
+    const latestFirst = [...timesByMoveRef.current].sort(([a], [b]) => b - a);
+    const checkpoint =
+      latestFirst.find(([move]) => move <= historyLen) ?? latestFirst[latestFirst.length - 1];
+    if (checkpoint) earlierTimes = checkpoint[1];
   }
   useEffect(() => {
     if (!gameState) {
@@ -183,13 +193,16 @@ export function useSandboxClock(
     }
     if (isTakenBack && engine) {
       takenBackFrom.delete(engine);
-      for (const move of [...timesByMoveRef.current.keys()])
-        if (move > historyLen) timesByMoveRef.current.delete(move);
+      // Fork the timeline without changing the board we just left.
+      timesByMoveRef.current = new Map(
+        [...timesByMoveRef.current].filter(([move]) => move <= historyLen)
+      );
       setPlayerTimes(earlierTimes);
+      waitingForBoardRef.current = false;
       turnStartTimeRef.current = Date.now();
       prevCurrentPlayerRef.current = gameState.currentPlayer;
     }
-    if (isNewGame) timesByMoveRef.current.clear();
+    if (isNewGame) timesByMoveRef.current = new Map();
     prevEngineRef.current = engine;
     prevHistoryLenRef.current = historyLen;
     prevGameIdRef.current = gameId;
@@ -211,9 +224,12 @@ export function useSandboxClock(
     gameState?.gameStatus === 'abandoned';
 
   useEffect(() => {
+    // A restored live balance includes time spent before leaving the page.
+    // Keep the earlier Undo checkpoint if this position already has one.
+    if (playerTimes === restored?.times && timesByMoveRef.current.has(historyLen)) return;
     if (clockEnabled && gameId && !terminal && !isNewGame && !isTakenBack)
       timesByMoveRef.current.set(historyLen, playerTimes);
-  }, [clockEnabled, gameId, terminal, isNewGame, isTakenBack, historyLen, playerTimes]);
+  }, [clockEnabled, gameId, terminal, isNewGame, isTakenBack, historyLen, playerTimes, restored]);
 
   // Initialize player times when clock is enabled and game is active
   useEffect(() => {
@@ -230,6 +246,7 @@ export function useSandboxClock(
         initialTimes[p.playerNumber] = timeControl.initialTimeMs;
       });
       setPlayerTimes(initialTimes);
+      waitingForBoardRef.current = false;
       turnStartTimeRef.current = terminal ? null : Date.now();
       prevCurrentPlayerRef.current = gameState.currentPlayer;
     }
@@ -253,7 +270,10 @@ export function useSandboxClock(
       : null;
 
   useEffect(() => {
-    if (terminal) turnStartTimeRef.current = null;
+    if (terminal) {
+      waitingForBoardRef.current = false;
+      turnStartTimeRef.current = null;
+    }
     if (finalTime !== null && lastMover !== null) {
       setPlayerTimes((prev) => ({ ...prev, [lastMover]: finalTime }));
     }
@@ -287,11 +307,26 @@ export function useSandboxClock(
         });
 
       // Reset turn start time for the new player
-      turnStartTimeRef.current = Date.now();
+      waitingForBoardRef.current = showingComputer;
+      turnStartTimeRef.current = showingComputer ? null : Date.now();
     }
 
     prevCurrentPlayerRef.current = currentPlayer;
-  }, [clockEnabled, gameState, timeControl.incrementMs, timeControl.initialTimeMs]);
+  }, [
+    clockEnabled,
+    gameState,
+    timeControl.incrementMs,
+    timeControl.initialTimeMs,
+    showingComputer,
+  ]);
+
+  // The board always finishes: by itself, when it is pressed, and at once when the
+  // page is hidden or shows something else. From then on the turn costs time.
+  useEffect(() => {
+    if (showingComputer || !waitingForBoardRef.current) return;
+    waitingForBoardRef.current = false;
+    turnStartTimeRef.current = Date.now();
+  }, [showingComputer]);
 
   // Capture the exact departure time between display ticks. No timer runs
   // while the page is away. Use the values from this committed turn rather
@@ -302,6 +337,7 @@ export function useSandboxClock(
       pausedClocks.delete(engine);
       return;
     }
+    const timesByMove = timesByMoveRef.current;
     const started = turnStartTimeRef.current;
     const mover = gameState.currentPlayer;
     const runningHuman =
@@ -316,9 +352,25 @@ export function useSandboxClock(
         const base = times[runningHuman] ?? timeControl.initialTimeMs;
         times[runningHuman] = Math.max(0, base - (Date.now() - started));
       }
-      pausedClocks.set(engine, { gameId: id, historyLen, timeControl, times, runningHuman });
+      pausedClocks.set(engine, {
+        gameId: id,
+        historyLen,
+        timeControl,
+        times,
+        timesByMove,
+        runningHuman,
+      });
     };
-  }, [engine, gameState, historyLen, timeControl, clockEnabled, playerTimes, isNewGame]);
+  }, [
+    engine,
+    gameState,
+    historyLen,
+    timeControl,
+    clockEnabled,
+    playerTimes,
+    isNewGame,
+    showingComputer,
+  ]);
 
   // Force re-render every second to update display (without modifying playerTimes)
   const [, setTick] = useState(0);

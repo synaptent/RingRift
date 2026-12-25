@@ -125,15 +125,15 @@ targets = router.get_sync_targets(data_type="games", config_key="hex8_2p")
 
 **File:** `app/coordination/sync_push_daemon.py`
 
-Daemon for GPU nodes to push data to coordinator with verified cleanup.
+Daemon for GPU nodes to push data to the coordinator. It never deletes a local database.
 
 **Thresholds:**
 
 - 50% disk: Start pushing completed games
 - 70% disk: Push urgently (higher priority)
-- 75% disk: Clean up files with 2+ verified copies
+- 75% disk: Report the local databases that use the space
 
-**Key Principle:** Data is only deleted after N verified copies exist elsewhere.
+**Key Principle:** Databases are left in place, however many copies are recorded elsewhere.
 
 **Events Emitted:**
 

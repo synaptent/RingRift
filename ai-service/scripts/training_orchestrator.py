@@ -48,13 +48,8 @@ MIN_FREE_GB_FOR_TRAINING = 50  # Minimum free GB to start training
 MIN_FREE_GB_FOR_DISTRIBUTION = 40  # Minimum free GB to receive data
 TARGET_FREE_GB = 60  # Target free GB after cleanup
 CLEANUP_PRIORITY_ORDER = [
-    # Files to delete first (lowest priority)
+    # Files to delete first (lowest priority); game databases and WAL/SHM files are never deleted
     "*.log",
-    "*_backup.db",
-    "*_old.db",
-    "*_temp.db",
-    "*.db-wal",
-    "*.db-shm",
 ]
 
 # Config priorities (higher = more important)
@@ -348,7 +343,11 @@ class TrainingOrchestrator:
         return configs
 
     async def cleanup_node(self, node: NodeStatus, target_free_gb: float) -> float:
-        """Clean up a node to free space. Returns GB freed."""
+        """Clean up old logs and caches on a node to free space.
+
+        Game databases and their -wal/-shm sidecars are left in place.
+        Returns GB freed.
+        """
         if node.free_gb >= target_free_gb:
             return 0
 
@@ -359,21 +358,16 @@ class TrainingOrchestrator:
 
         logger.info(f"Cleaning {node.name}: {node.free_gb:.1f}GB free, target {target_free_gb:.1f}GB")
 
-        # 1. Delete old logs
+        # 1. Delete old logs, except those that app/utils/game_files.py would keep
         code, _ = await self._run_ssh(
             node_config["ssh_target"],
-            "find ~/ringrift/ai-service/logs -name '*.log' -mtime +3 -delete 2>/dev/null",
+            "find ~/ringrift/ai-service/logs -name '*.log' -mtime +3 "
+            "! -iname '*.db*' ! -iname '*.jsonl*' ! -iname '*.sqlite*' ! -iname '*.bak*' ! -ipath '*quarantine*' "
+            "-delete 2>/dev/null",
             node_config.get("ssh_key"),
         )
 
-        # 2. Delete WAL/SHM files
-        code, _ = await self._run_ssh(
-            node_config["ssh_target"],
-            "rm -f ~/ringrift/ai-service/data/games/*.db-wal ~/ringrift/ai-service/data/games/*.db-shm 2>/dev/null",
-            node_config.get("ssh_key"),
-        )
-
-        # 3. Clear caches
+        # 2. Clear caches
         code, _ = await self._run_ssh(
             node_config["ssh_target"],
             "rm -rf ~/.cache/pip ~/.cache/torch 2>/dev/null",

@@ -27,7 +27,7 @@ export PYTHONPATH="$AI_SERVICE_DIR"
 cd "$AI_SERVICE_DIR"
 
 # Use the correct Python interpreter
-PYTHON="${PYTHON:-/Users/armand/.pyenv/versions/3.10.13/bin/python}"
+PYTHON="${PYTHON:-/Users/armand/.pyenv/versions/3.11.11/bin/python}"
 
 # Default settings
 NODE_ID="${RINGRIFT_NODE_ID:-local-mac}"

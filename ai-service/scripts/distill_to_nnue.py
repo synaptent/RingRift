@@ -251,6 +251,8 @@ class DistillationDataset(IterableDataset):
                         positions_yielded += 1
                         if positions_yielded % 100 == 0:
                             logger.info(f"Sampled {positions_yielded} positions")
+                if db.unreadable_games:
+                    logger.warning("%s: left out %d games whose moves can't be read", db_path, len(db.unreadable_games))
 
             except Exception as e:
                 logger.error(f"Error processing {db_path}: {e}")

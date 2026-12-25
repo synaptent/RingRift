@@ -26,11 +26,11 @@ jest.mock('../../../src/client/contexts/GameContext', () => ({
 describe('useGameConnection safety invariants', () => {
   beforeEach(() => {
     jest.useFakeTimers();
-    jest.setSystemTime(12_000);
+    jest.setSystemTime(40_000);
     mockGameContext = {
       gameId: 'g1',
       connectionStatus: 'connected',
-      lastHeartbeatAt: 0, // Epoch 0 (12s ago -> stale!)
+      lastHeartbeatAt: 0, // Epoch 0, 40 s ago
       error: null,
       isConnecting: false,
       connectToGame: jest.fn(),
@@ -49,14 +49,13 @@ describe('useGameConnection safety invariants', () => {
     const { result: status } = renderHook(() => useConnectionStatus());
     const { result: connected } = renderHook(() => useIsConnected());
 
-    // 12,000ms - 0ms = 12,000ms > 8,000ms -> stale!
-    expect(conn.current.timeSinceHeartbeat).toBe(12_000);
+    expect(conn.current.timeSinceHeartbeat).toBe(40_000);
     expect(conn.current.isStale).toBe(true);
     expect(status.current.isStale).toBe(true);
     expect(connected.current).toBe(false);
 
     // Future heartbeat timestamp (backward wall-clock skew) must clamp to 0, not negative
-    mockGameContext = { ...mockGameContext, lastHeartbeatAt: 15_000 };
+    mockGameContext = { ...mockGameContext, lastHeartbeatAt: 45_000 };
     const { result: skewed } = renderHook(() => useGameConnection());
     expect(skewed.current.timeSinceHeartbeat).toBe(0);
     expect(skewed.current.isStale).toBe(false);

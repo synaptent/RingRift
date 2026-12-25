@@ -1320,18 +1320,18 @@ class AutoSyncDaemon(
         if capacity.usage_percent >= self._config.max_disk_usage_percent:
             logger.warning(
                 f"Disk usage {capacity.usage_percent:.1f}% exceeds threshold "
-                f"({self._config.max_disk_usage_percent}%), triggering cleanup"
+                f"({self._config.max_disk_usage_percent}%), listing old files"
             )
 
-            # Run cleanup if enabled
+            # List the old files that use the space, if enabled; none is deleted
             if self._config.auto_cleanup_enabled:
                 await self._run_disk_cleanup()
 
-                # Check again after cleanup
+                # Check again: someone may have freed space in the meantime
                 capacity = self._cluster_manifest.update_local_capacity()
                 if capacity.usage_percent >= self._config.max_disk_usage_percent:
                     logger.error(
-                        f"Disk still at {capacity.usage_percent:.1f}% after cleanup, "
+                        f"Disk still at {capacity.usage_percent:.1f}%, "
                         "skipping sync"
                     )
                     return False
@@ -1341,7 +1341,7 @@ class AutoSyncDaemon(
         return True
 
     async def _run_disk_cleanup(self) -> None:
-        """Run disk cleanup to free space."""
+        """Report old, replicated files on a full disk. Nothing is deleted."""
         if not self._cluster_manifest:
             return
 
@@ -1350,22 +1350,15 @@ class AutoSyncDaemon(
 
             policy = DiskCleanupPolicy(
                 trigger_usage_percent=self._config.max_disk_usage_percent,
-                target_usage_percent=self._config.target_disk_usage_percent,
                 min_age_days=7,
                 min_replicas_before_delete=2,
                 preserve_canonical=True,
             )
 
-            result = self._cluster_manifest.run_disk_cleanup(policy)
-
-            if result.triggered and result.bytes_freed > 0:
-                logger.info(
-                    f"Disk cleanup freed {result.bytes_freed / 1024 / 1024:.1f} MB "
-                    f"({result.databases_deleted} DBs, {result.npz_deleted} NPZ files)"
-                )
+            self._cluster_manifest.run_disk_cleanup(policy)
 
         except (RuntimeError, OSError, ImportError) as e:
-            logger.error(f"Disk cleanup failed: {e}")
+            logger.error(f"Disk check failed: {e}")
 
     async def _extract_quality_from_synced_db(self, db_path: Path) -> float:
         """Extract quality scores from a synced database.

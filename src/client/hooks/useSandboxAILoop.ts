@@ -32,6 +32,8 @@ export interface UseSandboxAILoopOptions {
   paused?: boolean;
   /** Show each computer move for at least this long before the next one. */
   minMoveMs?: number;
+  /** Resolves once the board has shown that many moves. The next one waits for it. */
+  whenShown?: ((moves: number) => Promise<void>) | undefined;
 }
 
 export interface UseSandboxAILoopReturn {
@@ -54,6 +56,7 @@ export function useSandboxAILoop({
   setValidTargets,
   paused = false,
   minMoveMs = 0,
+  whenShown,
 }: UseSandboxAILoopOptions): UseSandboxAILoopReturn {
   const {
     sandboxEngine,
@@ -63,8 +66,8 @@ export function useSandboxAILoop({
   } = useSandbox();
 
   // The loop outlives the render that started it.
-  const pace = useRef({ paused, minMoveMs });
-  pace.current = { paused, minMoveMs };
+  const pace = useRef({ paused, minMoveMs, whenShown });
+  pace.current = { paused, minMoveMs, whenShown };
 
   // Ownership follows the actual board. A previous turn may resolve after a
   // replacement game has already started, including during inter-move delays.
@@ -195,6 +198,18 @@ export function useSandboxAILoop({
           safetyCounter += 1;
           if (safetyCounter >= moves) return;
 
+          // The checks that end a turn show nothing new, and only after them is it
+          // known whether the turn won the game.
+          const played = engine.getGameState();
+          if (
+            played.gameStatus === 'active' &&
+            played.currentPlayer === current.playerNumber &&
+            (played.currentPhase === 'line_processing' ||
+              played.currentPhase === 'territory_processing')
+          ) {
+            continue;
+          }
+
           // RR-FIX-2026-01-12: Adaptive delay based on board complexity to prevent
           // browser freeze. The key insight is that move enumeration complexity is
           // O(stacks × directions × cells), which grows quadratically on large boards.
@@ -229,7 +244,21 @@ export function useSandboxAILoop({
               loop.pendingCancel = undefined;
               resolve();
             };
-            const timerId = window.setTimeout(finish, Math.max(baseDelay, pace.current.minMoveMs));
+            const timerId = window.setTimeout(
+              () => {
+                const shown = pace.current.whenShown?.(played.moveHistory.length);
+                if (!shown) return finish();
+                // The next computer cannot start until the board has caught up,
+                // so the stall watchdog does not count that time against it.
+                setSandboxLastProgressAt(null);
+                void shown.then(() => {
+                  if (settled) return;
+                  setSandboxLastProgressAt(Date.now());
+                  finish();
+                });
+              },
+              Math.max(baseDelay, pace.current.minMoveMs)
+            );
             loop.pendingCancel = () => {
               window.clearTimeout(timerId);
               finish();

@@ -642,8 +642,11 @@ Examples:
     parser.add_argument(
         "--delete",
         action="store_true",
-        help="Delete files in S3 that don't exist locally. DANGEROUS: if local files "
-             "were cleaned up, this will delete the S3 backups too. Use with --dry-run first.",
+        help=(
+            "Remove copies from S3 that are gone from the OWC drive. "
+            "DANGEROUS: those S3 objects can be the last copies of games or models, "
+            "and removing them permanently loses them. Check with --dry-run first."
+        ),
     )
     parser.add_argument(
         "--estimate",

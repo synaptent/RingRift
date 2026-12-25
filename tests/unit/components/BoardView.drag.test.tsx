@@ -150,6 +150,94 @@ describe('BoardView: dragging a stack', () => {
     expect(presses).toEqual([]);
   });
 
+  it('retires a press before the first movement if control is lost and restored', () => {
+    const { rerender } = render(<Host />);
+    pointer('pointerdown', space(MINE), 0);
+    rerender(<Host allowed={false} />);
+    rerender(<Host />);
+    pointer('pointermove', window, 40);
+    under = space(LANDING);
+    pointer('pointerup', window, 80);
+    expect(presses).toEqual([]);
+    expect(onMiss).not.toHaveBeenCalled();
+
+    drag(MINE, LANDING);
+    expect(presses).toEqual([MINE, LANDING]);
+  });
+
+  it('puts down the carried stack immediately when the player loses control', () => {
+    const { rerender } = render(<Host picked={MINE} />);
+    pointer('pointerdown', space(MINE), 0);
+    pointer('pointermove', window, 40);
+    expect(screen.getByTestId('dragged-stack')).toBeInTheDocument();
+    rerender(<Host picked={MINE} allowed={false} />);
+    expect(screen.queryByTestId('dragged-stack')).toBeNull();
+  });
+
+  it.each([
+    ['reconnect', <Host picked={MINE} allowed={false} />],
+    [
+      'a different player',
+      <Host picked={MINE} stackDrag={{ player: 2, targets: [LANDING], onMiss }} />,
+    ],
+  ] as const)('does not complete an old landing across %s', (_, interruption) => {
+    const { rerender } = render(<Host picked={MINE} />);
+    pointer('pointerdown', space(MINE), 0);
+    pointer('pointermove', window, 40);
+    rerender(interruption);
+    rerender(<Host picked={MINE} />);
+    under = space(LANDING);
+    pointer('pointerup', window, 80);
+    expect(presses).toEqual([]);
+    expect(onMiss).not.toHaveBeenCalled();
+    drag(MINE, LANDING);
+    expect(presses).toEqual([LANDING]);
+  });
+
+  it('does not treat the release click of a cancelled drag as a ring placement', () => {
+    render(<Host picked={MINE} />);
+    pointer('pointerdown', space(MINE), 0);
+    pointer('pointermove', window, 40);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    under = space(MINE);
+    pointer('pointerup', window, 0);
+    fireEvent.click(space(MINE));
+    expect(presses).toEqual([]);
+  });
+
+  it('allows a new press on an empty cell after a missed pointer release', () => {
+    render(<Host picked={MINE} />);
+    pointer('pointerdown', space(MINE), 0);
+    pointer('pointermove', window, 40);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    pointer('pointerdown', space(LANDING), 80);
+    pointer('pointerup', window, 80);
+    fireEvent.click(space(LANDING));
+    expect(presses).toEqual([LANDING]);
+  });
+
+  it('blocks the native touch click if control is lost before release', () => {
+    const touch = { pointerType: 'touch' };
+    const { rerender } = render(<Host picked={MINE} />);
+    pointer('pointerdown', space(MINE), 0, touch);
+    rerender(<Host allowed={false} />);
+    rerender(<Host picked={MINE} />);
+    pointer('pointerup', window, 0, touch);
+    fireEvent.click(space(MINE));
+    expect(presses).toEqual([]);
+  });
+
+  it('uses new landing targets when the same player remains in control', () => {
+    const { rerender } = render(<Host picked={MINE} landings={[]} />);
+    pointer('pointerdown', space(MINE), 0);
+    pointer('pointermove', window, 40);
+    rerender(<Host picked={MINE} />);
+    under = space(LANDING);
+    pointer('pointerup', window, 80);
+    expect(presses).toEqual([LANDING]);
+    expect(onMiss).not.toHaveBeenCalled();
+  });
+
   it('still treats a press with a small wobble as a press', () => {
     render(<Host />);
     pointer('pointerdown', space(MINE), 0);

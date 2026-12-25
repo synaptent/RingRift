@@ -81,7 +81,7 @@ def run_tournament(endpoint: str, board_type: str, num_players: int, games_per_p
 
     try:
         resp = requests.post(
-            f"{endpoint}/tournament/start", headers=cluster_auth_headers(),
+            f"{endpoint}/tournament/start", headers=cluster_auth_headers(endpoint),
             json={
                 "board_type": board_type,
                 "num_players": num_players,

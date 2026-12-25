@@ -24,6 +24,7 @@ type AnyRequest = {
 };
 
 let abortNextWrite = false;
+let holdNextAdd: ((done: () => void) => void) | undefined;
 let abortNextDelete = false;
 let abortNextPut = false;
 let holdNextDelete: ((done: () => void) => void) | undefined;
@@ -69,6 +70,7 @@ function createRequest(initialResult?: unknown): AnyRequest {
       },
       transaction(_stores: string[], _mode: 'readonly' | 'readwrite') {
         let putQueued = false;
+        let aborted = false;
         const transaction: {
           objectStore: () => {
             add: (record: LocalGameRecord) => AnyRequest;
@@ -83,22 +85,33 @@ function createRequest(initialResult?: unknown): AnyRequest {
               openCursor: (range: { value: unknown }) => AnyRequest;
             };
           };
+          abort: () => void;
           onabort?: () => void;
           oncomplete: ((ev: unknown) => void) | null;
         } = {
+          abort() {
+            aborted = true;
+          },
           objectStore() {
             return {
               add(record: LocalGameRecord) {
                 storeData.set(record.id, { ...record });
                 const req = createRequest();
-                setTimeout(() => {
-                  req.onsuccess?.({ target: req });
-                  if (abortNextWrite) {
+                const finish = () => {
+                  if (aborted || abortNextWrite) {
                     abortNextWrite = false;
                     storeData.delete(record.id);
                     transaction.onabort?.();
-                  } else transaction.oncomplete?.({});
-                }, 0);
+                  } else {
+                    req.onsuccess?.({ target: req });
+                    transaction.oncomplete?.({});
+                  }
+                };
+                if (holdNextAdd) {
+                  const hold = holdNextAdd;
+                  holdNextAdd = undefined;
+                  hold(finish);
+                } else setTimeout(finish, 0);
                 return req;
               },
               get(id: string) {
@@ -326,6 +339,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   storeData.clear();
+  holdNextAdd = undefined;
   abortNextWrite = false;
   abortNextDelete = false;
   deleteAttempts = 0;
@@ -944,6 +958,123 @@ describe('account recording recovery', () => {
     view.rerender(finishAs);
     return view;
   }
+  it('keeps the original account queue out of a different account at victory', async () => {
+    const view = await play(owner, 'another');
+    await waitFor(() => expect(view.result.current.gameSaveStatus).toBe('saved-local'));
+    await act(async () => {
+      expect(await getPendingCount(owner)).toBe(1);
+      expect(await getPendingCount('another')).toBe(0);
+    });
+    expect(held.size).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+    expect(view.result.current.pendingLocalGames).toBe(0);
+    expect(view.result.current.syncState?.pendingCount).toBe(0);
+  });
+
+  it('refreshes the original account count when a delayed save fails after A -> B -> A return', async () => {
+    let failInitial!: (err: Error) => void;
+    send
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            failInitial = reject;
+          })
+      )
+      .mockResolvedValueOnce(response());
+    const view = await play(owner, owner);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(held.size).toBe(1);
+
+    // Direct switch to empty B while A's initial upload still holds the lock.
+    await act(async () => {
+      view.rerender('another');
+      await getPendingCount('another');
+      await GameSyncService.triggerSync();
+    });
+    expect(view.result.current.pendingLocalGames).toBe(0);
+    expect(view.result.current.syncState?.pendingCount).toBe(0);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Return to A before A's delayed upload settles: lock still hides the row.
+    await act(async () => {
+      view.rerender(owner);
+      await getPendingCount(owner);
+    });
+    expect(view.result.current.pendingLocalGames).toBe(0);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Delayed upload fails and releases the lock: active owner A must immediately see count 1.
+    await act(async () => failInitial(new Error('network timeout')));
+    await waitFor(() => expect(view.result.current.gameSaveStatus).toBe('saved-local'));
+    await waitFor(() => expect(view.result.current.pendingLocalGames).toBe(1));
+    expect(view.result.current.syncState?.pendingCount).toBe(1);
+    expect(held.size).toBe(0);
+    expect(await getPendingCount('another')).toBe(0);
+
+    // Reconnect/sync uploads A's single copy once with identical payload.
+    await act(async () => GameSyncService.triggerSync());
+    await waitFor(() => expect(storeData.size).toBe(0));
+    expect(view.result.current.pendingLocalGames).toBe(0);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(send.mock.calls[1][1].body)).toEqual(JSON.parse(send.mock.calls[0][1].body));
+  });
+
+  it('recounts an unlocked pending game for A when an orphaned retry fails while offline after A -> B -> A', async () => {
+    let failRetry!: (err: Error) => void;
+    send.mockRejectedValueOnce(new Error('initial offline')).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          failRetry = reject;
+        })
+    );
+    const onLineDesc = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+    try {
+      const view = await play(owner, owner);
+      await waitFor(() => expect(view.result.current.gameSaveStatus).toBe('saved-local'));
+      expect(storeData.size).toBe(1);
+
+      // Start retry for A so GameSyncService holds the Web Lock.
+      void GameSyncService.triggerSync();
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(held.size).toBe(1);
+
+      // Switch A -> empty B -> A while retry still holds the lock.
+      await act(async () => {
+        view.rerender('another');
+        await getPendingCount('another');
+      });
+      expect(view.result.current.pendingLocalGames).toBe(0);
+      await act(async () => {
+        view.rerender(owner);
+        await getPendingCount(owner);
+      });
+      expect(view.result.current.pendingLocalGames).toBe(0);
+
+      // Drop offline and fail the orphaned retry (releasing the lock).
+      Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+      act(() => {
+        window.dispatchEvent(new Event('offline'));
+      });
+      await act(async () => failRetry(new Error('offline')));
+      await waitFor(() => expect(view.result.current.pendingLocalGames).toBe(1));
+      expect(view.result.current.syncState).toMatchObject({
+        status: 'offline',
+        pendingCount: 1,
+      });
+
+      // Negative control: empty B remains at 0 while offline.
+      await act(async () => {
+        view.rerender('another');
+        await getPendingCount('another');
+      });
+      expect(view.result.current.pendingLocalGames).toBe(0);
+      expect(view.result.current.syncState?.pendingCount).toBe(0);
+    } finally {
+      if (onLineDesc) Object.defineProperty(navigator, 'onLine', onLineDesc);
+      else Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+    }
+  });
+
   it('commits before dispatch, isolates a held row and retires it on receipt', async () => {
     let resolve!: (x: unknown) => void;
     send.mockImplementationOnce(
@@ -1251,6 +1382,54 @@ describe('account recording recovery', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it('honors a guest opt-out before the database opens and permits a later explicit save', async () => {
+    const v = await play('');
+    expect(v.result.current.gameSaveStatus).toBe('saving');
+    act(() => v.result.current.setAutoSaveGames(false));
+    await waitFor(() => expect(v.result.current.gameSaveStatus).not.toBe('saving'));
+    expect(storeData.size).toBe(0);
+    expect(v.result.current.gameSaveStatus).toBe('idle');
+    expect(v.result.current.gameSavedRef.current).toBe(false);
+
+    act(() => v.result.current.setAutoSaveGames(true));
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+    expect(storeData.size).toBe(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'rolls back only the pending guest transaction on opt-out (re-enable %s)',
+    async (reenable) => {
+      let finish!: () => void;
+      holdNextAdd = (done) => {
+        finish = done;
+      };
+      const v = await play('');
+      await waitFor(() => expect(finish).toBeDefined());
+      const [pendingId] = storeData.keys();
+      act(() => v.result.current.setAutoSaveGames(false));
+      if (reenable) act(() => v.result.current.setAutoSaveGames(true));
+      await act(async () => finish());
+      await waitFor(() => expect(v.result.current.gameSaveStatus).not.toBe('saving'));
+      expect(storeData.has(pendingId)).toBe(false);
+      expect(storeData.size).toBe(reenable ? 1 : 0);
+      expect(v.result.current.gameSaveStatus).toBe(reenable ? 'saved-local' : 'idle');
+      expect(v.result.current.gameSavedRef.current).toBe(reenable);
+      expect(deleteAttempts).toBe(0);
+      expect(send).not.toHaveBeenCalled();
+    }
+  );
+
+  it('leaves a committed guest recording alone on later opt-out', async () => {
+    const v = await play('');
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+    const [id] = storeData.keys();
+    act(() => v.result.current.setAutoSaveGames(false));
+    expect(storeData.get(id)?.metadata.syncPolicy).toBe('local_only');
+    expect(v.result.current.gameSavedRef.current).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('honors an opt-out while a pre-upload write is in progress', async () => {
     send.mockResolvedValue(response());
     const v = await play();
@@ -1336,4 +1515,57 @@ describe('account recording recovery', () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(storeData.size).toBe(0);
   });
+
+  it.each([owner, 'another'])(
+    'refreshes only the active owner after leaving a locked board (%s)',
+    async (account) => {
+      const online = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+      let rejectInitial!: (error: Error) => void;
+      send.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectInitial = reject;
+          })
+      );
+      const first = await play(owner);
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      expect(held.size).toBe(1);
+      first.unmount();
+      try {
+        Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+        const opening = createTestGameState({ id: 'second-board', moveHistory: [] });
+        const engine = {
+          getGameState: () => opening,
+          getVictoryResult: () => null,
+        } as unknown as ClientSandboxEngine;
+        const second = renderHook(() =>
+          useSandboxPersistence({
+            engine,
+            accountId: account,
+            serverPersistenceEnabled: true,
+            numPlayers: 2,
+            playerTypes: ['human', 'human'],
+          })
+        );
+        await act(async () => {
+          await GameSyncService.refreshPendingCount();
+        });
+        expect(second.result.current.pendingLocalGames).toBe(0);
+        expect(await getPendingCount(owner)).toBe(0);
+        await act(async () => rejectInitial(new Error('offline')));
+        await waitFor(() => expect(held.size).toBe(0));
+        expect(await getPendingCount(owner)).toBe(1);
+        expect(await getPendingCount('another')).toBe(0);
+        await waitFor(() =>
+          expect(second.result.current.pendingLocalGames).toBe(account === owner ? 1 : 0)
+        );
+        expect(second.result.current.gameSaveStatus).toBe('idle');
+        expect(send).toHaveBeenCalledTimes(1);
+        second.unmount();
+      } finally {
+        if (online) Object.defineProperty(navigator, 'onLine', online);
+        else Reflect.deleteProperty(navigator, 'onLine');
+      }
+    }
+  );
 });

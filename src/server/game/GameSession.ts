@@ -5,11 +5,11 @@ import {
 } from './decisionTimeoutPolicy';
 import { notifyPersonalLobbies } from '../websocket/personalLobby';
 import { verifyHostedHistory } from '../services/hostedHistory';
-import { matchesFinalScore } from '../../shared/engine/finalScore';
+import { matchesFinalScore, scorePosition } from '../../shared/engine/finalScore';
 import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 import { asOlderLastPlayerWin } from '../../shared/engine/turnStartLps';
 import { isBeatenSeat } from './seatStatus';
-import { readGameSnapshot } from '../services/replayMetadata';
+import { readGameSnapshot, removedPlayers } from '../services/replayMetadata';
 import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
 import { Server as SocketIOServer } from 'socket.io';
 import { GameEngine, type PlayOnResult } from './GameEngine';
@@ -70,7 +70,8 @@ import type { AIFallbackMeta, PositionEvaluationPayload } from '../../shared/typ
 import { toAIFallbackMeta } from '../../shared/utils/aiFallbackText';
 import type { LocalAIRng } from '../../shared/engine';
 import { matchesCheckpoint, type CheckpointHash } from '../services/checkpointHash';
-import { serializeBoardState } from '../../shared/engine/contracts/serialization';
+import { toClientState } from './clientState';
+import { sendGameState } from './sendGameState';
 import { SeededRNG } from '../../shared/utils/rng';
 import { GameSessionStatus, deriveGameSessionStatus } from '../../shared/stateMachines/gameSession';
 import {
@@ -378,23 +379,15 @@ export class GameSession {
     }
     const effectiveRingsPerPlayer = rulesOptions?.ringsPerPlayer ?? boardConfig.ringsPerPlayer;
 
-    if (game.player1) {
-      this.aiHostId = game.player1.id;
-      players.push(this.createPlayer(game.player1, 1, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player1.id, 1);
-    }
-    if (game.player2) {
-      players.push(this.createPlayer(game.player2, 2, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player2.id, 2);
-    }
-    if (game.player3) {
-      players.push(this.createPlayer(game.player3, 3, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player3.id, 3);
-    }
-    if (game.player4) {
-      players.push(this.createPlayer(game.player4, 4, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player4.id, 4);
-    }
+    const removed = removedPlayers(game);
+    [game.player1, game.player2, game.player3, game.player4].forEach((user, i) => {
+      const seat = i + 1;
+      const person = user ?? removed.get(seat);
+      if (!person) return;
+      if (seat === 1) this.aiHostId = person.id;
+      players.push(this.createPlayer(person, seat, effectiveRingsPerPlayer, initialTimeMs));
+      this.playerIdToNumber.set(person.id, seat);
+    });
 
     if (aiOpponents && aiOpponents.count > 0) {
       const startingNumber = players.length + 1;
@@ -511,22 +504,19 @@ export class GameSession {
           // Send empty array to prevent stale/incorrect moves from being displayed.
           const validMoves: Move[] = [];
 
-          const transportState = {
-            ...intermediateState,
-            board: serializeBoardState(intermediateState.board),
-          };
+          const transportState = toClientState(intermediateState);
 
           const payload = {
             type: 'game_update' as const,
             data: {
               gameId: this.gameId,
-              gameState: transportState as unknown as GameState,
+              gameState: transportState,
               validMoves,
             },
             timestamp: new Date().toISOString(),
           };
 
-          socket.emit('game_state', payload);
+          sendGameState(socket, payload);
         }
       }
     };
@@ -665,15 +655,23 @@ export class GameSession {
       }
       this.pendingAI = pending;
     }
-    const result = gameStateSnapshot.result ?? replayedResult;
+    // Nobody could finish a game that was closed without a result: see openGames.ts.
+    const closed: GameResult | undefined =
+      game.status === 'abandoned' && !game.outcome && !game.winnerId
+        ? { reason: 'abandonment', finalScore: scorePosition(recovered) }
+        : undefined;
+    const result = gameStateSnapshot.result ?? replayedResult ?? closed;
     if (result) {
       if (!['completed', 'abandoned', 'finished'].includes(game.status))
         throw new Error('Terminal result in a live game');
       this.gameEngine.restoreRecordedResult(result, replayedResult, game.status === 'abandoned');
       const final = readGameSnapshot(game.finalState);
+      // A removed account is no longer stored as the winner either.
       const winnerId =
-        recovered.players.find((p) => p.type === 'human' && p.playerNumber === result.winner)?.id ??
-        null;
+        recovered.players.find(
+          (p) =>
+            p.type === 'human' && p.playerNumber === result.winner && !removed.has(p.playerNumber)
+        )?.id ?? null;
       if (
         (game.winnerId !== undefined && game.winnerId !== winnerId) ||
         ('winner' in final && final.winner !== result.winner)
@@ -1270,6 +1268,11 @@ export class GameSession {
     if (!result.gameResult) this.queueAITurn();
   }
 
+  /** Whether this player has left, but only once the turn in progress is complete. */
+  isLeaving(playerNumber: number): boolean {
+    return this.gameEngine.getPendingLeavers().includes(playerNumber);
+  }
+
   /** The human who answers questions about the computer players: the first who has not left. */
   private chooseAIHost(state: GameState): void {
     if (!playsOnAfterDeparture(state)) return;
@@ -1305,10 +1308,11 @@ export class GameSession {
 
   /**
    * Handle game-level abandonment after a player's reconnect window has
-   * expired. When awardWinToOpponent is true, a remaining opponent is
-   * credited as the winner via GameEngine.abandonPlayer, or with three or
-   * four players the others play on; otherwise the game is marked as
-   * abandoned without a specific winner.
+   * expired while an opponent is connected. When awardWinToOpponent is true,
+   * a remaining opponent is credited as the winner via
+   * GameEngine.abandonPlayer, or with three or four players the others play
+   * on. It is false only for unrated games of three or four from before the
+   * others could play on, which end without a winner.
    */
   public async handleAbandonmentForDisconnectedPlayer(
     playerNumber: number,
@@ -1466,10 +1470,7 @@ export class GameSession {
         type: 'game_over',
         data: {
           gameId: this.gameId,
-          gameState: {
-            ...updatedState,
-            board: serializeBoardState(updatedState.board),
-          } as unknown as GameState,
+          gameState: toClientState(updatedState),
           gameResult: result.gameResult,
         },
         timestamp: new Date().toISOString(),
@@ -1515,20 +1516,14 @@ export class GameSession {
             ? this.gameEngine.getValidMoves(updatedState.currentPlayer)
             : [];
 
-          // Serialize board Maps to plain objects for JSON transport while keeping
-          // all other GameState fields intact. The client's hydrateBoardState()
-          // reconstructs Maps from the plain objects.
-          const transportState = {
-            ...updatedState,
-            board: serializeBoardState(updatedState.board),
-          };
+          const transportState = toClientState(updatedState);
 
           const aiFallback = this.getAIFallbackMeta();
           const payload = {
             type: 'game_update' as const,
             data: {
               gameId: this.gameId,
-              gameState: transportState as unknown as GameState,
+              gameState: transportState,
               validMoves,
               ...((decisionMeta || aiFallback) && {
                 meta: {
@@ -1544,7 +1539,7 @@ export class GameSession {
             timestamp: new Date().toISOString(),
           };
 
-          socket.emit('game_state', payload);
+          sendGameState(socket, payload);
         }
       }
 

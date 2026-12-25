@@ -200,10 +200,13 @@ ssh gpu-primary 'cd ~/ringrift/ai-service && \
    ssh $HOST 'du -sh ~/ringrift/ai-service/data/*'
    ```
 
-3. Clean up old data:
+3. List old game records. Don't delete them: they may be the only copy. (An older version of this page did.)
+
    ```bash
-   ssh $HOST 'find ~/ringrift/ai-service/data/selfplay -name "*.jsonl" -mtime +7 -delete'
+   ssh $HOST 'find ~/ringrift/ai-service/data/selfplay -name "*.jsonl" -mtime +7 -exec ls -lh {} +'
    ```
+
+   To free space, follow [Disk Space Management](../runbooks/DISK_SPACE_MANAGEMENT.md#emergency-cleanup).
 
 ### P2P Orchestrator Crashes (FIXED - Dec 2025)
 

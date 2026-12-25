@@ -1,5 +1,5 @@
 import { servedModel } from './servedModel';
-import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
+import { aiMoveTimeoutMs, expectedAIThinkMs } from '../../shared/utils/aiTimeouts';
 /**
  * Client for communicating with the Python AI Service
  * Makes HTTP requests to the FastAPI microservice for AI move and choice selection.
@@ -7,6 +7,7 @@ import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
  * Integrated with ServiceStatusManager for graceful degradation.
  */
 
+import http from 'http';
 import axios, { AxiosInstance } from 'axios';
 import { config } from '../config';
 import { throwIfAborted, type CancellationToken } from '../../shared/utils/cancellation';
@@ -41,6 +42,71 @@ export type AIServiceErrorCode =
   | 'AI_SERVICE_UNAVAILABLE'
   | 'AI_SERVICE_ERROR'
   | 'AI_SERVICE_OVERLOADED';
+
+/** A connection that the service had closed fails at once, a search that dies does not. */
+const CLOSED_CONNECTION_MS = 1_000;
+
+/** Longest pause before asking a busy service again. */
+const MAX_BUSY_WAIT_MS = 2_000;
+
+/**
+ * How long the service asks us to wait if it was too busy to accept a move
+ * request, else undefined. It refuses before it starts a search, so asking again
+ * is safe. Every other 503 is a real failure.
+ */
+function busyWaitMs(error: unknown): number | undefined {
+  const response = (
+    error as {
+      response?: {
+        status?: number;
+        data?: { detail?: unknown };
+        headers?: Record<string, unknown>;
+      };
+    } | null
+  )?.response;
+  const detail = response?.data?.detail;
+  if (
+    response?.status !== 503 ||
+    (detail !== 'ai_turn_in_progress' && detail !== 'ai_capacity_exhausted')
+  )
+    return undefined;
+  const seconds = Number(response.headers?.['retry-after']);
+  return seconds > 0 ? Math.min(seconds * 1000, MAX_BUSY_WAIT_MS) : 1000;
+}
+
+/**
+ * True if the service closed an idle connection just as a request was sent on
+ * it, and nothing came back. A new connection that breaks is a real failure.
+ */
+function sentOnClosedConnection(error: unknown): boolean {
+  const { code, response, request } = (error ?? {}) as {
+    code?: string;
+    response?: unknown;
+    // Axios sends through follow-redirects, which holds Node's own request.
+    request?: { _currentRequest?: { reusedSocket?: boolean; res?: unknown } };
+  };
+  const sent = request?._currentRequest;
+  return (
+    (code === 'EPIPE' || code === 'ECONNRESET') &&
+    !response &&
+    sent?.reusedSocket === true &&
+    !sent.res
+  );
+}
+
+/** Wait, but no longer than until the turn is canceled. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done);
+    if (signal?.aborted) done();
+  });
+}
 
 type BreakerState = 'closed' | 'open' | 'half_open';
 
@@ -113,7 +179,9 @@ export class CircuitBreaker {
       return result;
     } catch (error) {
       // A rejected client request or cooperative cancellation says nothing about service health.
-      const rejected = (error as { aiErrorType?: string } | null)?.aiErrorType === 'client_error';
+      // A service that says it is busy is running.
+      const { aiErrorType, busy } = (error ?? {}) as { aiErrorType?: string; busy?: boolean };
+      const rejected = aiErrorType === 'client_error' || busy === true;
       const canceled = Boolean(signal?.aborted || token?.isCanceled);
       if (!canceled && !rejected) {
         this.recordFailure();
@@ -288,6 +356,8 @@ export interface MoveResponse {
   fallback_used?: boolean | null;
   /** Why the requested neural engine did not serve this move (null when it did). */
   fallback_reason?: string | null;
+  /** An optional move-ordering network this level played without. Not a fallback. */
+  optional_network_missing?: string | null;
 }
 
 export interface EvaluationRequest {
@@ -392,39 +462,6 @@ export interface CaptureDirectionChoiceResponsePayload {
   selectedOption: CaptureDirectionChoice['options'][number];
   aiType: string;
   difficulty: number;
-}
-
-// Online learning types (January 2026)
-export interface OnlineLearningMoveRecord {
-  from_pos: { x: number; y: number; z?: number } | null;
-  to_pos: { x: number; y: number; z?: number } | null;
-  move_type: string;
-}
-
-export interface OnlineLearningRequest {
-  board_type: string;
-  num_players: number;
-  moves: OnlineLearningMoveRecord[];
-  winner: number;
-  human_player: number;
-  human_won: boolean;
-  ai_difficulty?: number;
-}
-
-export interface OnlineLearningMetrics {
-  total_loss: number;
-  td_loss: number;
-  outcome_loss: number;
-  num_transitions: number;
-  games_in_buffer: number;
-  model_updated: boolean;
-  shadow_model_path: string | null;
-}
-
-export interface OnlineLearningResponse {
-  success: boolean;
-  metrics: OnlineLearningMetrics | null;
-  message: string;
 }
 
 export interface AIServiceRequestOptions {
@@ -591,6 +628,20 @@ export class AIServiceClient {
         // Include request ID from context for distributed tracing correlation
         const context = getRequestContext();
 
+        if (busyWaitMs(error) !== undefined) {
+          logger.info('AI service is busy', {
+            detail: error.response.data.detail,
+            requestId: context?.requestId,
+          });
+          throw error;
+        }
+        if (sentOnClosedConnection(error)) {
+          logger.info('AI service closed an idle connection as it was used', {
+            code: error.code,
+            requestId: context?.requestId,
+          });
+          throw error;
+        }
         logger.error('AI Service error:', {
           type: errorType,
           message: error.message,
@@ -612,6 +663,7 @@ export class AIServiceClient {
     if (err.code === 'ECONNREFUSED') return 'connection_refused';
     if (err.code === 'ETIMEDOUT' || err.code === 'ECONNABORTED') return 'timeout';
     if (err.response?.status === 504) return 'timeout';
+    if (busyWaitMs(error) !== undefined) return 'overloaded';
     if (err.response?.status === 503) return 'service_unavailable';
     if (err.response?.status && err.response.status >= 500 && err.response.status < 600)
       return 'server_error';
@@ -704,15 +756,7 @@ export class AIServiceClient {
             });
 
             const signal = options?.signal;
-            const response =
-              difficulty >= 7 || signal
-                ? await this.client.post<MoveResponse>('/ai/move', request, {
-                    ...(signal && { signal }),
-                    ...(difficulty >= 7 && {
-                      timeout: aiMoveTimeoutMs(difficulty, config.aiService.requestTimeoutMs),
-                    }),
-                  })
-                : await this.client.post<MoveResponse>('/ai/move', request);
+            const response = await this.postMove(request, options);
             throwIfAborted(signal);
             options?.token?.throwIfCanceled('after AIServiceClient.getAIMove response');
             const duration = performance.now() - startTime;
@@ -737,6 +781,7 @@ export class AIServiceClient {
               evalMode: response.data.eval_mode,
               simulationBudget: response.data.simulation_budget,
               device: response.data.device,
+              optionalNetworkMissing: response.data.optional_network_missing,
               searchStatsSummary: response.data.search_stats_summary,
             });
             AIServiceClient.recordMoveSuccess();
@@ -780,6 +825,7 @@ export class AIServiceClient {
               code?: AIServiceErrorCode;
               isOperational?: boolean;
               aiErrorType?: string;
+              busy?: boolean;
             } = new Error(
               `AI Service failed to generate move: ${
                 error instanceof Error ? error.message : 'Unknown error'
@@ -814,6 +860,7 @@ export class AIServiceClient {
             if (aiErrorType) {
               structuredError.aiErrorType = aiErrorType;
             }
+            if (busyWaitMs(error) !== undefined) structuredError.busy = true;
 
             // Update ServiceStatusManager on dependency failure (4xx client errors
             // indicate invalid caller input, not an unhealthy AI service).
@@ -835,6 +882,72 @@ export class AIServiceClient {
       );
     } finally {
       AIServiceClient.decrementConcurrency();
+    }
+  }
+
+  /**
+   * Ask for a move, and ask again while the service says it is busy: with an
+   * earlier search for this seat that is still finishing, or with other games.
+   * Under heavy load a search can also run out of time before it has looked at
+   * one move properly. The stand-in move it then sends is not of this level, so
+   * ask once more; if that happens again the caller refuses it. All attempts share the time that one move is allowed. The last one starts
+   * early enough to leave time for a search of this level.
+   *
+   * A request sent just as the service closes an idle connection is lost. Send it
+   * once more, on a new connection. That cannot play a move twice: the service
+   * only suggests a move for the position it is sent and keeps no game, and the
+   * caller gets, checks and plays one answer.
+   */
+  private async postMove(request: MoveRequest, options?: AIServiceRequestOptions) {
+    const { difficulty } = request;
+    const signal = options?.signal;
+    const allowed = aiMoveTimeoutMs(difficulty, config.aiService.requestTimeoutMs);
+    const deadline = performance.now() + allowed;
+    const searchTime = Math.min(expectedAIThinkMs(difficulty), allowed / 2);
+    let timeout = difficulty >= 7 ? allowed : undefined;
+    let mayRepeatSearch = true;
+    let mayResend = true;
+    let httpAgent: http.Agent | undefined;
+    for (;;) {
+      const sentAt = performance.now();
+      try {
+        const response = await (timeout || signal
+          ? this.client.post<MoveResponse>('/ai/move', request, {
+              ...(signal && { signal }),
+              ...(timeout && { timeout }),
+              ...(httpAgent && { httpAgent }),
+            })
+          : this.client.post<MoveResponse>('/ai/move', request));
+        const left = deadline - performance.now();
+        if (
+          response.data?.fallback_reason !== 'search_incomplete' ||
+          !mayRepeatSearch ||
+          left < searchTime
+        )
+          return response;
+        mayRepeatSearch = false;
+        throwIfAborted(signal);
+        options?.token?.throwIfCanceled('after an incomplete search');
+        logger.info('AI search ran out of time, asking once more', { difficulty });
+        timeout = Math.round(left);
+      } catch (error) {
+        const resend =
+          mayResend &&
+          sentOnClosedConnection(error) &&
+          performance.now() - sentAt < CLOSED_CONNECTION_MS;
+        const wait = resend ? 0 : busyWaitMs(error);
+        const left = deadline - performance.now() - (wait ?? 0);
+        if (wait === undefined || left < searchTime) throw error;
+        if (resend) {
+          mayResend = false;
+          httpAgent = new http.Agent(); // Never one of the idle connections.
+        } else {
+          await pause(wait, signal);
+        }
+        throwIfAborted(signal);
+        options?.token?.throwIfCanceled('before asking the AI service again');
+        timeout = Math.round(left);
+      }
     }
   }
 
@@ -1584,92 +1697,6 @@ export class AIServiceClient {
       return response.data;
     } catch (error) {
       logger.error('Failed to get model versions', { error });
-      return null;
-    }
-  }
-
-  /**
-   * Trigger online learning from a completed game.
-   *
-   * January 2026: Human game training enhancement.
-   * When a human wins against AI, this triggers immediate learning
-   * on a shadow model. The shadow model is periodically validated
-   * and merged into the canonical model if it shows improvement.
-   *
-   * @param boardType - Board type (e.g., 'hex8', 'square8')
-   * @param numPlayers - Number of players (2-4)
-   * @param moves - List of moves from the game
-   * @param winner - Player number who won (1-indexed)
-   * @param humanPlayer - Which player number was human
-   * @returns Learning metrics or null if learning was skipped/failed
-   */
-  async learnFromGame(
-    boardType: BoardType,
-    numPlayers: number,
-    moves: Move[],
-    winner: number,
-    humanPlayer: number
-  ): Promise<OnlineLearningResponse | null> {
-    const humanWon = winner === humanPlayer;
-
-    // Only trigger learning for human wins (highest quality signal)
-    if (!humanWon) {
-      logger.debug('Skipping online learning: human did not win', {
-        boardType,
-        numPlayers,
-        winner,
-        humanPlayer,
-      });
-      return null;
-    }
-
-    try {
-      const request: OnlineLearningRequest = {
-        board_type: boardType,
-        num_players: numPlayers,
-        moves: moves.map((m) => ({
-          from_pos: m.from
-            ? {
-                x: m.from.x,
-                y: m.from.y,
-                ...(typeof m.from.z === 'number' ? { z: m.from.z } : {}),
-              }
-            : null,
-          to_pos: m.to
-            ? {
-                x: m.to.x,
-                y: m.to.y,
-                ...(typeof m.to.z === 'number' ? { z: m.to.z } : {}),
-              }
-            : null,
-          move_type: m.type,
-        })),
-        winner,
-        human_player: humanPlayer,
-        human_won: humanWon,
-      };
-
-      const response = await this.client.post<OnlineLearningResponse>(
-        '/api/online-learning/learn_from_game',
-        request
-      );
-
-      logger.info('Online learning completed', {
-        boardType,
-        numPlayers,
-        success: response.data.success,
-        totalLoss: response.data.metrics?.total_loss,
-        transitions: response.data.metrics?.num_transitions,
-      });
-
-      return response.data;
-    } catch (error) {
-      // Non-fatal: online learning failures should not affect game completion
-      logger.warn('Online learning request failed', {
-        boardType,
-        numPlayers,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
       return null;
     }
   }

@@ -34,7 +34,8 @@ DISK_CRITICAL_THRESHOLD_OVERRIDE="${RINGRIFT_P2P_DISK_CRITICAL_THRESHOLD:-}"
 MEMORY_WARNING_THRESHOLD_OVERRIDE="${RINGRIFT_P2P_MEMORY_WARNING_THRESHOLD:-}"
 MEMORY_CRITICAL_THRESHOLD_OVERRIDE="${RINGRIFT_P2P_MEMORY_CRITICAL_THRESHOLD:-}"
 LOAD_MAX_FOR_NEW_JOBS_OVERRIDE="${RINGRIFT_P2P_LOAD_MAX_FOR_NEW_JOBS:-}"
-P2P_AUTO_UPDATE="${RINGRIFT_P2P_AUTO_UPDATE:-1}"
+# Off unless asked for: nodes that update at different times cannot work together.
+P2P_AUTO_UPDATE="${RINGRIFT_P2P_AUTO_UPDATE:-0}"
 P2P_GIT_UPDATE_CHECK_INTERVAL="${RINGRIFT_P2P_GIT_UPDATE_CHECK_INTERVAL:-}"
 CMAES_MAX_CONCURRENT_EVALS_OVERRIDE="${RINGRIFT_P2P_MAX_CONCURRENT_CMAES_EVALS:-}"
 ENABLE_IMPROVEMENT_DAEMON_RAW="${RINGRIFT_ENABLE_IMPROVEMENT_DAEMON:-}"
@@ -169,6 +170,9 @@ COORDINATOR_URL=$COORDINATOR_URL
 RINGRIFT_DIR=$RINGRIFT_DIR
 P2P_PORT=$P2P_PORT
 SSH_PORT=$SSH_PORT
+# Read by ringrift-p2p.service
+RINGRIFT_AI_PATH=$RINGRIFT_DIR
+P2P_SEEDS=$COORDINATOR_URL
 EOF
 
 # Quorum voter set for split-brain resistance. This must be consistent across
@@ -219,6 +223,8 @@ if [ -z "${RINGRIFT_ADVERTISE_PORT:-}" ]; then
 fi
 if [ -n "${RINGRIFT_ADVERTISE_HOST:-}" ]; then
     echo "RINGRIFT_ADVERTISE_HOST=$RINGRIFT_ADVERTISE_HOST" >> /etc/ringrift/node.conf
+    # The same setting under the name that ringrift-p2p.service reads
+    echo "ADVERTISE_HOST=$RINGRIFT_ADVERTISE_HOST" >> /etc/ringrift/node.conf
 fi
 if [ -n "${RINGRIFT_ADVERTISE_PORT:-}" ]; then
     echo "RINGRIFT_ADVERTISE_PORT=$RINGRIFT_ADVERTISE_PORT" >> /etc/ringrift/node.conf
@@ -291,8 +297,8 @@ RINGRIFT_P2P_MAX_CONCURRENT_CMAES_EVALS=$CMAES_MAX_CONCURRENT_EVALS_OVERRIDE
 # Node registration every 10 minutes
 */10 * * * * root python3 $RINGRIFT_DIR/scripts/register_node.py --node-id $NODE_ID --coordinator $COORDINATOR_URL --auto-ip --port $SSH_PORT >> $LOG_DIR/registration.log 2>&1
 
-# Log rotation daily
-0 0 * * * root find $LOG_DIR -name "*.log" -size +100M -exec truncate -s 10M {} \;
+# Log rotation daily (sparing game-named logs and quarantine folders, matching app/utils/game_files.py)
+0 0 * * * root find $LOG_DIR -name "*.log" -size +100M ! -iname '*.db*' ! -iname '*.jsonl*' ! -iname '*.sqlite*' ! -iname '*.bak*' ! -ipath '*quarantine*' -exec truncate -s 10M {} \;
 EOF
 
 chmod 644 "$CRON_FILE"

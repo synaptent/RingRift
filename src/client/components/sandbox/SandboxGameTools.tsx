@@ -204,6 +204,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
     (pendingLocalGames > 0 || syncState?.status === 'error') &&
     getReplayService().isConfigured();
   const retryHelpId = React.useId();
+  const pausePlayback = React.useRef<(() => void) | null>(null);
   const syncFailed = syncConfigured && syncState?.status === 'error';
   const retryAt = syncFailed ? syncState.nextRetryAt : null;
   const [now, setNow] = React.useState(Date.now);
@@ -334,6 +335,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
               onExitHistoryView={onExitHistoryView}
               onEnterHistoryView={onEnterHistoryView}
               hasSnapshots={hasHistorySnapshots}
+              pauseRef={pausePlayback}
             />
           )}
           <MoveHistory
@@ -344,6 +346,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
             }
             onMoveClick={(index) => {
               if (hasHistorySnapshots) {
+                pausePlayback.current?.();
                 onEnterHistoryView();
                 onHistoryIndexChange(index + 1);
               }
@@ -418,6 +421,8 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       <ReplayPanel
         onStateChange={onReplayStateChange}
         onReplayModeChange={onReplayModeChange}
+        hostInReplayMode={isInReplayMode}
+        hostSession={sandboxEngine}
         onForkFromPosition={onForkFromReplay}
         onAnimationChange={onReplayAnimationChange}
         defaultCollapsed={true}

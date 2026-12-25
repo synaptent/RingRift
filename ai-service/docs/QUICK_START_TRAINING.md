@@ -6,10 +6,10 @@ Train a neural network AI opponent locally in 5 steps. No cluster required.
 
 ```bash
 cd ai-service
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
 
-You need Python 3.10+ and PyTorch. A GPU is optional but speeds up training significantly.
+You need Python 3.11 or newer and PyTorch. A GPU is optional but speeds up training significantly.
 
 ## Step 1: Generate Selfplay Games
 

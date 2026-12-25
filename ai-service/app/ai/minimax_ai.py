@@ -55,6 +55,9 @@ logger = logging.getLogger(__name__)
 # a row, so a seat that keeps the move (others blocked) cannot recurse forever.
 MAX_SAME_TURN_STEPS = 16
 
+# How far past the think time a search may run until its first root move is finished.
+FIRST_MOVE_EXTRA_SECONDS = 1.0
+
 # Interactive phases where player actions (and thus quiescence search) are valid.
 # Non-interactive phases (LINE_PROCESSING, TERRITORY_PROCESSING, FORCED_ELIMINATION)
 # are bookkeeping phases where get_valid_moves would return inappropriate move types.
@@ -131,7 +134,8 @@ class MinimaxAI(HeuristicAI):
         should_use_nnue = (
             config.difficulty >= 4 and
             (use_nn_config if use_nn_config is not None else True) and
-            not disable_nn_env
+            not disable_nn_env and
+            not config.race_scoring
         )
 
         self.nnue_evaluator: NNUEEvaluator | None = None
@@ -162,6 +166,8 @@ class MinimaxAI(HeuristicAI):
         self.policy_model: RingRiftNNUEWithPolicy | None = None
         self.use_policy_ordering: bool = False
         self._pending_policy_init: bool = False
+        # Its file name, once looked for and found unusable.
+        self.optional_network_missing: str | None = None
 
         use_policy_config = getattr(config, "use_policy_ordering", None)
         should_use_policy = (
@@ -266,6 +272,8 @@ class MinimaxAI(HeuristicAI):
                 )
         except Exception as e:
             logger.warning(f"Failed to load policy model: {e}")
+        if not self.use_policy_ordering:
+            self.optional_network_missing = f"nnue_policy_{board_type.value}_{num_players}p.pt"
 
     def evaluate_position(self, game_state: GameState) -> float:
         """
@@ -293,6 +301,13 @@ class MinimaxAI(HeuristicAI):
                 return -100000.0
             else:
                 return 0.0
+
+        if self.config.race_scoring:
+            from .turn_race import scored_value
+
+            value = scored_value(self, game_state)
+            if value is not None:
+                return 100.0 * value
 
         # Full-rules minimax calls this path for ordering and search leaves.
         # The evaluator already combines perspectives on its own score scale.
@@ -481,6 +496,11 @@ class MinimaxAI(HeuristicAI):
         self.transposition_table.clear()
         self.killer_moves.clear()
 
+        # On a busy host the first root move may not be finished in time.
+        # A slightly late move is better than none: the host rejects that.
+        time_limit = self.time_limit
+        self.time_limit += FIRST_MOVE_EXTRA_SECONDS
+
         self._search_aborted = False
         for depth in range(1, max_depth + 1):
             if time.time() - self.start_time > self.time_limit:
@@ -516,6 +536,7 @@ class MinimaxAI(HeuristicAI):
                 if self._search_aborted:
                     break  # this move's search was cut off; its score is meaningless
 
+                self.time_limit = time_limit  # one root move is finished
                 if score > current_best_score:
                     current_best_score = score
                     current_best_move = move
@@ -534,6 +555,7 @@ class MinimaxAI(HeuristicAI):
             if self._search_aborted:
                 break
 
+        self.time_limit = time_limit
         if best_move is None:
             # No root reply finished. Preserve the best ordering score for
             # offline callers and let the host reject a degraded move.
@@ -570,6 +592,11 @@ class MinimaxAI(HeuristicAI):
         # Clear transposition table for new search
         self.transposition_table.clear()
         self.killer_moves.clear()
+
+        # On a busy host the first root move may not be finished in time.
+        # A slightly late move is better than none: the host rejects that.
+        time_limit = self.time_limit
+        self.time_limit += FIRST_MOVE_EXTRA_SECONDS
 
         # Create mutable state once for the entire search
         mutable_state = ExactMutableGameState.from_immutable(game_state)
@@ -611,6 +638,7 @@ class MinimaxAI(HeuristicAI):
                 if self._search_aborted:
                     break  # this move's search was cut off; its score is meaningless
 
+                self.time_limit = time_limit  # one root move is finished
                 if score > current_best_score:
                     current_best_score = score
                     current_best_move = move
@@ -629,6 +657,7 @@ class MinimaxAI(HeuristicAI):
             if self._search_aborted:
                 break
 
+        self.time_limit = time_limit
         if best_move is None:
             # No root reply finished. Preserve the best ordering score for
             # offline callers and let the host reject a degraded move.

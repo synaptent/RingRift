@@ -15,7 +15,6 @@ Coverage includes:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import time
@@ -34,6 +33,18 @@ from app.coordination.cluster_watchdog_daemon import (
 # =============================================================================
 # Test Fixtures
 # =============================================================================
+
+
+@pytest.fixture(autouse=True)
+def no_real_commands():
+    """Refuse real commands: they would use the owner's cloud accounts or start games on a node.
+
+    Tests that need a command's output patch subprocess.run themselves.
+    """
+    with patch("subprocess.run", side_effect=FileNotFoundError("No real commands in tests")) as run:
+        yield
+    # The daemon catches the error, so check it here
+    assert not run.called, f"Tried to run {run.call_args_list}"
 
 
 @pytest.fixture
@@ -632,20 +643,20 @@ class TestLifecycle:
 
     @pytest.mark.asyncio
     async def test_start_and_stop(self, daemon):
-        """Daemon can start and stop cleanly."""
-        # Start daemon in background
-        task = asyncio.create_task(daemon.start())
+        """Daemon can start, look for nodes, and stop cleanly."""
+        looked = asyncio.Event()
 
-        # Give it a moment to start
-        await asyncio.sleep(0.1)
+        async def no_nodes():
+            looked.set()
+            return []
 
-        # Stop it
-        await daemon.stop()
+        with patch.object(daemon, "_discover_nodes", no_nodes):
+            await daemon.start()
+            assert daemon.is_running
+            await asyncio.wait_for(looked.wait(), timeout=5)
+            await daemon.stop()
 
-        # Cancel the task
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        assert not daemon.is_running
 
 
 # =============================================================================

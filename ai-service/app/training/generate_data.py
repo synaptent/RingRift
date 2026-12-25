@@ -33,7 +33,8 @@ from app.ai.neural_net.square_encoding import (
     ActionEncoderSquare19,
 )
 from app.db import GameReplayDB, get_or_create_db, record_completed_game
-from app.models import AIConfig, BoardType, GameState, GameStatus
+from app.game_engine import GameEngine
+from app.models import AIConfig, BoardType, GameState, GameStatus, Move, MoveType
 from app.models.game_record import RecordSource
 from app.training.env import (
     TrainingEnvConfig,
@@ -2018,6 +2019,49 @@ def generate_dataset(
     _save_npz_atomic(output_path, **save_kwargs)
 
 
+# Stored in every file generate_dataset_gpu_parallel() writes. Raise the version
+# whenever the games change in a way that makes old and new files unfit to mix.
+# Version 2 made the weights count, but its files hold only the first position of
+# each game, without a move. Version 3 saves whole games.
+# Files without these fields predate version 2.
+# The merge tools keep the mark of one input, so in a merged file it means
+# "contains such games", not "holds only such games".
+GPU_DATA_GENERATOR = "gpu_parallel"
+GPU_DATA_GENERATOR_VERSION = 3
+
+# The rules allow nothing else at these points, so there is no choice to learn from.
+# generate_dataset() leaves them out too: its environment plays them by itself.
+_BOOKKEEPING_MOVES = frozenset({
+    MoveType.NO_PLACEMENT_ACTION,
+    MoveType.NO_MOVEMENT_ACTION,
+    MoveType.NO_LINE_ACTION,
+    MoveType.NO_TERRITORY_ACTION,
+})
+
+
+def _replay_simulated_game(
+    records: list[dict],
+    winner: int,
+    board_type: BoardType,
+    num_players: int,
+) -> tuple[GameState, list[Move], GameState]:
+    """Replay a simulated game through the rules engine.
+
+    Returns the start, every move and the final position. Raises ValueError or
+    RuntimeError if a move is not allowed, or if the replay does not end with the
+    simulator's winner.
+    """
+    from app.ai.gpu_replay import expand_gpu_jsonl_moves_to_canonical, parse_move
+
+    now = datetime.now()
+    parsed = [parse_move(record, number, now, board_type) for number, record in enumerate(records, start=1)]
+    start = create_initial_state(board_type=board_type, num_players=num_players)
+    moves, final = expand_gpu_jsonl_moves_to_canonical([move for move in parsed if move], start)
+    if final.winner is None or final.winner != winner:
+        raise ValueError(f"the replay ends with winner {final.winner}, the simulator with {winner or None}")
+    return start, moves, final
+
+
 def generate_dataset_gpu_parallel(
     num_games: int = 20,
     output_file: str = "data/dataset_gpu.npz",
@@ -2034,9 +2078,8 @@ def generate_dataset_gpu_parallel(
 
     This function runs multiple games simultaneously on GPU using the
     ParallelGameRunner, providing 5-10x speedup over sequential CPU execution.
-    Move selection uses GPU heuristic evaluation (45 weights) rather than
-    tree search, making this suitable for initial training bootstrapping or
-    generating large volumes of diverse data quickly.
+    Move selection uses the GPU heuristic, which reads only the weights in
+    ``GPU_TUNABLE_WEIGHTS``, rather than tree search.
 
     Parameters
     ----------
@@ -2050,7 +2093,8 @@ def generate_dataset_gpu_parallel(
     seed:
         Optional random seed for reproducibility.
     max_moves:
-        Maximum moves per game before forcing termination.
+        Cap on move records. The simulator raises it to the proven maximum game
+        length, so games are always played to the end.
     num_players:
         Number of players in each game (2, 3, or 4).
     history_length:
@@ -2061,8 +2105,8 @@ def generate_dataset_gpu_parallel(
         Number of games to run in parallel on GPU. Higher values use more
         GPU memory but provide better throughput. Recommended: 10-50.
     heuristic_weights:
-        Optional heuristic weight dictionary for move selection. If None,
-        uses BASE_V1_BALANCED_WEIGHTS.
+        Optional heuristic weight dictionary for move selection, used by
+        every player. If None, uses BASE_V1_BALANCED_WEIGHTS.
 
     Notes
     -----
@@ -2071,8 +2115,13 @@ def generate_dataset_gpu_parallel(
     - 1-hot policy targets based on selected moves
     - Final game outcome propagated to all samples with depth discount
 
+    Each game is replayed through the rules engine. A game that does not replay, or
+    ends with another winner there, is left out, counted and logged. If none is left,
+    RuntimeError is raised and no file is written.
+
     The data format is compatible with the standard training pipeline and
-    can be mixed with data from generate_dataset().
+    can be mixed with data from generate_dataset(). Do not mix files from this
+    function that differ in ``generator_version``; its oldest files have none.
     """
     if isinstance(num_games, bool) or num_games < 1:
         raise ValueError(f"num_games must be >= 1, got {num_games!r}")
@@ -2087,9 +2136,11 @@ def generate_dataset_gpu_parallel(
 
     import torch
 
+    from app.ai.gpu_canonical_export import convert_gpu_history_to_canonical
     from app.ai.gpu_parallel_games import (
         ParallelGameRunner,
     )
+    from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
     from app.ai.heuristic_weights import BASE_V1_BALANCED_WEIGHTS
     from app.ai.neural_net import NeuralNetAI, encode_move_for_board
 
@@ -2129,6 +2180,7 @@ def generate_dataset_gpu_parallel(
 
     print(f"GPU Parallel: Generating {num_games} games with batch_size={gpu_batch_size}")
     print(f"  Board: {board_type_str}, Players: {num_players}, Max moves: {max_moves}")
+    print(f"WARNING: GPU games read only {', '.join(GPU_TUNABLE_WEIGHTS)}. Other weights have no effect.")
 
     # Accumulate training data
     all_features = []
@@ -2143,6 +2195,7 @@ def generate_dataset_gpu_parallel(
     # Process games in batches
     num_batches = (num_games + gpu_batch_size - 1) // gpu_batch_size
     games_generated = 0
+    games_left_out = 0
 
     for batch_idx in range(num_batches):
         batch_start = batch_idx * gpu_batch_size
@@ -2157,6 +2210,7 @@ def generate_dataset_gpu_parallel(
             board_size=board_size,
             num_players=num_players,
             board_type=board_type_str,
+            use_heuristic_selection=True,  # otherwise the runner ignores the weights
         )
 
         # Run games to completion
@@ -2174,44 +2228,29 @@ def generate_dataset_gpu_parallel(
 
         # Extract training data from each game
         for g in range(batch_games):
-            results["winners"][g]
-            results["move_counts"][g]
-
-            # Extract move history
-            move_history = runner.state.extract_move_history(g)
-
-            if not move_history:
+            try:
+                state, moves, final_state = _replay_simulated_game(
+                    convert_gpu_history_to_canonical(runner.state, g, board_type_str),
+                    results["winners"][g],
+                    board_type,
+                    num_players,
+                )
+            except (ValueError, RuntimeError) as e:
+                games_left_out += 1
+                logger.warning(f"GPU batch {batch_idx+1}, game {g+1} left out: {type(e).__name__}: {e}")
                 continue
-
-            # Convert final game state to CPU for reference
-            final_state = runner.state.to_game_state(g)
-
-            # Replay game to extract features at each position
-            # We need to reconstruct states step-by-step
-            env_config = TrainingEnvConfig(
-                board_type=board_type,
-                num_players=num_players,
-                max_moves=max_moves,
-                reward_mode="terminal",
-            )
-            env = make_env(env_config)
-            game_seed = batch_seed + g if batch_seed is not None else None
-            state = env.reset(seed=game_seed)
 
             # Start data quality tracking for this game
             quality_tracker.start_game()
-            if hasattr(state, 'zobrist_hash') and state.zobrist_hash:
+            if state.zobrist_hash:
                 quality_tracker.record_position(state.zobrist_hash)
 
             game_samples = []
             history_buffer = []
 
-            for move_idx, move_dict in enumerate(move_history):
-                current_player = state.current_player
-                move = None
-
-                # Extract features for current state
-                try:
+            for move in moves:
+                if move.type not in _BOOKKEEPING_MOVES:
+                    # Extract features for current state
                     features, globals_vec = nn_encoder._extract_features(state)
 
                     # Build stacked features with history
@@ -2226,90 +2265,21 @@ def generate_dataset_gpu_parallel(
                     if len(history_buffer) > history_length + 1:
                         history_buffer.pop(0)
 
-                    # Create move object from dict
-                    from app.models import Move, Position
-                    move_type_str = move_dict.get("type", "place_ring")
-                    to_pos = move_dict.get("to")
-                    from_pos = move_dict.get("from")
-                    capture_pos = move_dict.get("capture_target")
-
-                    # Normalize legacy aliases and map to canonical MoveType enum
-                    from app.models import MoveType as CPUMoveType
-                    from app.rules.legacy.move_type_aliases import convert_legacy_move_type
-
-                    normalized_type = convert_legacy_move_type(move_type_str, warn=False)
-                    try:
-                        cpu_move_type = CPUMoveType(normalized_type)
-                    except ValueError:
-                        cpu_move_type = CPUMoveType.PLACE_RING
-
-                    # Create Move object with required fields (preserving 3D hex z coords)
-                    move = Move(
-                        id=f"gpu-{g}-{move_idx}",
-                        type=cpu_move_type,
-                        player=move_dict.get("player", current_player),
-                        to=Position(
-                            x=to_pos["x"],
-                            y=to_pos["y"],
-                            z=to_pos.get("z"),
-                        ) if to_pos else None,
-                        from_pos=Position(
-                            x=from_pos["x"],
-                            y=from_pos["y"],
-                            z=from_pos.get("z"),
-                        ) if from_pos else None,
-                        capture_target=Position(
-                            x=capture_pos["x"],
-                            y=capture_pos["y"],
-                            z=capture_pos.get("z"),
-                        ) if capture_pos else None,
-                        timestamp=datetime.now(),
-                        think_time=0,
-                        move_number=move_idx + 1,
-                    )
-
                     # Encode move to policy index
                     policy_idx = encode_move_for_board(move, state.board)
-                    if policy_idx >= 0:
-                        p_indices = np.array([policy_idx], dtype=np.int32)
-                        p_values = np.array([1.0], dtype=np.float32)
-                    else:
-                        p_indices = np.array([], dtype=np.int32)
-                        p_values = np.array([], dtype=np.float32)
-
+                    known = policy_idx != INVALID_MOVE_INDEX
                     game_samples.append({
                         "features": stacked_features,
                         "globals": globals_vec,
-                        "policy_indices": p_indices,
-                        "policy_values": p_values,
-                        "player": current_player,
+                        "policy_indices": np.array([policy_idx] if known else [], dtype=np.int32),
+                        "policy_values": np.array([1.0] if known else [], dtype=np.float32),
+                        "player": state.current_player,
                     })
 
-                except (ValueError, KeyError, AttributeError, TypeError) as e:
-                    # Log and stop replaying this game cleanly rather than applying a stale move
-                    logger.debug(
-                        f"Skipping sample in GPU batch {batch_idx+1}, game {g+1}, "
-                        f"move {move_idx+1}: {type(e).__name__}: {e}"
-                    )
-                    break
-
-                if move is None:
-                    break
-
-                # Apply move to advance state
-                try:
-                    state, _, done, _ = env.step(move)
-                    # Record position hash for data quality tracking
-                    if hasattr(state, 'zobrist_hash') and state.zobrist_hash:
-                        quality_tracker.record_position(state.zobrist_hash)
-                    if done:
-                        break
-                except (ValueError, RuntimeError) as e:
-                    logger.warning(
-                        f"State transition failed in GPU batch {batch_idx+1}, game {g+1}, "
-                        f"move {move_idx+1}: {type(e).__name__}: {e}. Ending game early."
-                    )
-                    break
+                state = GameEngine.apply_move(state, move)
+                # Record position hash for data quality tracking
+                if state.zobrist_hash:
+                    quality_tracker.record_position(state.zobrist_hash)
 
             # Finish data quality tracking for this game
             quality_metrics = quality_tracker.finish_game()
@@ -2353,6 +2323,10 @@ def generate_dataset_gpu_parallel(
 
     # Save to NPZ
     print(f"\nGPU Parallel: Generated {len(all_values)} total samples from {games_generated} games")
+    if games_left_out:
+        print(f"WARNING: {games_left_out} of {num_games} games left out: they do not replay under the rules.")
+    if not all_values:
+        raise RuntimeError(f"None of the {num_games} simulated games could be used; {output_file} was not written")
     quality_tracker.log_summary()
 
     output_path = output_file
@@ -2383,6 +2357,8 @@ def generate_dataset_gpu_parallel(
         policy_encoding=np.asarray("board_aware"),
         history_length=np.asarray(int(history_length)),
         feature_version=np.asarray(int(feature_version)),
+        generator=np.asarray(GPU_DATA_GENERATOR),
+        generator_version=np.asarray(GPU_DATA_GENERATOR_VERSION),
     )
     print(f"Saved to {output_path}")
 

@@ -42,12 +42,13 @@ or a chat. This repository is public.
   [503](https://github.com/synaptent/RingRift/pull/503) changed how machines prove who they are.
   New workers refuse older coordinators. So every machine is stopped, updated and started again
   together. A rolling update does not work for this change.
-- **A starting machine sends the password to every peer it knows.** It uses plain HTTP and does
-  not check that the peer has a private address. Peers come from `--peers`, the hosts file, peers
-  saved from earlier runs, what other machines report, and a short list built into
-  `scripts/p2p/managers/initialization_manager.py` that no setting turns off. Tailscale encrypts
-  its own traffic, so this is safe only if every one of those addresses is a Tailscale address of
-  a machine you still own. Steps 2 and 6 make that true.
+- **A starting machine sends the password to every peer it knows at a private address.** It uses
+  plain HTTP. It withholds the password from public addresses and logs `Not sending the cluster
+  token`, but it cannot tell whether a private address is still one of your machines. Peers come
+  from `--peers`, the hosts file, peers saved from earlier runs, what other machines report, and a
+  short list built into `scripts/p2p/managers/initialization_manager.py` that no setting turns
+  off. Tailscale encrypts its own traffic, so this is safe only if every one of those addresses is
+  a Tailscale address of a machine you still own. Steps 2 and 6 make that true.
 
 ## 1. Find rented machines
 
@@ -78,8 +79,8 @@ unset.
       ignores it, and `scripts/start_p2p_cluster.py` starts every listed machine whose role is
       not `coordinator`.
 - [ ] For each remaining machine set `tailscale_ip`, and use the same Tailscale address for
-      `ssh_host`. Some requests that carry the password fall back to `ssh_host`, so it must not
-      be a public address.
+      `ssh_host`. Some requests that need the password fall back to `ssh_host`, and they fail if
+      it is a public address.
 - [ ] Set `p2p_voters`, and `raft_members` and `preferred_leader` if you use them, to machines
       that are still in the file.
 - [ ] Look for matching names in `config/node_roles.yaml`. It is in git, it overrides the hosts
@@ -129,7 +130,7 @@ connect to the machines over SSH, `--dry-run` included.
 - [ ] The script does not install Python packages. In each machine's `ai-service/` folder:
 
   ```bash
-  venv/bin/python -m pip install -r requirements.txt
+  venv/bin/python -m pip install -r requirements-dev.txt
   ```
 
 ## 5. Set a new cluster password
@@ -183,13 +184,17 @@ that run CMA-ES workers need the new one too.
 - [ ] In each machine's `ai-service/` folder, look for folders that are named like a database:
 
   ```bash
-  find data/games -type d -name '*.db'
+  python3 scripts/list_database_folders.py data/games
   ```
 
   An old bug, fixed in [488](https://github.com/synaptent/RingRift/pull/488), could copy `x.db`
   to `x.db/x.db`. Later copies of that database fail until the folder is gone, and other machines
-  may have picked it up. If the command prints anything, compare the file inside with the good
+  may have picked it up. If the script lists any folder, compare the file inside with the good
   copy elsewhere and ask the user which to keep before you remove the folder.
+  - If the hosts file sets `storage_paths` → `games` for the machine, pass that folder instead.
+  - The script does not look inside links. If `synced` is a link, pass the folder it points to.
+  - Exit code 0 means none were found, 1 means some were, and 2 means a folder could not be read.
+    On a new machine with no `data/games` yet, 2 is expected.
 
 - [ ] Move aside the saved peers, jobs and votes of the old cluster. Otherwise a machine contacts
       its old peers, with the new password, and picks up old work. Skip any of these that do not
@@ -213,7 +218,7 @@ programs whose names look like RingRift jobs.
 **Prepare both machines**
 
 - [ ] Clone the repository into a new folder, for example `~/ringrift-trial`, on the same commit,
-      and install `requirements.txt` into `ai-service/venv`. An empty clone has no games to
+      and install `requirements-dev.txt` into `ai-service/venv`. An empty clone has no games to
       damage and no saved peers.
 - [ ] Give both clones the same `config/distributed_hosts.yaml`. List only these two machines,
       with `selfplay_enabled: false` and `training_enabled: false`, and name both under
@@ -264,7 +269,7 @@ rr() { curl -s --max-time 10 -K <(printf 'header = "Authorization: Bearer %s"\n'
       Tailscale address. None may be `0.0.0.0`, `*`, `[::]` or a public address:
 
   ```bash
-  sudo ss -ltnp | grep -E ':(4321|8765|8766|8770|8771|8772|8790) '
+  sudo ss -ltnp | grep -E ':(4321|4322|8765|8766|8770|8771|8772|8790) '
   ```
 
 - [ ] **It cannot be reached from outside.** From a computer that is not on your Tailscale
@@ -290,16 +295,15 @@ rr() { curl -s --max-time 10 -K <(printf 'header = "Authorization: Bearer %s"\n'
   curl -s http://127.0.0.1:8770/status | python3 -c 'import json,sys; d=json.load(sys.stdin); print({k: d.get(k) for k in ("node_id","role","leader_id","alive_peers","voter_quorum_ok","active_jobs")})'
   ```
 
-- [ ] **The shared work queue works.** `is_ready` under `work_queue` must be `true` on both. If it
-      is not, note the error in the log and do not go on to step 8:
+- [ ] **The shared work queue works.** `is_ready` must be `true` under `work_queue` and under
+      `job_assignments`, on both machines. They use ports 4321 and 4322. If one is not ready, note
+      the error in the log and do not go on to step 8:
 
   ```bash
   curl -s http://127.0.0.1:8770/raft/status | python3 -m json.tool
   ```
 
-  Known problem: `is_ready` under `job_assignments` stays `false`, because both parts use port
-  4321 and only the first one gets connections. That alone is not a reason to stop. Do not rely on
-  `raft_initialized`, which is `true` even then.
+  Do not rely on `raft_initialized`, which can be `true` when neither is ready.
 
 - [ ] **A file arrives.** This must print `{"trial": true}`:
 
@@ -326,25 +330,17 @@ not own, go back to step 5 and make a new one.
 - [ ] On each Linux machine, run the installer from `ai-service/`, coordinator first:
 
   ```bash
-  sudo env RINGRIFT_P2P_AUTO_UPDATE=0 ./deploy/setup_node_resilience.sh \
+  sudo env RINGRIFT_ADVERTISE_HOST=<this-machine's-tailscale-address> \
+    ./deploy/setup_node_resilience.sh \
     <this-machine> http://<coordinator-tailscale-address>:8770
   ```
 
-  Without `RINGRIFT_P2P_AUTO_UPDATE=0` it turns automatic updates on, and machines would then
-  update at different times.
+  It writes `/etc/ringrift/node.conf` with everything `ringrift-p2p.service` reads. Automatic
+  updates stay off. Leave them off: machines would update at different times.
 
-- [ ] **Within five minutes**, finish `/etc/ringrift/node.conf`. The installer adds a cron job
-      that starts the orchestrator, and it does not write the settings that
-      `ringrift-p2p.service` reads. Add these lines, and do it again whenever you rerun the
-      installer:
-
-  ```ini
-  RINGRIFT_AI_PATH=<full path to ai-service>
-  P2P_SEEDS=http://<coordinator-tailscale-address>:8770
-  ADVERTISE_HOST=<this machine's Tailscale address>
-  ```
-
-  On the coordinator, also add `RINGRIFT_IS_COORDINATOR=true`.
+- [ ] On the coordinator, add `RINGRIFT_IS_COORDINATOR=true` to `/etc/ringrift/node.conf`
+      **within five minutes**, because the installer also adds a cron job that starts the
+      orchestrator. Do it again whenever you rerun the installer.
 
 - [ ] Start it, then run the checks from step 7 on it:
 
@@ -356,6 +352,16 @@ not own, go back to step 5 and make a new one.
 - [ ] Start other services only when you need them. The data server, Elo coordinator, model
       server and CMA-ES workers all need the password now. Name CMA-ES workers by Tailscale
       address. Machines without a `tailscale_ip` in the hosts file are left out of gossip.
+- [ ] Before you push a database to a machine by hand, make sure nothing there has it open. A
+      program that still has the old one open can delete the new one's side file and lose recent
+      rows. On the receiving machine, this must print nothing:
+
+  ```bash
+  sudo lsof <path>/x.db*
+  ```
+
+  The automatic sync does not check this.
+
 - [ ] If Kubernetes checks port 8790 with `httpGet`, change that to an `exec` check. The port no
       longer listens on the pod's own address.
 

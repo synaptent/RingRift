@@ -29,6 +29,7 @@ from ..rules.mutable_state import MutableGameState
 from ..utils.memory_config import MemoryConfig
 from .base import BaseAI
 from .mcts_tree import _move_key as _semantic_move_key
+from .position_history import begin_search, search_key, time_left
 from .tt_key import tt_key
 from .turn_budget import check_search_cancelled
 from .bounded_transposition_table import BoundedTranspositionTable
@@ -49,6 +50,15 @@ logger = logging.getLogger(__name__)
 # depth is reached, we return a heuristic evaluation instead of continuing
 # the descent.
 MAX_SEARCH_DEPTH = 500
+# Scoring that may not fit the time left looks at the clock about this often.
+SECONDS_BETWEEN_CLOCK_CHECKS = 0.3
+# Scoring that ends this soon after the deadline is finished, because the time
+# already spent on a dropped position is lost.
+SCORING_GRACE_SECONDS = 1.0
+
+# Calls with fewer positions than this say too little about the pace of a large one.
+# square19 scores only 8 at a time, so it must stay below that.
+MIN_POSITIONS_FOR_PACE = 4
 
 
 def _env_on(name: str, default: str) -> bool:
@@ -166,7 +176,9 @@ class DescentAI(BaseAI):
         use_nn_config = getattr(config, "use_neural_net", None)
         # Default to True (preserve existing behaviour) when unset.
         self.use_neural_net: bool = bool(
-            (use_nn_config if use_nn_config is not None else True) and not disable_nn_env
+            (use_nn_config if use_nn_config is not None else True)
+            and not disable_nn_env
+            and not config.race_scoring
         )
 
         # Try to load neural net for evaluation when enabled.
@@ -224,7 +236,7 @@ class DescentAI(BaseAI):
         self.use_gpu_heuristic = os.environ.get("RINGRIFT_DESCENT_GPU_HEURISTIC", "").lower() in {
             "1", "true", "yes", "on"
         }
-        if self.use_gpu_heuristic and GPU_HEURISTIC_AVAILABLE and not self.neural_net:
+        if self.use_gpu_heuristic and GPU_HEURISTIC_AVAILABLE and not self.neural_net and not config.race_scoring:
             try:
                 from .gpu_batch import get_device
                 self.gpu_heuristic = GPUHeuristicEvaluator(device=get_device())
@@ -292,6 +304,7 @@ class DescentAI(BaseAI):
         if configured is not None:
             self.turn_win_search = bool(configured)
         self._search_time_limit: float | None = None
+        self._seconds_per_child = 0.0  # pace of the last scoring call
 
         # 3-4 player value conversion (see multiplayer_value.py): the root
         # player's network value at the search root, the player count, and
@@ -299,6 +312,7 @@ class DescentAI(BaseAI):
         self._mp_value_ref: float = 0.0
         self._mp_num_players: int | None = None
         self._mp_search_active: bool = False
+        self._history_seconds: float = 0.0  # of this move, spent before the search
 
         # Progressive widening parameters for large boards. We store only a
         # bounded tail of unexpanded moves to keep TT entries small.
@@ -737,6 +751,7 @@ class DescentAI(BaseAI):
         """
         num_players = infer_num_players(game_state)
         self._mp_num_players = num_players
+        self._history_seconds = begin_search(self.neural_net, game_state)
         if num_players <= 2 or not self.neural_net:
             return
         ref = mover_value_reference(self.neural_net.evaluate_batch, game_state)
@@ -820,7 +835,7 @@ class DescentAI(BaseAI):
             # Difficulty 1: 0.1s, Difficulty 10: 2.0s
             time_limit = 0.1 + (self.config.difficulty * 0.2)
 
-        end_time = time.time() + time_limit
+        end_time = time.time() + time_left(time_limit, self._history_seconds)
 
         self._limit_kept_root(self._get_state_key(game_state))
 
@@ -919,12 +934,12 @@ class DescentAI(BaseAI):
             # Difficulty 1: 0.1s, Difficulty 10: 2.0s
             time_limit = 0.1 + (self.config.difficulty * 0.2)
 
-        end_time = time.time() + time_limit
+        end_time = time.time() + time_left(time_limit, self._history_seconds)
 
         # Create mutable state once for the entire search
         mutable_state = MutableGameState.from_immutable(game_state)
 
-        self._limit_kept_root(tt_key(mutable_state, mutable_state.zobrist_hash))
+        self._limit_kept_root(self._search_key(mutable_state, mutable_state.zobrist_hash))
 
         # Run Descent iterations until the deadline or until the root is
         # proven solved.
@@ -938,7 +953,7 @@ class DescentAI(BaseAI):
             iterations += 1
 
             # Completion: Stop if root is solved
-            state_key = tt_key(mutable_state, mutable_state.zobrist_hash)
+            state_key = self._search_key(mutable_state, mutable_state.zobrist_hash)
             entry = self.transposition_table.get(state_key)
             if entry is not None:
                 _, _, status, _, _ = self._unpack_tt_entry(entry)
@@ -951,7 +966,7 @@ class DescentAI(BaseAI):
         self.last_search_stats["iterations"] = iterations
 
         # Select best move from root
-        state_key = tt_key(mutable_state, mutable_state.zobrist_hash)
+        state_key = self._search_key(mutable_state, mutable_state.zobrist_hash)
         # Store root key for visit distribution extraction
         self._last_root_state_key = state_key
         entry = self.transposition_table.get(state_key)
@@ -1311,11 +1326,9 @@ class DescentAI(BaseAI):
             if timed_out:
                 return self.evaluate_position(state)
 
-            non_terminal_values = (
-                self._batch_evaluate_positions(non_terminal_states)
-                if non_terminal_states
-                else []
-            )
+            non_terminal_values = self._score_children(non_terminal_states, depth, deadline)
+            if non_terminal_values is None:
+                return self.evaluate_position(state)
             if self.use_tt_leaf_reuse and batch_key_to_idx:
                 for c_key, b_idx in batch_key_to_idx.items():
                     if (
@@ -1393,7 +1406,7 @@ class DescentAI(BaseAI):
         if depth >= MAX_SEARCH_DEPTH:
             return self._evaluate_mutable(state)
 
-        state_key = tt_key(state, state.zobrist_hash)
+        state_key = self._search_key(state, state.zobrist_hash)
 
         # Check if state is in transposition table
         entry = self.transposition_table.get(state_key)
@@ -1626,7 +1639,7 @@ class DescentAI(BaseAI):
                         reused_val: float | None = None
                         child_key: Any = None
                         if self.use_tt_leaf_reuse:
-                            child_key = tt_key(state, state.zobrist_hash)
+                            child_key = self._search_key(state, state.zobrist_hash)
                             tt_child = self.transposition_table.get(child_key)
                             if tt_child is not None:
                                 reused_val = float(self._unpack_tt_entry(tt_child)[0])
@@ -1659,11 +1672,9 @@ class DescentAI(BaseAI):
                 if timed_out:
                     return self._evaluate_mutable(state)
 
-                non_terminal_values = (
-                    self._batch_evaluate_positions(non_terminal_states)
-                    if non_terminal_states
-                    else []
-                )
+                non_terminal_values = self._score_children(non_terminal_states, depth, deadline)
+                if non_terminal_values is None:
+                    return self._evaluate_mutable(state)
                 if self.use_tt_leaf_reuse and batch_key_to_idx:
                     for c_key, b_idx in batch_key_to_idx.items():
                         if (
@@ -1825,6 +1836,43 @@ class DescentAI(BaseAI):
                 default=0.0,
             )
             return my_prog - opp_prog
+
+    def _score_children(
+        self, states: list[GameState], depth: int, deadline: float | None
+    ) -> list[float] | None:
+        """Score a new node's children, or None when the time runs out first.
+
+        One network call for all of them took about 3 s on hex8 without a GPU,
+        and it could start just before the deadline. So positions are scored in
+        small groups, stopping at the deadline, until the rest would end at most
+        SCORING_GRACE_SECONDS late in one call. That is usually true at once.
+        The root always gets its scores: without them there is no move.
+
+        The hexagonal board keeps the single call, and so its old play. It scores
+        only 10 positions at first, so groups saved little time there, but they
+        changed many moves, and nobody has tested whether those are better.
+        """
+        if states and states[0].board.type == BoardType.HEXAGONAL:
+            return self._batch_evaluate_positions(states)
+        values: list[float] = []
+        while len(values) < len(states):
+            started = time.time()
+            size = len(states) - len(values)
+            pace = self._seconds_per_child
+            if (
+                depth > 0
+                and deadline is not None
+                and started + pace * size > deadline + SCORING_GRACE_SECONDS
+            ):
+                if started >= deadline:
+                    return None
+                size = min(size, max(1, int(SECONDS_BETWEEN_CLOCK_CHECKS / pace)))
+            values += self._batch_evaluate_positions(states[len(values):len(values) + size])
+            measured = (time.time() - started) / size
+            # A small call costs more for each position, so it can only lower the pace.
+            if size >= MIN_POSITIONS_FOR_PACE or measured < pace or not pace:
+                self._seconds_per_child = measured
+        return values
 
     def _batch_evaluate_positions(
         self, game_states: list[GameState]
@@ -1992,7 +2040,11 @@ class DescentAI(BaseAI):
             # Fallback if hash is missing (shouldn't happen with updated engine)
             from ..core.zobrist import ZobristHash
             h = ZobristHash().compute_initial_hash(state)
-        return tt_key(state, h)
+        return self._search_key(state, h)
+
+    def _search_key(self, state: Any, zobrist_hash: int) -> int:
+        """``tt_key``, plus the earlier positions when the network is given them."""
+        return search_key(self.neural_net, state, tt_key(state, zobrist_hash))
 
     def _calculate_terminal_value(self, state: GameState, depth: int) -> float:
         """Calculate terminal value with bonuses and discount"""
@@ -2120,6 +2172,13 @@ class DescentAI(BaseAI):
         Returns:
             Evaluation score in range (-1.0, 1.0), positive favoring this player.
         """
+        if self.config.race_scoring:
+            from .turn_race import scored_value
+
+            value = scored_value(self, game_state)
+            if value is not None:
+                return 0.99 * math.tanh(value / 2)
+
         # Use FastGeometry-backed evaluator when available
         if self._heuristic_evaluator is not None:
             try:

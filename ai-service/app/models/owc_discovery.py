@@ -27,6 +27,7 @@ import hashlib
 import logging
 import os
 import re
+import shlex
 import socket
 import subprocess
 from dataclasses import dataclass, field
@@ -84,8 +85,10 @@ MODEL_NAME_PATTERN = re.compile(
 
 def _is_running_on_owc_host(owc_host: str) -> bool:
     """Check if we're running on the OWC host itself."""
+    if not owc_host or not owc_host.strip():
+        return False
     hostname = socket.gethostname().lower()
-    owc_host_lower = owc_host.lower()
+    owc_host_lower = owc_host.strip().lower()
 
     local_patterns = [
         owc_host_lower,
@@ -97,7 +100,7 @@ def _is_running_on_owc_host(owc_host: str) -> bool:
 
     for pattern in local_patterns:
         pattern_normalized = pattern.replace("-", "").replace(".", "").replace("_", "")
-        if hostname_normalized.startswith(pattern_normalized):
+        if pattern_normalized and hostname_normalized.startswith(pattern_normalized):
             return True
 
     if owc_host_lower in ("localhost", "127.0.0.1", "::1"):
@@ -386,7 +389,7 @@ class OWCModelDiscovery:
             return owc_path.exists() and owc_path.is_dir()
 
         success, _ = await self._run_command(
-            f"ls -d '{self._config.owc_base_path}' 2>/dev/null"
+            f"ls -d {shlex.quote(self._config.owc_base_path)} 2>/dev/null"
         )
         return success
 
@@ -412,22 +415,31 @@ class OWCModelDiscovery:
 
         start_time = time.time()
 
+        compute_hashes = include_hashes if include_hashes is not None else self._config.compute_hashes
+
         # Check cache validity (5 minute TTL)
         if not force_refresh and self._model_cache:
             cache_age = time.time() - self._last_discovery_time
             if cache_age < 300:  # 5 minutes
+                cached_models = list(self._model_cache.values())
+                if compute_hashes:
+                    missing_hashes = [m for m in cached_models if m.sha256 is None]
+                    if missing_hashes:
+                        await self._compute_hashes(missing_hashes)
                 logger.debug(
                     f"[OWCDiscovery] Using cached results ({len(self._model_cache)} models, "
                     f"age: {cache_age:.0f}s)"
                 )
-                return list(self._model_cache.values())
+                return cached_models
 
         models: list[DiscoveredModel] = []
+        seen_rel_paths: set[str] = set()
         base_path = self._config.owc_base_path
+        base_path_obj = Path(base_path)
 
-        # Build find command for all model directories
+        # Build find command for all model directories (properly shell-quoted)
         search_paths = " ".join(
-            f"'{base_path}/{p}'" for p in self._config.model_paths
+            shlex.quote(f"{base_path}/{p}") for p in self._config.model_paths
         )
 
         min_size_k = self._config.min_model_size_bytes // 1024
@@ -471,11 +483,17 @@ class OWCModelDiscovery:
                     modified_at = None
                     file_path = parts[1]
 
-                # Convert absolute path to relative
-                if file_path.startswith(base_path):
-                    rel_path = file_path[len(base_path) :].lstrip("/")
+                # Convert absolute path to relative safely (avoiding sibling prefix collision)
+                file_path_obj = Path(file_path)
+                if file_path_obj.is_relative_to(base_path_obj):
+                    rel_path = file_path_obj.relative_to(base_path_obj).as_posix()
                 else:
                     rel_path = file_path
+
+                # Deduplicate overlapping search roots (e.g. models/archived inside models)
+                if rel_path in seen_rel_paths:
+                    continue
+                seen_rel_paths.add(rel_path)
 
                 # Extract model info
                 model_info = _extract_model_info(rel_path, file_size)
@@ -489,7 +507,6 @@ class OWCModelDiscovery:
         logger.info(f"[OWCDiscovery] Discovered {len(models)} models on OWC")
 
         # Compute hashes if requested
-        compute_hashes = include_hashes if include_hashes is not None else self._config.compute_hashes
         if compute_hashes and models:
             await self._compute_hashes(models)
 
@@ -529,24 +546,46 @@ class OWCModelDiscovery:
         # For remote mode, batch compute hashes via SSH
         # Process in batches of 10 to avoid command line length limits
         batch_size = 10
+        base_path_obj = Path(base_path)
         for i in range(0, len(models), batch_size):
             batch = models[i : i + batch_size]
-            paths = " ".join(f"'{base_path}/{m.path}'" for m in batch)
+            paths = " ".join(shlex.quote(f"{base_path}/{m.path}") for m in batch)
 
             hash_cmd = f"sha256sum {paths} 2>/dev/null || shasum -a 256 {paths} 2>/dev/null"
             success, output = await self._run_command(hash_cmd)
 
             if success and output:
+                # Count filename occurrences in batch to avoid ambiguous basename matching
+                name_counts: dict[str, int] = {}
+                for model in batch:
+                    name_counts[model.file_name] = name_counts.get(model.file_name, 0) + 1
+
                 for line in output.strip().split("\n"):
-                    parts = line.split()
+                    parts = line.split(None, 1)
                     if len(parts) >= 2:
                         hash_value = parts[0]
-                        file_path = " ".join(parts[1:])
-                        # Match to model
+                        raw_path = parts[1].lstrip("*").strip()
+                        raw_path_obj = Path(raw_path)
+                        if raw_path_obj.is_relative_to(base_path_obj):
+                            rel_norm = raw_path_obj.relative_to(base_path_obj).as_posix()
+                        else:
+                            rel_norm = raw_path
+
+                        matched = None
                         for model in batch:
-                            if model.path in file_path or model.file_name in file_path:
-                                model.sha256 = hash_value
+                            if rel_norm == model.path or raw_path == f"{base_path}/{model.path}":
+                                matched = model
                                 break
+                        if matched is None:
+                            for model in batch:
+                                if (
+                                    name_counts.get(model.file_name) == 1
+                                    and Path(raw_path).name == model.file_name
+                                ):
+                                    matched = model
+                                    break
+                        if matched is not None:
+                            matched.sha256 = hash_value
 
     @staticmethod
     def _compute_file_hash(file_path: Path) -> str:
@@ -572,12 +611,12 @@ class OWCModelDiscovery:
         """
         base_path = self._config.owc_base_path
         search_paths = " ".join(
-            f"'{base_path}/{p}'" for p in self._config.model_paths
+            shlex.quote(f"{base_path}/{p}") for p in self._config.model_paths
         )
 
         count_cmd = (
             f"find {search_paths} -name '*.pth' -type f "
-            f"-size +{self._config.min_model_size_bytes // 1024}k 2>/dev/null | wc -l"
+            f"-size +{self._config.min_model_size_bytes // 1024}k 2>/dev/null | sort -u | wc -l"
         )
 
         success, output = await self._run_command(count_cmd)
@@ -646,8 +685,8 @@ class OWCModelDiscovery:
         """
         try:
             from app.training.evaluation_status import (
-                get_evaluation_status_tracker,
                 ModelSource,
+                get_evaluation_status_tracker,
             )
         except ImportError:
             logger.warning(

@@ -47,7 +47,7 @@ Most training workflows expect the Python AI service to be installable and runna
 cd ai-service
 python -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # Start the FastAPI service (development hot reload)
 uvicorn app.main:app --reload --port 8001

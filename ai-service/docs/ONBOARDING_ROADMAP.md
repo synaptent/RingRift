@@ -11,7 +11,7 @@ A structured guide for developers new to the RingRift AI training infrastructure
 
 Before starting, ensure you have:
 
-- [ ] Python 3.10+ installed
+- [ ] Python 3.11 or newer installed
 - [ ] Git access to the RingRift repository
 - [ ] Basic understanding of neural networks (helpful, not required)
 - [ ] Familiarity with command-line tools
@@ -51,7 +51,7 @@ python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 
 # Install dependencies
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # Verify installation
 python -c "from app.rules.ring_rift import RingRiftGame; print('OK')"

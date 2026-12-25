@@ -274,7 +274,7 @@ def test_elo_clients_get_in(server, monkeypatch, elo_db, worker):
     # The token is what lets them in
     elo_db_sync.push_to_coordinator(LOOPBACK, worker, port)
     elo_db_sync.cluster_sync_push(worker)
-    elo_db_sync.pull_from_coordinator(LOOPBACK, worker, port, use_aria2=False)
+    elo_db_sync.pull_from_coordinator(LOOPBACK, worker, port)
     assert (_games(elo_db), _games(worker)) == (["first"], ["mine"])
     assert not elo_db_sync.check_node_reachable(LOOPBACK, port)
     assert not elo_db_sync.get_node_status(target)["reachable"]
@@ -286,28 +286,15 @@ def test_elo_clients_get_in(server, monkeypatch, elo_db, worker):
     assert cluster_hosts.check_http_endpoint(LOOPBACK, port)["matches"] == 1
     elo_db_sync.push_to_coordinator(LOOPBACK, worker, port)
     assert _games(elo_db) == ["first", "mine"]
-    elo_db_sync.pull_from_coordinator(LOOPBACK, worker, port, use_aria2=False)
+    elo_db_sync.pull_from_coordinator(LOOPBACK, worker, port)
     assert _games(worker) == ["first", "mine"]
+    assert [file.name for file in worker.parent.glob("*incoming*")] == []
 
     elo_db_sync.merge_matches_into_db(
         worker, [{**MATCH, "game_id": "later", "timestamp": time.time() + 60}]
     )
     elo_db_sync.cluster_sync_push(worker)
     assert _games(elo_db) == ["first", "later", "mine"]
-
-
-@needs_aria2
-def test_elo_aria2_pull_gets_in_without_showing_the_token(server, monkeypatch, worker, capfd):
-    port = server("elo")
-    sources = [f"http://{LOOPBACK}:{port}/db", f"http://localhost:{port}/db"]
-    assert not elo_db_sync.pull_with_aria2(sources, worker, timeout=5)
-    monkeypatch.setenv(cluster_auth.AUTH_TOKEN_ENV, TOKEN)
-    with _recorded_commands() as commands:
-        assert elo_db_sync.pull_with_aria2(sources, worker, timeout=5)
-    assert _games(worker) == ["first"]
-    assert len(commands) == 1
-    assert TOKEN not in str(commands)
-    assert TOKEN not in "".join(capfd.readouterr())
 
 
 def test_elo_token_stays_on_the_private_network(token):
@@ -407,7 +394,7 @@ def test_swarm_torrents_do_not_point_at_model_servers(server, token, models_dir)
 
 
 @pytest.fixture
-def instance(tmp_path, monkeypatch):
+def instance(tmp_path, monkeypatch, child_env):
     """This machine plays the instance: its own home, port and folders, and a pkill that kills nothing."""
     home = tmp_path / "home"
     checkout = home / "ringrift" / "ai-service"
@@ -426,7 +413,7 @@ def instance(tmp_path, monkeypatch):
         if hasattr(vast_p2p_setup, name):
             monkeypatch.setattr(vast_p2p_setup, name, _free_port())
     env = {
-        **{k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+        **child_env,
         "HOME": str(home),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
     }

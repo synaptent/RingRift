@@ -83,6 +83,7 @@ class TestGetMovesBatch:
             mock_conn.__enter__ = MagicMock(return_value=mock_conn)
             mock_conn.__exit__ = MagicMock(return_value=False)
             mock_conn.execute.return_value.fetchall.return_value = []
+            mock_conn.execute.return_value.fetchone.return_value = (0,)  # Rows in game_moves
 
             with patch.object(db, '_get_conn', return_value=mock_conn):
                 result = db.get_moves_batch(["game1", "game2"])

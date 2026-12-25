@@ -24,7 +24,7 @@ import {
 } from '../../shared/types/gameRecord';
 import { verifyHostedHistory } from './hostedHistory';
 import { readStoredMove } from '../../shared/replay/storedMove';
-import { replayOpponents, replayMetadata } from './replayMetadata';
+import { removedPlayers, replayOpponents, replayMetadata } from './replayMetadata';
 import { GameState } from '../../shared/types/game';
 import { logger } from '../utils/logger';
 
@@ -382,9 +382,11 @@ export class GameRecordRepository {
     const playerRefs = [game.player1, game.player2, game.player3, game.player4];
 
     const opponents = replayOpponents(game, game.moves.length);
+    const removed = removedPlayers(game);
     for (let i = 0; i < game.maxPlayers; i++) {
       const user = playerRefs[i];
       const opponent = opponents.find((p) => p.playerNumber === i + 1);
+      const gone = removed.get(i + 1);
       if (user && opponent) throw new Error('Conflicting replay opponent seat');
       if (user) {
         // Human player
@@ -394,6 +396,8 @@ export class GameRecordRepository {
           playerType: 'human',
           ratingBefore: user.rating,
         });
+      } else if (gone) {
+        players.push({ playerNumber: i + 1, username: gone.username, playerType: 'human' });
       } else {
         players.push(
           opponent ?? { playerNumber: i + 1, username: 'AI Player ' + (i + 1), playerType: 'ai' }
@@ -505,7 +509,7 @@ export class GameRecordRepository {
 
   // ────────────────────────────────────────────────────────────────────────────
   // Human vs AI Game Export (January 2026)
-  // Used by training cluster to import valuable human game data
+  // For review by administrators only. Human games stay out of training.
   // ────────────────────────────────────────────────────────────────────────────
 
   /** Only spectator-visible review games with a declared mixed roster.
@@ -513,7 +517,7 @@ export class GameRecordRepository {
    * The lobby fills human seats first and AI seats last. */
   private buildHumanVsAiWhereClause(filter: GameRecordFilter = {}): Prisma.GameWhereInput {
     return {
-      status: 'completed',
+      status: { in: ['completed', 'finished'] },
       allowSpectators: true,
       player1Id: { not: null },
       recordMetadata: { path: ['source'], equals: 'human_vs_ai' },

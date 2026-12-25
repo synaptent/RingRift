@@ -9,16 +9,26 @@ This script addresses:
 Usage:
     python scripts/fix_elo_database.py --analyze          # Show issues without fixing
     python scripts/fix_elo_database.py --deduplicate      # Remove duplicate matches
+    python scripts/fix_elo_database.py --recalculate --dry-run  # List the ratings that would change
     python scripts/fix_elo_database.py --recalculate      # Recalculate all ratings
     python scripts/fix_elo_database.py --fix-all          # Do everything
+
+--deduplicate removes a row only if its id and result, or all of its columns, are those of another
+row. It lists matches that look alike otherwise, and keeps them.
+
+--recalculate and --fix-all refuse, and change nothing, if a match does not say which model
+played and one of its names has stood for several models (see app/training/elo_rebuild.py).
+They also stop if results would be lost that are not in the match history, such as imported
+ratings. --drop-unexplained accepts that.
 """
 from __future__ import annotations
 
-
 import argparse
-import hashlib
+import contextlib
+import io
 import sqlite3
 import sys
+import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -27,29 +37,18 @@ from typing import Optional
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.training.elo_aliases import parse_match_metadata
+from app.training.elo_match_layout import (
+    epoch_seconds,
+    get_match_id,
+    get_participants,
+    has_text_id,
+    iso_timestamp,
+    match_columns,
+)
+from app.training.elo_rebuild import RebuildReport, copy_database, rebuild_ratings
+
 DEFAULT_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"
-
-# ELO calculation constants (centralized)
-try:
-    from app.config.thresholds import ELO_K_FACTOR, INITIAL_ELO_RATING
-    INITIAL_RATING = INITIAL_ELO_RATING
-    K_FACTOR = float(ELO_K_FACTOR)
-except ImportError:
-    INITIAL_RATING = 1500.0
-    K_FACTOR = 32.0
-
-# Pinned baselines (anchors)
-PINNED_BASELINES = {
-    "baseline_random": 400.0,
-}
-
-
-def get_pinned_rating(participant_id: str) -> float | None:
-    """Check if participant is a pinned baseline."""
-    for prefix, rating in PINNED_BASELINES.items():
-        if participant_id.startswith(prefix):
-            return rating
-    return None
 
 
 def analyze_database(db_path: Path) -> dict:
@@ -124,245 +123,167 @@ def analyze_database(db_path: Path) -> dict:
 
 
 def deduplicate_matches(db_path: Path, dry_run: bool = False) -> int:
-    """Remove duplicate matches, keeping one representative per unique game.
+    """Remove copies of a match, and list the matches that only look like copies.
 
-    Uses a signature of (participant_a, participant_b, winner, board_type, num_players,
-    rounded_timestamp) to identify duplicates.
+    Two rows are one match if they have the same id and the same result, or if every column
+    is the same (except a row number). The row that knows most about its players stays.
     """
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
+    with contextlib.closing(sqlite3.connect(db_path, isolation_level=None)) as conn:
+        if not dry_run:
+            conn.execute("BEGIN IMMEDIATE")
+        columns = match_columns(conn, needs_match_id=False)
+        compared = [name for name in columns if name != "id" or has_text_id(columns)]
+        names = ", ".join(f'"{name}"' for name in compared)
+        copies: dict[tuple, list[tuple[int, dict]]] = defaultdict(list)
+        for number, *values in conn.execute(f"SELECT rowid, {names} FROM match_history ORDER BY rowid"):
+            row = dict(zip(compared, values, strict=True))
+            match_id = row.get("game_id") or row.get("id")
+            same = (match_id, *_describe(row)) if match_id else tuple(values)
+            copies[same].append((number, row))
 
-    print("Analyzing matches for deduplication...")
+        surplus = []
+        alike: dict[tuple, list[str]] = defaultdict(list)
+        ids: dict[str, list[tuple]] = defaultdict(list)
+        for rows in copies.values():
+            kept, row = max(rows, key=lambda item: (_count_known(item[1]), -item[0]))
+            surplus.extend(number for number, _ in rows if number != kept)
+            match_id = row.get("game_id") or row.get("id")
+            alike[(*_describe(row), _get_second(row))].append(match_id or f"row {kept}, no id")
+            if match_id:
+                ids[match_id].append(_describe(row))
+        print(f"Found {len(surplus)} duplicate matches to remove")
 
-    # Get all matches
-    cur.execute("""
-        SELECT id, participant_a, participant_b, winner, board_type, num_players,
-               timestamp, game_id
-        FROM match_history
-        ORDER BY timestamp
-    """)
-    matches = cur.fetchall()
+        unsure = {key: found for key, found in alike.items() if len(found) > 1}
+        if unsure:
+            print(f"KEPT {sum(map(len, unsure.values()))} matches with the same players, result and "
+                  "second as another, because they can be different games:")
+            for (players, winner, _, board, count, second), found in unsure.items():
+                print(f"  {' vs '.join(players)}, winner {winner or 'none'}, {board} {count}p, "
+                      f"time {second}: {', '.join(found)}")
+        reused = {match_id: found for match_id, found in ids.items() if len(found) > 1}
+        if reused:
+            print(f"KEPT the matches of {len(reused)} ids that stand for several results:")
+            for match_id, found in reused.items():
+                print(f"  {match_id}: {len(found)} results")
 
-    # Group by signature
-    signatures = defaultdict(list)
-    for match in matches:
-        match_id, p_a, p_b, winner, board, players, ts, _game_id = match
-        # Round timestamp to nearest second for grouping
-        # Handle both Unix timestamp (float) and ISO format (string)
-        if ts:
-            if isinstance(ts, str):
-                # ISO format timestamp - extract seconds portion
-                try:
-                    from datetime import datetime
-                    dt = datetime.fromisoformat(ts.replace('Z', '+00:00'))
-                    rounded_ts = int(dt.timestamp())
-                except (ValueError, TypeError):
-                    rounded_ts = hash(ts) % 1000000000  # Fallback hash
-            else:
-                rounded_ts = int(ts)
+        if dry_run:
+            print("DRY RUN - no changes made")
         else:
-            rounded_ts = 0
-        sig = f"{p_a}|{p_b}|{winner}|{board}|{players}|{rounded_ts}"
-        signatures[sig].append(match_id)
+            conn.executemany("DELETE FROM match_history WHERE rowid = ?", [(number,) for number in surplus])
+            conn.execute("COMMIT")
+    return len(surplus)
 
-    # Find IDs to delete (keep first of each group)
-    ids_to_delete = []
-    for _sig, match_ids in signatures.items():
-        if len(match_ids) > 1:
-            # Keep the first one, delete the rest
-            ids_to_delete.extend(match_ids[1:])
 
-    print(f"Found {len(ids_to_delete)} duplicate matches to remove")
+def _describe(row: dict) -> tuple:
+    """Get the players, result, board and number of players of a match."""
+    try:
+        players = tuple(map(str, get_participants(row)))
+    except ValueError:
+        players = (str(row.get("participant_ids")),)
+    order = row.get("rankings") if len(players) > 2 else None  # Of the players behind the winner
+    return players, row.get("winner") or row.get("winner_id"), order, row.get("board_type"), row.get("num_players")
 
-    if dry_run:
-        print("DRY RUN - no changes made")
-        conn.close()
-        return len(ids_to_delete)
 
-    # Delete duplicates in batches
-    if ids_to_delete:
-        batch_size = 1000
-        for i in range(0, len(ids_to_delete), batch_size):
-            batch = ids_to_delete[i:i+batch_size]
-            placeholders = ",".join("?" * len(batch))
-            cur.execute(f"DELETE FROM match_history WHERE id IN ({placeholders})", batch)
-            print(f"Deleted batch {i//batch_size + 1}: {len(batch)} matches")
+def _get_second(row: dict) -> str:
+    try:
+        return iso_timestamp(int(epoch_seconds(row["timestamp"])))
+    except (KeyError, OverflowError, TypeError, ValueError):
+        return str(row.get("timestamp"))
 
-        conn.commit()
 
-    conn.close()
-    return len(ids_to_delete)
+def _count_known(row: dict) -> tuple[int, int]:
+    """Count for how many players a row has the hash of the model, and how many columns are filled."""
+    return len(parse_match_metadata(row.get("metadata"))[1]), sum(value is not None for value in row.values())
 
 
 def add_game_ids(db_path: Path, dry_run: bool = False) -> int:
-    """Add unique game_ids to matches that don't have one."""
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
+    """Give each match without an id the one by which merges know it.
 
-    # Find matches without game_id
-    cur.execute("""
-        SELECT id, participant_a, participant_b, timestamp
-        FROM match_history
-        WHERE game_id IS NULL OR game_id = ''
-    """)
-    matches = cur.fetchall()
-
-    print(f"Found {len(matches)} matches without game_id")
-
-    if dry_run:
-        print("DRY RUN - no changes made")
-        conn.close()
-        return len(matches)
-
-    # Generate unique game_ids based on content hash
-    updated = 0
-    for match_id, p_a, p_b, ts in matches:
-        # Create deterministic game_id from match content
-        content = f"{p_a}|{p_b}|{ts}|{match_id}"
-        game_id = hashlib.sha256(content.encode()).hexdigest()[:16]
-
-        cur.execute(
-            "UPDATE match_history SET game_id = ? WHERE id = ?",
-            (game_id, match_id)
-        )
-        updated += 1
-
-        if updated % 10000 == 0:
-            conn.commit()
-            print(f"Updated {updated} matches...")
-
-    conn.commit()
-    conn.close()
-    return updated
-
-
-def expected_score(rating_a: float, rating_b: float) -> float:
-    """Calculate expected score for player A."""
-    return 1.0 / (1.0 + 10 ** ((rating_b - rating_a) / 400.0))
-
-
-def recalculate_ratings(db_path: Path, dry_run: bool = False) -> dict:
-    """Recalculate all ELO ratings from match history.
-
-    This replays all matches chronologically to rebuild accurate ratings.
+    So copies of the match on other nodes are still recognized. Rows that EloService
+    saved have their id in the column `id`.
     """
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-
-    print("Loading match history...")
-
-    # Get all matches ordered by timestamp
-    cur.execute("""
-        SELECT participant_a, participant_b, winner, board_type, num_players, timestamp
-        FROM match_history
-        WHERE winner IS NOT NULL
-        ORDER BY timestamp
-    """)
-    matches = cur.fetchall()
-
-    print(f"Replaying {len(matches)} matches to recalculate ratings...")
-
-    # Initialize ratings storage: (board_type, num_players, participant_id) -> rating_data
-    ratings = defaultdict(lambda: {
-        "rating": INITIAL_RATING,
-        "games_played": 0,
-        "wins": 0,
-        "losses": 0,
-        "draws": 0,
-    })
-
-    # Replay all matches
-    for i, (p_a, p_b, winner, board_type, num_players, _ts) in enumerate(matches):
-        key_a = (board_type, num_players, p_a)
-        key_b = (board_type, num_players, p_b)
-
-        r_a = ratings[key_a]
-        r_b = ratings[key_b]
-
-        # Calculate expected scores
-        exp_a = expected_score(r_a["rating"], r_b["rating"])
-        exp_b = 1.0 - exp_a
-
-        # Determine actual scores
-        if winner == p_a:
-            score_a, score_b = 1.0, 0.0
-            r_a["wins"] += 1
-            r_b["losses"] += 1
-        elif winner == p_b:
-            score_a, score_b = 0.0, 1.0
-            r_a["losses"] += 1
-            r_b["wins"] += 1
-        elif winner == "draw":
-            score_a, score_b = 0.5, 0.5
-            r_a["draws"] += 1
-            r_b["draws"] += 1
+    with contextlib.closing(sqlite3.connect(db_path, isolation_level=None)) as conn:
+        columns = match_columns(conn, needs_match_id=False)
+        if "game_id" not in columns:
+            print("The match ids are in the column id")
+            return 0
+        conn.row_factory = sqlite3.Row
+        if not dry_run:
+            conn.execute("BEGIN IMMEDIATE")
+        known = {match_id for (match_id,) in conn.execute("SELECT game_id FROM match_history") if match_id}
+        added, left = [], 0
+        for row in map(dict, conn.execute(
+            "SELECT rowid AS number, * FROM match_history WHERE game_id IS NULL OR game_id = ''"
+        )):
+            if row.get("id") and isinstance(row["id"], str):
+                continue
+            try:
+                match_id = get_match_id(row)
+            except (KeyError, OverflowError, TypeError, ValueError):
+                match_id = None  # No players or time
+            if match_id is None or match_id in known:
+                left += 1
+                continue
+            known.add(match_id)
+            added.append((match_id, row["number"]))
+        print(f"Found {len(added)} matches to give an id")
+        if left:
+            print(f"KEPT {left} without one: damaged, or the same players, board and time as another")
+        if dry_run:
+            print("DRY RUN - no changes made")
         else:
-            # Unknown winner format, skip
-            continue
+            conn.executemany("UPDATE match_history SET game_id = ? WHERE rowid = ?", added)
+            conn.execute("COMMIT")
+    return len(added)
 
-        # Update ratings (unless pinned)
-        pinned_a = get_pinned_rating(p_a)
-        pinned_b = get_pinned_rating(p_b)
 
-        if pinned_a is None:
-            r_a["rating"] += K_FACTOR * (score_a - exp_a)
-        else:
-            r_a["rating"] = pinned_a
+def print_report(report: RebuildReport, unchanged: str) -> None:
+    """Print what a recalculation does, or why it can't.
 
-        if pinned_b is None:
-            r_b["rating"] += K_FACTOR * (score_b - exp_b)
-        else:
-            r_b["rating"] = pinned_b
+    Args:
+        unchanged: What to say has stayed as it was if it can't.
+    """
+    if report.unrated:
+        print(f"{report.unrated} matches of candidates not rated")
+    if report.left_out:
+        print(f"{report.left_out} matches left out: no result, players, board or time")
+    if report.refusals:
+        print(f"REFUSED, {unchanged}. {report.refused} matches do not say which model played:")
+        for reason, count in report.refusals.most_common():
+            print(f"  {count:6} x {reason}")
+        return
+    if not report.rated:
+        print(f"No match can be rated, so {unchanged}")
+        return
 
-        r_a["games_played"] += 1
-        r_b["games_played"] += 1
+    def show(stats: tuple[float, int] | None) -> str:
+        return "none" if stats is None else f"{stats[0]:.1f} ({stats[1]} games)"
 
-        if (i + 1) % 50000 == 0:
-            print(f"Processed {i + 1} matches...")
+    print(f"{report.rated} matches rated, {len(report.changes)} ratings change:")
+    for (name, board, players), (old, new) in sorted(report.changes.items()):
+        print(f"  {name} {board} {players}p: {show(old)} -> {show(new)}{'  DELETED' if new is None else ''}")
+    if report.unexplained:
+        print(f"{len(report.unexplained)} ratings come from more than the matches, and that would be lost:")
+        for (name, board, players), reason in sorted(report.unexplained.items()):
+            print(f"  {name} {board} {players}p: {reason}")
 
-    print(f"Recalculated ratings for {len(ratings)} participant/config combinations")
 
-    # Verify win/loss conservation for 2-player games
-    total_wins_2p = sum(r["wins"] for (bt, np, _), r in ratings.items() if np == 2)
-    total_losses_2p = sum(r["losses"] for (bt, np, _), r in ratings.items() if np == 2)
+def is_accepted(report: RebuildReport, drop_unexplained: bool) -> bool:
+    """Whether the ratings may be written."""
+    return bool(report.rated) and not report.refusals and (drop_unexplained or not report.unexplained)
 
-    print(f"2-player games: {total_wins_2p} wins, {total_losses_2p} losses")
-    if total_wins_2p != total_losses_2p:
-        print(f"WARNING: Win/loss imbalance of {abs(total_wins_2p - total_losses_2p)}")
-    else:
-        print("Win/loss conservation VERIFIED")
 
-    if dry_run:
-        print("DRY RUN - no changes made")
-        conn.close()
-        return {"participants": len(ratings), "matches": len(matches)}
-
-    # Clear existing ratings
-    print("Clearing existing ratings...")
-    cur.execute("DELETE FROM elo_ratings")
-
-    # Insert recalculated ratings
-    print("Inserting recalculated ratings...")
-    now = time.time()
-
-    for (board_type, num_players, participant_id), data in ratings.items():
-        cur.execute("""
-            INSERT INTO elo_ratings
-            (participant_id, board_type, num_players, rating, games_played,
-             wins, losses, draws, rating_deviation, last_update)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            participant_id, board_type, num_players,
-            data["rating"], data["games_played"],
-            data["wins"], data["losses"], data["draws"],
-            350.0,  # Initial rating deviation
-            now,
-        ))
-
-    conn.commit()
-    conn.close()
-
-    return {"participants": len(ratings), "matches": len(matches)}
+def try_out(db_path: Path, deduplicate: bool, game_ids: bool) -> RebuildReport:
+    """Do everything on a temporary copy, so that a refusal comes before the first change."""
+    with tempfile.TemporaryDirectory(prefix="fix_elo_") as folder:
+        copy = Path(folder) / "trial.db"
+        copy_database(db_path, copy)
+        with contextlib.redirect_stdout(io.StringIO()):
+            if deduplicate:
+                deduplicate_matches(copy)
+            if game_ids:
+                add_game_ids(copy)
+        return rebuild_ratings(copy)
 
 
 def verify_integrity(db_path: Path) -> bool:
@@ -447,6 +368,8 @@ def main():
                         help="Verify database integrity")
     parser.add_argument("--fix-all", action="store_true",
                         help="Apply all fixes")
+    parser.add_argument("--drop-unexplained", action="store_true",
+                        help="Recalculate even if that loses results that are not in the match history")
     parser.add_argument("--dry-run", action="store_true",
                         help="Show what would be done without making changes")
 
@@ -457,12 +380,21 @@ def main():
         print(f"Database not found: {db_path}")
         return 1
 
-    # Backup before any changes
-    if (args.deduplicate or args.recalculate or args.fix_all) and not args.dry_run:
+    if args.recalculate or args.fix_all:
+        report = try_out(db_path, args.deduplicate or args.fix_all, args.add_game_ids or args.fix_all)
+        accepted = is_accepted(report, args.drop_unexplained)
+        if args.dry_run or not accepted:
+            print_report(report, "nothing was changed")
+        if not accepted:
+            if report.unexplained:
+                print("Nothing was changed. To lose these results, add --drop-unexplained")
+            return 1
+
+    # Backup before any changes. Recalculating makes its own.
+    if (args.deduplicate or args.fix_all) and not args.dry_run:
         backup_path = db_path.with_suffix(f".db.backup_{int(time.time())}")
         print(f"Creating backup: {backup_path}")
-        import shutil
-        shutil.copy(db_path, backup_path)
+        copy_database(db_path, backup_path)
 
     if args.analyze or args.fix_all:
         print("\n=== DATABASE ANALYSIS ===")
@@ -488,10 +420,14 @@ def main():
         added = add_game_ids(db_path, dry_run=args.dry_run)
         print(f"Added game_ids to {added} matches")
 
-    if args.recalculate or args.fix_all:
+    if (args.recalculate or args.fix_all) and not args.dry_run:
         print("\n=== RECALCULATING RATINGS ===")
-        result = recalculate_ratings(db_path, dry_run=args.dry_run)
-        print(f"Recalculated {result['participants']} ratings from {result['matches']} matches")
+        report = rebuild_ratings(db_path, apply=True, drop_unexplained=args.drop_unexplained)
+        print_report(report, "the ratings were not changed")
+        if report.backup is None:
+            print("A match that arrived meanwhile prevents it. The ratings were not changed.")
+            return 1
+        print(f"The database from before the recalculation is in {report.backup}")
 
     if args.verify or args.fix_all:
         success = verify_integrity(db_path)

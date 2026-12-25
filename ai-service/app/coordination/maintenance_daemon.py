@@ -3,12 +3,12 @@
 December 2025 (Phase 3.3): Addresses long-term sustainability by automating:
 1. Log rotation (100MB, 10 backups)
 2. Database maintenance (VACUUM)
-3. Stale data archival
+3. Stale data report
 4. Dead letter queue pruning
 
 Scheduled Tasks:
     Hourly:  Log rotation check
-    Daily:   Archive games older than 30 days
+    Daily:   Report games older than 30 days
     Weekly:  VACUUM all databases
     Weekly:  Prune dead letter queue
 
@@ -32,7 +32,7 @@ import os
 import shutil
 import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -73,22 +73,10 @@ class MaintenanceConfig:
     # 11 GB databases, this causes OOM kernel panics.
     db_vacuum_max_size_bytes: int = 500 * 1024 * 1024  # 500 MB
 
-    # Game archival
+    # Report of old game databases (they stay in place)
     archive_games_older_than_days: int = 30
     archive_interval_hours: float = 24.0  # Daily
     archive_enabled: bool = True
-    archive_directory: str = field(
-        default_factory=lambda: os.getenv(
-            "RINGRIFT_ARCHIVE_DIR", str(Path("data/games/archive"))
-        )
-    )
-    archive_compress: bool = True  # Use gzip compression for archived databases
-    archive_to_s3: bool = field(
-        default_factory=lambda: os.getenv("RINGRIFT_ARCHIVE_TO_S3", "false").lower() == "true"
-    )
-    archive_s3_bucket: str = field(
-        default_factory=lambda: os.getenv("RINGRIFT_ARCHIVE_S3_BUCKET", "ringrift-archive")
-    )
 
     # DLQ cleanup (also handled by DLQ_RETRY daemon, but backup cleanup here)
     dlq_cleanup_interval_hours: float = 168.0  # Weekly
@@ -123,7 +111,6 @@ class MaintenanceStats(CleanupDaemonStats):
     logs_rotated: int = 0
     bytes_reclaimed_logs: int = 0
     databases_vacuumed: int = 0
-    games_archived: int = 0
     dlq_entries_cleaned: int = 0
     queue_items_cleaned: int = 0  # December 2025
     queue_items_reset: int = 0  # December 2025
@@ -151,12 +138,6 @@ class MaintenanceStats(CleanupDaemonStats):
         """Record database vacuum operation."""
         self.databases_vacuumed += databases
         self.last_db_vacuum = time.time()
-
-    def record_archive(self, games: int) -> None:
-        """Record game archival operation."""
-        self.games_archived += games
-        self.last_archive_run = time.time()
-
 
 class MaintenanceDaemon(HandlerBase):
     """Daemon for automated system maintenance.
@@ -417,7 +398,6 @@ class MaintenanceDaemon(HandlerBase):
                     "bytes_reclaimed": self._maintenance_stats.bytes_reclaimed,
                     "logs_rotated": self._maintenance_stats.logs_rotated,
                     "databases_vacuumed": self._maintenance_stats.databases_vacuumed,
-                    "games_archived": self._maintenance_stats.games_archived,
                     "dlq_entries_cleaned": self._maintenance_stats.dlq_entries_cleaned,
                     "queue_items_cleaned": self._maintenance_stats.queue_items_cleaned,
                     "orphan_dbs_recovered": self._maintenance_stats.orphan_dbs_recovered,
@@ -557,24 +537,19 @@ class MaintenanceDaemon(HandlerBase):
             )
 
     async def _archive_old_games(self) -> None:
-        """Archive games older than threshold to cold storage.
+        """Report databases older than the threshold. They are never moved or deleted.
 
-        Archives old database files by:
-        1. Finding databases via GameDiscovery
-        2. Compressing them with gzip (if enabled)
-        3. Optionally uploading to S3
-        4. Removing the original file
+        A program may still use an old file: GameReplayDB holds no connection
+        between calls, so nothing shows that it is free to go.
         """
         try:
             from app.utils.game_discovery import GameDiscovery
 
             discovery = GameDiscovery()
             threshold_days = self.config.archive_games_older_than_days
-            archive_dir = Path(self.config.archive_directory)
             cutoff_time = time.time() - (threshold_days * 86400)
 
             all_dbs = discovery.find_all_databases()
-            archived_count = 0
 
             for db_info in all_dbs:
                 db_path = Path(db_info.path)
@@ -595,119 +570,13 @@ class MaintenanceDaemon(HandlerBase):
 
                 age_days = (time.time() - mtime) / 86400
 
-                if self.config.dry_run:
-                    logger.info(
-                        f"[Maintenance] DRY RUN: Would archive {db_path.name} "
-                        f"({age_days:.1f} days old, {db_info.game_count} games)"
-                    )
-                    continue
-
-                # Archive the database
-                try:
-                    success = await self._archive_single_database(
-                        db_path, archive_dir, age_days
-                    )
-                    if success:
-                        archived_count += 1
-                        self._maintenance_stats.games_archived += db_info.game_count
-                        logger.info(
-                            f"[Maintenance] Archived {db_path.name} "
-                            f"({db_info.game_count} games, {age_days:.1f} days old)"
-                        )
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(f"[Maintenance] Failed to archive {db_path}: {e}")
-
-            if archived_count > 0:
-                logger.info(
-                    f"[Maintenance] Archival complete: {archived_count} databases, "
-                    f"{self._maintenance_stats.games_archived} games total"
-                )
+                # No game count: GameDiscovery also says 0 for files it can't count
+                logger.info(f"[Maintenance] {db_path.name} is {age_days:.1f} days old; left in place")
 
         except ImportError:
             logger.debug("[Maintenance] GameDiscovery not available for archival")
         except (RuntimeError, OSError) as e:
             logger.warning(f"[Maintenance] Archive error: {e}")
-
-    async def _archive_single_database(
-        self, db_path: Path, archive_dir: Path, age_days: float
-    ) -> bool:
-        """Archive a single database file.
-
-        Args:
-            db_path: Path to the database to archive
-            archive_dir: Directory to store archived files
-            age_days: Age of the database in days (for logging)
-
-        Returns:
-            True if archived successfully
-        """
-        archive_dir.mkdir(parents=True, exist_ok=True)
-
-        # Create archive filename with timestamp
-        timestamp = int(time.time())
-        if self.config.archive_compress:
-            archive_name = f"{db_path.stem}_{timestamp}.db.gz"
-            archive_path = archive_dir / archive_name
-
-            # Compress with gzip in thread to avoid blocking event loop
-            def _compress_file() -> None:
-                with open(db_path, "rb") as f_in, gzip.open(archive_path, "wb", compresslevel=6) as f_out:
-                    shutil.copyfileobj(f_in, f_out)
-
-            await asyncio.to_thread(_compress_file)
-        else:
-            archive_name = f"{db_path.stem}_{timestamp}.db"
-            archive_path = archive_dir / archive_name
-            await asyncio.to_thread(shutil.copy2, db_path, archive_path)
-
-        logger.debug(f"[Maintenance] Created archive: {archive_path}")
-
-        # Upload to S3 if configured
-        if self.config.archive_to_s3:
-            try:
-                await self._upload_to_s3(archive_path)
-                logger.debug(f"[Maintenance] Uploaded to S3: {archive_path.name}")
-            except Exception as e:  # noqa: BLE001
-                logger.warning(f"[Maintenance] S3 upload failed for {archive_path}: {e}")
-                # Continue anyway - local archive succeeded
-
-        # Remove original file
-        try:
-            db_path.unlink()
-            logger.debug(f"[Maintenance] Removed original: {db_path}")
-            return True
-        except OSError as e:
-            logger.warning(f"[Maintenance] Failed to remove original {db_path}: {e}")
-            return False
-
-    async def _upload_to_s3(self, archive_path: Path) -> None:
-        """Upload archived file to S3.
-
-        Args:
-            archive_path: Path to the archived file
-
-        Raises:
-            RuntimeError: If S3 upload fails
-        """
-        bucket = self.config.archive_s3_bucket
-        s3_key = f"archives/{archive_path.name}"
-
-        cmd = [
-            "aws", "s3", "cp",
-            str(archive_path),
-            f"s3://{bucket}/{s3_key}",
-            "--quiet",
-        ]
-
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await proc.communicate()
-
-        if proc.returncode != 0:
-            raise RuntimeError(f"S3 upload failed: {stderr.decode().strip()}")
 
     async def _cleanup_dlq(self) -> None:
         """Cleanup old dead letter queue entries."""
@@ -1061,7 +930,6 @@ class MaintenanceDaemon(HandlerBase):
                 "logs_rotated": self._maintenance_stats.logs_rotated,
                 "bytes_reclaimed_logs_mb": self._maintenance_stats.bytes_reclaimed_logs / 1024 / 1024,
                 "databases_vacuumed": self._maintenance_stats.databases_vacuumed,
-                "games_archived": self._maintenance_stats.games_archived,
                 "dlq_entries_cleaned": self._maintenance_stats.dlq_entries_cleaned,
                 "queue_items_cleaned": self._maintenance_stats.queue_items_cleaned,  # December 2025
                 "queue_items_reset": self._maintenance_stats.queue_items_reset,  # December 2025
