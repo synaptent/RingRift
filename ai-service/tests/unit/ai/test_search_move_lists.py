@@ -124,8 +124,10 @@ def test_the_cache_and_the_board_of_minimax_on_recorded_games(name, kinds, monke
         board = board or ExactMutableGameState.from_immutable(state)
         undo = board.make_move(side)
         assert _choices(_moves(board._build_immutable())) == _choices(after_moves), (number, side)
+        assert _contents(_moves(board.to_immutable())) == _contents(after_moves), (number, side)
         board.unmake_move(undo)
         assert _choices(_moves(board._build_immutable())) == _choices(moves), number
+        assert _contents(_moves(board.to_immutable())) == _contents(moves), number
         board.make_move(played)
 
         monkeypatch.setattr(move_cache, "USE_MOVE_CACHE", True)
