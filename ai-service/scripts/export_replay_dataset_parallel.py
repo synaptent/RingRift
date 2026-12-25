@@ -33,6 +33,7 @@ Direct usage (still supported):
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -179,6 +180,7 @@ def load_games_from_db(
                 # IMPORTANT: Pass winner from DB metadata so workers can set it on final_state
                 # (GameEngine.apply_move doesn't detect game end and set winner automatically)
                 loaded[key] = {
+                    "key": key,
                     "game_id": game_id,
                     "initial_state": initial_state,
                     "moves": moves,
@@ -189,7 +191,11 @@ def load_games_from_db(
                 }
 
             if strict_sources and db.unreadable_games:
-                raise ValueError(f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read")
+                game_id, reason = next(iter(db.unreadable_games.items()))
+                raise ValueError(
+                    f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read, "
+                    f"such as {game_id}: {reason}"
+                )
         finally:
             db.close()
 
@@ -416,6 +422,9 @@ def export_parallel(
     arrays["in_channels"] = np.asarray(int(arrays["features"].shape[1]))
     arrays["export_version"] = np.asarray("2.1")
     arrays.update(filter_marks(games_left_out, copies_left_out))
+    row_ids = set(arrays["game_ids"].tolist())
+    keys = {game["key"]: game["used_id"] for game in games if game.get("used_id") in row_ids}
+    arrays["game_keys"] = np.asarray(json.dumps(keys, sort_keys=True))
 
     # Heuristic metadata (Dec 2025 - v5_heavy training)
     if include_heuristics and "heuristics" in arrays:

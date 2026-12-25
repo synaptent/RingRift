@@ -39,6 +39,8 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from app.ai.feature_versions import refuse_weights_of_other_version
+
 # December 2025: Runtime deprecation warning
 warnings.warn(
     "train_checkpointing is deprecated and scheduled for removal in Q2 2026. "
@@ -231,6 +233,7 @@ def load_checkpoint(
             cleaned_state[k] = v
 
     model_to_load = model.module if hasattr(model, "module") else model
+    refuse_weights_of_other_version(model_to_load, cleaned_state)
     model_to_load.load_state_dict(cleaned_state, strict=strict)
 
     # Load optimizer state

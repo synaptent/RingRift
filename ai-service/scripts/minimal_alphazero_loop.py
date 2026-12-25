@@ -31,7 +31,10 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.models import AIConfig, BoardType, GameStatus, Move
+from app.training.checked_games import MARKS, OPTION, JoinedGames, add_option, refuse_unchecked_files
+from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums
 from app.training.env import TrainingEnvConfig, get_theoretical_max_moves, make_env
+from app.training.training_exclusions import TrainingExclusion
 from app.utils.file_utils import atomic_write, write_atomic
 from scripts.lib.loop_self_healing import (
     FailureContext,
@@ -55,6 +58,9 @@ MODEL_VERSION = "v2"  # Overridden by --model-version CLI arg
 FEATURE_VERSION = 2  # Overridden by --feature-version CLI arg; 3 disables placement-validity shortcut (c790d339f)
 MAX_MOVES = 800
 INITIAL_ESTIMATED_ELO = 1500.0
+# Exit code if training would refuse a file. minimal_loop_supervisor.sh and restart_dead_loops.sh know it:
+# starting the loop again can't help, so they don't
+REFUSED_FILES = 78
 
 BOARD_TYPE_MAP = {
     "hex8": BoardType.HEX8,
@@ -139,15 +145,19 @@ def _play_game(env, ai_players: dict[int, GumbelMCTSAI], idx: int, seed: int):
         if sel not in legal:
             sel = legal[random.randint(0, len(legal) - 1)]
         phase = state.current_phase.value if hasattr(state.current_phase, "value") else str(state.current_phase)
-        moves.append(_serialize_move(sel, _extract_policy(ai), phase, mc + 1))
-        state, _, done, _ = env.step(sel)
+        moves.append(_serialize_move(sel, _extract_policy(ai), phase, len(moves) + 1))
+        state, _, done, info = env.step(sel)
         mc += 1
+        # The environment also plays the steps without a choice, such as no_line_action.
+        # They are moves of the game (RR-CANON-R075): without them it doesn't replay
+        for auto in info["auto_generated_moves"]:
+            moves.append(_serialize_move(auto, None, "", len(moves) + 1))
         if done:
             break
     winner = state.winner if state.game_status == GameStatus.COMPLETED else None
     return {"game_id": str(uuid.uuid4()), "board_type": BOARD_TYPE,
             "num_players": NUM_PLAYERS, "winner": winner,
-            "status": state.game_status.value, "num_moves": mc,
+            "status": state.game_status.value, "num_moves": len(moves),
             "moves": moves, "initial_state": init,
             "final_state": state.model_dump(by_alias=True, exclude_none=True, mode="json"),
             "timestamp": datetime.now(timezone.utc).isoformat()}
@@ -355,9 +365,7 @@ def run_selfplay(model_path: str, n_games: int, out: Path, budget: int,
 
 
 def export_npz(jsonl: Path, npz: Path) -> bool:
-    # --gpu-selfplay is needed because GumbelMCTSAI records only player actions,
-    # not bookkeeping phase transitions (line processing, territory, etc.).
-    # The converter auto-injects these when --gpu-selfplay is set.
+    # The games have the moves without a choice too. Without them the converter leaves the game out.
     # The converter publishes atomically. Check its exit before using the output.
     # v4 and v5-heavy need v3 encoder (64 channels); v2 uses v2 encoder (40 channels)
     encoder = "v3" if MODEL_VERSION in ("v4", "v5-heavy") else "v2"
@@ -422,20 +430,24 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
     check_original(output_path)
     arrays: dict[str, list[np.ndarray]] = {}
     scalars: dict[str, np.ndarray] = {}
+    joined = JoinedGames()
+    has_checksums = False
     sample_count = 0
     for npz_file in npz_files:
         check_training_input(npz_file)
-        with np.load(str(npz_file), allow_pickle=True) as data:  # trusted local training data
-            rows = len(data["features"])
-            sample_count += rows
-            for key in data.files:
-                value = data[key]
-                if key == "game_ids" and (value.ndim != 1 or len(value) != rows):
-                    raise ValueError("Incomplete game IDs in combined training data")
-                if hasattr(value, "shape") and len(value.shape) > 0:
-                    arrays.setdefault(key, []).append(value)
-                else:
-                    scalars[key] = value
+        with np.load(str(npz_file), allow_pickle=True) as loaded:  # trusted local training data
+            data = {key: loaded[key] for key in loaded.files}
+        has_checksums |= take_checksums(data, npz_file)
+        rows = len(data["features"])
+        use = joined.add(npz_file.name, data, rows)
+        sample_count += int(use.sum())
+        for key, value in data.items():
+            if key == "game_ids" and (value.ndim != 1 or len(value) != rows):
+                raise ValueError("Incomplete game IDs in combined training data")
+            if hasattr(value, "shape") and len(value.shape) > 0:
+                arrays.setdefault(key, []).append(value[use] if len(value) == rows else value)
+            else:
+                scalars[key] = value
 
     merged: dict[str, np.ndarray] = {}
     for key, values in arrays.items():
@@ -445,6 +457,11 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
     for key, value in scalars.items():
         if key not in merged:
             merged[key] = value
+    for name in MARKS:  # So far those of any file
+        merged.pop(name, None)
+    merged.update(joined.marks())
+    if has_checksums:
+        merged = embed_checksums_in_save_kwargs(merged)
 
     np.savez_compressed(str(output_path), **merged)
     n_samples = int(len(merged.get("features", [])))
@@ -794,6 +811,7 @@ def train_model(
     value_weight: float | None = None,
     rank_dist_weight: float | None = None,
     gradient_clip_max_norm: float | None = None,
+    allow_unchecked_games: bool = False,
 ) -> dict:
     """Train candidate. Retries with halved batch on OOM."""
     for attempt in range(3):
@@ -818,6 +836,8 @@ def train_model(
             cmd.extend(["--rank-dist-weight", str(rank_dist_weight)])
         if gradient_clip_max_norm is not None:
             cmd.extend(["--gradient-clip-max-norm", str(gradient_clip_max_norm)])
+        if allow_unchecked_games:
+            cmd.append(OPTION)
         logger.info(
             f"  training epochs={epochs} bs={b} lr={lr} "
             f"scheduler={train_lr_scheduler} policy_w={policy_weight} "
@@ -1323,6 +1343,9 @@ def main() -> None:
     )
     ap.add_argument("--no-self-heal", action="store_true",
                     help="Disable automatic recovery on circuit breaker trips")
+    add_option(ap)
+    ap.add_argument("--check-files", action="store_true",
+                    help=f"Only see whether training would refuse a file of --work-dir (exit code {REFUSED_FILES})")
     args = ap.parse_args()
     if args.train_window < 1:
         ap.error("--train-window must be positive")
@@ -1488,6 +1511,19 @@ def main() -> None:
         }
         write_atomic(skipped, json.dumps(state), sync=True)
 
+    # Before the first game, as training would refuse the files only after a whole round of games
+    window = range(max(1, start_iter - train_window + 1), start_iter)
+    earlier = [wdir / f"iter_{index:03d}.npz" for index in window if index in completed]
+    if supplemental_data_dir is not None:
+        earlier += sorted(supplemental_data_dir.glob("*.npz"))[-train_window:]
+    try:
+        refuse_unchecked_files(earlier, args.allow_unchecked_games)
+    except TrainingExclusion as exc:
+        logger.error(f"The loop can't go on with these files. {exc}. Or start with a new --work-dir")
+        sys.exit(REFUSED_FILES)
+    if args.check_files:
+        logger.info("Training would accept the files that are there")
+        return
 
     if start_iter > 1:
         logger.info(f"Resuming from iteration {start_iter} (elo={elo:.0f}, promos={promos})")
@@ -1701,6 +1737,7 @@ def main() -> None:
                 value_weight=args.value_weight,
                 rank_dist_weight=args.rank_dist_weight,
                 gradient_clip_max_norm=args.gradient_clip_max_norm,
+                allow_unchecked_games=args.allow_unchecked_games,
             )
             verify_inputs()
             if "error" not in ti:

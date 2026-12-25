@@ -34,6 +34,7 @@ def test_all_rows_require_a_verified_outcome(tmp_path, monkeypatch, gpu, seats, 
             raise RuntimeError("encoder error after six valid rows")
         return 1
 
+    monkeypatch.setattr(exporter, "_game_problem", lambda record: None)  # What is left must hold without it too
     monkeypatch.setattr(exporter, "deserialize_game_state", lambda d: state(7, d["winner"]) if "winner" in d else state(0))
     monkeypatch.setattr(exporter, "parse_move", lambda m: SimpleNamespace(type=MoveType.MOVE_STACK, **m))
     monkeypatch.setattr(exporter.GameEngine, "apply_move", apply)
@@ -90,7 +91,7 @@ def test_failed_simulator_game_names_the_working_route(tmp_path, monkeypatch, gp
         )
 
     if source == "other.py":
-        assert convert()[-1].games_skipped_error == 1
+        assert convert()[-1].games_left_out == {"illegal_move": 1}
     else:
         with pytest.raises(exporter.ConversionError, match="import_gpu_selfplay_to_db.py, then scripts/export_replay"):
             convert()

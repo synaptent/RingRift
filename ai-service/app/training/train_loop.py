@@ -39,6 +39,7 @@ See Also:
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import math
@@ -52,6 +53,7 @@ from app.ai.heuristic_ai import HeuristicAI
 from app.ai.heuristic_weights import HEURISTIC_WEIGHT_PROFILES
 from app.config.thresholds import WIN_RATE_BEAT_BEST
 from app.models import AIConfig
+from app.training.checked_games import add_option, refuse_own_games
 from app.training.config import TrainConfig, get_model_version_for_board
 from app.training.generate_data import generate_dataset, generate_dataset_gpu_parallel
 from app.training.selfplay_config import CURRICULUM_STAGES, CurriculumStage
@@ -215,20 +217,24 @@ def export_heuristic_profiles(log_dir: str) -> None:
         print("Warning: failed to export heuristic profiles:", str(exc))
 
 
-def run_training_loop(config: TrainConfig | None = None, use_optimized_pipeline: bool = True):
+def run_training_loop(
+    config: TrainConfig | None = None, use_optimized_pipeline: bool = True, allow_unchecked_games: bool = False,
+):
     """Run the training loop with self-play, training, and evaluation.
 
     Args:
         config: Training configuration. If None, uses defaults.
         use_optimized_pipeline: If True and available, uses OptimizedTrainingPipeline
             for enhanced features (export caching, health monitoring, distributed locks).
+        allow_unchecked_games: Needed, as the games aren't checked. Only a person should decide that.
     """
+    refuse_own_games(allow_unchecked_games)
     if config is None:
         config = TrainConfig()
 
     # Use optimized pipeline if available and requested
     if use_optimized_pipeline and HAS_OPTIMIZED_PIPELINE:
-        return _run_training_loop_optimized(config)
+        return _run_training_loop_optimized(config, allow_unchecked_games)
 
     num_players = getattr(config, "num_players", 2)
     print(
@@ -344,6 +350,7 @@ def run_training_loop(config: TrainConfig | None = None, use_optimized_pipeline:
             enable_circuit_breaker=True,
             enable_anomaly_detection=True,
             enable_graceful_shutdown=True,
+            allow_unchecked_games=allow_unchecked_games,
         )
 
         # 3. Evaluation (Tournament)
@@ -390,7 +397,7 @@ def run_training_loop(config: TrainConfig | None = None, use_optimized_pipeline:
         print("Iteration complete.")
 
 
-def _run_training_loop_optimized(config: TrainConfig) -> None:
+def _run_training_loop_optimized(config: TrainConfig, allow_unchecked_games: bool) -> None:
     """Run training loop using OptimizedTrainingPipeline.
 
     This version provides:
@@ -500,6 +507,7 @@ def _run_training_loop_optimized(config: TrainConfig) -> None:
             config_key=config_key,
             npz_path=data_file,
             skip_export=True,  # Data already in NPZ format
+            allow_unchecked_games=allow_unchecked_games,
         )
 
         if result.success:
@@ -542,4 +550,6 @@ def _run_training_loop_optimized(config: TrainConfig) -> None:
 
 
 if __name__ == "__main__":
-    run_training_loop()
+    parser = argparse.ArgumentParser(description="Run the training loop with the default configuration")
+    add_option(parser)
+    run_training_loop(allow_unchecked_games=parser.parse_args().allow_unchecked_games)

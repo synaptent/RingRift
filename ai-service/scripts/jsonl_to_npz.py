@@ -52,6 +52,12 @@ Usage:
         --num-players 2 \\
         --checkpoint-dir /tmp/npz_checkpoints \\
         --resume
+
+Each game is replayed first, with the same check as in export_replay_dataset.py. A game that
+doesn't replay completely, or doesn't end as recorded, is left out, and a game that is there
+more than once is used once. The output says how many were left out and why. It needs all moves,
+also those without a choice such as no_line_action. A game without a start position has the
+standard one. 1,000 games take from 1 minute (square8, 2 players) to about half an hour (hexagonal).
 """
 
 from __future__ import annotations
@@ -63,7 +69,9 @@ import os
 import sys
 import tempfile
 import zipfile
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import Any, Optional
 
@@ -88,9 +96,22 @@ from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GameState, GameStatus, LineInfo, Move, MoveType, Position, Territory
 from app.rules.global_actions import apply_forced_elimination_for_player
 from app.rules.serialization import deserialize_game_state
+from app.training.data_quality import embed_checksums_in_save_kwargs
 from app.training.encoding import HexStateEncoder, HexStateEncoderV3
 from app.training.export_core import compute_multi_player_values as replay_values
+from app.training.equal_games import EQUALS_EVALUATION, OTHER_ID, SAME_ID, Copy, game_key
 from app.training.export_core import merge_policy_targets, positive_policy_weights
+from app.training.replay_filter import (
+    ILLEGAL_MOVE,
+    INCOMPLETE,
+    REPLAY_FILTER_VERSION,
+    UNREADABLE_MOVES,
+    UNREADABLE_POSITION,
+    filter_marks,
+    left_out_report,
+    replay_problem,
+    with_right_board_size,
+)
 from app.training.search_policy import policy_moves, policy_slots
 from app.utils.npz_publication import publish_npz
 
@@ -1292,6 +1313,18 @@ class ConversionStats:
     games_skipped_no_data: int = 0
     games_skipped_error: int = 0
     positions_extracted: int = 0
+    # Reason -> count, as in the files of export_replay_dataset.py
+    games_left_out: dict[str, int] = field(default_factory=dict)
+    copies_left_out: dict[str, int] = field(default_factory=dict)
+    game_keys: dict[str, str] = field(default_factory=dict)  # The key of each game that is used to its id
+
+    def leave_out(self, reason: str, *, copy: bool) -> None:
+        counts = self.copies_left_out if copy else self.games_left_out
+        counts[reason] = counts.get(reason, 0) + 1
+
+    def left_out_report(self) -> str:
+        checked = self.games_processed + sum(self.games_left_out.values())
+        return left_out_report(self.games_left_out, checked, self.copies_left_out)
 
 
 class ConversionError(ValueError):
@@ -1318,6 +1351,7 @@ def _publish(output: Path, columns: dict[str, Any]) -> None:
             raise ConversionError(f"Misaligned {name} rows")
     if not rows or columns["features"].shape[-2:] != (int(columns["spatial_size"]),) * 2:
         raise ConversionError("Empty dataset or inconsistent spatial dimensions")
+    columns = embed_checksums_in_save_kwargs(dict(columns))  # Last, as they cover every column
 
     def write(path: Path) -> None:
         with path.open("wb") as stream:
@@ -1486,8 +1520,8 @@ class CheckpointManager:
         except Exception as e:
             raise ConversionError(f"Failed to save chunk: {e}") from e
 
-    def merge_chunks(self, output_path: Path, expected_rows: int) -> bool:
-        """Merge all chunks into final NPZ file."""
+    def merge_chunks(self, output_path: Path, expected_rows: int, marks: dict[str, Any]) -> bool:
+        """Merge all chunks into final NPZ file. marks are the arrays of filter_marks."""
         if not self.enabled:
             return False
 
@@ -1583,7 +1617,7 @@ class CheckpointManager:
             save_kwargs["heuristic_mode"] = np.asarray("full")
         if len(features_arr) != expected_rows:
             raise ConversionError("Checkpoint row count does not match progress")
-        _publish(output_path, save_kwargs)
+        _publish(output_path, save_kwargs | marks)
 
         logger.info(f"Merged {len(features_arr)} samples into {output_path}")
         return True
@@ -1660,6 +1694,116 @@ def _game_id(record: dict[str, Any]) -> str:
     return "jsonl:" + hashlib.sha256(material).hexdigest()
 
 
+def _read_game(record: dict[str, Any]) -> tuple[GameState, list[Move]] | str:
+    """Return the start and the moves of a record, or why they can't be read.
+
+    A record without a start has the standard one, as in the export of a database.
+    """
+    try:
+        start = record.get("initial_state")
+        if start:
+            start = with_right_board_size(deserialize_game_state(start))
+        else:
+            start = create_initial_state_from_record(record["board_type"], record["num_players"])
+        if (start.board.type.value, len(start.players)) != (record["board_type"], record["num_players"]):
+            return UNREADABLE_POSITION
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return UNREADABLE_POSITION
+    try:
+        return start, [parse_move(move) for move in record["moves"]]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return UNREADABLE_MOVES
+
+
+def _game_problem(record: dict[str, Any]) -> str | None:
+    """Check a line of JSONL as replay_filter.game_problem checks a stored game. Return the first problem, or None.
+
+    It doesn't look at the numbers of the moves. Their order in the line counts.
+    """
+    game = _read_game(record)
+    if isinstance(game, str):
+        return game
+    start, moves = game
+    if any(record.get(name) not in (None, len(moves)) for name in ("num_moves", "total_moves")):
+        return INCOMPLETE
+    if any(move.capture_target is None for move in moves):
+        # Older records don't say which stack was jumped over. The conversion looks it up too
+        state = start
+        try:
+            for index, move in enumerate(moves):
+                moves[index] = _resolve_capture(state, move)
+                state = GameEngine.apply_move(state, moves[index], trace_mode=True, recorded_replay=True)
+        except (ValueError, RuntimeError, TypeError, KeyError, AttributeError, IndexError):
+            pass  # The check meets the same move and names the problem
+    saved = {}
+    if record.get("final_state"):
+        try:
+            saved[len(moves) - 1] = deserialize_game_state(record["final_state"])
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return UNREADABLE_POSITION
+    return replay_problem(start, moves, record.get("winner"), saved)
+
+
+class Selection:
+    """Finds the games that are in the inputs more than once, and which record of them to use.
+
+    The record with search probabilities for the most moves is used, if it passes the check.
+    """
+
+    def __init__(self, inputs: list[Path], board_type: str, players: int | None) -> None:
+        # Line of a file -> why it isn't used, and whether another record of the game is
+        self.left_out: dict[tuple[Path, int], tuple[str, bool]] = {}
+        self.passed: set[tuple[Path, int]] = set()
+        self.keys: dict[tuple[Path, int], str] = {}
+        groups: dict[str, list[tuple[Copy, int]]] = {}
+        evaluation = set()
+        for path in inputs:
+            with open(path) as stream:
+                for number, line in enumerate(stream):
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue  # The conversion reports it
+                    if (not isinstance(record, dict) or not isinstance(record.get("moves"), list)
+                            or record.get("board_type") != board_type
+                            or (players and record.get("num_players") != players)):
+                        continue
+                    game = _read_game(record)
+                    if isinstance(game, str) or not game[1]:
+                        continue
+                    key = self.keys[path, number] = game_key(*game)
+                    if _split_facts(record)[1]:
+                        evaluation.add(key)
+                    policies = sum(1 for move in record["moves"] if move.get("mcts_policy"))
+                    content = hashlib.sha256(line.strip().encode()).hexdigest()
+                    groups.setdefault(key, []).append((Copy(str(path), _game_id(record), policies, content), number))
+        for key, group in groups.items():
+            if key in evaluation:
+                for copy, number in group:
+                    self.left_out[Path(copy.db_path), number] = EQUALS_EVALUATION, True
+            elif len(group) > 1:
+                self._choose(sorted(group, key=lambda item: (item[0].rank, item[1])))
+
+    def _choose(self, group: list[tuple[Copy, int]]) -> None:
+        problems = {}
+        for copy, number in group:
+            line = Path(copy.db_path), number
+            with open(line[0]) as stream:
+                problems[line] = _game_problem(json.loads(next(islice(stream, number, None))))
+            if problems[line] is None:
+                self.passed.add(line)
+                for other, other_number in group:
+                    if (Path(other.db_path), other_number) != line:
+                        reason = SAME_ID if other.game_id == copy.game_id else OTHER_ID
+                        self.left_out[Path(other.db_path), other_number] = reason, True
+                return
+        seen = set()  # A game that fails counts once for each id
+        for copy, number in group:
+            line = Path(copy.db_path), number
+            self.left_out[line] = (SAME_ID, True) if copy.game_id in seen else (problems[line], False)
+            seen.add(copy.game_id)
+
+
 def process_jsonl_file(
     filepath: Path,
     encoder: NeuralNetAI,
@@ -1675,6 +1819,7 @@ def process_jsonl_file(
     *,
     row_game_ids: list[str] | None = None,
     reserved: set[str] | None = None,
+    selection: Selection | None = None,
 ) -> tuple[
     list[np.ndarray],  # features
     list[np.ndarray],  # globals
@@ -1706,7 +1851,7 @@ def process_jsonl_file(
     games_in_file = 0
 
     with open(filepath) as f:
-        for line in f:
+        for number, line in enumerate(f):
             if max_games and (current_games + games_in_file) >= max_games:
                 break
 
@@ -1745,6 +1890,16 @@ def process_jsonl_file(
 
             if not isinstance(moves_list, list) or not moves_list:
                 stats.games_skipped_no_data += 1
+                continue
+
+            here = filepath, number
+            problem, copy = selection.left_out.get(here, (None, False)) if selection else (None, False)
+            if problem is None and not (selection and here in selection.passed):
+                problem = _game_problem(record)
+            if problem is not None:
+                if not copy and record.get("source") in SIMULATOR_SOURCES:
+                    raise ConversionError(f"{filepath.name}: {problem}. {SIMULATOR_ROUTE}. No dataset published")
+                stats.leave_out(problem, copy=copy)
                 continue
 
             # Create initial state from board_type/num_players if not provided
@@ -1791,6 +1946,8 @@ def process_jsonl_file(
 
                     if row_game_ids is not None:
                         row_game_ids.extend([_game_id(record)] * extracted)
+                    if selection:
+                        stats.game_keys[selection.keys[here]] = _game_id(record)
                     stats.positions_extracted += extracted
                     games_in_file += 1
                     stats.games_processed += 1
@@ -1920,6 +2077,8 @@ def process_jsonl_file(
                     raise ValueError("Selected game has no sampled policy targets")
                 if row_game_ids is not None:
                     row_game_ids.extend([_game_id(record)] * (stats.positions_extracted - previous_count))
+                if selection:
+                    stats.game_keys[selection.keys[here]] = _game_id(record)
                 games_in_file += 1
                 stats.games_processed += 1
 
@@ -2028,12 +2187,13 @@ def convert_jsonl_to_npz(
 
     job = {}
     if checkpoint_mgr.enabled:
-        job = dict(version=6, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
+        job = dict(version=7, check=REPLAY_FILTER_VERSION, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
                    board=board_type_str, players=players_filter, max_games=max_games,
                    sample_every=sample_every, history=history_length, features=feature_version,
                    gpu=gpu_selfplay_mode, encoder=encoder_version, heuristics=include_heuristics,
                    min_moves=os.environ.get("RINGRIFT_MIN_MOVES", "6"))
     reserved = _reserved_members(input_paths)
+    selection = Selection(input_paths, board_type_str, players_filter)
     total_stats = checkpoint_mgr.restore(resume, job)
 
     all_features = []
@@ -2076,6 +2236,7 @@ def convert_jsonl_to_npz(
             current_games=total_stats.games_processed,
             row_game_ids=all_game_ids,
             reserved=reserved,
+            selection=selection,
             gpu_selfplay_mode=gpu_selfplay_mode,
             include_heuristics=include_heuristics,
         )
@@ -2098,6 +2259,9 @@ def convert_jsonl_to_npz(
         total_stats.games_skipped_no_data += stats.games_skipped_no_data
         total_stats.games_skipped_error += stats.games_skipped_error
         total_stats.positions_extracted += stats.positions_extracted
+        total_stats.games_left_out = dict(Counter(total_stats.games_left_out) + Counter(stats.games_left_out))
+        total_stats.copies_left_out = dict(Counter(total_stats.copies_left_out) + Counter(stats.copies_left_out))
+        total_stats.game_keys |= stats.game_keys
 
         lost = stats.games_skipped_error + stats.games_skipped_no_data
         if lost:
@@ -2152,12 +2316,16 @@ def convert_jsonl_to_npz(
             stats=total_stats, game_ids=all_game_ids,
         )
 
+    logger.info(total_stats.left_out_report())
+    marks = filter_marks(total_stats.games_left_out, total_stats.copies_left_out)
+    marks["game_keys"] = np.asarray(json.dumps(total_stats.game_keys, sort_keys=True))
+
     # Merge chunks or save directly
     if checkpoint_mgr.enabled and checkpoint_mgr.chunk_count > 0:
         # Merge all chunks into final output
         if any(_digest(Path(path)) != digest for path, digest in job["inputs"]):
             raise ConversionError("Checkpoint input changed during conversion")
-        if checkpoint_mgr.merge_chunks(output_path, total_stats.positions_extracted):
+        if checkpoint_mgr.merge_chunks(output_path, total_stats.positions_extracted, marks):
             checkpoint_mgr.cleanup()
         else:
             raise ConversionError("Failed to merge chunks - checkpoint data preserved")
@@ -2223,9 +2391,9 @@ def convert_jsonl_to_npz(
             save_kwargs["num_heuristic_features"] = np.asarray(NUM_HEURISTIC_FEATURES_FULL)
             save_kwargs["heuristic_mode"] = np.asarray("full")
 
-        _publish(output_path, save_kwargs)
+        _publish(output_path, save_kwargs | marks)
     else:
-        raise ConversionError("No training data extracted. No dataset published")
+        raise ConversionError(f"No training data extracted. {total_stats.left_out_report()}. No dataset published")
 
     output_size_mb = output_path.stat().st_size / (1024 * 1024)
     logger.info(f"Output file size: {output_size_mb:.2f} MB")
@@ -2372,6 +2540,7 @@ def main():
     logger.info(f"Games skipped (filter): {stats.games_skipped_filter}")
     logger.info(f"Games skipped (no data): {stats.games_skipped_no_data}")
     logger.info(f"Games skipped (error): {stats.games_skipped_error}")
+    logger.info(stats.left_out_report())
     logger.info(f"Positions extracted: {stats.positions_extracted}")
 
 

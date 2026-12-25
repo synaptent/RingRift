@@ -9,6 +9,7 @@ set -u
 RESTART_DELAY_SECONDS=60
 MAX_RESTARTS=10
 FAST_CRASH_SECONDS=60
+REFUSED_FILES=78 # Exit code of the loop if training would refuse its files. A restart can't help
 HEARTBEAT_INTERVAL_SECONDS="${SUPERVISOR_HEARTBEAT_INTERVAL_SECONDS:-30}"
 CONFIG=""
 
@@ -151,6 +152,14 @@ while true; do
   kill "$HEARTBEAT_PID" 2>/dev/null || true
   HEARTBEAT_PID=""
   CHILD_PID=""
+
+  if [[ "$rc" -eq "$REFUSED_FILES" ]]; then
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) supervisor: stopping, as training would refuse the loop's files (see above)" >&2
+    write_heartbeat "refused_files" ""
+    trap - EXIT # Keeps this state in the heartbeat
+    rm -f "$CHILD_TAIL_FILE"
+    exit "$REFUSED_FILES"
+  fi
 
   if [[ "$rc" -ne 0 && "$runtime" -lt "$FAST_CRASH_SECONDS" ]]; then
     CONSECUTIVE_FAST_CRASHES=$((CONSECUTIVE_FAST_CRASHES + 1))

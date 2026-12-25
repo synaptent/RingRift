@@ -55,6 +55,7 @@ from app.coordination.wal_sync_utils import (
     checkpoint_database,
     validate_synced_database,
 )
+from app.utils.remote_database import quote_remote_path
 from app.utils.retry import RetryConfig
 from app.config.coordination_defaults import build_ssh_options, build_ssh_options_list
 
@@ -826,13 +827,11 @@ class DatabaseSyncManager(SyncManagerBase):
             )
             ssh_args.append(f"{ssh_user}@{host}")
 
-            # Use sha256sum on Linux, shasum on macOS (detected remotely)
+            # Use sha256sum on Linux, shasum on macOS (detected remotely).
+            # Opened twice, as shasum would only get the rest if sha256sum broke off.
+            quoted = quote_remote_path(remote_path)
             checksum_cmd = (
-                f"if command -v sha256sum >/dev/null 2>&1; then "
-                f"sha256sum '{remote_path}' | cut -d' ' -f1; "
-                f"elif command -v shasum >/dev/null 2>&1; then "
-                f"shasum -a 256 '{remote_path}' | cut -d' ' -f1; "
-                f"else echo 'NO_CHECKSUM_TOOL'; fi"
+                f"{{ sha256sum < {quoted} || shasum -a 256 < {quoted}; }} 2>/dev/null | cut -d' ' -f1"
             )
             ssh_args.append(checksum_cmd)
 
@@ -851,9 +850,11 @@ class DatabaseSyncManager(SyncManagerBase):
                 )
                 return None
 
-            checksum = stdout.decode().strip()
-            if checksum == "NO_CHECKSUM_TOOL":
-                logger.warning(f"[{self.db_type}] No checksum tool on {host}")
+            checksum = stdout.decode("utf-8", errors="replace").strip().lower()
+            if len(checksum) != 64 or not all(ch in "0123456789abcdef" for ch in checksum):
+                logger.warning(
+                    f"[{self.db_type}] Remote checksum unavailable for {host}:{remote_path}"
+                )
                 return None
 
             return checksum

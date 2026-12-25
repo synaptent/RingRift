@@ -30,6 +30,7 @@ from app.training.data_pipeline import (
     prepare_training_data_pipeline,
     validate_training_data,
 )
+from app.training.replay_filter import REPLAY_FILTER_VERSION
 
 
 class TestDataPipelineControllerRegressions:
@@ -362,6 +363,7 @@ class TestDataPipelineRegressions:
             globals=np.zeros((10, 20), dtype=np.float32),
             values=np.zeros((10,), dtype=np.float32),
             board_type=np.array("  hex8  "),
+            replay_filter_version=np.array(REPLAY_FILTER_VERSION),
             history_length=np.array(3),
             feature_version=np.array(1),
         )

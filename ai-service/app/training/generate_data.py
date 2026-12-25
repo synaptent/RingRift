@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from app.ai.descent_ai import DescentAI
+from app.ai.feature_versions import refuse_feature_version_mix, refuse_mixed_files, uses_corrected_threat
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.ai.mcts_ai import MCTSAI
 from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board
@@ -857,6 +858,15 @@ def augment_hex_data(
     )
 
 
+def _labelled_inputs(neural_net: NeuralNetAI, state: GameState, feature_version: int):
+    """The network inputs, in the version that the file will record.
+
+    A loaded network brings its own version, which can differ from the one asked for.
+    """
+    refuse_feature_version_mix(neural_net.inputs_feature_version, feature_version, "Training file and network")
+    return neural_net._extract_features(state)
+
+
 def _save_npz_atomic(output_path: str, **save_kwargs: object) -> None:
     """Write an NPZ archive atomically via a same-directory temporary file."""
     output_dir = os.path.dirname(output_path) or "."
@@ -1050,6 +1060,8 @@ def generate_dataset(
         )
 
     feature_version = int(feature_version)
+    # New samples are added to the output file. Relative paths are taken as when saving.
+    refuse_mixed_files([os.path.join(os.path.dirname(__file__), output_file)], feature_version)
 
     def _apply_feature_version(ai_obj) -> None:
         """Propagate feature_version to any attached NeuralNetAI encoder."""
@@ -1380,7 +1392,7 @@ def generate_dataset(
                         # We should probably store globals too in DescentAI.
                         # For now, let's use the root globals as approximation or skip globals update.
                         # Actually, let's just use the root globals.
-                        _, root_globals = ai.neural_net._extract_features(state)
+                        _, root_globals = _labelled_inputs(ai.neural_net, state, feature_version)
 
                         # Policy is unknown/irrelevant for these value-only
                         # samples; use empty sparse arrays.
@@ -1417,7 +1429,7 @@ def generate_dataset(
                             new_engines.append("descent")
 
                 # Now handle the actual root move (standard AlphaZero-style)
-                features, globals_vec = ai.neural_net._extract_features(state)
+                features, globals_vec = _labelled_inputs(ai.neural_net, state, feature_version)
 
                 # Construct stacked features
                 hist_list = state_history[::-1]
@@ -1511,7 +1523,7 @@ def generate_dataset(
             elif current_engine == "mcts" and isinstance(ai, MCTSAI) and ai.neural_net:
                 # MCTS-based soft policy targets using visit distributions.
                 # Extract NN features for the root state.
-                features, globals_vec = ai.neural_net._extract_features(state)
+                features, globals_vec = _labelled_inputs(ai.neural_net, state, feature_version)
 
                 # Construct stacked features with history
                 hist_list = state_history[::-1]
@@ -1558,7 +1570,7 @@ def generate_dataset(
                 # Gumbel MCTS soft policy targets using visit distributions.
                 # Gumbel MCTS uses Sequential Halving for more sample-efficient
                 # exploration, producing higher-quality policy targets.
-                features, globals_vec = ai.neural_net._extract_features(state)
+                features, globals_vec = _labelled_inputs(ai.neural_net, state, feature_version)
 
                 # Construct stacked features with history
                 hist_list = state_history[::-1]
@@ -2251,7 +2263,7 @@ def generate_dataset_gpu_parallel(
             for move in moves:
                 if move.type not in _BOOKKEEPING_MOVES:
                     # Extract features for current state
-                    features, globals_vec = nn_encoder._extract_features(state)
+                    features, globals_vec = _labelled_inputs(nn_encoder, state, feature_version)
 
                     # Build stacked features with history
                     hist_list = history_buffer[::-1]
@@ -2725,6 +2737,8 @@ def main() -> None:
             f"--simulation-budget must be at least 1, got {args.simulation_budget}"
         )
 
+    if args.parallel and uses_corrected_threat(args.feature_version):
+        raise ValueError("--parallel writes other inputs. It can't be used with feature version 4 or later.")
     if args.parallel and args.feature_version > 1:
         logger.warning(
             "parallel_selfplay uses legacy globals; forcing feature_version=1 "

@@ -25,6 +25,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Type
 
+from app.ai.feature_versions import uses_corrected_threat
+
 if TYPE_CHECKING:
     import torch.nn as nn
 
@@ -338,6 +340,8 @@ def get_encoder_for_model(model: "nn.Module") -> Optional[Any]:
     if encoder_class is None:
         return None
 
+    trained = getattr(model, "feature_version", None)
+    feature_version = trained if uses_corrected_threat(trained) else 2
     try:
         if spec.encoder_name == "SquareStateEncoder":
             from app.models import BoardType
@@ -347,7 +351,7 @@ def get_encoder_for_model(model: "nn.Module") -> Optional[Any]:
             return encoder_class(
                 board_type=board_type,
                 board_size=board_size,
-                feature_version=2,
+                feature_version=feature_version,
             )
         if spec.encoder_name in {
             "HexStateEncoder",
@@ -362,8 +366,8 @@ def get_encoder_for_model(model: "nn.Module") -> Optional[Any]:
                 "board_size": board_size,
                 "policy_size": policy_size,
             }
-            if spec.expected_channels == 64:
-                kwargs["feature_version"] = 2
+            if spec.expected_channels == 64 or uses_corrected_threat(feature_version):
+                kwargs["feature_version"] = feature_version
             return encoder_class(**kwargs)
         return encoder_class()
     except Exception as e:

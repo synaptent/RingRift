@@ -10,6 +10,7 @@ KEY="${HOME}/.ssh/id_cluster"
 SSH_USER="ubuntu"
 SSH_CONNECT_TIMEOUT=15
 VERIFY_DELAY_SECONDS=10
+REFUSED_FILES=78 # Exit code of the loop if training would refuse its files
 DRY_RUN=false
 ONLY_CONFIG=""
 
@@ -97,7 +98,7 @@ for entry in "${NODES[@]}"; do
 
   if $DRY_RUN; then
     echo "  [DRY] Would probe for '$loop_pattern'"
-    echo "  [DRY] If dead, would verify models/canonical_${config}.pth and relaunch via direct nohup"
+    echo "  [DRY] If dead, would verify models/canonical_${config}.pth and the training files, and relaunch via direct nohup"
     echo
     continue
   fi
@@ -126,6 +127,27 @@ for entry in "${NODES[@]}"; do
     pkill -f '$loop_pattern' 2>/dev/null || true
     pkill -f '$watchdog_pattern' 2>/dev/null || true
   " 2>/dev/null || true
+
+  echo "  Checking whether training accepts the loop's files..."
+  ssh "${SSH_OPTS[@]}" "${SSH_USER}@${ip}" "
+    $(remote_repo_prefix)
+    env PYTHONPATH=. venv/bin/python scripts/minimal_alphazero_loop.py \
+      --model models/canonical_${config}.pth \
+      --work-dir $workdir \
+      $loop_args --check-files 2>&1 < /dev/null | tail -n 3
+    exit \${PIPESTATUS[0]}
+  "
+  check_rc=$?
+  if [[ "$check_rc" -ne 0 ]]; then
+    if [[ "$check_rc" -eq "$REFUSED_FILES" ]]; then
+      echo "  ERROR: not started, as training would refuse the files in $workdir. A person has to decide" >&2
+    else
+      echo "  ERROR: not started, as the check of the files failed (exit code $check_rc)" >&2
+    fi
+    OVERALL_RC=1
+    echo
+    continue
+  fi
 
   echo "  Launching direct minimal loop..."
   if ! ssh -f -n "${SSH_OPTS[@]}" "${SSH_USER}@${ip}" "

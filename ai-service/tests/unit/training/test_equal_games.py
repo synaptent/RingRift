@@ -10,11 +10,13 @@ from datetime import timedelta
 from itertools import permutations
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from app.db.game_replay import GameReplayDB
 from app.game_engine import GameEngine
 from app.models import BoardType, GameStatus, MoveType
+from app.training.data_quality import verify_npz_checksums
 from app.training.equal_games import game_key
 from app.training.initial_state import create_initial_state
 from app.training.search_policy import policy_moves, search_key
@@ -202,8 +204,15 @@ def test_one_and_two_processes_agree(tmp_path, game, other_game) -> None:
     for option in (("--single-threaded",), ("--workers", "2")):
         out = tmp_path / f"experimental_{len(results)}.npz"
         assert _export([first, second], out, *option) == 0
-        results.append(_read(out))
+        results.append((*_read(out), _names(out)))
     assert results[0] == results[1]
+    assert results[0][-1] == {game_key(*game[:2]): "c", game_key(*other_game[:2]): "other"}
+
+
+def _names(path):
+    """The key of each game of the file, and its id."""
+    with safe_load_npz(path) as data:
+        return json.loads(data["game_keys"].item())
 
 
 @BOTH
@@ -215,6 +224,7 @@ def test_different_games_with_the_same_id_are_both_used(tmp_path, game, other_ga
     rows, games, copies = _read(out)
     assert len(rows["game_ids"]) == len(game[1]) + len(other_game[1])
     assert (games, copies) == ({}, {})
+    assert _names(out) == {game_key(*game[:2]): "g", game_key(*other_game[:2]): "g"}
 
 
 @BOTH
@@ -377,3 +387,50 @@ def test_appending_does_not_repeat_a_game(tmp_path, game, other_game) -> None:
     evaluation = _store(tmp_path / "evaluation.db", other_game, "match", source="tournament")
     with pytest.raises(ValueError, match="now excluded from training"):
         _export([evaluation], out, "--sources", "selfplay", "--single-threaded", "--append")
+
+
+@pytest.fixture(scope="module")
+def three_games(game, other_game):
+    return game, other_game, _play(3)
+
+
+@pytest.mark.parametrize("searches", [(3, 0, 0), (0, 3, 0), (0, 0, 3), (0, 0, 0)])
+def test_checksums_fit_after_each_append(tmp_path, three_games, searches) -> None:
+    """Also if only one part has search results. The others have one move for each position."""
+    parts = []
+    for number, count in enumerate(searches):
+        parts.append(_store(tmp_path / f"{number}.db", three_games[number], f"g{number}"))
+        _add_probabilities(parts[-1], three_games[number], f"g{number}", count)
+    out, at_once = tmp_path / "experimental_out.npz", tmp_path / "experimental_at_once.npz"
+    for part in parts:
+        assert _export([part], out, "--single-threaded", "--append") == 0
+        valid, computed, errors = verify_npz_checksums(out)
+        assert valid, errors
+        with safe_load_npz(out) as data:
+            assert set(json.loads(data["data_checksums"].item())) == set(computed)
+
+    assert _export(parts, at_once, "--single-threaded") == 0
+    with safe_load_npz(out) as data, safe_load_npz(at_once) as expected:
+        assert data["max_policy_index"] == expected["max_policy_index"]
+        for name in ("policy_indices", "policy_values"):
+            rows, expected_rows = ([(row.dtype, row.tolist()) for row in file[name]] for file in (data, expected))
+            assert rows == expected_rows
+
+
+@pytest.mark.parametrize("fault", ["missing", "wrong"])
+def test_a_file_with_faulty_checksums_is_not_extended(tmp_path, game, other_game, fault) -> None:
+    """Earlier appends could leave such files."""
+    out = tmp_path / "experimental_out.npz"
+    assert _export([_store(tmp_path / "a.db", game, "a")], out, "--single-threaded") == 0
+    with safe_load_npz(out) as data:
+        columns = {name: data[name] for name in data.files}
+    checksums = json.loads(columns["data_checksums"].item())
+    if fault == "missing":
+        del checksums["max_policy_index"]
+    else:
+        checksums["policy_indices"] = "0" * 64
+    np.savez(out, **{**columns, "data_checksums": np.asarray(json.dumps(checksums))})
+    before = out.read_bytes()
+    with pytest.raises(ValueError, match="Incomplete source checksums|Checksum mismatch for policy_indices"):
+        _export([_store(tmp_path / "b.db", other_game, "b")], out, "--single-threaded", "--append")
+    assert out.read_bytes() == before

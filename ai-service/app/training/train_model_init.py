@@ -7,7 +7,6 @@ Handles model creation, weight loading, and transfer learning setup.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -15,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 import torch.nn as nn
 
+from app.ai.feature_versions import refuse_weights_of_other_version, set_network_feature_version
 from app.utils.torch_utils import safe_load_checkpoint
 
 if TYPE_CHECKING:
@@ -239,8 +239,7 @@ def create_model(config: ModelInitConfig) -> ModelInitResult:
         model_name = "RingRiftCNN_v2"
 
     # Set feature version for compatibility
-    with contextlib.suppress(Exception):
-        model.feature_version = config.feature_version
+    set_network_feature_version(model, config.feature_version)
 
     return ModelInitResult(
         model=model,
@@ -283,6 +282,7 @@ def load_initial_weights(
         else:
             cleaned_state_dict[k] = v
 
+    refuse_weights_of_other_version(model, cleaned_state_dict)
     # Load with strict mode
     if strict:
         model.load_state_dict(cleaned_state_dict, strict=True)

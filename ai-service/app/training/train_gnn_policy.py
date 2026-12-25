@@ -30,6 +30,8 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import Dataset
 
+from app.ai.feature_versions import refuse_if_version_gets_lost
+from app.training.checked_games import add_option, refuse_unchecked_files
 from app.utils.numpy_utils import safe_load_npz
 
 logging.basicConfig(level=logging.INFO)
@@ -60,6 +62,7 @@ class GraphPolicyDataset(Dataset):
         board_type: str = "square8",
         action_space_size: int = 6158,
     ):
+        refuse_if_version_gets_lost(npz_path)
         data = safe_load_npz(npz_path)
 
         self.features = data["features"]  # (N, C, H, W)
@@ -328,12 +331,14 @@ def main():
     parser.add_argument("--num-layers", type=int, default=6)
     parser.add_argument("--conv-type", default="sage", choices=["sage", "gat"])
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    add_option(parser)
     args = parser.parse_args()
 
     if not HAS_PYG:
         raise ImportError("PyTorch Geometric required")
 
     # Load data
+    refuse_unchecked_files([args.data_path], args.allow_unchecked_games)
     logger.info(f"Loading data from {args.data_path}")
 
     data = safe_load_npz(args.data_path)

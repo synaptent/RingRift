@@ -32,7 +32,8 @@ def test_split_keeps_a_game_for_validation(games, val_split, validation_games):
 def _train(tmp_path, *args):
     return train_nnue_policy.main([
         "--board-type", "square8", "--num-players", "2", "--epochs", "1", "--device", "cpu",
-        "--run-dir", str(tmp_path / "run"), "--save-path", str(tmp_path / "model.pt"), *args,
+        "--run-dir", str(tmp_path / "run"), "--save-path", str(tmp_path / "model.pt"),
+        "--allow-unchecked-games", *args,  # The games here stop in the middle
     ])  # fmt: skip
 
 

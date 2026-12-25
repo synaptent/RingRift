@@ -41,6 +41,7 @@ class TrainingDataConfig:
     skip_freshness_check: bool = False
     max_data_age_hours: float = 1.0
     allow_stale_data: bool = False
+    allow_unchecked_games: bool = False  # Games that didn't pass the replay check
 
     # Quality-aware discovery (2025-12)
     discover_synced_data: bool = False
