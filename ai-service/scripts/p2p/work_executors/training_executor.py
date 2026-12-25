@@ -46,21 +46,20 @@ def _file_state(path: Path) -> tuple[int, ...] | None:
 
 
 def _count_plain_names(path: Path) -> int | None:
-    """get_game_count, but only for a file whose names are stored as text, as the export does.
+    """The number of different games in a file whose names are stored as text, as the export does.
 
     Names stored as Python objects would have to be unpickled, which can run code. Only the
     training does that, in a process of its own.
     """
     import numpy as np
 
-    from app.training.data_loader import get_game_count
+    from app.training.data_loader import different_games
 
-    with np.load(path, allow_pickle=False) as data:
-        for name in ("game_ids", "values"):  # What get_game_count reads
-            if name not in data.files:
-                return None
-            data[name]  # ValueError if it needs pickle
-    return get_game_count([str(path)])
+    with np.load(path, allow_pickle=False) as data:  # ValueError if one of the two needs pickle
+        if not {"game_ids", "values"} <= set(data.files):
+            return None
+        names = different_games(data["game_ids"], len(data["values"]))
+    return None if names is None else len(names)
 
 
 async def _count_games(path: Path, state_at_start: tuple[int, ...] | None) -> int | None:
@@ -1204,7 +1203,7 @@ async def execute_training_work(
                             _timeout_samples = len(_npz_data[_key])
                             break
                     _npz_data.close()
-                except (AttributeError, KeyError, OSError, TypeError, ValueError) as _e:
+                except Exception as _e:  # Also BadZipFile: the model is there and must not be lost
                     logger.debug(f"Could not read NPZ for sample count: {_e}")
                 _timeout_games = await _count_games(_actual_data_path, _data_at_start)
                 logger.info(

@@ -268,7 +268,8 @@ async def test_execute_training_work_records_timeout_output(monkeypatch, tmp_pat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case, games", [("named", 3), ("unnamed", None), ("pickled", None), ("replaced", None), ("broken", None)]
+    "case, games",
+    [("named", 3), ("unnamed", None), ("pickled", None), ("replaced", None), ("damaged", None), ("broken", None)],
 )
 async def test_a_training_that_runs_out_of_time_counts_its_games_or_says_unknown(monkeypatch, tmp_path, case, games):
     """640 samples would be estimated as 16 games."""
@@ -298,15 +299,17 @@ async def test_a_training_that_runs_out_of_time_counts_its_games_or_says_unknown
         awaitable.close()
         if case == "replaced":  # By the next export, while the training runs
             np.savez(npz_path, **(columns | {"game_ids": np.array(["d"] * 640)}))
+        if case == "damaged":
+            npz_path.write_bytes(b"PK\x03\x04 cut off")
         raise asyncio.TimeoutError
 
     monkeypatch.setattr(training_executor.asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(training_executor.asyncio, "wait_for", fake_wait_for)
     if case == "broken":
-        def broken(paths):
+        def broken(ids, samples):
             raise RuntimeError("made-up")
 
-        monkeypatch.setattr("app.training.data_loader.get_game_count", broken)
+        monkeypatch.setattr("app.training.data_loader.different_games", broken)
 
     work_item = {"work_id": "work-timeout"}
     assert await training_executor.execute_training_work(
@@ -317,7 +320,7 @@ async def test_a_training_that_runs_out_of_time_counts_its_games_or_says_unknown
     )
 
     result = work_item["result"]
-    assert (result["timed_out"], result["training_samples"]) == (True, 640)
+    assert (result["timed_out"], result["training_samples"]) == (True, 0 if case == "damaged" else 640)
     assert result["training_games"] == games
 
 
