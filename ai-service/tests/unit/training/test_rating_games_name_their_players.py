@@ -17,9 +17,8 @@ from app.training.game_gauntlet import BaselineOpponent, create_baseline_ai, run
 @pytest.fixture(autouse=True)
 def short_games_without_a_network(monkeypatch):
     """The network's seat gets a random player: only the record matters here."""
-    play = game_gauntlet.play_single_game
     monkeypatch.setattr("app.db.unified_recording.is_recording_enabled", lambda: True)
-    monkeypatch.setattr(game_gauntlet, "play_single_game", lambda **options: play(**{**options, "max_moves": 4}))
+    monkeypatch.setattr(game_gauntlet, "effective_move_cap", lambda *_: 4)
     monkeypatch.setattr("app.training.elo_recording.record_gauntlet_match", lambda **_: None)
     monkeypatch.setattr(
         game_gauntlet, "create_neural_ai",
