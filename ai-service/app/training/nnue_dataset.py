@@ -492,17 +492,61 @@ class NNUEDatasetConfig:
     min_schema_version: int = CANONICAL_SCHEMA_VERSION  # Default: only canonical games
 
 
-def _training_games(conn: sqlite3.Connection, config: NNUEDatasetConfig) -> list[Any]:
+_OPTIONAL_SOURCE_COLUMNS = ("source", "metadata_json", "excluded_from_training", "parity_status")
+
+
+def _optional_source_columns_sql(conn: sqlite3.Connection, prefix: str = "") -> str:
+    """Select optional source-policy columns when present, or NULL on minimal schemas."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(games)")}
+    return ", ".join(
+        f"{prefix}{name}" if name in cols else f"NULL AS {name}"
+        for name in _OPTIONAL_SOURCE_COLUMNS
+    )
+
+
+def _game_is_eligible_training_source(
+    game_id: str,
+    num_players: int,
+    source: Any,
+    metadata_json: Any,
+    excluded_from_training: Any,
+    parity_status: Any,
+    reserved_ids: set[str] | None = None,
+) -> bool:
+    """Apply the shared training source policy so rating and reserved games stay out."""
+    from app.training.export_source_policy import _metadata_dict_from_game_meta, source_is_eligible
+
+    if reserved_ids and str(game_id) in reserved_ids:
+        return False
+    meta = {
+        "game_id": game_id,
+        "num_players": num_players,
+        "source": source,
+        "metadata_json": metadata_json,
+        "excluded_from_training": excluded_from_training,
+        "parity_status": parity_status,
+    }
+    metadata = _metadata_dict_from_game_meta(meta)
+    return source_is_eligible(meta, metadata, {"selfplay"}, None)
+
+
+def _training_games(
+    conn: sqlite3.Connection,
+    config: NNUEDatasetConfig,
+    *,
+    reserved_ids: set[str] | None = None,
+) -> list[Any]:
     """The finished games of a database that the configuration allows for training."""
     _ensure_training_columns(conn)  # Migrate schema if needed
+    optional_cols = _optional_source_columns_sql(conn)
     params: list[Any] = [config.board_type.value.lower(), config.num_players, config.min_game_length]
     # RR-CANON compliance: filter by schema_version if require_canonical_schema
     schema_filter = ""
     if config.require_canonical_schema:
         schema_filter = "AND COALESCE(schema_version, 0) >= ?"
         params.append(config.min_schema_version)
-    return conn.execute(f"""
-        SELECT game_id, winner, total_moves
+    rows = conn.execute(f"""
+        SELECT game_id, winner, total_moves, {optional_cols}
         FROM games
         WHERE game_status = 'completed'
           AND winner IS NOT NULL
@@ -513,6 +557,19 @@ def _training_games(conn: sqlite3.Connection, config: NNUEDatasetConfig) -> list
           {schema_filter}
         ORDER BY game_id
     """, params).fetchall()
+    return [
+        (game_id, winner, total_moves)
+        for game_id, winner, total_moves, source, metadata_json, excluded, parity_status in rows
+        if _game_is_eligible_training_source(
+            game_id,
+            config.num_players,
+            source,
+            metadata_json,
+            excluded,
+            parity_status,
+            reserved_ids=reserved_ids,
+        )
+    ]
 
 
 def _parse_state(raw: bytes | str, compressed: object) -> GameState | None:
@@ -617,13 +674,16 @@ def _labels(state: GameState, winner: int | None, config: NNUEDatasetConfig) -> 
 
 def list_training_games(db_paths: list[str], config: NNUEDatasetConfig) -> list[str]:
     """The ids of all games that the databases hold for training."""
+    from app.training.training_exclusions import reserved_in_sources
+
+    reserved = reserved_in_sources(db_paths)
     game_ids: set[str] = set()
     for db_path in db_paths:
         if not os.path.exists(db_path):
             continue
         conn = sqlite3.connect(db_path)
         try:
-            game_ids.update(row[0] for row in _training_games(conn, config))
+            game_ids.update(row[0] for row in _training_games(conn, config, reserved_ids=reserved))
         except sqlite3.DatabaseError as e:
             logger.error(f"Error listing games in {db_path}: {e}")
         finally:
@@ -719,7 +779,10 @@ class NNUESQLiteDataset(Dataset):
 
     def _extract_samples(self) -> None:
         """Extract training samples from SQLite databases."""
+        from app.training.training_exclusions import reserved_in_sources
+
         logger.info(f"Extracting NNUE samples from {len(self.db_paths)} databases")
+        reserved = reserved_in_sources(self.db_paths)
 
         for db_path in self.db_paths:
             if not os.path.exists(db_path):
@@ -727,7 +790,7 @@ class NNUESQLiteDataset(Dataset):
                 continue
 
             try:
-                samples = self._extract_from_db(db_path)
+                samples = self._extract_from_db(db_path, reserved_ids=reserved)
                 self.samples.extend(samples)
                 logger.info(f"Extracted {len(samples)} samples from {db_path}")
             except (sqlite3.DatabaseError, ValueError, KeyError, RuntimeError) as e:
@@ -765,7 +828,12 @@ class NNUESQLiteDataset(Dataset):
             positions = Counter(game_id for game_id, _ in {(s.game_id, s.move_number) for s in self.samples})
             logger.info(f"{len(positions)} games, {positions.total() / len(positions):.1f} positions a game")
 
-    def _extract_from_cached_features(self, db_path: str) -> list[NNUESample] | None:
+    def _extract_from_cached_features(
+        self,
+        db_path: str,
+        *,
+        reserved_ids: set[str] | None = None,
+    ) -> list[NNUESample] | None:
         """Try to extract samples from cached NNUE features table.
 
         Returns None if no cached features exist, otherwise returns the samples.
@@ -785,6 +853,7 @@ class NNUESQLiteDataset(Dataset):
                 return None
 
             board_type_str = self.config.board_type.value.lower()
+            optional_cols = _optional_source_columns_sql(conn, prefix="g.")
 
             # Query cached features matching our criteria
             # RR-CANON compliance: filter by schema_version if require_canonical_schema
@@ -799,7 +868,8 @@ class NNUESQLiteDataset(Dataset):
                 params.append(self.config.min_schema_version)
 
             query = f"""
-                SELECT f.game_id, f.move_number, f.player_perspective, f.features, f.value, f.feature_dim
+                SELECT f.game_id, f.move_number, f.player_perspective, f.features, f.value, f.feature_dim,
+                       {optional_cols}
                 FROM game_nnue_features f
                 JOIN games g ON f.game_id = g.game_id
                 WHERE f.board_type = ?
@@ -816,9 +886,26 @@ class NNUESQLiteDataset(Dataset):
                 # Table might not have proper joins, fallback
                 return None
 
+            eligible_cache: dict[str, bool] = {}
             count = 0
             for row in cursor:
                 try:
+                    game_id = str(row['game_id'])
+                    eligible = eligible_cache.get(game_id)
+                    if eligible is None:
+                        eligible = _game_is_eligible_training_source(
+                            game_id,
+                            self.config.num_players,
+                            row['source'],
+                            row['metadata_json'],
+                            row['excluded_from_training'],
+                            row['parity_status'],
+                            reserved_ids=reserved_ids,
+                        )
+                        eligible_cache[game_id] = eligible
+                    if not eligible:
+                        continue
+
                     # Decompress features
                     features = np.frombuffer(
                         gzip.decompress(row['features']), dtype=np.float32
@@ -850,10 +937,15 @@ class NNUESQLiteDataset(Dataset):
             return samples
         return None
 
-    def _extract_from_db(self, db_path: str) -> list[NNUESample]:
+    def _extract_from_db(
+        self,
+        db_path: str,
+        *,
+        reserved_ids: set[str] | None = None,
+    ) -> list[NNUESample]:
         """Extract samples from a single SQLite database."""
         # Try cached features first (instant extraction)
-        cached_samples = self._extract_from_cached_features(db_path)
+        cached_samples = self._extract_from_cached_features(db_path, reserved_ids=reserved_ids)
         if cached_samples is not None:
             return cached_samples
 
@@ -862,7 +954,7 @@ class NNUESQLiteDataset(Dataset):
         batch: list[tuple[GameState, int, float, str, int]] = []
         with sqlite3.connect(db_path) as conn:
             games = [
-                game for game in _training_games(conn, self.config)
+                game for game in _training_games(conn, self.config, reserved_ids=reserved_ids)
                 if self.only_games is None or game[0] in self.only_games
             ]
             if self.max_samples:
@@ -1238,6 +1330,9 @@ class NNUEStreamingDataset(IterableDataset):
         self.stored_positions_only.clear()
 
         # Use buffer for shuffling samples within a window
+        from app.training.training_exclusions import reserved_in_sources
+
+        reserved = reserved_in_sources(self.db_paths)
         buffer: list[tuple[torch.Tensor, torch.Tensor]] = []
 
         for db_path in db_paths:
@@ -1245,7 +1340,7 @@ class NNUEStreamingDataset(IterableDataset):
                 continue
 
             try:
-                for sample in self._stream_from_db(db_path):
+                for sample in self._stream_from_db(db_path, reserved_ids=reserved):
                     buffer.append(sample)
 
                     # When buffer is full, shuffle and yield half
@@ -1266,11 +1361,16 @@ class NNUEStreamingDataset(IterableDataset):
             rng.shuffle(buffer)
             yield from buffer
 
-    def _stream_from_db(self, db_path: str) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+    def _stream_from_db(
+        self,
+        db_path: str,
+        *,
+        reserved_ids: set[str] | None = None,
+    ) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
         """Stream samples from a single database."""
         conn = sqlite3.connect(db_path)
         try:
-            for game_id, winner, total_moves in _training_games(conn, self.config):
+            for game_id, winner, total_moves in _training_games(conn, self.config, reserved_ids=reserved_ids):
                 if game_id in self.skip_games:
                     continue
                 positions, reason = _game_positions(conn, game_id, total_moves, self.config.sample_every_n_moves)
@@ -1476,7 +1576,10 @@ def count_available_samples(
     Returns:
         Dict with counts per database and total
     """
+    from app.training.training_exclusions import reserved_in_sources
+
     config = config or NNUEDatasetConfig()
+    reserved = reserved_in_sources(db_paths)
     counts = {}
     total = 0
 
@@ -1488,7 +1591,7 @@ def count_available_samples(
         conn = None
         try:
             conn = sqlite3.connect(db_path)
-            games = _training_games(conn, config)
+            games = _training_games(conn, config, reserved_ids=reserved)
             every_n = config.sample_every_n_moves
             try:
                 with_moves = {row[0] for row in conn.execute("SELECT DISTINCT game_id FROM game_moves")}
