@@ -91,16 +91,12 @@ sync_models_to_instance() {
     for model in "${ESSENTIAL_MODELS[@]}"; do
         local local_path="$MODELS_DIR/$model"
         if [ -f "$local_path" ]; then
-            # Check if model exists on remote and is same size
-            local remote_size=$(ssh_vast "$host" "$port" "stat -c %s $ringrift_path/ai-service/models/$model 2>/dev/null || echo 0" 2>/dev/null || echo "0")
-            local local_size=$(stat -f %z "$local_path" 2>/dev/null || stat -c %s "$local_path" 2>/dev/null)
-
-            if [ "$remote_size" != "$local_size" ]; then
-                log_info "  Syncing $model (${local_size} bytes)..."
-                scp_vast "$host" "$port" "$local_path" "$ringrift_path/ai-service/models/$model"
-                ((synced++))
+            # Always copy: another model of the same design has the same name and size
+            log_info "  Syncing $model..."
+            if scp_vast "$host" "$port" "$local_path" "$ringrift_path/ai-service/models/$model"; then
+                synced=$((synced + 1))
             else
-                log_info "  $model already synced"
+                log_warn "  Could not copy $model"
             fi
         else
             log_warn "  Local model not found: $model"

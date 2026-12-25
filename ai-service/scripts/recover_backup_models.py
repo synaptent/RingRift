@@ -163,8 +163,8 @@ def scan_backup_location(
             remote_path = line.strip()
             filename = Path(remote_path).name
 
-            # Get file size
-            stat_cmd = f"stat -f '%z' '{remote_path}' 2>/dev/null || stat -c '%s' '{remote_path}' 2>/dev/null"
+            # Get file size. On Linux "stat -f" prints text about the file system, so "-c" comes first.
+            stat_cmd = f"stat -c '%s' '{remote_path}' 2>/dev/null || stat -f '%z' '{remote_path}' 2>/dev/null"
             stat_result = subprocess.run(
                 ["ssh", *ssh_opts, host, stat_cmd],
                 capture_output=True,

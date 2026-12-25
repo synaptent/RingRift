@@ -22,6 +22,9 @@ if [ "$2" = ls ]; then
 else
     echo "${3##*/}" >> "$FETCHED"
     printf model > "$4"
+    # The real command does this too
+    read -r day time _ < <(grep " ${3##*/}$" "$LISTING")
+    touch -d "${day}T$time" "$4"
 fi
 """
 
@@ -70,6 +73,18 @@ def test_the_newest_candidate_of_each_config_is_fetched_once(pull, tmp_path):
     names = ["candidate_square8_2p_job-7-1a2b3c4d.pth", "candidate_square8_4p.pth"]
     assert (tmp_path / "fetched").read_text().split() == names
     assert sorted(path.name for path in (tmp_path / "models").iterdir()) == names
+
+
+def test_a_newer_model_of_the_same_size_is_fetched_again_under_an_old_name(pull, tmp_path):
+    pull("1")
+    (tmp_path / "fetched").unlink()
+    (tmp_path / "listing").write_text(LISTING.replace("2026-12-25 1", "2026-12-26 1"))
+
+    for _ in range(2):
+        pull("1")
+
+    # A name with a job is never used again
+    assert (tmp_path / "fetched").read_text().split() == ["candidate_square8_4p.pth"]
 
 
 @pytest.mark.parametrize("switch", ["", "0", "off"])
