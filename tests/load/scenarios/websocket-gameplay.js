@@ -950,6 +950,17 @@ export default function (data) {
 
       // Lightweight interval to allow retirement once caps or terminal states are reached.
       socket.setInterval(() => {
+        if (awaitingRttForMove && Date.now() - lastSentAt >= MOVE_RTT_TIMEOUT_MS) {
+          // Nothing came back at all, so no message handler could notice it.
+          // Without this, a server that hangs would leave no trace in the results.
+          console.warn(`VU ${__VU}: no answer to a move in game ${myGameId}, giving up on it`);
+          wsMoveSuccess.add(0);
+          wsMoveStalled.add(1);
+          awaitingRttForMove = false;
+          pendingMoveId = null;
+          shouldRetireGame = true;
+        }
+
         if (shouldRetireGame && pendingReconnect) {
           wsReconnectSuccess.add(0);
           pendingReconnect = false;
