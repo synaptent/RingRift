@@ -16,8 +16,9 @@ import json
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -27,18 +28,7 @@ from app.db import (
     validate_game_parity,
 )
 from app.db.game_replay import GameReplayDB
-
-
-def get_game_count(db_path: Path) -> int:
-    """Get the number of games in a database."""
-    try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.execute("SELECT COUNT(*) FROM games")
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count
-    except sqlite3.Error:
-        return 0
+from app.db.parity_validator import ParityDivergence
 
 
 def validate_database(
@@ -56,7 +46,9 @@ def validate_database(
         max_games: Maximum number of games to validate (None = all)
 
     Returns:
-        Dict with validation results
+        Dict with validation results. A game that couldn't be compared, for example because
+        the TypeScript replay didn't run, is no success: it is in games_not_compared with the
+        reason. error says why the database as a whole couldn't be read, or is None.
     """
     results = {
         "database": str(db_path),
@@ -65,69 +57,47 @@ def validate_database(
         "games_with_semantic_divergence": 0,
         "games_with_replay_errors": 0,
         "divergence_details": [],
+        "games_not_compared": [],
+        "error": None,
     }
 
     try:
-        conn = sqlite3.connect(str(db_path))
-        conn.row_factory = sqlite3.Row
-
-        # Get game IDs
-        query = "SELECT game_id FROM games ORDER BY game_id"
-        if max_games:
-            query += f" LIMIT {max_games}"
-        cursor = conn.execute(query)
-        game_ids = [row["game_id"] for row in cursor.fetchall()]
-        conn.close()
-
+        if not db_path.exists():  # connect() would create it
+            raise FileNotFoundError("no such file")
+        with closing(sqlite3.connect(str(db_path))) as conn:
+            query = "SELECT game_id FROM games ORDER BY game_id"
+            if max_games:
+                query += f" LIMIT {max_games}"
+            game_ids = [str(row[0]) for row in conn.execute(query)]
         if not game_ids:
             print(f"  No games found in {db_path.name}")
             return results
-
-    except Exception as e:
-        print(f"  Error reading database {db_path}: {e}")
+        replay_db = GameReplayDB(str(db_path))
+    except Exception as e:  # noqa: BLE001 - reported, and fails the check
+        results["error"] = _describe(e)
+        print(f"  Error reading database {db_path}: {results['error']}")
         return results
 
     # Validate each game
-    replay_db = GameReplayDB(str(db_path))
     start_time = time.time()
 
     for i, game_id in enumerate(game_ids):
+        results["total_games_checked"] += 1
         try:
-            # Verify game exists
-            meta = replay_db.get_game_metadata(game_id)
-            if not meta:
-                results["games_with_replay_errors"] += 1
-                continue
-
-            # Run parity validation using the correct API
-            try:
-                divergence = validate_game_parity(
-                    db_path=str(db_path),
-                    game_id=str(game_id),
-                    mode="warn",  # Don't raise, just return divergence
-                )
-
-                if divergence:
-                    results["games_with_semantic_divergence"] += 1
-                    results["divergence_details"].append({
-                        "game_id": str(game_id),
-                        "diverged_at": divergence.diverged_at,
-                        "mismatch_kinds": divergence.mismatch_kinds,
-                    })
-                else:
-                    results["games_passed"] += 1
-
-            except ParityValidationError as pve:
+            divergence = _compare(replay_db, db_path, game_id)
+        except Exception as e:  # noqa: BLE001 - reported, and fails the check
+            results["games_with_replay_errors"] += 1
+            results["games_not_compared"].append({"game_id": game_id, "reason": _describe(e)})
+        else:
+            if divergence:
                 results["games_with_semantic_divergence"] += 1
                 results["divergence_details"].append({
-                    "game_id": str(game_id),
-                    "error": str(pve),
+                    "game_id": game_id,
+                    "diverged_at": divergence.diverged_at,
+                    "mismatch_kinds": divergence.mismatch_kinds,
                 })
-
-        except (ValueError, RuntimeError, OSError):
-            results["games_with_replay_errors"] += 1
-
-        results["total_games_checked"] += 1
+            else:
+                results["games_passed"] += 1
 
         # Progress update
         if progress_every > 0 and (i + 1) % progress_every == 0:
@@ -135,9 +105,27 @@ def validate_database(
             rate = (i + 1) / elapsed if elapsed > 0 else 0
             print(f"  Progress: {i + 1}/{len(game_ids)} games "
                   f"({rate:.1f}/s, passed={results['games_passed']}, "
-                  f"failed={results['games_with_semantic_divergence']})")
+                  f"failed={results['games_with_semantic_divergence']}, "
+                  f"not compared={results['games_with_replay_errors']})")
 
     return results
+
+
+def _describe(error: BaseException) -> str:
+    return f"{type(error).__name__}: {error}"[:500]
+
+
+def _compare(replay_db: GameReplayDB, db_path: Path, game_id: str) -> ParityDivergence | None:
+    """Return the first difference between the two engines, or None. Raise if they can't be compared."""
+    if not replay_db.get_moves(game_id):
+        raise ValueError("no moves are stored")
+    try:
+        # Only strict mode tells a replay that didn't run from one without a difference
+        return validate_game_parity(db_path=str(db_path), game_id=game_id, mode="strict")
+    except ParityValidationError as e:
+        if e.divergence.mismatch_kinds == ["structure_error"]:
+            raise (e.__context__ or e)
+        return e.divergence
 
 
 def main():
@@ -198,18 +186,14 @@ def main():
         if "*" in str(db_path):
             db_files = list(db_path.parent.glob(db_path.name))
         else:
-            db_files = [db_path] if db_path.exists() else []
+            db_files = [db_path]
 
         for db_file in db_files:
             if db_file.suffix != ".db":
                 continue
 
-            game_count = get_game_count(db_file)
-            if game_count == 0:
-                continue
-
             if not args.quiet:
-                print(f"Validating {db_file.name} ({game_count} games)...")
+                print(f"Validating {db_file.name}...")
 
             results = validate_database(
                 db_file,
@@ -230,6 +214,8 @@ def main():
                 "passed": results["games_passed"],
                 "divergences": results["games_with_semantic_divergence"],
                 "errors": results["games_with_replay_errors"],
+                "games_not_compared": results["games_not_compared"],
+                "error": results["error"],
             })
 
             if not args.quiet:
@@ -244,8 +230,13 @@ def main():
     else:
         aggregate["failure_rate"] = 0.0
 
-    # Determine pass/fail (< 5% failure rate = pass)
-    aggregate["passed"] = aggregate["failure_rate"] < 0.05
+    # Pass with < 5% divergences, but only if there were games and every one was compared
+    aggregate["passed"] = (
+        aggregate["failure_rate"] < 0.05
+        and aggregate["total_games_checked"] > 0
+        and aggregate["games_with_replay_errors"] == 0
+        and not any(database["error"] for database in aggregate["per_database"])
+    )
 
     # Write output JSON
     if args.output_json:
@@ -265,7 +256,12 @@ def main():
         print(f"Total games checked: {aggregate['total_games_checked']}")
         print(f"Games passed:        {aggregate['games_passed']}")
         print(f"Semantic divergence: {aggregate['games_with_semantic_divergence']}")
-        print(f"Replay errors:       {aggregate['games_with_replay_errors']}")
+        print(f"Not compared:        {aggregate['games_with_replay_errors']}")
+        for database in aggregate["per_database"]:
+            if database["error"]:
+                print(f"  {database['database']}: {database['error']}")
+            for game in database["games_not_compared"]:
+                print(f"  {database['database']}: {game['game_id']}: {game['reason']}")
         print(f"Failure rate:        {aggregate['failure_rate']:.2%}")
         print(f"{'='*60}")
         print(f"Result: {'PASSED' if aggregate['passed'] else 'FAILED'}")
