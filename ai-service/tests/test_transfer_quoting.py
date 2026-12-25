@@ -841,7 +841,7 @@ def test_pulled_copy_goes_only_if_its_hash_differs(remote_home, tmp_path, closed
     source = remote_home / "games" / "x.db"
     source.parent.mkdir()
     shutil.copy(closed_database, source)
-    replace_md5(tmp_path, ["md5sum"], script)
+    replace_md5(tmp_path, ["md5sum", "md5"], script)
     daemon = _make_sender(tmp_path)
     incoming = tmp_path / "incoming"
     incoming.mkdir()
@@ -2464,3 +2464,158 @@ def test_cancelled_robust_pull_fallback_leaves_nothing_in_incoming_and_next_roun
     assert _run_pull_round(daemon, tmp_path) == 1
     assert rows_in(tmp_path / "data" / "games" / "canonical_hex8_2p.db") == [("g1",)]
     assert list(node_dir.glob("older-*")) == []
+
+
+# =============================================================================
+# Item 1 (Batch 23): Large file fetched once when the node has no checksum tool
+# =============================================================================
+
+
+def _make_remote_bin(tmp_path: Path, tools: tuple[str, ...]) -> Path:
+    """Build a bin folder containing only the named standard tools (plus python3)."""
+    remote_bin = tmp_path / "remote_bin"
+    remote_bin.mkdir(exist_ok=True)
+    for name in tools:
+        found = shutil.which(name)
+        if found and not (remote_bin / name).exists():
+            (remote_bin / name).symlink_to(found)
+    if not (remote_bin / "python3").exists():
+        (remote_bin / "python3").symlink_to(sys.executable)
+    return remote_bin
+
+
+@needs_rsync
+def test_large_file_without_remote_checksum_tool_is_fetched_once(
+    remote_home, tmp_path, monkeypatch, sample_played_game
+):
+    remote_db = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    _write_replay_db(remote_db, sample_played_game, {"g1": "completed"})
+
+    real_rsync = shutil.which("rsync")
+    assert real_rsync is not None
+    remote_bin = _make_remote_bin(
+        tmp_path,
+        ("sh", "find", "stat", "paste", "cut", "cat", "mkdir", "rm", "mv", "cp", "ls", "rsync"),
+    )
+
+    rsync_log = tmp_path / "rsync_calls.log"
+    rsync_wrapper = tmp_path / "tools" / "rsync"
+    rsync_wrapper.write_text(
+        f'#!/bin/sh\necho "$*" >> "{rsync_log}"\nexec "{real_rsync}" "$@"\n'
+    )
+    rsync_wrapper.chmod(0o755)
+
+    ssh = tmp_path / "tools" / "ssh"
+    ssh.write_text(
+        ssh.read_text().replace("exec /bin/sh", f'PATH="{remote_bin}" exec /bin/sh')
+    )
+
+    daemon = _make_sender(tmp_path)
+    node = MagicMock(best_ip="node", ssh_user="user", ssh_key="key")
+    host = HostConfig(name="node", ssh_host="node", ssh_user="user")
+    monkeypatch.setattr(sync_pull_mixin, "LARGE_FILE_THRESHOLD_BYTES", 1)
+    monkeypatch.setattr(resilient_transfer, "LARGE_FILE_THRESHOLD", 1)
+
+    with (
+        patch("app.config.cluster_config.get_cluster_nodes", return_value={"node": node}),
+        patch("app.distributed.hosts.load_remote_hosts", return_value={"node": host}),
+        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
+    ):
+        pulled = asyncio.run(daemon._pull_from_node("node", base_dir=tmp_path))
+
+    assert pulled == 1
+    assert rows_in(tmp_path / "data" / "games" / "canonical_hex8_2p.db") == [("g1",)]
+    assert len(rsync_log.read_text().splitlines()) == 1
+    assert daemon._sync_stats.databases_verified == 0
+    assert daemon._sync_stats.databases_verification_failed == 0
+
+
+# =============================================================================
+# Item 2 (Batch 23): Honest remote checksums (md5-only, unreadable, ~/space)
+# =============================================================================
+
+
+def test_compute_remote_checksum_on_node_with_only_md5(remote_home, tmp_path):
+    from app.coordination.sync_integrity import compute_remote_checksum, verify_sync_checksum
+
+    local_db = _make_games_db(tmp_path / "local.db", {"g1": 10})
+    remote_db = remote_home / "games" / "x.db"
+    remote_db.parent.mkdir(parents=True, exist_ok=True)
+    remote_db.write_bytes(local_db.read_bytes())
+
+    remote_bin = _make_remote_bin(tmp_path, ("sh", "cut", "md5"))
+    if not (remote_bin / "md5").exists():
+        md5_script = remote_bin / "md5"
+        md5_script.write_text(
+            f"#!{sys.executable}\n"
+            "import hashlib, sys\n"
+            "assert sys.argv[1:] == ['-q']\n"
+            "print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())\n"
+        )
+        md5_script.chmod(0o755)
+    ssh = tmp_path / "tools" / "ssh"
+    ssh.write_text(
+        ssh.read_text().replace("exec /bin/sh", f'PATH="{remote_bin}" exec /bin/sh')
+    )
+
+    digest = asyncio.run(
+        compute_remote_checksum("node", "~/games/x.db", ssh_user="user", algorithm="md5")
+    )
+    assert digest == file_md5(local_db)
+
+    verified = asyncio.run(
+        verify_sync_checksum(str(local_db), "~/games/x.db", ssh_host="node", ssh_user="user", algorithm="md5")
+    )
+    assert verified[0] is True
+    assert not verified.is_not_checked
+
+
+def test_database_sync_manager_unreadable_remote_file_returns_none_not_mismatch(
+    remote_home, tmp_path, monkeypatch
+):
+    from app.tournament import elo_sync_manager
+    from app.tournament.elo_sync_manager import EloSyncManager
+
+    monkeypatch.setattr(elo_sync_manager, "SYNC_STATE_PATH", tmp_path / "elo_state.json")
+    local_db = _make_games_db(tmp_path / "local.db", {"g1": 10})
+    unreadable = _make_games_db(remote_home / "unreadable.db", {"g1": 10})
+    different = _make_games_db(remote_home / "different.db", {"g1": 10, "g2": 12})
+    mgr = EloSyncManager(db_path=local_db, coordinator_host="192.0.2.1")
+
+    unreadable.chmod(0o000)
+    try:
+        with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
+            assert asyncio.run(mgr._compute_remote_checksum("node", "~/unreadable.db")) is None
+            assert asyncio.run(mgr._verify_push("node", "~/unreadable.db")) is True
+            # A readable file with different bytes still fails verification
+            diff_sum = asyncio.run(mgr._compute_remote_checksum("node", "~/different.db"))
+            assert diff_sum == hashlib.sha256(different.read_bytes()).hexdigest()
+            assert asyncio.run(mgr._verify_push("node", "~/different.db")) is False
+    finally:
+        unreadable.chmod(0o644)
+
+
+def test_remote_checksums_below_home_with_space_in_folder_name(remote_home, tmp_path, monkeypatch):
+    from app.coordination.sync_integrity import compute_remote_checksum
+    from app.tournament import elo_sync_manager
+    from app.tournament.elo_sync_manager import EloSyncManager
+
+    monkeypatch.setattr(elo_sync_manager, "SYNC_STATE_PATH", tmp_path / "elo_state.json")
+    local_db = _make_games_db(tmp_path / "local.db", {"g1": 10})
+    remote_db = remote_home / "my games" / "x.db"
+    remote_db.parent.mkdir(parents=True, exist_ok=True)
+    remote_db.write_bytes(local_db.read_bytes())
+
+    expected_sha256 = hashlib.sha256(local_db.read_bytes()).hexdigest()
+    expected_md5 = file_md5(local_db)
+    host = HostConfig(name="node", ssh_host="node", ssh_user="user")
+    mgr = EloSyncManager(db_path=local_db, coordinator_host="192.0.2.1")
+
+    with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
+        assert (
+            asyncio.run(compute_remote_checksum("node", "~/my games/x.db", ssh_user="user", algorithm="md5"))
+            == expected_md5
+        )
+        assert asyncio.run(mgr._compute_remote_checksum("node", "~/my games/x.db")) == expected_sha256
+        assert asyncio.run(mgr._verify_push("node", "~/my games/x.db")) is True
+        assert _fetch_remote_checksum(host, "~/my games/x.db") == expected_sha256

@@ -537,12 +537,13 @@ class SyncPullMixin(SyncMixinBase):
 
             result = await transfer.transfer(request)
 
-            if result.success and result.verification_passed:
+            if result.success:
                 logger.info(
                     f"[AutoSyncDaemon] Resilient pull succeeded: {db_name} via {result.transport_used} "
                     f"({result.bytes_transferred / 1024 / 1024:.1f}MB)"
                 )
-                self._sync_stats.databases_verified += 1
+                if result.verification_passed:
+                    self._sync_stats.databases_verified += 1
                 return local_path
             else:
                 logger.warning(

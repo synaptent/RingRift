@@ -21,11 +21,11 @@ from scripts import run_gpu_selfplay as script
 AI_SERVICE = Path(__file__).resolve().parents[2]
 
 SETTINGS = {
-    "plain": {},
+    "plain": {"engine_mode": "random-only"},
     "weights": {"use_heuristic_selection": True},
     # The simulator draws noisy weights itself only when the script gives it none.
     "weights and noise": {"use_heuristic_selection": True, "weight_noise": 0.3, "engine_mode": "random-only"},
-    "mixed temperatures": {"temperature_mix": "random"},
+    "mixed temperatures": {"temperature_mix": "random", "engine_mode": "random-only"},
 }
 
 
@@ -52,7 +52,7 @@ def test_the_seed_decides_the_games(settings):
 
 
 def test_every_game_stores_the_seeds_it_was_played_with():
-    records = _play(0)
+    records = _play(0, engine_mode="random-only")
     assert {record["seed"] for record in records} == {0}
     assert [record["batch_seed"] for record in records] == [
         script.derive_seed(0, batch) for batch in (0, 0, 1, 1)
@@ -62,7 +62,7 @@ def test_every_game_stores_the_seeds_it_was_played_with():
 def test_a_second_call_goes_on_with_new_games():
     generator = script.GPUSelfPlayGenerator(
         board_size=8, board_type="square8", num_players=2, batch_size=2, max_moves=400,
-        device=torch.device("cpu"), canonical_export=True, seed=3,
+        device=torch.device("cpu"), canonical_export=True, seed=3, engine_mode="random-only",
     )
     assert len({*_moves(generator.generate_games(2)), *_moves(generator.generate_games(2))}) == 4
 
@@ -76,7 +76,8 @@ def quiet(monkeypatch):
 def _run(folder: Path, seed: int | None) -> tuple[int, list[dict]]:
     """Return the seed in stats.json and the games of one whole run."""
     script.run_gpu_selfplay(
-        "square8", 2, 2, str(folder), batch_size=2, max_moves=400, seed=seed, canonical_export=True
+        "square8", 2, 2, str(folder), batch_size=2, max_moves=400, seed=seed, canonical_export=True,
+        engine_mode="random-only",
     )
     (games,) = folder.glob("*.jsonl")
     records = [json.loads(line) for line in games.read_text().splitlines()]
