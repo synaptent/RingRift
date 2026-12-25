@@ -524,7 +524,9 @@ Evaluation games have a setting of their own, the next one.
 Let training, evaluation and tournaments start by themselves. Each program says once in its log that this is
 off and how to switch it on. Self-play has its own setting (`RINGRIFT_SELFPLAY_AUTOSTART`). While this one is off:
 
-- the P2P program starts no training, CMA-ES tuning, validation or tournament by itself
+- the P2P program starts no training, CMA-ES tuning, validation or tournament by itself. While the setting is on, its
+  data loop trains only on files that name their board, one number of players and an input version it can train. The
+  log says why it leaves out a file
 - the queue filler adds self-play only, and no training, tournament or parameter sweep
 - the master loop, the AI service with `RINGRIFT_ORCHESTRATION=true` and a new cluster leader leave out the
   programs listed in `app/config/training_autostart.py`. Two of them train nothing themselves:
