@@ -382,7 +382,8 @@ jobs:
         image: postgres:15
         env:
           POSTGRES_USER: ringrift
-          POSTGRES_PASSWORD: ringrift
+          # The server refuses sample passwords in production.
+          POSTGRES_PASSWORD: throwaway-${{ github.run_id }}-${{ github.run_attempt }}
           POSTGRES_DB: ringrift
         ports:
           - 5432:5432
@@ -424,6 +425,8 @@ jobs:
       # A build can pass while the image cannot start, for example when a compiled
       # package has no binary for the image's Node.js version.
       - name: Start the production image
+        env:
+          DB_PASSWORD: throwaway-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           docker run --rm ringrift:test node -e "
             const Database = require('better-sqlite3');
@@ -433,7 +436,7 @@ jobs:
           # Same steps as docker-compose.production.yml, with throwaway secrets.
           docker run -d --name app --network host \
             -e NODE_ENV=production -e PORT=3000 \
-            -e DATABASE_URL=postgresql://ringrift:ringrift@localhost:5432/ringrift \
+            -e DATABASE_URL="postgresql://ringrift:$DB_PASSWORD@localhost:5432/ringrift" \
             -e REDIS_URL=redis://localhost:6379 \
             -e AI_SERVICE_URL=http://localhost:8001 \
             -e JWT_SECRET="$(openssl rand -hex 32)" \
