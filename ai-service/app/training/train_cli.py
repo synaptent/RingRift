@@ -842,6 +842,10 @@ def main() -> None:
         except (RuntimeError, ValueError, ConnectionError) as e:
             # Dec 2025: Narrowed from broad Exception to expected error types
             logger.warning(f"[TrainCLI] Failed to enable pipeline auto-trigger: {e}")
+    else:
+        from app.coordination.event_router import TRAINING_EVENTS, listen_as
+
+        listen_as("training", TRAINING_EVENTS)
 
     # Load config file if provided (overrides individual arguments)
     if args.config:

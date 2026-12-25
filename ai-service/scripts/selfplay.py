@@ -206,6 +206,10 @@ def main():
         description="Unified Selfplay CLI - Generate training data via self-play"
     )
 
+    from app.coordination.event_router import SELFPLAY_EVENTS, listen_as
+
+    listen_as("selfplay", SELFPLAY_EVENTS)
+
     # Query ImprovementOptimizer for priority boost (December 2025)
     # When on a promotion streak, boost search budget for higher quality games
     priority_boost = 0.0

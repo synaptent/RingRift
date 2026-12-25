@@ -465,6 +465,19 @@ class CrossProcessEventQueue:
         conn.commit()
         return subscriber_id
 
+    def unsubscribe(self, subscriber_id: str) -> None:
+        """Remove a subscriber together with its acks."""
+        if self._readonly_mode:
+            return
+        conn = self._get_connection()
+        conn.execute('DELETE FROM subscribers WHERE subscriber_id = ?', (subscriber_id,))
+        conn.execute('DELETE FROM acks WHERE subscriber_id = ?', (subscriber_id,))
+        conn.commit()
+
+    def newest_event_id(self) -> int:
+        """Get the ID of the newest event, or 0 if there is none."""
+        return self._get_connection().execute('SELECT MAX(event_id) FROM events').fetchone()[0] or 0
+
     def poll(
         self,
         subscriber_id: str,
@@ -982,6 +995,7 @@ class CrossProcessEventPoller:
         db_path: Path | None = None,
         stable: bool = False,
         may_handle: Callable[[CrossProcessEvent], bool] | None = None,
+        one_run: bool = False,
     ):
         """Initialize the poller.
 
@@ -995,6 +1009,8 @@ class CrossProcessEventPoller:
             may_handle: Says whether there is a receiver for an event yet. If not, the
                     event is passed over without an ack, and later ones go on. It is
                     offered again after look_again() or at the next start.
+            one_run: The name belongs to this run alone. It starts at the newest event and
+                    is removed at stop(). After a crash, cleanup() removes it.
         """
         self.process_name = process_name
         self.event_types = event_types
@@ -1004,6 +1020,8 @@ class CrossProcessEventPoller:
         self._handlers: dict[str, list[Callable[[CrossProcessEvent], None]]] = {}
         self._global_handlers: list[Callable[[CrossProcessEvent], None]] = []
         self._may_handle = may_handle
+        self._one_run = one_run
+        self._first_event_id = 0
         self._look_again = threading.Event()
         self._running = False
         self._stop_event = threading.Event()
@@ -1039,6 +1057,8 @@ class CrossProcessEventPoller:
 
         self._running = True
         queue = get_event_queue(self.db_path)
+        if self._one_run:
+            self._first_event_id = queue.newest_event_id()
         self._subscriber_id = queue.subscribe(
             self.process_name, self.event_types, stable=self.stable
         )
@@ -1046,7 +1066,9 @@ class CrossProcessEventPoller:
         # Get the last acked event ID to resume from (for stable subscribers)
         # With may_handle, earlier events may still be waiting: look at all unacked ones.
         self._last_acked_event_id = (
-            0 if self._may_handle else queue.get_last_acked_event_id(self._subscriber_id)
+            self._first_event_id
+            if self._may_handle or self._one_run
+            else queue.get_last_acked_event_id(self._subscriber_id)
         )
         if self._last_acked_event_id > 0:
             logger.info(
@@ -1065,6 +1087,12 @@ class CrossProcessEventPoller:
         if self._thread:
             self._thread.join(timeout=timeout)
             self._thread = None
+        if self._one_run and self._subscriber_id:
+            try:
+                get_event_queue(self.db_path).unsubscribe(self._subscriber_id)
+                self._subscriber_id = None
+            except (OSError, sqlite3.Error) as e:
+                logger.warning(f"[CrossProcessPoller] {self._subscriber_id} stays until it expires: {e}")
 
     def health_check(self) -> "HealthCheckResult":
         """Check poller health for daemon monitoring.
@@ -1121,7 +1149,7 @@ class CrossProcessEventPoller:
         while self._running:
             if self._look_again.is_set():
                 self._look_again.clear()
-                last_event_id = 0  # poll() leaves out what is acked
+                last_event_id = self._first_event_id  # poll() leaves out what is acked
             passed_over = 0
             events = []
             try:

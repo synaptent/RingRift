@@ -50,7 +50,7 @@ import time
 import uuid
 import warnings
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -488,6 +488,7 @@ class UnifiedEventRouter:
         self._cp_poller: CrossProcessEventPoller | None = None
         self._receivers_ready = False
         self._reads_queue = False
+        self._own_event_types: frozenset[str] | None = None  # None = all types
         self._enable_cp_polling = enable_cross_process_polling
         self._poll_interval = poll_interval
 
@@ -541,10 +542,13 @@ class UnifiedEventRouter:
         The poller starts before the program has registered its receivers. Until
         receivers_ready(), an event without a receiver stays in the queue.
         """
+        event_type = normalize_event_type(event.event_type)
+        if self._own_event_types is not None and event_type not in self._own_event_types:
+            return False
         return (
             self._receivers_ready
             or bool(self._global_subscribers)
-            or bool(self._subscribers.get(normalize_event_type(event.event_type)))
+            or bool(self._subscribers.get(event_type))
         )
 
     def _start_reading(self) -> None:
@@ -573,6 +577,27 @@ class UnifiedEventRouter:
         poller, self._cp_poller = self._cp_poller, None
         if poller:
             poller.stop()
+
+    def listen_as(self, name: str, event_types: Iterable[str]) -> None:
+        """Read the queue under a name of this run's own, and only these event types.
+
+        The run gets the events sent from now on. It takes none away from the programs
+        that share the usual name, and none of theirs is delivered to it.
+        """
+        self.send_only()
+        self._own_event_types = frozenset(normalize_event_type(t) for t in event_types)
+        if not (HAS_CROSS_PROCESS and self._enable_cp_polling):
+            return
+        self._cp_poller = CrossProcessEventPoller(
+            process_name=name,
+            poll_interval=self._poll_interval,
+            may_handle=self._may_take,
+            one_run=True,
+        )
+        self._cp_poller.register_handler(None, self._on_cross_process_event)
+        if self._reads_queue:  # Receivers are registered already
+            self._reads_queue = False
+            self._start_reading()
 
     def receivers_ready(self) -> None:
         """Say that this program has registered all its receivers.
@@ -2022,6 +2047,25 @@ _router: UnifiedEventRouter | None = None
 _router_lock = threading.Lock()
 _router_runtime_loop: asyncio.AbstractEventLoop | None = None
 _send_only = False
+_own_name: tuple[str, tuple[str, ...]] | None = None
+
+# What a run of self-play or training may receive from other programs under its own name:
+# only what steers the run itself. Events that start work somewhere (training, promotion,
+# rollback, export, copying, more games) stay with the programs that share the usual name.
+SELFPLAY_EVENTS = (
+    "LOW_QUALITY_DATA_WARNING",
+    "QUALITY_SCORE_UPDATED",
+    "QUALITY_PENALTY_APPLIED",
+    "CURRICULUM_ADVANCED",
+    "HYPERPARAMETER_UPDATED",
+    "ADAPTIVE_PARAMS_CHANGED",
+    "SELFPLAY_RATE_CHANGED",
+    "EXPLORATION_BOOST",
+)
+TRAINING_EVENTS = (
+    "HYPERPARAMETER_UPDATED",
+    "ADAPTIVE_PARAMS_CHANGED",
+)
 
 
 def _capture_running_router_loop() -> None:
@@ -2056,6 +2100,8 @@ def get_router() -> UnifiedEventRouter:
             # unit tests.
             enable_cp_polling = os.environ.get("PYTEST_CURRENT_TEST") is None and not _send_only
             _router = UnifiedEventRouter(enable_cross_process_polling=enable_cp_polling)
+            if _own_name is not None:
+                _router.listen_as(*_own_name)
         return _router
 
 
@@ -2073,6 +2119,19 @@ def send_only() -> None:
         router.send_only()
 
 
+def listen_as(name: str, event_types: Iterable[str]) -> None:
+    """Say at the start of a run that it reads the queue under its own name.
+
+    See UnifiedEventRouter.listen_as() and the lists SELFPLAY_EVENTS and TRAINING_EVENTS.
+    """
+    global _own_name
+    with _router_lock:
+        _own_name = (name, tuple(event_types))
+        router = _router
+    if router is not None:
+        router.listen_as(*_own_name)
+
+
 def get_event_router() -> UnifiedEventRouter:
     """Backward-compatible alias for the global event router singleton."""
     return get_router()
@@ -2080,12 +2139,13 @@ def get_event_router() -> UnifiedEventRouter:
 
 def reset_router() -> None:
     """Reset the global router (for testing)."""
-    global _router, _router_runtime_loop, _send_only
+    global _own_name, _router, _router_runtime_loop, _send_only
     with _router_lock:
         if _router is not None:
             _router.stop()
             _router = None
         _send_only = False
+        _own_name = None
         _router_runtime_loop = None
 
 
@@ -2338,6 +2398,9 @@ __all__ = [  # noqa: RUF022
     "publish_sync",
     "reset_router",
     "send_only",
+    "SELFPLAY_EVENTS",
+    "TRAINING_EVENTS",
+    "listen_as",
     "subscribe",
     "unsubscribe",
     "validate_event_flow",
