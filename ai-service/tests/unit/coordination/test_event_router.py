@@ -816,6 +816,22 @@ class TestEventsAtProgramStart(QueueTests):
         start_router().subscribe("EVENT", received.append)
         self._wait_for(lambda: len(received) == 1)
 
+    def test_a_program_that_goes_on_without_some_receivers_gets_the_events_of_the_others(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        get_event_queue().publish("MISSING", {})
+        for number in range(3):
+            get_event_queue().publish("EVENT", {"number": number})
+        router, received = start_router(), []
+        router.hold_events()
+        router.subscribe("EVENT", lambda event: received.append(event.payload["number"]))
+        time.sleep(0.1)
+        assert not received
+
+        router.stop_holding_events()
+        self._wait_for(lambda: received == [0, 1, 2])
+        self._wait_for(lambda: self._unacked(router) == 1)  # MISSING waits on
+
     def test_a_program_can_say_send_only_before_its_router_exists(self, monkeypatch):
         monkeypatch.delenv("PYTEST_CURRENT_TEST")
         reset_router()

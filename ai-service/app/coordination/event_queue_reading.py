@@ -2,8 +2,8 @@
 
 QueueReadingMixin is part of UnifiedEventRouter. It decides which events from the queue
 are handed out, and when. send_only() is for short programs, listen_as() for runs of
-self-play and training. hold_waiting_events() and release_waiting_events() are for the
-start of a long-running program.
+self-play and training. hold_waiting_events(), release_waiting_events() and
+stop_holding_waiting_events() are for the start of a long-running program.
 """
 
 from __future__ import annotations
@@ -191,9 +191,18 @@ class QueueReadingMixin:
         For the very start of a program that is sure to call receivers_ready() at the
         end of its start. All its receivers then get the waiting events in order. If the
         start fails, receivers_ready() must not be called: the events stay in the queue.
+        If the program goes on without some of its receivers, call stop_holding_events().
         """
         if self._cp_poller and not self._receivers_ready:
             self._cp_poller.hold()
+
+    def stop_holding_events(self) -> None:
+        """Hand out the held events that have a receiver, although some receivers are missing.
+
+        The other events stay in the queue, unacked.
+        """
+        if self._cp_poller:
+            self._cp_poller.resume()
 
     def receivers_ready(self) -> None:
         """Say that this program has registered all its receivers.
@@ -246,6 +255,16 @@ def hold_waiting_events(program: str) -> None:
         get_router().hold_events()
     except (ImportError, RuntimeError, sqlite3.Error) as e:
         logger.warning(f"[{program}] Could not hold the events that wait in the queue: {e}")
+
+
+def stop_holding_waiting_events(program: str) -> None:
+    """Hand out the waiting events that have a receiver: the program goes on without the others."""
+    try:
+        from app.coordination.event_router import get_router
+
+        get_router().stop_holding_events()
+    except (ImportError, RuntimeError, sqlite3.Error) as e:
+        logger.warning(f"[{program}] Could not hand out the events that wait in the queue: {e}")
 
 
 def release_waiting_events(program: str) -> None:
