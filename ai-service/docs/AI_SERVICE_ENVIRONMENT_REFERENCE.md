@@ -869,6 +869,17 @@ Maximum concurrent syncs across cluster.
 
 Sync lock timeout in seconds.
 
+### `RINGRIFT_AUTO_ROLLBACK`
+
+| Property | Default | Description                      |
+| -------- | ------- | -------------------------------- |
+| Type     | `bool`  | Off (`1`, `true`, `yes` or `on`) |
+
+Lets programs return to an older network by themselves. While it is off, they propose or report
+the return and change nothing. A return that a person asks for or approves doesn't need it:
+`approve_pending_rollback()`, `model_registry_cli.py rollback`, `elo_reconciliation_cli.py rollback`,
+`POST /rollback/execute` and `POST /rollback/auto`.
+
 ### `RINGRIFT_S3_ENABLED`
 
 | Property | Default | Description                      |

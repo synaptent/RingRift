@@ -1616,9 +1616,9 @@ class P2POrchestrator(
             "details": result.details,
         }
 
-    async def _auto_rollback_check(self) -> list[dict[str, Any]]:
-        """Automatically check and execute rollbacks. Delegates to AnalyticsCacheManager."""
-        results = await self.analytics_cache_manager.auto_rollback_check()
+    async def _auto_rollback_check(self, *, asked_by_a_person: bool = False) -> list[dict[str, Any]]:
+        """Check and execute rollbacks. Delegates to AnalyticsCacheManager."""
+        results = await self.analytics_cache_manager.auto_rollback_check(asked_by_a_person=asked_by_a_person)
         return [
             {
                 "success": r.success,

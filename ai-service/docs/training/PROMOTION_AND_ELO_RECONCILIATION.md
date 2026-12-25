@@ -447,7 +447,8 @@ The `RollbackMonitor` provides automated rollback capabilities for promoted mode
 - Continuous monitoring of promoted model performance
 - Automatic detection of Elo regression or win rate drops
 - Configurable thresholds and consecutive check requirements
-- Automatic rollback to previous model when regression is confirmed
+- Automatic rollback to previous model when regression is confirmed, if `RINGRIFT_AUTO_ROLLBACK=true`.
+  Without it, `execute_rollback()` changes nothing unless a person asked for it (`auto_triggered=False`)
 
 ### Usage
 

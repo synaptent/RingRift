@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from app.config.rollback_switch import ROLLBACK_SWITCH
 from app.training.notification_config import (
     FilteredWebhookHook,
     PagerDutyNotificationHook,
@@ -35,6 +36,11 @@ from app.training.promotion_controller import (
     RollbackEvent,
     RollbackMonitor,
 )
+
+
+@pytest.fixture(autouse=True)
+def rollback_switch_on(monkeypatch):
+    monkeypatch.setenv(ROLLBACK_SWITCH, "true")
 
 
 class MockNotificationHook(NotificationHook):
