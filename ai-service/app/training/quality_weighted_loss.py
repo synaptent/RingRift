@@ -10,6 +10,7 @@ Key functions:
 - quality_weighted_policy_loss: Weight policy loss by MCTS visit fractions
 - ranking_loss_from_quality: Pairwise ranking for quality ordering
 - compute_quality_weights: Convert visit counts to normalized weights
+- policy_target_quality, quality_sample_weights: Weights by how sharp the policy targets are
 """
 
 from __future__ import annotations
@@ -135,6 +136,55 @@ def quality_weighted_value_loss(
         return weighted_loss.sum()
     else:
         return weighted_loss
+
+
+def policy_target_quality(policy_targets: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Rate each sample by how sharp its policy target is.
+
+    A sample without a policy target (all zeros) is only there for its value. By the formula it
+    would look like the sharpest target of all, so it isn't rated.
+
+    Args:
+        policy_targets: (B, A) target probabilities
+
+    Returns:
+        (B,) scores in [0, 1], relative to the rated samples of the batch (0 for the others), and
+        (B,) whether the sample is rated
+    """
+    entropy = -(policy_targets * (policy_targets + 1e-8).log()).sum(dim=1)
+    scores = 1.0 / (1.0 + entropy)  # Low entropy = high quality
+    rated = policy_targets.sum(dim=1) > 0
+    quality = torch.zeros_like(scores)
+    if rated.any():
+        known = scores[rated]
+        quality[rated] = (known - known.min()) / (known.max() - known.min() + 1e-8)
+    return quality, rated
+
+
+def quality_sample_weights(
+    quality: torch.Tensor,
+    rated: torch.Tensor,
+    *,
+    blend: float,
+    min_weight: float,
+) -> torch.Tensor:
+    """Turn the result of policy_target_quality into loss weights.
+
+    Args:
+        quality: (B,) scores in [0, 1]
+        rated: (B,) whether the sample is rated
+        blend: 0 = uniform weights, 1 = fully quality-weighted
+        min_weight: Smallest score that is used, to prevent zero-weight samples
+
+    Returns:
+        (B,) weights. Those of the rated samples have mean 1, and every other sample has weight 1.
+    """
+    weights = torch.ones_like(quality)
+    if rated.any():
+        known = torch.clamp(quality[rated], min=min_weight)
+        known = known / known.mean()
+        weights[rated] = blend * known + (1.0 - blend) * torch.ones_like(known)
+    return weights
 
 
 def ranking_loss_from_quality(
@@ -410,6 +460,8 @@ def create_quality_weighted_sampler(
 # Module exports
 __all__ = [
     "compute_quality_weights",
+    "policy_target_quality",
+    "quality_sample_weights",
     "quality_weighted_policy_loss",
     "quality_weighted_value_loss",
     "ranking_loss_from_quality",
