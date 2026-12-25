@@ -14,7 +14,8 @@ from app.ai.game_state_utils import (
     select_threat_opponent,
     victory_progress_for_player,
 )
-from app.models import BoardType, Position, RingStack
+from app.game_engine import GameEngine
+from app.models import BoardType, GamePhase, MarkerInfo, MoveType, Position, RingStack
 from app.rules.core import BOARD_CONFIGS
 from app.rules.mutable_state import MutableGameState
 from app.training.initial_state import create_initial_state
@@ -70,6 +71,40 @@ def test_full_progress_means_that_the_victory_check_gives_the_win(board, num_pla
 ])
 def test_threat_follows_the_goal_for_four_players(territory, eliminated, threat):
     assert select_threat_opponent(position(BoardType.SQUARE8, territory, eliminated), 1) == threat
+
+
+@pytest.mark.parametrize("held, rings", [(15, 28), (16, 29)])
+def test_spaces_collapsed_by_a_search_step_count(held, rings):
+    """Player 2 slides over an own marker, which collapses. The search's state doesn't
+    add that space to territory_spaces, but the victory check counts it."""
+    state = position(BoardType.SQUARE8, [0, 0, 0, 0], [0, 0, rings, 0])
+    state.board.stacks.clear()
+    state.board.collapsed_spaces = {f"{n % 8},{6 + n // 8}": 2 for n in range(held)}
+    state.players[1].territory_spaces = held
+    for x, y, owner, height in ((0, 0, 2, 2), (7, 3, 1, 1), (5, 4, 3, 1), (7, 0, 4, 1)):
+        space = Position(x=x, y=y)
+        state.board.stacks[space.to_key()] = RingStack(
+            position=space, rings=[owner] * height, stackHeight=height, capHeight=height, controllingPlayer=owner)
+    marker = Position(x=1, y=0)
+    state.board.markers[marker.to_key()] = MarkerInfo(player=2, position=marker, type="regular")
+    state.current_player, state.current_phase = 2, GamePhase.MOVEMENT
+    state.players[1].rings_in_hand = 0
+    move = next(
+        move for move in GameEngine.get_valid_moves(state, 2)
+        if move.type == MoveType.MOVE_STACK and move.to.to_key() == "2,0"
+    )
+    search = MutableGameState.from_immutable(state)
+    search.make_move(move)
+    for after in (GameEngine.apply_move(state, move, trace_mode=True), search, search.to_immutable()):
+        assert victory_progress_for_player(after, 2) == (held + 1) / 17
+        assert select_threat_opponent(after, 1) == 2
+
+
+def test_own_minimum_of_the_state_counts():
+    state = position(BoardType.SQUARE8, [0, 6, 0])
+    state.territory_victory_minimum = 8
+    for source in (state, MutableGameState.from_immutable(state)):
+        assert victory_progress_for_player(source, 2) == 6 / 8
 
 
 def test_goal_is_derived_when_the_state_lacks_it():

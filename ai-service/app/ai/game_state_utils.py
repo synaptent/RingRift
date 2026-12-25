@@ -101,18 +101,21 @@ def _get_player_counts(state: Any, player_number: int) -> tuple[int, int]:
     return 0, 0
 
 
-def _multiplayer_territory_goal(
+def _multiplayer_territory(
     state: Any,
     player_number: int,
     player_numbers: list[int],
     board_type: BoardType | None,
     threshold: int,
-) -> int:
-    """Spaces a player needs for a Territory win with 3 or 4 players (RR-CANON-R062-v2).
+) -> tuple[int, int]:
+    """Spaces a player holds and needs for a Territory win with 3 or 4 players (RR-CANON-R062-v2).
 
     The victory check asks for both: the minimum for this number of players, and
     more than all opponents together. The opponents' spaces are taken as they are
-    now. The minimum is found as in ``core.get_state_territory_victory_minimum``;
+    now. Spaces are counted on the board, as the victory check does: the search's
+    ``MutableGameState.make_move`` doesn't add every collapsed space to
+    ``territory_spaces``. Only a state without a board is measured by that field.
+    The minimum is found as in ``core.get_state_territory_victory_minimum``;
     ``threshold`` is the older goal of half the board.
     """
     minimum = getattr(
@@ -124,8 +127,16 @@ def _multiplayer_territory_goal(
         minimum = threshold
         if board_type is not None:
             minimum = min(threshold, get_territory_victory_minimum(board_type, len(player_numbers)))
-    opponents = sum(_get_player_counts(state, pid)[1] for pid in player_numbers if pid != player_number)
-    return max(minimum, opponents + 1)
+    collapsed = getattr(state, "collapsed_spaces", None)  # MutableGameState
+    if collapsed is None:
+        collapsed = getattr(getattr(state, "board", None), "collapsed_spaces", None)
+    if collapsed is None:
+        held = _get_player_counts(state, player_number)[1]
+        opponents = sum(_get_player_counts(state, pid)[1] for pid in player_numbers if pid != player_number)
+    else:
+        held = sum(owner == player_number for owner in collapsed.values())
+        opponents = len(collapsed) - held
+    return held, max(minimum, opponents + 1)
 
 
 def victory_progress_for_player(state: Any, player_number: int) -> float:
@@ -133,8 +144,8 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
 
     We treat "victory progress" as the maximum of:
       - ring-elimination progress (eliminated_rings / victory_threshold)
-      - territory-control progress (territory_spaces / spaces needed to win; with
-        3 or 4 players see _multiplayer_territory_goal)
+      - territory-control progress (spaces held / spaces needed to win; with 3 or 4
+        players see _multiplayer_territory)
       - LPS proximity (exclusive-action streak nearing 3 consecutive rounds)
 
     This is used for Paranoid-style multi-player reductions to pick the
@@ -183,7 +194,7 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
             territory_threshold = 1
 
     if num_players > 2:
-        territory_threshold = _multiplayer_territory_goal(
+        territory, territory_threshold = _multiplayer_territory(
             state, player_number, player_numbers, board_type, territory_threshold
         )
 
