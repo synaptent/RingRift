@@ -19,7 +19,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
 import { positionsEqual } from '../../shared/types/game';
 import { useSandbox } from '../contexts/SandboxContext';
@@ -58,6 +58,13 @@ export function useSandboxInteractions({
     useSandbox();
 
   const applyingPayment = useRef<PlayerChoice | null>(null);
+  const activeEngine = useRef(sandboxEngine);
+  useLayoutEffect(() => {
+    activeEngine.current = sandboxEngine;
+    return () => {
+      activeEngine.current = null;
+    };
+  }, [sandboxEngine]);
 
   // Invalid move feedback
   const {
@@ -175,9 +182,23 @@ export function useSandboxInteractions({
         validMoves.length === 1 && validMoves[0].type === 'no_placement_action';
 
       if (hasOnlyNoPlacementAction) {
-        // Auto-apply the no_placement_action move to advance the game
+        // A loaded game may still need the empty placement step. Keep the
+        // press for movement only if that step left the same person to play.
         void (async () => {
           await engine.applyCanonicalMove(validMoves[0]);
+          if (activeEngine.current !== engine) return;
+          const after = engine.getGameState();
+          if (
+            current?.ringsInHand === 0 &&
+            after.id === stateBefore.id &&
+            after.gameStatus === 'active' &&
+            after.currentPlayer === stateBefore.currentPlayer &&
+            after.currentPhase === 'movement' &&
+            after.moveHistory.length === stateBefore.moveHistory.length + 1 &&
+            after.moveHistory[after.moveHistory.length - 1]?.type === 'no_placement_action'
+          ) {
+            handleFirstClick(pos);
+          }
           bumpSandboxTurn();
           setSandboxStateVersion((v) => v + 1);
           maybeRunSandboxAiIfNeeded();

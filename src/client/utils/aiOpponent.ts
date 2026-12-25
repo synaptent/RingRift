@@ -2,19 +2,37 @@ import { matchingTier, readLevels } from './aiLevels';
 import type { BoardType, CreateGameRequest } from '../../shared/types/game';
 
 type Mode = 'service' | 'local_heuristic';
+type OpponentChoice = 'back' | 'retry' | 'local';
+
 /** Await an explicit choice without blocking the browser or starting a game clock. */
 export function chooseLocalAI(
   message: string,
   alternative: string,
   signal?: AbortSignal,
   allowNativeConfirm = true,
-  action = 'Play a weaker opponent'
+  action?: string
 ): Promise<boolean> {
-  if (signal?.aborted) return Promise.resolve(false);
+  return askOpponent(
+    message,
+    alternative,
+    signal,
+    allowNativeConfirm ? 'confirm' : 'dialog',
+    action
+  ).then((choice) => choice === 'local');
+}
+
+function askOpponent(
+  message: string,
+  alternative: string,
+  signal: AbortSignal | undefined,
+  prompt: 'confirm' | 'dialog' | 'retry',
+  action = 'Play a weaker opponent'
+): Promise<OpponentChoice> {
+  if (signal?.aborted) return Promise.resolve('back');
   const dialog = document.createElement('dialog');
-  if (!dialog.showModal && allowNativeConfirm) {
+  if (!dialog.showModal && prompt === 'confirm') {
     try {
-      return Promise.resolve(window.confirm(`${message} ${action}?`) === true);
+      return Promise.resolve(window.confirm(`${message} ${action}?`) === true ? 'local' : 'back');
     } catch {
       // Some browsers block native prompts. Keep both choices available in the page.
     }
@@ -29,10 +47,18 @@ export function chooseLocalAI(
   copy.textContent = message;
   copy.className = 'mb-4 text-base';
   dialog.append(title, copy);
-  for (const [value, label] of [
-    ['back', alternative],
-    ['local', action],
-  ]) {
+  const choices =
+    prompt === 'retry'
+      ? [
+          ['retry', 'Try again'],
+          ['local', action],
+          ['back', alternative],
+        ]
+      : [
+          ['back', alternative],
+          ['local', action],
+        ];
+  for (const [value, label] of choices) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = label;
@@ -43,20 +69,22 @@ export function chooseLocalAI(
   }
   return new Promise((resolve) => {
     let panel: HTMLElement = dialog;
-    const finish = (accepted: boolean) => {
+    const finish = (value: string) => {
       signal?.removeEventListener('abort', cancel);
       dialog.onclose = null;
       panel.remove();
-      resolve(!signal?.aborted && accepted);
+      if (signal?.aborted) return resolve('back');
+      if (prompt === 'retry' && value === 'retry') return resolve('retry');
+      resolve(value === 'local' ? 'local' : 'back');
     };
-    const cancel = () => finish(false);
+    const cancel = () => finish('back');
     signal?.addEventListener('abort', cancel, { once: true });
-    dialog.onclose = () => finish(dialog.returnValue === 'local');
+    dialog.onclose = () => finish(dialog.returnValue);
     for (const button of dialog.querySelectorAll('button')) {
       button.onclick = () => {
         if (!panel.isConnected) return;
         if (panel === dialog) dialog.close(button.value);
-        else finish(button.value === 'local');
+        else finish(button.value);
       };
     }
     if (dialog.showModal) {
@@ -96,59 +124,72 @@ export async function checkOpponents(
   if (signal?.aborted) return null;
   if (!levels.length) return 'service';
   const requested = [...new Set(levels)];
-  const checks = await Promise.all(
-    requested.map(async (level) => {
-      const controller = new AbortController();
-      const cancel = () => controller.abort();
-      const timer = setTimeout(cancel, 20000);
-      signal?.addEventListener('abort', cancel, { once: true });
-      try {
-        // Some readers can stay pending after abort, including while
-        // decoding the response body. Release setup on either cancellation.
-        const aborted = new Promise<null>((resolve) => {
-          controller.signal.addEventListener('abort', () => resolve(null), { once: true });
-        });
-        const data = await Promise.race([
-          readLevels(board, count, controller.signal, level),
-          aborted,
-        ]);
-        return (
-          !controller.signal.aborted &&
-          matchingTier(data, board, count, level)?.availability === 'available'
-        );
-      } catch {
-        return false;
-      } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', cancel);
-      }
-    })
-  );
-  if (signal?.aborted) return null;
-  const unavailable = requested.filter((_, i) => !checks[i]);
-  if (!unavailable.length) return 'service';
-  if (calibration)
-    throw new Error(
-      "That level can't play right now. This kind of game needs it at full strength."
-    );
-  // Setup selects one mode for the entire game. Count opponents, not
-  // distinct health checks, and include those whose level passed.
+  const probe = async (level: number) => {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const timer = setTimeout(cancel, 20000);
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      // Some readers can stay pending after abort, including while
+      // decoding the response body. Release setup on either cancellation.
+      const aborted = new Promise<null>((resolve) => {
+        controller.signal.addEventListener('abort', () => resolve(null), { once: true });
+      });
+      const data = await Promise.race([
+        readLevels(board, count, controller.signal, level),
+        aborted,
+      ]);
+      if (controller.signal.aborted) return 'unreachable';
+      return matchingTier(data, board, count, level)?.availability === 'available'
+        ? 'available'
+        : 'unavailable';
+    } catch {
+      return 'unreachable';
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+    }
+  };
   const multiple = levels.length > 1;
-  const players =
-    levels.length === 2 ? 'Both computer players' : `All ${levels.length} computer players`;
-  const scope =
-    unavailable.length < requested.length ? ', even those whose levels are available' : '';
-  const offer = multiple
-    ? `${players} will switch to simpler play for this game${scope}. They will play without a trained model and may be weaker.`
-    : 'You can play against a much simpler opponent instead.';
-  const accepted = await chooseLocalAI(
-    `Level ${unavailable.join(' and level ')} can't play on this board right now. ` + offer,
-    'Back to setup',
-    signal,
-    true,
-    multiple ? 'Switch all computer players' : undefined
-  );
-  return accepted ? 'local_heuristic' : null;
+  // The check also fails while only the service for the computer players is
+  // down, so a lost connection is just one possible reason.
+  const unchecked = `Couldn't check whether the computer ${multiple ? 'players' : 'player'} can play right now. Try again in a moment. If that doesn't help, check your connection.`;
+  // Recheck all requested levels only when the player explicitly asks to retry.
+  while (!signal?.aborted) {
+    const checks = await Promise.all(requested.map(probe));
+    if (signal?.aborted) return null;
+    const unavailable = requested.filter((_, i) => checks[i] === 'unavailable');
+    const unreachable = checks.includes('unreachable');
+    if (!unavailable.length && !unreachable) return 'service';
+    if (calibration) {
+      throw new Error(
+        unreachable
+          ? unchecked + ' This kind of game needs the chosen level at full strength.'
+          : "That level can't play right now. This kind of game needs it at full strength."
+      );
+    }
+    // Setup selects one mode for the entire game. Count opponents, not
+    // distinct health checks, and include those whose level passed.
+    const players =
+      levels.length === 2 ? 'both computer players' : `all ${levels.length} computer players`;
+    const scope = checks.includes('available') ? ', even those whose levels are available' : '';
+    const offer = multiple
+      ? `You can switch ${players} to simpler play for this game${scope}. They would play without a trained model and might be weaker.`
+      : 'You can play against a much simpler opponent instead.';
+    const message = unreachable
+      ? unchecked + ' '
+      : `Level ${unavailable.join(' and level ')} can't play on this board right now. `;
+    const choice = await askOpponent(
+      message + offer,
+      'Back to setup',
+      signal,
+      unreachable ? 'retry' : 'confirm',
+      multiple ? 'Switch all computer players' : undefined
+    );
+    if (signal?.aborted || choice === 'back') return null;
+    if (choice === 'local') return 'local_heuristic';
+  }
+  return null;
 }
 
 export async function prepareAIRequest(
