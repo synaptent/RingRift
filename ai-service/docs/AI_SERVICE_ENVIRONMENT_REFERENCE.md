@@ -472,11 +472,17 @@ Enable selfplay on this node.
 
 ### `RINGRIFT_SELFPLAY_AUTOSTART`
 
-| Property | Default   | Description                      |
-| -------- | --------- | -------------------------------- |
-| Type     | `boolean` | `false`: a node starts none alone |
+| Property | Default   | Description |
+| -------- | --------- | ----------- |
+| Type     | `boolean` | `false`     |
 
-Let a P2P node start self-play for itself when no leader gives it work.
+Let self-play start by itself. While it is off, no loop, daemon or queue worker starts
+self-play: not the P2P program (leader or worker), the master loop, the idle resource
+daemon, the cluster watchdog, the utilization optimizer or the node resilience service.
+Queued self-play jobs stay in the queue. Set it on every computer that runs one of them.
+
+Requests by hand (`POST /selfplay/start`, `POST /start_job`) and self-play scripts that you
+start yourself don't need it.
 
 ### `RINGRIFT_RECORD_SELFPLAY_GAMES`
 

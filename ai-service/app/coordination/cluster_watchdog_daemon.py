@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.config.selfplay_autostart import may_autostart_selfplay
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.protocols import CoordinatorStatus
 from app.coordination.event_utils import make_config_key
@@ -313,6 +314,8 @@ class ClusterWatchdogDaemon(HandlerBase):
                 if n.gpu_utilization < self.config.min_gpu_utilization
             ]
             stats.nodes_idle = len(idle_nodes)
+            if idle_nodes and not may_autostart_selfplay("The cluster watchdog"):
+                idle_nodes = []
 
             # Step 4: Activate idle nodes (up to max per cycle)
             activated = 0

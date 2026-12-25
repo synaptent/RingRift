@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal
+from app.config.selfplay_autostart import may_autostart_selfplay
 from app.core.async_context import safe_create_task
 from scripts.p2p.config.selfplay_job_configs import (
     coerce_config_to_profile,
@@ -35,9 +36,6 @@ if TYPE_CHECKING:
     from scripts.p2p_orchestrator import P2POrchestrator
 
 logger = logging.getLogger(__name__)
-
-# Off by default: a computer that starts self-play for itself, without the leader
-AUTOSTART_VARIABLE = "RINGRIFT_SELFPLAY_AUTOSTART"
 
 # The job type says which hardware to use. The engine mode says who plays.
 SELFPLAY_JOB_TYPES = ("selfplay", "cpu_selfplay", "gpu_selfplay", "hybrid_selfplay", "gumbel_selfplay")
@@ -987,6 +985,9 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         except ImportError:
             pass  # Fallback: no filtering if helper unavailable
 
+        if not may_autostart_selfplay("The leader's job distribution"):
+            return
+
         for node in healthy_nodes:
             load_score = node.get_load_score()
             if load_score >= LOAD_MAX_FOR_NEW_JOBS:
@@ -1326,8 +1327,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
         # Start jobs if below target
         if current_jobs < target_selfplay:
-            if os.environ.get(AUTOSTART_VARIABLE, "").lower() not in ("true", "1", "yes"):
-                logger.info(f"LOCAL: Not starting self-play: {AUTOSTART_VARIABLE} is off")
+            if not may_autostart_selfplay("Local job management"):
                 return 0
             needed = min(target_selfplay - current_jobs, 3)  # Max 3 per cycle
             logger.info(f"LOCAL: Starting {needed} selfplay job(s) ({current_jobs}/{target_selfplay})")

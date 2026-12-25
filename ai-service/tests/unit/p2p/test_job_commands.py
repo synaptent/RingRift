@@ -22,6 +22,12 @@ from scripts.p2p.managers.selfplay_scheduler import SelfplayScheduler
 from scripts.p2p.selfplay_pauses import selfplay_pauses
 from scripts.p2p.work_executors.selfplay_executor import execute_selfplay_work
 
+
+@pytest.fixture(autouse=True)
+def _autostart(monkeypatch):
+    """These tests are about how self-play starts by itself, which is off by default."""
+    monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", "true")
+
 JOB = {"board_type": "hex8", "num_players": 3, "num_games": 5}
 
 

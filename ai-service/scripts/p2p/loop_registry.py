@@ -983,6 +983,7 @@ def _register_worker_pull(
             Feb 2026: Prevents coordinator from claiming selfplay/training work
             that it will then skip, wasting queue slots for GPU nodes.
             """
+            from app.config.selfplay_autostart import may_autostart_selfplay
             from scripts.p2p.managers.work_discovery_manager import (
                 _is_selfplay_enabled_for_node,
                 _is_training_enabled_for_node,
@@ -991,7 +992,9 @@ def _register_worker_pull(
             all_types = ["selfplay", "training", "gpu_cmaes", "tournament", "gauntlet"]
             allowed = []
             for work_type in all_types:
-                if work_type == "selfplay" and not _is_selfplay_enabled_for_node():
+                if work_type == "selfplay" and not (
+                    _is_selfplay_enabled_for_node() and may_autostart_selfplay("The work queue")
+                ):
                     continue
                 if work_type in ("training", "gpu_cmaes") and not _is_training_enabled_for_node():
                     continue
