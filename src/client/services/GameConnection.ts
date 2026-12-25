@@ -2,6 +2,7 @@ import { io, Socket } from 'socket.io-client';
 import { bindSocketSession, ServerUnreachableError } from './socketSession';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 import type {
+  ClientToServerEvents,
   GameStateUpdateMessage,
   GameOverMessage,
   ChatMessageServerPayload,
@@ -80,6 +81,25 @@ function hasGameEnding(data: GameOverMessage['data'], knownSeats?: number): bool
   const { winner } = gameResult;
   const seatCount = gameState?.players.length ?? knownSeats ?? 4;
   return winner === undefined || (Number.isInteger(winner) && winner >= 1 && winner <= seatCount);
+}
+
+// On wake, Socket.IO can detect a ping timeout inside emit() while
+// connected is still true. Remove only our own newly buffered action.
+// A volatile emit would also drop healthy sends on a busy transport.
+function emitNow<Event extends keyof ClientToServerEvents>(
+  socket: Socket,
+  event: Event,
+  payload: Parameters<ClientToServerEvents[Event]>[0]
+): boolean {
+  const queue = socket.sendBuffer;
+  const index = queue?.length;
+  socket.emit(event, payload);
+  const data: unknown = queue?.[index]?.data;
+  if (Array.isArray(data) && data[0] === event && data[1] === payload) {
+    queue.splice(index, 1);
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -351,7 +371,7 @@ export class SocketGameConnection implements GameConnection {
     // The same endpoints can identify several different payments or windows.
     // Let the host re-enumerate the selected recovery in the current position.
     if (move.type === 'recovery_slide' && move.id) {
-      this.socket.emit('player_move_by_id', { gameId: this._gameId, moveId: move.id });
+      emitNow(this.socket, 'player_move_by_id', { gameId: this._gameId, moveId: move.id });
       return;
     }
 
@@ -376,7 +396,7 @@ export class SocketGameConnection implements GameConnection {
       },
     };
 
-    this.socket.emit('player_move', payload);
+    emitNow(this.socket, 'player_move', payload);
   }
 
   submitMoveById(moveId: string): void {
@@ -390,7 +410,7 @@ export class SocketGameConnection implements GameConnection {
       moveId,
     };
 
-    this.socket.emit('player_move_by_id', payload);
+    emitNow(this.socket, 'player_move_by_id', payload);
   }
 
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): void {
@@ -411,12 +431,12 @@ export class SocketGameConnection implements GameConnection {
       selectedOption,
     };
 
-    this.socket.emit('player_choice_response', response);
+    emitNow(this.socket, 'player_choice_response', response);
   }
 
   respondToAIFallback(offerId: string, action: 'local' | 'retry'): void {
     if (this.socket?.connected && this._gameId) {
-      this.socket.emit('ai_fallback_response', { gameId: this._gameId, offerId, action });
+      emitNow(this.socket, 'ai_fallback_response', { gameId: this._gameId, offerId, action });
     }
   }
 
@@ -431,8 +451,7 @@ export class SocketGameConnection implements GameConnection {
       text,
     } as ChatMessagePayload;
 
-    this.socket.emit('chat_message', payload);
-    return true;
+    return emitNow(this.socket, 'chat_message', payload);
   }
 
   requestRematch(): void {
@@ -445,7 +464,7 @@ export class SocketGameConnection implements GameConnection {
       gameId: this._gameId,
     };
 
-    this.socket.emit('rematch_request', payload);
+    emitNow(this.socket, 'rematch_request', payload);
   }
 
   respondToRematch(requestId: string, accept: boolean): void {
@@ -459,6 +478,6 @@ export class SocketGameConnection implements GameConnection {
       accept,
     };
 
-    this.socket.emit('rematch_respond', payload);
+    emitNow(this.socket, 'rematch_respond', payload);
   }
 }

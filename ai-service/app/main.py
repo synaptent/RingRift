@@ -22,11 +22,11 @@ from datetime import datetime, timezone
 from numbers import Real
 from pathlib import Path
 from collections.abc import Coroutine
-from typing import Any, TypedDict, TypeVar
+from typing import Annotated, Any, TypedDict, TypeVar
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_validator
 
 try:
     from typing import Self  # Python 3.11+
@@ -76,7 +76,7 @@ from .ai.finished_trees import release_player
 from .ai.inference_evidence import SearchEvidence, observe_search
 from .ai.move_capacity import MoveBusy, MoveCapacity, MoveSlot
 from .ai.turn_budget import selection_deadline
-from .ai.turn_clock import TurnClock
+from .ai.turn_clock import TurnClock, readable_steps
 from .ai.heuristic_ai import HeuristicAI
 from .ai.heuristic_weights import HEURISTIC_WEIGHT_PROFILES, load_trained_profiles_if_available
 from .ai.random_ai import RandomAI
@@ -573,6 +573,11 @@ class MoveRequest(BaseModel):
         ),
     )
 
+    turn_steps_ms: Annotated[dict[int, int] | None, BeforeValidator(readable_steps)] = Field(
+        None,
+        description="turn_steps_ms of the last answer for this game and player, unchanged (app/ai/turn_clock.py)",
+    )
+
     @model_validator(mode="after")
     def validate_player_number(self) -> Self:
         """Ensure player_number is valid for the given game_state."""
@@ -735,6 +740,8 @@ class MoveResponse(BaseModel):
     # could not use. The move is still this level's own; null when it was loaded
     # or not wanted.
     optional_network_missing: str | None = None
+    # At a level with a limit for the whole turn: what its steps have used. Send it with the next request.
+    turn_steps_ms: dict[int, int] | None = None
     # C2: echoes the persona that actually served this move, or null when
     # no persona was requested / the personas feature flag is off.
     persona_id: str | None = None
@@ -1929,9 +1936,10 @@ async def _get_ai_move(
             step, most_ms = nullcontext(), think_time_ms
             if ladder_config is not None and ladder_config.turn_limit:
                 seat = (request.game_state, request.player_number)
-                step_ms = _turn_clock.allowance(*seat, think_time_ms, ladder_config.turn_limit)
+                sent = request.turn_steps_ms
+                step_ms = _turn_clock.allowance(*seat, think_time_ms, ladder_config.turn_limit, sent)
                 choose = partial(turn_guard.select_move, ai, step_ms=step_ms)
-                step, most_ms = _turn_clock.step(*seat), turn_guard.most_ms(step_ms, think_time_ms)
+                step, most_ms = _turn_clock.step(*seat, sent), turn_guard.most_ms(step_ms, think_time_ms)
             try:
                 # Give the search a chance to finish its best complete round
                 # before the hard HTTP timeout cancels the native worker.
@@ -2151,6 +2159,11 @@ async def _get_ai_move(
             use_neural_net=effective_use_neural_net,
             fallback_reason=fallback_reason,
             optional_network_missing=getattr(ai, "optional_network_missing", None),
+            turn_steps_ms=(
+                _turn_clock.used(request.game_state, request.player_number)
+                if ladder_config is not None and ladder_config.turn_limit
+                else None
+            ),
             nn_model_id=model_id,
             nn_checkpoint=nn_checkpoint if effective_use_neural_net else None,
             nnue_checkpoint=nnue_checkpoint if effective_use_neural_net else None,
