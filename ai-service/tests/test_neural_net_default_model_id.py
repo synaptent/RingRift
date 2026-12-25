@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -448,6 +449,65 @@ def test_ignore_random_cnn_after_an_offline_load_error(replaceable_model, monkey
     assert offline.loaded_checkpoint_sha256 is None
     with pytest.raises(RuntimeError, match="injected incompatible"):
         load()
+
+
+def _wrong_output(name, model, state, metadata):
+    """Make the file's layer give one value more than the model's."""
+    if not hasattr(model, name):  # Only v3 networks have rank_dist_fc2
+        setattr(model, name, torch.nn.Linear(2, 4))
+        state[f"{name}.weight"] = torch.zeros(4, 2)
+    weight = state[f"{name}.weight"]
+    state[f"{name}.weight"] = torch.zeros(weight.shape[0] + 1, *weight.shape[1:])
+
+
+def _wrong_input(name, model, state, metadata):
+    weight = state[f"{name}.weight"]
+    state[f"{name}.weight"] = torch.zeros(weight.shape[0], weight.shape[1] + 1, *weight.shape[2:])
+
+
+def _wrong_globals(model, state, metadata):
+    metadata.global_features = 7
+
+
+@pytest.mark.parametrize(("spoil", "reason"), [
+    (_wrong_globals, "global_features"),
+    (partial(_wrong_input, "value_fc1"), "value_fc1"),
+    (partial(_wrong_output, "value_fc2"), "value_fc2"),
+    (partial(_wrong_output, "rank_dist_fc2"), "rank_dist_fc2"),
+    (partial(_wrong_input, "conv1"), "conv1"),
+], ids=["globals", "value input", "value output", "ranks", "channels"])
+def test_a_file_that_does_not_fit_is_never_taken_as_loaded(replaceable_model, monkeypatch, spoil, reason):
+    path, _, load = replaceable_model
+    model = RingRiftCNN_v2(
+        board_size=8, in_channels=14, global_features=20,
+        num_res_blocks=2, num_filters=24, history_length=3, policy_size=123,
+    )
+    torch.nn.init.ones_(model.conv1.weight)
+    manager = ModelVersionManager()
+    manager.save_checkpoint(model, manager.create_metadata(model), str(path))
+    rebuild = NeuralNetAI._maybe_rebuild_model_to_match_checkpoint
+
+    def spoiled(self, state, metadata):
+        result = rebuild(self, state, metadata)
+        spoil(self.model, state, metadata)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NeuralNetAI, "_maybe_rebuild_model_to_match_checkpoint", spoiled)
+        offline = load(fresh=True)
+        assert (offline.loaded_checkpoint_path, offline.loaded_checkpoint_sha256) == (None, None)
+        assert not torch.all(offline.model.conv1.weight == 1)
+        assert not offline.model.training
+        # The random network must not wait in the cache for a load that forbids it
+        assert not neural_net_mod._MODEL_CACHE
+        with pytest.raises(RuntimeError, match=reason):
+            load()
+
+    # The same file, when it fits, is loaded whether or not fresh weights are allowed
+    for fresh in (True, False):
+        good = load(fresh=fresh)
+        assert good.loaded_checkpoint_sha256 == checkpoint_digest(path)
+        assert torch.all(good.model.conv1.weight == 1)
 
 
 def test_cnn_replaced_during_load_cannot_enter_cache(replaceable_model, monkeypatch):
