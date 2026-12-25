@@ -6,19 +6,24 @@ These tests verify that when replaying the same recorded game:
 2. Phase transitions match
 3. Player progression matches
 
-Uses the game_history_entries table which contains pre-recorded state hashes
-from the Python engine, and compares them against TypeScript replay output.
+Both engines replay the stored moves from the stored first position. Nothing else
+is needed from the database, so it doesn't matter how the game was stored.
 """
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import NamedTuple
 
 import pytest
 
 from app.db import GameReplayDB
+from app.models import BoardType
+from scripts import generate_gumbel_selfplay as gumbel
+from scripts.check_ts_python_replay_parity import replay_python_post_move_summaries
+from tests.integration.test_gumbel_game_records import play
 
 
 class ReplayStep(NamedTuple):
@@ -32,49 +37,20 @@ class ReplayStep(NamedTuple):
 
 
 def get_recorded_game_steps(db_path: str, game_id: str) -> list[ReplayStep]:
-    """Get the recorded Python replay steps from the database."""
+    """Replay the recorded moves in Python and return what follows each one."""
     db = GameReplayDB(db_path)
-
-    # Get moves with their post-move state from history entries
-    with db._get_conn() as conn:
-        # Get move details
-        moves = conn.execute("""
-            SELECT gm.move_number, gm.move_type, gm.player
-            FROM game_moves gm
-            WHERE gm.game_id = ?
-            ORDER BY gm.move_number
-        """, (game_id,)).fetchall()
-
-        # Get history entries for state after each move
-        history = {
-            row[0]: row[1:]
-            for row in conn.execute("""
-                SELECT move_number, phase_after, state_hash_after
-                FROM game_history_entries
-                WHERE game_id = ?
-            """, (game_id,)).fetchall()
-        }
-
-    steps = []
-    for move_num, move_type, move_player in moves:
-        if move_num in history:
-            phase_after, state_hash = history[move_num]
-        else:
-            phase_after = None
-            state_hash = None
-
-        # For player_after, we'd need to look at the next move or use the state
-        # For now, we'll skip this and focus on phase/hash comparison
-        steps.append(ReplayStep(
-            move_number=move_num,
-            move_type=move_type,
-            move_player=move_player,
-            phase_after=phase_after or "",
-            player_after=0,  # Not easily available without state
-            state_hash=state_hash,
-        ))
-
-    return steps
+    after = replay_python_post_move_summaries(db, game_id)
+    return [
+        ReplayStep(
+            move_number=index,
+            move_type=move.type.value,
+            move_player=move.player,
+            phase_after=after[index].current_phase,
+            player_after=after[index].current_player,
+            state_hash=after[index].state_hash,
+        )
+        for index, move in enumerate(db.get_moves(game_id))
+    ]
 
 
 def run_ts_replay(db_path: str, game_id: str) -> list[dict] | None:
@@ -94,7 +70,7 @@ def run_ts_replay(db_path: str, game_id: str) -> list[dict] | None:
             ],
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=120,
             cwd=str(Path(__file__).parent.parent.parent.parent),
             env={
                 "TS_NODE_PROJECT": "tsconfig.server.json",
@@ -106,18 +82,19 @@ def run_ts_replay(db_path: str, game_id: str) -> list[dict] | None:
             print(f"TS replay failed: {result.stderr}")
             return None
 
-        # Parse JSON lines output
-        steps = []
+        # Parse JSON lines output. The last move is reported twice, the second time
+        # with the result of the game, so the last report of each move counts.
+        steps = {}
         for line in result.stdout.strip().split("\n"):
             if line:
                 try:
                     data = json.loads(line)
                     if data.get("kind") == "ts-replay-step":
-                        steps.append(data)
+                        steps[data["k"]] = data
                 except json.JSONDecodeError:
                     continue
 
-        return steps
+        return [steps[k] for k in sorted(steps)]
 
     except subprocess.TimeoutExpired:
         print("TS replay timed out")
@@ -131,7 +108,7 @@ def compare_replays(
     py_steps: list[ReplayStep],
     ts_steps: list[dict],
 ) -> dict[str, list[dict]]:
-    """Compare Python and TypeScript replay outputs."""
+    """Compare Python and TypeScript replay outputs. A missing value counts as a divergence."""
     divergences = []
 
     min_len = min(len(py_steps), len(ts_steps))
@@ -141,11 +118,10 @@ def compare_replays(
         ts = ts_steps[i]
 
         ts_phase = ts.get("summary", {}).get("currentPhase", "")
-        ts.get("summary", {}).get("currentPlayer", 0)
         ts_hash = ts.get("summary", {}).get("stateHash", "")
 
         # Check phase mismatch
-        if py.phase_after and ts_phase and py.phase_after != ts_phase:
+        if not py.phase_after or py.phase_after != ts_phase:
             divergences.append({
                 "move": i,
                 "type": "phase_mismatch",
@@ -154,12 +130,12 @@ def compare_replays(
             })
 
         # Check hash mismatch
-        if py.state_hash and ts_hash and py.state_hash != ts_hash:
+        if not py.state_hash or py.state_hash != ts_hash:
             divergences.append({
                 "move": i,
                 "type": "hash_mismatch",
-                "py_hash": py.state_hash[:16],
-                "ts_hash": ts_hash[:16] if len(ts_hash) >= 16 else ts_hash,
+                "py_hash": py.state_hash,
+                "ts_hash": ts_hash,
             })
 
     # Check length mismatch
@@ -309,17 +285,9 @@ class TestDifferentialReplay:
         # Build Python and TS step sequences.
         py_steps = get_recorded_game_steps(str(db_path), game_id)
         assert py_steps, "Golden game should have at least one recorded step"
-        assert all(step.phase_after for step in py_steps), (
-            "The golden game was stored without its history entries, so there is nothing to compare"
-        )
 
         ts_steps = run_ts_replay(str(db_path), game_id)
-        if ts_steps is None:
-            pytest.skip(
-                "TypeScript replay unavailable or failed for "
-                f"db={db_path} game_id={game_id}; skipping strict parity.",
-            )
-        assert ts_steps, "TS replay produced no steps for golden game"
+        assert ts_steps, f"The TypeScript replay of {game_id} in {db_path} failed, see its output above"
 
         comparison = compare_replays(py_steps, ts_steps)
         divergences = comparison.get("divergences", [])
@@ -331,6 +299,32 @@ class TestDifferentialReplay:
         )
         assert comparison["py_move_count"] > 0
         assert comparison["ts_move_count"] > 0
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.skipif(shutil.which("npx") is None, reason="Node isn't installed")
+def test_a_game_stored_without_its_positions_replays_the_same_in_typescript(tmp_path, monkeypatch):
+    monkeypatch.setattr(gumbel, "STALEMATE_THRESHOLD", 10_000)
+    result = play(BoardType.SQUARE8)
+    path = str(tmp_path / "games.db")
+    db = GameReplayDB(path)
+    gumbel.save_game_to_db(result, db)
+    assert db.get_history_entry(result.game_id, 0) is None
+
+    py_steps, ts_steps = get_recorded_game_steps(path, result.game_id), run_ts_replay(path, result.game_id)
+    assert ts_steps, "The TypeScript replay failed, see its output above"
+    assert len(py_steps) == result.num_moves
+    assert compare_replays(py_steps, ts_steps)["divergences"] == []
+
+
+def test_a_step_with_nothing_to_compare_is_a_divergence():
+    step = ReplayStep(0, "place_ring", 1, "movement", 1, "abc")
+    ts_step = {"summary": {"currentPhase": "movement", "stateHash": "abc"}}
+    empty = step._replace(phase_after="", state_hash=None)
+    assert compare_replays([step], [ts_step])["divergences"] == []
+    assert len(compare_replays([step], [{}])["divergences"]) == 2
+    assert len(compare_replays([empty], [ts_step])["divergences"]) == 2
+    assert len(compare_replays([step], [])["divergences"]) == 1
 
 
 if __name__ == "__main__":
