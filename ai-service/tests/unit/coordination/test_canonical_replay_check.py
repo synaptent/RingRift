@@ -8,11 +8,12 @@ import random
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from app.coordination import canonical_replay_check, pulled_databases
+from app.coordination import canonical_replay_check, canonical_schema, pulled_databases
 from app.coordination.canonical_replay_check import ReplayRound, failing_files, warn_about_failing_files
 from app.coordination.canonical_schema import ensure_canonical_schema
 from app.coordination.cluster_consolidation_daemon import (
@@ -390,8 +391,10 @@ def test_waiting_games_of_a_kept_copy_are_tried_again_without_end(tmp_path, game
     assert not kept.exists()
 
 
-def test_copies_with_failing_games_do_not_stop_the_pull(tmp_path, game):
+def test_copies_with_failing_games_do_not_stop_the_pull(tmp_path, game, monkeypatch):
     """A node that starts a new file each time. Each file has one good and one failing game."""
+    disk = SimpleNamespace(total=100, free=50)
+    monkeypatch.setattr(pulled_databases.shutil, "disk_usage", lambda path: disk)
     daemon = _Daemon()
     games_dir = tmp_path / "data" / "games"
     for number in range(6):
@@ -406,8 +409,15 @@ def test_copies_with_failing_games_do_not_stop_the_pull(tmp_path, game):
     assert sorted(_marks(games_dir / CANONICAL)) == [f"good{number}" for number in range(6)]
     assert len(list(games_dir.glob("pulled/**/*.db"))) == 6  # Each still holds its failing game
 
-    # A copy that lacks more than failing games counts as before
+    # On a nearly full disk these copies count as well
     kept = games_dir / "pulled" / "node-a" / "selfplay_hex8_2p.db"
+    pulled_databases.check_kept(kept)
+    disk.free = 5
+    with pytest.raises(pulled_databases.PulledDatabaseError, match="5 older copies"):
+        pulled_databases.check_kept(kept)
+    disk.free = 50
+
+    # A copy that lacks more than failing games counts as before
     for copy in kept.parent.glob("older-*/*.db"):
         _sql(copy, "INSERT INTO game_moves (game_id, move_number, turn_number, player, phase, move_type, move_json) "
                    "VALUES ('lost', 1, 1, 1, 'x', 'x', '{}')")
@@ -462,6 +472,29 @@ def test_a_round_with_a_file_that_cannot_be_read_is_not_complete(tmp_path, game,
     stats = run()
     assert (stats.files_with_errors, stats.complete) == (0, True)
     assert good.exists()
+
+
+def test_a_damaged_file_is_only_read_completely_once(tmp_path, canonical, game, monkeypatch):
+    """Otherwise it could use up the time of every round, before any other file gets some."""
+    ensure_canonical_schema(canonical)
+    source = _make(tmp_path / "in" / "a.db", game, "a")
+    looks = []
+    answers = [sqlite3.OperationalError("database is locked"), sqlite3.DatabaseError("damaged"), None]
+
+    def refuse_damaged(conn, path):
+        looks.append(path)
+        if error := answers[len(looks) - 1]:
+            raise error
+
+    monkeypatch.setattr(canonical_schema, "refuse_damaged", refuse_damaged)
+    for error, seen in (("locked", 1), ("damaged", 2), ("damaged", 2)):
+        replay = ReplayRound(canonical)
+        with pytest.raises(sqlite3.DatabaseError, match=error):
+            replay.check(source, ["a"])
+        assert (len(looks), replay.files_with_errors) == (seen, {source})
+    _sql(source, "CREATE TABLE changed (x)")
+    assert list(ReplayRound(canonical).check(source, ["a"]).passed) == ["a"]
+    assert len(looks) == 3
 
 
 def test_a_round_does_not_read_on_when_its_time_is_up(tmp_path, canonical, game, monkeypatch):

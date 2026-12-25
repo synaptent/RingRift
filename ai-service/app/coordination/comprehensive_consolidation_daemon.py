@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import sqlite3
 import time
 from collections.abc import Collection
@@ -545,6 +546,7 @@ class ComprehensiveConsolidationDaemon(HandlerBase):
             and cannot_be_read(db.path)
         ]
 
+        random.shuffle(sources)  # So that a file that takes up the time of a round isn't always first
         return sources
 
     def _get_canonical_db_path(self, board_type: str, num_players: int) -> Path:
