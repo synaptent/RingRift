@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -108,8 +110,11 @@ def test_a_result_counts_while_the_job_waits_for_another_node(queue, tmp_path, c
     assert queue.complete_work("job", {"node_id": "a", "games": 1})
     assert not queue.complete_work("job", {"node_id": "a", "games": 2})
     assert queue.claim_work("b") is None
-    for state in (queue, make_queue(tmp_path)):
-        assert (state.items["job"].status, state.items["job"].result["games"]) == (WorkStatus.COMPLETED, 1)
+    assert (queue.items["job"].status, queue.items["job"].result["games"]) == (WorkStatus.COMPLETED, 1)
+    with closing(sqlite3.connect(tmp_path / "queue.db")) as db:
+        status, result = db.execute("SELECT status, result FROM work_items WHERE work_id = 'job'").fetchone()
+    assert (status, json.loads(result)["games"]) == ("completed", 1)
+    assert make_queue(tmp_path).claim_work("b") is None
 
 
 def test_a_job_that_nobody_tried_has_no_result(queue):
