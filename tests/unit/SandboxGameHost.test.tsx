@@ -10,7 +10,7 @@ import * as sidebar from '../../src/client/components/sandbox/SandboxGameTools';
 import * as picker from '../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import * as telemetry from '../../src/client/sandbox/sandboxRulesUxTelemetry';
-import { toast } from 'react-hot-toast';
+import { toast, Toaster } from 'react-hot-toast';
 import { getReplayService } from '../../src/client/services/ReplayService';
 import { recordSandboxAiDiagnostics } from '../../src/client/sandbox/sandboxAiDiagnostics';
 import type { StoreGameResponse } from '../../src/client/types/replay';
@@ -1307,8 +1307,9 @@ describe('SandboxGameHost', () => {
     const initLocalSandboxEngine = sandboxValue.initLocalSandboxEngine as jest.Mock;
     const setBackendSandboxError = sandboxValue.setBackendSandboxError as jest.Mock;
 
-    render(
+    const { unmount } = render(
       <MemoryRouter initialEntries={['/sandbox']}>
+        <Toaster />
         <SandboxGameHost />
       </MemoryRouter>
     );
@@ -1329,10 +1330,13 @@ describe('SandboxGameHost', () => {
       })
     );
 
-    // And a user-visible backendSandboxError should be recorded.
-    expect(setBackendSandboxError).toHaveBeenCalledWith(
-      'Backend sandbox game could not be created; falling back to local-only board only.'
-    );
+    // The setup screen unmounts on a local start. The global notice must survive.
+    const message =
+      'Started local practice. Check your games in the lobby. An online game may also have started with its clock running.';
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(setBackendSandboxError).toHaveBeenCalledWith(message);
+    unmount();
+    toast.remove('sandbox-local-fallback');
   });
 
   it('skips backend game creation and starts a local sandbox when unauthenticated', async () => {
@@ -1352,6 +1356,7 @@ describe('SandboxGameHost', () => {
 
     render(
       <MemoryRouter initialEntries={['/sandbox']}>
+        <Toaster />
         <SandboxGameHost />
       </MemoryRouter>
     );
@@ -1364,6 +1369,7 @@ describe('SandboxGameHost', () => {
       expect(initLocalSandboxEngine).toHaveBeenCalledTimes(1);
     });
 
+    expect(screen.queryByText(/Started local practice/)).not.toBeInTheDocument();
     expect(createGameMock).not.toHaveBeenCalled();
   });
 

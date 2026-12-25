@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
+import toast from 'react-hot-toast';
 import { useAuth } from '../contexts/AuthContext';
 import { historyDate, historyResult, isProfileHistory } from '../utils/completedGames';
 import { readWithDeadline } from '../utils/replayRead';
@@ -13,10 +14,11 @@ import {
 } from '../services/api';
 import { User } from '../../shared/types/user';
 import type { GameResult } from '../../shared/types/game';
+import { DeleteAccountDialog } from '../components/DeleteAccountDialog';
 import { ProfileSkeleton } from '../components/Skeleton';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { Button } from '../components/ui/Button';
-import { extractErrorMessage } from '../utils/errorReporting';
+import { extractErrorMessage, isUnconfirmed } from '../utils/errorReporting';
 import { formatVictoryReason } from '../adapters/gameViewModels';
 import { RatingHistoryChart } from '../components/RatingHistoryChart';
 import {
@@ -40,6 +42,7 @@ interface BoardStats {
   played: number;
   won: number;
   drawn: number;
+  unknown: number;
 }
 
 function resultForPlayer(game: GameSummary, userId: string) {
@@ -57,10 +60,18 @@ const BOARD_LABELS: Record<string, string> = {
 
 export default function ProfilePage() {
   useDocumentTitle('Profile');
-  const { user, updateUser } = useAuth();
+  const { user, updateUser, logout } = useAuth();
   // Keep loaded data, edit drafts and pending saves within one account.
   return user ? (
-    <AccountProfile key={user.id} userId={user.id} onUserUpdated={updateUser} />
+    <AccountProfile
+      key={user.id}
+      userId={user.id}
+      onUserUpdated={updateUser}
+      onAccountDeleted={() => {
+        logout();
+        toast.success('Your account has been deleted.', { duration: 10_000 });
+      }}
+    />
   ) : (
     <ProfileSkeleton />
   );
@@ -69,9 +80,11 @@ export default function ProfilePage() {
 function AccountProfile({
   userId,
   onUserUpdated,
+  onAccountDeleted,
 }: {
   userId: string;
   onUserUpdated?: (userData: Partial<User>) => void;
+  onAccountDeleted: () => void;
 }) {
   const [profile, setProfile] = useState<User | null>(null);
 
@@ -88,6 +101,7 @@ function AccountProfile({
   const [attempt, setAttempt] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [editForm, setEditForm] = useState({ username: '' });
   const [error, setError] = useState<string | null>(null);
@@ -152,16 +166,20 @@ function AccountProfile({
         setGamePage(page);
 
         // Compute per-board stats
-        const statsMap = new Map<string, Pick<BoardStats, 'played' | 'won' | 'drawn'>>();
+        const statsMap = new Map<
+          string,
+          Pick<BoardStats, 'played' | 'won' | 'drawn' | 'unknown'>
+        >();
         for (const g of completedGames) {
           const result = resultForPlayer(g, userData.id);
           // Nobody won or lost an abandoned game.
           if (result === 'Abandoned') continue;
           const bt = g.boardType;
-          const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0 };
+          const entry = statsMap.get(bt) || { played: 0, won: 0, drawn: 0, unknown: 0 };
           entry.played++;
           if (result === 'Victory') entry.won++;
           if (result === 'Draw') entry.drawn++;
+          if (result === 'Unavailable') entry.unknown++;
           statsMap.set(bt, entry);
         }
         const computed: BoardStats[] = [];
@@ -196,16 +214,34 @@ function AccountProfile({
     if (savingRef.current) return;
     savingRef.current = true;
     setIsSaving(true);
+    let unconfirmed = false;
     try {
-      const updatedUser = await authApi.updateProfile({ username: editForm.username });
+      const updatedUser = await authApi
+        .updateProfile({ username: editForm.username })
+        .catch((error: unknown) => {
+          if (!isUnconfirmed(error)) throw error;
+          // The server may have saved the name. Look instead of sending it again.
+          unconfirmed = true;
+          return readWithDeadline(new AbortController(), 'Profile request timed out.', (signal) =>
+            authApi.getProfile(signal)
+          ).catch(() => {
+            throw new Error(
+              'Could not confirm the change. Reload the page to see your saved username.'
+            );
+          });
+        });
       if (!isMountedRef.current) return;
       if (updatedUser.id !== userId) {
         setError('Failed to update profile');
         return;
       }
       setProfile(updatedUser);
-      setEditForm({ username: updatedUser.username });
       onUserUpdated?.(updatedUser);
+      if (unconfirmed && updatedUser.username !== editForm.username) {
+        setError(`Could not confirm the change. Your saved username is ${updatedUser.username}.`);
+        return;
+      }
+      setEditForm({ username: updatedUser.username });
       setIsEditing(false);
       setError(null);
     } catch (error: unknown) {
@@ -289,6 +325,7 @@ function AccountProfile({
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-600 rounded-lg text-ink focus:outline-none focus:border-emerald-500"
                   minLength={3}
                   maxLength={20}
+                  readOnly={isSaving}
                 />
               </div>
               {error && <InlineAlert variant="error">{error}</InlineAlert>}
@@ -299,6 +336,7 @@ function AccountProfile({
                 <Button
                   type="button"
                   variant="secondary"
+                  disabled={isSaving}
                   onClick={() => {
                     setIsEditing(false);
                     setEditForm({ username: profile.username });
@@ -383,7 +421,8 @@ function AccountProfile({
             )}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               {boardStats.map((bs) => {
-                const wr = bs.played > 0 ? Math.round((bs.won / bs.played) * 100) : 0;
+                const losses = bs.played - bs.won - bs.drawn - bs.unknown;
+                const counts = `${bs.won}W / ${bs.drawn ? bs.drawn + 'D / ' : ''}${losses}L`;
                 return (
                   <div
                     key={bs.boardType}
@@ -395,11 +434,18 @@ function AccountProfile({
                       <span className="text-xs text-slate-500">games</span>
                     </div>
                     <div className="flex items-baseline gap-2 mt-1">
-                      <span className="text-sm font-semibold text-emerald-400">{wr}%</span>
-                      <span className="text-xs text-slate-500">
-                        win ({bs.won}W / {bs.drawn > 0 && `${bs.drawn}D / `}
-                        {bs.played - bs.won - bs.drawn}L)
-                      </span>
+                      {bs.unknown > 0 ? (
+                        <span className="text-xs text-slate-500">
+                          {counts} / {bs.unknown} unknown
+                        </span>
+                      ) : (
+                        <>
+                          <span className="text-sm font-semibold text-emerald-400">
+                            {Math.round((bs.won / bs.played) * 100)}%
+                          </span>
+                          <span className="text-xs text-slate-500">win ({counts})</span>
+                        </>
+                      )}
                     </div>
                   </div>
                 );
@@ -574,6 +620,26 @@ function AccountProfile({
             );
           })}
         </div>
+      )}
+
+      <section aria-labelledby="account-heading" className="mt-10 border-t border-line pt-6">
+        <h2 id="account-heading" className="text-xl font-bold text-ink">
+          Your account
+        </h2>
+        <p className="mt-2 mb-4 text-soft">
+          You can delete your account. You first see what happens and have to confirm.
+        </p>
+        <Button variant="outline" onClick={() => setIsDeleteOpen(true)}>
+          Delete my account
+        </Button>
+      </section>
+      {isDeleteOpen && (
+        <DeleteAccountDialog
+          userId={userId}
+          username={profile.username}
+          onClose={() => setIsDeleteOpen(false)}
+          onDeleted={onAccountDeleted}
+        />
       )}
     </div>
   );

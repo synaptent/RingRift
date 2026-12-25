@@ -71,7 +71,7 @@ class OrchestratorContext:
         auto_start_selfplay: Callback for idle detection (peer, duration)
         handle_zombie_detected: Callback for zombie processes (peer, duration)
         url_for_peer: Callback to build URLs for peer endpoints
-        auth_headers: Callback to get authentication headers
+        auth_headers: Callback to get the authentication headers for a URL
     """
 
     # Core identity
@@ -97,7 +97,7 @@ class OrchestratorContext:
 
     # HTTP callbacks
     url_for_peer: Callable[[Any, str], str] | None = None
-    auth_headers: Callable[[], dict[str, str]] | None = None
+    auth_headers: Callable[[str], dict[str, str]] | None = None
 
     # Idle detection callbacks
     auto_start_selfplay: Callable[

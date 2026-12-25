@@ -120,6 +120,17 @@ jest.mock('../../../src/client/services/GameSyncService', () => ({
       return jest.fn();
     },
     triggerSync: (...args: unknown[]) => mockGameSyncTriggerSync(...args),
+    // The real service counts the saved games and tells its subscribers.
+    refreshPendingCount: async (accountId?: string) => {
+      const pendingCount = await mockGetPendingCount(accountId);
+      mockGameSyncSubscribeCallback?.({
+        status: 'idle',
+        pendingCount,
+        lastSyncAttempt: null,
+        lastSuccessfulSync: null,
+        consecutiveFailures: 0,
+      });
+    },
     getState: () => ({
       status: 'idle',
       pendingCount: 0,
@@ -664,6 +675,65 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     });
 
     expect(screen.getByLabelText('Hexagonal game board')).toBeInTheDocument();
+  });
+
+  it.each([1, 2])('holds move %i when chosen from the list during playback', (move) => {
+    jest.useFakeTimers();
+    try {
+      const live = createSandboxGameState({
+        moveHistory: [
+          { id: 'a', type: 'place_ring', player: 1, moveNumber: 1, to: { x: 0, y: 0 } },
+          {
+            id: 'b',
+            type: 'move_stack',
+            player: 1,
+            moveNumber: 2,
+            from: { x: 0, y: 0 },
+            to: { x: 1, y: 1 },
+          },
+          { id: 'c', type: 'place_ring', player: 2, moveNumber: 3, to: { x: 4, y: 4 } },
+        ] as GameState['moveHistory'],
+      });
+      const frames = live.moveHistory.map((_, index) =>
+        createSandboxGameState({ moveHistory: live.moveHistory.slice(0, index) })
+      );
+      const engine = {
+        getGameState: jest.fn(() => live),
+        getStateAtMoveIndex: (index: number) => frames[index] ?? live,
+        getVictoryResult: jest.fn(() => null),
+        getGameEndExplanation: jest.fn(() => null),
+      };
+      mockSandboxValue = createMockSandboxContext({ isConfigured: true, sandboxEngine: engine });
+      render(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByText('5x'));
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(lastBoardViewProps.board).toBe(frames[1].board);
+
+      // Choosing the highlighted move must pause too, even though its index doesn't change.
+      fireEvent.click(screen.getByTitle(new RegExp(`^Move ${move}:`)));
+      expect(lastBoardViewProps.board).toBe(frames[move].board);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(screen.getByLabelText('Move scrubber')).toHaveValue(String(move));
+      expect(lastBoardViewProps.board).toBe(frames[move].board);
+
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(lastBoardViewProps.board).toBe((frames[move + 1] ?? live).board);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('forks a new sandbox game from a replay position and exits replay mode', async () => {

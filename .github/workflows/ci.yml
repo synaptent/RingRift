@@ -546,7 +546,7 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
-          python -m pytest tests/unit/ai/test_fast_turn_search.py tests/unit/ai/test_turn_guard.py
+          python -m pytest tests/unit/ai/test_fast_turn_search.py tests/unit/ai/test_search_move_lists.py tests/unit/ai/test_turn_guard.py
 
       - name: Stop the AI service during a move
         working-directory: ai-service

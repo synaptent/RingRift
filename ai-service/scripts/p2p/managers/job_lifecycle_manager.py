@@ -207,10 +207,10 @@ class JobLifecycleManager:
         port = getattr(peer, "port", 8770)
         return f"http://{host}:{port}{endpoint}"
 
-    def _auth_headers(self) -> dict[str, str]:
+    def _auth_headers(self, url: str) -> dict[str, str]:
         """Get authentication headers from orchestrator."""
         if hasattr(self._orchestrator, "_auth_headers"):
-            return self._orchestrator._auth_headers()
+            return self._orchestrator._auth_headers(url)
         return {}
 
     async def _get_notifier(self) -> Any | None:
@@ -547,7 +547,7 @@ class JobLifecycleManager:
                 url = self._url_for_peer(peer, "/job/kill")
                 payload = {"job_id": job_id, "job_type": job_type, "reason": "stuck"}
                 async with session.post(
-                    url, json=payload, headers=self._auth_headers()
+                    url, json=payload, headers=self._auth_headers(url)
                 ) as resp:
                     if resp.status == 200:
                         self._stats.remote_kills_succeeded += 1

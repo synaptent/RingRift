@@ -231,7 +231,7 @@ python -m app.training.game_gauntlet \
 
 ### Environment Requirements
 
-- Python 3.10+
+- Python 3.11 or newer
 - PyTorch 2.0+
 - CUDA 11.8+ (for GPU inference)
 - See `requirements.txt` for full list

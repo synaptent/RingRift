@@ -66,7 +66,7 @@ class GossipProtocolTestClass(GossipProtocolMixin):
         """Mock URL generator."""
         return [f"http://{peer.host}:{peer.port}{path}"]
 
-    def _auth_headers(self):
+    def _auth_headers(self, url):
         """Mock auth headers."""
         return {"Authorization": "test-token"}
 

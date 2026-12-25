@@ -6,7 +6,9 @@ every interface without a token was used to take over cluster nodes.
 
 from __future__ import annotations
 
+import re
 import socket
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -226,7 +228,190 @@ def test_installer_token_file_is_found_without_any_setting(tmp_path, monkeypatch
 
 def test_token_given_as_argument_reaches_helpers_in_the_process(tmp_path):
     assert _init_settings(tmp_path, auth_token=TOKEN).auth_token == TOKEN
-    assert cluster_auth.cluster_auth_headers() == AUTH
+    assert cluster_auth.cluster_auth_headers("http://localhost:8770") == AUTH
+
+
+# --- Who may receive the token ---------------------------------------------------
+
+PUBLIC_PEER = "http://203.0.113.8:8770"
+
+
+@pytest.mark.parametrize(
+    ("url", "sent"),
+    [
+        ("http://localhost:8770/status", True),
+        ("http://127.0.0.1:8770/status", True),
+        ("http://[::1]:8770/status", True),
+        (f"http://{TAILNET_PEER}:8770/heartbeat", True),
+        ("http://[fd7a:115c:a1e0::1]:8770/heartbeat", True),
+        ("http://192.168.1.5:8770/heartbeat", True),
+        ("http://10.1.2.3:8770/heartbeat", True),
+        ("http://172.16.1.5:8770/heartbeat", True),
+        ("http://[::ffff:192.168.1.5]:8770/heartbeat", True),
+        ("http://node1:8770/heartbeat", True),
+        ("http://node1.tail1234.ts.net:8770/heartbeat", True),
+        (f"https://{TAILNET_PEER}:8770/status", True),
+        ("https://relay.example.com/status", True),  # named in the setting
+        ("https://Relay.Example.com:443/status", True),
+        ("http://relay.example.com/status", False),
+        ("https://other.example.com/status", False),
+        ("https://relay.example.com.evil.example/status", False),
+        ("https://203.0.113.8/status", False),
+        # Tailscale Funnel can publish anybody's ts.net name, over https only
+        ("https://node1.other-tailnet.ts.net/status", False),
+        (f"{PUBLIC_PEER}/heartbeat", False),
+        ("http://[2001:db8::8]:8770/heartbeat", False),
+        # The same address in IPv6: mapped, 6to4 and Teredo
+        ("http://[::ffff:203.0.113.8]:8770/heartbeat", False),
+        ("http://[2002:cb00:7108::1]:8770/heartbeat", False),
+        ("http://[2001:0:cb00:7108::1]:8770/heartbeat", False),
+        ("http://169.254.169.254/latest", False),  # Cloud providers answer here
+        ("http://3405803784:8770/heartbeat", False),  # 203.0.113.8 as one number
+        ("http://ssh5.gpu-host.example:8770/heartbeat", False),
+        (f"http://{TAILNET_PEER}@203.0.113.8:8770/heartbeat", False),
+        ("http://node1.ts.net.example.com:8770/heartbeat", False),
+        ("http://203.0.113.8 node1.ts.net:8770/heartbeat", False),
+        ("http://example.com%2fnode1.ts.net:8770/heartbeat", False),
+        # Full-width and ideographic dots, which HTTP clients read as ordinary ones
+        ("http://evil\u3002com:8770/heartbeat", False),
+        ("http://evil\uff0ecom:8770/heartbeat", False),
+        ("http://evil\uff61com:8770/heartbeat", False),
+        ("http://evil.example\\@node1:8770/heartbeat", False),
+        ("203.0.113.8:8770", False),
+        ("", False),
+    ],
+)
+def test_only_private_or_named_hosts_receive_the_token(monkeypatch, url, sent):
+    monkeypatch.setenv(cluster_auth.HTTPS_HOSTS_ENV, "hub.example.com, relay.example.com")
+    assert cluster_auth.cluster_auth_headers(url, TOKEN) == (AUTH if sent else {})
+    orchestrator = SimpleNamespace(auth_token=TOKEN)
+    assert HttpSessionMixin._auth_headers(orchestrator, url) == (AUTH if sent else {})
+
+
+def test_no_public_host_is_named_by_default(monkeypatch):
+    monkeypatch.delenv(cluster_auth.HTTPS_HOSTS_ENV, raising=False)
+    assert cluster_auth.cluster_auth_headers("https://relay.example.com/status", TOKEN) == {}
+
+
+def test_a_withheld_token_is_logged_once_and_not_shown(caplog):
+    cluster_auth._warn_token_withheld.cache_clear()
+    for path in ("a", "b"):
+        assert cluster_auth.cluster_auth_headers(f"http://user:secret@203.0.113.8:8770/{path}", TOKEN) == {}
+    (record,) = caplog.records
+    assert "Not sending the cluster token to 203.0.113.8:8770" in record.message
+    assert TOKEN not in caplog.text
+    assert "secret" not in caplog.text
+
+
+def test_no_token_means_no_header_and_no_warning(caplog):
+    assert cluster_auth.cluster_auth_headers(PUBLIC_PEER) == {}
+    assert cluster_auth.cluster_auth_headers("http://localhost:8770", "") == {}
+    assert not caplog.records
+
+
+def test_every_sender_names_the_address():
+    """A header made without an address would skip the check above."""
+    root = Path(cluster_auth.__file__).resolve().parents[2]
+    handmade = re.compile(r"""_?auth_headers(_fn)?\(\)|Bearer \{(\w+\.)*(auth_)?token\}""")
+    found = [
+        f"{path.relative_to(root)}:{number}"
+        for folder in ("app", "scripts")
+        for path in (root / folder).rglob("*.py")
+        if path != Path(cluster_auth.__file__).resolve()
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if handmade.search(line)
+    ]
+    assert found == []
+
+
+@pytest.mark.asyncio
+async def test_the_shared_session_carries_no_token():
+    orchestrator = type("Orchestrator", (HttpSessionMixin,), {"__init__": lambda self: None})()
+    orchestrator.auth_token = TOKEN
+    async with orchestrator.http_session as session:
+        assert "Authorization" not in session.headers
+
+
+@pytest.mark.asyncio
+async def test_a_callers_token_is_not_passed_on_to_a_public_address():
+    sent = {}
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def request(self, method, url, data, headers):
+            sent[url] = headers
+            raise ConnectionError("made-up peer")
+
+    private = f"http://{TAILNET_PEER}:8770/x"
+    public = f"{PUBLIC_PEER}/x"
+    orchestrator = MagicMock(leader_id="leader")
+    orchestrator._urls_for_peer.return_value = [public, private]
+    headers = {**AUTH, "X-RingRift-Auth": TOKEN, "Content-Type": "application/json"}
+    with patch("scripts.p2p.mixins.http_session_mixin.get_client_session", return_value=Session()):
+        await HttpSessionMixin._proxy_to_leader(orchestrator, req("GET", "/x", TAILNET_PEER, headers))
+    assert sent == {public: {"Content-Type": "application/json"}, private: headers}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headers", [AUTH, {"X-RingRift-Auth": TOKEN}, {}])
+async def test_a_request_with_a_token_goes_to_the_private_address_first(headers):
+    """The public one gets no token, and its 401 would end the search."""
+    private = f"http://{TAILNET_PEER}:8770/x"
+    public = f"{PUBLIC_PEER}/x"
+    asked = []
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def request(self, method, url, data, headers):
+            asked.append(url)
+            answer = MagicMock(status=200 if url == private else 401, headers={})
+            answer.read = AsyncMock(return_value=b"")
+            answer.__aenter__ = AsyncMock(return_value=answer)
+            answer.__aexit__ = AsyncMock(return_value=False)
+            return answer
+
+    orchestrator = MagicMock(leader_id="leader", node_id="n")
+    orchestrator._urls_for_peer.return_value = [public, private]
+    with patch("scripts.p2p.mixins.http_session_mixin.get_client_session", return_value=Session()):
+        response = await HttpSessionMixin._proxy_to_leader(
+            orchestrator, req("GET", "/x", TAILNET_PEER, headers)
+        )
+    assert asked == ([private] if headers else [public])
+    assert response.status == (200 if headers else 401)
+
+
+def test_node_registration_withholds_the_token_from_a_public_coordinator(monkeypatch):
+    from scripts import node_resilience
+
+    monkeypatch.setenv(cluster_auth.AUTH_TOKEN_ENV, TOKEN)
+    private = f"http://{TAILNET_PEER}:8770"
+    node = node_resilience.NodeResilience(
+        node_resilience.NodeConfig(
+            node_id="n", coordinator_url=f"{PUBLIC_PEER},{private}", ai_service_dir=".", num_gpus=0
+        )
+    )
+    monkeypatch.setattr(node, "get_public_ip", lambda: None)
+    monkeypatch.setattr(node, "get_tailscale_ip", lambda: TAILNET_PEER)
+    monkeypatch.setattr(node, "_get_ssh_port", lambda: 22)
+    sent = {}
+
+    def urlopen(request, timeout):
+        sent[request.full_url] = request.get_header("Authorization")
+        raise ConnectionError("made-up coordinator")
+
+    monkeypatch.setattr(node_resilience.urllib.request, "urlopen", urlopen)
+    assert not node.register_with_coordinator()
+    assert sent == {f"{PUBLIC_PEER}/register": None, f"{private}/register": AUTH["Authorization"]}
 
 
 # --- Where it listens ------------------------------------------------------------
@@ -344,6 +529,18 @@ def test_remote_commands_do_not_contain_the_token(monkeypatch):
     monkeypatch.setenv(cluster_auth.AUTH_TOKEN_ENV, TOKEN)
     assert TOKEN not in cluster_auth.remote_curl_command("http://x/")
     assert TOKEN not in cluster_auth.remote_aria2_command("", "http://x/", "/tmp", "f")
+
+
+def test_remote_commands_do_not_read_the_token_for_a_public_address():
+    private = f"http://{TAILNET_PEER}/f"
+    public = f"{PUBLIC_PEER}/f"
+    assert "RR_TOKEN" in cluster_auth.remote_curl_command(private, url=private)
+    assert cluster_auth.remote_curl_command(public, url=public) == f"curl {public}\n"
+    assert "RR_TOKEN" in cluster_auth.remote_aria2_command("", private, "/data", "f")
+    for urls in (public, [private, public]):
+        command = cluster_auth.remote_aria2_command("", urls, "/data", "f")
+        assert "RR_TOKEN" not in command
+        assert public in command
 
 
 def test_remote_curl_sends_the_nodes_own_token(tmp_path, monkeypatch):

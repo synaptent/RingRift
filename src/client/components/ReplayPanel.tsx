@@ -460,32 +460,27 @@ function AccountReplayPanel({
    * animations without depending on the AI replay database.
    */
   const triggerAnimationForIndex = useCallback(
-    (moves: readonly Move[], targetIndex: number) => {
+    (moves: readonly Move[], targetIndex: number, hopMs?: number) => {
       if (!onAnimationChange) return;
 
-      const move = moves[targetIndex - 1];
-      if (!move) {
-        onAnimationChange(null);
+      // Recorded passes can have placeholder coordinates. Keep the latest
+      // real target in the displayed prefix without replaying its flight.
+      for (let i = targetIndex - 1; i >= 0; i--) {
+        const move = moves[i];
+        if (!move?.to || positionlessMoveLabel(move.type)) continue;
+
+        onAnimationChange({
+          type: getAnimationTypeFromMove(move),
+          ...(move.from ? { from: move.from } : {}),
+          to: move.to,
+          playerNumber: move.player,
+          id: `backend-replay-${targetIndex}-${panelId}-${++animationSequence.current}`,
+          ...(i < targetIndex - 1 ? { settled: true } : {}),
+          ...(hopMs !== undefined && i === targetIndex - 1 && move.from ? { hopMs } : {}),
+        });
         return;
       }
-
-      const from = move.from;
-      const to = move.to;
-
-      if (!to || positionlessMoveLabel(move.type)) {
-        onAnimationChange(null);
-        return;
-      }
-
-      const animation: MoveAnimationData = {
-        type: getAnimationTypeFromMove(move),
-        ...(from ? { from } : {}),
-        to,
-        playerNumber: move.player,
-        id: `backend-replay-${targetIndex}-${panelId}-${++animationSequence.current}`,
-      };
-
-      onAnimationChange(animation);
+      onAnimationChange(null);
     },
     [onAnimationChange, panelId]
   );
@@ -494,13 +489,13 @@ function AccountReplayPanel({
    * Jump to a specific move index (0..totalMoves) and recompute state/animation.
    */
   const showMove = useCallback(
-    (target: number) => {
+    (target: number, hopMs?: number) => {
       if (!record) return false;
 
       const clamped = Math.max(0, Math.min(target, record.moves.length));
       if (!updateStateForIndex(record, clamped)) return false;
       setCurrentMoveIndex(clamped);
-      triggerAnimationForIndex(movesForDisplay, clamped);
+      triggerAnimationForIndex(movesForDisplay, clamped, hopMs);
       return true;
     },
     [record, movesForDisplay, updateStateForIndex, triggerAnimationForIndex]
@@ -534,9 +529,9 @@ function AccountReplayPanel({
   }, [record, jumpToMove]);
 
   const goToEnd = useCallback(() => {
-    if (!record) return;
+    if (!record || currentMoveIndex >= record.moves.length) return;
     jumpToMove(record.moves.length);
-  }, [record, jumpToMove]);
+  }, [record, currentMoveIndex, jumpToMove]);
 
   const changeSpeed = useCallback((speed: PlaybackSpeed) => {
     setPlaybackSpeed(speed);
@@ -571,7 +566,9 @@ function AccountReplayPanel({
       if (!record) return;
 
       const nextIndex = Math.min(currentMoveIndex + 1, record.moves.length);
-      if (!showMove(nextIndex)) return;
+      // At 4x the next step replaces the carrier after 250 ms. Leave 50 ms
+      // for the first and last animation frames of this recorded slide.
+      if (!showMove(nextIndex, playbackSpeed === 4 ? delay - 50 : undefined)) return;
 
       if (nextIndex >= record.moves.length) {
         setIsPlaying(false);

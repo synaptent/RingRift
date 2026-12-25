@@ -40,15 +40,15 @@ describe('CreateGameSchema', () => {
     it("are the same as in the service's own list", () => {
       const service = path.join(__dirname, '../../../ai-service/app');
       const read = (file: string) => fs.readFileSync(path.join(service, file), 'utf8');
-      const list = read('main.py').match(/^_UNAVAILABLE_AI_TYPES = frozenset\(\{([^}]*)\}\)/m)![1];
+      const list = read('main.py').match(/^_PLAYABLE_AI_TYPES = frozenset\(\{([^}]*)\}\)/m)![1];
       const names = [...list.matchAll(/AIType\.(\w+)/g)].map(([, name]) => name);
       const models = read('models/core.py');
-      const refused = names.map(
+      const playable = names.map(
         (name) => models.match(new RegExp(`^    ${name} = "(\\w+)"`, 'm'))![1]
       );
-      expect(refused.length).toBeGreaterThan(0);
+      expect(playable).toContain('random');
       expect([...UNAVAILABLE_AI_TYPES].sort()).toEqual(
-        known.filter((type) => refused.includes(type)).sort()
+        known.filter((type) => !playable.includes(type)).sort()
       );
     });
 

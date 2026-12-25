@@ -12,7 +12,8 @@ from app.errors import NetworkRequiredError
 from app.models import AIConfig, AIType, BoardType
 from app.training.initial_state import create_initial_state
 
-UNAVAILABLE = ["ig_gmo", "policy_only", "hybrid_nn", "improved_mcts", "gnn", "hybrid"]
+PLAYABLE = {"random", "heuristic", "minimax", "gpu_minimax", "maxn", "brs", "mcts", "gumbel_mcts", "descent"}
+UNAVAILABLE = [t.value for t in AIType if t.value not in PLAYABLE]
 FILE = "nnue_policy_square8_2p.pt"
 
 
@@ -28,7 +29,8 @@ def _ask(ai_type=None, level=2):
 
 
 @pytest.mark.parametrize("name", UNAVAILABLE)
-def test_the_service_refuses_a_player_it_cannot_build(name):
+def test_the_service_refuses_a_player_it_cannot_build(monkeypatch, name):
+    monkeypatch.delenv("AI_ENGINE_NEURAL_DEMO_ENABLED", raising=False)
     reply = _ask(name)
     # A 5xx would count against the health of the whole service.
     assert reply.status_code == 422
@@ -37,18 +39,31 @@ def test_the_service_refuses_a_player_it_cannot_build(name):
         main._create_ai_instance(AIType(name), 1, AIConfig(difficulty=5))
 
 
+# gumbel_mcts stops earlier here, because the tests have no network file for it.
+@pytest.mark.parametrize("name", sorted(PLAYABLE - {"heuristic", "gumbel_mcts"}))
+def test_a_player_it_can_build_is_not_the_heuristic(name):
+    config = AIConfig(difficulty=5, use_neural_net=False)
+    player = main._create_ai_instance(AIType(name), 1, config, board_type=BoardType.SQUARE8)
+    assert type(player).__name__.lower() == name.replace("_", "") + "ai"
+
+
+def test_neural_demo_is_let_through_when_it_is_switched_on(monkeypatch):
+    monkeypatch.setenv("AI_ENGINE_NEURAL_DEMO_ENABLED", "1")
+    assert main._plays_as_named(AIType.NEURAL_DEMO)
+
+
 def test_no_level_uses_a_refused_player():
-    refused = main._UNAVAILABLE_AI_TYPES
-    assert {t.value for t in refused} == set(UNAVAILABLE)
+    playable = main._PLAYABLE_AI_TYPES
+    assert {t.value for t in playable} == PLAYABLE
     for level in range(1, 11):
-        assert main._get_difficulty_profile(level)["ai_type"] not in refused
+        assert main._get_difficulty_profile(level)["ai_type"] in playable
         for board in BoardType:
             for players in (2, 3, 4):
                 try:
                     tier = main.get_ladder_tier_config(level, board, players)
                 except KeyError:
                     continue
-                assert tier.ai_type not in refused
+                assert tier.ai_type in playable
 
 
 @pytest.mark.parametrize("fault", ["missing", "damaged"])

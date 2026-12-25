@@ -244,11 +244,14 @@ curl localhost:8770/elo
 ### Dashboard
 
 ```bash
-# Launch dashboard server
-python scripts/dashboard_server.py
-
-# Or use CLI status
+# Cluster status
 python -m scripts.monitor status --verbose
+
+# Best Elo per board and player count
+python scripts/elo_status_dashboard.py
+
+# Elo progress over time
+python scripts/elo_progress_report.py
 ```
 
 ---

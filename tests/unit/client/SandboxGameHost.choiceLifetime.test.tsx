@@ -319,6 +319,156 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
   });
 
+  it('only the returned page starts the AI after a synthetic cross-route choice', async () => {
+    jest.useFakeTimers();
+    const game = setup();
+    const engine = game.engine();
+    let finish!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const next = engine.getGameState();
+    const aiState = {
+      ...next,
+      currentPlayer: 2,
+      players: next.players.map((p) => (p.playerNumber === 2 ? { ...p, type: 'ai' as const } : p)),
+    };
+    const ai = jest.spyOn(engine, 'maybeRunAITurn').mockImplementation(async () => {
+      await hold;
+      jest.spyOn(engine, 'getGameState').mockReturnValue(next);
+    });
+    const answer = jest.fn();
+    jest.spyOn(engine, 'handleHumanCellClick').mockImplementationOnce(async () => {
+      const response = await engine['interactionHandler'].requestChoice({
+        type: 'capture_direction',
+        id: 'cross-route',
+        gameId: next.id,
+        playerNumber: 1,
+        prompt: 'Select',
+        options: [stack, cell].map((landingPosition) => ({
+          targetPosition: { x: 4, y: 3 },
+          landingPosition,
+          capturedCapHeight: 1,
+        })),
+      });
+      answer(response);
+      jest.spyOn(engine, 'getGameState').mockReturnValue(aiState);
+    });
+    try {
+      act(() => {
+        game.view().onCellClick(stack);
+      });
+      expect(game.state().sandboxCaptureTargets).toEqual([stack, cell]);
+      await game.visit('/help');
+      await game.visit('/sandbox');
+      expect(game.engine()).toBe(engine);
+      await act(async () => {
+        game.view().onCellClick(cell);
+      });
+      expect(answer).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(25);
+      });
+      expect(ai).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('player-panel-2')).toHaveAttribute('aria-current', 'true');
+    } finally {
+      await act(async () => {
+        finish();
+        await jest.advanceTimersByTimeAsync(200);
+      });
+      jest.useRealTimers();
+    }
+  });
+
+  // Clicks outside act(): it would let the engine finish before React draws.
+  it.each([
+    ['line reward', 'Take all of it for a ring'],
+    ['declined territory', 'sandbox-skip-territory-button'],
+    ['dialog', 'Line of 1'],
+  ])(
+    'shows the board and starts the AI after a %s answered on return from Help',
+    async (kind, name) => {
+      const game = setup();
+      const engine = game.engine();
+      const next = engine.getGameState();
+      const base = { id: 'button', gameId: next.id, playerNumber: 1, prompt: 'Select' };
+      const choice: PlayerChoice =
+        kind === 'line reward'
+          ? {
+              ...base,
+              type: 'line_reward_option',
+              options: [
+                'option_1_collapse_all_and_eliminate',
+                'option_2_min_collapse_no_elimination',
+              ],
+            }
+          : kind === 'dialog'
+            ? {
+                ...base,
+                type: 'line_order',
+                options: [stack, cell].map((pos, i) => ({
+                  lineId: String(i),
+                  markerPositions: [pos],
+                  moveId: 'line-' + i,
+                })),
+              }
+            : {
+                ...base,
+                type: 'region_order',
+                options: [
+                  { regionId: '0', size: 1, representativePosition: stack, moveId: 'region-0' },
+                  { regionId: 'skip', size: 0, representativePosition: stack, moveId: 'skip' },
+                ],
+              };
+      const aiState = {
+        ...next,
+        currentPlayer: 2,
+        players: next.players.map((p) =>
+          p.playerNumber === 2 ? { ...p, type: 'ai' as const } : p
+        ),
+      };
+      let finish!: () => void;
+      const hold = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const ai = jest.spyOn(engine, 'maybeRunAITurn').mockImplementation(async () => {
+        await hold;
+        jest.spyOn(engine, 'getGameState').mockReturnValue(next);
+      });
+      const answered = jest.fn();
+      jest.spyOn(engine, 'handleHumanCellClick').mockImplementationOnce(async () => {
+        answered(await engine['interactionHandler'].requestChoice(choice));
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        jest.spyOn(engine, 'getGameState').mockReturnValue(aiState);
+      });
+      act(() => {
+        game.view().onCellClick(stack);
+      });
+      expect(game.state().sandboxPendingChoice).toBe(choice);
+      await game.visit('/help');
+      await game.visit('/sandbox');
+      const button =
+        kind === 'declined territory'
+          ? screen.getByTestId(name)
+          : screen.getAllByRole(kind === 'dialog' ? 'option' : 'button', {
+              name: new RegExp(name),
+            })[0];
+      const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+      environment.IS_REACT_ACT_ENVIRONMENT = false;
+      try {
+        button.click();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(answered).toHaveBeenCalledTimes(1);
+        expect(ai).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('player-panel-2')).toHaveAttribute('aria-current', 'true');
+      } finally {
+        finish();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        environment.IS_REACT_ACT_ENVIRONMENT = true;
+      }
+    }
+  );
+
   it('resumes the timed local game at departure time on return from Help', async () => {
     jest.useFakeTimers();
     try {

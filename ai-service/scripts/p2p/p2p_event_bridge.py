@@ -111,7 +111,7 @@ async def _forward_event_to_coordinator(
 
         async with aiohttp.ClientSession() as session:
             async with session.post(
-                url, headers=cluster_auth_headers(),
+                url, headers=cluster_auth_headers(url),
                 json={
                     "event_type": event_type,
                     "payload": payload,

@@ -533,7 +533,7 @@ class TrainingPipelineMixin(P2PMixinBase):
                 last_err: str | None = None
                 for url in self._urls_for_peer(worker_node, "/training/nnue/start"):
                     try:
-                        async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                        async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                             if resp.status != 200:
                                 last_err = f"http_{resp.status}"
                                 continue
@@ -628,7 +628,7 @@ class TrainingPipelineMixin(P2PMixinBase):
                             http_timeout = ClientTimeout(total=30)
                             async with get_client_session(http_timeout) as session:
                                 url = self._url_for_peer(leader, "/training/update")
-                                resp = await session.post(url, json=payload, headers=self._auth_headers())
+                                resp = await session.post(url, json=payload, headers=self._auth_headers(url))
                                 if resp.status < 400:
                                     logger.info(f"Training completion reported to leader (attempt {attempt + 1})")
                                     break

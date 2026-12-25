@@ -161,6 +161,10 @@ export interface BoardViewProps {
    * positions for chain captures.
    */
   pendingAnimation?: MoveAnimationData | undefined;
+  /** Past positions and recorded games share the board, but not the live move trace. */
+  traceMode?: 'live' | 'replay' | 'history';
+  /** A fork or a reloaded scenario can reuse the same game ID. */
+  liveSession?: object | undefined;
   /**
    * Callback when an animation completes. Used to clear the animation state.
    */
@@ -265,6 +269,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
   showLineOverlays = false,
   showTerritoryRegionOverlays = false,
   pendingAnimation,
+  traceMode = 'live',
+  liveSession,
   onAnimationComplete,
   claim,
   leaving,
@@ -833,12 +839,54 @@ export const BoardView: React.FC<BoardViewProps> = ({
     if (pendingAnimationId !== undefined && !travelling) finishAnimation();
   }, [pendingAnimationId, travelling, finishAnimation]);
 
-  // The host drops the animation once it has played, but the trace stays until
-  // the next move so that nobody has to have been watching.
-  const [lastMovePath, setLastMovePath] = useState<readonly Position[]>([]);
+  // The host clears the animation on arrival. Keep each trace with its game,
+  // including the live trace while someone looks back through the moves.
+  const [liveTrace, setLiveTrace] = useState<{
+    owner: object | undefined;
+    path: readonly Position[];
+  }>();
+  const livePath = liveTrace && liveTrace.owner === liveSession ? liveTrace.path : [];
   useEffect(() => {
-    if (travelPath.length > 0) setLastMovePath(travelPath);
-  }, [travelPath]);
+    if (traceMode === 'live' && travelPath.length > 0) {
+      setLiveTrace({ owner: liveSession, path: travelPath });
+    } else {
+      setLiveTrace((trace) => (trace?.owner === liveSession ? trace : undefined));
+    }
+  }, [traceMode, travelPath, liveSession]);
+
+  const [reviewTrace, setReviewTrace] = useState<{
+    id: string;
+    path: readonly Position[];
+    frame?: BoardState;
+  }>();
+  useEffect(() => {
+    if (traceMode !== 'replay') {
+      setReviewTrace(undefined);
+      return;
+    }
+    if (pendingAnimationId !== undefined) {
+      setReviewTrace({ id: pendingAnimationId, path: travelPath });
+      return;
+    }
+    // Keep the completed path on the frame shown when the host clears it.
+    // A pass carries its own settled path. Rewinding to the initial frame
+    // carries none, even if the destination is already occupied there.
+    setReviewTrace((trace) => {
+      if (!trace || trace.id !== arrivedAnimationId) return undefined;
+      if (!trace.frame) return { ...trace, frame: board };
+      return trace.frame === board ? trace : undefined;
+    });
+  }, [traceMode, travelPath, pendingAnimationId, arrivedAnimationId, board]);
+  // Keep the arrow visible on the arrival render itself, before the effect
+  // associates it with this frame. An interrupted slide never arrived.
+  const arrivedPath =
+    reviewTrace &&
+    reviewTrace.id === arrivedAnimationId &&
+    (!reviewTrace.frame || reviewTrace.frame === board)
+      ? reviewTrace.path
+      : [];
+  const reviewPath = pendingAnimation ? travelPath : arrivedPath;
+  const lastMovePath = traceMode === 'live' ? livePath : traceMode === 'replay' ? reviewPath : [];
   const lastMoveEnd = lastMovePath[lastMovePath.length - 1];
   const showLastMove =
     lastMoveEnd !== undefined &&

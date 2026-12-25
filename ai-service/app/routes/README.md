@@ -75,7 +75,7 @@ All responses use Pydantic models for validation:
 | -------------------------------- | ------ | --------------------------- |
 | `/api/cluster/status`            | GET    | Cluster-wide status summary |
 | `/api/cluster/sync/status`       | GET    | Sync subsystem status       |
-| `/api/cluster/sync/trigger`      | POST   | Trigger manual sync         |
+| `/api/cluster/sync/trigger`      | POST   | Trigger manual sync (admin) |
 | `/api/cluster/manifest`          | GET    | Data manifest summary       |
 | `/api/cluster/nodes`             | GET    | List all cluster nodes      |
 | `/api/cluster/nodes/{node_id}`   | GET    | Get specific node details   |
@@ -86,6 +86,8 @@ All responses use Pydantic models for validation:
 The `GET` routes only report what already runs in this service and never start anything. For a part
 that is not running the values are `null` (`p2p_running`, `running` and `not_running` name it), or the
 answer is 503 with "... not running". The backpressure values are the last measurement.
+
+The `POST` route requires the `X-Admin-Key` header, like the service's other admin actions.
 
 ### Training API (`training.py`)
 

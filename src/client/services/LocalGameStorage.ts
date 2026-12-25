@@ -112,18 +112,32 @@ function allowsSync(metadata: LocalGameRecord['metadata']): boolean {
 // Read the result only when the entire transaction has committed.
 async function withStore<T>(
   mode: IDBTransactionMode,
-  run: (store: IDBObjectStore) => () => T
+  run: (store: IDBObjectStore) => () => T,
+  signal?: AbortSignal
 ): Promise<T> {
   const db = await openDatabase();
+  let cancel: (() => void) | undefined;
   try {
+    if (signal?.aborted) throw new DOMException('Recording cancelled', 'AbortError');
     const result = await new Promise<() => T>((resolve, reject) => {
       const tx = db.transaction([STORE_NAME], mode);
+      if (signal) {
+        cancel = () => {
+          try {
+            tx.abort();
+          } catch {
+            // Already committing or finished. Trust the transaction outcome.
+          }
+        };
+        signal.addEventListener('abort', cancel, { once: true });
+      }
       tx.onabort = () => reject(tx.error ?? new Error('Game storage transaction aborted'));
       const read = run(tx.objectStore(STORE_NAME));
       tx.oncomplete = () => resolve(read);
     });
     return result();
   } finally {
+    if (cancel) signal?.removeEventListener('abort', cancel);
     db.close();
   }
 }
@@ -136,7 +150,8 @@ export async function storeGameLocally(
   finalState: GameState,
   moves: unknown[],
   metadata: LocalGameRecord['metadata'],
-  account?: { id?: string; accountId: string }
+  account?: { id?: string; accountId: string },
+  signal?: AbortSignal
 ): Promise<{ success: boolean; id: string }> {
   try {
     const record: LocalGameRecord = {
@@ -157,12 +172,16 @@ export async function storeGameLocally(
       synced: false,
     };
 
-    return await withStore('readwrite', (store) => {
-      store.add(record);
-      return () => ({ success: true, id: record.id });
-    });
+    return await withStore(
+      'readwrite',
+      (store) => {
+        store.add(record);
+        return () => ({ success: true, id: record.id });
+      },
+      signal
+    );
   } catch (error) {
-    console.error('[LocalGameStorage] Failed to store game:', error);
+    if (!signal?.aborted) console.error('[LocalGameStorage] Failed to store game:', error);
     return { success: false, id: '' };
   }
 }

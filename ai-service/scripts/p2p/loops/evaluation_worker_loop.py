@@ -225,7 +225,7 @@ class EvaluationWorkerLoop(BaseLoop):
             url = f"{base_url}/work/claim_evaluation?node_id={self.node_id}&capabilities={capabilities}"
 
             async with aiohttp.ClientSession() as session:
-                async with session.get(url, headers=cluster_auth_headers(), timeout=aiohttp.ClientTimeout(total=self.config.claim_timeout)) as resp:
+                async with session.get(url, headers=cluster_auth_headers(url), timeout=aiohttp.ClientTimeout(total=self.config.claim_timeout)) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         if data.get("status") == "claimed":
@@ -458,7 +458,7 @@ class EvaluationWorkerLoop(BaseLoop):
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url, headers=cluster_auth_headers(),
+                    url, headers=cluster_auth_headers(url),
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=30.0),
                 ) as resp:

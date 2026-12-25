@@ -106,7 +106,7 @@ Rule of thumb:
 
 The AI system operates as a dedicated microservice (`ai-service`) built with Python/FastAPI, communicating with the main Node.js backend via HTTP.
 
-- **Microservice:** `ai-service/` (Python 3.10+; Docker/CI uses 3.11)
+- **Microservice:** `ai-service/` (Python 3.11 or newer; Docker and CI use 3.11)
 - **Communication:** REST API (`/ai/move`, `/ai/evaluate`, `/rules/evaluate_move`)
 - **Integration:**
   - [`AIEngine`](../../src/server/game/ai/AIEngine.ts) (TypeScript) delegates to [`AIServiceClient`](../../src/server/services/AIServiceClient.ts) for AI moves.
@@ -302,7 +302,7 @@ behaviour across TS and Python.
 - **PolicyOnlyAI** (`policy_only`): Direct NN policy inference without search. Used for evaluation, latency baselines, and research tooling; not part of the canonical difficulty ladder.
 - **IG-GMO** (`ig_gmo`): Experimental information-gain GMO for research and tournament tooling; not part of the canonical difficulty ladder.
 
-These two run in scripts only. `/ai/move` refuses them, and `hybrid_nn`, `improved_mcts`, `gnn` and `hybrid`, with `422 ai_type_unavailable`, because it cannot build them. `gpu_minimax` searches there with the hand-written evaluation; in scripts it stops if its network is missing.
+These two run in scripts only. `/ai/move` refuses them, and every other type that it cannot build, with `422 ai_type_unavailable`. `_PLAYABLE_AI_TYPES` in `ai-service/app/main.py` lists the types it can build. `neural_demo` is refused unless `AI_ENGINE_NEURAL_DEMO_ENABLED` is set. `gpu_minimax` searches there with the hand-written evaluation; in scripts it stops if its network is missing.
 
 **Supporting / experimental components:**
 

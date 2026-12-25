@@ -1,3 +1,4 @@
+import { closeGamesWithoutPeople, leaveWaitingGames } from '../services/openGames';
 import { filteredLeaderboard } from '../services/filteredLeaderboard';
 import { replayMetadata } from '../services/replayMetadata';
 import { Router, Response } from 'express';
@@ -40,6 +41,8 @@ import { config } from '../config';
 import { routeParam } from '../utils/routeParam';
 import type { WebSocketServer } from '../websocket/server';
 import { toGameReply } from './game/gameReply';
+import { announceWaitingLeave } from './game/announceWaitingLeave';
+import { refreshSeatsBestEffort } from './game/seatRefresh';
 
 export {
   DELETED_USER_DISPLAY_NAME,
@@ -1126,6 +1129,7 @@ router.get(
  *       If the recent games query times out or fails, recentGamesAvailable is false
  *       and recentGames is empty. Otherwise recentGamesAvailable is true.
  *       A game whose outcome cannot be determined has outcomeAvailable set to false.
+ *       A game abandoned without a winner has resultReason set to abandonment.
  *     tags: [Users]
  *     security:
  *       - bearerAuth: []
@@ -1199,7 +1203,10 @@ router.get(
           id: true,
           boardType: true,
           winnerId: true,
+          // Only the winner and the way a game ended leave this handler.
           gameState: true,
+          finalState: true,
+          outcome: true,
           endedAt: true,
           maxPlayers: true,
           player1: { select: { id: true, username: true } },
@@ -1251,12 +1258,14 @@ router.get(
         },
         recentGamesAvailable: recentGamesResult.success,
         recentGames: recentGamesResult.success
-          ? recentGamesResult.data.map(({ gameState, ...publicFields }) => {
+          ? recentGamesResult.data.map(({ gameState, finalState, outcome, ...publicFields }) => {
               // An unreadable snapshot cannot erase the rest of a public profile.
               // The winning account, if recorded, is independent of the final seat.
               try {
                 const metadata = replayMetadata({
                   gameState,
+                  finalState,
+                  outcome,
                   status: 'completed',
                   maxPlayers: publicFields.maxPlayers,
                 });
@@ -1264,6 +1273,9 @@ router.get(
                   const { winner, reason } = metadata.result;
                   if (winner != null) return { ...publicFields, winnerSeat: winner };
                   if (reason === 'draw' || reason === 'game_completed') return publicFields;
+                  // Nobody won, but it was not a draw either.
+                  if (reason === 'abandonment' && !publicFields.winnerId)
+                    return { ...publicFields, resultReason: reason };
                 }
               } catch {
                 httpLogger.warn(req, 'Public game result unavailable', { gameId: publicFields.id });
@@ -1293,6 +1305,8 @@ router.get(
  *       - Anonymizes email and username to prevent PII exposure
  *       - Revokes all refresh tokens
  *       - Terminates active WebSocket connections
+ *       - Gives up the seats in games that are still waiting for players
+ *       - Closes unfinished games that no other person plays in
  *
  *       **Game History Preservation:**
  *       Game records are preserved with the user's player slot intact (player1Id, etc.)
@@ -1392,6 +1406,31 @@ router.delete(
           error: wsError instanceof Error ? wsError.message : String(wsError),
         });
       }
+    }
+
+    // The account is gone already, so a failure here must not look like a failed
+    // deletion. The clean-up that removes the rest of the account tries again.
+    try {
+      for (const { game, remaining } of await leaveWaitingGames(prisma, userId)) {
+        void announceWaitingLeave(wsServer, game, userId, remaining);
+      }
+      for (const { id, allowSpectators } of await closeGamesWithoutPeople(prisma, userId)) {
+        // Not awaited: a computer player's turn can hold the game for a while.
+        void refreshSeatsBestEffort(
+          async () => wsServer?.refreshSeatsAfterLeave(id, userId, true),
+          'Could not end the live session of a closed game',
+          id,
+          userId
+        );
+        if (allowSpectators) {
+          wsServer?.broadcastLobbyEvent('lobby:game_cancelled', { gameId: id });
+        }
+      }
+    } catch (error) {
+      httpLogger.error(req, 'Failed to leave or close the games of a deleted account', {
+        userId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
 
     res.clearCookie('refreshToken', {

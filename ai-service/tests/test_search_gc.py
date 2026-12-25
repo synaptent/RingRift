@@ -1,6 +1,7 @@
 """Full garbage collections wait until no move is being searched."""
 
 import gc
+import sys
 import threading
 import time
 
@@ -121,10 +122,10 @@ def test_a_new_search_ends_the_quiet_spell(full, monkeypatch):
 
 def test_waits_for_the_last_of_two_searches(full):
     counter, times = full
-    counter._after_last = len(gc.get_objects())  # not doubled below
+    counter._after_last = sys.getallocatedblocks()  # not doubled below
     capacity, keep = MoveCapacity(2), []
     first, second = capacity.reserve("one", 1), capacity.reserve_many([("two", 1), ("three", 1)])
-    grow(keep, counter._after_last // 2)
+    grow(keep, counter._after_last // 8)  # three blocks each
     times.clear()
     first.close()
     wait_for(lambda: not counter._waiting)
@@ -162,7 +163,7 @@ def test_runs_during_searches_once_objects_have_doubled(full):
 def test_no_collection_when_little_has_changed(full):
     counter, times = full
     gc.collect()
-    counter._after_last = len(gc.get_objects(2))
+    counter._after_last = sys.getallocatedblocks()
     times.clear()
     counter.search_started()
     counter.search_finished()
@@ -170,12 +171,32 @@ def test_no_collection_when_little_has_changed(full):
     assert not times
 
 
-def test_old_objects_are_not_listed_when_few_can_be_new(full, monkeypatch):
+def test_a_check_does_not_break_a_tuple_another_search_is_building(full):
     counter, _ = full
-    gc.collect()
-    counter._after_last = 1_000_000
-    monkeypatch.setattr(search_gc.gc, "get_objects", lambda *_: pytest.fail("listed"))
-    counter.collect_if_due()
+    stop, built, errors = threading.Event(), [], []
+
+    def search():
+        while not stop.is_set():
+            try:
+                built.append(len(tuple([i] for i in range(3000))))
+            except SystemError as error:
+                errors.append(error)
+
+    gc.set_threshold(100, 2, NEVER)  # unfinished tuples soon count as old
+    usual = sys.getswitchinterval()
+    sys.setswitchinterval(1e-5)
+    thread = threading.Thread(target=search)
+    thread.start()
+    try:
+        end = time.monotonic() + 2
+        while time.monotonic() < end:
+            counter._due()
+    finally:
+        stop.set()
+        thread.join()
+        sys.setswitchinterval(usual)
+    assert built
+    assert not errors
 
 
 def test_a_finalizer_that_ends_a_search_does_not_block(full):

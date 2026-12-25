@@ -24,6 +24,7 @@ jest.mock('../../../src/client/services/api', () => ({
   authApi: {
     login: jest.fn(),
     register: jest.fn(),
+    logout: jest.fn(),
     getProfile: jest.fn(),
     updateProfile: jest.fn(),
   },
