@@ -10,12 +10,14 @@ Two players, square8 and hex8. Needs the compiled turn search (app/ai/native/bui
 "games" reads a closed database and changes nothing. For every turn it asks two questions:
 
 - Win: could the player win within this turn? Then it should.
-- Danger: no win, but some way to play the turn lets the opponent win in its next turn, and another
-  way doesn't. Then the player should choose one that doesn't.
+- Danger: no win, but at one of its steps some moves let the opponent win in its next turn however
+  the turn goes on, and other moves don't. Then the player should end the turn without that chance.
+  Every step with a choice is judged, so a danger counts in the same way if the player avoids it.
 
 Turns with a move drawn at random on purpose (opening, exploration) say nothing about the player and
-aren't counted. A game that doesn't say how its moves were chosen is a problem and isn't measured. An answer the judge can't find in time is "unknown", and the share is also given with
-every unknown as a failure. That is the share that has to reach the mark.
+aren't counted. A game that doesn't say how its moves were chosen is a problem and isn't measured.
+A turn that the judge can't settle in time is "unknown" and counts as a failure in the share that has
+to reach the mark.
 
 "positions" lets a player play one turn from each position of a file, with the same two questions.
 The file has a JSON object in each line: "board", "kind" ("win", or "pre" for danger), "player", "state".
@@ -109,30 +111,89 @@ class Judge:
         found = fts.search(state, state.current_player, time.time() + self.check_seconds, 2**62, True)
         return None if found is None else found[0]
 
-    def choices(self, state: GameState) -> set[int]:
-        """What the first moves of a turn without a win can still come to: SAFE, LOSES or OPEN (unknown)."""
-        self.check()
-        judged = fts.judge_first_steps(state, state.current_player, self.check_seconds)
-        return {fts.OPEN} if judged is None else {verdict for _, verdict in judged}
+    def steps(self, turn: Turn) -> list[Step]:
+        """What the moves of each step of a turn without a win can still come to: SAFE, LOSES or OPEN (unknown).
 
-    def slow_can_win(self, state: GameState) -> bool | None:
-        """``can_win`` by the rules engine itself, as the whole-turn player uses the same compiled code."""
+        Steps with one legal move are left out. The list ends where the question is settled.
+        """
+        found = []
+        for state in turn.states:
+            self.check()
+            if len(_moves_for(state)) < 2:
+                continue
+            judged = fts.judge_first_steps(state, state.current_player, self.check_seconds) or []
+            step = Step(state, judged, {verdict for _, verdict in judged} or {fts.OPEN})
+            if fts.WINS in step.verdicts:
+                raise JudgeFailed("The judge sees a win in a turn in which it saw none")
+            found.append(step)
+            if {fts.SAFE, fts.LOSES} <= step.verdicts or step.verdicts == {fts.LOSES}:
+                break
+        return found
+
+    # The same questions to the rules engine itself, as the whole-turn player uses the same compiled code
+
+    def _slow(self) -> float:
         self.check()
         if turn_tactics.USE_FAST_SEARCH:
             raise JudgeFailed("Unset RINGRIFT_FAST_TURN_TACTICS: the second check must not use the compiled search")
-        return turn_tactics._search_turn(
-            state, state.current_player, time.time() + self.check_seconds, 2**62, ordered=True
-        )[0]
+        return time.time() + self.check_seconds
+
+    def slow_can_win(self, state: GameState) -> bool | None:
+        return turn_tactics._search_turn(state, state.current_player, self._slow(), 2**62, ordered=True)[0]
+
+    def slow_loses(self, state: GameState, move: Move) -> bool | None:
+        """Whether the opponent can win in its next turn however the turn goes on after ``move``."""
+        return turn_tactics.turn_end_verdict(
+            _apply(state, move), state.current_player, self._slow(), 2**62, completions=2**62
+        )
 
 
 @dataclass
 class Turn:
     """One turn of a stored game."""
 
-    state: GameState  # At its start
+    states: list[GameState]  # Before each of its steps
     first_step: int
     origins: set[str] = field(default_factory=set)
     win: bool | None = None  # Whether the player could win in it
+
+    @property
+    def state(self) -> GameState:
+        """The position at its start."""
+        return self.states[0]
+
+
+@dataclass
+class Step:
+    """What the judge says about a step with more than one legal move."""
+
+    state: GameState
+    judged: list[tuple[Move, int]]
+    verdicts: set[int]
+
+
+def danger(answers: list[set[int]], lost: bool | None) -> tuple[bool, bool | None]:
+    """Whether a turn counts as a danger, and whether the player avoided it (None: unknown).
+
+    ``answers`` are the verdicts of ``Judge.steps``. ``lost``: the opponent could win right after the turn.
+    """
+    last = answers[-1] if answers else set()
+    if (
+        (last == {fts.LOSES} and lost is False)
+        or (last == {fts.SAFE} and lost)
+        or answers[-2:] == [{fts.SAFE}, {fts.LOSES}]
+    ):
+        raise JudgeFailed("The judge contradicts itself about a danger")
+    seen = set().union(*answers)
+    if fts.OPEN not in seen and not {fts.SAFE, fts.LOSES} <= last:
+        return False, None  # Never a danger, or lost whatever the player does
+    if lost is None:
+        return True, None
+    # A turn that ends lost although a step was safe holds a danger, also where an answer is missing,
+    # and so does a turn that ends well although a move at one of its steps loses.
+    if lost:
+        return True, False if fts.SAFE in seen else None
+    return True, True if fts.LOSES in seen else None
 
 
 @dataclass
@@ -218,8 +279,9 @@ def split_turns(first: GameState, moves: list[Move], origins: list[str] | None) 
     turns: list[Turn] = []
     state = first
     for step, move in enumerate(moves):
-        if not turns or turns[-1].state.current_player != state.current_player:
-            turns.append(Turn(state, step))
+        if not turns or turns[-1].states[-1].current_player != state.current_player:
+            turns.append(Turn([], step))
+        turns[-1].states.append(state)
         if origins:
             turns[-1].origins.add(origins[step])
         state = _apply(state, move)
@@ -241,7 +303,8 @@ class GamesReport:
         self.origins: Counter[str] = Counter()
         self.lengths: list[int] = []
         self.decided_early = 0
-        self.to_recheck: list[tuple[GameState, bool]] = []
+        self.judged_turns: list[Turn] = []
+        self.judged_steps: list[Step] = []
 
     def add(self, first: GameState, moves: list[Move], about: dict[str, Any]) -> None:
         """Measure one game. It counts only if this returns, so a run that stops leaves no half game."""
@@ -257,7 +320,7 @@ class GamesReport:
         for turn in turns:
             turn.win = self.judge.can_win(turn.state)
 
-        wins, dangers, quiet, left_out = [], [], 0, 0
+        wins, dangers, judged_steps, quiet, left_out = [], [], [], 0, 0
         free = [index for index, turn in enumerate(turns) if turn.first_step >= opening]
         decided = False
         for index in free:
@@ -276,16 +339,13 @@ class GamesReport:
                 raise JudgeFailed("A game was won in a turn in which the judge sees no win")
             # The opponent's chance is that of the next turn, which is already known
             lost = last.winner not in (None, player) if is_last else turns[index + 1].win
-            choices = self.judge.choices(turn.state)
-            if index == free[0] and not choices & {fts.SAFE, fts.OPEN}:
+            steps = self.judge.steps(turn)
+            is_danger, avoided = danger([step.verdicts for step in steps], lost)
+            judged_steps += steps
+            if index == free[0] and (steps[0].verdicts == {fts.LOSES} if steps else lost):
                 decided = True
-            if fts.SAFE not in choices and lost is not False:
-                if fts.OPEN in choices:
-                    dangers.append(None)  # Nobody knows whether there was a safe way
-                else:
-                    quiet += 1  # Lost whatever the player does
-            elif lost is not False or fts.LOSES in choices:
-                dangers.append(None if lost is None else not lost)
+            if is_danger:
+                dangers.append(avoided)
             else:
                 quiet += 1
 
@@ -309,15 +369,35 @@ class GamesReport:
             self.steps["captures"] += kind in CAPTURES
             self.steps["lines"] += kind in LINES
             self.steps["territory claims"] += kind in TERRITORY
-        self.to_recheck += [(turns[index].state, turns[index].win) for index in free if turns[index].win is not None]
+        self.judged_turns += [turns[index] for index in free if turns[index].win is not None]
+        self.judged_steps += judged_steps
 
-    def recheck(self, count: int, rng: random.Random) -> dict[str, int]:
-        """Ask the rules engine the same question for some turns."""
-        result = {"same": 0, "different": 0, "unknown": 0}
-        for state, win in rng.sample(self.to_recheck, min(count, len(self.to_recheck))):
-            answer = self.judge.slow_can_win(state)
-            result["unknown" if answer is None else "same" if answer == win else "different"] += 1
-        return result
+    def recheck(self, count: int, rng: random.Random) -> dict[str, dict[str, int]]:
+        """Ask the rules engine the same for up to ``count`` turns, ``count`` safe moves and ``count`` losing ones."""
+        def some(among: list) -> list:
+            return rng.sample(among, min(count, len(among)))
+
+        def compare(answers: list[tuple[bool | None, bool]]) -> dict[str, int]:
+            result = Counter(
+                "unknown" if answer is None else "same" if answer == expected else "different"
+                for answer, expected in answers
+            )
+            return {name: result[name] for name in ("same", "different", "unknown")}
+
+        def moves(verdict: int) -> dict[str, int]:
+            answers = []
+            for step in some([step for step in self.judged_steps if verdict in step.verdicts]):
+                move = rng.choice([move for move, found in step.judged if found == verdict])
+                answers.append((self.judge.slow_loses(step.state, move), verdict == fts.LOSES))
+            return compare(answers)
+
+        return {
+            "win in this turn": compare([
+                (self.judge.slow_can_win(turn.state), turn.win) for turn in some(self.judged_turns)
+            ]),
+            "safe moves": moves(fts.SAFE),
+            "losing moves": moves(fts.LOSES),
+        }
 
     def report(self) -> dict[str, Any]:
         games = len(self.lengths)
@@ -405,10 +485,11 @@ def measure_games(
         "rechecked_by_the_rules_engine": rechecked,
     }
     report["marks"]["all games usable"] = _mark(stopped is None or bool(problems), usable == started)
-    report["marks"]["judge agrees with the rules engine"] = _mark(
-        rechecked is not None and rechecked["same"] + rechecked["different"] > 0,
-        rechecked is not None and not rechecked["different"],
-    )
+    asked = [answers for answers in (rechecked or {}).values() if sum(answers.values())]
+    different = any(answers["different"] for answers in asked)
+    # A question that never got an answer from the rules engine leaves the mark undecided
+    settled = bool(asked) and all(answers["same"] + answers["different"] for answers in asked)
+    report["marks"]["judge agrees with the rules engine"] = _mark(settled or different, not different)
     return report | {"cpu_seconds": round(judge.used(), 1), "stopped": stopped}
 
 
@@ -519,7 +600,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     games.add_argument("--db", required=True, type=Path, help="A closed database. It is only read")
     games.add_argument("--started", required=True, type=_above_zero(int), help="Games started, also those not saved")
     games.add_argument("--game-file", type=Path, help="The file with one game in each line, to compare the counts")
-    games.add_argument("--recheck", type=int, default=0, help="Turns to check again with the slower rules engine")
+    games.add_argument("--recheck", type=int, default=0, help="So many turns, safe moves and losing moves to check again with the slower rules engine")
     positions = commands.add_parser("positions", help="Let a player play one turn from each fixed position")
     positions.add_argument("--file", required=True, type=Path)
     positions.add_argument("--player", required=True, choices=PLAYERS)

@@ -80,8 +80,10 @@ def test_whole_games_are_measured(board, tmp_path):
     assert sum(report["wins_by_seat"].values()) == sum(report["endings"].values()) == 3
     assert report["move_origins"] == {"search": sum(len(moves) for _, moves, _ in games)}
     rechecked = report["rechecked_by_the_rules_engine"]
-    assert rechecked["different"] == 0
-    assert sum(rechecked.values()) == 4
+    assert set(rechecked) == {"win in this turn", "safe moves", "losing moves"}
+    assert all(answers["different"] == 0 for answers in rechecked.values())
+    assert sum(rechecked["win in this turn"].values()) == sum(rechecked["safe moves"].values()) == 4
+    assert sum(rechecked["losing moves"].values()) <= 4
 
     # Every game that a player wins in its own turn is one win taken
     won = 0
@@ -92,34 +94,85 @@ def test_whole_games_are_measured(board, tmp_path):
     assert report["wins_taken"]["right"] == won
 
 
-def _turn(number, win):
-    return SimpleNamespace(state=SimpleNamespace(current_player=number, answer=win), first_step=0, origins=set())
+S, L, U = fts.SAFE, fts.LOSES, fts.OPEN
 
 
-@pytest.mark.parametrize(("win", "next_win", "choices", "wins", "dangers"), [
-    (True, False, set(), (0, 1, 0), (0, 0, 0)),  # A win was left
-    (None, False, set(), (0, 0, 1), (0, 0, 0)),
-    (False, True, {fts.SAFE, fts.LOSES}, (0, 0, 0), (0, 1, 0)),
-    (False, True, {fts.SAFE}, (0, 0, 0), (0, 1, 0)),  # The danger was in a later step
-    (False, False, {fts.SAFE, fts.LOSES}, (0, 0, 0), (1, 0, 0)),
-    (False, False, {fts.OPEN, fts.LOSES}, (0, 0, 0), (1, 0, 0)),  # It has just found a safe way
-    (False, None, {fts.SAFE, fts.LOSES}, (0, 0, 0), (0, 0, 1)),
-    (False, True, {fts.OPEN, fts.LOSES}, (0, 0, 0), (0, 0, 1)),
-    (False, False, {fts.SAFE}, (0, 0, 0), (0, 0, 0)),  # No danger
-    (False, True, {fts.LOSES}, (0, 0, 0), (0, 0, 0)),  # Lost whatever it does
+@pytest.mark.parametrize(("answers", "lost", "is_danger", "avoided"), [
+    # The same steps count in the same way, whether the player falls into the danger or not
+    ([{S, L}], True, True, False),
+    ([{S, L}], False, True, True),
+    ([{S}, {S, L}], True, True, False),  # The danger comes with a later step
+    ([{S}, {S, L}], False, True, True),
+    ([{S}, {S, L}], None, True, None),
+    ([{S}], False, False, None),  # Never a danger
+    ([{S}], None, False, None),
+    ([{L}], True, False, None),  # Lost whatever the player does
+    ([], True, False, None),  # No step with a choice
+    ([], False, False, None),
+    # With an answer missing, the others and the end of the turn may still settle it
+    ([{U, L}], False, True, True),  # The player has just found a safe way
+    ([{U, S}], True, True, False),  # A safe way was left
+    ([{U, L}], True, True, None),
+    ([{U, S}], False, True, None),
+    ([{U}], True, True, None),
+    ([{U}], False, True, None),
+    ([{U}, {S, L}], True, True, False),
 ])
-def test_what_counts_as_a_case(win, next_win, choices, wins, dangers, monkeypatch):
+def test_what_counts_as_a_danger(answers, lost, is_danger, avoided):
+    assert script.danger(answers, lost) == (is_danger, avoided)
+
+
+@pytest.mark.parametrize(("answers", "lost"), [
+    ([{L}], False), ([{U}, {L}], False), ([{S}], True), ([{U}, {S}], True), ([{S}, {L}], True), ([{S}, {L}], None),
+])
+def test_a_judge_that_contradicts_itself_is_not_used(answers, lost):
+    with pytest.raises(script.JudgeFailed, match="contradicts"):
+        script.danger(answers, lost)
+
+
+@pytest.mark.parametrize(("steps", "asked"), [
+    ([[S, S], [S], [L, S], [L, L]], [{S}, {S, L}]),  # One legal move is no question, and a danger settles it
+    ([[L, L], [L, L]], [{L}]),
+    ([None, [S, S]], [{U}, {S}]),
+])
+def test_every_step_with_a_choice_is_judged_until_the_answer_is_known(steps, asked, monkeypatch):
+    states = [SimpleNamespace(current_player=1, found=found) for found in steps]
+    monkeypatch.setattr(script, "_moves_for", lambda state: state.found or [U, U])
+    monkeypatch.setattr(fts, "judge_first_steps", lambda state, *_: state.found and [("move", v) for v in state.found])
+    assert [step.verdicts for step in script.Judge(300, 10).steps(script.Turn(states, 0))] == asked
+
+
+def test_a_win_that_the_judge_did_not_see_before(monkeypatch):
+    monkeypatch.setattr(script, "_moves_for", lambda _: [1, 2])
+    monkeypatch.setattr(fts, "judge_first_steps", lambda *_: [("move", fts.WINS), ("move", S)])
+    with pytest.raises(script.JudgeFailed, match="sees a win"):
+        script.Judge(300, 10).steps(script.Turn([SimpleNamespace(current_player=1)], 0))
+
+
+def _turn(number, win):
+    return script.Turn([SimpleNamespace(current_player=number, answer=win)], 0)
+
+
+@pytest.mark.parametrize(("win", "next_win", "wins", "dangers", "quiet"), [
+    (True, False, (0, 1, 0), (0, 0, 0), 0),  # A win was left
+    (None, False, (0, 0, 1), (0, 0, 0), 0),
+    (False, True, (0, 0, 0), (0, 1, 0), 0),
+    (False, False, (0, 0, 0), (1, 0, 0), 0),
+    (False, None, (0, 0, 0), (0, 0, 1), 0),
+])
+def test_what_counts_as_a_case(win, next_win, wins, dangers, quiet, monkeypatch):
     turns = [_turn(1, win), _turn(2, next_win)]
     turns[1].origins = {"random"}  # Only the first turn is judged
     last = SimpleNamespace(winner=None)
     monkeypatch.setattr(script, "split_turns", lambda *_: (turns, last))
     monkeypatch.setattr(script, "position_key", lambda _: "")
     monkeypatch.setattr(script, "derive_victory_type", lambda _: ("territory", None))
-    report = script.GamesReport(SimpleNamespace(can_win=lambda state: state.answer, choices=lambda _: choices))
+    step = script.Step(None, [], {S, L})
+    report = script.GamesReport(SimpleNamespace(can_win=lambda state: state.answer, steps=lambda _: [step]))
     report.add(None, [], {"move_selection": "whole-turn-search"})
     assert (report.wins.right, report.wins.wrong, report.wins.unknown) == wins
     assert (report.dangers.right, report.dangers.wrong, report.dangers.unknown) == dangers
-    assert report.left_out_turns == 1
+    assert (report.quiet, report.left_out_turns) == (quiet, 1)
 
 
 @pytest.mark.parametrize("about", [
@@ -222,7 +275,7 @@ def positions(core, tmp_path_factory):
         for seed in range(12):
             for turn in script.split_turns(*_game("square8", seed)[:2], None)[0]:
                 kind = "win" if judge.can_win(turn.state) else None
-                if kind is None and {fts.SAFE, fts.LOSES} <= judge.choices(turn.state):
+                if kind is None and any({S, L} <= step.verdicts for step in judge.steps(turn)[:1]):
                     kind = "pre"
                 if kind and sum(row["kind"] == kind for row in rows) < 4:
                     state = json.loads(turn.state.model_dump_json(by_alias=True))
