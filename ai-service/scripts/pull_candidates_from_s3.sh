@@ -24,9 +24,9 @@ S3_PREFIX="consolidated/models"
 MODELS_DIR="${RINGRIFT_AI_PATH:-$HOME/Development/RingRift/ai-service}/models"
 LOCK_FILE="/tmp/ringrift-s3-pull.lock"
 
-# Prevent concurrent runs
+# Prevent concurrent runs. On Linux "stat -f" prints text about the file system before it fails, so "-c" comes first.
 if [ -f "$LOCK_FILE" ]; then
-    lock_age=$(( $(date +%s) - $(stat -f %m "$LOCK_FILE" 2>/dev/null || stat -c %Y "$LOCK_FILE" 2>/dev/null || echo 0) ))
+    lock_age=$(( $(date +%s) - $(stat -c %Y "$LOCK_FILE" 2>/dev/null || stat -f %m "$LOCK_FILE" 2>/dev/null || echo 0) ))
     if [ "$lock_age" -lt 300 ]; then
         exit 0
     fi
@@ -48,7 +48,7 @@ for config in hex8_2p hex8_3p hex8_4p hexagonal_2p hexagonal_3p hexagonal_4p squ
 
     # Get local size
     local_size=0
-    [ -f "$local_path" ] && local_size=$(stat -f %z "$local_path" 2>/dev/null || stat -c %s "$local_path" 2>/dev/null || echo 0)
+    [ -f "$local_path" ] && local_size=$(stat -c %s "$local_path" 2>/dev/null || stat -f %z "$local_path" 2>/dev/null || echo 0)
 
     # Pull if different
     if [ "$s3_size" != "$local_size" ]; then

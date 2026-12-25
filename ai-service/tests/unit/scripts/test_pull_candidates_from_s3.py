@@ -60,6 +60,10 @@ def pull(tmp_path):
 
 
 def test_the_newest_candidate_of_each_config_is_fetched_once(pull, tmp_path):
+    # A run that broke off long ago left its lock
+    (tmp_path / "lock").touch()
+    os.utime(tmp_path / "lock", (1, 1))
+
     for _ in range(2):
         pull("1")
 
