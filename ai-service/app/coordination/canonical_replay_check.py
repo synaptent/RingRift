@@ -148,6 +148,7 @@ class ReplayRound:
         self.seconds_left = SECONDS_PER_ROUND if seconds is None else seconds
         self.failed: Counter[str] = Counter()  # Games left out, by reason
         self.waiting = 0
+        self._undamaged: set[Path] = set()  # Files that were looked at for damage in this round
         self._results: dict[tuple[str, str], str | None] | None = None
 
     def check(self, source_db: Path, game_ids: list[str]) -> CheckedGames:
@@ -188,7 +189,6 @@ class ReplayRound:
 
         known = self._known_results()
         saved_at = time.monotonic()
-        looked_for_damage = False
         for game_id in game_ids:
             source.execute("BEGIN")  # So that all of a game is read from one state of the file
             try:
@@ -199,10 +199,10 @@ class ReplayRound:
                 if key not in known and self.seconds_left <= 0:
                     found.waiting += 1
                     continue
-                if not looked_for_damage and not known.get(key):
+                if source_db not in self._undamaged and not known.get(key):
                     # Only now, as it reads the whole file. Damage could hide moves.
                     refuse_damaged(source, source_db)
-                    looked_for_damage = True
+                    self._undamaged.add(source_db)
                 if key is None:
                     problem = UNREADABLE_MOVES
                 elif key in known:

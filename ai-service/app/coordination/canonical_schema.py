@@ -54,6 +54,12 @@ class LostMovesError(RuntimeError):
     """A canonical database has games whose moves were lost."""
 
 
+def is_canonical(db_path: str | Path) -> bool:
+    """Tell by its name whether a file, or the file a link leads to, is a canonical database."""
+    path = Path(db_path)
+    return any(name.lower().startswith("canonical_") for name in (path.name, path.resolve().name))
+
+
 class LongerGameLeftError(sqlite3.IntegrityError):
     """Rows left under a game's id, without the game itself, hold more moves than its new copy."""
 
