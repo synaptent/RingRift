@@ -2982,31 +2982,39 @@ def _build_healthcheck_summary(
 # Move limits for the health check, about a third above the longest finished
 # 2-player games of the same kind (mixed engines) in the stored databases, read
 # on 2026-12-25: square8 235 of 1,185 games, square19 756 of 313, hexagonal
-# 1,235 of 293. Reaching one means that something is wrong.
+# 1,235 of 293. Both count the moves that the program adds by itself, which the
+# length in the report leaves out. Reaching a limit means that something is
+# wrong, or that the players have changed and the limit is too low.
 HEALTHCHECK_MAX_MOVES = {"square8": 400, "square19": 1000, "hexagonal": 1600}
 
 
 def _healthcheck_board_result(
-    board_name: str, planned: int, max_moves: int, records: list[GameRecord]
+    board_name: str, planned: int, max_moves: int, records: list[GameRecord], samples: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """Say how many of a board's planned games were finished, and what went wrong."""
-    finished = [r for r in records if r.status == "completed" and not r.skipped]
-    problems = [
-        f"{board_name} game {r.index} not finished: {r.db_record_error or r.termination_reason} after {r.length} moves"
-        for r in records
-        if r not in finished
-    ]
-    problems += [
-        f"{board_name} game {r.index}: an AI returned no move, a random one was played"
-        for r in records
-        if r.ai_returned_no_move
-    ]
+    finished = 0
+    problems = []
+    for r in records:
+        game = f"{board_name} game {r.index} (seed {r.seed})"
+        if r.status == "completed" and not r.skipped:
+            finished += 1
+        else:
+            reason = r.db_record_error or r.termination_reason
+            problems.append(f"{game} not finished: {reason} after {r.length} moves")
+        if r.ai_returned_no_move:
+            problems.append(f"{game}: an AI returned no move, a random one was played")
+        for kind, count in sorted(r.invariant_violations_by_type.items()):
+            # Only the first MAX_INVARIANT_VIOLATION_SAMPLES of a board are kept.
+            move = next(
+                (s["move_index"] for s in samples if s["game_index"] == r.index and s["type"] == kind), "not kept"
+            )
+            problems.append(f"{game} broke a rule: {kind}, count {count}, first at move {move}")
     if len(records) < planned:
         problems.append(f"{board_name} stopped early: {planned - len(records)} of {planned} games never started")
     return {
         "planned": planned,
         "started": len(records),
-        "finished": len(finished),
+        "finished": finished,
         "max_moves": max_moves,
         "problems": problems,
     }
@@ -3081,7 +3089,7 @@ def run_ai_healthcheck_profile(
         all_records.extend(records)
         all_samples.extend(samples)
         board_results[board_name] = _healthcheck_board_result(
-            board_name, games_per_config, per_board_args.max_moves, records
+            board_name, games_per_config, per_board_args.max_moves, records, samples
         )
 
     health_summary = _build_healthcheck_summary(

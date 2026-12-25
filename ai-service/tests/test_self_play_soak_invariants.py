@@ -554,8 +554,24 @@ def test_healthcheck_fails_on_a_game_that_went_wrong(monkeypatch, tmp_path, chan
     code, summary = _healthcheck_exit(monkeypatch, tmp_path, play)
     assert code == 1
     assert len(summary["problems"]) == 1
-    assert summary["problems"][0].startswith("square19 game 1")
+    assert summary["problems"][0].startswith("square19 game 1 (seed 1)")
     assert expected in summary["problems"][0]
+
+
+def test_healthcheck_fails_on_a_finished_game_that_broke_a_rule(monkeypatch, tmp_path):
+    def play(args):
+        if args.board_type != "hexagonal":
+            return [_game(args, 0), _game(args, 1)], []
+        kind = "S_INVARIANT_DECREASED"
+        samples = [{"game_index": 1, "type": kind, "move_index": move} for move in (17, 23)]
+        return [_game(args, 0), _game(args, 1, invariant_violations_by_type={kind: 2})], samples
+
+    code, summary = _healthcheck_exit(monkeypatch, tmp_path, play)
+    assert code == 1
+    assert summary["finished_games"] == 6
+    assert summary["problems"] == [
+        "hexagonal game 1 (seed 1) broke a rule: S_INVARIANT_DECREASED, count 2, first at move 17"
+    ]
 
 
 def test_healthcheck_fails_when_a_board_stops_early(monkeypatch, tmp_path):

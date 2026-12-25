@@ -322,8 +322,9 @@ repeatable runs:
       - a `parity_mismatches` placeholder block reserved for future TS↔Python checks,
       - `planned_games`, `finished_games` and `games_by_board`,
       - `problems`: each game that did not finish or could not be set up, each board that
-        stopped early, and each game in which an AI returned no move. With
-        `--fail-on-anomaly` any of these fails the run,
+        stopped early, each game in which an AI returned no move, and each game that broke a
+        watched rule, with its board, seed and first move. With `--fail-on-anomaly` any of
+        these fails the run,
       - a `neural_networks` block that says networks are not covered.
   - Intended use:
     - Scheduled or on‑demand **AI healthcheck** that exercises the Python AI + rules
