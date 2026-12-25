@@ -192,7 +192,7 @@ def listen_as(name: str, event_types: Iterable[str]) -> None:
 
     See QueueReadingMixin.listen_as() and the lists SELFPLAY_EVENTS and TRAINING_EVENTS.
     """
-    from app.coordination import event_router
+    import app.coordination.event_router as event_router
 
     with event_router._router_lock:
         QueueReadingMixin.program_name = (name, tuple(event_types))
