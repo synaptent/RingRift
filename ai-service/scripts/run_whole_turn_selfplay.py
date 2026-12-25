@@ -14,8 +14,8 @@ A game is stored only if it was played to its end, if the search covered every p
 passes the replay check of the training export. A game that fails that check stops the run. The last
 line of the output counts every game that was started, and says why games were discarded.
 
-The export doesn't know "chance_moves" yet: it would teach the random opening as good play. Don't
-train on these games before it leaves those steps out.
+The export doesn't read "move_origins" yet: it would teach the random opening as good play. Don't
+train on these games before it does.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from app.ai import fast_turn_search as fts
 from app.ai.native.build import source_hash
 from app.ai.turn_race import DEFAULT_THINK_MS, WEIGHTS, TurnRaceAI
 from app.ai.turn_tactics import _moves_for
+from app.config.thresholds import RECORDING_MAX_MOVES
 from app.db.game_replay import GameReplayDB
 from app.db.unified_recording import record_completed_game
 from app.game_engine import GameEngine
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
 
 SOURCE = "whole_turn_selfplay"
 MOVE_SELECTION = "whole-turn-search"
+PLAYER = "whole_turn"
 OPENING_TURNS = 4
 
 
@@ -59,6 +61,10 @@ class OutOfTime(Exception):
 
 class NotCovered(Exception):
     """The whole-turn search has no answer, and another player would have to choose the move."""
+
+
+class TooLong(Exception):
+    """The database writer would refuse the game."""
 
 
 class DoesNotReplay(Exception):
@@ -84,18 +90,29 @@ def _apply(state: GameState, move: Move) -> GameState:
     return GameEngine.apply_move(state, move, trace_mode=True)
 
 
-def random_opening(first: GameState, turns: int, rng: random.Random, limit: CpuLimit) -> tuple[GameState, list[Move]]:
-    """Play random turns, again from the start if they end the game."""
+def first_position(board: BoardType, game_id: str, game_seed: int) -> GameState:
+    state = create_initial_state(board, 2)
+    # Without the difficulty 10 that every new position names. No level plays here.
+    players = [player.model_copy(update={"ai_difficulty": None}) for player in state.players]
+    return state.model_copy(update={"id": game_id, "rng_seed": game_seed, "players": players})
+
+
+def random_opening(
+    first: GameState, turns: int, rng: random.Random, limit: CpuLimit
+) -> tuple[GameState, list[Move], list[str]]:
+    """Play random turns, again from the start if they end the game. Return the origin of each step too."""
     while True:
-        state, moves = first, []
+        state, moves, origins = first, [], []
         for _ in range(turns):
             player = state.current_player
             while state.game_status == GameStatus.ACTIVE and state.current_player == player:
                 limit.check()
-                moves.append(rng.choice(_moves_for(state)))
+                choices = _moves_for(state)
+                moves.append(rng.choice(choices))
+                origins.append("random" if len(choices) > 1 else "forced")
                 state = _apply(state, moves[-1])
         if state.game_status == GameStatus.ACTIVE:
-            return state, moves
+            return state, moves, origins
 
 
 def play_game(
@@ -103,7 +120,7 @@ def play_game(
 ) -> tuple[GameState, list[Move], dict]:
     """Play one game. Return its last position, all its steps and what to store about it."""
     rng = random.Random(game_seed)
-    state, moves = random_opening(first, opening_turns, rng, limit)
+    state, moves, origins = random_opening(first, opening_turns, rng, limit)
     opening_moves = len(moves)
     players = {
         number: TurnRaceAI(number, AIConfig(difficulty=9, think_time=think_ms, rng_seed=rng.getrandbits(31)))
@@ -112,6 +129,8 @@ def play_game(
     values = []
     while state.game_status == GameStatus.ACTIVE:
         limit.check()
+        if len(moves) >= RECORDING_MAX_MOVES:
+            raise TooLong
         player = players[state.current_player]
         searches = len(player.thoughts)
         move = player.select_move(state)
@@ -119,10 +138,17 @@ def play_game(
         if move is None or any("fallback" in thought for thought in found):
             raise NotCovered
         values += [[len(moves), thought["value"], thought["exact"], thought["expansions"]] for thought in found]
+        origins.append("search" if len(_moves_for(state)) > 1 else "forced")
         moves.append(move)
         state = _apply(state, move)
     return state, moves, {
         "move_selection": MOVE_SELECTION,
+        # One word for each step: "random" (drawn in the opening), "search" (chosen by the
+        # player), or "forced" (an automatic step, or the only legal one)
+        "move_origins": origins,
+        # As in the replies of the service. The writer would say "heuristic".
+        "player_1_ai_type": PLAYER,
+        "player_2_ai_type": PLAYER,
         # With "git_commit" and the speed of the computer, all that sets the strength of the player
         "player_settings": {
             "player": "turn_race",
@@ -132,8 +158,7 @@ def play_game(
             "compiled_search": source_hash(),  # Of turn_search.cpp; a library built from another file isn't used
         },
         "opening_turns": opening_turns,
-        "random_opening_moves": opening_moves,
-        "chance_moves": list(range(opening_moves)),  # Steps not chosen by the player, automatic ones too
+        "random_opening_moves": opening_moves,  # Steps of the opening, automatic ones too
         # [step, value in log-odds for the player to move, whether it is exact, positions expanded]
         "turn_values": values,
         "termination_reason": derive_victory_type(state)[0],
@@ -149,13 +174,15 @@ def run(
         raise FileExistsError(f"{output} exists; give a new file")
     if fts.get_core() is None:
         raise RuntimeError("The compiled turn search is missing or switched off (app/ai/native/build.py)")
+    if (create_initial_state(board, 2).rules_options or {}).get("swapRuleEnabled"):
+        raise RuntimeError("The swap rule is on (RINGRIFT_TRAINING_ENABLE_SWAP_RULE), but the search never decides a swap")
     limit, database = CpuLimit(cpu_seconds), GameReplayDB(str(output))
     started, saved, discarded, stopped = 0, 0, Counter(), None
     while started < games and stopped is None and limit.used() < cpu_seconds:
         index, started = started, started + 1
         game_id = str(uuid.uuid4())
         game_seed = random.Random(f"{seed}:{index}").getrandbits(31)
-        first = create_initial_state(board, 2).model_copy(update={"id": game_id, "rng_seed": game_seed})
+        first = first_position(board, game_id, game_seed)
         try:
             last, moves, about = play_game(first, game_seed, opening_turns, think_ms, limit)
             problem = replay_problem(first, moves, last.winner)
@@ -163,6 +190,8 @@ def run(
                 raise DoesNotReplay(problem)
         except OutOfTime:
             discarded["CPU limit"] += 1
+        except TooLong:
+            discarded[f"not over after {RECORDING_MAX_MOVES} steps"] += 1
         except NotCovered:
             discarded["position not covered"] += 1
             if fts.get_core() is None:
@@ -172,7 +201,7 @@ def run(
             stopped = f"game {index} of seed {seed} does not replay: {error}"
         else:
             about |= {"source": SOURCE, "seed": seed, "game_index": index, **program_version()}
-            # The writer has a check of its own. It refuses, for example, games of more than 500 steps.
+            # The writer has a check of its own. It refuses, for example, games of less than 5 steps.
             if record_completed_game(
                 database, first, last, moves, metadata=about, game_id=game_id, store_history_entries=False
             ):
@@ -199,7 +228,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cpu-seconds", required=True, type=_above_zero(float),
                         help="Stop after this much CPU time; a game that is not over is thrown away")
     parser.add_argument("--seed", required=True, type=int, help="Stored with each game")
-    parser.add_argument("--output", required=True, type=Path, help="A new database")
+    parser.add_argument("--output", required=True, type=Path,
+                        help="A new database. Keep it out of the data folders until its games are approved: "
+                             "other programs pick up every database there")
     parser.add_argument("--think-ms", type=_above_zero(int), default=DEFAULT_THINK_MS, help="Time per turn")
     parser.add_argument("--opening-turns", type=_above_zero(int), default=OPENING_TURNS,
                         help="Random turns at the start, both players together")
