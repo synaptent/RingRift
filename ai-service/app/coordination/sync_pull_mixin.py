@@ -233,6 +233,8 @@ class SyncPullMixin(SyncMixinBase):
         """Check a kept copy as a fresh pull is checked, but always completely, as it may have no checksum."""
         from app.coordination.sync_integrity import check_sqlite_integrity
 
+        if kept.is_symlink():
+            return "it is a link, not a copy"
         # First, as it doesn't open an empty database, which would delete its -wal file
         is_intact, errors = check_sqlite_integrity(kept, timeout_seconds=KEPT_CHECK_TIMEOUT_SECONDS)
         if not is_intact:
@@ -389,6 +391,8 @@ class SyncPullMixin(SyncMixinBase):
                 local_dir = (node_dir if remote_games_path == own_folder else sent_dir).joinpath(*folders)
                 incoming_dir = local_dir / "incoming"
                 incoming_dir.mkdir(parents=True, exist_ok=True)
+                if (incoming_dir / remote_db).is_symlink():  # Left by a pull that was interrupted, see below
+                    (incoming_dir / remote_db).unlink()
                 was_interrupted = (incoming_dir / remote_db).exists()
 
                 # If this name can't be kept now, each round would only add a copy

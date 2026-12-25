@@ -523,6 +523,24 @@ def test_a_link_that_arrives_is_not_followed(daemon, tmp_path, games, make_db):
     assert _all_files(games / "pulled") == set()
 
 
+@pytest.mark.parametrize("place", ["", "older-1", "incoming"])
+def test_a_link_that_was_left_is_not_followed(daemon, tmp_path, games, make_db, place):
+    """As if a program had been killed right after the link arrived."""
+    canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
+    own = make_db(tmp_path / "own.db", {"own": 8})
+    before = own.read_bytes()
+    link = games / "pulled" / "node-a" / place / DB
+    link.parent.mkdir(parents=True)
+    link.symlink_to(own)
+
+    _pull(daemon, tmp_path, lambda path: make_db(path, {"new": 8}))
+    assert own.read_bytes() == before
+    # Somebody has to look at one that stands in the way
+    assert _move_counts(canonical) == ({"old": 8, "new": 8} if place else {"old": 8})
+    assert set(daemon.stopped_pulls()) == (set() if place else {f"node-a/{DB}"})
+    assert link.is_symlink() == (place != "incoming")
+
+
 def test_copy_of_a_sender_is_merged_later_even_if_the_node_is_gone(daemon, tmp_path, games, make_db):
     canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
     make_db(games / "pulled" / "node-a" / "synced" / "rented-1" / DB, {"new": 8})
