@@ -93,30 +93,40 @@ def fetch_gauntlet_results() -> dict[str, dict]:
 
 
 def pull_candidate_from_s3(config_key: str, result: dict) -> Path | None:
-    """Pull the model that the gauntlet evaluated from S3 to local models dir, and no other one."""
+    """Pull the model that the gauntlet evaluated from S3 to local models dir, and no other one.
+
+    Other programs evaluate and promote what they find there under the name of a candidate. So a
+    file only gets that name once its checksum is the one in the result.
+    """
     filename = Path(str(result.get("model_path") or "")).name
     if not filename.endswith(".pth") or candidate_config(filename) != config_key:
         logger.error(f"The gauntlet result of {config_key} names no candidate of this config: {filename!r}")
         return None
+    expected = result.get("model_sha256")
+    if not expected:
+        logger.error(f"The gauntlet result of {config_key} has no checksum for {filename}. It needs a new evaluation")
+        return None
     s3_path = f"s3://{S3_BUCKET}/{MODELS_PREFIX}/{filename}"
     local_path = MODELS_DIR / filename
+    unchecked = MODELS_DIR / f".{filename}.{os.getpid()}.unchecked"
 
     try:
         proc = subprocess.run(
-            ["aws", "s3", "cp", s3_path, str(local_path), "--quiet"],
+            ["aws", "s3", "cp", s3_path, str(unchecked), "--quiet"],
             capture_output=True, timeout=300,
         )
-        if proc.returncode == 0 and local_path.exists():
-            # Older files have one name for all trainings of a config
-            expected = result.get("model_sha256")
-            if expected and compute_model_checksum(local_path) != expected:
-                logger.error(f"{filename} isn't the model that the gauntlet evaluated any more")
+        if proc.returncode == 0 and unchecked.exists():
+            if compute_model_checksum(unchecked) != expected:
+                logger.error(f"{filename} on S3 isn't the model that the gauntlet evaluated")
                 return None
+            os.replace(unchecked, local_path)
             logger.info(f"Pulled {filename} from S3 "
                         f"({local_path.stat().st_size / 1e6:.1f}MB)")
             return local_path
     except Exception as e:
         logger.warning(f"Failed to pull candidate for {config_key}: {e}")
+    finally:
+        unchecked.unlink(missing_ok=True)
     return None
 
 

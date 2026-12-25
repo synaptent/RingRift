@@ -29,13 +29,11 @@ def fetched(monkeypatch, tmp_path):
     return names
 
 
-@pytest.mark.parametrize("result", [
-    {"model_path": f"models/{NAME}", "model_sha256": SHA},
-    {"model_path": f"models/{NAME}"},
-])
-def test_the_evaluated_model_is_fetched(fetched, tmp_path, result):
+def test_the_evaluated_model_is_fetched(fetched, tmp_path):
+    result = {"model_path": f"models/{NAME}", "model_sha256": SHA}
     assert promoter.pull_candidate_from_s3("hex8_2p", result) == tmp_path / NAME
     assert fetched == [NAME]
+    assert [path.name for path in tmp_path.iterdir()] == [NAME]
 
 
 @pytest.mark.parametrize("result", [
@@ -50,7 +48,31 @@ def test_a_result_that_names_no_candidate_of_its_config_fetches_nothing(fetched,
     assert fetched == []
 
 
-def test_a_model_that_was_replaced_since_its_evaluation_is_refused(fetched):
-    result = {"model_path": "models/candidate_hex8_2p.pth", "model_sha256": "0" * 64}
-    assert promoter.pull_candidate_from_s3("hex8_2p", result) is None
+@pytest.mark.parametrize("name", [NAME, "candidate_hex8_2p.pth"])
+@pytest.mark.parametrize("before", [None, b"the evaluated model"])
+def test_a_file_with_another_checksum_never_gets_the_name(fetched, tmp_path, name, before):
+    """Other programs would evaluate and promote what lies there under the name of a candidate."""
+    if before:
+        (tmp_path / name).write_bytes(before)
+    result = {"model_path": f"models/{name}", "model_sha256": "0" * 64}
+
     assert not promoter.execute_promotion("hex8_2p", result)
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == ({name: before} if before else {})
+
+
+@pytest.mark.parametrize("sha", [{}, {"model_sha256": ""}, {"model_sha256": None}])
+def test_a_result_without_a_checksum_promotes_nothing(fetched, sha):
+    assert not promoter.execute_promotion("hex8_2p", {"model_path": f"models/{NAME}", **sha})
+    assert fetched == []
+
+
+def test_a_failed_download_leaves_nothing_behind(monkeypatch, tmp_path):
+    def aws(command, **_kwargs):
+        Path(command[4]).write_bytes(b"mod")
+        raise subprocess.TimeoutExpired(command, 300)
+
+    monkeypatch.setattr(promoter.subprocess, "run", aws)
+    monkeypatch.setattr(promoter, "MODELS_DIR", tmp_path)
+    result = {"model_path": f"models/{NAME}", "model_sha256": SHA}
+    assert promoter.pull_candidate_from_s3("hex8_2p", result) is None
+    assert list(tmp_path.iterdir()) == []
