@@ -159,7 +159,7 @@ class TestSyncMixinBase:
             config = MockConfig()
             node_id = "test-node"
             _running = True
-            _stats = MockSyncStats()
+            _sync_stats = MockSyncStats()
             _events_processed = 0
             _errors_count = 0
 
@@ -180,7 +180,7 @@ class TestSyncMixinBase:
             config = MockConfig()
             # Missing node_id
             _running = True
-            _stats = MockSyncStats()
+            _sync_stats = MockSyncStats()
             _events_processed = 0
             _errors_count = 0
 
@@ -201,7 +201,7 @@ class TestSyncMixinBase:
             config = MockConfig()
             node_id = "test-node"
             _running = True
-            _stats = MockSyncStats()
+            _sync_stats = MockSyncStats()
             _events_processed = 0
             _errors_count = 0
 
@@ -233,7 +233,7 @@ class TestSyncPushMixin:
                 self.node_id = "test-node"
                 self._running = True
                 self._is_broadcast = True
-                self._stats = MockSyncStats()
+                self._sync_stats = MockSyncStats()
                 self._events_processed = 0
                 self._errors_count = 0
                 self._last_error = ""
@@ -316,7 +316,7 @@ class TestSyncPullMixin:
                 self.config = MockConfig()
                 self.node_id = "test-node"
                 self._running = True
-                self._stats = MockSyncStats()
+                self._sync_stats = MockSyncStats()
                 self._events_processed = 0
                 self._errors_count = 0
                 self._last_error = ""
@@ -378,7 +378,7 @@ class TestSyncEphemeralMixin:
                 self._running = True
                 self._is_ephemeral = True
                 self._is_broadcast = False
-                self._stats = MockSyncStats()
+                self._sync_stats = MockSyncStats()
                 self._events_processed = 0
                 self._errors_count = 0
                 self._last_error = ""
@@ -480,7 +480,7 @@ class TestSyncEventMixin:
                 self.node_id = "test-node"
                 self._running = True
                 self._subscribed = False
-                self._stats = MockSyncStats()
+                self._sync_stats = MockSyncStats()
                 self._events_processed = 0
                 self._errors_count = 0
                 self._last_error = ""
@@ -608,7 +608,7 @@ class TestSyncMixinIntegration:
                 self._subscribed = False
                 self._is_broadcast = True
                 self._is_ephemeral = False
-                self._stats = MockSyncStats()
+                self._sync_stats = MockSyncStats()
                 self._events_processed = 0
                 self._errors_count = 0
                 self._last_error = ""
