@@ -181,5 +181,19 @@ def test_comparing_no_game_at_all_fails(monkeypatch, tmp_path, make_db, typescri
     assert result.details["error"] == "No databases found"
 
 
-def test_an_empty_database_beside_a_full_one_does_no_harm(tmp_path, make_db, typescript):
-    assert _run_gate(tmp_path, make_db("empty.db"), make_db("games.db", "one"))[0] == 0
+def test_databases_without_games_beside_a_full_one_do_no_harm(monkeypatch, tmp_path, make_db, typescript):
+    folder = tmp_path / "data" / "games"
+    folder.mkdir(parents=True)
+    make_db("data/games/empty.db")
+    make_db("data/games/games.db", "one")
+    with closing(sqlite3.connect(folder / "jobs.db")) as conn:
+        conn.execute("CREATE TABLE jobs (id INTEGER)")
+    databases = [str(path) for path in sorted(folder.glob("*.db"))]
+    assert len(databases) == 3
+
+    assert _run_gate(tmp_path, *databases)[0] == 0
+    assert _run_validation(monkeypatch, tmp_path, *databases)[0] == 0
+    monkeypatch.setattr(gate, "PROJECT_ROOT", str(tmp_path))
+    assert gate.run_database_parity_check().passed
+
+    assert _run_gate(tmp_path, str(folder / "jobs.db"))[0] == 1  # Nothing was compared

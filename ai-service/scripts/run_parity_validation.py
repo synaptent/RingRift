@@ -49,6 +49,7 @@ def validate_database(
         Dict with validation results. A game that couldn't be compared, for example because
         the TypeScript replay didn't run, is no success: it is in games_not_compared with the
         reason. error says why the database as a whole couldn't be read, or is None.
+        A database without games, or without a table for them, is no error.
     """
     results = {
         "database": str(db_path),
@@ -65,6 +66,10 @@ def validate_database(
         if not db_path.exists():  # connect() would create it
             raise FileNotFoundError("no such file")
         with closing(sqlite3.connect(str(db_path))) as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='games'").fetchone():
+                # Other databases are in the same folder, such as those of the job queue
+                print(f"  No games table in {db_path.name}")
+                return results
             query = "SELECT game_id FROM games ORDER BY game_id"
             if max_games:
                 query += f" LIMIT {max_games}"
