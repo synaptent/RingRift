@@ -31,8 +31,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.models import AIConfig, BoardType, GameStatus, Move
-from app.training.checked_games import MARKS, OPTION, add_option, joined_marks
+from app.training.checked_games import MARKS, OPTION, add_option, joined_marks, refuse_unchecked_files
 from app.training.env import TrainingEnvConfig, get_theoretical_max_moves, make_env
+from app.training.training_exclusions import TrainingExclusion
 from app.utils.file_utils import atomic_write, write_atomic
 from scripts.lib.loop_self_healing import (
     FailureContext,
@@ -56,6 +57,9 @@ MODEL_VERSION = "v2"  # Overridden by --model-version CLI arg
 FEATURE_VERSION = 2  # Overridden by --feature-version CLI arg; 3 disables placement-validity shortcut (c790d339f)
 MAX_MOVES = 800
 INITIAL_ESTIMATED_ELO = 1500.0
+# Exit code if training would refuse a file. minimal_loop_supervisor.sh and restart_dead_loops.sh know it:
+# starting the loop again can't help, so they don't
+REFUSED_FILES = 78
 
 BOARD_TYPE_MAP = {
     "hex8": BoardType.HEX8,
@@ -140,15 +144,19 @@ def _play_game(env, ai_players: dict[int, GumbelMCTSAI], idx: int, seed: int):
         if sel not in legal:
             sel = legal[random.randint(0, len(legal) - 1)]
         phase = state.current_phase.value if hasattr(state.current_phase, "value") else str(state.current_phase)
-        moves.append(_serialize_move(sel, _extract_policy(ai), phase, mc + 1))
-        state, _, done, _ = env.step(sel)
+        moves.append(_serialize_move(sel, _extract_policy(ai), phase, len(moves) + 1))
+        state, _, done, info = env.step(sel)
         mc += 1
+        # The environment also plays the steps without a choice, such as no_line_action.
+        # They are moves of the game (RR-CANON-R075): without them it doesn't replay
+        for auto in info["auto_generated_moves"]:
+            moves.append(_serialize_move(auto, None, "", len(moves) + 1))
         if done:
             break
     winner = state.winner if state.game_status == GameStatus.COMPLETED else None
     return {"game_id": str(uuid.uuid4()), "board_type": BOARD_TYPE,
             "num_players": NUM_PLAYERS, "winner": winner,
-            "status": state.game_status.value, "num_moves": mc,
+            "status": state.game_status.value, "num_moves": len(moves),
             "moves": moves, "initial_state": init,
             "final_state": state.model_dump(by_alias=True, exclude_none=True, mode="json"),
             "timestamp": datetime.now(timezone.utc).isoformat()}
@@ -1333,12 +1341,9 @@ def main() -> None:
     ap.add_argument("--no-self-heal", action="store_true",
                     help="Disable automatic recovery on circuit breaker trips")
     add_option(ap)
+    ap.add_argument("--check-files", action="store_true",
+                    help=f"Only see whether training would refuse a file of --work-dir (exit code {REFUSED_FILES})")
     args = ap.parse_args()
-    if not args.allow_unchecked_games:  # Said now, not after the games of the first round
-        ap.error(
-            "this loop makes its training files from JSONL, without the replay check, and training refuses such "
-            f"files. Add {OPTION} to train on them all the same"
-        )
     if args.train_window < 1:
         ap.error("--train-window must be positive")
 
@@ -1503,6 +1508,19 @@ def main() -> None:
         }
         write_atomic(skipped, json.dumps(state), sync=True)
 
+    # Before the first game, as training would refuse the files only after a whole round of games
+    window = range(max(1, start_iter - train_window + 1), start_iter)
+    earlier = [wdir / f"iter_{index:03d}.npz" for index in window if index in completed]
+    if supplemental_data_dir is not None:
+        earlier += sorted(supplemental_data_dir.glob("*.npz"))[-train_window:]
+    try:
+        refuse_unchecked_files(earlier, args.allow_unchecked_games)
+    except TrainingExclusion as exc:
+        logger.error(f"The loop can't go on with these files. {exc}. Or start with a new --work-dir")
+        sys.exit(REFUSED_FILES)
+    if args.check_files:
+        logger.info("Training would accept the files that are there")
+        return
 
     if start_iter > 1:
         logger.info(f"Resuming from iteration {start_iter} (elo={elo:.0f}, promos={promos})")

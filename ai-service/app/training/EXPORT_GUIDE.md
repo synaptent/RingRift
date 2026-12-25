@@ -92,8 +92,8 @@ under another id), `damaged` (fails the check, but another record of the game is
 ### Training wants the mark
 
 Training refuses a file that doesn't say its games passed this version of the check
-(`checked_games.py`). Make the file again with `export_replay_dataset.py`. Files from the JSONL
-converters have no mark. For an old file that can't be made again, add
+(`checked_games.py`). Make the file again with `export_replay_dataset.py`, or from JSONL with
+`jsonl_to_npz.py`, which runs the same check. The other JSONL converters don't. For an old file that can't be made again, add
 `--allow-unchecked-games`. That is a person's decision: no program may add it by itself.
 
 - A file joined from several gets the mark only if all of them have it. The search for files to
