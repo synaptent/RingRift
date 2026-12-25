@@ -210,6 +210,7 @@ export class GamePersistenceService {
         select: {
           status: true,
           gameState: true,
+          updatedAt: true,
           player1Id: true,
           player2Id: true,
           player3Id: true,
@@ -241,7 +242,12 @@ export class GamePersistenceService {
           status: 'active',
           gameState: { equals: game.gameState ?? Prisma.JsonNull },
         },
-        data: { gameState: JSON.stringify({ ...saved, _restartClock: clock }) },
+        data: {
+          gameState: JSON.stringify({ ...saved, _restartClock: clock }),
+          // Not a change to the game: one that nobody has played for days
+          // must not look recent because someone had it open at the stop.
+          updatedAt: game.updatedAt,
+        },
       });
     });
   }

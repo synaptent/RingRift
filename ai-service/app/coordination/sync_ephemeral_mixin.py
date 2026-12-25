@@ -407,11 +407,11 @@ class SyncEphemeralMixin(SyncMixinBase):
             # Write-through mode - wait for confirmation
             if self.config.ephemeral_write_through:
                 try:
-                    success = await asyncio.wait_for(
+                    all_sent = await asyncio.wait_for(
                         self._push_pending_games_with_confirmation(),
                         timeout=self.config.ephemeral_write_through_timeout,
                     )
-                    if success:
+                    if all_sent or game_entry["synced"]:  # Another game may still be waiting
                         logger.debug(f"[AutoSyncDaemon] Write-through success for game {game_id}")
                         return True
                     else:
@@ -459,113 +459,64 @@ class SyncEphemeralMixin(SyncMixinBase):
         return True
 
     async def _push_pending_games_with_confirmation(self) -> bool:
-        """Push pending games and return True if at least one target succeeds.
+        """Push the databases of all pending games, and return True if every one was sent.
 
         December 2025: Consolidated from ephemeral_sync.py
-        Write-through variant that returns sync status.
+        A game stays pending until its own database has been sent. So if this fails or is
+        cancelled, or the daemon stops meanwhile, the final push still finds the game.
         """
-        if not self._pending_games:
-            return True
-
         async with self._push_lock:
-            games_to_push = self._pending_games.copy()
-            self._pending_games.clear()
+            games = self._pending_games.copy()
+            if not games:
+                return True
 
-            logger.info(f"[AutoSyncDaemon] Write-through: pushing {len(games_to_push)} games")
-
-            # Get unique DB paths
-            db_paths = set()
-            for game in games_to_push:
-                if game.get("db_path"):
-                    db_paths.add(game["db_path"])
-
-            if not db_paths:
-                logger.warning("[AutoSyncDaemon] No database paths to push")
-                return False
-
-            # Get sync targets
+            logger.info(f"[AutoSyncDaemon] Pushing {len(games)} games")
             targets = await self._get_ephemeral_sync_targets()
             if not targets:
                 logger.warning("[AutoSyncDaemon] No sync targets available")
-                self._pending_games.extend(games_to_push)  # Put back
-                return False
 
-            # Push each DB to at least one target
-            any_success = False
-            for db_path in db_paths:
-                for target in targets[:3]:  # Try up to 3 targets
-                    try:
-                        success = await self._rsync_to_target(db_path, target)
-                        if success:
-                            any_success = True
-                            # Mark games as synced
-                            for game in games_to_push:
-                                game["synced"] = True
-                            break
-                    except (RuntimeError, OSError, asyncio.TimeoutError) as e:
-                        logger.debug(f"[AutoSyncDaemon] Push to {target} failed: {e}")
+            sent_to: dict[str, str] = {}
+            for db_path in dict.fromkeys(game.get("db_path") for game in games):
+                own = [game for game in games if game.get("db_path") == db_path]
+                target = await self._push_to_first(db_path, targets[:3]) if db_path else None
+                if target is not None:
+                    sent_to[db_path] = target
+                    for game in own:
+                        game["synced"] = True
+                elif db_path and Path(db_path).exists():
+                    continue  # It may work the next time
+                else:
+                    ids = [game.get("game_id") for game in own]
+                    logger.error(f"[AutoSyncDaemon] Can't send games {ids}: their database ({db_path}) doesn't exist")
+                done = {id(game) for game in own}
+                self._pending_games[:] = [game for game in self._pending_games if id(game) not in done]
 
-            if any_success:
+            if sent_to:
+                sent = sum(game.get("db_path") in sent_to for game in games)
+                self._sync_stats.games_synced += sent
                 await self._emit_game_synced(
-                    games_pushed=len(games_to_push),
-                    target_nodes=targets[:1],
-                    db_paths=list(db_paths),
+                    games_pushed=sent,
+                    target_nodes=list(dict.fromkeys(sent_to.values())),
+                    db_paths=list(sent_to),
                 )
+            if not self._pending_games:
                 self._clear_wal()
 
-            return any_success
+            return all(game.get("synced") for game in games)
+
+    async def _push_to_first(self, db_path: str, targets: list[str]) -> str | None:
+        """Send a database to the first of the targets that takes it, and return that one."""
+        for target in targets:
+            try:
+                if await self._rsync_to_target(db_path, target):
+                    return target
+            except (RuntimeError, OSError, asyncio.TimeoutError) as e:
+                logger.debug(f"[AutoSyncDaemon] Push to {target} failed: {e}")
+        return None
 
     async def _push_pending_games(self, force: bool = False) -> None:
-        """Push pending games to sync targets.
-
-        December 2025: Consolidated from ephemeral_sync.py
-        """
-        if not self._pending_games:
-            return
-
-        async with self._push_lock:
-            games_to_push = self._pending_games.copy()
-            self._pending_games.clear()
-
-            logger.info(f"[AutoSyncDaemon] Pushing {len(games_to_push)} games")
-
-            # Get unique DB paths
-            db_paths = set()
-            for game in games_to_push:
-                if game.get("db_path"):
-                    db_paths.add(game["db_path"])
-
-            if not db_paths:
-                logger.warning("[AutoSyncDaemon] No database paths to push")
-                return
-
-            # Get sync targets
-            targets = await self._get_ephemeral_sync_targets()
-            if not targets:
-                logger.warning("[AutoSyncDaemon] No sync targets available")
-                self._pending_games.extend(games_to_push)  # Put back
-                return
-
-            # Push each DB to targets
-            successful_targets = []
-            for db_path in db_paths:
-                for target in targets[:3]:
-                    try:
-                        success = await self._rsync_to_target(db_path, target)
-                        if success:
-                            self._stats.games_synced += len(games_to_push)
-                            successful_targets.append(target)
-                            break
-                    except (RuntimeError, OSError, asyncio.TimeoutError) as e:
-                        logger.debug(f"[AutoSyncDaemon] Push to {target} failed: {e}")
-
-            if successful_targets:
-                await self._emit_game_synced(
-                    games_pushed=len(games_to_push),
-                    target_nodes=successful_targets,
-                    db_paths=list(db_paths),
-                )
-                self._clear_wal()
+        """Push the databases of all pending games."""
+        await self._push_pending_games_with_confirmation()
 
     async def _get_ephemeral_sync_targets(self) -> list[str]:
         """Get sync targets for ephemeral mode.
@@ -624,7 +575,7 @@ class SyncEphemeralMixin(SyncMixinBase):
 
         # Dec 2025: CRITICAL - Checkpoint WAL before transfer to prevent corruption
         # Without this, WAL mode databases may transfer without their -wal files,
-        # resulting in missing transactions and data corruption
+        # and returning True would clear pending-sync records on an ephemeral host.
         try:
             from app.coordination.sync_integrity import prepare_database_for_transfer
             prep_success, msg = prepare_database_for_transfer(Path(db_path))
@@ -632,12 +583,12 @@ class SyncEphemeralMixin(SyncMixinBase):
                 logger.warning(
                     f"[AutoSyncDaemon] Failed to prepare {db_path} for transfer: {msg}"
                 )
-                # Continue anyway - may still work for non-WAL databases
+                return False
         except ImportError:
             logger.debug("[AutoSyncDaemon] sync_integrity not available, skipping prepare step")
         except (OSError, sqlite3.Error) as e:
             logger.warning(f"[AutoSyncDaemon] Error preparing database: {e}")
-            # Continue anyway - database may still be transferable
+            return False
 
         # Check circuit breaker before attempting sync (December 2025)
         if self._circuit_breaker and not self._circuit_breaker.allow_request(target_node):
@@ -726,30 +677,33 @@ class SyncEphemeralMixin(SyncMixinBase):
         # December 2025: Checksum verification after sync
         if success and verify_checksum and ssh_info and remote_path:
             try:
-                from app.coordination.sync_integrity import verify_and_retry_sync
+                from app.coordination.sync_integrity import verify_pushed_copy
 
-                async def retry_rsync():
-                    return await self._direct_rsync(db_path, target_node)
-
-                checksum_ok, error = await verify_and_retry_sync(
+                checksum_result = await verify_pushed_copy(
                     source_path=db_path,
                     dest_path=remote_path,
                     ssh_host=ssh_info["host"],
                     ssh_user=ssh_info["user"],
                     ssh_key=ssh_info["key"],
-                    sync_func=retry_rsync,
-                    max_retries=1,
                 )
+                checksum_ok, error = checksum_result
 
                 if not checksum_ok:
-                    logger.error(
-                        f"[AutoSyncDaemon] Checksum verification failed for {db_path} -> "
-                        f"{target_node}: {error}"
-                    )
                     success = False
-                    self._stats.databases_verification_failed += 1
+                    if checksum_result.is_not_checked:
+                        logger.warning(
+                            f"[AutoSyncDaemon] Checksum could not be verified for {db_path} -> "
+                            f"{target_node}: {error}"
+                        )
+                        self._sync_stats.databases_verification_not_checked += 1
+                    else:
+                        logger.error(
+                            f"[AutoSyncDaemon] Checksum verification failed for {db_path} -> "
+                            f"{target_node}: {error}"
+                        )
+                        self._sync_stats.databases_verification_failed += 1
                 else:
-                    self._stats.databases_verified += 1
+                    self._sync_stats.databases_verified += 1
                     logger.debug(
                         f"[AutoSyncDaemon] Checksum verified: {db_path} -> {target_node}"
                     )
@@ -758,8 +712,8 @@ class SyncEphemeralMixin(SyncMixinBase):
                 logger.debug("[AutoSyncDaemon] sync_integrity not available, skipping verification")
             except Exception as e:
                 logger.warning(f"[AutoSyncDaemon] Checksum verification error: {e}")
-                # Don't fail the sync if verification fails - just log it
-                self._stats.databases_verification_failed += 1
+                success = False
+                self._sync_stats.databases_verification_not_checked += 1
 
         # Record success/failure with circuit breaker (December 2025)
         if self._circuit_breaker:
