@@ -364,3 +364,81 @@ def test_the_export_without_a_replay_refuses(tmp_path) -> None:
     )
     assert result.returncode == 1
     assert "Nothing exported" in result.stderr
+
+
+def test_duplicate_move_numbers_with_a_gap_are_incomplete(tmp_path, game) -> None:
+    """Duplicate move_numbers with a missing index must fail as incomplete even when span == count - 1."""
+    start, moves, _ = game
+    assert len(moves) >= 3
+    good = tmp_path / "good.db"
+    _store(good, game)
+    assert stored_game_problem(good, "g", start, moves) is None
+
+    dup = tmp_path / "dup.db"
+    _store(dup, game)
+    with closing(sqlite3.connect(dup)) as conn:
+        rows = conn.execute("SELECT game_id, move_number, move_json FROM game_moves ORDER BY move_number").fetchall()
+        conn.execute("DROP TABLE game_moves")
+        conn.execute("CREATE TABLE game_moves (game_id TEXT, move_number INTEGER, move_json TEXT)")
+        # Replace move_number 1 with a duplicate 0: numbers become [0, 0, 2, ..., N-1]
+        # so numbers[-1] - numbers[0] == len(numbers) - 1 still holds despite the gap at 1.
+        damaged = [(gid, 0 if idx == 1 else num, payload) for idx, (gid, num, payload) in enumerate(rows)]
+        conn.executemany("INSERT INTO game_moves VALUES (?, ?, ?)", damaged)
+        conn.commit()
+    assert stored_game_problem(dup, "g", start, moves) == replay_filter.INCOMPLETE
+
+
+def test_corrupt_snapshot_move_number_returns_unreadable_position(tmp_path, game) -> None:
+    """A snapshot row with a non-integer move_number must return unreadable_position, not crash with TypeError."""
+    start, moves, _ = game
+    path = tmp_path / "bad_snap.db"
+    _store(path, game)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DROP TABLE game_state_snapshots")
+        conn.execute(
+            "CREATE TABLE game_state_snapshots (game_id TEXT, move_number, state_json TEXT, compressed INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO game_state_snapshots VALUES (?, ?, ?, 0)",
+            ("g", "not_an_int", _serialize_state(start)),
+        )
+        conn.commit()
+    assert stored_game_problem(path, "g", start, moves) == replay_filter.UNREADABLE_POSITION
+
+
+@pytest.mark.parametrize(
+    ("statements", "expected_problem"),
+    [
+        (("UPDATE game_initial_state SET initial_state_json = '{'",), replay_filter.UNREADABLE_POSITION),
+        (("DELETE FROM game_initial_state", "DELETE FROM games"), replay_filter.UNREADABLE_POSITION),
+        (("UPDATE game_moves SET move_json = '{' WHERE move_number = 0",), replay_filter.UNREADABLE_MOVES),
+    ],
+)
+def test_first_good_copy_falls_back_past_unreadable_higher_ranked_copy(
+    tmp_path, game, statements: tuple[str, ...], expected_problem: str
+) -> None:
+    """An unreadable or missing-start higher-ranked copy must not crash first_good_copy before trying a healthy copy."""
+    from app.training.equal_games import Copy
+    from app.training.replay_filter import first_good_copy
+
+    start, moves, _ = game
+    bad_db = tmp_path / "bad.db"
+    good_db = tmp_path / "good.db"
+    _store(bad_db, game, "g_bad")
+    _store(good_db, game, "g_good")
+    _change(bad_db, *statements)
+
+    bad_copy = Copy(str(bad_db), "g_bad", probabilities=5, content="a")
+    good_copy = Copy(str(good_db), "g_good", probabilities=0, content="b")
+
+    problem, chosen, chosen_start, chosen_moves = first_good_copy(
+        [bad_copy, good_copy], good_copy, start, moves
+    )
+    assert problem is None
+    assert chosen == good_copy
+    assert chosen_start == start
+    assert chosen_moves == moves
+
+    # Negative control: when only the damaged copy exists, report its problem without crashing.
+    only_problem, _, _, _ = first_good_copy([bad_copy], good_copy, start, moves)
+    assert only_problem == expected_problem
