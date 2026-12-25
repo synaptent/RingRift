@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal
 from app.core.async_context import safe_create_task
+from app.utils.candidate_names import new_candidate_name
 from scripts.p2p.config.selfplay_job_configs import (
     coerce_config_to_profile,
     get_filtered_configs,
@@ -681,7 +682,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         # Resolve paths
         npz_path = Path(ai_service_path) / f"data/training/{config_key}.npz"
         canonical_path = Path(ai_service_path) / f"models/canonical_{config_key}.pth"
-        output_model = f"models/candidate_{config_key}.pth"
+        output_model = f"models/{new_candidate_name(config_key, work_id=job_id)}"
 
         if not npz_path.exists():
             self._log_warning(

@@ -1,9 +1,7 @@
 """File names of candidate models: candidate_<board>_<n>p[_<version>][_<attempt>].pth
 
-Every attempt at a training job of the work queue has a name of its own, so a second attempt never
-overwrites the model of the first. Older files have no attempt in their name and were reused. So are
-those of the trainings that process_spawner_orchestrator.py, training_execution.py and
-training_executor_actions.py start.
+Every attempt at a training has a name of its own, so a second attempt never overwrites the
+model of the first. Older files have no attempt in their name and were reused.
 """
 
 from __future__ import annotations
