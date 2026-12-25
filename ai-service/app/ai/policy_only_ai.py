@@ -27,6 +27,7 @@ import numpy as np
 
 from ..models import AIConfig, BoardType, GameState, Move
 from .base import BaseAI
+from .inference_evidence import record_fallback
 from .neural_net import INVALID_MOVE_INDEX, NeuralNetAI
 
 logger = logging.getLogger(__name__)
@@ -250,6 +251,7 @@ class PolicyOnlyAI(BaseAI):
 
         except (RuntimeError, ValueError, TypeError, AttributeError) as e:
             logger.warning(f"PolicyOnlyAI: NNUE policy evaluation failed ({e})")
+            record_fallback()
             return np.ones(len(valid_moves))
 
     def _encode_move_for_nnue(self, move: Move, board: "Board") -> int | None:  # type: ignore
@@ -329,6 +331,7 @@ class PolicyOnlyAI(BaseAI):
 
         if self.neural_net is None:
             # Uniform policy when no neural net available
+            record_fallback()
             return np.ones(len(valid_moves))
 
         try:
@@ -360,6 +363,7 @@ class PolicyOnlyAI(BaseAI):
             _, policy = self.neural_net.evaluate_batch([game_state])
 
             if policy.size == 0:
+                record_fallback()
                 return np.ones(len(valid_moves))
 
             policy_vec = policy[0]
@@ -379,6 +383,7 @@ class PolicyOnlyAI(BaseAI):
 
         except Exception as e:
             logger.warning(f"PolicyOnlyAI: policy evaluation failed ({e})")
+            record_fallback()
             return np.ones(len(valid_moves))
 
     def _sample_from_policy(

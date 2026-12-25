@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.contracts import CoordinatorStatus
+from app.utils.provider_actions import log_provider_actions_off, provider_actions_enabled
 from .node_monitor import NodeHealthResult
 
 if TYPE_CHECKING:
@@ -85,6 +86,8 @@ class RecoveryEngineConfig:
     backoff_multiplier: float = 2.0
     cooldown_after_success_seconds: float = 300.0
     cooldown_after_exhausted_seconds: float = 3600.0
+    # Off unless RINGRIFT_PROVIDER_ACTIONS_ENABLED is on. Without it, PROVIDER_ACTIONS are left out
+    provider_actions_enabled: bool = field(default_factory=provider_actions_enabled)
     enabled_actions: list[RecoveryAction] = field(
         default_factory=lambda: [
             RecoveryAction.RESTART_P2P,
@@ -124,6 +127,9 @@ class RecoveryEngine(HandlerBase):
         RecoveryAction.RECREATE_INSTANCE,
     ]
 
+    # These act on a rented computer itself: they can cost money or delete its disk
+    PROVIDER_ACTIONS = frozenset({RecoveryAction.REBOOT_INSTANCE, RecoveryAction.RECREATE_INSTANCE})
+
     def __init__(self, config: RecoveryEngineConfig | None = None):
         self._daemon_config = config or RecoveryEngineConfig()
 
@@ -136,6 +142,10 @@ class RecoveryEngine(HandlerBase):
         self._recovery_states: dict[str, RecoveryState] = {}
         self._recovery_queue: asyncio.Queue[tuple[str, NodeHealthResult]] = asyncio.Queue()
         self._recovery_history: list[RecoveryResult] = []
+        if not self._daemon_config.provider_actions_enabled:
+            log_provider_actions_off(
+                logger, "RecoveryEngine", "no rented computer is rebooted or replaced"
+            )
 
     @property
     def config(self) -> RecoveryEngineConfig:
@@ -239,6 +249,8 @@ class RecoveryEngine(HandlerBase):
         # Iterate through escalation order
         for action in self.ESCALATION_ORDER[state.current_action_index:]:
             if action not in self.config.enabled_actions:
+                continue
+            if action in self.PROVIDER_ACTIONS and not self.config.provider_actions_enabled:
                 continue
 
             # Check attempt count

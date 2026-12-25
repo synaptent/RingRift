@@ -11,6 +11,8 @@ import json
 import os
 import socket
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -191,6 +193,30 @@ class TestCrossProcessEventQueue:
 
         assert closed >= 1
         assert after["tracked_threads"] == 0
+
+    def test_close_all_leaves_the_connection_of_a_running_thread_alone(self, queue):
+        """Closing it under the thread can crash the whole process."""
+        opened, go_on = threading.Event(), threading.Event()
+        event_ids = []
+
+        def worker():
+            event_ids.append(queue.publish("BEFORE"))
+            opened.set()
+            go_on.wait(10)
+            event_ids.append(queue.publish("AFTER"))
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        assert opened.wait(10)
+        queue.publish("MAIN")
+
+        assert queue.close_all() == 1  # only this thread's own
+        go_on.set()
+        thread.join()
+
+        assert len(event_ids) == 2
+        assert queue.close_all() == 1  # the ended thread's
+        assert queue.connection_stats()["tracked_connections"] == 0
 
     def test_global_connection_stats_do_not_create_singleton(self):
         """Module-level diagnostics should be safe before first use."""
@@ -568,6 +594,92 @@ class TestCrossProcessEventPoller:
 
         poller.stop(timeout=1.0)
         assert poller._running is False
+
+    def test_a_program_can_end_while_its_poller_works(self, temp_db_path):
+        """Exit used to close the database under the poller's thread (exit code -11)."""
+        program = """
+import sys, time
+from pathlib import Path
+from app.coordination.cross_process_events import CrossProcessEventPoller, get_event_queue
+
+db_path = Path(sys.argv[1])
+queue = get_event_queue(db_path)
+for number in range(200):
+    queue.publish("EVENT", {"number": number})
+CrossProcessEventPoller("test", poll_interval=0.0, db_path=db_path).start()
+time.sleep(0.05)
+"""
+        for run in range(8):
+            done = subprocess.run(
+                [sys.executable, "-W", "ignore", "-c", program, str(temp_db_path.with_name(f"{run}.db"))],
+                cwd=Path(__file__).parents[3],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert done.returncode == 0, done.stderr
+            assert "Poll error" not in done.stderr
+
+    def test_exit_stops_a_waiting_poller_at_once(self, temp_db_path, reset_global_queue):
+        from app.coordination import cross_process_events as events
+
+        poller = events.CrossProcessEventPoller("test", poll_interval=60, db_path=temp_db_path)
+        poller.start()
+        thread = poller._thread
+        started = time.monotonic()
+
+        events._cleanup_on_exit()
+
+        assert not thread.is_alive()
+        assert time.monotonic() - started < 4
+        assert events.event_queue_connection_stats()["tracked_connections"] == 0
+
+    def test_stop_leaves_the_rest_of_a_batch_for_the_next_start(self, temp_db_path, reset_global_queue):
+        """At exit the receivers are shut before the poller, so it must not hand them more events."""
+        from app.coordination import cross_process_events as events
+
+        queue = events.get_event_queue(temp_db_path)
+        for number in range(3):
+            queue.publish("EVENT", {"number": number})
+        begun, go_on = threading.Event(), threading.Event()
+        first, later = [], []
+
+        def slow_receiver(event):
+            first.append(event.payload["number"])
+            begun.set()
+            go_on.wait(10)
+
+        poller = events.CrossProcessEventPoller("test", poll_interval=60, db_path=temp_db_path)
+        poller.register_handler(None, slow_receiver)
+        poller.start()
+        assert begun.wait(10)
+        stopping = threading.Thread(target=poller.stop)
+        stopping.start()
+        assert poller._stop_event.wait(10)
+        go_on.set()
+        stopping.join()
+        assert first == [0]
+
+        again = events.CrossProcessEventPoller("test", poll_interval=0.01, db_path=temp_db_path)
+        again.register_handler(None, lambda event: later.append(event.payload["number"]))
+        again.start()
+        deadline = time.monotonic() + 10
+        while len(later) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        again.stop()
+        assert later == [1, 2]
+
+    def test_a_poller_started_again_still_waits_between_polls(self, temp_db_path, reset_global_queue):
+        from app.coordination import cross_process_events as events
+
+        poller = events.CrossProcessEventPoller("test", poll_interval=60, db_path=temp_db_path)
+        poller.start()
+        poller.stop()
+        with patch.object(events.CrossProcessEventQueue, "poll", return_value=[]) as poll:
+            poller.start()
+            time.sleep(0.3)
+            poller.stop()
+        assert poll.call_count == 1
 
     def test_poller_calls_handlers(self, reset_global_queue):
         """Test poller calls registered handlers when events arrive."""
