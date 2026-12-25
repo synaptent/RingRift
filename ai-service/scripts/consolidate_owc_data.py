@@ -326,6 +326,7 @@ def consolidate_config(config_key: str, source_dbs: list[Path]) -> Consolidation
 
     # Use the consolidation daemon's merge logic
     try:
+        from app.coordination.canonical_replay_check import NO_LIMIT
         from app.coordination.data_consolidation_daemon import (
             DataConsolidationDaemon,
             ConsolidationConfig,
@@ -336,6 +337,7 @@ def consolidate_config(config_key: str, source_dbs: list[Path]) -> Consolidation
             data_dir=OWC_STAGING_DIR,
             canonical_dir=LOCAL_DATA_DIR,
             min_games_for_consolidation=1,  # Accept any number
+            replay_check_seconds=NO_LIMIT,  # There is no next round that could go on
         )
 
         daemon = DataConsolidationDaemon(config=config)
@@ -354,7 +356,9 @@ def consolidate_config(config_key: str, source_dbs: list[Path]) -> Consolidation
 
             logger.info(
                 f"  {config_key}: +{result.games_added} games "
-                f"({result.games_before} -> {result.games_after})"
+                f"({result.games_before} -> {result.games_after}), "
+                f"left out by the replay check: {stats.games_left_out or 'none'}, "
+                f"files that couldn't be read or merged: {stats.files_with_errors}"
             )
 
         finally:
