@@ -8,7 +8,7 @@
 # environment, and documentation remain aligned.
 
 # Core FastAPI dependencies (Python 3.13 compatible)
-fastapi==0.168.1
+fastapi==0.168.3
 starlette==1.10.0
 uvicorn[standard]==0.58.0
 pydantic==2.14.4
@@ -31,7 +31,7 @@ scikit-learn==1.9.1
 # PyTorch - Neural networks for position evaluation and policy learning
 # TorchVision 0.28.0 declares an exact torch 2.13.0 requirement. Keep this pair
 # synchronized and validate it with the dl-torch guardrails after either pin moves.
-filelock>=4.6.1
+filelock>=4.6.2
 torch==2.13.0
 torchvision==0.28.0
 
@@ -88,12 +88,12 @@ cryptography>=42.0.8  # pysyncobj needs it to encrypt Raft traffic with the clus
 pysyncobj>=0.3.17
 
 # OpenTelemetry for distributed tracing (per Section 4.3)
-opentelemetry-api==1.46.1
-opentelemetry-sdk==1.46.1
-opentelemetry-exporter-otlp==1.46.1
+opentelemetry-api==1.46.2
+opentelemetry-sdk==1.46.2
+opentelemetry-exporter-otlp==1.46.2
 # Note: Jaeger Thrift exporter is deprecated (1.21.0 is final version).
 # Use OTLP exporter with Jaeger's native OTLP endpoint instead.
 # Kept for backward compatibility; set OTEL_EXPORTER=otlp for new deployments.
 opentelemetry-exporter-jaeger-thrift==1.21.0
-opentelemetry-instrumentation-fastapi==0.67b1
+opentelemetry-instrumentation-fastapi==0.67b2
 paramiko>=3.5.1
