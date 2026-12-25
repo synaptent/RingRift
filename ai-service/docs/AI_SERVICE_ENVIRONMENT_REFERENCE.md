@@ -171,6 +171,10 @@ Enable P2P agent mode (worker node behavior).
 
 Enable automatic P2P code updates from leader.
 
+`config/systemd/ringrift-p2p.service` and `deploy/vast/onstart.sh` ask it too: only while it is on do they fetch the
+newest code at every start. The Vast script then also discards changes made on that computer. The first clone doesn't
+need the setting.
+
 ### `RINGRIFT_EXTRACTED_LOOPS`
 
 | Property | Default   | Description |
@@ -1049,6 +1053,8 @@ can cost money or delete a computer's disk. Each program says in its log when it
 | Program                                                        | What it leaves out while the setting is off |
 | -------------------------------------------------------------- | ------------------------------------------- |
 | Availability provisioner                                       | Everything: it rents no computer            |
+| Idle shutdown (`unified_idle_shutdown_daemon.py`)              | Everything, except a dry run                |
+| Unified scheduler, when it cancels a job on a Vast computer    | Stopping the computer if that fails         |
 | Recovery engine                                                | Rebooting and replacing a computer          |
 | Recovery orchestrator, also in the unified node health service | Rebooting and replacing a computer          |
 | `vast_autoscaler.py --auto`                                    | Everything: it rents and ends no computer   |

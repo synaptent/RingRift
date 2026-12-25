@@ -366,8 +366,9 @@ not own, go back to step 5 and make a new one.
 - [ ] If Kubernetes checks port 8790 with `httpGet`, change that to an `exec` check. The port no
       longer listens on the pod's own address.
 
-Do not use `config/systemd/ringrift-p2p.service` for now. It pulls the newest code each time it
-starts, so one restart can leave machines on different versions.
+With `config/systemd/ringrift-p2p.service`, leave `RINGRIFT_P2P_AUTO_UPDATE` off. While it is on, the
+service pulls the newest code each time it starts, so one restart can leave machines on different
+versions. A copy that was installed earlier does so in any case, so install the service again first.
 
 ## 9. Rebuild the Aragora images
 

@@ -65,6 +65,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.config.cluster_auth import load_cluster_auth_token
+from app.utils.provider_actions import PROVIDER_ACTIONS_SETTING, provider_actions_enabled
 
 if TYPE_CHECKING:
     from app.coordination.p2p_backend import P2PBackend
@@ -664,11 +665,10 @@ class UnifiedScheduler:
         return success
 
     async def _cancel_vast_job(self, backend_job_id: str | None) -> bool:
-        """Cancel a Vast.ai job by stopping the instance.
+        """Cancel a Vast.ai job by ending its processes on the instance.
 
-        Since Vast jobs are SSH commands running on instances, we stop the
-        instance to cancel the job. This is more reliable than trying to
-        kill specific processes.
+        If that command fails, the instance itself is stopped, but only with
+        RINGRIFT_PROVIDER_ACTIONS_ENABLED=true.
 
         Args:
             backend_job_id: Job ID in format "vast-{instance_id}-{timestamp}"
@@ -696,6 +696,12 @@ class UnifiedScheduler:
                 return True
 
             # Fallback: stop the instance entirely
+            if not provider_actions_enabled():
+                logger.error(
+                    f"[Vast] Job on instance {instance_id} not cancelled: the command failed, and the "
+                    f"instance is stopped only with {PROVIDER_ACTIONS_SETTING}=true"
+                )
+                return False
             logger.warning(f"[Vast] Execute failed, stopping instance {instance_id}")
             proc = await asyncio.create_subprocess_exec(
                 "vastai", "stop", "instance", instance_id,
