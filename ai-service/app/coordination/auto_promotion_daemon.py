@@ -2054,14 +2054,15 @@ class AutoPromotionDaemon(HandlerBase):
             source="AutoPromotionDaemon",
         )
 
-        # Persist to JSONL file for dashboard observability
+        # Keep a record in a JSONL file
         self._persist_rejection(payload)
 
     def _persist_rejection(self, payload: dict[str, Any]) -> None:
-        """Append rejection event to JSONL file for dashboard consumption.
+        """Append rejection event to data/promotion_rejections.jsonl.
 
-        Feb 23, 2026: The dashboard server reads this file to display promotion
-        rejection history. Uses append mode for concurrent safety.
+        The fields and a command that counts them are described in
+        docs/runbooks/MODEL_PROMOTION_WORKFLOW.md. Uses append mode for
+        concurrent safety.
         """
         import json
 

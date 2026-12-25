@@ -180,7 +180,6 @@ Operational note:
 | `ai-service/scripts/cross_board_transfer.py`                  | deployment | y   | 2026-01-23    |  208 |
 | `ai-service/scripts/daemon_health_monitor.py`                 | deployment | y   | 2026-01-12    |  326 |
 | `ai-service/scripts/dashboard.py`                             | deployment | y   | 2025-12-26    |  433 |
-| `ai-service/scripts/dashboard_server.py`                      | deployment | y   | 2026-02-23    | 1296 |
 | `ai-service/scripts/data_aggregator.py`                       | deployment | y   | 2025-12-26    |  489 |
 | `ai-service/scripts/data_pipeline_coordinator.py`             | deployment | y   | 2026-01-12    |  828 |
 | `ai-service/scripts/data_status.py`                           | deployment | y   | 2026-01-13    |  370 |
