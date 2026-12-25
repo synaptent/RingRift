@@ -146,7 +146,7 @@ class TestableGossipProtocol(GossipProtocolMixin):
         port = peer.port or 8770
         return [f"http://{host}:{port}{path}"]
 
-    def _auth_headers(self) -> dict[str, str]:
+    def _auth_headers(self, url: str) -> dict[str, str]:
         return {"Authorization": "Bearer test-token"}
 
     def _has_voter_quorum(self) -> bool:

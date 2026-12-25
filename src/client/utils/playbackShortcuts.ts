@@ -35,5 +35,10 @@ export function shouldHandlePlaybackKey(
     // Preserve native Space activation, including when the target is an icon.
     if (event.key === ' ' && target.closest('button, summary, [role="button"]')) return false;
   }
+  // A held Space still belongs to the timeline, but only the first press toggles play.
+  if (event.key === ' ' && event.repeat) {
+    event.preventDefault();
+    return false;
+  }
   return true;
 }

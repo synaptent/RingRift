@@ -23,6 +23,14 @@ from scripts.p2p.managers.training_coordinator import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _allow_nnue_training(monkeypatch):
+    """The cluster block has its own tests; these cover the logic behind it."""
+    monkeypatch.setattr(
+        "scripts.p2p.managers.training_coordinator.NNUE_CLUSTER_TRAINING_BLOCKED", False
+    )
+
+
 # Mock classes for testing
 @dataclass
 class MockTrainingThresholds:
@@ -138,12 +146,12 @@ class TestTrainingCoordinatorInit:
                 training_thresholds=MockTrainingThresholds(),
                 games_at_last_nnue_train=games_nnue,
                 games_at_last_cmaes_train=games_cmaes,
-                auth_headers=lambda: {"Authorization": "test"},
+                auth_headers=lambda url: {"Authorization": "test"},
             )
 
             assert coord.games_at_last_nnue_train == games_nnue
             assert coord.games_at_last_cmaes_train == games_cmaes
-            assert coord.auth_headers() == {"Authorization": "test"}
+            assert coord.auth_headers("http://100.64.1.1:8770/") == {"Authorization": "test"}
 
 
 class TestTrainingReadiness:

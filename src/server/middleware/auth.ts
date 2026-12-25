@@ -198,7 +198,7 @@ const getRefreshTokenSecret = (): string => {
 export const verifyToken = (token: string): VerifiedAccessToken => {
   try {
     const secret = getAccessTokenSecret();
-    const rawDecoded = jwt.verify(token, secret);
+    const rawDecoded = jwt.verify(token, secret, { algorithms: ['HS256'] });
     if (!rawDecoded || typeof rawDecoded !== 'object') {
       throw new Error('Invalid token payload');
     }
@@ -264,6 +264,7 @@ export const validateUser = async (userId: string, tokenVersion?: number) => {
     username: string;
     role: string;
     isActive: boolean;
+    deletedAt?: Date | string | null;
     tokenVersion?: number;
   } | null;
 
@@ -271,7 +272,7 @@ export const validateUser = async (userId: string, tokenVersion?: number) => {
     throw createError('User not found', 401, 'USER_NOT_FOUND');
   }
 
-  if (!user.isActive) {
+  if (!user.isActive || user.deletedAt != null) {
     throw createError('Account is deactivated', 401, 'ACCOUNT_DEACTIVATED');
   }
 
@@ -356,7 +357,7 @@ export const verifyRefreshToken = (
   try {
     const secret = getRefreshTokenSecret();
 
-    const rawDecoded = jwt.verify(token, secret);
+    const rawDecoded = jwt.verify(token, secret, { algorithms: ['HS256'] });
     if (!rawDecoded || typeof rawDecoded !== 'object') {
       throw new Error('Invalid refresh token payload');
     }

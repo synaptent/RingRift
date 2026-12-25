@@ -4,9 +4,9 @@ import { getDatabaseClient } from '../../database/connection';
 import { getAuthUserId, type AuthenticatedRequest } from '../../middleware/auth';
 import { createError } from '../../middleware/errorHandler';
 import { readGameSnapshot } from '../../services/replayMetadata';
-import { withDisplayNames } from '../../utils/deletedUsers';
 import { httpLogger, logger } from '../../utils/logger';
 import type { GameRouteContext } from './routeContext';
+import { toGameReply } from './gameReply';
 import { refreshSeatsBestEffort } from './seatRefresh';
 
 type JoinKey = { id: string } | { inviteCode: string };
@@ -151,7 +151,7 @@ export async function joinGame(
   httpLogger.info(req, 'Player joined game', { gameId, userId, playerSlot, invited });
   res.json({
     success: true,
-    data: { game: withDisplayNames(updatedGame) },
+    data: { game: toGameReply(updatedGame) },
     message: 'Joined game successfully',
   });
 }

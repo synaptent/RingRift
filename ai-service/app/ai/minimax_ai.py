@@ -166,6 +166,8 @@ class MinimaxAI(HeuristicAI):
         self.policy_model: RingRiftNNUEWithPolicy | None = None
         self.use_policy_ordering: bool = False
         self._pending_policy_init: bool = False
+        # Its file name, once looked for and found unusable.
+        self.optional_network_missing: str | None = None
 
         use_policy_config = getattr(config, "use_policy_ordering", None)
         should_use_policy = (
@@ -270,6 +272,8 @@ class MinimaxAI(HeuristicAI):
                 )
         except Exception as e:
             logger.warning(f"Failed to load policy model: {e}")
+        if not self.use_policy_ordering:
+            self.optional_network_missing = f"nnue_policy_{board_type.value}_{num_players}p.pt"
 
     def evaluate_position(self, game_state: GameState) -> float:
         """

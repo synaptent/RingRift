@@ -85,7 +85,7 @@ class DirectHTTPTransport(BaseTransport):
             async with session.post(
                 url,
                 data=payload,
-                headers={"Content-Type": "application/octet-stream", **cluster_auth_headers()},
+                headers={"Content-Type": "application/octet-stream", **cluster_auth_headers(url)},
             ) as resp:
                 latency_ms = (time.time() - start_time) * 1000
                 response_data = await resp.read()
@@ -212,7 +212,7 @@ class TailscaleHTTPTransport(BaseTransport):
             async with session.post(
                 url,
                 data=payload,
-                headers={"Content-Type": "application/octet-stream", **cluster_auth_headers()},
+                headers={"Content-Type": "application/octet-stream", **cluster_auth_headers(url)},
             ) as resp:
                 latency_ms = (time.time() - start_time) * 1000
                 response_data = await resp.read()
@@ -371,7 +371,7 @@ class CloudflareHTTPTransport(BaseTransport):
             async with session.post(
                 url,
                 data=payload,
-                headers={"Content-Type": "application/octet-stream", **cluster_auth_headers()},
+                headers={"Content-Type": "application/octet-stream", **cluster_auth_headers(url)},
             ) as resp:
                 latency_ms = (time.time() - start_time) * 1000
                 response_data = await resp.read()

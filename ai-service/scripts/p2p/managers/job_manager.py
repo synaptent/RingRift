@@ -397,6 +397,14 @@ class JobManager(EventSubscriptionMixin):
         "multigame-gumbel",  # Feb 2026: batched multi-game Gumbel MCTS
     }
 
+    # Engine modes that are never started, with the reason
+    REFUSED_ENGINE_MODES = {
+        "multigame-gumbel": (
+            "run_multigame_gumbel_selfplay.py plays on a simplified board, without the line, territory "
+            "and further-capture steps. It may start again once it plays by the full rules"
+        ),
+    }
+
     # CPU-compatible engine modes (can run on any node)
     CPU_COMPATIBLE_ENGINE_MODES = {
         "heuristic-only", "heuristic", "random", "random-only",
@@ -708,7 +716,7 @@ class JobManager(EventSubscriptionMixin):
             timeout = ClientTimeout(total=30)
 
             async with ClientSession(timeout=timeout) as session:
-                async with session.post(url, headers=cluster_auth_headers(), json=config) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json=config) as resp:
                     if resp.status == 200:
                         # Sprint 15.1.1: Record success for per-transport CB
                         record_peer_transport_success(peer_ip, "http")
@@ -2251,6 +2259,16 @@ class JobManager(EventSubscriptionMixin):
             engine_mode=effective_mode,
         )
 
+        if effective_mode in self.REFUSED_ENGINE_MODES:
+            reason = f"engine mode '{effective_mode}' is refused: {self.REFUSED_ENGINE_MODES[effective_mode]}"
+            logger.error(f"Not starting selfplay job {job_id}: {reason}")
+            self._emit_task_event(
+                "TASK_FAILED", job_id, "selfplay",
+                error=reason,
+                board_type=board_type, num_players=num_players,
+            )
+            return False
+
         # December 2025: GPU availability check using GPU_REQUIRED_ENGINE_MODES
         # This prevents wasting compute on GPU-required modes when no GPU is available
         if self._engine_mode_requires_gpu(effective_mode):
@@ -2297,7 +2315,7 @@ class JobManager(EventSubscriptionMixin):
                 )
                 effective_mode = "maxn"  # High-quality CPU mode
 
-        # January 2026: Mixed opponent mode uses scripts/selfplay.py with --engine mixed
+        # January 2026: Mixed opponent mode uses scripts/selfplay.py with --engine-mode mixed
         # This provides actual diverse opponents (random, heuristic, mcts, minimax, etc.)
         # to break weak-vs-weak training cycles for starved configs
         if effective_mode in ("mixed", "mixed-opponents"):
@@ -2312,47 +2330,13 @@ class JobManager(EventSubscriptionMixin):
                 "--board", board_type,
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
-                "--engine", "mixed",  # Use MixedOpponentSelfplayRunner
-                "--output", str(output_dir / "games.db"),
+                "--engine-mode", "mixed",  # Use MixedOpponentSelfplayRunner
+                "--record-db", str(output_dir / "games.db"),
                 "--seed", str(int(time.time() * 1000) % 2**31),
             ]
             logger.info(
                 f"Using mixed opponent selfplay for {board_type}_{num_players}p "
                 f"(job {job_id}) - diverse opponents for better training signal"
-            )
-
-        elif effective_mode == "multigame-gumbel":
-            # February 2026: Batched multi-game Gumbel MCTS for 10-20x throughput
-            script_path = self._get_script_path("run_multigame_gumbel_selfplay.py")
-            if not os.path.exists(script_path):
-                logger.warning(f"Multigame Gumbel script not found: {script_path}")
-                return False
-
-            simulation_budget = 800
-            if engine_extra_args and "budget" in engine_extra_args:
-                simulation_budget = engine_extra_args["budget"]
-
-            batch_size = engine_extra_args.get("batch_size", 64) if engine_extra_args else 64
-            model_elo = engine_extra_args.get("model_elo", 0) if engine_extra_args else 0
-
-            cmd = [
-                sys.executable,
-                script_path,
-                "--board", board_type,
-                "--num-players", str(num_players),
-                "--num-games", str(num_games),
-                "--batch-size", str(batch_size),
-                "--simulation-budget", str(simulation_budget),
-                "--db", str(output_dir / "games.db"),
-                "--model-version", model_version,
-                "--seed", str(int(time.time() * 1000) % 2**31),
-            ]
-            if model_elo > 0:
-                cmd.extend(["--model-elo", str(model_elo)])
-            logger.info(
-                f"Using multigame Gumbel selfplay for {board_type}_{num_players}p "
-                f"(job {job_id}) - batch={batch_size}, budget={simulation_budget}"
-                f"{f', model_elo={model_elo}' if model_elo > 0 else ''}"
             )
 
         elif effective_mode in self.SEARCH_ENGINE_MODES:
@@ -2541,7 +2525,8 @@ class JobManager(EventSubscriptionMixin):
                             engine_mode=effective_mode,  # Dec 29 2025: For bandit feedback
                         )
                     else:
-                        error_msg = stderr.decode()[:500]
+                        # The reason stands at the end, after the program's log
+                        error_msg = stderr.decode(errors="replace").strip()[-500:]
                         logger.warning(f"Selfplay job {job_id} failed: {error_msg}")
                         self.active_jobs["selfplay"][job_id]["status"] = "failed"
                         # Dec 30, 2025 (P5.3): Mark job as failed in Raft
@@ -2816,7 +2801,7 @@ class JobManager(EventSubscriptionMixin):
 
         for attempt in range(max_retries):
             try:
-                async with session.post(url, headers=cluster_auth_headers(), json=payload, timeout=timeout) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json=payload, timeout=timeout) as resp:
                     if resp.status == 200:
                         result = await resp.json()
                         # Sprint 15.1.1: Record success to per-transport circuit breaker
@@ -4025,7 +4010,7 @@ class JobManager(EventSubscriptionMixin):
             return []
 
         try:
-            async with session.post(url, headers=cluster_auth_headers(), json=payload, timeout=timeout) as resp:
+            async with session.post(url, headers=cluster_auth_headers(url), json=payload, timeout=timeout) as resp:
                 if resp.status == 200:
                     # Sprint 15.1.1: Record success for per-transport CB
                     if host:

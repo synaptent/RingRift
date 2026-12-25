@@ -31,7 +31,7 @@ Must be mixed into a class that provides:
 - self._has_voter_quorum() -> bool
 - self._count_alive_voters() -> int
 - self._urls_for_peer(peer, path) -> list[str]
-- self._auth_headers() -> dict
+- self._auth_headers(url) -> dict
 - self._check_for_updates() -> tuple[bool, str, str]
 - self._perform_git_update() -> tuple[bool, str]
 - self._restart_orchestrator() -> None
@@ -327,7 +327,7 @@ class ClusterApiHandlersMixin:
                     for url in self._urls_for_peer(peer, "/git/update"):
                         peer_payload["attempted_urls"].append(url)
                         try:
-                            async with session.post(url, json={}, headers=self._auth_headers()) as resp:
+                            async with session.post(url, json={}, headers=self._auth_headers(url)) as resp:
                                 peer_payload["http_status"] = resp.status
                                 try:
                                     data = await resp.json()

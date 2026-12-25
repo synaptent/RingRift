@@ -316,7 +316,7 @@ def test_a_container_without_a_private_address_does_not_start(monkeypatch):
         cluster_worker.main()
 
 
-def test_the_command_serves_and_stops_when_asked(tmp_path):
+def test_the_command_serves_and_stops_when_asked(tmp_path, child_env):
     """The whole process, as start_aws_worker.sh and Docker start and stop it."""
     port = _free_port()
     token_file = tmp_path / "token"
@@ -324,7 +324,7 @@ def test_the_command_serves_and_stops_when_asked(tmp_path):
     process = subprocess.Popen(
         [sys.executable, "scripts/cluster_worker.py", "--port", str(port)],
         cwd=AI_SERVICE,
-        env={**os.environ, cluster_auth.AUTH_TOKEN_FILE_ENV: str(token_file)},
+        env={**child_env, cluster_auth.AUTH_TOKEN_FILE_ENV: str(token_file)},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -373,13 +373,16 @@ def test_cluster_worker_client_gets_in(worker, monkeypatch, quiet):
     assert evaluator.evaluate_population(population)[0] == [FITNESS, FITNESS]
 
 
-def test_worker_client_keeps_the_token_on_the_private_network(token):
+def test_worker_client_keeps_the_token_on_the_private_network(token, monkeypatch):
+    monkeypatch.setenv(cluster_auth.HTTPS_HOSTS_ENV, "worker.example.com")
+
     def sent(url):
         return WorkerClient(url)._request("/evaluate", TASK)
 
     for private in ("100.64.1.1:8765", "http://cmaes-worker:8765", "https://worker.example.com"):
         assert sent(private).get_header("Authorization") == AUTH["Authorization"], private
-    assert sent("8.8.8.8:8765").get_header("Authorization") is None
+    for public in ("8.8.8.8:8765", "https://other.example.com"):
+        assert sent(public).get_header("Authorization") is None, public
     # Not among the headers that urllib repeats after a redirect
     assert "Authorization" not in sent("100.64.1.1:8765").headers
 
@@ -786,14 +789,13 @@ def _packages_missing_from_the_image(tmp_path: Path) -> set[str]:
     }
 
 
-def test_the_image_has_what_its_worker_imports(tmp_path):
+def test_the_image_has_what_its_worker_imports(tmp_path, child_env):
     """Everything short of building it: the same files, the same packages, a real evaluation."""
     image = tmp_path / "image"
     _copy_what_the_image_copies(image)
     missing = _packages_missing_from_the_image(tmp_path)
     assert "pytest" in missing
     port = _free_port()
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     log = tmp_path / "log"
     with log.open("w") as output:
         process = subprocess.Popen(
@@ -802,7 +804,7 @@ def test_the_image_has_what_its_worker_imports(tmp_path):
                 *("scripts/cluster_worker.py", "--port", str(port)),
             ],
             cwd=image,
-            env={**env, cluster_auth.AUTH_TOKEN_ENV: TOKEN},
+            env={**child_env, cluster_auth.AUTH_TOKEN_ENV: TOKEN},
             stdout=output,
             stderr=subprocess.STDOUT,
         )

@@ -8,6 +8,7 @@ import { config } from '../../src/server/config';
 import { getDatabaseClient } from '../../src/server/database/connection';
 import { GameSession } from '../../src/server/game/GameSession';
 import { GamePersistenceService } from '../../src/server/services/GamePersistenceService';
+import { rememberDeletedUser } from '../../src/server/utils/deletedUsers';
 import { WebSocketServer } from '../../src/server/websocket/server';
 import { departureRulesForNewGame } from '../../src/shared/engine/departures';
 
@@ -494,6 +495,25 @@ describe('players who lose their connection for good', () => {
       expect(t.notices(back)).toEqual(['user-1']);
       await t.wait(GRACE - 20_000);
       expect(t.departures()).toEqual(['user-1 resign']);
+    });
+
+    it('a player who deletes the account goes by "Deleted Player" at once', async () => {
+      t = setUp({ seats: 3 });
+      await t.joinAll();
+      t.drop(3);
+      const watching = await t.join(2);
+      watching.emit.mockClear();
+      rememberDeletedUser('user-1');
+      t.drop(1);
+      // Both the notice to those who are there and what a returning player receives.
+      const back = await t.join(3);
+      const received = [watching, back].map((peer) => JSON.stringify(peer.emit.mock.calls));
+      for (const text of received) {
+        expect(text).toContain('{"id":"user-1","username":"Deleted Player"');
+        expect(text).not.toContain('"username":"P1"');
+      }
+      expect(t.notices(back)).toEqual(['user-1']);
+      expect(received[1]).toContain('"username":"P2"');
     });
 
     it('joining again without having been away gives no extra time', async () => {

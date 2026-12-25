@@ -28,7 +28,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
 from app.config.cluster_auth import cluster_auth_headers
+from app.utils.game_files import may_hold_games
 
 if TYPE_CHECKING:
     from scripts.p2p_orchestrator import P2POrchestrator
@@ -49,6 +51,7 @@ except ImportError:
 MEMORY_WARNING_THRESHOLD = 0.7  # 70% RAM
 MEMORY_CRITICAL_THRESHOLD = 0.85  # 85% RAM
 HTTP_TOTAL_TIMEOUT = 30  # seconds
+DISK_MONITOR_COOLDOWN_SECONDS = 3600.0  # At most one disk_monitor.py run per hour
 
 
 @dataclass
@@ -61,6 +64,7 @@ class MemoryDiskConfig:
     disk_critical_threshold: int = DISK_CRITICAL_THRESHOLD
     cleanup_request_timeout: float = HTTP_TOTAL_TIMEOUT
     log_retention_days: int = 7
+    disk_monitor_cooldown_seconds: float = DISK_MONITOR_COOLDOWN_SECONDS
 
 
 @dataclass
@@ -96,6 +100,7 @@ class MemoryDiskManager:
         self.config = config or MemoryDiskConfig()
         self._orchestrator = orchestrator
         self._stats = MemoryDiskStats()
+        self._last_disk_monitor_run: float | None = None
 
     def _get_ai_service_path(self) -> str:
         """Get path to ai-service directory."""
@@ -176,17 +181,13 @@ class MemoryDiskManager:
     async def cleanup_local_disk(self) -> dict[str, Any]:
         """Clean up disk space on local node.
 
-        Automatically archives old data:
-        - Remove deprecated selfplay databases
-        - Compress and archive old logs
-        - Clear /tmp files older than 24h
+        Runs scripts/disk_monitor.py at most once per cooldown interval (default
+        1 hour) to clean non-game logs and temp files while leaving game files
+        in place, or falls back to removing old non-game .log files.
 
         Returns:
             Dict with cleanup results
         """
-        self._stats.disk_cleanups += 1
-        logger.info("[MemoryDisk] Running local disk cleanup...")
-
         result: dict[str, Any] = {
             "success": False,
             "method": "none",
@@ -198,6 +199,24 @@ class MemoryDiskManager:
             disk_monitor = Path(ai_service_path) / "scripts" / "disk_monitor.py"
 
             if disk_monitor.exists():
+                now = time.monotonic()
+                if (
+                    self._last_disk_monitor_run is not None
+                    and (now - self._last_disk_monitor_run) < self.config.disk_monitor_cooldown_seconds
+                ):
+                    remaining = self.config.disk_monitor_cooldown_seconds - (now - self._last_disk_monitor_run)
+                    logger.info(
+                        "[MemoryDisk] Skipping disk_monitor.py (cooldown active, %.0fs remaining)",
+                        remaining,
+                    )
+                    result["skipped"] = True
+                    result["reason"] = "cooldown"
+                    return result
+
+                self._last_disk_monitor_run = now
+                self._stats.disk_cleanups += 1
+                logger.info("[MemoryDisk] Running local disk cleanup...")
+
                 # Use shared disk monitor for consistent cleanup policy
                 usage = await asyncio.to_thread(self._get_resource_usage)
                 disk_percent = float(usage.get("disk_percent", 0.0) or 0.0)
@@ -232,14 +251,21 @@ class MemoryDiskManager:
                     logger.info(f"[MemoryDisk] Disk monitor cleanup failed: {out.stderr[:200]}")
                     result["error"] = out.stderr[:200]
             else:
-                # Minimal fallback: clear old logs
+                self._stats.disk_cleanups += 1
+                logger.info("[MemoryDisk] Running local disk cleanup...")
+
+                # Minimal fallback: clear old non-game logs
                 def _cleanup_old_logs() -> list[str]:
                     log_dir = Path(ai_service_path) / "logs"
                     cleaned = []
                     if log_dir.exists():
                         cutoff = time.time() - (self.config.log_retention_days * 86400)
                         for logfile in log_dir.rglob("*.log"):
+                            if may_hold_games(logfile):
+                                continue
                             try:
+                                if may_hold_games(logfile.resolve()):
+                                    continue
                                 if logfile.stat().st_mtime < cutoff:
                                     logfile.unlink()
                                     cleaned.append(str(logfile))
@@ -281,7 +307,7 @@ class MemoryDiskManager:
             # Try direct HTTP request
             url = f"http://{host}:{port}/cleanup"
             async with ClientSession(timeout=timeout) as session:
-                async with session.post(url, headers=cluster_auth_headers(), json={}) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json={}) as resp:
                     if resp.status == 200:
                         logger.info(f"[MemoryDisk] Cleanup requested on {node_id}")
                         return True
@@ -345,7 +371,7 @@ class MemoryDiskManager:
                     try:
                         headers = {}
                         if hasattr(self._orchestrator, "_auth_headers"):
-                            headers = self._orchestrator._auth_headers()
+                            headers = self._orchestrator._auth_headers(url)
 
                         async with session.post(url, json={}, headers=headers) as resp:
                             if resp.status == 200:
@@ -699,7 +725,7 @@ class MemoryDiskManager:
                     try:
                         headers = {}
                         if hasattr(self._orchestrator, "_auth_headers"):
-                            headers = self._orchestrator._auth_headers()
+                            headers = self._orchestrator._auth_headers(url)
 
                         async with session.post(url, json=payload, headers=headers) as resp:
                             if resp.status == 200:

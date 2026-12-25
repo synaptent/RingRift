@@ -69,6 +69,8 @@ export interface Playback {
 }
 
 export interface PlaybackOptions {
+  /** In practice the human clock waits while the computer's move is shown. */
+  practice?: boolean;
   /** False keeps the pauses and leaves out everything that moves. */
   motion: boolean;
   /** Someone at this screen plays this seat and saw their own ring go down. */
@@ -369,7 +371,7 @@ function stepsForMove(
  * A turn can claim several areas and pay for each. One pause between them is
  * enough, and a long list plays faster so that nobody waits for it.
  */
-function tighten(steps: readonly PlaybackStep[]): PlaybackStep[] {
+function tighten(steps: readonly PlaybackStep[], allowExtraTime: boolean): PlaybackStep[] {
   const kept = steps.flatMap((step, i) => {
     const next = steps[i + 1];
     const last = steps[i - 1];
@@ -380,7 +382,11 @@ function tighten(steps: readonly PlaybackStep[]): PlaybackStep[] {
       : [step];
   });
   const total = kept.reduce((sum, step) => sum + (step.slide ? 0 : step.ms), 0);
-  const factor = Math.max(0.2, Math.min(1, AFTERMATH_MS / total));
+  // Give a second claim its own time to fill and show the rings leaving.
+  // Double the usual budget once, keeping the existing minimum duration scale.
+  const several = allowExtraTime && kept.filter((step) => step.claim).length > 1;
+  const limit = several ? 2 * AFTERMATH_MS : AFTERMATH_MS;
+  const factor = Math.max(0.2, Math.min(1, limit / total));
   if (factor === 1) return kept;
   return kept.map((step) => {
     if (step.slide) return step;
@@ -494,6 +500,7 @@ function stepsToQuestion(
 function stepsBetween(
   before: GameState,
   after: GameState,
+  over: boolean,
   options: PlaybackOptions
 ): PlaybackStep[] {
   const start = before.moveHistory.length;
@@ -512,7 +519,17 @@ function stepsBetween(
   const first = arrived ? moves.indexOf(visible[0]) + 1 : 0;
   for (let from = first; from === first || (arrived && from < moves.length); from++) {
     const steps = replay(before, moves, from, options);
-    if (steps) return tighten(steps);
+    if (steps) {
+      const extraTime =
+        options.practice === true &&
+        options.motion &&
+        options.rate === 1 &&
+        !over &&
+        options.turnLimitMs === undefined &&
+        countTurns(visible) === 1 &&
+        after.players.some((p) => p.playerNumber === visible[0].player && p.type === 'ai');
+      return tighten(steps, extraTime);
+    }
   }
   const last = [...visible].reverse().find((move) => SLIDES.test(move.type)) ?? visible[0];
   return stepsForMove(before, after, last, indexOf(last), options, arrived && last === visible[0]);
@@ -658,7 +675,7 @@ export function receive(
 
   const added =
     state.moveHistory.length > count
-      ? stepsBetween(latest, state, options)
+      ? stepsBetween(latest, state, over, options)
       : over
         ? []
         : stepsToQuestion(latest, state, options);

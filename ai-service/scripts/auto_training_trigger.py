@@ -26,6 +26,10 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+from app.config.nnue_cluster_training import (
+    NNUE_CLUSTER_TRAINING_BLOCKED,
+    report_nnue_training_blocked,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -70,7 +74,7 @@ def http_post(url: str, data: dict, timeout: int = 15) -> dict | None:
         req = urllib.request.Request(
             url,
             data=json.dumps(data).encode('utf-8'),
-            headers={"Content-Type": "application/json", **cluster_auth_headers()},
+            headers={"Content-Type": "application/json", **cluster_auth_headers(url)},
             method="POST"
         )
         with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -151,6 +155,11 @@ def main():
     parser.add_argument("--interval", type=int, default=300, help="Check interval in daemon mode (seconds)")
     parser.add_argument("--dry-run", action="store_true", help="Don't actually trigger training")
     args = parser.parse_args()
+
+    # This script only starts small (NNUE) networks
+    if NNUE_CLUSTER_TRAINING_BLOCKED:
+        report_nnue_training_blocked(logger, "auto_training_trigger")
+        return
 
     def run_once():
         # Get local health first

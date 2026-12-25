@@ -86,27 +86,29 @@ def get_game_counts() -> dict[str, int]:
 
 
 def get_elo_top_models(limit: int = 10) -> list[dict[str, Any]]:
-    """Get top ELO-rated models."""
+    """Get the highest ratings. A model has one rating per board and player count."""
     conn = get_db_connection("unified_elo")
     if not conn:
         return []
     try:
         rows = conn.execute("""
-            SELECT participant_id, elo_rating, games_played,
-                   wins, losses, draws, last_played
-            FROM participants
-            ORDER BY elo_rating DESC
+            SELECT participant_id, board_type, num_players, rating,
+                   games_played, wins, losses, draws, last_update
+            FROM elo_ratings
+            WHERE rating IS NOT NULL
+            ORDER BY rating DESC
             LIMIT ?
         """, (limit,)).fetchall()
         return [
             {
                 "id": row[0],
-                "elo": row[1],
-                "games": row[2],
-                "wins": row[3],
-                "losses": row[4],
-                "draws": row[5],
-                "last_played": row[6],
+                "config": f"{row[1]}_{row[2]}p",
+                "elo": row[3],
+                "games": row[4],
+                "wins": row[5],
+                "losses": row[6],
+                "draws": row[7],
+                "last_played": row[8],
             }
             for row in rows
         ]
@@ -214,9 +216,10 @@ def render_overview(args: argparse.Namespace) -> dict[str, Any]:
     # Top models
     print_subheader("Top Models (by ELO)")
     if data["top_models"]:
-        print(f"    {'ID':<35} {'ELO':>8} {'Games':>7}")
+        print(f"    {'ID':<35} {'Board':<14} {'ELO':>8} {'Games':>7}")
         for model in data["top_models"]:
-            print(f"    {model['id'][:35]:<35} {model['elo']:>8.1f} {model['games']:>7}")
+            print(f"    {model['id'][:35]:<35} {model['config']:<14} "
+                  f"{model['elo']:>8.1f} {model['games']:>7}")
     else:
         print("    No models found")
 
@@ -269,10 +272,10 @@ def render_elo(args: argparse.Namespace) -> dict[str, Any]:
     print(f"  Timestamp: {data['timestamp']}")
 
     if data["top_models"]:
-        print(f"\n  {'Rank':<5} {'ID':<40} {'ELO':>8} {'W':>5} {'L':>5} {'D':>5} {'Games':>7}")
-        print("  " + "-" * 75)
+        print(f"\n  {'Rank':<5} {'ID':<40} {'Board':<14} {'ELO':>8} {'W':>5} {'L':>5} {'D':>5} {'Games':>7}")
+        print("  " + "-" * 90)
         for i, model in enumerate(data["top_models"], 1):
-            print(f"  {i:<5} {model['id'][:40]:<40} {model['elo']:>8.1f} "
+            print(f"  {i:<5} {model['id'][:40]:<40} {model['config']:<14} {model['elo']:>8.1f} "
                   f"{model['wins']:>5} {model['losses']:>5} {model['draws']:>5} {model['games']:>7}")
     else:
         print("\n  No models found")

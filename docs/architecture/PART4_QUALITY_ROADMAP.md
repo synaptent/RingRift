@@ -29,7 +29,7 @@ This document records the next quality push after the Part 3 infrastructure sess
 - Do not modify `ai-service/scripts/minimal_alphazero_loop.py` or its support files.
 - Do not modify `ai-service/config/distributed_hosts.yaml`.
 - Do not modify database files under `data/` or `ai-service/data/`.
-- Keep Python 3.10 compatibility: no `match`, no `datetime.UTC`, no `tomllib`.
+- The AI service needs Python 3.11 or newer.
 - Run Python tests from `ai-service/` with `PYTHONPATH=.`.
 - Follow `ai-service/AGENTS.md` for AI-service changes.
 - Do not change `ai-service/app/main.py` `eval_mode` logic from commit `a1f8c80ff`.

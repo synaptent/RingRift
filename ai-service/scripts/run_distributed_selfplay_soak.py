@@ -949,71 +949,6 @@ def run_job(job: JobConfig, ringrift_ai_dir: str, *, timeout_seconds: int) -> tu
         return job.job_id, False, f"Unknown host: {job.host}"
 
 
-def cleanup_remote_job_artifacts(
-    job: JobConfig,
-    host_config: dict,
-    *,
-    cleanup_jsonl: bool,
-    timeout_seconds: int,
-) -> bool:
-    """Delete per-job artifacts on the remote host to conserve disk space."""
-    ssh_host = _resolve_ssh_host(host_config)
-    ssh_user = host_config.get("ssh_user")
-    ssh_port = host_config.get("ssh_port")
-    ssh_key = host_config.get("ssh_key")
-    ai_service_dir = _remote_ai_service_dir(host_config)
-
-    ssh_target = f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host
-
-    rm_paths = [
-        job.output_db,
-        f"{job.output_db}-wal",
-        f"{job.output_db}-shm",
-    ]
-    if cleanup_jsonl:
-        rm_paths.append(job.log_jsonl)
-
-    rm_arg = shlex.join(rm_paths)
-    remote_dir = os.path.dirname(job.output_db) or "."
-
-    remote_parts = [
-        "set -euo pipefail",
-        f"cd {_quote_remote_path(ai_service_dir)}",
-        f"rm -f {rm_arg}",
-        f"rmdir {shlex.quote(remote_dir)} 2>/dev/null || true",
-    ]
-    remote_script = "; ".join(remote_parts)
-    remote_cmd = f"bash -lc {shlex.quote(remote_script)}"
-
-    ssh_cmd = [
-        "ssh",
-        "-o",
-        "ConnectTimeout=10",
-        "-o",
-        "ServerAliveInterval=60",
-        "-o",
-        "BatchMode=yes",
-    ]
-    if ssh_port:
-        ssh_cmd.extend(["-p", str(ssh_port)])
-    if ssh_key:
-        ssh_cmd.extend(["-i", os.path.expanduser(ssh_key)])
-    ssh_cmd.extend([ssh_target, remote_cmd])
-
-    try:
-        subprocess.run(
-            ssh_cmd,
-            check=True,
-            capture_output=True,
-            timeout=int(timeout_seconds) if timeout_seconds and timeout_seconds > 0 else None,
-            text=True,
-        )
-        return True
-    except Exception as e:
-        print(f"  -> Remote cleanup failed for {job.job_id} ({ssh_host}): {e}")
-        return False
-
-
 def _fetch_single_job(
     job: JobConfig,
     output_dir: str,
@@ -1114,16 +1049,13 @@ def _fetch_single_job(
         if sync_lock_acquired:
             release_sync_lock(ssh_host)
 
-    # Cleanup remote if both succeeded
-    if cleanup_remote and db_fetched and jsonl_fetched:
-        print(f"[{job.host}] Cleaning up remote artifacts for {job.job_id}...")
-        if cleanup_remote_job_artifacts(
-            job,
-            host_config,
-            cleanup_jsonl=fetch_jsonl,
-            timeout_seconds=max(30, int(fetch_timeout_seconds) if fetch_timeout_seconds else 60),
-        ):
-            print(f"[{job.host}] -> Remote cleanup complete")
+    # Keep remote game files (.db, -wal, -shm, .jsonl); scp does not copy WAL
+    # sidecars or verify the fetched copy, so deleting remote files can lose games.
+    if cleanup_remote:
+        print(
+            f"[{job.host}] Keeping remote game files for {job.job_id} "
+            f"({remote_db}); --cleanup-remote no longer deletes remote files."
+        )
 
     return local_db if db_fetched else None
 
@@ -1309,8 +1241,8 @@ def main():
         type=str,
         choices=[
             "mixed",
-            "diverse",           # GPU-optimized diverse AI (all 11 types)
-            "diverse-cpu",       # CPU-optimized diverse AI
+            "diverse",           # Mix of eight players, Minimax on the GPU
+            "diverse-cpu",       # The same mix, Minimax on the CPU
             "descent-only",
             "heuristic-only",
             "minimax-only",
@@ -1356,7 +1288,7 @@ def main():
     parser.add_argument(
         "--cleanup-remote",
         action="store_true",
-        help="After successfully fetching remote artifacts, delete them to conserve disk space.",
+        help="Deprecated no-op: remote game files (.db, -wal, -shm, .jsonl) are kept rather than deleted.",
     )
     parser.add_argument(
         "--min-remote-free-disk-gb",

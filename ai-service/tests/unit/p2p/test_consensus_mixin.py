@@ -237,6 +237,43 @@ class TestInitRaftConsensus:
         assert result is False
 
 
+    def test_each_replicated_object_has_a_port_of_its_own(self):
+        """With one port for both, only the first gets connections."""
+        consensus = TestableConsensusMixin()
+        consensus.advertise_host = "100.64.1.1"
+        made = {}
+
+        def record(name):
+            return lambda **addresses: made.setdefault(name, addresses) and MagicMock()
+
+        with (
+            patch.multiple(
+                consensus_mixin_module,
+                RAFT_ENABLED=True,
+                PYSYNCOBJ_AVAILABLE=True,
+                ReplicatedWorkQueue=record("work"),
+                ReplicatedJobAssignments=record("jobs"),
+            ),
+            patch("app.config.cluster_config.get_raft_members", return_value=[consensus.node_id]),
+            patch.object(
+                consensus, "_get_raft_partners", return_value=["100.64.1.2:4321", "[fd7a::3]:4321"]
+            ),
+            patch.object(consensus, "_start_raft_tick_loop"),
+        ):
+            assert consensus._init_raft_consensus() is True
+
+        assert made == {
+            "work": {
+                "self_addr": "100.64.1.1:4321",
+                "partner_addrs": ["100.64.1.2:4321", "[fd7a::3]:4321"],
+            },
+            "jobs": {
+                "self_addr": "100.64.1.1:4322",
+                "partner_addrs": ["100.64.1.2:4322", "[fd7a::3]:4322"],
+            },
+        }
+
+
 class TestGetRaftPartners:
     """Test _get_raft_partners method."""
 

@@ -178,7 +178,7 @@ Active daemon implementations. See [DAEMON_REGISTRY.md](DAEMON_REGISTRY.md) for 
 | `architecture_feedback_controller.py` | Active | Architecture feedback weights               |
 | `auto_scaler.py`                      | Active | Cluster auto-scaling                        |
 | `cluster_watchdog_daemon.py`          | Active | Self-healing cluster utilization            |
-| `data_cleanup_daemon.py`              | Active | Auto-quarantine poor quality databases      |
+| `data_cleanup_daemon.py`              | Active | Report poor quality databases (never moves) |
 | `data_consolidation_daemon.py`        | Active | Consolidate scattered selfplay games        |
 | `disk_space_manager_daemon.py`        | Active | Proactive disk space management             |
 | `evaluation_daemon.py`                | Active | Auto-evaluate models after training         |

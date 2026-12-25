@@ -215,7 +215,8 @@ export const shouldBypassRateLimit = (req: Request, logBypass: boolean = true): 
     const pattern = getBypassUserPattern();
     if (pattern && pattern.test(userEmail)) {
       if (shouldLogBypass(req, logBypass)) {
-        logBypassTriggered(req, 'user_pattern', userEmail);
+        // The entry carries the address once, as userEmail, which the logger shortens.
+        logBypassTriggered(req, 'user_pattern', '(email)');
       }
       return true;
     }

@@ -553,7 +553,7 @@ class LeaderHealthProbe:
                 "timestamp": time.time(),
             }
 
-            async with self._http_session.post(url, headers=cluster_auth_headers(), json=payload) as resp:
+            async with self._http_session.post(url, headers=cluster_auth_headers(url), json=payload) as resp:
                 if resp.status == 200:
                     latency = (time.time() - start) * 1000
                     self._work_acceptance_failures = 0

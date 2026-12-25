@@ -31,7 +31,7 @@
 
    Legacy note: `unified_work_orchestrator.py` has been removed; use `resource_aware_router.py` directly.
 
-2. **Enable auto-training trigger** (already deployed):
+2. **Auto-training trigger** (blocked: it only starts small NNUE networks and now ends at once, see `app/config/nnue_cluster_training.py`):
    ```bash
    # Runs every 5 minutes on leader-eligible nodes
    */5 * * * * cd ~/ringrift/ai-service && python3 scripts/auto_training_trigger.py >> /tmp/auto_training.log 2>&1
