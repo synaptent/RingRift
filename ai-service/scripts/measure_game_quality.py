@@ -14,7 +14,7 @@ Two players, square8 and hex8. Needs the compiled turn search (app/ai/native/bui
   way doesn't. Then the player should choose one that doesn't.
 
 Turns with a move drawn at random on purpose (opening, exploration) say nothing about the player and
-aren't counted. An answer the judge can't find in time is "unknown", and the share is also given with
+aren't counted. A game that doesn't say how its moves were chosen is a problem and isn't measured. An answer the judge can't find in time is "unknown", and the share is also given with
 every unknown as a failure. That is the share that has to reach the mark.
 
 "positions" lets a player play one turn from each position of a file, with the same two questions.
@@ -74,6 +74,7 @@ LEAST_GAMES = 20  # For the marks on variety and seats
 PLAYERS = ("random", "random-guarded", "whole-turn", "gumbel")
 CAPTURES = {"overtaking_capture", "continue_capture_segment", "chain_capture"}
 LINES = {"process_line", "choose_line_option", "choose_line_reward"}
+ORIGINS = {"search", "drawn", "random", "fallback", "forced"}  # Words of "move_origins"
 TERRITORY = {"process_territory_region", "choose_territory_option"}
 
 
@@ -244,9 +245,12 @@ class GamesReport:
 
     def add(self, first: GameState, moves: list[Move], about: dict[str, Any]) -> None:
         """Measure one game. It counts only if this returns, so a run that stops leaves no half game."""
+        # Without this, random moves would be taken for mistakes of the player
         origins = about.get("move_origins")
-        if origins is not None and len(origins) != len(moves):
-            raise ValueError(f"{len(origins)} move origins for {len(moves)} moves")
+        if origins is None and about.get("move_selection", "unknown") == "unknown":
+            raise ValueError("the game doesn't say how its moves were chosen")
+        if origins is not None and (len(origins) != len(moves) or not set(origins) <= ORIGINS):
+            raise ValueError("the origins of the moves are incomplete or unknown")
         turns, last = split_turns(first, moves, origins)
         settings = about.get("selection_settings") or {}
         opening = about.get("random_opening_moves") or settings.get("random_opening_moves") or 0

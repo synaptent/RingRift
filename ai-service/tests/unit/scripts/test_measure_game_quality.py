@@ -114,7 +114,7 @@ def test_what_counts_as_a_case(win, next_win, choices, wins, dangers, monkeypatc
     monkeypatch.setattr(script, "position_key", lambda _: "")
     monkeypatch.setattr(script, "derive_victory_type", lambda _: ("territory", None))
     report = script.GamesReport(SimpleNamespace(can_win=lambda state: state.answer, choices=lambda _: choices))
-    report.add(None, [], {})
+    report.add(None, [], {"move_selection": "whole-turn-search"})
     assert (report.wins.right, report.wins.wrong, report.wins.unknown) == wins
     assert (report.dangers.right, report.dangers.wrong, report.dangers.unknown) == dangers
     assert report.left_out_turns == 1
@@ -122,8 +122,8 @@ def test_what_counts_as_a_case(win, next_win, choices, wins, dangers, monkeypatc
 
 @pytest.mark.parametrize("about", [
     lambda moves: {"move_origins": ["random"] * len(moves)},
-    lambda moves: {"random_opening_moves": len(moves)},
-    lambda moves: {"selection_settings": {"random_opening_moves": len(moves)}},
+    lambda moves: {"move_selection": "whole-turn-search", "random_opening_moves": len(moves)},
+    lambda moves: {"move_selection": "heuristic-weights", "selection_settings": {"random_opening_moves": len(moves)}},
 ])
 def test_random_turns_are_not_counted(about, tmp_path):
     game = _game("square8", 1)
@@ -131,6 +131,15 @@ def test_random_turns_are_not_counted(about, tmp_path):
     assert report["games_usable"] == 1
     assert report["wins_taken"]["cases"] == report["dangers_avoided"]["cases"] == 0
     assert report["turns_left_out_as_random"] == len(script.split_turns(game[0], game[1], None)[0])
+
+
+def test_one_random_move_leaves_out_only_its_own_turn(tmp_path):
+    first, moves, last = _game("square8", 1)
+    turns = script.split_turns(first, moves, None)[0]
+    origins = ["search"] * len(moves)
+    origins[turns[1].first_step] = "random"
+    path = _save(tmp_path / "games.db", [(first, moves, last)], lambda _: {"move_origins": origins})
+    assert _measure(path, "square8", 1)["turns_left_out_as_random"] == 1
 
 
 def test_repeated_and_missing_games(tmp_path):
@@ -157,8 +166,14 @@ def test_a_damaged_game_is_a_problem_and_not_measured(tmp_path):
     assert report["marks"]["all games usable"] == "failed"
 
 
-def test_wrong_number_of_origins_is_a_problem(tmp_path):
-    path = _save(tmp_path / "games.db", [_game("square8", 1)], lambda moves: {"move_origins": ["search"]})
+@pytest.mark.parametrize("about", [
+    lambda moves: {"move_origins": ["search"]},
+    lambda moves: {"move_origins": ["guess"] * len(moves)},
+    lambda moves: {"move_selection": "unknown"},
+    lambda moves: {},
+])
+def test_a_game_must_say_how_its_moves_were_chosen(about, tmp_path):
+    path = _save(tmp_path / "games.db", [_game("square8", 1)], about)
     report = _measure(path, "square8", 1)
     assert report["games_usable"] == 0
     assert len(report["problems"]) == 1
