@@ -2316,12 +2316,12 @@ def main():
             logger.warning("Resources at critical levels but --skip-resource-check set, proceeding anyway")
         elif degradation >= 3:  # HEAVY - only critical ops proceed
             if not should_proceed_with_priority(OperationPriority.NORMAL):
-                logger.warning("Heavy resource pressure, reducing num_games by 75%")
-                args.num_games = max(10, args.num_games // 4)
+                args.num_games = min(args.num_games, max(10, args.num_games // 4))
+                logger.warning(f"Heavy resource pressure, making {args.num_games} games")
         elif degradation >= 2:  # MODERATE - reduce workload
             if not should_proceed_with_priority(OperationPriority.NORMAL):
-                logger.warning("Moderate resource pressure, reducing num_games by 50%")
-                args.num_games = max(10, args.num_games // 2)
+                args.num_games = min(args.num_games, max(10, args.num_games // 2))
+                logger.warning(f"Moderate resource pressure, making {args.num_games} games")
         elif degradation >= 1:  # LIGHT - slight reduction
             logger.info(f"Light resource pressure (degradation level {degradation})")
     except ImportError:
