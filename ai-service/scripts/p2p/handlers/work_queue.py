@@ -27,6 +27,7 @@ Work Item States:
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING, Protocol
 
 from aiohttp import web
@@ -142,6 +143,7 @@ _event_bridge = get_event_bridge()
 # Dec 2025: Added thread-safe initialization to prevent race conditions
 import threading
 from app.config.cluster_auth import cluster_auth_headers
+from app.utils.candidate_names import is_attempt_path
 
 _work_queue = None
 _work_queue_lock = threading.Lock()
@@ -666,22 +668,28 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
         return marker_dir
 
     @staticmethod
-    def _write_training_marker(marker_dir: "Path", config_key: str, payload: dict) -> "Path":
+    def _training_marker_name(config_key: str, work_id: str) -> str:
+        """Each training has a marker of its own, as two of the same board can be fetched at once."""
+        name = re.sub(r"[^A-Za-z0-9_-]+", "-", f"{config_key}_{work_id}")[:150]
+        return f"pending_training_complete_{name}.marker"
+
+    @classmethod
+    def _write_training_marker(cls, marker_dir: "Path", config_key: str, payload: dict) -> "Path":
         """Write a marker file for a pending training completion event.
 
         Mar 2026: Persists the event payload so it can be re-emitted on restart
         if the async task was lost due to P2P restart.
         """
         import json
-        marker_path = marker_dir / f"pending_training_complete_{config_key}.marker"
+        marker_path = marker_dir / cls._training_marker_name(config_key, payload["work_id"])
         marker_path.write_text(json.dumps(payload))
         return marker_path
 
-    @staticmethod
-    def _delete_training_marker(config_key: str) -> None:
+    @classmethod
+    def _delete_training_marker(cls, config_key: str, work_id: str) -> None:
         """Delete marker file after successful event emission."""
         from pathlib import Path
-        marker_path = Path("data/pending_training_markers") / f"pending_training_complete_{config_key}.marker"
+        marker_path = Path("data/pending_training_markers") / cls._training_marker_name(config_key, work_id)
         try:
             marker_path.unlink(missing_ok=True)
         except OSError:
@@ -809,7 +817,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                 f"samples={training_samples} (trained by {node_id}, synced OK)"
             )
             # Step 4: Delete marker now that event was emitted successfully
-            self._delete_training_marker(config_key)
+            self._delete_training_marker(config_key, work_id)
         except ImportError:
             logger.debug("Event emission not available for training completion")
 
@@ -1547,8 +1555,20 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                 self._resolve_work_queue_executor(wq), _read_and_complete
             )
 
+            # The leader fetches a trained model to the path that the result names, and announces it
+            # under that name. So it must be the name of an attempt at this job. Workers with an older
+            # program don't use such names.
+            model_usable = work_type != WorkType.TRAINING or is_attempt_path(
+                result.get("model_path"), f"{config.get('board_type')}_{config.get('num_players')}p", work_id
+            )
+            if success and not model_usable:
+                logger.warning(
+                    f"The result of training {work_id} ({config.get('board_type')} {config.get('num_players')}p) names "
+                    f"no model of this job: {result.get('model_path')!r}. No model is fetched, announced or evaluated"
+                )
+
             # Emit event to coordination EventRouter (Dec 2025 consolidation)
-            if success:
+            if success and model_usable:
                 # Use locally captured assigned_to (already read under lock above)
                 await _event_bridge.emit("p2p_work_completed", {
                     "work_id": work_id,
@@ -1598,20 +1618,13 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
             # Feb 2026: Emit TRAINING_COMPLETED for training work completions
             # from GPU nodes. Now includes actual training results (final_loss,
             # training_samples, model_path) from the awaited subprocess.
-            if success and work_type == WorkType.TRAINING:
+            if success and work_type == WorkType.TRAINING and model_usable:
                 board_type = config.get("board_type", "")
                 num_players = config.get("num_players", 0)
                 config_key = f"{board_type}_{num_players}p"
                 model_version = config.get("model_version", "v2")
-                # Use result data from GPU node if available, else reconstruct
+                # The result names the file. Every attempt has its own, so it can't be guessed.
                 result_model_path = result.get("model_path", "")
-                if not result_model_path:
-                    # Feb 2026: Fallback uses candidate_ (training now saves there)
-                    if model_version and model_version != "v2":
-                        model_filename = f"candidate_{config_key}_{model_version}.pth"
-                    else:
-                        model_filename = f"candidate_{config_key}.pth"
-                    result_model_path = f"models/{model_filename}"
                 final_loss = result.get("final_loss", 0.0)
                 training_samples = result.get("training_samples", 0)
                 training_games = result.get("training_games", 0)

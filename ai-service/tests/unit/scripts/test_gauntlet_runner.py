@@ -96,3 +96,45 @@ def test_pull_candidate_cleans_empty_download(monkeypatch, tmp_path):
 
     assert gauntlet_runner.pull_candidate("square8_2p") is None
     assert not local_path.exists()
+
+
+def test_the_newest_candidate_is_evaluated_once(monkeypatch, tmp_path):
+    """Every training has a file of its own. Versions other than the default one are left out, as before."""
+    gauntlet_runner = _load_module()
+    monkeypatch.setattr(gauntlet_runner, "MODELS_DIR", tmp_path)
+    monkeypatch.setattr(gauntlet_runner, "evaluated", {})
+    monkeypatch.setattr(gauntlet_runner, "pulled", {})
+    listing = [
+        "2026-12-25 10:00:00          5 candidate_hex8_2p.pth",
+        "2026-12-25 11:00:00          5 candidate_hex8_2p_job-a.pth",
+        "2026-12-25 12:00:00          5 candidate_hex8_2p_v5-heavy_job-x.pth",
+    ]
+    fetched = []
+
+    def aws(command, **_kwargs):
+        if command[2] == "ls":
+            return subprocess.CompletedProcess(command, 0, stdout="\n".join(listing), stderr="")
+        if command[3].endswith(".sha256") or command[4] == "/dev/stdout":
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="NoSuchKey")
+        fetched.append(Path(command[4]).name)
+        Path(command[4]).write_bytes(b"model")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(gauntlet_runner.subprocess, "run", aws)
+    monkeypatch.setattr("app.utils.torch_utils.validate_checkpoint_magic_bytes", lambda path: (True, "zip"))
+
+    def evaluate():
+        path = gauntlet_runner.pull_candidate("hex8_2p")
+        if path:
+            gauntlet_runner.evaluated["hex8_2p"] = gauntlet_runner.pulled["hex8_2p"]
+        return path
+
+    assert evaluate() == tmp_path / "candidate_hex8_2p_job-a.pth"
+    assert evaluate() is None
+
+    # The next training has the same size. It ran on this computer, so its file isn't fetched
+    listing.append("2026-12-25 13:00:00          5 candidate_hex8_2p_job-b.pth")
+    (tmp_path / "candidate_hex8_2p_job-b.pth").write_bytes(b"other")
+    assert evaluate() == tmp_path / "candidate_hex8_2p_job-b.pth"
+    assert evaluate() is None
+    assert fetched == ["candidate_hex8_2p_job-a.pth"]
