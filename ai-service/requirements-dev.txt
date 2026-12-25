@@ -14,4 +14,4 @@ vulture==2.16  # Dead code detection
 mutmut>=2.5.1,<3.0.0  # Mutation testing for test quality validation (2.x is more stable)
 bandit>=1.9.4  # Security vulnerability scanner
 safety>=3.2.3  # Dependency vulnerability checker
-import-linter>=2.17  # Architecture/dependency validation
+import-linter>=2.18  # Architecture/dependency validation

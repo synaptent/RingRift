@@ -41,8 +41,9 @@ import math
 import random
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from ..ai.inference_evidence import observe_search, record_fallback
 from .selfplay_config import EngineMode, SelfplayConfig
 from .selfplay_runner import GameResult, SelfplayRunner
 
@@ -264,12 +265,24 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         return filtered
 
     def setup(self) -> None:
-        """Initialize AI engines for each opponent type."""
-        super().setup()
+        """Initialize AI engines for each opponent type.
 
+        Raises:
+            RuntimeError: A player of the mix can't be loaded. No game is played then:
+                another player would take its place under its name.
+        """
+        super().setup()
+        try:
+            self._load_players()
+        except Exception:
+            self.teardown()  # run() only does this once the games have begun
+            raise
+
+    def _load_players(self) -> None:
+        """Load player 1 and every opponent of the mix, or raise."""
         from ..ai.factory import AIFactory, create_mcts
         from ..ai.gumbel_common import GUMBEL_BUDGET_QUALITY, GUMBEL_BUDGET_STANDARD
-        from ..ai.harness import HarnessType, create_harness
+        from ..ai.harness import HarnessType
         from ..game_engine import GameEngine
         from ..models import AIConfig, AIType, BoardType
 
@@ -280,6 +293,8 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
 
         # Get model path for neural network-based opponents
         model_path = self._get_model_path()
+        # MCTS finds the default network itself, but has to be told of another one
+        named_network = model_path if self.config.nn_model_id else None
 
         # Respect explicit device, otherwise honor use_gpu flag (auto vs cpu)
         device = self.config.device or (
@@ -299,7 +314,9 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             mode="standard",
             simulation_budget=budget,
             device=device,
+            nn_model_id=named_network,
         )
+        self._require_network("player 1 (mcts)", self._player1_mcts, board_type)
         logger.info(f"  Initialized Player 1 MCTS (budget={budget}) for move_probs generation")
 
         # Initialize random AI (if needed)
@@ -338,109 +355,135 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                 mode="standard",
                 simulation_budget=budget,
                 device=device,
+                nn_model_id=named_network,
             )
+            self._require_network("mcts", self._mcts_ai, board_type)
 
-        harness_errors = (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError)
+        # Minimax, MaxN and BRS get no network, so they search with the hand-written evaluation.
+        # create_harness() refuses the network of the other players for them.
 
         # Initialize Minimax AI (2-4 players via Paranoid algorithm)
         if self.opponent_mix.get("minimax", 0) > 0:
-            try:
+            self._minimax_ai = self._load_harness(
+                HarnessType.MINIMAX,
+                board_type,
                 # Use shallower depth for 3-4p (Paranoid has higher branching)
-                depth = 4 if self.config.num_players == 2 else 3
-                self._minimax_ai = create_harness(
-                    HarnessType.MINIMAX,
-                    model_path=model_path,
-                    board_type=board_type,
-                    num_players=self.config.num_players,
-                    depth=depth,
-                    difficulty=6,
-                )
-                algo = "alpha-beta" if self.config.num_players == 2 else "Paranoid"
-                logger.info(f"  Initialized Minimax opponent ({algo})")
-            except harness_errors as e:
-                logger.warning(f"  Failed to initialize Minimax: {e}")
-                self._minimax_ai = None
+                depth=4 if self.config.num_players == 2 else 3,
+                difficulty=6,
+            )
 
         # Initialize MaxN AI (2-4 players with score vectors)
         if self.opponent_mix.get("maxn", 0) > 0:
-            try:
+            self._maxn_ai = self._load_harness(
+                HarnessType.MAXN,
+                board_type,
                 # Shallower depth for multiplayer (exponential branching)
-                depth = 3 if self.config.num_players >= 3 else 4
-                self._maxn_ai = create_harness(
-                    HarnessType.MAXN,
-                    model_path=model_path,
-                    board_type=board_type,
-                    num_players=self.config.num_players,
-                    depth=depth,
-                    difficulty=5,
-                )
-                logger.info("  Initialized MaxN opponent")
-            except harness_errors as e:
-                logger.warning(f"  Failed to initialize MaxN: {e}")
-                self._maxn_ai = None
+                depth=3 if self.config.num_players >= 3 else 4,
+                difficulty=5,
+            )
 
         # Initialize BRS AI (2-4 players with best-reply approximation)
         if self.opponent_mix.get("brs", 0) > 0:
-            try:
-                self._brs_ai = create_harness(
-                    HarnessType.BRS,
-                    model_path=model_path,
-                    board_type=board_type,
-                    num_players=self.config.num_players,
-                    depth=4,  # BRS is faster, can go deeper
-                    difficulty=5,
-                )
-                logger.info("  Initialized BRS opponent")
-            except harness_errors as e:
-                logger.warning(f"  Failed to initialize BRS: {e}")
-                self._brs_ai = None
+            self._brs_ai = self._load_harness(
+                HarnessType.BRS,
+                board_type,
+                depth=4,  # BRS is faster, can go deeper
+                difficulty=5,
+            )
 
         # Initialize PolicyOnly AI (if needed)
         if self.opponent_mix.get("policy_only", 0) > 0:
-            try:
-                self._policy_only_ai = create_harness(
-                    HarnessType.POLICY_ONLY,
-                    model_path=model_path,
-                    board_type=board_type,
-                    num_players=self.config.num_players,
-                    difficulty=5,
-                )
-                logger.info("  Initialized PolicyOnly opponent")
-            except harness_errors as e:
-                logger.warning(f"  Failed to initialize PolicyOnly: {e}")
-                self._policy_only_ai = None
+            self._policy_only_ai = self._load_harness(
+                HarnessType.POLICY_ONLY,
+                board_type,
+                needs_network=True,
+                model_path=model_path,
+                difficulty=5,
+            )
 
         # Initialize Descent AI (if needed)
         if self.opponent_mix.get("descent", 0) > 0:
+            self._descent_ai = self._load_harness(
+                HarnessType.DESCENT,
+                board_type,
+                needs_network=True,
+                model_path=model_path,
+                simulations=GUMBEL_BUDGET_STANDARD,  # 150 for balanced exploration
+                difficulty=5,
+            )
+
+    def _load_harness(
+        self, harness_type: Any, board_type: Any, *, needs_network: bool = False, **options: Any
+    ) -> Any:
+        """Create an opponent together with its AI, which would otherwise be made at its first move.
+
+        Raises:
+            RuntimeError: The opponent or its network can't be loaded.
+        """
+        from ..ai.harness import create_harness
+
+        name = harness_type.value
+        try:
+            harness = create_harness(
+                harness_type, board_type=board_type, num_players=self.config.num_players, **options
+            )
+            # Player 1 is always the MCTS player, so the first opponent is player 2
+            harness._underlying_ai = harness._create_underlying_ai(2)
+        except Exception as e:
+            raise RuntimeError(f"Opponent {name} can't be loaded, so no games are played: {e}") from e
+        if needs_network:
+            self._require_network(name, harness._underlying_ai, board_type)
+        logger.info(f"  Initialized {name} opponent")
+        return harness
+
+    def _require_network(self, name: str, ai: Any, board_type: Any) -> None:
+        """Raise unless this AI plays with a trained network made for this number of players."""
+        network = getattr(ai, "neural_net", None)
+        reason = "it has no network"
+        if getattr(ai, "nnue_policy", None) is not None:
+            if not self.config.nn_model_id:
+                return  # policy_only can use this one instead
+            reason = f"it would play with its NNUE instead of {self.config.nn_model_id}"
+        elif network is not None:
             try:
-                self._descent_ai = create_harness(
-                    HarnessType.DESCENT,
-                    model_path=model_path,
-                    board_type=board_type,
-                    num_players=self.config.num_players,
-                    simulations=GUMBEL_BUDGET_STANDARD,  # 150 for balanced exploration
-                    difficulty=5,
+                # Descent would only load the file at its first move, and go on without it
+                network._ensure_model_initialized(board_type, self.config.num_players)
+            except Exception as e:
+                raise RuntimeError(f"The network of {name} can't be loaded, so no games are played: {e}") from e
+            reason = "its network has no trained weights"
+            if network.loaded_checkpoint_path is not None:
+                outputs = getattr(getattr(network, "model", None), "num_players", None)
+                if outputs == self.config.num_players:
+                    return
+                reason = (
+                    f"the network {network.loaded_checkpoint_path} has {outputs} value outputs, "
+                    f"but the game has {self.config.num_players} players"
                 )
-                logger.info("  Initialized Descent opponent")
-            except harness_errors as e:
-                logger.warning(f"  Failed to initialize Descent: {e}")
-                self._descent_ai = None
+        raise RuntimeError(f"{name} can't play as itself, so no games are played: {reason}")
 
     def _get_model_path(self) -> str | None:
         """Get the model path for neural network-based opponents.
 
         Returns:
             Path to model checkpoint, or None if not available.
+
+        Raises:
+            RuntimeError: The config names a network (nn_model_id) that isn't there.
         """
         from pathlib import Path
 
-        # Check config for explicit model path
-        if hasattr(self.config, 'model_path') and self.config.model_path:
-            return self.config.model_path
+        model_dir = Path(__file__).parent.parent.parent / "models"
+
+        # A network named in the config: a file, or a name in models/
+        if named := self.config.nn_model_id:
+            file = Path(named if named.endswith(".pth") else f"{named}.pth").expanduser()
+            for path in (Path.cwd() / file, model_dir.parent / file, model_dir / file):
+                if path.is_file():
+                    return str(path)
+            raise RuntimeError(f"The network {named} can't be found, so no games are played")
 
         # Try to find canonical model for this config
         config_key = f"{self.config.board_type}_{self.config.num_players}p"
-        model_dir = Path(__file__).parent.parent.parent / "models"
 
         # Check for canonical model
         canonical_path = model_dir / f"canonical_{config_key}.pth"
@@ -498,6 +541,8 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         moves = []
         move_objects = []
         move_probs_list = []  # Jan 2026: Capture MCTS policy distributions for training
+        move_origins = []  # How each move was chosen
+        opponent_fallbacks = 0
 
         max_moves = host_move_cap(
             self.config.max_moves,
@@ -513,39 +558,29 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             # This ensures we capture high-quality policy targets for training.
             # Opponents (players 2+) use the mixed strategy for diverse training signal.
             move_probs = None
-            if current_player == 1:
-                # Player 1: Use dedicated MCTS to generate move and capture policy
-                if self._player1_mcts is not None:
-                    try:
-                        move = self._player1_mcts.select_move(state)
-                        if move:
-                            # Extract visit distribution for policy training targets
-                            try:
-                                moves_list, probs_list = self._player1_mcts.get_visit_distribution()
-                                if moves_list and probs_list:
-                                    from app.training.mcts_labeling import build_move_key
-                                    filtered_probs = {
-                                        build_move_key(m): float(p)
-                                        for m, p in zip(moves_list, probs_list, strict=False)
-                                        if isinstance(p, (int, float))
-                                        and not isinstance(p, bool)
-                                        and math.isfinite(p)
-                                    }
-                                    move_probs = filtered_probs or None
-                            except (AttributeError, TypeError, ValueError) as e:
-                                logger.debug(f"Could not extract move_probs: {e}")
-                    except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, OSError) as e:
-                        logger.debug(f"Player 1 MCTS failed, falling back to heuristic: {e}")
-                        move = self._get_move_for_opponent("heuristic", state, current_player)
+            with observe_search() as evidence:
+                if current_player == 1:
+                    move, move_probs = self._get_player1_move(state)
                 else:
-                    move = self._get_move_for_opponent("heuristic", state, current_player)
-            else:
-                # Opponents (players 2+): Use mixed strategy for diverse training
-                move = self._get_move_for_opponent(opponent_type, state, current_player)
+                    move = self._get_move_for_opponent(opponent_type, state, current_player)
 
             if not move:
                 break
 
+            if evidence.failure:
+                # Another player stood in, or the search or its network failed
+                origin = "fallback"
+                move_probs = None  # Not what the network's search would teach
+                opponent_fallbacks += current_player != 1
+            elif evidence.no_search == "only move":
+                origin = "forced"
+            elif evidence.no_search == "random move" or (current_player != 1 and opponent_type == "random"):
+                origin = "random"
+            elif current_player != 1 and opponent_type == "policy_only":
+                origin = "drawn"  # By lot, with the network's probabilities
+            else:
+                origin = "search"
+            move_origins.append(origin)
             move_probs_list.append(move_probs)
 
             state = self._engine.apply_move(state, move)
@@ -555,8 +590,16 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         duration_ms = max(0.0, (time.time() - start_time) * 1000)
         winner = getattr(state, "winner", None)
 
-        # Record PFSP result (RingRift players are 1-indexed; current model is Player 1)
-        if pfsp_opponent is not None:
+        fallbacks = move_origins.count("fallback")
+        if fallbacks:
+            logger.warning(
+                f"Game {game_id}: {fallbacks} of {len(moves)} moves are fallbacks, "
+                f"{opponent_fallbacks} of them for the opponent {opponent_type}"
+            )
+
+        # Record PFSP result (RingRift players are 1-indexed; current model is Player 1).
+        # With fallbacks, the result isn't one between these two.
+        if pfsp_opponent is not None and not fallbacks:
             current_model_won = winner == 1
             is_draw = winner is None or winner <= 0
             self.record_pfsp_result(current_model, pfsp_opponent, current_model_won, is_draw)
@@ -570,7 +613,9 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             metadata={
                 "engine": "mixed_opponent",
                 "engine_mode": self.config.engine_mode.value,
-                "opponent_type": opponent_type,
+                # Not the bare name if the opponent didn't choose all of its moves itself
+                "opponent_type": f"{opponent_type}-with-fallback" if opponent_fallbacks else opponent_type,
+                "move_origins": move_origins,
                 "board_type": self.config.board_type,
                 "num_players": self.config.num_players,
                 "source": self.config.source,
@@ -582,10 +627,43 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             move_probs=move_probs_list,  # Jan 2026: Include MCTS policy distributions
         )
 
+    def _get_player1_move(self, state: GameState) -> tuple[Move | None, dict[str, float] | None]:
+        """Get player 1's MCTS move and its visit distribution, the policy training target.
+
+        If the search fails, another player stands in and the move is recorded as a fallback.
+        """
+        try:
+            if self._player1_mcts is None:
+                raise RuntimeError("it isn't loaded")
+            move = self._player1_mcts.select_move(state)
+        except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, OSError) as e:
+            logger.debug(f"Player 1 MCTS failed: {e}")
+            return self._get_stand_in_move("mcts", state, 1), None
+        if not move:
+            return None, None
+
+        try:
+            moves_list, probs_list = self._player1_mcts.get_visit_distribution()
+            if moves_list and probs_list:
+                from app.training.mcts_labeling import build_move_key
+                filtered_probs = {
+                    build_move_key(m): float(p)
+                    for m, p in zip(moves_list, probs_list, strict=False)
+                    if isinstance(p, (int, float))
+                    and not isinstance(p, bool)
+                    and math.isfinite(p)
+                }
+                return move, filtered_probs or None
+        except (AttributeError, TypeError, ValueError) as e:
+            logger.debug(f"Could not extract move_probs: {e}")
+        return move, None
+
     def _get_move_for_opponent(
         self, opponent_type: str, state: GameState, current_player: int
     ) -> Move | None:
         """Get move from the appropriate AI based on opponent type.
+
+        If that AI fails, another player stands in and the move is recorded as a fallback.
 
         Args:
             opponent_type: Type of opponent ("random", "heuristic", "mcts", etc.)
@@ -621,23 +699,34 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             if harness is not None:
                 try:
                     move, _ = harness.evaluate(state, current_player)
+                    if opponent_type == "descent" and harness._underlying_ai.neural_net is None:
+                        # After one failure it goes on without its network, also in later games
+                        record_fallback("network_lost")
                     return move
                 except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, OSError) as e:
                     logger.debug(f"{opponent_type} error: {e}")
 
-        # Fallback to heuristic if the selected opponent is unavailable
+        return self._get_stand_in_move(opponent_type, state, current_player)
+
+    def _get_stand_in_move(self, name: str, state: GameState, current_player: int) -> Move | None:
+        """Get a move from another player because the named one can't choose, and record that.
+
+        Raises:
+            RuntimeError: Nobody can stand in. The game then counts as failed and isn't stored.
+        """
+        record_fallback(f"{name}_unavailable")
         fallback_ai = self._heuristic_ais.get(current_player)
         if fallback_ai is not None:
-            logger.debug(f"Falling back to heuristic for {opponent_type}")
+            logger.debug(f"Falling back to heuristic for {name}")
             return fallback_ai.select_move(state)
 
         # Last resort: random AI
         if self._random_ai is not None:
-            logger.debug(f"Falling back to random for {opponent_type}")
+            logger.debug(f"Falling back to random for {name}")
             self._random_ai.player_number = current_player
             return self._random_ai.select_move(state)
 
-        return None
+        raise RuntimeError(f"{name} can't choose a move, and no other player is loaded to stand in")
 
     def teardown(self) -> None:
         """Log opponent usage statistics before teardown."""

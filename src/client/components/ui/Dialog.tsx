@@ -11,6 +11,34 @@ interface DialogLayer {
 const openDialogs: DialogLayer[] = [];
 let originalOverflow = '';
 
+// The last dialog takes focus and handles Escape. Its backdrop must also
+// sit above earlier dialogs, even if it normally has a lower z-index
+// (for example, Controls opened with ? while reviewing a finished game).
+function alignDialogLayers() {
+  const overlays = openDialogs
+    .map(({ container }) => container.parentElement)
+    .filter((overlay) => overlay !== null);
+  for (const overlay of overlays) overlay.style.removeProperty('z-index');
+  if (overlays.length < 2) return;
+
+  // Read the utility classes together before applying any overrides.
+  const levels = overlays.map(
+    (overlay) => Number.parseInt(getComputedStyle(overlay).zIndex, 10) || 0
+  );
+  for (let i = 1; i < overlays.length; i++) {
+    if (levels[i] <= levels[i - 1]) {
+      levels[i] = levels[i - 1] + 1;
+      overlays[i].style.zIndex = String(levels[i]);
+    }
+  }
+}
+
+/** Whether page-wide keys may act on this element: no dialog is open, or the last one holds it. */
+export function isInTopDialog(element: Element | null): boolean {
+  const top = openDialogs[openDialogs.length - 1];
+  return !top || top.container.contains(element);
+}
+
 function registerDialog(container: HTMLElement): DialogLayer {
   const layer = { container, opener: document.activeElement as HTMLElement | null };
   if (openDialogs.length === 0) {
@@ -18,6 +46,7 @@ function registerDialog(container: HTMLElement): DialogLayer {
     document.body.style.overflow = 'hidden';
   }
   openDialogs.push(layer);
+  alignDialogLayers();
   return layer;
 }
 
@@ -26,6 +55,7 @@ function releaseDialog(layer: DialogLayer) {
   if (index < 0) return;
   const above = openDialogs[index + 1];
   openDialogs.splice(index, 1);
+  alignDialogLayers();
 
   if (above) {
     // The underlying game can end or navigate away while Help is still open.
@@ -157,7 +187,7 @@ export function Dialog({
       const el = dialogRef.current;
       if (!el) return;
       const focusable = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)).filter(
-        (node) => !node.hasAttribute('disabled')
+        (node) => node.tabIndex >= 0 && !node.hasAttribute('disabled')
       );
       if (focusable.length === 0) return;
 
@@ -172,12 +202,15 @@ export function Dialog({
         return;
       }
 
-      if (event.shiftKey && active === first) {
+      // Review and result dialogs focus a heading before the first tab stop.
+      // Leave native navigation alone between stops, including at section headings.
+      const edge = event.shiftKey ? first : last;
+      const outside = event.shiftKey
+        ? Node.DOCUMENT_POSITION_FOLLOWING
+        : Node.DOCUMENT_POSITION_PRECEDING;
+      if (active === edge || (active.compareDocumentPosition(edge) & outside) !== 0) {
         event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
+        (event.shiftKey ? last : first).focus();
       }
     };
 

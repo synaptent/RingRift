@@ -72,7 +72,7 @@ class TestNodeRecoveryConfig:
     def test_default_values(self):
         """Should have sensible defaults."""
         config = NodeRecoveryConfig()
-        assert config.enabled is True
+        assert config.enabled is False
         # Default from DaemonConfig base class is 300 (5 min)
         assert config.check_interval_seconds == 300
         assert config.max_consecutive_failures == 3

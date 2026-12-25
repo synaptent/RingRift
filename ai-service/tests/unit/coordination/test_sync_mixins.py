@@ -159,7 +159,7 @@ class TestSyncMixinBase:
             config = MockConfig()
             node_id = "test-node"
             _running = True
-            _stats = MockSyncStats()
+            _sync_stats = MockSyncStats()
             _events_processed = 0
             _errors_count = 0
 
@@ -180,7 +180,7 @@ class TestSyncMixinBase:
             config = MockConfig()
             # Missing node_id
             _running = True
-            _stats = MockSyncStats()
+            _sync_stats = MockSyncStats()
             _events_processed = 0
             _errors_count = 0
 
@@ -201,7 +201,7 @@ class TestSyncMixinBase:
             config = MockConfig()
             node_id = "test-node"
             _running = True
-            _stats = MockSyncStats()
+            _sync_stats = MockSyncStats()
             _events_processed = 0
             _errors_count = 0
 
@@ -233,7 +233,7 @@ class TestSyncPushMixin:
                 self.node_id = "test-node"
                 self._running = True
                 self._is_broadcast = True
-                self._stats = MockSyncStats()
+                self._sync_stats = MockSyncStats()
                 self._events_processed = 0
                 self._errors_count = 0
                 self._last_error = ""
@@ -316,7 +316,7 @@ class TestSyncPullMixin:
                 self.config = MockConfig()
                 self.node_id = "test-node"
                 self._running = True
-                self._stats = MockSyncStats()
+                self._sync_stats = MockSyncStats()
                 self._events_processed = 0
                 self._errors_count = 0
                 self._last_error = ""
@@ -378,7 +378,7 @@ class TestSyncEphemeralMixin:
                 self._running = True
                 self._is_ephemeral = True
                 self._is_broadcast = False
-                self._stats = MockSyncStats()
+                self._sync_stats = MockSyncStats()
                 self._events_processed = 0
                 self._errors_count = 0
                 self._last_error = ""
@@ -420,16 +420,14 @@ class TestSyncEphemeralMixin:
         mock_daemon._append_to_wal(game_entry)
         # Should not raise
 
-    def test_clear_wal(self, mock_daemon):
-        """Test _clear_wal() clears WAL file contents."""
+    def test_rewrite_wal(self, mock_daemon, tmp_path, monkeypatch):
+        """Test _rewrite_wal() drops the games that no longer wait."""
+        monkeypatch.chdir(tmp_path)
         mock_daemon._init_ephemeral_wal()
-        # Write some content to the WAL
-        if hasattr(mock_daemon, "_wal_path") and mock_daemon._wal_path:
-            mock_daemon._wal_path.write_text('{"game_id": "test"}\n')
-        mock_daemon._clear_wal()
-        # After clearing, WAL file should be empty
-        if hasattr(mock_daemon, "_wal_path") and mock_daemon._wal_path and mock_daemon._wal_path.exists():
-            assert mock_daemon._wal_path.read_text() == ''
+        mock_daemon._wal_path.write_text('{"game_id": "sent"}\n')
+        mock_daemon._pending_games = []
+        mock_daemon._rewrite_wal()
+        assert mock_daemon._wal_path.read_text() == ""
 
     def test_init_pending_writes_file(self, mock_daemon):
         """Test _init_pending_writes_file() creates pending writes file."""
@@ -480,7 +478,7 @@ class TestSyncEventMixin:
                 self.node_id = "test-node"
                 self._running = True
                 self._subscribed = False
-                self._stats = MockSyncStats()
+                self._sync_stats = MockSyncStats()
                 self._events_processed = 0
                 self._errors_count = 0
                 self._last_error = ""
@@ -608,7 +606,7 @@ class TestSyncMixinIntegration:
                 self._subscribed = False
                 self._is_broadcast = True
                 self._is_ephemeral = False
-                self._stats = MockSyncStats()
+                self._sync_stats = MockSyncStats()
                 self._events_processed = 0
                 self._errors_count = 0
                 self._last_error = ""

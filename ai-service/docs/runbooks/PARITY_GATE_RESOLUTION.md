@@ -275,8 +275,8 @@ ssh ubuntu@nebius-backbone-1
 # Install Node.js via nvm
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
 source ~/.bashrc
-nvm install 20
-nvm use 20
+nvm install 24
+nvm use 24
 
 # Install TypeScript dependencies
 cd ~/ringrift
@@ -485,7 +485,7 @@ parity-check:
     - uses: actions/checkout@v4
     - uses: actions/setup-node@v4
       with:
-        node-version: '20'
+        node-version-file: .nvmrc
     - run: npm install
     - run: |
         python scripts/check_ts_python_replay_parity.py \

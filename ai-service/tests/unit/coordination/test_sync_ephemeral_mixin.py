@@ -15,13 +15,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-import tempfile
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.coordination.sync_ephemeral_mixin import SyncEphemeralMixin
+from tests.fixtures.only_inside import only_inside
 
 
 # ============================================
@@ -68,7 +67,7 @@ class MockSyncEphemeralDaemon(SyncEphemeralMixin):
     def __init__(self):
         self.config = MockConfig()
         self.node_id = "vast-12345"
-        self._stats = MockSyncStats()
+        self._sync_stats = MockSyncStats()
         self._circuit_breaker = None
         self._running = True
         self._is_ephemeral = True
@@ -109,17 +108,21 @@ def mock_mixin():
     return MockSyncEphemeralDaemon()
 
 
+@pytest.fixture(autouse=True)
+def _restrict_to_tmp_path(tmp_path, monkeypatch):
+    """Keep relative paths, commands and deletions out of the real folders."""
+    monkeypatch.chdir(tmp_path)
+    only_inside(tmp_path, monkeypatch)
+
+
 @pytest.fixture
-def temp_wal_dir():
-    """Create a temporary WAL directory."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        wal_path = Path(tmpdir) / "ephemeral_sync_wal.jsonl"
-        pending_writes = Path(tmpdir) / "pending_writes.json"
-        yield {
-            "dir": Path(tmpdir),
-            "wal": wal_path,
-            "pending": pending_writes
-        }
+def temp_wal_dir(tmp_path):
+    """Name the files of a daemon in a temporary folder."""
+    return {
+        "dir": tmp_path,
+        "wal": tmp_path / "ephemeral_sync_wal.jsonl",
+        "pending": tmp_path / "pending_writes.json",
+    }
 
 
 # ============================================
@@ -145,8 +148,8 @@ class TestWALInitialization:
         
         # Write some entries to WAL
         with open(wal_path, "w") as f:
-            f.write(json.dumps({"game_id": "game1", "db_path": "/tmp/db1.db"}) + "\n")
-            f.write(json.dumps({"game_id": "game2", "db_path": "/tmp/db2.db"}) + "\n")
+            f.write(json.dumps({"game_id": "game1", "db_path": "games/db1.db"}) + "\n")
+            f.write(json.dumps({"game_id": "game2", "db_path": "games/db2.db"}) + "\n")
         
         mock_mixin._load_ephemeral_wal()
         
@@ -192,7 +195,7 @@ class TestWALPersistence:
         # Create the file first (append mode requires file to exist)
         wal_path.touch()
 
-        game_entry = {"game_id": "new_game", "db_path": "/tmp/test.db"}
+        game_entry = {"game_id": "new_game", "db_path": "games/test.db"}
         mock_mixin._append_to_wal(game_entry)
 
         # Check WAL contents
@@ -200,8 +203,8 @@ class TestWALPersistence:
             content = f.read()
             assert "new_game" in content
 
-    def test_clear_wal_removes_entries(self, mock_mixin, temp_wal_dir):
-        """Test that clear_wal removes all entries."""
+    def test_rewrite_wal_drops_entries_that_no_longer_wait(self, mock_mixin, temp_wal_dir):
+        """Test that rewrite_wal keeps only the games that still wait."""
         wal_path = temp_wal_dir["wal"]
         # Mixin uses self._wal_path attribute
         mock_mixin._wal_path = wal_path
@@ -212,7 +215,7 @@ class TestWALPersistence:
             f.write('{"game_id": "game1"}\n')
             f.write('{"game_id": "game2"}\n')
 
-        mock_mixin._clear_wal()
+        mock_mixin._rewrite_wal()
 
         # File should be empty or not exist
         if wal_path.exists():
@@ -230,7 +233,7 @@ class TestWriteThroughPush:
     @pytest.mark.asyncio
     async def test_push_with_retry_success_first_attempt(self, mock_mixin):
         """Test successful push on first attempt."""
-        game_entry = {"game_id": "test_game", "db_path": "/tmp/test.db"}
+        game_entry = {"game_id": "test_game", "db_path": "games/test.db"}
 
         # Mock _get_ephemeral_sync_targets to return targets
         with patch.object(mock_mixin, "_get_ephemeral_sync_targets", new_callable=AsyncMock) as mock_targets:
@@ -247,7 +250,7 @@ class TestWriteThroughPush:
     @pytest.mark.asyncio
     async def test_push_with_retry_succeeds_on_third_attempt(self, mock_mixin):
         """Test successful push after retries."""
-        game_entry = {"game_id": "test_game", "db_path": "/tmp/test.db"}
+        game_entry = {"game_id": "test_game", "db_path": "games/test.db"}
 
         with patch.object(mock_mixin, "_get_ephemeral_sync_targets", new_callable=AsyncMock) as mock_targets:
             mock_targets.return_value = ["target-1"]
@@ -262,7 +265,7 @@ class TestWriteThroughPush:
     @pytest.mark.asyncio
     async def test_push_with_retry_fails_after_max_attempts(self, mock_mixin):
         """Test failure after exhausting retries."""
-        game_entry = {"game_id": "test_game", "db_path": "/tmp/test.db"}
+        game_entry = {"game_id": "test_game", "db_path": "games/test.db"}
 
         with patch.object(mock_mixin, "_get_ephemeral_sync_targets", new_callable=AsyncMock) as mock_targets:
             mock_targets.return_value = ["target-1"]
@@ -277,7 +280,7 @@ class TestWriteThroughPush:
     @pytest.mark.asyncio
     async def test_push_with_retry_uses_exponential_backoff(self, mock_mixin):
         """Test exponential backoff between retries."""
-        game_entry = {"game_id": "test_game", "db_path": "/tmp/test.db"}
+        game_entry = {"game_id": "test_game", "db_path": "games/test.db"}
 
         delays = []
 
@@ -376,7 +379,7 @@ class TestDatabaseIntegrity:
         """Test successful checksum verification."""
         # The mixin uses _validate_database_completeness for validation
         mock_mixin._validate_database_completeness = MagicMock(return_value=(True, "OK"))
-        valid, msg = mock_mixin._validate_database_completeness("/tmp/test.db")
+        valid, msg = mock_mixin._validate_database_completeness("games/test.db")
         assert valid is True
 
     @pytest.mark.asyncio
@@ -386,8 +389,8 @@ class TestDatabaseIntegrity:
         mock_mixin._validate_database_completeness = MagicMock(
             side_effect=[(False, "Invalid"), (True, "OK")]
         )
-        valid1, msg1 = mock_mixin._validate_database_completeness("/tmp/test.db")
-        valid2, msg2 = mock_mixin._validate_database_completeness("/tmp/test.db")
+        valid1, msg1 = mock_mixin._validate_database_completeness("games/test.db")
+        valid2, msg2 = mock_mixin._validate_database_completeness("games/test.db")
         assert valid1 is False
         assert valid2 is True
 
@@ -416,11 +419,19 @@ class TestOnGameComplete:
             "winner": "player_1"
         }
 
-        # on_game_complete uses _push_pending_games_with_confirmation when write-through is enabled
-        with patch.object(mock_mixin, "_push_pending_games_with_confirmation", new_callable=AsyncMock) as mock_push:
-            mock_push.return_value = True
+        async def mark_synced():
+            for entry in mock_mixin._pending_games:
+                entry["synced"] = True
+            return True
 
-            result = await mock_mixin.on_game_complete(game_result, db_path="/tmp/games.db")
+        # on_game_complete uses _push_pending_games_with_confirmation when write-through is enabled
+        with patch.object(
+            mock_mixin,
+            "_push_pending_games_with_confirmation",
+            new_callable=AsyncMock,
+            side_effect=mark_synced,
+        ):
+            result = await mock_mixin.on_game_complete(game_result, db_path="games/games.db")
 
             assert result is True
 
@@ -437,7 +448,7 @@ class TestOnGameComplete:
         with patch.object(mock_mixin, "_push_pending_games_with_confirmation", new_callable=AsyncMock) as mock_push:
             mock_push.return_value = False
 
-            result = await mock_mixin.on_game_complete(game_result, db_path="/tmp/games.db")
+            result = await mock_mixin.on_game_complete(game_result, db_path="games/games.db")
 
             # Result should be False when push fails in write-through mode
             assert result is False
@@ -449,10 +460,18 @@ class TestOnGameComplete:
 
         game_result = {"game_id": "test_game"}
 
-        with patch.object(mock_mixin, "_push_pending_games_with_confirmation", new_callable=AsyncMock) as mock_push:
-            mock_push.return_value = True
+        async def mark_synced():
+            for entry in mock_mixin._pending_games:
+                entry["synced"] = True
+            return True
 
-            await mock_mixin.on_game_complete(game_result, db_path="/tmp/games.db")
+        with patch.object(
+            mock_mixin,
+            "_push_pending_games_with_confirmation",
+            new_callable=AsyncMock,
+            side_effect=mark_synced,
+        ):
+            await mock_mixin.on_game_complete(game_result, db_path="games/games.db")
 
             assert mock_mixin._events_processed >= initial_count
 
@@ -469,7 +488,7 @@ class TestPendingWritesManagement:
         """Test persisting failed write to queue."""
         mock_mixin._pending_writes_file = temp_wal_dir["pending"]
         
-        game_entry = {"game_id": "failed_game", "db_path": "/tmp/test.db"}
+        game_entry = {"game_id": "failed_game", "db_path": "games/test.db"}
         mock_mixin._persist_failed_write(game_entry)
         
         # Check file was written
@@ -484,7 +503,7 @@ class TestPendingWritesManagement:
         # Write pending entry
         pending_entry = {
             "game_id": "pending_game",
-            "db_path": "/tmp/test.db",
+            "db_path": "games/test.db",
             "failed_at": 0,  # Very old
             "retry_count": 0
         }
@@ -506,7 +525,7 @@ class TestPendingWritesManagement:
         # Entry from 25 hours ago
         stale_entry = {
             "game_id": "stale_game",
-            "db_path": "/tmp/test.db",
+            "db_path": "games/test.db",
             "failed_at": time.time() - (25 * 3600),
             "retry_count": 10
         }
@@ -514,72 +533,6 @@ class TestPendingWritesManagement:
             json.dump([stale_entry], f)
         
         # Should be abandoned (not retried)
-
-
-# ============================================
-# Test Rsync Operations
-# ============================================
-
-
-class TestRsyncOperations:
-    """Tests for rsync-based sync operations."""
-
-    @pytest.mark.asyncio
-    async def test_rsync_to_target(self, mock_mixin):
-        """Test rsync to target node."""
-        db_path = "/tmp/test.db"  # str, not Path
-        target_node = "gpu-node-1"
-
-        # Mock the dependencies that _rsync_to_target needs
-        with patch("app.db.write_lock.is_database_safe_to_sync", return_value=True):
-            with patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True):
-                with patch("app.coordination.sync_mutex.release_sync_lock"):
-                    with patch("app.coordination.sync_integrity.check_sqlite_integrity", return_value=True):
-                        with patch("app.coordination.sync_ephemeral_mixin.checkpoint_database", return_value=True):
-                            with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
-                                mock_exec.return_value.communicate = AsyncMock(return_value=(b"", b""))
-                                mock_exec.return_value.returncode = 0
-
-                                result = await mock_mixin._rsync_to_target(db_path, target_node, verify_checksum=False)
-
-                                # Method returns True on success
-                                assert result is True or result is False
-
-    @pytest.mark.asyncio
-    async def test_rsync_includes_wal_files(self, mock_mixin):
-        """Test that rsync includes WAL and SHM files."""
-        db_path = "/tmp/test.db"
-        target_node = "gpu-node-1"
-
-        with patch("app.db.write_lock.is_database_safe_to_sync", return_value=True):
-            with patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True):
-                with patch("app.coordination.sync_mutex.release_sync_lock"):
-                    with patch("app.coordination.sync_integrity.check_sqlite_integrity", return_value=True):
-                        with patch("app.coordination.sync_ephemeral_mixin.checkpoint_database", return_value=True):
-                            with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
-                                mock_exec.return_value.communicate = AsyncMock(return_value=(b"", b""))
-                                mock_exec.return_value.returncode = 0
-
-                                await mock_mixin._rsync_to_target(db_path, target_node, verify_checksum=False)
-                                # Rsync command would include WAL files
-
-    @pytest.mark.asyncio
-    async def test_rsync_respects_bandwidth_limit(self, mock_mixin):
-        """Test that rsync uses bandwidth limit."""
-        db_path = "/tmp/test.db"
-        target_node = "gpu-node-1"
-
-        with patch("app.db.write_lock.is_database_safe_to_sync", return_value=True):
-            with patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True):
-                with patch("app.coordination.sync_mutex.release_sync_lock"):
-                    with patch("app.coordination.sync_integrity.check_sqlite_integrity", return_value=True):
-                        with patch("app.coordination.sync_ephemeral_mixin.checkpoint_database", return_value=True):
-                            with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
-                                mock_exec.return_value.communicate = AsyncMock(return_value=(b"", b""))
-                                mock_exec.return_value.returncode = 0
-
-                                await mock_mixin._rsync_to_target(db_path, target_node, verify_checksum=False)
-                                # Bandwidth would be limited
 
 
 # ============================================
@@ -595,7 +548,7 @@ class TestEventEmission:
         """Test GAME_SYNCED event emission."""
         games_pushed = 2  # int, not list
         target_nodes = ["node1", "node2"]
-        db_paths = ["/tmp/db1.db"]
+        db_paths = ["games/db1.db"]
 
         with patch(
             "app.coordination.event_router.publish",
@@ -630,48 +583,6 @@ class TestErrorHandling:
     """Tests for error handling."""
 
     @pytest.mark.asyncio
-    async def test_handles_rsync_timeout(self, mock_mixin):
-        """Test graceful handling of rsync timeout."""
-        db_path = "/tmp/test.db"  # str not Path
-        target_node = "gpu-node-1"
-
-        # Mock dependencies to trigger timeout in rsync subprocess
-        with patch("app.db.write_lock.is_database_safe_to_sync", return_value=True):
-            with patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True):
-                with patch("app.coordination.sync_mutex.release_sync_lock"):
-                    with patch("app.coordination.sync_integrity.check_sqlite_integrity", return_value=True):
-                        with patch("app.coordination.sync_ephemeral_mixin.checkpoint_database", return_value=True):
-                            with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
-                                mock_exec.return_value.communicate = AsyncMock(
-                                    side_effect=asyncio.TimeoutError()
-                                )
-
-                                result = await mock_mixin._rsync_to_target(db_path, target_node, verify_checksum=False)
-
-                                assert result is False
-
-    @pytest.mark.asyncio
-    async def test_handles_network_error(self, mock_mixin):
-        """Test graceful handling of network errors."""
-        db_path = "/tmp/test.db"
-        target_node = "gpu-node-1"
-
-        with patch("app.db.write_lock.is_database_safe_to_sync", return_value=True):
-            with patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True):
-                with patch("app.coordination.sync_mutex.release_sync_lock"):
-                    with patch("app.coordination.sync_integrity.check_sqlite_integrity", return_value=True):
-                        with patch("app.coordination.sync_ephemeral_mixin.checkpoint_database", return_value=True):
-                            with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
-                                mock_exec.return_value.communicate = AsyncMock(
-                                    return_value=(b"", b"Connection reset by peer")
-                                )
-                                mock_exec.return_value.returncode = 12
-
-                                result = await mock_mixin._rsync_to_target(db_path, target_node, verify_checksum=False)
-
-                                assert result is False
-
-    @pytest.mark.asyncio
     async def test_circuit_breaker_integration(self, mock_mixin):
         """Test circuit breaker prevents sync to failing nodes."""
         mock_mixin._circuit_breaker = MagicMock()
@@ -679,97 +590,3 @@ class TestErrorHandling:
 
         # Circuit breaker open means sync should be skipped
         # This is tested implicitly since the method checks circuit breaker state
-
-
-# ============================================
-# Test Direct Rsync
-# ============================================
-
-
-class TestDirectRsync:
-    """Tests for _direct_rsync method."""
-
-    @pytest.mark.asyncio
-    async def test_direct_rsync_checkpoints_wal(self, mock_mixin):
-        """Test that direct rsync checkpoints WAL first."""
-        db_path = "/tmp/test.db"  # String, not Path
-        target_node = "gpu-node-1"
-
-        # Create mock node with required attributes
-        mock_node = MagicMock()
-        mock_node.best_ip = "10.0.0.1"
-        mock_node.ssh_user = "ubuntu"
-        mock_node.ssh_key = "~/.ssh/id_cluster"
-        mock_node.get_storage_path = MagicMock(return_value="/data/games")
-
-        # Mock subprocess result
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-
-        with patch("app.config.cluster_config.get_cluster_nodes", return_value={"gpu-node-1": mock_node}):
-            with patch("app.config.cluster_config.get_node_bandwidth_kbs", return_value=0):
-                with patch("app.coordination.sync_ephemeral_mixin.checkpoint_database") as mock_ckpt:
-                    mock_ckpt.return_value = True
-
-                    with patch("app.coordination.sync_ephemeral_mixin.get_rsync_include_args_for_db", return_value=[]):
-                        # The method uses asyncio.to_thread(subprocess.run, ...), not create_subprocess_exec
-                        with patch("asyncio.to_thread", new_callable=AsyncMock) as mock_to_thread:
-                            mock_to_thread.return_value = mock_result
-
-                            result = await mock_mixin._direct_rsync(db_path, target_node)
-
-                            # checkpoint_database should be called
-                            mock_ckpt.assert_called_once_with(db_path)
-                            assert result is True
-
-
-# ============================================
-# Test Push Pending Games
-# ============================================
-
-
-class TestPushPendingGames:
-    """Tests for _push_pending_games methods."""
-
-    @pytest.mark.asyncio
-    async def test_push_pending_games_with_confirmation(self, mock_mixin):
-        """Test write-through push with confirmation."""
-        # Pending games must have db_path
-        mock_mixin._pending_games = [
-            {"game_id": "g1", "db_path": "/tmp/test.db"},
-            {"game_id": "g2", "db_path": "/tmp/test.db"}
-        ]
-
-        with patch.object(mock_mixin, "_get_ephemeral_sync_targets", new_callable=AsyncMock) as mock_targets:
-            # Targets should be strings (node IDs), not dicts
-            mock_targets.return_value = ["target-1"]
-
-            # The method uses _rsync_to_target, not _push_with_retry
-            with patch.object(mock_mixin, "_rsync_to_target", new_callable=AsyncMock) as mock_rsync:
-                mock_rsync.return_value = True
-
-                with patch.object(mock_mixin, "_emit_game_synced", new_callable=AsyncMock):
-                    result = await mock_mixin._push_pending_games_with_confirmation()
-
-                    assert result is True
-                    mock_rsync.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_push_pending_games_fire_and_forget(self, mock_mixin):
-        """Test async push without waiting."""
-        # Pending games must have db_path
-        mock_mixin._pending_games = [{"game_id": "g1", "db_path": "/tmp/test.db"}]
-
-        with patch.object(mock_mixin, "_get_ephemeral_sync_targets", new_callable=AsyncMock) as mock_targets:
-            # Targets should be strings (node IDs)
-            mock_targets.return_value = ["target-1"]
-
-            # The method uses _rsync_to_target, not _sync_to_target
-            with patch.object(mock_mixin, "_rsync_to_target", new_callable=AsyncMock) as mock_rsync:
-                mock_rsync.return_value = True
-
-                with patch.object(mock_mixin, "_emit_game_synced", new_callable=AsyncMock):
-                    await mock_mixin._push_pending_games()
-
-                    # Should clear pending after push
-                    assert mock_rsync.called

@@ -33,7 +33,7 @@ from app.db.move_data_validator import MIN_MOVES_REQUIRED
 from app.utils.sqlite_utils import connect_safe
 
 SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
-FINISHED_STATUSES = ("completed", "finished", "victory")
+FINISHED_STATUSES = ("completed", "finished", "complete", "victory")
 MAX_SET_ASIDE = 3
 
 
@@ -55,6 +55,11 @@ def _find_unsaved(db_path: Path) -> Path | None:
     return next(paths, None)
 
 
+def has_unsaved_games(db_path: Path) -> bool:
+    """Tell whether games may be in a file next to a database, so that it is not complete alone."""
+    return _find_unsaved(db_path) is not None
+
+
 def delete_pulled(db_path: Path) -> None:
     """Delete a pulled copy, with the files SQLite made next to it."""
     db_path.unlink(missing_ok=True)
@@ -64,6 +69,8 @@ def delete_pulled(db_path: Path) -> None:
 
 def _count_finished_games(db_path: Path) -> int:
     """Return the number of finished games. Raises if the database is damaged."""
+    if not db_path.stat().st_size:  # SQLite would delete a -wal next to it
+        raise PulledDatabaseError(f"{db_path} is empty")
     marks = ",".join("?" * len(FINISHED_STATUSES))
     with _open_read_only(db_path) as conn:
         refuse_damaged(conn, db_path)

@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import hashlib
 import json
 import logging
 import math
@@ -67,6 +66,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.ai.inference_evidence import SearchEvidence, observe_search
 from app.models import AIConfig, AIType, BoardType, GamePhase, GameState, GameStatus, Move
 from app.rules.default_engine import DefaultRulesEngine
 from app.training.env import RingRiftEnv, TrainingEnvConfig, make_env
@@ -91,7 +91,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-_MODEL_SHA_CACHE: dict[str, str] = {}
 
 # All 12 board/player configurations
 ALL_CONFIGS = [
@@ -185,7 +184,7 @@ class GumbelSelfplayConfig:
     nn_model_id: str = ""  # Empty = use default for board
     opponent_type: str = "selfplay"
     use_gpu: bool = True
-    allow_fresh_weights: bool = False  # Allow random weights if no checkpoint
+    allow_fresh_weights: bool = False  # Accepted, but no games are made with random weights
     # GPU tree provides 10-20x speedup for MCTS search
     use_gpu_tree: bool = True  # RR-GPU-TREE-001: defensive validation added
     # Architecture version for model selection (v2, v4, v5, v5-heavy, etc.)
@@ -230,6 +229,12 @@ class GameResult:
     initial_state: GameState | None = None
     final_state: GameState | None = None
     parity_ok: bool | None = None  # None: not compared with the TypeScript engine
+    seed: int | None = None  # The seed of this game, not of the run
+    # How each of the moves was chosen: search, random, fallback or forced (no choice)
+    move_origins: list[str] = field(default_factory=list)
+    stopped: str | None = None  # Why the program ended the game before the rules did
+    model_path: str | None = None  # The network file that was really loaded
+    model_sha: str | None = None
 
 
 def parse_board_type(board_str: str) -> BoardType:
@@ -291,11 +296,14 @@ def create_gumbel_ai(
 
     ai_config = AIConfig(
         difficulty=9,  # Master level (Gumbel MCTS)
+        num_players=config.num_players,  # Decides which network file is the board's own
         randomness=0.0,
         think_time_ms=config.think_time_ms if config.think_time_ms > 0 else None,
         use_neural_net=True,
         gumbel_simulation_budget=config.simulation_budget,
-        allow_fresh_weights=config.allow_fresh_weights,
+        # Whatever was asked for: with True, a file that doesn't fit is replaced by random weights
+        # but still recorded as loaded, and the games would be stored as games of that network.
+        allow_fresh_weights=False,
         use_gpu_tree=config.use_gpu_tree,  # 170x speedup with GPU tensor tree
     )
 
@@ -347,28 +355,6 @@ def serialize_move(
     return move_data
 
 
-def _resolve_model_sha(model_ref: str) -> str:
-    model_path = str(model_ref or "").strip()
-    if not model_path:
-        return ""
-    cached = _MODEL_SHA_CACHE.get(model_path)
-    if cached is not None:
-        return cached
-
-    path = Path(model_path)
-    if not path.exists() or not path.is_file():
-        _MODEL_SHA_CACHE[model_path] = ""
-        return ""
-
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    sha = digest.hexdigest()
-    _MODEL_SHA_CACHE[model_path] = sha
-    return sha
-
-
 def _policy_entropy_bits(mcts_policy: dict[str, float]) -> float:
     probs = [float(prob) for prob in mcts_policy.values() if float(prob) > 0]
     if len(probs) <= 1:
@@ -391,6 +377,12 @@ def extract_policy_from_gumbel(ai: Any, legal_moves: list[Move]) -> dict[str, fl
     return action_policy(getattr(ai, "_last_search_actions", None) or ())
 
 
+def _search_move(ai: Any, state: GameState) -> tuple[Move | None, SearchEvidence]:
+    """Ask for a move and note failures. Runs in the search thread, as the notes stay in one thread."""
+    with observe_search() as evidence:
+        return ai.select_move(state), evidence
+
+
 def generate_game(
     env: RingRiftEnv,
     ai_players: dict[int, Any],
@@ -406,6 +398,7 @@ def generate_game(
     # Derive unique RNG seed per game for reproducibility and diversity
     base_seed = config.seed if config.seed else random.randint(0, 0xFFFFFFFF)
     game_seed = (base_seed + game_idx * 1_000_003) & 0xFFFFFFFF
+    rng = random.Random(game_seed)  # For the random moves, so that a seed repeats them
 
     # Reset AI players with unique per-game, per-player seeds
     for player, ai in ai_players.items():
@@ -419,6 +412,8 @@ def generate_game(
     initial_state = state.copy(deep=True) if hasattr(state, "copy") else state
 
     moves_data = []
+    move_origins = []
+    stopped = None
     max_moves = config.max_moves or get_max_moves(config.board_type, config.num_players)
 
     # S-invariant tracking for non-termination diagnosis and violation detection
@@ -444,6 +439,7 @@ def generate_game(
             logger.warning(
                 f"Game timeout after {elapsed:.0f}s, {move_count} moves"
             )
+            stopped = "time_limit"
             break
 
         current_player = state.current_player
@@ -451,6 +447,7 @@ def generate_game(
 
         if ai is None:
             logger.error(f"No AI for player {current_player}")
+            stopped = "no_move"
             break
 
         # Update AI's player number for current player (critical for correct move generation)
@@ -460,12 +457,14 @@ def generate_game(
         legal_moves = env.legal_moves()
         if not legal_moves:
             logger.warning(f"No legal moves at move {move_count}")
+            stopped = "no_move"
             break
 
         # Exploration noise: occasionally pick random move to prevent ultra-defensive play
-        use_random = random.random() < EXPLORATION_NOISE_PROB
+        use_random = rng.random() < EXPLORATION_NOISE_PROB
         if use_random and len(legal_moves) > 1:
-            selected_move = legal_moves[random.randint(0, len(legal_moves) - 1)]
+            selected_move = rng.choice(legal_moves)
+            origin = "random"
             mcts_policy = {}  # No MCTS policy for random moves
             value = None
             search_stats = None  # No search stats for random moves
@@ -473,8 +472,8 @@ def generate_game(
             # AI selects move (Gumbel MCTS search) with per-move timeout
             try:
                 move_start = time.monotonic()
-                future = move_executor.submit(ai.select_move, state)
-                selected_move = future.result(timeout=MOVE_TIMEOUT_SECONDS)
+                future = move_executor.submit(_search_move, ai, state)
+                selected_move, evidence = future.result(timeout=MOVE_TIMEOUT_SECONDS)
                 move_elapsed = time.monotonic() - move_start
                 if move_count % 5 == 0 or move_elapsed > 30:
                     logger.info(f"Move {move_count}: {move_elapsed:.1f}s (player {current_player})")
@@ -482,23 +481,30 @@ def generate_game(
                 logger.error(
                     f"Move timeout after {MOVE_TIMEOUT_SECONDS}s at move {move_count}"
                 )
+                stopped = "search_time_limit"
                 break
 
             if selected_move is None:
                 logger.warning(f"AI returned None move at move {move_count}")
+                stopped = "no_move"
                 break
 
-            # Validate selected move is legal; fall back to random if not
+            # A search that breaks the rules is a fault. Don't hide it behind a random move.
             if selected_move not in legal_moves:
-                logger.warning(f"AI selected invalid move at move {move_count}, falling back to random")
-                selected_move = legal_moves[random.randint(0, len(legal_moves) - 1)]
-                mcts_policy = {}
-                value = None
-                search_stats = None
+                logger.error(f"AI selected invalid move at move {move_count}, game stopped: {selected_move}")
+                stopped = "illegal_choice"
+                break
+
+            mcts_policy = extract_policy_from_gumbel(ai, legal_moves)
+            value = getattr(ai, "_last_root_value", None)
+            search_stats = ai.get_search_stats() if hasattr(ai, "get_search_stats") else None
+            if len(legal_moves) == 1:
+                origin = "forced"
+            elif evidence.failure or evidence.no_search or not mcts_policy:
+                # The search or its network failed, or another rule chose (a swap)
+                origin = "fallback"
             else:
-                mcts_policy = extract_policy_from_gumbel(ai, legal_moves)
-                value = getattr(ai, "_last_root_value", None)
-                search_stats = ai.get_search_stats() if hasattr(ai, "get_search_stats") else None
+                origin = "search"
 
         # Serialize move with MCTS info
         phase = (
@@ -506,21 +512,31 @@ def generate_game(
             if hasattr(state.current_phase, "value")
             else str(state.current_phase)
         )
-        # move_count is 0-indexed during loop, but moveNumber should be 1-indexed for consistency
+        # moveNumber starts at 1 and counts every recorded move, automatic ones included
         move_data = serialize_move(
             selected_move,
             mcts_policy,
             value,
             phase=phase,
-            move_number=move_count + 1,
+            move_number=len(moves_data) + 1,
             search_stats=search_stats,
-            policy_target=bool(mcts_policy and len(mcts_policy) > 1),
+            policy_target=origin == "search" and len(mcts_policy) > 1,
         )
         moves_data.append(move_data)
+        move_origins.append(origin)
 
         # Apply move
-        state, _, done, _ = env.step(selected_move)
+        state, _, done, info = env.step(selected_move)
         move_count += 1
+
+        # The environment also plays the steps without a choice, such as no_line_action.
+        # They are moves of the game (RR-CANON-R075): without them it doesn't replay.
+        # Nobody searched them, so they are no policy target.
+        for auto_move in info["auto_generated_moves"]:
+            moves_data.append(
+                serialize_move(auto_move, move_number=len(moves_data) + 1, policy_target=False)
+            )
+            move_origins.append("forced")
 
         # Track S-invariant progression and detect violations
         snapshot = compute_progress_snapshot(state)
@@ -549,6 +565,7 @@ def generate_game(
             moves_without_s_progress += 1
             if moves_without_s_progress >= STALEMATE_THRESHOLD:
                 stalemate_detected = True
+                stopped = "no_progress"
                 logger.warning(
                     f"STALEMATE_DETECTED at move {move_count}: S={current_s} unchanged for "
                     f"{moves_without_s_progress} consecutive moves. Forcing game end."
@@ -569,28 +586,13 @@ def generate_game(
 
     # Determine winner
     winner = None
-    termination_reason = None
 
     if state.game_status == GameStatus.COMPLETED:
         winner = state.winner
-        termination_reason = "victory"
-    elif stalemate_detected:
-        # Stalemate: determine winner by tiebreaker (most rings remaining)
-        termination_reason = "stalemate"
-        rings_per_player = {}
-        for p in state.players:
-            rings_on_board = sum(1 for s in state.board.stacks.values() for r in s.rings if r == p.player_number)
-            rings_per_player[p.player_number] = rings_on_board + p.rings_in_hand
-
-        # Winner is player with most rings
-        if rings_per_player:
-            winner = max(rings_per_player, key=rings_per_player.get)
-            logger.info(
-                f"Stalemate resolved: winner={winner} (rings={rings_per_player})"
-            )
+        stopped = None
     else:
-        # Game did not complete - log diagnostic info
-        termination_reason = "timeout"
+        # Stopped by this program, not by the rules, so the game isn't over and has no winner
+        stopped = stopped or "move_limit"
         final_snapshot = compute_progress_snapshot(state)
         s_delta = s_history[-1] - s_history[0] if len(s_history) > 1 else 0
         s_rate = s_delta / move_count if move_count > 0 else 0
@@ -620,18 +622,43 @@ def generate_game(
 
     duration_ms = (time.time() - start_time) * 1000
 
+    network = getattr(ai_players[1], "neural_net", None)  # All players are made with the same one
     return GameResult(
         game_id=game_id,
         board_type=config.board_type,
         num_players=config.num_players,
         winner=winner,
         status=state.game_status.value,
-        num_moves=move_count,
+        num_moves=len(moves_data),
         duration_ms=duration_ms,
         moves=moves_data,
         initial_state=initial_state,
         final_state=state,
+        seed=game_seed,
+        move_origins=move_origins,
+        stopped=stopped,
+        model_path=getattr(network, "loaded_checkpoint_path", None),
+        model_sha=getattr(network, "loaded_checkpoint_sha256", None),
     )
+
+
+def _provenance(result: GameResult, config: GumbelSelfplayConfig | None) -> dict[str, Any]:
+    """Who made the game and how. The same entries go to the game file and the database."""
+    return {
+        "source": "gumbel_selfplay",
+        "engine_mode": "gumbel-mcts",
+        # Which player this is. "move_origins" says for each move whether the search really chose it.
+        "move_selection": "gumbel-search",
+        # model_ref is what was asked for, empty for the default. Another file may be loaded for it.
+        "model_ref": str(getattr(config, "nn_model_id", "") or "").strip(),
+        "model_path": result.model_path or "",
+        "model_sha": result.model_sha or "",
+        "simulation_budget": int(getattr(config, "simulation_budget", 0) or 0),
+        "seed": result.seed,
+        "random_move_probability": EXPLORATION_NOISE_PROB,
+        "move_origins": result.move_origins,
+        "stopped": result.stopped,
+    }
 
 
 def save_game_to_jsonl(
@@ -650,7 +677,6 @@ def save_game_to_jsonl(
             by_alias=True, exclude_none=True, mode="json"
         )
 
-    model_ref = str(getattr(config, "nn_model_id", "") or "").strip()
     policy_entropies: list[float] = []
     policy_target_moves = 0
     for move_data in result.moves:
@@ -678,14 +704,9 @@ def save_game_to_jsonl(
             sum(policy_entropies) / len(policy_entropies) if policy_entropies else 0.0
         ),
         "provenance": {
-            "source": "gumbel_selfplay",
-            "engine_mode": "gumbel-mcts",
-            "model_ref": model_ref,
-            "model_sha": _resolve_model_sha(model_ref),
-            "simulation_budget": int(getattr(config, "simulation_budget", 0) or 0),
+            **_provenance(result, config),
             "node_id": socket.gethostname(),
             "opponent_type": str(getattr(config, "opponent_type", "selfplay") or "selfplay"),
-            "temperature": float(getattr(config, "temperature", 1.0) or 0.0),
         },
     }
 
@@ -693,7 +714,12 @@ def save_game_to_jsonl(
         f.write(json.dumps(game_data) + "\n")
 
 
-def save_game_to_db(result: GameResult, db: Any) -> None:
+def save_game_to_db(
+    result: GameResult,
+    db: Any,
+    *,
+    config: GumbelSelfplayConfig | None = None,
+) -> None:
     """Save game to GameReplayDB with soft policy targets (move_probs).
     
     This function saves the game to the database using incremental recording
@@ -712,11 +738,10 @@ def save_game_to_db(result: GameResult, db: Any) -> None:
     from app.models import Move as MoveModel
 
     metadata = {
-        "source": "gumbel_selfplay",
+        **_provenance(result, config),
         "board_type": result.board_type,
         "num_players": result.num_players,
         "winner": result.winner,
-        "engine_mode": "gumbel-mcts",
     }
 
     # Use incremental recording to properly store move_probs and search_stats
@@ -787,6 +812,21 @@ def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
     ai_players = {}
     for player in range(1, config.num_players + 1):
         ai_players[player] = create_gumbel_ai(player, board_type_enum, config)
+        network = getattr(ai_players[player], "neural_net", None)
+        if getattr(network, "loaded_checkpoint_path", None) is None:
+            # A second guard: the search would go on with random weights, or with the
+            # hand-written score alone, and its games would be stored as games of the network.
+            raise RuntimeError(
+                f"No trained network for player {player} on {config.board_type} with "
+                f"{config.num_players} players (the reason is logged above). "
+                "No games are made without one, also with --allow-fresh-weights."
+            )
+        outputs = getattr(getattr(network, "model", None), "num_players", None)
+        if outputs != config.num_players:
+            raise RuntimeError(
+                f"The network {network.loaded_checkpoint_path} has {outputs} value outputs, "
+                f"but the game has {config.num_players} players. No games are made with it."
+            )
     logger.info(f"Model loaded for {config.num_players} players, beginning game loop")
 
     # Determine output path
@@ -800,12 +840,10 @@ def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
         output_path = Path(f"data/selfplay/gumbel_{config.board_type}_{config.num_players}p.jsonl")
 
     # Optional: GameReplayDB
-    # Note: enforce_canonical_history=False allows recording moves that may not
-    # perfectly match phase expectations (needed for Gumbel MCTS which may have
-    # slight state tracking differences)
+    # A move that doesn't belong to its phase raises an error, and that game isn't stored
     db = None
     if config.db_path and HAS_GAME_REPLAY_DB:
-        db = GameReplayDB(config.db_path, enforce_canonical_history=False)
+        db = GameReplayDB(config.db_path, enforce_canonical_history=True)
 
     results = []
 
@@ -813,22 +851,24 @@ def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
         try:
             result = generate_game(env, ai_players, config, game_idx)
 
-            # Jan 14, 2026: Save games even if they hit max_moves without winner.
-            # These games contain valid training data (MCTS policies, value estimates).
-            # Skipping them was causing 0 games to be saved on GH200 nodes.
+            # Unfinished games are saved too, without a winner. The export leaves them out.
             if result.winner is None and result.status != "completed":
                 logger.warning(
                     f"Game {game_idx} did not complete naturally: status={result.status}, "
-                    f"moves={result.num_moves}. Saving anyway (valid training data)."
+                    f"stopped={result.stopped}, moves={result.num_moves}. Saved without a winner."
                 )
-                # Continue to save - don't skip
 
             # Save game
             save_game_to_jsonl(result, output_path, config=config)
             if db:
-                save_game_to_db(result, db)
+                save_game_to_db(result, db, config=config)
 
             results.append(result)
+
+            if result.stopped == "search_time_limit":
+                # That search still runs and would change the player during the next game
+                logger.error(f"No more games after game {game_idx}, because a search didn't return")
+                break
 
             if (game_idx + 1) % 10 == 0:
                 logger.info(
@@ -997,7 +1037,7 @@ def main():
     parser.add_argument(
         "--allow-fresh-weights",
         action="store_true",
-        help="Allow random/fresh weights if no trained model checkpoint exists",
+        help="Accepted for the programs that pass it. No games are made without a trained network",
     )
     parser.add_argument(
         "--use-gpu-tree",
