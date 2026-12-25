@@ -37,6 +37,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.errors import InvalidGameError
 from app.rules.core import effective_move_cap
 from app.training.env import get_theoretical_max_moves
 from app.utils.parallel_defaults import get_parallel_games_default
@@ -1657,6 +1658,8 @@ def play_single_game(
                         {candidate_player: getattr(recording_config, "model_id", None), **(player_names or {})},
                         stood_in),
                 })
+            except InvalidGameError as e:
+                logger.warning(f"[gauntlet] The result counts, but the game isn't stored: {e}")
             except (RuntimeError, sqlite3.Error, OSError, ValueError):
                 pass
             finally:

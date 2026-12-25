@@ -13,6 +13,7 @@ from app.ai.factory import AIFactory
 from app.ai.harness import HarnessType
 from app.ai.inference_evidence import record_fallback
 from app.ai.random_ai import RandomAI
+from app.db.move_data_validator import MIN_MOVES_REQUIRED
 from app.db.unified_recording import RecordingConfig
 from app.models import AIType, BoardType
 from app.training.game_gauntlet import BaselineOpponent, create_baseline_ai, run_baseline_gauntlet
@@ -22,7 +23,8 @@ from app.training.game_gauntlet import BaselineOpponent, create_baseline_ai, run
 def short_games_without_a_network(monkeypatch):
     """The network's seat gets a random player: only the record matters here."""
     monkeypatch.setattr("app.db.unified_recording.is_recording_enabled", lambda: True)
-    monkeypatch.setattr(game_gauntlet, "effective_move_cap", lambda *_: 4)
+    monkeypatch.setattr(game_gauntlet, "effective_move_cap", lambda *_: MIN_MOVES_REQUIRED)
+    monkeypatch.setattr(game_gauntlet, "verify_model_architecture", lambda *_: (True, ""))
     monkeypatch.setattr("app.training.elo_recording.record_gauntlet_match", lambda **_: None)
     monkeypatch.setattr(
         game_gauntlet, "create_neural_ai",
@@ -42,10 +44,11 @@ def seats(database):
 
 def rate(database, players, **options):
     settings = RecordingConfig("square8", players, source="gauntlet", db_path=str(database))
-    run_baseline_gauntlet(
+    result = run_baseline_gauntlet(
         board_type=BoardType.SQUARE8, num_players=players, games_per_opponent=players, store_results=False,
         opponents=[BaselineOpponent.HEURISTIC], recording_config=settings, early_stopping=False, **options)
     assert settings.model_id is None  # The caller's settings stay as they were
+    assert result.total_games == players
 
 
 @pytest.mark.parametrize("games_at_once", [1, 2])
@@ -92,6 +95,13 @@ def test_a_stand_in_doesnt_play_under_the_bare_name(tmp_path, monkeypatch, repor
     rate(tmp_path / "games.db", 2, parallel_games=1, model_path="models/my_network.pth")
     network, built_in = ("random", "my_network-with-fallback"), ("heuristic", "heuristic")
     assert seats(tmp_path / "games.db") == sorted([[network, built_in], [built_in, network]])
+
+
+@pytest.mark.parametrize("games_at_once", [1, 2])
+def test_a_game_too_short_to_be_stored_still_counts(tmp_path, monkeypatch, games_at_once):
+    monkeypatch.setattr(game_gauntlet, "effective_move_cap", lambda *_: MIN_MOVES_REQUIRED - 1)
+    rate(tmp_path / "games.db", 2, parallel_games=games_at_once, model_path="models/my_network.pth")
+    assert seats(tmp_path / "games.db") == []
 
 
 @pytest.mark.parametrize(("program", "kind"), game_gauntlet._KINDS.items())
