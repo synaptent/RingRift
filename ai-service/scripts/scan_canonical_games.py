@@ -47,7 +47,7 @@ from typing import Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.coordination.canonical_replay_check import NO_LIMIT, CheckedGames, ReplayRound
+from app.coordination.canonical_replay_check import CHECK_FAILED, NO_LIMIT, CheckedGames, ReplayRound
 from app.coordination.canonical_schema import LostMovesError, ensure_canonical_schema
 from app.coordination.pulled_databases import _copy_new_games
 from app.utils.sqlite_utils import connect_safe
@@ -571,7 +571,10 @@ def run_scanner(config: ScanConfig) -> ScanSummary:
                         continue
                     # Not noted in the state, as another database may have a better record
                     summary.games_failed_replay += len(checked.failed)
-                    summary.errors += len(ids) - len(checked.failed) - len(checked.passed)
+                    not_copied = len(ids) - len(checked.failed) - len(checked.passed)
+                    summary.errors += not_copied
+                    if not_copied or CHECK_FAILED in checked.failed.values():
+                        failed_to_migrate = True
                     ids = list(checked.passed)
 
                 summary.games_migrated += len(ids)
@@ -583,7 +586,7 @@ def run_scanner(config: ScanConfig) -> ScanSummary:
                 state.validated_games.update(dict.fromkeys(ids, "canonical"))
 
             # Checkpoint periodically
-            if games_processed - saved_at >= config.checkpoint_interval:
+            if not config.dry_run and games_processed - saved_at >= config.checkpoint_interval:
                 saved_at = games_processed
                 save_state(state, config.state_file)
                 logger.info(f"  Checkpoint: {games_processed} games processed, {summary.games_migrated} migrated")
@@ -593,11 +596,13 @@ def run_scanner(config: ScanConfig) -> ScanSummary:
 
         # Mark DB as scanned
         state.scanned_dbs.append(str(db_path))
-        save_state(state, config.state_file)
+        if not config.dry_run:
+            save_state(state, config.state_file)
 
-    # Final state save
+    # Final state save. Not after a dry run, or the real one would find nothing left to do
     state.error_count = summary.errors
-    save_state(state, config.state_file)
+    if not config.dry_run:
+        save_state(state, config.state_file)
 
     return summary
 
@@ -731,7 +736,8 @@ def main():
     print_summary(summary, config)
 
     logger.info(f"Completed in {elapsed:.1f}s")
-    logger.info(f"State saved to {config.state_file}")
+    if not config.dry_run:
+        logger.info(f"State saved to {config.state_file}")
 
 
 if __name__ == "__main__":

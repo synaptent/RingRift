@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+from unittest.mock import MagicMock
 
 import pytest
 
+from app.coordination import canonical_replay_check, pulled_databases
 from app.coordination.canonical_schema import is_canonical
 from app.training.replay_filter import REPLAY_FILTER_VERSION
 from scripts import (
@@ -118,8 +120,23 @@ def test_scanner_looks_again_at_a_database_it_could_not_migrate(tmp_path, canoni
 
 def test_scanner_makes_nothing_in_a_dry_run(tmp_path, canonical, game, scan):
     _make(tmp_path / "in" / "a.db", game, "good")
-    assert scan(dry_run=True).games_migrated == 1
+    assert scan(dry_run=True, checkpoint_interval=1).games_migrated == 1
     assert not canonical.exists()
+    assert not (tmp_path / "state.json").exists()
+    assert scan().games_migrated == 1  # It is only a preview
+
+
+@pytest.mark.parametrize("step", ["check", "copy"])
+def test_scanner_looks_again_at_a_game_that_an_error_kept_out(tmp_path, canonical, game, scan, monkeypatch, step):
+    _make(tmp_path / "in" / "a.db", game, "good")
+    with monkeypatch.context() as patched:
+        if step == "check":  # The check breaks off
+            patched.setattr(canonical_replay_check, "find_problem", MagicMock(side_effect=MemoryError))
+        else:  # The game passes, but can't be copied
+            patched.setattr(pulled_databases, "copy_game_data", MagicMock(side_effect=OSError))
+        summary = scan()
+    assert (summary.games_migrated, summary.games_failed_replay + summary.errors) == (0, 1)
+    assert scan().games_migrated == 1
 
 
 def test_games_of_other_hosts_are_checked(tmp_path, canonical, game):
