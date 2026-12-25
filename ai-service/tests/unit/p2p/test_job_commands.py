@@ -69,6 +69,19 @@ async def test_the_script_accepts_a_mixed_job_and_stores_its_games(manager, star
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["heuristic", "heuristic-only"])
+async def test_a_heuristic_job_uses_the_evaluation(manager, start, mode):
+    """Without --use-heuristic the simulator prefers moves near the centre and evaluates nothing."""
+    assert await manager.run_gpu_selfplay_job(job_id="job", engine_mode=mode, **JOB)
+
+    _python, script, *options = start.call_args.args
+    assert script.endswith("run_gpu_selfplay.py")
+    assert options[options.index("--engine-mode") + 1] == "heuristic-only"
+    assert "--use-heuristic" in options
+    assert "--use-policy" not in options
+
+
+@pytest.mark.asyncio
 async def test_the_program_with_the_simplified_board_is_not_started(manager, start, caplog):
     work = {"work_id": "w"}
     with patch("scripts.p2p.managers.work_discovery_manager._is_selfplay_enabled_for_node", return_value=True):

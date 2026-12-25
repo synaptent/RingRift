@@ -2429,6 +2429,9 @@ class JobManager(EventSubscriptionMixin):
             if use_policy:
                 cmd.extend(["--use-policy", "--use-heuristic"])
                 logger.info(f"GPU selfplay job {job_id}: enabling policy network guidance for mode '{effective_mode}'")
+            elif effective_mode in ("heuristic", "heuristic-only"):
+                # Without this option the simulator prefers moves near the centre and evaluates nothing
+                cmd.append("--use-heuristic")
 
         # December 29, 2025: Use helper for consistent env setup (includes RINGRIFT_ALLOW_PENDING_GATE)
         env = self._get_subprocess_env()
