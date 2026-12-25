@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +59,11 @@ async def test_download_file_uses_db_tmp_suffix_recognized_by_may_hold_games(
 ) -> None:
     """Downloading games.db stages to games.db.tmp (not games.tmp) so may_hold_games() recognizes it."""
     monkeypatch.setattr(p2p_sync_client, "HAS_CIRCUIT_BREAKER", False)
-    payload = b"SQLite format 3\x00" + b"game-data" * 16
+    made = tmp_path / "made.db"
+    with closing(sqlite3.connect(made)) as conn:
+        conn.execute("CREATE TABLE games (game_id TEXT)")
+    payload = made.read_bytes()
+    made.unlink()
     checksum = hashlib.sha256(payload).hexdigest()
     local_path = tmp_path / "games.db"
 

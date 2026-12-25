@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -140,6 +141,14 @@ def _request(port, path, headers=None, method="GET"):
         return response.status, response.read()
     finally:
         connection.close()
+
+
+def _make_game_databases(server) -> None:
+    """Replace the made-up contents, as a client stores nothing else under the name of a database."""
+    for name in ("games/a.db", "games/s.db"):
+        server.data.files[name].unlink()
+        with contextlib.closing(sqlite3.connect(server.data.files[name])) as conn:
+            conn.execute("CREATE TABLE games (game_id TEXT)")
 
 
 # --- Who gets in ---------------------------------------------------------------
@@ -369,6 +378,7 @@ async def test_aria2_transport_gets_in_without_showing_the_token(server, token, 
     caplog.set_level("DEBUG")
     big = os.urandom(5_000_000)  # Large enough for aria2c to ask for parts
     (server.data.models / "big.pth").write_bytes(big)
+    _make_game_databases(server)
     transport = Aria2Transport(
         Aria2Config(data_server_port=server.port, enable_bittorrent=False, timeout=20, max_tries=1)
     )
@@ -390,7 +400,8 @@ async def test_aria2_transport_gets_in_without_showing_the_token(server, token, 
             assert ok, error
     finally:
         await transport.close()
-    assert (out / "games" / "a.db").read_bytes() == b"contents of games/a.db"
+    received = out / "games" / f"{LOOPBACK}_{server.port}" / "a.db"
+    assert received.read_bytes() == server.data.files["games/a.db"].read_bytes()
     assert len(commands) == 3
     assert TOKEN not in str(commands)
     assert TOKEN not in caplog.text
@@ -439,6 +450,7 @@ def test_script_commands_get_in_without_showing_the_token(server, token, tmp_pat
             return aria2_data_sync.NodeDataInventory(url="local")
         return real_inventory()
 
+    _make_game_databases(server)
     other = tmp_path / "other"
     monkeypatch.setattr(aria2_data_sync, "build_local_inventory", inventory)
     monkeypatch.setattr(aria2_data_sync, "ROOT", other)
@@ -448,9 +460,17 @@ def test_script_commands_get_in_without_showing_the_token(server, token, tmp_pat
             "elo/unified_elo.db", [f"{server.url}/elo/unified_elo.db"], other
         )
     assert ok, message
-    got = {str(p.relative_to(other)): p.read_bytes() for p in other.rglob("*") if p.is_file()}
-    expected = set(server.data.files) - {"torrents/t.torrent"}
-    assert got == {name: f"contents of {name}".encode() for name in expected}
+    got = {
+        str(p.relative_to(other)): p.read_bytes()
+        for p in other.rglob("*")
+        if p.is_file() and not p.name.endswith(".db-lock")  # Left by the comparison, and empty
+    }
+    received = f"data/games/synced/{LOOPBACK}_{server.port}"  # Where no database of this node can be
+    assert got == {
+        {"games/a.db": f"{received}/a.db", "games/s.db": f"{received}/s.db"}.get(name, name): path.read_bytes()
+        for name, path in server.data.files.items()
+        if name != "torrents/t.torrent"
+    }
     assert commands
     assert TOKEN not in str(commands)
 

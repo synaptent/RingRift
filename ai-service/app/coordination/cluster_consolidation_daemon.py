@@ -68,6 +68,7 @@ from app.coordination.contracts import CoordinatorStatus
 from app.coordination.event_utils import make_config_key
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.config.thresholds import SQLITE_TIMEOUT, SQLITE_MERGE_TIMEOUT
+from app.utils.file_names import databases_below
 from app.utils.sqlite_utils import connect_safe
 
 logger = logging.getLogger(__name__)
@@ -101,7 +102,6 @@ class ClusterConsolidationConfig:
     canonical_dir: Path = field(default_factory=lambda: Path("data/games"))
 
     # Sync settings
-    sync_timeout_seconds: int = 120  # Per-node sync timeout
     max_concurrent_syncs: int = 1  # Feb 2026: 5 → 1 to prevent OOM
     remote_db_path: str = "ringrift/ai-service/data/games/selfplay.db"
 
@@ -587,18 +587,37 @@ class ClusterConsolidationDaemon(HandlerBase):
         remote_path: str,
         local_path: Path,
     ) -> bool:
-        """Rsync a database file from a remote host.
-
-        Args:
-            host: Remote host
-            user: SSH username
-            remote_path: Path on remote host
-            local_path: Local destination path
+        """Copy a database from a remote host. If it lacks games of the earlier copy, both stay.
 
         Returns:
             True if successful
         """
+        from app.coordination.database_downloads import INSTALL_ERRORS, install_download
+
         local_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=local_path.parent, prefix=f".{local_path.name}.") as temporary:
+            copy = Path(temporary, Path(remote_path).name)
+            if not await self._download_database(host, user, remote_path, copy):
+                return False
+            try:
+                await install_download(copy, local_path)
+            except INSTALL_ERRORS as e:
+                logger.error(f"[ClusterConsolidation] Kept {local_path}, the copy from {host} isn't stored: {e}")
+                return False
+        return True
+
+    async def _download_database(
+        self,
+        host: str,
+        user: str,
+        remote_path: str,
+        local_path: Path,
+    ) -> bool:
+        """Copy a database from a remote host. local_path must have the same file name.
+
+        Returns whether the copy is complete.
+        """
+        from app.coordination.database_downloads import FETCH_ERRORS, fetch_database
 
         # Feb 2026: Memory-aware transfer - try aria2/HTTP if memory is high
         try:
@@ -622,48 +641,15 @@ class ClusterConsolidationDaemon(HandlerBase):
         except ImportError:
             pass
 
-        # Build rsync command
-        ssh_opts = f"-o ConnectTimeout={self._daemon_config.ssh_connect_timeout} -o StrictHostKeyChecking=no"
-        remote_spec = f"{user}@{host}:{remote_path}"
-
-        cmd = [
-            "rsync",
-            "-az",  # Archive mode, compress
-            "--timeout", str(self._daemon_config.ssh_timeout_seconds),
-            "-e", f"ssh {ssh_opts}",
-            remote_spec,
-            str(local_path),
-        ]
-
+        ssh = f"ssh -o ConnectTimeout={self._daemon_config.ssh_connect_timeout} -o StrictHostKeyChecking=no"
+        timeout = self._daemon_config.ssh_timeout_seconds
         try:
-            proc = await asyncio.wait_for(
-                asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                ),
-                timeout=float(self._daemon_config.sync_timeout_seconds),
-            )
-            stdout, stderr = await proc.communicate()
-
-            if proc.returncode == 0:
-                return True
-
-            # Check for common non-fatal errors
-            stderr_str = stderr.decode() if stderr else ""
-            if "No such file" in stderr_str or "does not exist" in stderr_str:
-                logger.debug(f"[ClusterConsolidation] No database on {host}")
-                return False
-
-            logger.debug(f"[ClusterConsolidation] rsync to {host} failed: {stderr_str}")
+            # With the games that are still in its -wal file. If it is a link, the file behind it
+            await fetch_database(f"{user}@{host}", remote_path, local_path, ssh, timeout)
+        except FETCH_ERRORS as e:  # Most nodes don't have every database
+            logger.debug(f"[ClusterConsolidation] Didn't get {remote_path} of {host}: {e or type(e).__name__}")
             return False
-
-        except asyncio.TimeoutError:
-            logger.debug(f"[ClusterConsolidation] rsync to {host} timed out")
-            return False
-        except Exception as e:
-            logger.debug(f"[ClusterConsolidation] rsync error: {e}")
-            return False
+        return True
 
     async def _merge_all_configs(self) -> dict[str, Any]:
         """Merge all synced databases into canonical databases.
@@ -676,7 +662,7 @@ class ClusterConsolidationDaemon(HandlerBase):
         stats = {"merged": 0, "duplicate": 0, "left_out": 0, "waiting": 0, "files_with_errors": set(), "errors": []}
 
         # Find all synced databases
-        synced_dbs = list(self._daemon_config.synced_dir.glob("*.db"))
+        synced_dbs = databases_below(self._daemon_config.synced_dir)
         if not synced_dbs:
             return stats
         random.shuffle(synced_dbs)  # So that a file that takes up the time of a round isn't always first
