@@ -366,7 +366,7 @@ class PeriodicHarvester:
                 ],
                 capture_output=True,
                 text=True,
-                timeout=3600,  # 1 hour timeout
+                timeout=4 * 3600,  # The replay check takes up to half an hour per 1,000 games
                 cwd=str(PROJECT_ROOT),
                 env=subproc_env,
             )

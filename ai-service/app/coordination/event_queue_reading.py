@@ -1,8 +1,8 @@
 """How the event router reads the queue between programs.
 
 QueueReadingMixin is part of UnifiedEventRouter. It decides which events from the queue
-are handed out, and when. hold_waiting_events() and release_waiting_events() are for the
-start of a long-running program.
+are handed out, and when. send_only() is for short programs, hold_waiting_events() and
+release_waiting_events() are for the start of a long-running one.
 """
 
 from __future__ import annotations
@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 class QueueReadingMixin:
     """The part of UnifiedEventRouter that deals with the queue between programs."""
 
+    program_only_sends = False  # See send_only()
+    _sync_lock: threading.Lock
     _global_subscribers: list[Callable[..., Any]]
     _subscribers: dict[str, list[Callable[..., Any]]]
     _dedup_ttl_seconds: float
@@ -36,6 +38,7 @@ class QueueReadingMixin:
     def _init_queue_reading(self) -> None:
         self._cp_poller: CrossProcessEventPoller | None = None
         self._receivers_ready = False
+        self._reads_queue = False
         # Events in the queue that this program's receivers got at once when it sent them
         self._delivered_in_queue: set[int] = set()
         self._delivered_in_queue_lock = threading.Lock()
@@ -70,6 +73,33 @@ class QueueReadingMixin:
             # The poller goes through the queue in order, so it is past all earlier ones
             self._delivered_in_queue = {i for i in self._delivered_in_queue if i > queue_event_id}
             return True
+
+    def _start_reading(self) -> None:
+        """Read the queue between programs, from the first receiver on."""
+        poller = self._cp_poller
+        if not poller:
+            return
+        if not self._receivers_ready:
+            poller.look_again()  # Events may be waiting for this receiver
+        with self._sync_lock:
+            if self._reads_queue:
+                return
+            self._reads_queue = True
+        try:
+            poller.start()
+        except (OSError, RuntimeError, sqlite3.Error) as e:
+            poller.stop()
+            self._reads_queue = False  # The next receiver tries again
+            logger.error(f"[EventRouter] Cannot read the queue between programs: {e}")
+
+    def send_only(self) -> None:
+        """Never read the queue between programs, whatever receivers register.
+
+        For short programs that would take events away from a long-running one.
+        """
+        poller, self._cp_poller = self._cp_poller, None
+        if poller:
+            poller.stop()
 
     @staticmethod
     def _sent_at(event: RouterEvent) -> float:
@@ -116,6 +146,21 @@ class QueueReadingMixin:
         self._receivers_ready = True
         if self._cp_poller:
             self._cp_poller.resume()
+
+
+def send_only() -> None:
+    """Say at the start of a short program that it sends events but reads none.
+
+    Some modules register receivers that only make sense in a long-running program.
+    In a short one they would take events away from the master loop.
+    """
+    import app.coordination.event_router as event_router
+
+    with event_router._router_lock:
+        QueueReadingMixin.program_only_sends = True
+        router = event_router._router
+    if router is not None:
+        router.send_only()
 
 
 def hold_waiting_events(program: str) -> None:

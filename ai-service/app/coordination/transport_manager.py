@@ -24,16 +24,11 @@ Usage:
     result = await manager.transfer_file(
         source_node="node-1",
         target_node="node-2",
-        source_path="/data/games/hex8_2p.db",
-        target_path="/data/games/hex8_2p.db",
+        source_path="/data/training/hex8_2p.npz",
+        target_path="/data/training/hex8_2p.npz",
     )
 
-    # Or use transport directly
-    result = await manager.transfer_via(
-        transport=Transport.RSYNC,
-        source="node-1:/data/file.db",
-        target="node-2:/data/file.db",
-    )
+It refuses databases, see is_database_path.
 """
 
 from __future__ import annotations
@@ -50,8 +45,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.config.ports import P2P_DEFAULT_PORT
+from app.utils.remote_database import SIDE_FILES
 from app.utils.retry import RetryConfig
 from app.config.cluster_auth import cluster_auth_headers
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +164,16 @@ TRANSPORT_CHAINS: dict[str, list[Transport]] = {
     "model_distribution": [Transport.P2P_GOSSIP, Transport.RSYNC, Transport.SCP],
     "default": [Transport.RSYNC, Transport.SCP, Transport.HTTP_FETCH, Transport.BASE64_SSH],
 }
+
+
+def is_database_path(path: str) -> bool:
+    """Tell whether a path is a SQLite database or one of its side files.
+
+    Databases are only copied by programs that compare them first, such as sync_pull_mixin,
+    sync_push_daemon and backup_databases.
+    """
+    name = Path(path).name.lower()  # Some disks ignore the case
+    return name.endswith((".db", *(f".db{suffix}" for suffix in SIDE_FILES)))
 
 
 class TransportManager:
@@ -293,6 +300,12 @@ class TransportManager:
         """
         start_time = time.time()
         self._stats["total_transfers"] += 1
+
+        if is_database_path(source_path) or is_database_path(target_path):
+            self._stats["failed_transfers"] += 1
+            error = "Databases are only copied by programs that compare them first"
+            logger.error(f"{error}: {source_node}:{source_path} -> {target_node}:{target_path}")
+            return TransportResult(success=False, transport_used=TRANSPORT_CHAINS["default"][0], error=error)
 
         # Determine if target is ephemeral
         is_ephemeral = self._is_ephemeral_node(target_node)
@@ -685,6 +698,8 @@ class TransportManager:
         target_path: str,
     ) -> TransportResult:
         """Transfer via S3 (upload from source, download to target)."""
+        if not s3_enabled():
+            return TransportResult(success=False, transport_used=Transport.S3, error=f"{S3_SWITCH} is off")
         s3_key = f"transfers/{Path(source_path).name}"
         s3_uri = f"s3://{self.config.s3_bucket}/{s3_key}"
 

@@ -311,7 +311,8 @@ def ingest_policy_selfplay_files(
             players_filter=num_players,
             gpu_selfplay_mode=True,
         )
-        if stats.games_skipped_error or stats.games_processed != len(accepted_records):
+        left_out = sum(stats.games_left_out.values()) + sum(stats.copies_left_out.values())
+        if stats.games_skipped_error or stats.games_processed + left_out != len(accepted_records):
             raise ValueError("JSONL conversion did not account for every accepted game")
         if stats.positions_extracted <= 0 or not candidate.exists():
             raise ValueError("JSONL conversion produced no usable training samples")
@@ -326,7 +327,9 @@ def ingest_policy_selfplay_files(
             "files_seen": len(files),
             "files_processed": len(processed_sources_now),
             "games_seen": games_seen,
-            "games_kept": len(accepted_records),
+            "games_kept": stats.games_processed,
+            "games_left_out": stats.games_left_out,  # By the replay check
+            "copies_left_out": stats.copies_left_out,
             "duplicates_skipped": duplicates_skipped,
             "policy_target_moves": policy_target_moves,
             "completion_rate": completion_rate,

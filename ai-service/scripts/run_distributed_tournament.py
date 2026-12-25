@@ -518,16 +518,17 @@ def run_single_game(
         record_training_data: If True, capture full game history for training export.
         record_replay_db: If True, record canonical replay data to GameReplayDB.
     """
-    from contextlib import ExitStack
+    from contextlib import closing
 
     from app.db.unified_recording import (
         RecordSource,
         RecordingConfig,
-        UnifiedGameRecorder,
         is_recording_enabled,
     )
     from app.quality import compute_game_quality, get_quality_category
     from app.rules.history_contract import derive_phase_from_move_type, phase_move_contract
+    from app.training.game_gauntlet import _StoredGame
+
     def _tiebreak_winner(final_state: Any) -> int | None:
         players = getattr(final_state, "players", None) or []
         if not players:
@@ -616,21 +617,18 @@ def run_single_game(
     tier_winner: int | None = None
     game_record: dict[str, Any] | None = None
 
-    with ExitStack() as stack:
-        recorder = None
-        if recording_enabled:
-            recording_config = RecordingConfig(
-                board_type=board_type_value,
-                num_players=num_players,
-                source=RecordSource.TOURNAMENT,
-                engine_mode="tournament",
-                db_prefix="tournament",
-                db_dir="data/games",
-            )
-            recorder = stack.enter_context(
-                UnifiedGameRecorder(recording_config, state, game_id=game_id)
-            )
+    recording_config = None
+    if recording_enabled:
+        recording_config = RecordingConfig(
+            board_type=board_type_value,
+            num_players=num_players,
+            source=RecordSource.TOURNAMENT,
+            engine_mode="tournament",
+            db_prefix="tournament",
+            db_dir="data/games",
+        )
 
+    with closing(_StoredGame(recording_config, state, game_id)) as stored_game:
         while state.game_status == GameStatus.ACTIVE and move_count < max_moves:
             current_player = state.current_player
             current_ai = ai_map.get(current_player)
@@ -670,13 +668,12 @@ def run_single_game(
                 state = engine.apply_move(state, move, trace_mode=True)
                 move_count += 1
                 recorded_move_types.append(move.type.value)
-                if recorder is not None:
-                    recorder.add_move(
-                        move,
-                        state_after=state,
-                        state_before=state_before,
-                        available_moves_count=None,
-                    )
+                stored_game.add_move(
+                    move,
+                    state_after=state,
+                    state_before=state_before,
+                    available_moves_count=None,
+                )
             except Exception as e:
                 if fail_fast:
                     raise
@@ -725,7 +722,7 @@ def run_single_game(
                 "seed": seed,
             }
 
-        if recorder is not None:
+        if recording_config is not None:
             unique_move_types = set(recorded_move_types)
             phase_labels = {
                 phase
@@ -752,7 +749,7 @@ def run_single_game(
                 }
             )
 
-            recorder.finalize(
+            stored_game.finalize(
                 state,
                 extra_metadata={
                     "tournament_id": f"{tier_a}_vs_{tier_b}",

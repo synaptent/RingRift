@@ -741,6 +741,7 @@ class ParallelEncoder:
                         self.tally.failed((copy.game_id for copy in game["copies"]), result.left_out)
                     elif self.tally is not None and result.copy:
                         self.tally.used(game["copies"], result.copy)
+                        game["used_id"] = result.copy.game_id
                     if result.error:
                         errors.append(f"Game {result.game_id}: {result.error}")
 

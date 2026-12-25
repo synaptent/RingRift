@@ -67,7 +67,8 @@ def make_db(tmp_path, played):
 
 
 def config(**options):
-    return NNUEDatasetConfig(min_game_length=1, **options)
+    # These games stop in the middle, so they don't pass the replay check
+    return NNUEDatasetConfig(min_game_length=1, allow_unchecked_games=True, **options)
 
 
 def numbers(dataset, game_id="a"):
@@ -271,7 +272,8 @@ def train(tmp_path, monkeypatch):
             "db_paths": paths, "board_type": BoardType.SQUARE8, "num_players": 2, "epochs": 1, "batch_size": 64,
             "learning_rate": 1e-3, "weight_decay": 1e-5, "val_split": 0.25, "early_stopping_patience": 9,
             "hidden_dim": 8, "num_hidden_layers": 2, "sample_every_n": 1, "min_game_length": 1, "max_samples": None,
-            "save_path": str(tmp_path / "net.pt"), "device": torch.device("cpu"), "seed": 1, **options,
+            "save_path": str(tmp_path / "net.pt"), "device": torch.device("cpu"), "seed": 1,
+            "allow_unchecked_games": True, **options,
         })
         return report, sides
 

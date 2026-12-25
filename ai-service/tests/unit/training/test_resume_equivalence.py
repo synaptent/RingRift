@@ -307,7 +307,9 @@ def _run_train_model_to_restore(monkeypatch, tmp_path, world_size: int, saved):
     cfg = TrainConfig()
     cfg.epochs_per_iter = 5
     with pytest.raises(_StopAtRestore):
-        train.train_model(cfg, str(data), str(tmp_path / "m.pth"), checkpoint_dir=str(tmp_path / "ck"))
+        train.train_model(
+            cfg, str(data), str(tmp_path / "m.pth"), checkpoint_dir=str(tmp_path / "ck"), allow_unchecked_games=True
+        )
     return order, calls
 
 

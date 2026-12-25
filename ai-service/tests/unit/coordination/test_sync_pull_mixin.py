@@ -456,6 +456,7 @@ class TestPullFromNode:
         mock_node.best_ip = "10.0.0.1"
         mock_node.ssh_user = "root"
         mock_node.ssh_key = "/path/to/key"
+        mock_node.get_storage_path.return_value = "~/ringrift/ai-service/data/games"
 
         with patch("app.config.cluster_config.get_cluster_nodes", return_value={"test-node": mock_node}):
             with patch.object(mock_mixin, "_list_remote_databases", new_callable=AsyncMock) as mock_list:

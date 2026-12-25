@@ -50,6 +50,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.training.checked_games import OPTION
 from app.utils.paths import AI_SERVICE_ROOT
 
 logger = logging.getLogger(__name__)
@@ -551,6 +552,7 @@ class OptimizedTrainingPipeline:
         db_paths: list[str] | None = None,
         npz_path: str | None = None,
         skip_export: bool = False,
+        allow_unchecked_games: bool = False,
     ) -> PipelineResult:
         """Run full optimized training pipeline.
 
@@ -559,6 +561,7 @@ class OptimizedTrainingPipeline:
             db_paths: Database paths for export
             npz_path: Pre-exported NPZ path (skips export)
             skip_export: Skip export step entirely
+            allow_unchecked_games: Also train on games that didn't pass the replay check
 
         Returns:
             PipelineResult with status and metrics
@@ -621,6 +624,8 @@ class OptimizedTrainingPipeline:
                 "--model-version", "v3",
                 "--use-optimized-hyperparams",
             ]
+            if allow_unchecked_games:
+                cmd.append(OPTION)
 
             start = time.time()
             try:

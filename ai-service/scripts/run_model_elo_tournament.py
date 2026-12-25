@@ -2423,6 +2423,9 @@ def main():
                         help=f"Timeout for entire tournament in seconds (default: {DEFAULT_TOURNAMENT_TIMEOUT})")
 
     args = parser.parse_args()
+    from app.coordination.event_router import send_only
+
+    send_only()  # With --export-npz, the cluster manifest listens to new games: for the master loop
 
     # Determine worker count (parallelism is the default)
     if args.single_threaded:

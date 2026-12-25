@@ -134,7 +134,7 @@ def test_a_game_that_cannot_be_stored_counts_and_leaves_nothing(tmp_path, monkey
     rate(tmp_path / "games.db", 2, parallel_games=games_at_once, model_path="models/my_network.pth")
     assert rows(tmp_path / "games.db") == [0, 0]
     assert [m for m in caplog.messages if "isn't stored" in m] == [
-        f"[gauntlet] The result counts, but the game isn't stored: {type(error).__name__}: {error}"] * 2
+        f"The result counts, but the game isn't stored: {type(error).__name__}: {error}"] * 2
 
 
 def test_games_that_start_together_find_all_tables(tmp_path, monkeypatch):

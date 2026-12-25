@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from scripts.p2p.db_helpers import p2p_db_connection
 
 if TYPE_CHECKING:
@@ -209,7 +210,7 @@ class DataSyncCoordinator:
                 external.s3_bucket = s3_metadata.get("bucket", "")
                 external.s3_last_scan = time.time()
             else:
-                external.s3_scan_error = "S3 scan returned no data (check boto3 and credentials)"
+                external.s3_scan_error = "S3 scan returned no data (check RINGRIFT_S3_ENABLED, boto3 and credentials)"
         except Exception as e:
             external.s3_scan_error = str(e)
             self.stats.s3_scan_errors += 1
@@ -443,6 +444,10 @@ class DataSyncCoordinator:
         Returns:
             Dict with games_by_config, total_games, total_size_bytes, bucket, or None.
         """
+        if not s3_enabled():
+            logger.debug(f"[S3] S3 isn't scanned, as {S3_SWITCH} is off")
+            return None
+
         self.stats.s3_scans += 1
         self.stats.last_s3_scan = time.time()
 

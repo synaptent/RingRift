@@ -68,6 +68,7 @@ class ParityGateResult:
     mismatches: int
     mismatch_rate: float
     details: dict[str, Any]
+    not_compared: int = 0  # Games in neither column: they fail the gate, but aren't mismatches
 
 
 def run_contract_vectors_check(demo: bool = False) -> ParityGateResult:
@@ -194,7 +195,8 @@ def run_database_parity_check(
         demo: If True, use reduced game count for CI.
 
     Returns:
-        ParityGateResult with database validation results.
+        ParityGateResult with database validation results. It passes only if there were
+        games and every one was compared. details["per_database"] names the others.
     """
     logger.info("Running database parity check...")
     start_time = time.time()
@@ -208,14 +210,14 @@ def run_database_parity_check(
             databases = []
 
     if not databases:
-        logger.info("No databases found to validate")
+        logger.error("No databases found to validate, so nothing was compared")
         return ParityGateResult(
             suite="database_parity",
-            passed=True,
+            passed=False,
             total_cases=0,
             mismatches=0,
             mismatch_rate=0.0,
-            details={"databases": [], "warning": "No databases found"},
+            details={"databases": [], "error": "No databases found"},
         )
 
     # Limit games in demo mode
@@ -224,15 +226,13 @@ def run_database_parity_check(
 
     total_games = 0
     total_divergences = 0
+    total_not_compared = 0
     per_db_results = []
 
     try:
         from scripts.run_parity_validation import validate_database
 
         for db_path in databases:
-            if not os.path.exists(db_path):
-                continue
-
             logger.info(f"  Validating {os.path.basename(db_path)}...")
             result = validate_database(
                 Path(db_path),
@@ -246,20 +246,29 @@ def run_database_parity_check(
 
             total_games += games
             total_divergences += divergences
+            total_not_compared += len(result["games_not_compared"])
 
             per_db_results.append({
                 "database": os.path.basename(db_path),
                 "games_checked": games,
                 "divergences": divergences,
+                "not_compared": result["games_not_compared"],
+                "error": result["error"],
             })
 
-        mismatch_rate = total_divergences / total_games if total_games > 0 else 0.0
-        passed = mismatch_rate < DEFAULT_MAX_DIVERGENCE_RATE
+        compared = total_games - total_not_compared
+        mismatch_rate = total_divergences / compared if compared > 0 else 0.0
+        passed = (
+            compared > 0
+            and total_not_compared == 0
+            and not any(database["error"] for database in per_db_results)
+            and mismatch_rate < DEFAULT_MAX_DIVERGENCE_RATE
+        )
 
         elapsed = time.time() - start_time
         logger.info(
-            f"Database parity: {total_games - total_divergences}/{total_games} passed "
-            f"({mismatch_rate:.1%} divergence) in {elapsed:.1f}s"
+            f"Database parity: {compared - total_divergences}/{total_games} passed "
+            f"({mismatch_rate:.1%} divergence, {total_not_compared} not compared) in {elapsed:.1f}s"
         )
 
         return ParityGateResult(
@@ -274,6 +283,7 @@ def run_database_parity_check(
                 "per_database": per_db_results,
                 "max_divergence_rate": DEFAULT_MAX_DIVERGENCE_RATE,
             },
+            not_compared=total_not_compared,
         )
 
     except Exception as e:
@@ -312,6 +322,7 @@ def aggregate_results(results: list[ParityGateResult]) -> dict[str, Any]:
             "total_cases": r.total_cases,
             "mismatches": r.mismatches,
             "mismatch_rate": round(r.mismatch_rate, 4),
+            "not_compared": r.not_compared,
             "details": r.details,
         }
 
@@ -319,6 +330,7 @@ def aggregate_results(results: list[ParityGateResult]) -> dict[str, Any]:
         "overall_passed": all_passed,
         "total_cases": total_cases,
         "total_mismatches": total_mismatches,
+        "total_not_compared": sum(r.not_compared for r in results),
         "overall_mismatch_rate": round(overall_mismatch_rate, 4),
         "suites": suites_summary,
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -342,6 +354,7 @@ def emit_parity_event(
             "overall_passed": summary["overall_passed"],
             "total_cases": summary["total_cases"],
             "total_mismatches": summary["total_mismatches"],
+            "total_not_compared": summary["total_not_compared"],
             "mismatch_rate": summary["overall_mismatch_rate"],
             "suites_passed": [
                 s for s, d in summary["suites"].items() if d["passed"]
@@ -473,12 +486,20 @@ def main(argv: list[str] | None = None) -> int:
         status = "PASS" if data["passed"] else "FAIL"
         print(
             f"  {suite}: {status} "
-            f"({data['total_cases'] - data['mismatches']}/{data['total_cases']} passed)"
+            f"({data['total_cases'] - data['mismatches'] - data['not_compared']}/{data['total_cases']} passed)"
         )
+        if "error" in data["details"]:
+            print(f"    {data['details']['error']}")
+        for database in data["details"].get("per_database", []):
+            if database["error"]:
+                print(f"    {database['database']}: {database['error']}")
+            for game in database["not_compared"]:
+                print(f"    {database['database']}: {game['game_id']} not compared: {game['reason']}")
     print("-" * 60)
     print(f"Overall: {'PASSED' if summary['overall_passed'] else 'FAILED'}")
     print(f"Total cases: {summary['total_cases']}")
     print(f"Total mismatches: {summary['total_mismatches']}")
+    print(f"Not compared: {summary['total_not_compared']}")
     print(f"Mismatch rate: {summary['overall_mismatch_rate']:.2%}")
     print(f"Elapsed: {total_elapsed:.1f}s")
     print("=" * 60)

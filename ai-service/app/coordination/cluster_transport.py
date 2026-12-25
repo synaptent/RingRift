@@ -73,6 +73,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from app.config.cluster_auth import cluster_auth_headers
+from app.coordination.transport_manager import is_database_path
 
 logger = logging.getLogger(__name__)
 
@@ -542,6 +543,11 @@ class ClusterTransport:
                 success=False,
                 error=f"Invalid transfer direction: {direction!r} (expected 'push' or 'pull')",
             )
+
+        if is_database_path(str(local_path)) or is_database_path(remote_path):
+            error = "Databases are only copied by programs that compare them first"
+            logger.error(f"{error}: {local_path} ({direction}, {node.hostname}:{remote_path})")
+            return TransportResult(success=False, error=error)
 
         if not self.can_attempt(node.hostname):
             return TransportResult(

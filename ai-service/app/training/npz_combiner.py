@@ -43,10 +43,17 @@ from typing import Any
 
 import numpy as np
 
+from app.training.checked_games import MARKS, JoinedGames, file_problem
 from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums
 
 # Session 17.24: Default parallelism for NPZ loading
 NPZ_LOAD_PARALLELISM = 4
+
+from app.ai.feature_versions import (
+    UnusableFeatureVersion,
+    file_feature_version,
+    refuse_feature_version_mix,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +67,7 @@ class NPZMetadata:
     board_type: str | None = None
     num_players: int | None = None
     encoder_version: str | None = None
+    feature_version: int | None = None
     in_channels: int | None = None
     spatial_size: int | None = None
     policy_size: int | None = None
@@ -241,6 +249,8 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
         elif "encoder_type" in data.files:
             encoder_version = str(data["encoder_type"].item())
 
+        feature_version = file_feature_version(path)
+
         # Extract dimensions
         in_channels = None
         if "in_channels" in data.files:
@@ -308,6 +318,7 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
         board_type=board_type,
         num_players=num_players,
         encoder_version=encoder_version,
+        feature_version=feature_version,
         in_channels=in_channels,
         spatial_size=spatial_size,
         policy_size=policy_size,
@@ -342,6 +353,12 @@ def validate_npz_compatibility(
                 f"Config mismatch: {first.path.name} is {first.config_key}, "
                 f"{meta.path.name} is {meta.config_key}"
             )
+
+        try:
+            refuse_feature_version_mix(
+                first.feature_version, meta.feature_version, f"{first.path.name} and {meta.path.name}")
+        except ValueError as exc:
+            return False, str(exc)
 
         # Check encoder compatibility
         if config.require_matching_encoder and first.encoder_version != meta.encoder_version:
@@ -438,6 +455,8 @@ def combine_npz_files(
                 f"(age: {meta.age_hours:.1f}h)" if meta.age_hours else
                 f"Found {meta.sample_count} samples in {meta.path.name}"
             )
+        except UnusableFeatureVersion as e:
+            return CombineResult(success=False, error=str(e))
         except (OSError, ValueError, zipfile.BadZipFile) as e:
             logger.warning(f"Failed to read {path}: {e}")
             left_out[str(path)] = str(e)
@@ -471,6 +490,7 @@ def combine_npz_files(
     samples_by_source: dict[str, int] = {}
     samples_excluded = 0
     seen_game_ids: set[str] = set()
+    joined = JoinedGames()
 
     # Prepare loading tasks
     load_tasks = [
@@ -541,7 +561,7 @@ def combine_npz_files(
         n_samples = npz_data.n_samples
 
         # Build mask for samples to include
-        include_mask = np.ones(n_samples, dtype=bool)
+        include_mask = joined.add(path.name, arrays, n_samples)
 
         # Filter by quality
         if quality_scores is not None and config.min_quality_score > 0:
@@ -631,6 +651,10 @@ def combine_npz_files(
 
         samples_excluded += total_samples - config.max_samples
         total_samples = config.max_samples
+
+    for name in MARKS:  # So far those of the first file
+        save_kwargs.pop(name, None)
+    save_kwargs.update(joined.marks())
 
     # Update metadata (serialize newest_game_time as ISO-8601 UTC string for clean round-trips)
     first_meta = metadata_list[0]
@@ -738,6 +762,19 @@ def discover_and_combine_for_config(
             success=False,
             error=f"No NPZ files found for config {config_key}",
         )
+
+    # One file without the mark would make training refuse the whole
+    problems = {path: problem for path in input_paths if (problem := file_problem(path))}
+    if problems:
+        path, problem = next(iter(problems.items()))
+        logger.warning(f"Left out {len(problems)} of {len(input_paths)} files for {config_key}, such as {path}: {problem}")
+        input_paths = [path for path in input_paths if path not in problems]
+        if not input_paths:
+            return CombineResult(
+                success=False,
+                error=f"None of the {len(problems)} NPZ files for config {config_key} can be used for training, "
+                f"such as {path}: {problem}",
+            )
 
     # Sort by modification time (newest first)
     input_paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)

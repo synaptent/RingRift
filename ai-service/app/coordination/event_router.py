@@ -60,7 +60,7 @@ from app.core.async_context import safe_create_task
 logger = logging.getLogger(__name__)
 
 # Import event normalization (December 2025)
-from app.coordination.event_queue_reading import QueueReadingMixin
+from app.coordination.event_queue_reading import QueueReadingMixin, send_only
 from app.coordination.event_normalization import (
     UnknownEventTypeError,
     normalize_event_type,
@@ -531,7 +531,7 @@ class UnifiedEventRouter(QueueReadingMixin):
                 may_handle=self._may_take,
             )
             self._cp_poller.register_handler(None, self._on_cross_process_event)
-            self._cp_poller.start()
+            # subscribe() starts it: a program without receivers only sends
 
     async def start(self) -> None:
         """Start the event router.
@@ -1351,8 +1351,7 @@ class UnifiedEventRouter(QueueReadingMixin):
             if persist and subscriber_name:
                 self._persist_subscription(subscriber_name, event_type_str, callback)
 
-        if self._cp_poller and not self._receivers_ready:
-            self._cp_poller.look_again()  # Events may be waiting for this receiver
+        self._start_reading()
 
     def _persist_subscription(
         self,
@@ -1750,7 +1749,7 @@ class UnifiedEventRouter(QueueReadingMixin):
             "has_data_events": HAS_DATA_EVENTS,
             "has_stage_events": HAS_STAGE_EVENTS,
             "has_cross_process": HAS_CROSS_PROCESS,
-            "cross_process_polling": self._cp_poller is not None,
+            "cross_process_polling": self._cp_poller is not None and self._reads_queue,
             # Deduplication metrics (Dec 2025 enhanced)
             "duplicates_prevented": self._duplicates_prevented,  # By event_id
             "content_duplicates_prevented": self._content_duplicates_prevented,  # By content hash
@@ -2007,7 +2006,7 @@ def get_router() -> UnifiedEventRouter:
             # cross-process queue is backed by a persistent SQLite DB under /tmp,
             # and polling can replay historical events into otherwise isolated
             # unit tests.
-            enable_cp_polling = os.environ.get("PYTEST_CURRENT_TEST") is None
+            enable_cp_polling = os.environ.get("PYTEST_CURRENT_TEST") is None and not QueueReadingMixin.program_only_sends
             _router = UnifiedEventRouter(enable_cross_process_polling=enable_cp_polling)
         return _router
 
@@ -2024,6 +2023,7 @@ def reset_router() -> None:
         if _router is not None:
             _router.stop()
             _router = None
+        QueueReadingMixin.program_only_sends = False
         _router_runtime_loop = None
 
 
@@ -2275,6 +2275,7 @@ __all__ = [  # noqa: RUF022
     "publish",
     "publish_sync",
     "reset_router",
+    "send_only",
     "subscribe",
     "unsubscribe",
     "validate_event_flow",
@@ -2476,7 +2477,7 @@ def get_coordinator_stats() -> CoordinatorStats:
         last_bridge_time=None,
         errors=[],
         start_time=None,
-        is_running=stats.get("cross_process_polling", False),
+        is_running=router.is_running,
     )
 
 

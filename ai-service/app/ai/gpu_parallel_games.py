@@ -573,7 +573,7 @@ class ParallelGameRunner(
         # Validation already done in GameRunnerConfig.__post_init__
         self.use_policy_selection = False
         self.policy_model: RingRiftNNUEWithPolicy | None = None
-        self._policy_failures = 0  # In the batch that runs now or ran last
+        self.policy_failure: str | None = None  # Why the network failed first in the current or last batch
         # Policy recording buffer: {game_idx: [(move_num, policy_dict), ...]}
         self._pending_policy: dict[int, list[tuple[int, dict]]] = {}
         # Default LPS victory rounds to 3 if not specified
@@ -727,7 +727,7 @@ class ParallelGameRunner(
         capture chain, lines and regions follow fixed rules in every mode.
         """
         if self.use_policy_selection and self.policy_model is not None:
-            return "policy-network+center-random" if self._policy_failures else "policy-network"
+            return "policy-network+center-random" if self.policy_failure else "policy-network"
         return "heuristic-weights" if self.use_heuristic_selection else "center-random"
 
     def set_temperature(self, temperature: float) -> None:
@@ -1130,9 +1130,9 @@ class ParallelGameRunner(
             selected = _sample_from_segment_probs(probs, move_game_idx, moves, active_mask, selected)
 
         except Exception as e:
-            if self._policy_failures == 0:
+            if self.policy_failure is None:
                 logger.warning(f"Policy selection failed, falling back to center-bias: {e}")
-            self._policy_failures += 1
+                self.policy_failure = f"{type(e).__name__}: {e}"
             return select_moves_vectorized(
                 moves, active_mask, self.board_size, temperature=temperature
             )
@@ -1200,7 +1200,7 @@ class ParallelGameRunner(
         # Hold every record of every game: legal games never exceed the bound,
         # and an explicit early cutoff stops sooner.
         self.reset_games(max_history_moves=self._history_capacity(min(max_moves, self._max_game_moves_bound())))
-        self._policy_failures = 0
+        self.policy_failure = None
         start_time = time.perf_counter()
 
         # Track last snapshot move count per game for interval-based capture

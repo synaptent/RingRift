@@ -62,6 +62,7 @@ from app.config.cluster_config import (
     get_sync_routing,
     ClusterNode,
 )
+from app.config.s3_switch import s3_enabled
 from app.coordination.sync_policy import should_backoff_internal_write
 
 logger = logging.getLogger(__name__)
@@ -438,6 +439,7 @@ class OWCSyncManager(HandlerBase):
             # PULL NPZ from S3
             if (
                 self.config.enable_s3_pull
+                and s3_enabled()
                 and self._has_aws_credentials()
                 and now - self._last_pull_npz_time >= self.config.pull_npz_interval
             ):
@@ -448,6 +450,7 @@ class OWCSyncManager(HandlerBase):
             # PULL models from S3
             if (
                 self.config.enable_s3_pull
+                and s3_enabled()
                 and self._has_aws_credentials()
                 and now - self._last_pull_models_time >= self.config.pull_models_interval
             ):

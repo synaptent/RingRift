@@ -95,6 +95,7 @@ from app.training.nnue_dataset import (
     list_training_games,
 )
 from app.training.canonical_sources import enforce_canonical_sources
+from app.training.checked_games import add_option
 from app.training.seed_utils import seed_all
 from app.config.cluster_auth import cluster_auth_headers
 
@@ -334,6 +335,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Allow training from non-canonical DBs for legacy/experimental runs.",
     )
+    add_option(parser)
     parser.add_argument(
         "--allow-pending-gate",
         action="store_true",
@@ -3999,6 +4001,7 @@ def train_nnue(
     teacher_path: str | None = None,
     distill_temp: float = 4.0,
     distill_alpha_phase3: float = 0.7,
+    allow_unchecked_games: bool = False,
 ) -> dict[str, Any]:
     """Train NNUE model and return training report."""
     seed_all(seed)
@@ -4009,6 +4012,7 @@ def train_nnue(
         num_players=num_players,
         sample_every_n_moves=sample_every_n,
         min_game_length=min_game_length,
+        allow_unchecked_games=allow_unchecked_games,
     )
 
     # Create datasets based on mode
@@ -5344,6 +5348,7 @@ def main(argv: list[str] | None = None) -> int:
             num_players=args.num_players,
             sample_every_n_moves=args.sample_every_n,
             min_game_length=args.min_game_length,
+            allow_unchecked_games=args.allow_unchecked_games,
         )
         sample_counts = count_available_samples(db_paths, config)
         logger.info(f"Available samples: {sample_counts.get('total', 0)}")
@@ -5418,6 +5423,7 @@ def main(argv: list[str] | None = None) -> int:
         warmup_epochs=args.warmup_epochs,
         streaming=args.streaming,
         streaming_buffer=args.streaming_buffer,
+        allow_unchecked_games=args.allow_unchecked_games,
         num_workers=args.num_workers,
         adaptive_batch=args.adaptive_batch,
         min_batch_size=args.min_batch_size,

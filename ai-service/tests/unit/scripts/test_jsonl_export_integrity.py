@@ -20,9 +20,8 @@ from scripts import jsonl_to_npz as export
 from scripts.generate_final_ranking_cases import build_position
 
 
-@pytest.fixture(scope="module")
-def game():
-    rng = random.Random(430)
+def play(seed):
+    rng = random.Random(seed)
     rules = get_rules_engine(force_new=True)
     state = create_initial_state(BoardType.SQUARE8, 3)
     start = serialize_game_state(state)
@@ -32,8 +31,19 @@ def game():
         moves.append(serialize_move(move))
         state = GameEngine.apply_move(state, move, trace_mode=True)
     assert state.game_status == GameStatus.COMPLETED
-    assert any(m.get("eliminationContext") == "line" for m in moves)
     return dict(board_type="square8", num_players=3, winner=state.winner, initial_state=start, moves=moves)
+
+
+@pytest.fixture(scope="module")
+def game():
+    record = play(430)
+    assert any(m.get("eliminationContext") == "line" for m in record["moves"])
+    return record
+
+
+@pytest.fixture(scope="module")
+def second_game():
+    return play(431)
 
 
 def write(path, record):
@@ -53,8 +63,10 @@ def test_payment_replay_and_late_corruption(tmp_path, game, gpu):
     payment["eliminatedRings"][0]["count"] = 2
     bad = write(tmp_path / "bad.jsonl", invalid)
     with pytest.raises(export.ConversionError):
-        export.convert_jsonl_to_npz([src, bad], dst, "square8", gpu_selfplay_mode=gpu)
+        export.convert_jsonl_to_npz([bad], dst, "square8", gpu_selfplay_mode=gpu)
     assert dst.read_bytes() == old
+    stats = export.convert_jsonl_to_npz([src, bad], dst, "square8", gpu_selfplay_mode=gpu)
+    assert (stats.games_processed, sum(stats.games_left_out.values())) == (1, 1)
 
 
 @pytest.mark.parametrize("count", [True, 1.0, "1", -1, 0])
@@ -93,12 +105,12 @@ def test_recovery_choices_survive_wrappers_and_aliases():
     assert free.extraction_stacks == () and free.collapse_positions[0].to_key() == "3,2"
 
 
-def test_multi_input_caps_and_resume_at_file_boundary(tmp_path, monkeypatch, game):
+def test_multi_input_caps_and_resume_at_file_boundary(tmp_path, monkeypatch, game, second_game):
     src = write(tmp_path / "one.jsonl", dict(game, game_id="one"))
     # Explicit filters skip an unselected board without trying to replay it.
     other = write(tmp_path / "two.jsonl", {"board_type": "hex8"})
     with other.open("a") as f:
-        f.write(json.dumps(dict(game, game_id="two")) + "\n")
+        f.write(json.dumps(dict(second_game, game_id="two")) + "\n")
     output = tmp_path / "out.npz"
     args = [
         "jsonl_to_npz",
@@ -118,8 +130,8 @@ def test_multi_input_caps_and_resume_at_file_boundary(tmp_path, monkeypatch, gam
     monkeypatch.setattr(sys, "argv", args)
     export.main()
     with np.load(output) as data:
-        assert len(data["features"]) == 2 * len(game["moves"])
-        assert data["game_ids"].tolist() == ["two"] * len(game["moves"]) + ["one"] * len(game["moves"])
+        assert len(data["features"]) == len(game["moves"]) + len(second_game["moves"])
+        assert data["game_ids"].tolist() == ["two"] * len(second_game["moves"]) + ["one"] * len(game["moves"])
     capped = export.convert_jsonl_to_npz([other, src], output, "square8", max_games=1)
     assert (capped.games_processed, capped.files_processed, capped.games_skipped_filter) == (1, 1, 1)
 
@@ -146,8 +158,8 @@ def test_multi_input_caps_and_resume_at_file_boundary(tmp_path, monkeypatch, gam
     assert (report.games_processed, report.files_processed, report.games_skipped_filter) == (2, 2, 1)
     assert sentinel.exists()
     with np.load(output) as data:
-        assert len(data["features"]) == 2 * len(game["moves"])
-        assert data["game_ids"].tolist() == ["two"] * len(game["moves"]) + ["one"] * len(game["moves"])
+        assert len(data["features"]) == len(game["moves"]) + len(second_game["moves"])
+        assert data["game_ids"].tolist() == ["two"] * len(second_game["moves"]) + ["one"] * len(game["moves"])
 
 
 @pytest.mark.parametrize("record", ["{", "[]", "{}", "", '{"board_type":"hex8"}'])
@@ -226,7 +238,7 @@ def test_supplemental_loss_publishes_nothing_and_marks_nothing(tmp_path, monkeyp
 
     def incomplete(files, output, *args, **kwargs):
         output.write_bytes(b"incomplete")
-        return SimpleNamespace(games_skipped_error=1, games_processed=0)
+        return SimpleNamespace(games_skipped_error=1, games_processed=0, games_left_out={}, copies_left_out={})
 
     monkeypatch.setattr(ingest, "convert_jsonl_to_npz", incomplete)
     with pytest.raises(ValueError, match="account for every"):
@@ -261,8 +273,8 @@ def test_alias_cannot_hide_boolean_payment():
 
 
 @pytest.mark.parametrize("failure", ["chunk", "cursor"])
-def test_checkpoint_disk_error_preserves_last_boundary(tmp_path, game, monkeypatch, failure):
-    files = [write(tmp_path / f"{i}.jsonl", dict(game, game_id=str(i))) for i in (1, 2)]
+def test_checkpoint_disk_error_preserves_last_boundary(tmp_path, game, second_game, monkeypatch, failure):
+    files = [write(tmp_path / f"{i}.jsonl", dict(record, game_id=str(i))) for i, record in enumerate((game, second_game))]
     output = tmp_path / "current.npz"
     output.write_bytes(b"previous")
     parts = tmp_path / "parts"
@@ -292,14 +304,14 @@ def test_checkpoint_disk_error_preserves_last_boundary(tmp_path, game, monkeypat
     stats = export.convert_jsonl_to_npz(files, output, "square8", resume=True, **opts)
     assert stats.games_processed == 2
     with np.load(output) as data:
-        assert len(data["values"]) == 2 * len(game["moves"])
+        assert len(data["values"]) == len(game["moves"]) + len(second_game["moves"])
 
 
 @pytest.mark.parametrize("gpu", [False, True])
-def test_one_valid_game_cannot_mask_a_game_with_no_samples(tmp_path, game, gpu):
+def test_one_valid_game_cannot_mask_a_game_with_no_samples(tmp_path, game, second_game, gpu):
     output = tmp_path / "current.npz"
     output.write_bytes(b"previous")
-    no_targets = dict(game, moves=[dict(m, policy_target=False) for m in game["moves"]])
+    no_targets = dict(second_game, moves=[dict(m, policy_target=False) for m in second_game["moves"]])
     files = [write(tmp_path / "game.jsonl", game), write(tmp_path / "no-labels.jsonl", no_targets)]
     with pytest.raises(export.ConversionError):
         export.convert_jsonl_to_npz(files, output, "square8", gpu_selfplay_mode=gpu)
@@ -329,11 +341,11 @@ def test_policy_normalizes_before_narrowing_and_merges_aliases(tmp_path, game, g
 
 
 @pytest.mark.parametrize("gpu", [False, True])
-def test_invalid_soft_target_preserves_previous_publication(tmp_path, game, gpu):
-    moves = [dict(m) for m in game["moves"]]
+def test_invalid_soft_target_preserves_previous_publication(tmp_path, game, second_game, gpu):
+    moves = [dict(m) for m in second_game["moves"]]
     moves[2]["mcts_policy"] = {"0": float("inf"), "1": 1.0}
     src = write(tmp_path / "good.jsonl", game)
-    bad = write(tmp_path / "bad.jsonl", dict(game, moves=moves))
+    bad = write(tmp_path / "bad.jsonl", dict(second_game, moves=moves))
     dst = tmp_path / "prior.npz"
     dst.write_bytes(b"last good publication")
     with pytest.raises(export.ConversionError):

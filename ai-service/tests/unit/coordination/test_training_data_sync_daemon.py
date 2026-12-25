@@ -363,6 +363,10 @@ class TestSyncFromOWC:
 class TestSyncFromS3:
     """Tests for sync_from_s3 function."""
 
+    @pytest.fixture(autouse=True)
+    def _s3_on(self, monkeypatch):
+        monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
+
     @pytest.fixture
     def s3_training_entry(self, mock_data_source):
         """Create a mock S3 TrainingDataEntry."""

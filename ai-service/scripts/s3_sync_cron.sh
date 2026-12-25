@@ -62,8 +62,8 @@ else
     log "=== S3 Backup Failed with status $BACKUP_STATUS ==="
 fi
 
-# Rotate logs if too large (>10MB)
-if [ -f "$LOG_FILE" ] && [ $(stat -f%z "$LOG_FILE" 2>/dev/null || stat -c%s "$LOG_FILE" 2>/dev/null) -gt 10485760 ]; then
+# Rotate logs if too large (>10MB). On Linux "stat -f" prints text about the file system, so "-c" comes first.
+if [ -f "$LOG_FILE" ] && [ $(stat -c%s "$LOG_FILE" 2>/dev/null || stat -f%z "$LOG_FILE" 2>/dev/null) -gt 10485760 ]; then
     mv "$LOG_FILE" "${LOG_FILE}.old"
     log "Log rotated"
 fi

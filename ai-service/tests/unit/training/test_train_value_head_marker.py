@@ -10,6 +10,7 @@ import pytest
 from app.models import BoardType
 from app.training import train as train_module
 from app.training.config import TrainConfig
+from app.training.replay_filter import REPLAY_FILTER_VERSION
 
 
 class _ReachedTraining(Exception):
@@ -42,6 +43,7 @@ def test_training_records_the_value_mode(
         feature_version=np.asarray(2),
         encoder_version=np.asarray("v2"),
         in_channels=np.asarray(40),
+        replay_filter_version=np.asarray(REPLAY_FILTER_VERSION),
     )
 
     seen = []

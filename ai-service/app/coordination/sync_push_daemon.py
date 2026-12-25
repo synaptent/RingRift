@@ -47,6 +47,7 @@ from typing import Any
 import aiohttp
 
 from app.config.node_identity import get_node_id_safe
+from app.coordination.canonical_schema import import_version
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.protocols import CoordinatorStatus
 from app.coordination.sync_integrity import compute_file_checksum, prepare_database_for_transfer
@@ -88,6 +89,9 @@ from app.config.cluster_auth import cluster_auth_headers
 
 # Maximum file size to push inline (larger files use chunked transfer)
 MAX_INLINE_SIZE_MB = 50
+
+# A file that the coordinator didn't take waits this long, unless it changes
+NOT_TAKEN_WAIT_SECONDS = 3600.0
 
 
 # =============================================================================
@@ -228,6 +232,8 @@ class SyncPushDaemon(HandlerBase):
         self._files_pushed = 0
         self._bytes_pushed = 0
         self._push_failures = 0
+        # Files that the coordinator didn't take: their version, and when that was
+        self._not_taken: dict[Path, tuple[tuple[int, ...], float]] = {}
 
         # Coordinator discovery
         self._coordinator_url: str = ""
@@ -425,6 +431,8 @@ class SyncPushDaemon(HandlerBase):
             max_age_hours=max_age,
             data_dir=self._get_data_dir(),
         )
+        # Or the same few files would keep back all others in every cycle
+        pending = [path for path in pending if not self._was_just_refused(path)]
 
         if not pending:
             logger.debug(f"[{self.name}] No pending files to push")
@@ -452,9 +460,10 @@ class SyncPushDaemon(HandlerBase):
                 # Check file size
                 stat = file_path.stat()
                 if stat.st_size > self.config.max_file_size_mb * 1024 * 1024:
-                    logger.debug(
-                        f"[{self.name}] Skipping large file: {file_path}"
+                    logger.warning(
+                        f"[{self.name}] {file_path} isn't pushed: it is larger than {self.config.max_file_size_mb} MB"
                     )
+                    self._note_not_taken(file_path)
                     continue
 
                 # Push the file
@@ -501,6 +510,21 @@ class SyncPushDaemon(HandlerBase):
 
         return pushed
 
+    def _was_just_refused(self, file_path: Path) -> bool:
+        version, refused_at = self._not_taken.get(file_path, (None, 0.0))
+        if version is None or time.monotonic() - refused_at > NOT_TAKEN_WAIT_SECONDS:
+            return False
+        try:
+            return import_version(file_path) == version
+        except OSError:
+            return False
+
+    def _note_not_taken(self, file_path: Path) -> None:
+        try:
+            self._not_taken[file_path] = (import_version(file_path), time.monotonic())
+        except OSError:  # Gone by now
+            self._not_taken.pop(file_path, None)
+
     async def _push_file(self, file_path: Path) -> bool:
         """Push a single file to the coordinator.
 
@@ -508,7 +532,7 @@ class SyncPushDaemon(HandlerBase):
             file_path: Path to the file to push
 
         Returns:
-            True if push succeeded and receipt was recorded
+            True if the coordinator confirmed that it has the whole file, and that was recorded
         """
         if not self._session:
             return False
@@ -519,6 +543,9 @@ class SyncPushDaemon(HandlerBase):
             if not ready:
                 logger.warning(f"[{self.name}] {file_path} isn't pushed: {reason}")
                 return False
+
+        # What is written from now on may not be in what we send
+        started = time.time()
 
         # Compute checksum using consolidated sync_integrity module
         try:
@@ -550,7 +577,7 @@ class SyncPushDaemon(HandlerBase):
                     "content": content_b64,
                 }
             else:
-                # For large files, just notify (coordinator will pull via rsync)
+                # Large files aren't sent here. The coordinator only tells whether it has this one
                 payload = {
                     "file_path": relative_path,
                     "checksum": checksum,
@@ -568,17 +595,20 @@ class SyncPushDaemon(HandlerBase):
                         f"[{self.name}] Push failed for {file_path}: "
                         f"{resp.status} - {text}"
                     )
+                    if resp.status in (400, 409):  # About this file, so others may still get through
+                        self._note_not_taken(file_path)
                     return False
 
                 result = await resp.json()
 
-            # Record receipt if verified
-            if result.get("checksum_verified"):
+            # Only a confirmed file counts as sent
+            if result.get("checksum_verified") is True:
+                self._not_taken.pop(file_path, None)
                 receipt = SyncReceipt(
                     file_path=relative_path,
                     file_checksum=checksum,
                     synced_to=result.get("node_id", self.config.coordinator_node_id),
-                    synced_at=time.time(),
+                    synced_at=started,
                     verified=True,
                     file_size=stat.st_size,
                     source_node=self.node_id,
@@ -589,23 +619,12 @@ class SyncPushDaemon(HandlerBase):
                     f"[{self.name}] Pushed and verified: {file_path}"
                 )
                 return True
-            else:
-                # Record unverified receipt (will need verification later)
-                receipt = SyncReceipt(
-                    file_path=relative_path,
-                    file_checksum=checksum,
-                    synced_to=result.get("node_id", self.config.coordinator_node_id),
-                    synced_at=time.time(),
-                    verified=False,
-                    file_size=stat.st_size,
-                    source_node=self.node_id,
-                )
-                self._manifest.register_sync_receipt(receipt)
-
-                logger.debug(
-                    f"[{self.name}] Pushed (unverified): {file_path}"
-                )
-                return True
+            self._note_not_taken(file_path)
+            logger.warning(
+                f"[{self.name}] {file_path} isn't sent: the coordinator hasn't confirmed that it has "
+                f"all {stat.st_size / 1024 / 1024:.1f} MB"
+            )
+            return False
 
         except asyncio.TimeoutError:
             logger.warning(
