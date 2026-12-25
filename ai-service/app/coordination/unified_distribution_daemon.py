@@ -946,6 +946,17 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
                     await self._create_model_symlinks(model_paths)
             return
 
+        # Not part of the run, or one large canonical model would make every run fail
+        held_back = {path for path in model_paths if self._is_held_back(path)}
+        model_paths = [path for path in model_paths if path not in held_back]
+        not_sent = [item for item in items if item.get("path") and Path(item["path"]) in held_back]
+        items = [item for item in items if item not in not_sent]
+        if not_sent:
+            await self._emit_failure_event(DataType.MODEL, not_sent, "Too large to send, as send_large_files is off")
+        if not model_paths:
+            self._failed_distributions += 1
+            return
+
         # Sprint 13.1: Emit MODEL_DISTRIBUTION_STARTED event
         # This enables coordination with other daemons waiting for distribution
         await self._emit_distribution_started_event(len(model_paths), len(target_nodes))
@@ -969,7 +980,7 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
                 await self._create_remote_symlinks(model_paths, target_nodes)
 
             # Emit completion event
-            if self.config.emit_completion_event:
+            if self.config.emit_completion_event and items:
                 await self._emit_completion_event(DataType.MODEL, items)
         else:
             self._failed_distributions += 1
@@ -1158,6 +1169,15 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
 
         return uploaded > 0
 
+    def _is_held_back(self, file_path: Path) -> bool:
+        """Whether a file is too large to be sent. If so, log it."""
+        if self.config.send_large_files or not file_path.exists():
+            return False
+        if file_path.stat().st_size <= self.config.large_file_threshold_bytes:
+            return False
+        logger.error(f"Not sent to any node, as send_large_files is off: {file_path}")
+        return True
+
     async def _run_smart_distribution(
         self,
         files: list[Path],
@@ -1184,8 +1204,7 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
             if not file_path.exists():
                 continue
 
-            if not self.config.send_large_files and file_path.stat().st_size > self.config.large_file_threshold_bytes:
-                logger.error(f"Not sent to any node, as send_large_files is off: {file_path}")
+            if self._is_held_back(file_path):
                 held_back = True
                 continue
 

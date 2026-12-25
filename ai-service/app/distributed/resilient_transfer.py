@@ -917,7 +917,11 @@ class ResilientTransfer:
             try:
                 from app.distributed.aria2_transport import Aria2Transport
 
-                self._aria2_transport = Aria2Transport()
+                transport = Aria2Transport()
+                if reason := transport.why_not():
+                    logger.debug(f"No aria2 transport: {reason}")
+                    return None
+                self._aria2_transport = transport
             except Exception as e:
                 logger.error(f"Could not create aria2 transport: {e}")
                 return None
