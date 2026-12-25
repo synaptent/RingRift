@@ -18,6 +18,7 @@ import pytest
 from app.coordination.job_reaper import JobReaperDaemon
 from app.coordination.work_queue import WorkItem, WorkQueue, WorkStatus, WorkType
 from app.coordination.work_queue_backends import RaftBackend
+from app.utils.candidate_names import new_candidate_name
 from scripts.p2p.handlers.work_queue import WorkQueueHandlersMixin
 from scripts.p2p.loops.job_loops import WorkerPullConfig, WorkerPullLoop
 from scripts.p2p.managers.worker_pull_controller import WorkerPullController
@@ -390,6 +391,8 @@ def worker(node_id):
 @pytest.mark.asyncio
 async def test_worker_and_leader_understand_each_other(handed_out_twice, caplog):
     queue = handed_out_twice
+    queue.items["job"].config = {"board_type": "hex8", "num_players": 2}
+    model_a, model_b = (f"models/{new_candidate_name('hex8_2p', work_id='job')}" for _ in range(2))
     with (
         patch("scripts.p2p.handlers.work_queue.get_work_queue", return_value=queue),
         patch("scripts.p2p.handlers.work_queue._event_bridge", MagicMock(emit=AsyncMock())) as events,
@@ -408,13 +411,13 @@ async def test_worker_and_leader_understand_each_other(handed_out_twice, caplog)
         caplog.clear()
 
         # The old node has the first result, so the model is fetched from there
-        await worker("a").report_work_result({"work_id": "job", "result": {"model_path": "models/a.pth"}}, success=True)
+        await worker("a").report_work_result({"work_id": "job", "result": {"model_path": model_a}}, success=True)
         assert "didn't use the report" not in caplog.text
-        await worker("b").report_work_result({"work_id": "job", "result": {"model_path": "models/b.pth"}}, success=True)
+        await worker("b").report_work_result({"work_id": "job", "result": {"model_path": model_b}}, success=True)
         assert "didn't use the report on work job" in caplog.text
         await asyncio.sleep(0)
 
-    assert queue.items["job"].result == {"model_path": "models/a.pth", "node_id": "a"}
+    assert queue.items["job"].result == {"model_path": model_a, "node_id": "a"}
     assert [call.args[1]["node_id"] for call in events.emit.await_args_list] == ["a"]
     assert [call.kwargs["node_id"] for call in fetch.call_args_list] == ["a"]
 
