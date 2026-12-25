@@ -17,13 +17,17 @@ _CONFIG = re.compile(r"candidate_([a-z]+\d*_[2-4]p)(?=[_.]|$)")
 _VERSION = re.compile(r"_v\d")
 
 
+def _job_part(work_id: str) -> str:
+    job = re.sub(r"[^A-Za-z0-9]+", "-", work_id).strip("-")[:40]
+    return f"job-{job}" if job else "job"
+
+
 def new_candidate_name(config_key: str, model_version: str = "", work_id: str = "") -> str:
     """The file name for one attempt at a training. No two calls return the same one."""
     parts = ["candidate", config_key]
     if model_version and model_version != "v2":
         parts.append(model_version)
-    job = re.sub(r"[^A-Za-z0-9]+", "-", work_id).strip("-")[:40]
-    parts.append("-".join(filter(None, ("job", job, uuid.uuid4().hex[:8]))))
+    parts.append(f"{_job_part(work_id)}-{uuid.uuid4().hex[:8]}")
     return "_".join(parts) + ".pth"
 
 
@@ -33,13 +37,10 @@ def candidate_config(name: str | Path) -> str | None:
     return match.group(1) if match else None
 
 
-def is_candidate_path(path: object, config_key: str) -> bool:
-    """Whether path is models/<name>, with the name of a candidate for this board and player count."""
-    return (
-        isinstance(path, str)
-        and re.fullmatch(r"models/[A-Za-z0-9_.-]+\.pth", path) is not None
-        and candidate_config(path) == config_key
-    )
+def is_attempt_path(path: object, config_key: str, work_id: str) -> bool:
+    """Whether path is models/<name>, with a name that new_candidate_name gave an attempt at this job."""
+    name = rf"candidate_{re.escape(config_key)}(_[A-Za-z0-9._-]+)?_{re.escape(_job_part(work_id))}-[0-9a-f]{{8}}\.pth"
+    return isinstance(path, str) and re.fullmatch(f"models/{name}", path) is not None
 
 
 def has_default_version(name: str | Path) -> bool:

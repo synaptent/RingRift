@@ -143,7 +143,7 @@ _event_bridge = get_event_bridge()
 # Dec 2025: Added thread-safe initialization to prevent race conditions
 import threading
 from app.config.cluster_auth import cluster_auth_headers
-from app.utils.candidate_names import is_candidate_path
+from app.utils.candidate_names import is_attempt_path
 
 _work_queue = None
 _work_queue_lock = threading.Lock()
@@ -1555,8 +1555,20 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                 self._resolve_work_queue_executor(wq), _read_and_complete
             )
 
+            # The leader fetches a trained model to the path that the result names, and announces it
+            # under that name. So it must be the name of an attempt at this job. Workers with an older
+            # program don't use such names.
+            model_usable = work_type != WorkType.TRAINING or is_attempt_path(
+                result.get("model_path"), f"{config.get('board_type')}_{config.get('num_players')}p", work_id
+            )
+            if success and not model_usable:
+                logger.warning(
+                    f"The result of training {work_id} ({config.get('board_type')} {config.get('num_players')}p) names "
+                    f"no model of this job: {result.get('model_path')!r}. No model is fetched, announced or evaluated"
+                )
+
             # Emit event to coordination EventRouter (Dec 2025 consolidation)
-            if success:
+            if success and model_usable:
                 # Use locally captured assigned_to (already read under lock above)
                 await _event_bridge.emit("p2p_work_completed", {
                     "work_id": work_id,
@@ -1606,15 +1618,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
             # Feb 2026: Emit TRAINING_COMPLETED for training work completions
             # from GPU nodes. Now includes actual training results (final_loss,
             # training_samples, model_path) from the awaited subprocess.
-            # The file is fetched to the same path here, so it must be a candidate for this board.
-            if success and work_type == WorkType.TRAINING and not is_candidate_path(
-                result.get("model_path"), f"{config.get('board_type')}_{config.get('num_players')}p"
-            ):
-                logger.warning(
-                    f"The result of training {work_id} ({config.get('board_type')} {config.get('num_players')}p) names "
-                    f"no candidate model for it: {result.get('model_path')!r}. No model is fetched or evaluated"
-                )
-            elif success and work_type == WorkType.TRAINING:
+            if success and work_type == WorkType.TRAINING and model_usable:
                 board_type = config.get("board_type", "")
                 num_players = config.get("num_players", 0)
                 config_key = f"{board_type}_{num_players}p"
