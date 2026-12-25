@@ -145,136 +145,154 @@ def ensure_canonical_schema(db_path: Path) -> None:
         _refuse_lost_moves(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
+    with closing(sqlite3.connect(":memory:")) as conn:
+        _add_what_is_missing(conn)
+        complete = _parts(conn)
     with connect_safe(db_path, timeout=SQLITE_TIMEOUT, row_factory=None) as conn:
-        conn.execute(f"""
-            CREATE TABLE IF NOT EXISTS games (
-                game_id TEXT PRIMARY KEY,
-                board_type TEXT NOT NULL,
-                num_players INTEGER NOT NULL,
-                rng_seed INTEGER,
-                created_at TEXT NOT NULL,
-                completed_at TEXT,
-                game_status TEXT NOT NULL,
-                winner INTEGER,
-                termination_reason TEXT,
-                total_moves INTEGER NOT NULL,
-                total_turns INTEGER NOT NULL,
-                duration_ms INTEGER,
-                source TEXT,
-                schema_version INTEGER NOT NULL DEFAULT {SCHEMA_VERSION},
-                time_control_type TEXT DEFAULT 'none',
-                initial_time_ms INTEGER,
-                time_increment_ms INTEGER,
-                metadata_json TEXT,
-                quality_score REAL,
-                quality_category TEXT,
-                consolidated_at REAL
-            )
-        """)
-
-        # Moves table
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS game_moves (
-                game_id TEXT NOT NULL,
-                move_number INTEGER NOT NULL,
-                player INTEGER NOT NULL,
-                position_q INTEGER,
-                position_r INTEGER,
-                move_type TEXT,
-                move_probs TEXT,
-                PRIMARY KEY (game_id, move_number),
-                FOREIGN KEY (game_id) REFERENCES games(game_id)
-            )
-        """)
-
-        # Initial state table (must use initial_state_json to match TypeScript)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS game_initial_state (
-                game_id TEXT PRIMARY KEY,
-                initial_state_json TEXT NOT NULL,
-                compressed INTEGER DEFAULT 0,
-                FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-            )
-        """)
-
-        # State snapshots table
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS game_state_snapshots (
-                game_id TEXT NOT NULL,
-                move_number INTEGER NOT NULL,
-                state_json TEXT NOT NULL,
-                PRIMARY KEY (game_id, move_number),
-                FOREIGN KEY (game_id) REFERENCES games(game_id)
-            )
-        """)
-
-        # Players table (must match TypeScript schema in SelfPlayGameService)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS game_players (
-                game_id TEXT NOT NULL,
-                player_number INTEGER NOT NULL,
-                player_type TEXT,
-                ai_type TEXT,
-                ai_difficulty INTEGER,
-                ai_profile_id TEXT,
-                final_eliminated_rings INTEGER,
-                final_territory_spaces INTEGER,
-                final_rings_in_hand INTEGER,
-                model_version TEXT,
-                PRIMARY KEY (game_id, player_number),
-                FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-            )
-        """)
-
-        # What the replay check found for games that aren't in this database, by canonical_replay_check.py.
-        # problem is NULL for a game that passed and wasn't copied yet.
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS replay_checks (
-                game_id TEXT NOT NULL,
-                fingerprint TEXT NOT NULL,
-                replay_filter_version INTEGER NOT NULL,
-                problem TEXT,
-                source_db TEXT,
-                checked_at REAL,
-                PRIMARY KEY (game_id, fingerprint)
-            )
-        """)
-
-        # Add the columns that the tables above, or databases made by earlier versions, don't have.
-        # A merge copies only what canonical has a column for.
-        for table, column in (
-            *_stored_columns(),
-            ("games", "consolidated_at REAL"),
-            ("games", "excluded_from_training INTEGER DEFAULT 0"),
-            # The version of the replay check that a game passed. Empty for games from before it
-            ("games", "replay_filter_version INTEGER"),
-        ):
-            with suppress(sqlite3.OperationalError):  # Column already exists
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
-
-        # Filtering by config, looking up a game's rows, and querying by time of merging
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_games_board_players
-            ON games(board_type, num_players)
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_games_consolidated_at
-            ON games(consolidated_at)
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_moves_game_id
-            ON game_moves(game_id)
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_snapshots_game_id
-            ON game_state_snapshots(game_id)
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_players_game_id
-            ON game_players(game_id)
-        """)
-
+        if complete <= _parts(conn):
+            return
+        # One transaction that takes the write lock first. So another program that opens the
+        # file sees none of it or all of it, and after an error the file is as it was.
+        conn.execute("BEGIN IMMEDIATE")
+        _add_what_is_missing(conn)
         conn.commit()
+
+
+def _parts(conn: sqlite3.Connection) -> set[str | tuple[str, str]]:
+    """Return the names of the tables and indexes, and each table with each of its columns."""
+    names = {row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%'")}
+    return names | {(name, column) for name in names for column in _columns(conn, name)}
+
+
+def _add_what_is_missing(conn: sqlite3.Connection) -> None:
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS games (
+            game_id TEXT PRIMARY KEY,
+            board_type TEXT NOT NULL,
+            num_players INTEGER NOT NULL,
+            rng_seed INTEGER,
+            created_at TEXT NOT NULL,
+            completed_at TEXT,
+            game_status TEXT NOT NULL,
+            winner INTEGER,
+            termination_reason TEXT,
+            total_moves INTEGER NOT NULL,
+            total_turns INTEGER NOT NULL,
+            duration_ms INTEGER,
+            source TEXT,
+            schema_version INTEGER NOT NULL DEFAULT {SCHEMA_VERSION},
+            time_control_type TEXT DEFAULT 'none',
+            initial_time_ms INTEGER,
+            time_increment_ms INTEGER,
+            metadata_json TEXT,
+            quality_score REAL,
+            quality_category TEXT,
+            consolidated_at REAL
+        )
+    """)
+
+    # Moves table
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS game_moves (
+            game_id TEXT NOT NULL,
+            move_number INTEGER NOT NULL,
+            player INTEGER NOT NULL,
+            position_q INTEGER,
+            position_r INTEGER,
+            move_type TEXT,
+            move_probs TEXT,
+            PRIMARY KEY (game_id, move_number),
+            FOREIGN KEY (game_id) REFERENCES games(game_id)
+        )
+    """)
+
+    # Initial state table (must use initial_state_json to match TypeScript)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS game_initial_state (
+            game_id TEXT PRIMARY KEY,
+            initial_state_json TEXT NOT NULL,
+            compressed INTEGER DEFAULT 0,
+            FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
+        )
+    """)
+
+    # State snapshots table
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS game_state_snapshots (
+            game_id TEXT NOT NULL,
+            move_number INTEGER NOT NULL,
+            state_json TEXT NOT NULL,
+            PRIMARY KEY (game_id, move_number),
+            FOREIGN KEY (game_id) REFERENCES games(game_id)
+        )
+    """)
+
+    # Players table (must match TypeScript schema in SelfPlayGameService)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS game_players (
+            game_id TEXT NOT NULL,
+            player_number INTEGER NOT NULL,
+            player_type TEXT,
+            ai_type TEXT,
+            ai_difficulty INTEGER,
+            ai_profile_id TEXT,
+            final_eliminated_rings INTEGER,
+            final_territory_spaces INTEGER,
+            final_rings_in_hand INTEGER,
+            model_version TEXT,
+            PRIMARY KEY (game_id, player_number),
+            FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
+        )
+    """)
+
+    # What the replay check found for games that aren't in this database, by canonical_replay_check.py.
+    # problem is NULL for a game that passed and wasn't copied yet.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS replay_checks (
+            game_id TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            replay_filter_version INTEGER NOT NULL,
+            problem TEXT,
+            source_db TEXT,
+            checked_at REAL,
+            PRIMARY KEY (game_id, fingerprint)
+        )
+    """)
+
+    # Add the columns that the tables above, or databases made by earlier versions, don't have.
+    # A merge copies only what canonical has a column for.
+    for table, column in (
+        *_stored_columns(),
+        ("games", "consolidated_at REAL"),
+        ("games", "excluded_from_training INTEGER DEFAULT 0"),
+        # The version of the replay check that a game passed. Empty for games from before it
+        ("games", "replay_filter_version INTEGER"),
+    ):
+        if column.split()[0] not in _columns(conn, table):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+
+    # Filtering by config, looking up a game's rows, and querying by time of merging
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_games_board_players
+        ON games(board_type, num_players)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_games_consolidated_at
+        ON games(consolidated_at)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_moves_game_id
+        ON game_moves(game_id)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_snapshots_game_id
+        ON game_state_snapshots(game_id)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_players_game_id
+        ON game_players(game_id)
+    """)
 
 
 def refuse_damaged(source: sqlite3.Connection, source_db: Path) -> None:
