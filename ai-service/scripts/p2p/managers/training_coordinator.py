@@ -264,7 +264,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
             games_at_last_nnue_train: Dict tracking game counts at last NNUE training
             games_at_last_cmaes_train: Dict tracking game counts at last CMA-ES training
             improvement_cycle_manager: Optional improvement cycle manager
-            auth_headers: Callable that returns auth headers dict
+            auth_headers: Callable that returns the auth headers dict for a URL
             urls_for_peer: Callable that returns list of URLs for a peer
             save_state_callback: Callable to save orchestrator state
             has_voter_quorum: Callable that returns True if voter quorum is met
@@ -280,7 +280,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
         self.games_at_last_nnue_train = games_at_last_nnue_train or {}
         self.games_at_last_cmaes_train = games_at_last_cmaes_train or {}
         self.improvement_cycle_manager = improvement_cycle_manager
-        self.auth_headers = auth_headers or (lambda: {})
+        self.auth_headers = auth_headers or (lambda _url: {})
         self.urls_for_peer = urls_for_peer or (lambda peer, endpoint: [])
         self.save_state_callback = save_state_callback or (lambda: None)
         self.get_quorum_health_level = has_voter_quorum  # Now expects QuorumHealthLevel getter, default None allows training
@@ -879,7 +879,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
                     last_err: str | None = None
                     for url in self.urls_for_peer(worker_node, endpoint):
                         try:
-                            async with session.post(url, json=payload, headers=self.auth_headers()) as resp:
+                            async with session.post(url, json=payload, headers=self.auth_headers(url)) as resp:
                                 if resp.status != 200:
                                     last_err = f"http_{resp.status}"
                                     continue

@@ -542,6 +542,7 @@ def merge_games(
 
             _, move_cols, has_src_move_json = moves_meta
             move_num_idx = move_cols.index("move_number") if "move_number" in move_cols else None
+            inserted_in_run: list[str] = []
 
             for idx, game in enumerate(games_to_merge):
                 game_id = game["game_id"]
@@ -666,16 +667,17 @@ def merge_games(
                     dest_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
                     stats.games_merged += 1
                     existing_ids.add(game_id)
+                    inserted_in_run.append(game_id)
                 except sqlite3.Error as e:
                     dest_conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
                     dest_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
                     stats.errors.append(f"Insert error for {game_id}: {e}")
 
-            # Batched orphan check (safe beyond SQLITE_MAX_VARIABLE_NUMBER)
+            # Batched orphan check limited strictly to rows inserted in this run
+            # (safe beyond SQLITE_MAX_VARIABLE_NUMBER; never touches pre-existing rows)
             orphan_games: list[str] = []
-            merged_candidates = [g["game_id"] for g in games_to_merge if g["game_id"] in existing_ids]
-            for start in range(0, len(merged_candidates), 500):
-                batch = merged_candidates[start : start + 500]
+            for start in range(0, len(inserted_in_run), 500):
+                batch = inserted_in_run[start : start + 500]
                 ph = ",".join("?" * len(batch))
                 rows = dest_conn.execute(
                     f"""
@@ -695,6 +697,7 @@ def merge_games(
                 )
                 for orphan_id in orphan_games:
                     dest_conn.execute("DELETE FROM games WHERE game_id = ?", (orphan_id,))
+                    existing_ids.discard(orphan_id)
                     stats.games_merged = max(0, stats.games_merged - 1)
                 stats.errors.append(f"Removed {len(orphan_games)} orphan games (no moves)")
 

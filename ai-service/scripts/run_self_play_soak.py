@@ -75,6 +75,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT not in sys.path:
     sys.path.append(ROOT)
 
+from app.errors import NetworkRequiredError
 from app.game_engine import (  # type: ignore
     STRICT_NO_MOVE_INVARIANT,
     GameEngine,
@@ -670,6 +671,22 @@ def _scan_recent_nn_pool_model_ids(
     return pool
 
 
+def _require_descent_network(ai: Any, board_type: BoardType, num_players: int) -> None:
+    """Load Descent's network before the game, and stop if there is none.
+
+    DescentAI by itself plays on with its hand-written judgement and only logs
+    that. Its moves would then be stored under the name of a network player.
+    """
+    if ai.neural_net is None:
+        raise NetworkRequiredError("descent has no network here (missing or switched off), so it cannot play in this mode")
+    try:
+        ai.neural_net._ensure_model_initialized(board_type, num_players=num_players)
+    except Exception as e:
+        raise NetworkRequiredError(f"descent cannot play in this mode, its network failed to load: {e}") from e
+    # A failure on a later position stops the run too.
+    ai.require_neural_net = True
+
+
 def _build_mixed_ai_pool(
     game_index: int,
     player_numbers: list[int],
@@ -1109,15 +1126,12 @@ def _build_mixed_ai_pool(
                 ai_metadata[f"player_{pnum}_difficulty"] = 5
         return ai_by_player, ai_metadata
 
-    # Diverse AI modes - all 11 AI types with weighted distribution
+    # Mixed-player modes: each seat is drawn from the same eight players
     if engine_mode in ("diverse", "diverse-cpu"):
         try:
             from app.training.diverse_ai_config import (
-                CPU_OPTIMIZED_WEIGHTS,
-                GPU_OPTIMIZED_WEIGHTS,
                 DiverseAIConfig,
                 get_diverse_matchups,
-                get_weighted_ai_type,
             )
         except ImportError:
             raise SystemExit(
@@ -1125,7 +1139,6 @@ def _build_mixed_ai_pool(
             )
 
         use_gpu = engine_mode == "diverse"
-        weights = GPU_OPTIMIZED_WEIGHTS if use_gpu else CPU_OPTIMIZED_WEIGHTS
         num_players = len(player_numbers)
         diverse_config = DiverseAIConfig(
             board_type=board_type.name.lower(),
@@ -1133,20 +1146,18 @@ def _build_mixed_ai_pool(
             use_gpu=use_gpu,
         )
 
-        # Get diverse matchups for this game
-        matchups = get_diverse_matchups(num_players=num_players, num_matchups=1, config=diverse_config)
-        matchup = matchups[0] if matchups else None
+        # With --seed, the draw of the players and their own seeds can be repeated.
+        # The random opening uses the bare number as its seed. With the same one here,
+        # the player in seat 1 would decide the first opening move.
+        draw_rng = random.Random() if base_seed is None else random.Random(f"players:{base_seed + game_index}")
+        matchup = get_diverse_matchups(
+            num_players=num_players, num_matchups=1, config=diverse_config, rng=draw_rng
+        )[0]
 
         ai_by_player: dict[int, Any] = {}
         ai_metadata: dict[str, Any] = {"engine_mode": engine_mode, "use_gpu": use_gpu}
 
-        for pnum in range(1, num_players + 1):
-            if matchup:
-                ai_types_list = matchup.ai_types
-                ai_type_str = ai_types_list[pnum - 1] if pnum <= len(ai_types_list) else get_weighted_ai_type(weights)
-            else:
-                ai_type_str = get_weighted_ai_type(weights)
-
+        for pnum, ai_type_str in enumerate(matchup.ai_types, start=1):
             ai_metadata[f"player_{pnum}_ai_type"] = ai_type_str
 
             # Map string to AIType enum and create AI instance
@@ -1159,9 +1170,14 @@ def _build_mixed_ai_pool(
                 randomness=0.05,
                 think_time=500,
                 ai_type=ai_type,
+                rngSeed=draw_rng.randrange(0, 2**31),
+                # Gumbel loads its network at once: the board and this number pick the right one.
+                num_players=num_players,
             )
 
-            ai = _create_ai_instance(ai_type, pnum, cfg)
+            ai = _create_ai_instance(ai_type, pnum, cfg, board_type=board_type)
+            if ai_type == AIType.DESCENT:
+                _require_descent_network(ai, board_type, num_players)
             ai_by_player[pnum] = ai
             ai_metadata[f"player_{pnum}_difficulty"] = difficulty
 
@@ -3249,9 +3265,8 @@ def _parse_args() -> argparse.Namespace:
             "mcts-only",
             "nn-only",
             "best-vs-pool",
-            # New diverse AI modes (all 11 AI types)
-            "diverse",           # GPU-optimized diverse AI distribution
-            "diverse-cpu",       # CPU-optimized diverse AI distribution
+            "diverse",           # Mix of eight players, Minimax on the GPU
+            "diverse-cpu",       # The same mix, Minimax on the CPU
             "gpu-minimax-only",  # GPU batched minimax
             "maxn-only",         # Max-N search
             "brs-only",          # Best-Reply Search
@@ -3269,9 +3284,11 @@ def _parse_args() -> argparse.Namespace:
             "'mcts-only' for pure MCTS, "
             "'nn-only' for neural-net enabled Descent+MCTS+NNUE Minimax, "
             "'best-vs-pool' for best NN vs recent checkpoint pool (DescentAI), "
-            "'diverse' for GPU-optimized diverse AI with all 11 types "
-            "(GUMBEL_MCTS 20%%, POLICY_ONLY 15%%, GPU_MINIMAX 12%%), "
-            "'diverse-cpu' for CPU-optimized distribution. "
+            "'diverse' to draw each seat from eight players "
+            "(Gumbel 25%%, Descent 15%%, MCTS 12%%, Minimax on the GPU 12%%, "
+            "Max-N 11%%, BRS 10%%, Heuristic 10%%, Random 5%%), "
+            "'diverse-cpu' for the same mix with Minimax on the CPU. "
+            "Gumbel, Descent and Minimax on the GPU stop the run if their network is missing. "
             "Default: mixed."
         ),
     )

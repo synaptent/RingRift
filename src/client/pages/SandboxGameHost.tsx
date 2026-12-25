@@ -869,6 +869,7 @@ export const SandboxGameHost: React.FC = () => {
     territoryRegionPrompt: sandboxTerritoryRegionPrompt,
     closeTerritoryRegionPrompt,
     confirmTerritoryRegionPrompt,
+    scheduleFollowUp,
   } = useSandboxInteractions({
     selected,
     setSelected,
@@ -2203,6 +2204,7 @@ export const SandboxGameHost: React.FC = () => {
     setSandboxPendingChoice(null);
     setSandboxStateVersion((v) => v + 1);
     maybeRunSandboxAiIfNeeded();
+    scheduleFollowUp(currentChoice);
   };
 
   const declineOptionalStep = async () => {
@@ -2248,6 +2250,7 @@ export const SandboxGameHost: React.FC = () => {
     }
     setSandboxPendingChoice(null);
     setSandboxStateVersion((v) => v + 1);
+    scheduleFollowUp(sandboxPendingChoice);
   };
 
   const changePlacementCount = async (count: number) => {
@@ -2738,6 +2741,7 @@ export const SandboxGameHost: React.FC = () => {
           // decision state (including advancing to an AI
           // turn after line/territory decisions).
           setSandboxStateVersion((v) => v + 1);
+          scheduleFollowUp(choice);
         }}
       />
 

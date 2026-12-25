@@ -309,7 +309,7 @@ class AtomicConfigDeployer:
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url, headers=cluster_auth_headers(),
+                    url, headers=cluster_auth_headers(url),
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=PREPARE_TIMEOUT),
                 ) as response:
@@ -427,7 +427,7 @@ class AtomicConfigDeployer:
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url, headers=cluster_auth_headers(),
+                    url, headers=cluster_auth_headers(url),
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=COMMIT_TIMEOUT),
                 ) as response:
@@ -499,7 +499,7 @@ class AtomicConfigDeployer:
 
                 async with aiohttp.ClientSession() as session:
                     await session.post(
-                        url, headers=cluster_auth_headers(),
+                        url, headers=cluster_auth_headers(url),
                         json={"source_node": self._get_local_node_id()},
                         timeout=aiohttp.ClientTimeout(total=30),
                     )

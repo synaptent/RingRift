@@ -56,6 +56,25 @@ const publicProfile = z.object({
   ),
 });
 
+function gamesForPlayer(games: PublicProfile['recentGames'], userId: string) {
+  // Count before checking seats. Two copies can disagree about who played.
+  const counts = new Map<string, number>();
+  for (const game of games) counts.set(game.id, (counts.get(game.id) ?? 0) + 1);
+
+  return games.filter((game) => {
+    if (counts.get(game.id) !== 1) return false;
+    const seats = [game.player1, game.player2, game.player3, game.player4];
+    const players = new Set<string>();
+    for (const [index, player] of seats.entries()) {
+      if (!player) continue; // AI seats need no public account.
+      if (index >= game.maxPlayers || players.has(player.id)) return false;
+      players.add(player.id);
+    }
+    // A swap can change which seat won. Only check membership here.
+    return players.has(userId);
+  });
+}
+
 export default function PlayerProfilePage() {
   const { userId } = useParams<{ userId: string }>();
   const { user: currentUser } = useAuth();
@@ -149,7 +168,9 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
     );
   }
 
-  const { user, recentGames, ratingHistory } = profile;
+  const { user, ratingHistory } = profile;
+  const recentGames = gamesForPlayer(profile.recentGames, userId);
+  const withheld = recentGames.length < profile.recentGames.length;
 
   return (
     <div className="container mx-auto px-4 py-8 max-w-4xl space-y-6">
@@ -202,12 +223,15 @@ function PublicPlayerProfile({ userId }: { userId: string }) {
         </div>
         {profile.recentGamesAvailable === false || recentGames.length === 0 ? (
           <div className="px-5 py-8 text-center text-slate-400">
-            {profile.recentGamesAvailable === false
+            {profile.recentGamesAvailable === false || withheld
               ? 'Recent games are unavailable.'
               : 'No public games to show.'}
           </div>
         ) : (
           <div className="divide-y divide-slate-700">
+            {withheld && (
+              <p className="px-5 py-3 text-sm text-slate-400">Some recent games are unavailable.</p>
+            )}
             {recentGames.map((game) => {
               // The same result as history, home and the player's own profile.
               const result = historyResult(game, userId);

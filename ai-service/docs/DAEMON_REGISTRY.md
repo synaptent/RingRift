@@ -89,7 +89,7 @@ Data synchronization across the cluster.
 | `ELO_SYNC`              | MEDIUM       | Synchronize ELO ratings across cluster.                                                                                    | EVENT_ROUTER                               |
 | `TRAINING_DATA_SYNC`    | MEDIUM       | Pre-training data sync from OWC/S3. Ensures training nodes have fresh data before training.                                | EVENT_ROUTER                               |
 | `OWC_IMPORT`            | LOW          | Periodic import from the OWC external archive for underserved configs.                                                     | EVENT_ROUTER, DATA_PIPELINE                |
-| `SYNC_PUSH`             | MEDIUM       | Push-based sync for GPU nodes. Pushes data to coordinator before cleanup to prevent data loss.                             | EVENT_ROUTER                               |
+| `SYNC_PUSH`             | MEDIUM       | Push-based sync for GPU nodes. Pushes data to coordinator as the disk fills; never deletes a local database.               | EVENT_ROUTER                               |
 | `S3_NODE_SYNC`          | MEDIUM       | Bi-directional S3 sync for cluster nodes. Syncs game data, models, and training files to/from S3.                          | EVENT_ROUTER                               |
 | `S3_CONSOLIDATION`      | LOW          | Consolidates data from all nodes to S3 (coordinator only). Runs after S3_NODE_SYNC.                                        | EVENT_ROUTER, S3_NODE_SYNC                 |
 

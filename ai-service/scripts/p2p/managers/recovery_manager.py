@@ -226,10 +226,11 @@ class RecoveryManager:
         for peer in alive_peers[:5]:  # Probe up to 5 peers
             try:
                 peer_scheme = getattr(peer, "scheme", "http") or "http"
+                url = f"{peer_scheme}://{peer.host}:{peer.port}/health"
                 async with aiohttp.ClientSession() as session, session.get(
-                    f"{peer_scheme}://{peer.host}:{peer.port}/health",
+                    url,
                     timeout=aiohttp.ClientTimeout(total=5),
-                    headers=self._orchestrator._auth_headers()
+                    headers=self._orchestrator._auth_headers(url)
                 ) as resp:
                     if resp.status == 200:
                         await resp.json()
@@ -293,10 +294,11 @@ class RecoveryManager:
 
             for host, port in endpoints_to_try:
                 try:
+                    url = f"{peer_scheme}://{host}:{port}/health"
                     async with aiohttp.ClientSession() as session, session.get(
-                        f"{peer_scheme}://{host}:{port}/health",
+                        url,
                         timeout=aiohttp.ClientTimeout(total=self.config.nat_probe_timeout),
-                        headers=self._orchestrator._auth_headers()
+                        headers=self._orchestrator._auth_headers(url)
                     ) as resp:
                         if resp.status == 200:
                             # Peer is reachable! Clear NAT-blocked status
@@ -520,7 +522,7 @@ class RecoveryManager:
             url = self._orchestrator._url_for_peer(peer, "/status")
             timeout = ClientTimeout(total=self.config.nat_probe_timeout)
             async with get_client_session(timeout) as session:
-                async with session.get(url, headers=self._orchestrator._auth_headers()) as resp:
+                async with session.get(url, headers=self._orchestrator._auth_headers(url)) as resp:
                     if resp.status == 200:
                         # Peer is reachable! Clear NAT-blocked status
                         with self._orchestrator.peers_lock:

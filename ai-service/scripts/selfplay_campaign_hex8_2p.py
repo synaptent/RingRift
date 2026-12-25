@@ -216,10 +216,11 @@ async def dispatch_selfplay():
             "gumbel_budget": {GUMBEL_BUDGET},
         }}
 
+        url = "http://localhost:8770/dispatch_selfplay"
         try:
             async with session.post(
-                "http://localhost:8770/dispatch_selfplay",
-                headers=cluster_auth_headers(),
+                url,
+                headers=cluster_auth_headers(url),
                 json=payload
             ) as resp:
                 result = await resp.json()

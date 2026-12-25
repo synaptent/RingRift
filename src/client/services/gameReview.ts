@@ -343,7 +343,11 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
     final.gameStatus !== 'completed' ||
     (outcome === 'timeout' &&
       !playsOnAfterDeparture(final) &&
-      (final.players.find((p) => p.playerNumber === final.currentPlayer)?.type !== 'human' ||
+      // Without a departure move the expired clock is still the seat to play.
+      // Two different seats can time out with the same winner in older saves.
+      (end.currentPlayer !== final.currentPlayer ||
+        end.currentPhase !== 'game_over' ||
+        final.players.find((p) => p.playerNumber === final.currentPlayer)?.type !== 'human' ||
         winnerAfterDeparture(final, final.currentPlayer) !== end.winner))
   ) {
     throw new Error('The recorded moves do not reproduce the final game.');

@@ -281,7 +281,7 @@ class MemoryDiskManager:
             # Try direct HTTP request
             url = f"http://{host}:{port}/cleanup"
             async with ClientSession(timeout=timeout) as session:
-                async with session.post(url, headers=cluster_auth_headers(), json={}) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json={}) as resp:
                     if resp.status == 200:
                         logger.info(f"[MemoryDisk] Cleanup requested on {node_id}")
                         return True
@@ -345,7 +345,7 @@ class MemoryDiskManager:
                     try:
                         headers = {}
                         if hasattr(self._orchestrator, "_auth_headers"):
-                            headers = self._orchestrator._auth_headers()
+                            headers = self._orchestrator._auth_headers(url)
 
                         async with session.post(url, json={}, headers=headers) as resp:
                             if resp.status == 200:
@@ -699,7 +699,7 @@ class MemoryDiskManager:
                     try:
                         headers = {}
                         if hasattr(self._orchestrator, "_auth_headers"):
-                            headers = self._orchestrator._auth_headers()
+                            headers = self._orchestrator._auth_headers(url)
 
                         async with session.post(url, json=payload, headers=headers) as resp:
                             if resp.status == 200:

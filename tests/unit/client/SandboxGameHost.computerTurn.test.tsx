@@ -21,6 +21,16 @@ jest.mock('../../../src/client/hooks/useSandboxAIServiceStatus', () => ({
   useSandboxAIServiceStatus: () => ({ state: {}, actions: { resetForNewGame: jest.fn() } }),
 }));
 
+// The computer's play follows from the game's seed. Left to chance it now and then ends its turn
+// by declining a jump, which leaves nothing to show.
+const PLAIN_MOVE = 1;
+const DECLINED_JUMP = 3;
+let mockSeed = PLAIN_MOVE;
+jest.mock('../../../src/shared/utils/rng', () => ({
+  ...jest.requireActual('../../../src/shared/utils/rng'),
+  generateGameSeed: () => mockSeed,
+}));
+
 const FULL = '15:00';
 
 async function open(choice: string) {
@@ -65,14 +75,22 @@ async function open(choice: string) {
 }
 
 /** Plays the first turn and waits until the computer has answered. */
-async function untilComputerMoved() {
+async function untilTurnReturns(seed: number) {
+  mockSeed = seed;
   const page = await open('You and the computer');
   await page.press(3, 4);
   await page.press(3, 2);
   for (let i = 0; i < 100 && page.game().currentPlayer !== 1; i++) await page.wait(50);
   expect(page.game().currentPlayer).toBe(1);
+  const answer = page.game().moveHistory.filter((move) => move.player === 2);
+  return { ...page, left: page.clock(1), answer: answer.map((move) => move.type) };
+}
+
+/** The same, with the computer's move still on show. */
+async function untilComputerMoved() {
+  const page = await untilTurnReturns(PLAIN_MOVE);
   expect(page.guide()).toContain('is moving');
-  return { ...page, left: page.clock(1) };
+  return page;
 }
 
 describe('the turn after the computer', () => {
@@ -115,6 +133,17 @@ describe('the turn after the computer', () => {
     await act(async () => {
       interrupt();
     });
+    expect(guide()).toContain('Your turn');
+    await wait(2100);
+    expect(clock(1)).not.toBe(left);
+  });
+
+  it('begins at once when the computer declines a jump, as its move has been shown', async () => {
+    const { wait, game, guide, clock, view, left, answer } = await untilTurnReturns(DECLINED_JUMP);
+    expect(answer).toContain('move_stack');
+    expect(answer).toContain('skip_capture');
+    expect(view().boardState.stacks).toEqual(game().board.stacks);
+    expect(view().validTargets.length).toBeGreaterThan(0);
     expect(guide()).toContain('Your turn');
     await wait(2100);
     expect(clock(1)).not.toBe(left);

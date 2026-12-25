@@ -40,8 +40,10 @@ function database(initial: Partial<Tables>, failOn?: { table: keyof Tables; user
   const matches = (row: Row, where: Row): boolean =>
     Object.entries(where).every(([key, want]) => {
       if (key === 'NOT') return !matches(row, want as Row);
+      if (key === 'OR') return (want as Row[]).some((one) => matches(row, one));
       if (want === null || typeof want !== 'object') return row[key] === want;
-      const { not, lt } = want as { not?: null; lt?: Date };
+      const { not, lt, in: list } = want as { not?: null; lt?: Date; in?: unknown[] };
+      if (list) return list.includes(row[key]);
       if (not === null && row[key] === null) return false;
       return lt === undefined || (row[key] as Date) < lt;
     });
@@ -49,6 +51,10 @@ function database(initial: Partial<Tables>, failOn?: { table: keyof Tables; user
   const table = (name: keyof Tables) => ({
     findMany: async ({ where }: { where: Row }) => pick(name, where).map((r) => ({ id: r.id })),
     findFirst: async ({ where }: { where: Row }) => pick(name, where)[0] ?? null,
+    findUniqueOrThrow: async ({ where }: { where: Row }) => pick(name, where)[0],
+    update: async ({ where, data }: { where: Row; data: Row }) => {
+      tables[name] = tables[name].map((r) => (r.id === where.id ? { ...r, ...data } : r));
+    },
     updateMany: async ({ where, data }: { where: Row; data: Row }) => {
       const rows = pick(name, where);
       tables[name] = tables[name].map((r) => (rows.includes(r) ? { ...r, ...data } : r));
@@ -75,9 +81,18 @@ function database(initial: Partial<Tables>, failOn?: { table: keyof Tables; user
       );
     },
   });
-  const client = Object.fromEntries(
-    (Object.keys(tables) as (keyof Tables)[]).map((name) => [name, table(name)])
-  );
+  const client = {
+    ...Object.fromEntries(
+      (Object.keys(tables) as (keyof Tables)[]).map((name) => [name, table(name)])
+    ),
+    // The one raw query: the finished games of an account.
+    $queryRaw: async (_sql: TemplateStringsArray, userId: string) =>
+      tables.game.filter(
+        (g) =>
+          !['waiting', 'active', 'paused'].includes(g.status as string) &&
+          [g.player1Id, g.player2Id, g.player3Id, g.player4Id].includes(userId)
+      ),
+  };
   const prisma = {
     ...client,
     $transaction: async <T>(work: (tx: typeof client) => Promise<T>) => {
@@ -263,5 +278,124 @@ describe('removing deleted accounts for good', () => {
     // The same objects: not even written again.
     expect(db.tables().user[0]).toBe(before.user[0]);
     expect(logger.info).toHaveBeenCalledTimes(1);
+  });
+
+  describe('names in saved games', () => {
+    const saved = (...players: [id: string, username: string][]) => ({
+      board: { size: 8 },
+      players: players.map(([id, username], i) => ({ id, username, playerNumber: i + 1 })),
+      moveHistory: [],
+    });
+    const game = (id: string, status: string, state: ReturnType<typeof saved>) => ({
+      id,
+      status,
+      player1Id: 'alice-0001',
+      player2Id: 'bob-0002',
+      gameState: JSON.stringify(state),
+      finalState: state,
+      updatedAt: daysAgo(40),
+    });
+    const accounts = () => [deleted('alice-0001', 31), live('bob-0002')];
+    const move = { id: 'm1', gameId: 'g1', playerId: 'alice-0001' };
+
+    it.each([
+      ['removed completely', []],
+      ['kept for its moves', [move]],
+    ])('replaces the name of an account that is %s, and nothing else', async (_, moves) => {
+      // Bob now has the name Alice had. In g2 they have swapped seats.
+      const g1 = game('g1', 'completed', saved(['alice-0001', 'Alice'], ['bob-0002', 'Alice']));
+      const g2 = game('g2', 'finished', saved(['bob-0002', 'Alice'], ['alice-0001', 'Old name']));
+      const others = { ...g1, id: 'g3', player1Id: 'carol-0003' };
+      const db = database({ user: accounts(), move: moves, game: [g1, g2, others] });
+
+      await db.service.hardDeleteExpiredUsers();
+
+      const after1 = saved(['alice-0001', 'Deleted Player'], ['bob-0002', 'Alice']);
+      const after2 = saved(['bob-0002', 'Alice'], ['alice-0001', 'Deleted Player']);
+      const player1Id = moves.length ? 'alice-0001' : null;
+      expect(db.tables().game).toEqual([
+        { ...g1, player1Id, gameState: JSON.stringify(after1), finalState: after1 },
+        { ...g2, player1Id, gameState: JSON.stringify(after2), finalState: after2 },
+        others,
+      ]);
+    });
+
+    it('leaves a game under way alone and finishes the job after it has ended', async () => {
+      const state = saved(['alice-0001', 'Alice'], ['bob-0002', 'Bob']);
+      const db = database({ user: accounts(), game: [game('g1', 'active', state)] });
+      const before = structuredClone(db.tables().game);
+
+      expect(await db.service.hardDeleteExpiredUsers()).toBe(0);
+
+      // The account is empty, but keeps its seat.
+      expect(db.tables().game).toEqual(before);
+      expect(db.user('alice-0001')).toMatchObject({ passwordHash: '!', rating: 1200 });
+
+      db.tables().game[0].status = 'completed';
+      expect(await db.service.hardDeleteExpiredUsers()).toBe(1);
+
+      expect(db.user('alice-0001')).toBeUndefined();
+      expect(JSON.stringify(db.tables().game)).not.toContain('Alice');
+      expect(db.tables().game[0].player1Id).toBeNull();
+    });
+
+    it('puts the names back if the account cannot be removed', async () => {
+      const state = saved(['alice-0001', 'Alice'], ['bob-0002', 'Bob']);
+      const db = database(
+        { user: accounts(), game: [game('g1', 'completed', state)] },
+        { table: 'refreshToken', userId: 'alice-0001' }
+      );
+      const before = structuredClone(db.tables());
+
+      expect(await db.service.hardDeleteExpiredUsers()).toBe(0);
+
+      expect(db.tables()).toEqual(before);
+    });
+
+    it('clears everything else when a game cannot be read, and tries that game again', async () => {
+      const state = saved(['alice-0001', 'Alice'], ['bob-0002', 'Bob']);
+      const g1 = {
+        ...game('g1', 'completed', state),
+        gameState: '{"players":[{"username":"Alice"',
+      };
+      const g2 = game('g2', 'completed', state);
+      const db = database({
+        user: accounts(),
+        game: [g1, g2],
+        chatMessage: [{ id: 'c1', userId: 'alice-0001' }],
+        ratingHistory: [{ id: 'r1', userId: 'alice-0001' }],
+      });
+
+      expect(await db.service.hardDeleteExpiredUsers()).toBe(0);
+
+      expect(db.user('alice-0001')).toMatchObject({ passwordHash: '!', rating: 1200 });
+      expect(db.tables()).toMatchObject({ chatMessage: [], ratingHistory: [] });
+      // The readable half of the first game, and the second game, are done.
+      const after = saved(['alice-0001', 'Deleted Player'], ['bob-0002', 'Bob']);
+      expect(db.tables().game).toEqual([
+        { ...g1, finalState: after },
+        { ...g2, gameState: JSON.stringify(after), finalState: after },
+      ]);
+      const errors = jest.mocked(logger.error).mock.calls;
+      expect(errors).toEqual([[expect.any(String), { gameId: 'g1' }]]);
+
+      db.tables().game[0].gameState = JSON.stringify(state);
+      expect(await db.service.hardDeleteExpiredUsers()).toBe(1);
+
+      expect(db.user('alice-0001')).toBeUndefined();
+      expect(JSON.stringify(db.tables().game)).not.toContain('Alice');
+    });
+
+    it.each([[{}], ['{}'], [null], [{ players: [null] }]])(
+      'accepts a game without saved names: %j',
+      async (state) => {
+        const g1 = { ...game('g1', 'abandoned', saved()), gameState: state, finalState: null };
+        const db = database({ user: accounts(), game: [g1] });
+
+        expect(await db.service.hardDeleteExpiredUsers()).toBe(1);
+
+        expect(db.tables().game).toEqual([{ ...g1, player1Id: null }]);
+      }
+    );
   });
 });

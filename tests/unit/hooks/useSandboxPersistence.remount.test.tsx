@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { useSandboxPersistence } from '../../../src/client/hooks/useSandboxPersistence';
 import type { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
-import { getPendingCount, storeGameLocally } from '../../../src/client/services/LocalGameStorage';
+import { storeGameLocally } from '../../../src/client/services/LocalGameStorage';
 import { createTestGameState, createTestMove } from '../../utils/fixtures';
 
 const mockUpload = jest.fn();
@@ -10,10 +10,15 @@ jest.mock('../../../src/client/services/ReplayService', () => ({
 }));
 jest.mock('../../../src/client/services/LocalGameStorage', () => ({
   storeGameLocally: jest.fn(),
-  getPendingCount: jest.fn(async () => 0),
 }));
+const mockRefreshPendingCount = jest.fn();
 jest.mock('../../../src/client/services/GameSyncService', () => ({
-  GameSyncService: { start: jest.fn(), stop: jest.fn(), subscribe: () => jest.fn() },
+  GameSyncService: {
+    start: jest.fn(),
+    stop: jest.fn(),
+    subscribe: () => jest.fn(),
+    refreshPendingCount: () => mockRefreshPendingCount(),
+  },
 }));
 jest.mock('react-hot-toast', () => ({ success: jest.fn(), error: jest.fn() }));
 
@@ -94,7 +99,7 @@ describe('retained recording choice', () => {
         });
         expect(returned.result.current.gameSaveStatus).toBe('saved-local');
         expect(mockUpload).not.toHaveBeenCalled();
-        expect(getPendingCount).not.toHaveBeenCalled();
+        expect(mockRefreshPendingCount).not.toHaveBeenCalled();
       }
     );
 

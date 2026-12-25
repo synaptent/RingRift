@@ -348,7 +348,7 @@ class TestCleanupOldFiles:
         # Create old test files
         test_dir = manager.data_path / "test"
         test_dir.mkdir()
-        old_file = test_dir / "old_file.jsonl"
+        old_file = test_dir / "old_file.tmp"
         old_file.write_text("test data")
         
         # Make file appear old
@@ -386,7 +386,7 @@ class TestCleanupOldFiles:
         """Test that cleanup respects file age threshold."""
         test_dir = manager.data_path / "age_test"
         test_dir.mkdir()
-        new_file = test_dir / "new_file.jsonl"
+        new_file = test_dir / "new_file.tmp"
         new_file.write_text("recent data")
         # File is new, should not be deleted
         
@@ -1024,7 +1024,7 @@ class TestCleanupOldFilesExtended:
         # Create more files than batch limit
         old_time = time.time() - (25 * 3600)
         for i in range(CLEANUP_BATCH_SIZE + 20):
-            f = test_dir / f"file_{i}.jsonl"
+            f = test_dir / f"file_{i}.tmp"
             f.write_text("data")
             os.utime(f, (old_time, old_time))
 
@@ -1586,28 +1586,34 @@ class TestCleanupFiltering:
 
     @pytest.mark.asyncio
     async def test_cleanup_multiple_patterns(self, manager: AdaptiveResourceManager) -> None:
-        """Test cleanup with multiple file patterns."""
+        """Test cleanup with multiple file patterns skips game files."""
         test_dir = manager.data_path / "multi_pattern_test"
         test_dir.mkdir()
 
         files = {
-            "data.jsonl": True,   # Should be deleted
-            "data.db": True,      # Should be deleted
-            "data.txt": False,    # Should NOT be deleted (not in patterns)
+            "data.jsonl": "jsonl-data",
+            "data.db": "db-data",
+            "scratch.tmp": "tmp-data",
+            "worker.log": "log-data",
+            "data.txt": "txt-data",
         }
 
         old_time = time.time() - (25 * 3600)
-        for filename in files:
+        for filename, content in files.items():
             f = test_dir / filename
-            f.write_text("data")
+            f.write_text(content)
             os.utime(f, (old_time, old_time))
 
-        result = await manager.cleanup_old_files(test_dir, patterns=["*.jsonl", "*.db"])
+        game_result = await manager.cleanup_old_files(test_dir, patterns=["*.jsonl", "*.db"])
+        assert game_result.files_deleted == 0
+        assert (test_dir / "data.jsonl").read_text() == "jsonl-data"
+        assert (test_dir / "data.db").read_text() == "db-data"
 
+        result = await manager.cleanup_old_files(test_dir, patterns=["*.tmp", "*.log"])
         assert result.files_deleted == 2
-        assert not (test_dir / "data.jsonl").exists()
-        assert not (test_dir / "data.db").exists()
-        assert (test_dir / "data.txt").exists()
+        assert not (test_dir / "scratch.tmp").exists()
+        assert not (test_dir / "worker.log").exists()
+        assert (test_dir / "data.txt").read_text() == "txt-data"
 
 
 class TestAggregationEdgeCases:
