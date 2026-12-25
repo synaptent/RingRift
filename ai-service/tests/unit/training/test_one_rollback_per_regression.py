@@ -257,6 +257,13 @@ def test_an_event_from_before_the_promotion_does_nothing(registry, program):
     assert _in_production(registry) == [3]
 
 
+def test_an_unclear_event_leaves_a_version_promoted_since(tmp_path, registry, program):
+    new = _promote(registry, tmp_path, 1700.0)
+
+    assert _automatic(program(), version=None, timestamp=None)["skipped"]
+    assert _in_production(registry) == [new]
+
+
 def test_a_later_event_about_the_restored_version_counts(registry, program):
     _automatic(program())
 
@@ -293,11 +300,12 @@ def test_failed_rollback_does_not_count(registry, program, monkeypatch):
 
 
 def test_event_details():
-    now = datetime.now()
+    now = datetime.now().astimezone()
     assert event_details({"version": "3", "timestamp": now.isoformat()}) == {
         "regressed_version": 3,
         "detected_at": now.timestamp(),
     }
     nothing = {"regressed_version": None, "detected_at": None}
-    for payload in ({}, None, {"version": "best", "timestamp": "yesterday"}):
+    no_zone = {"timestamp": datetime.now().isoformat()}
+    for payload in ({}, None, {"version": "best", "timestamp": "yesterday"}, no_zone):
         assert event_details(payload) == nothing

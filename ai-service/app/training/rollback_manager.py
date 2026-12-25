@@ -59,6 +59,7 @@ def event_details(payload: Any) -> dict[str, Any]:
     """Read from an event what rollback_model() must know before an automatic rollback.
 
     Only the time in the event itself counts. The time of its delivery can be much later.
+    A date without a time zone doesn't count, because the sender may be in another one.
     """
     payload = payload if isinstance(payload, dict) else {}
     details: dict[str, Any] = {"regressed_version": None, "detected_at": None}
@@ -66,9 +67,11 @@ def event_details(payload: Any) -> dict[str, Any]:
         details["regressed_version"] = int(payload.get("version"))
     sent_at = payload.get("timestamp")
     with contextlib.suppress(TypeError, ValueError):
-        details["detected_at"] = (
-            datetime.fromisoformat(sent_at).timestamp() if isinstance(sent_at, str) else float(sent_at)
-        )
+        if isinstance(sent_at, str):
+            date = datetime.fromisoformat(sent_at)
+            details["detected_at"] = date.timestamp() if date.tzinfo else None
+        else:
+            details["detected_at"] = float(sent_at)
     return details
 
 
