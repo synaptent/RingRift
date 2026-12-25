@@ -31,12 +31,14 @@ trap "rm -f $LOCK_FILE" EXIT
 
 pulled=0
 for config in hex8_2p hex8_3p hex8_4p hexagonal_2p hexagonal_3p hexagonal_4p square19_2p square19_3p square19_4p square8_2p square8_3p square8_4p; do
-    s3_path="s3://$S3_BUCKET/$S3_PREFIX/candidate_${config}.pth"
-    local_path="$MODELS_DIR/candidate_${config}.pth"
-
-    # Get S3 size
-    s3_size=$(aws s3 ls "$s3_path" 2>/dev/null | awk '{print $3}')
-    [ -z "$s3_size" ] && continue
+    # Every training has a file of its own (candidate_<config>_job-<id>.pth). Take the newest one.
+    newest=$(aws s3 ls "s3://$S3_BUCKET/$S3_PREFIX/candidate_${config}" 2>/dev/null \
+        | grep -E " candidate_${config}(_job-[A-Za-z0-9-]+)?\.pth$" | sort | tail -n 1) || true
+    [ -z "$newest" ] && continue
+    s3_size=$(echo "$newest" | awk '{print $3}')
+    name=$(echo "$newest" | awk '{print $4}')
+    s3_path="s3://$S3_BUCKET/$S3_PREFIX/$name"
+    local_path="$MODELS_DIR/$name"
 
     # Get local size
     local_size=0
