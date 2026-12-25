@@ -827,6 +827,8 @@ def main() -> None:
     # Initialize pipeline auto-trigger if requested (2025-12)
     # This wires up the coordination infrastructure for automatic stage progression
     if getattr(args, 'enable_pipeline_auto_trigger', False):
+        from app.config.training_autostart import allow_training_in_this_process
+        allow_training_in_this_process("--enable-pipeline-auto-trigger")
         try:
             from app.coordination.coordination_bootstrap import bootstrap_coordination
             bootstrap_result = bootstrap_coordination(pipeline_auto_trigger=True)

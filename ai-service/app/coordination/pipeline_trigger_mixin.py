@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.config.training_autostart import may_autostart_training
 from app.coordination.event_utils import make_config_key
 from app.coordination.pipeline_mixin_base import PipelineMixinBase
 
@@ -176,7 +177,7 @@ class PipelineTriggerMixin(PipelineMixinBase):
 
     async def _auto_trigger_training(self, iteration: int, npz_path: str) -> None:
         """Auto-trigger neural network training with prerequisite validation."""
-        if not self._can_auto_trigger():
+        if not self._can_auto_trigger() or not may_autostart_training("The data pipeline"):
             return
 
         board_type, num_players = self._get_board_config()
@@ -209,7 +210,7 @@ class PipelineTriggerMixin(PipelineMixinBase):
 
     async def _auto_trigger_evaluation(self, iteration: int, model_path: str) -> None:
         """Auto-trigger gauntlet evaluation."""
-        if not self._can_auto_trigger():
+        if not self._can_auto_trigger() or not may_autostart_training("The data pipeline"):
             return
 
         board_type, num_players = self._get_board_config()

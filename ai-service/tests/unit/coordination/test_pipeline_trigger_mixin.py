@@ -117,6 +117,12 @@ class MockPromotionResult:
 # =============================================================================
 
 
+@pytest.fixture(autouse=True)
+def training_may_start(monkeypatch):
+    """Training and evaluation start by themselves only with this setting."""
+    monkeypatch.setenv("RINGRIFT_TRAINING_AUTOSTART", "true")
+
+
 @pytest.fixture
 def mock_host():
     """Create a mock host class for testing the mixin."""

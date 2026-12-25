@@ -25,6 +25,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Coroutine
 
+from app.config.training_autostart import may_autostart_training
+
 from .base import BaseLoop
 
 logger = logging.getLogger(__name__)
@@ -114,6 +116,9 @@ class ValidationLoop(BaseLoop):
         """Check for models needing validation and queue work items."""
         # Only leader performs validation scheduling
         if not self._is_leader():
+            return
+
+        if not may_autostart_training("The P2P validation loop"):
             return
 
         # Get model registry

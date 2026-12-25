@@ -64,6 +64,11 @@ Programs rent, restart or replace machines by themselves only if one of these se
 `RINGRIFT_AUTOSCALING_ENABLED`, `RINGRIFT_PROVIDER_ACTIONS_ENABLED` and `RINGRIFT_NODE_RECOVERY_ENABLED`.
 Leave all three unset.
 
+Two things have no setting. An AWS computer started with `cloud/aws/user-data.sh` stays on, and is billed, until you
+terminate it. The P2P program is started by its own services, the keepalive services, `deploy/vast/onstart.sh`, the
+cron line of `deploy/scripts/setup-cron-p2p.sh`, `vast_keepalive.py --auto` and `vast_orchestrator_cron.sh`: to keep
+it off, disable or remove each of them.
+
 ## 2. List only the machines you use
 
 **User**

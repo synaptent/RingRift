@@ -10,11 +10,16 @@ Uses vast CLI to:
 Usage:
     python scripts/vast_keepalive.py --status              # Check all instances
     python scripts/vast_keepalive.py --keepalive           # Send keepalive to all
+    python scripts/vast_keepalive.py --keepalive-if-allowed  # The same, for cron: asks the setting below
     python scripts/vast_keepalive.py --restart-stopped     # Restart stopped instances
     python scripts/vast_keepalive.py --auto                # Full automation cycle
     python scripts/vast_keepalive.py --install-cron        # Install cron job locally
 
 Designed to be run via cron every 15-30 minutes.
+
+--auto and --keepalive-if-allowed keep running computers from being ended as idle only if
+RINGRIFT_PROVIDER_ACTIONS_ENABLED is true. --auto also starts the P2P program on every running
+computer, and no setting keeps that off.
 """
 from __future__ import annotations
 
@@ -33,6 +38,7 @@ from scripts.lib.logging_config import setup_script_logging
 from scripts.lib.paths import AI_SERVICE_ROOT, LOGS_DIR
 from app.config.selfplay_autostart import may_autostart_selfplay
 from app.core.ssh import run_vast_ssh_command as _run_vast_ssh
+from app.utils.provider_actions import log_provider_actions_off, provider_actions_enabled
 
 
 def run_vast_ssh_command(host: str, port: int, command: str, **kwargs) -> tuple[bool, str]:
@@ -374,6 +380,16 @@ def run_keepalive_cycle() -> int:
     return alive_count
 
 
+def run_keepalive_if_allowed() -> int:
+    """Send keepalive to all running instances, unless the setting is off."""
+    if provider_actions_enabled():
+        return run_keepalive_cycle()
+    log_provider_actions_off(
+        logger, "Vast keepalive", "the sign of life to running computers, so the provider may end one as idle"
+    )
+    return 0
+
+
 def run_restart_stopped(allowed: bool = True) -> int:
     """Restart all stopped instances, or only name them if that isn't allowed."""
     instances = get_all_instances()
@@ -412,8 +428,8 @@ def run_auto_cycle():
     # 1. Status check
     health_results = run_status_check()
 
-    # 2. Keepalive
-    run_keepalive_cycle()
+    # 2. Keepalive, if somebody has allowed it
+    run_keepalive_if_allowed()
 
     # 3. Restart stopped instances, if somebody has allowed it
     run_restart_stopped(allowed=os.environ.get(RESTART_VARIABLE, "").strip().lower() in ("1", "true", "yes"))
@@ -459,6 +475,10 @@ def main():
     parser = argparse.ArgumentParser(description="Vast.ai Keepalive Manager")
     parser.add_argument("--status", action="store_true", help="Check all instances")
     parser.add_argument("--keepalive", action="store_true", help="Send keepalive to all")
+    parser.add_argument(
+        "--keepalive-if-allowed", action="store_true",
+        help="Send keepalive to all if RINGRIFT_PROVIDER_ACTIONS_ENABLED is true",
+    )
     parser.add_argument("--restart-stopped", action="store_true", help="Restart stopped instances")
     parser.add_argument("--auto", action="store_true", help="Full automation cycle")
     parser.add_argument("--install-cron", action="store_true", help="Show cron installation")
@@ -468,6 +488,8 @@ def main():
         run_status_check()
     elif args.keepalive:
         run_keepalive_cycle()
+    elif args.keepalive_if_allowed:
+        run_keepalive_if_allowed()
     elif args.restart_stopped:
         run_restart_stopped()
     elif args.auto:

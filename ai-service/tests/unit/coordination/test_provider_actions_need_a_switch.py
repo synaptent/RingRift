@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,7 +18,7 @@ from app.coordination.availability.provisioner import ClusterCapacity, Provision
 from app.coordination.availability.recovery_engine import RecoveryEngine, RecoveryEngineConfig, RecoveryResult
 from app.coordination.node_recovery_daemon import NodeRecoveryConfig, NodeRecoveryDaemon
 from app.providers import Provider
-from scripts import vast_autoscaler
+from scripts import resource_aware_router, vast_autoscaler, vast_keepalive
 
 PROVIDER_SETTING = "RINGRIFT_PROVIDER_ACTIONS_ENABLED"
 NODE_SETTING = "RINGRIFT_NODE_RECOVERY_ENABLED"
@@ -170,3 +171,48 @@ def test_the_autoscalers_cron_mode_asks_the_switch(monkeypatch, value, runs):
     with patch.object(vast_autoscaler, "cmd_scale") as scale:
         vast_autoscaler.cmd_auto(vast_autoscaler.ScalingConfig())
     assert scale.called is runs
+
+
+@pytest.mark.parametrize("value, runs", [(None, False), ("false", False), ("true", True)])
+def test_the_router_asks_before_it_switches_a_server_on(monkeypatch, caplog, value, runs):
+    _set(monkeypatch, PROVIDER_SETTING, value)
+    answer = SimpleNamespace(returncode=0, stdout='{"status": "off"}')
+    with (
+        patch.object(resource_aware_router.subprocess, "run", return_value=answer) as run,
+        patch.object(resource_aware_router.time, "sleep"),
+        caplog.at_level(logging.INFO),
+    ):
+        assert resource_aware_router.wake_node_hcloud("made-up") is runs
+    assert any("poweron" in call.args[0] for call in run.call_args_list) is runs
+    assert (f"Set {PROVIDER_SETTING}=true" in caplog.text) is not runs
+
+
+@pytest.mark.parametrize("arguments", [["--auto"], ["--keepalive-if-allowed"]])
+@pytest.mark.parametrize("value, runs", [(None, False), ("false", False), ("true", True)])
+def test_the_sign_of_life_asks_the_switch(monkeypatch, arguments, value, runs):
+    _set(monkeypatch, PROVIDER_SETTING, value)
+    monkeypatch.setattr("sys.argv", ["vast_keepalive.py", *arguments])
+    with (
+        patch.object(vast_keepalive, "run_keepalive_cycle") as send,
+        patch.object(vast_keepalive, "run_status_check", return_value=[]),
+        patch.object(vast_keepalive, "run_restart_stopped"),
+        patch.object(vast_keepalive.subprocess, "run"),
+        patch.object(vast_keepalive, "logger") as log,
+    ):
+        vast_keepalive.main()
+    assert send.called is runs
+    said = " ".join(str(call.args[0]) for call in log.info.call_args_list)
+    assert ("may end one as idle" in said) is not runs
+
+
+def test_a_person_can_still_send_the_sign_of_life(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["vast_keepalive.py", "--keepalive"])
+    with patch.object(vast_keepalive, "run_keepalive_cycle") as send:
+        vast_keepalive.main()
+    assert send.called
+
+
+def test_the_cron_script_uses_the_option_that_asks():
+    script = (Path(__file__).resolve().parents[3] / "scripts/vast_orchestrator_cron.sh").read_text()
+    assert "vast_keepalive.py --keepalive-if-allowed " in script
+    assert "vast_keepalive.py --keepalive " not in script

@@ -283,9 +283,12 @@ async def lifespan(app: FastAPI):
             node_role = os.environ.get("RINGRIFT_NODE_ROLE", "")
             if node_role:
                 try:
+                    from app.config.training_autostart import without_training_programs
                     from app.coordination.daemon_manager import DAEMON_PROFILES
                     if node_role in DAEMON_PROFILES:
-                        results = await daemon_manager.start_all(DAEMON_PROFILES[node_role])
+                        results = await daemon_manager.start_all(
+                            without_training_programs(DAEMON_PROFILES[node_role], "The AI service")
+                        )
                         started = sum(1 for v in results.values() if v)
                         logger.info(f"[Startup] Started {node_role} profile: {started}/{len(results)} daemons")
                     else:

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from app.config.training_autostart import may_autostart_training
 from app.core.async_context import safe_create_task
 
 if TYPE_CHECKING:
@@ -533,6 +534,8 @@ print(wins / total)
 
     async def trigger_auto_cmaes(self, board_type: str, num_players: int) -> None:
         """Automatically trigger CMA-ES optimization for a configuration."""
+        if not may_autostart_training("The P2P CMA-ES tuning"):
+            return
         try:
             job_id = f"auto_cmaes_{board_type}_{num_players}p_{int(time.time())}"
             logger.info(f"Auto-triggering CMA-ES: {job_id}")
