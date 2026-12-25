@@ -30,12 +30,12 @@ echo "Detected OS: $OS"
 case "$OS" in
     ubuntu|debian)
         echo "Installing Node.js via NodeSource..."
-        curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+        curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
         sudo apt-get install -y nodejs
         ;;
     centos|rhel|fedora)
         echo "Installing Node.js via NodeSource..."
-        curl -fsSL https://rpm.nodesource.com/setup_20.x | sudo bash -
+        curl -fsSL https://rpm.nodesource.com/setup_24.x | sudo bash -
         sudo yum install -y nodejs
         ;;
     Darwin)
@@ -58,8 +58,8 @@ case "$OS" in
         [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
 
         # Install Node.js
-        nvm install 20
-        nvm use 20
+        nvm install 24
+        nvm use 24
         ;;
 esac
 

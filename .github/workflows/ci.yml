@@ -70,7 +70,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run ESLint
@@ -106,7 +105,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run tests with coverage report
@@ -150,7 +148,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run TS rules-engine Jest suites
@@ -174,7 +171,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run TS orchestrator parity bundle (adapter-ON)
@@ -198,7 +194,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run TS parity / trace suites
@@ -222,7 +217,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run TS integration suites
@@ -246,7 +240,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run P0 robustness profile
@@ -269,7 +262,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run orchestrator invariant smoke soak
@@ -292,7 +284,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run orchestrator invariant short soak
@@ -311,7 +302,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run SSoT enforcement checks
@@ -333,7 +323,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Build server and client
@@ -361,7 +350,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           install-command: 'npm ci --ignore-scripts'
 
       - name: Audit Node dependencies (prod, fail on high)
@@ -389,6 +377,32 @@ jobs:
     # CI Safety: Docker builds can be slow but shouldn't hang
     timeout-minutes: 20
 
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: ringrift
+          # The server refuses sample passwords in production.
+          POSTGRES_PASSWORD: throwaway-${{ github.run_id }}-${{ github.run_attempt }}
+          POSTGRES_DB: ringrift
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 25
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 25
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -401,11 +415,41 @@ jobs:
         with:
           context: .
           push: false
+          load: true
           tags: ringrift:test
           # Each image has its own scope, or the two jobs overwrite each other's cache.
           # Only main saves: pull requests can read that cache, not each other's.
           cache-from: type=gha,scope=app
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=app' || '' }}
+
+      # A build can pass while the image cannot start, for example when a compiled
+      # package has no binary for the image's Node.js version.
+      - name: Start the production image
+        env:
+          DB_PASSWORD: throwaway-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          docker run --rm ringrift:test node -e "
+            const Database = require('better-sqlite3');
+            const row = new Database(':memory:').prepare('select sqlite_version() as v').get();
+            console.log('Node.js', process.version, 'SQLite', row.v);"
+
+          # Same steps as docker-compose.production.yml, with throwaway secrets.
+          docker run -d --name app --network host \
+            -e NODE_ENV=production -e PORT=3000 \
+            -e DATABASE_URL="postgresql://ringrift:$DB_PASSWORD@localhost:5432/ringrift" \
+            -e REDIS_URL=redis://localhost:6379 \
+            -e AI_SERVICE_URL=http://localhost:8001 \
+            -e JWT_SECRET="$(openssl rand -hex 32)" \
+            -e JWT_REFRESH_SECRET="$(openssl rand -hex 32)" \
+            -e CORS_ORIGIN=http://localhost:3000 -e ALLOWED_ORIGINS=http://localhost:3000 \
+            -e RINGRIFT_RULES_MODE=ts -e RINGRIFT_APP_TOPOLOGY=single \
+            ringrift:test sh -c "npx prisma migrate deploy && node dist/server/server/index.js"
+          trap 'docker logs app; docker rm -f app' EXIT
+
+          curl -sS --fail --retry 30 --retry-delay 2 --retry-all-errors -o /dev/null http://localhost:3000/health
+          # Fails unless the database answers. The AI service is optional and absent here.
+          curl -sS --fail http://localhost:3000/ready
+          curl -sS --fail http://localhost:3000/ | grep -q '<div id="root"'
 
   ai-service-docker-smoke:
     name: AI Service Docker Build & Torch Import Smoke
@@ -465,7 +509,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run orchestrator parity TS suites
@@ -492,7 +535,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       # The legacy generator overwrites hashed inputs and renames historical moves.
@@ -517,6 +559,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          # The commit before this change is needed to see whether the small trial's programs changed.
+          fetch-depth: 2
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
@@ -554,6 +599,32 @@ jobs:
           PYTHONPATH: .
         run: python -m pytest tests/integration/test_service_stop.py
 
+      # It takes four minutes, so it runs only when one of its programs changed.
+      # Its limits are set by systemd, which needs a session of the user.
+      - name: Run the small trial at its smallest size
+        working-directory: ai-service
+        env:
+          PYTHONPATH: .
+          RINGRIFT_REHEARSE_TRIAL: '1'
+        run: |
+          # HEAD^1 is main in a pull request and the commit before in the merge queue.
+          if git diff --quiet HEAD^1 -- \
+            ../.github/workflows/ci.yml \
+            app/ai/fast_turn_search.py app/ai/gumbel_mcts_ai.py app/ai/native \
+            scripts/export_replay_dataset.py scripts/generate_gumbel_selfplay.py \
+            scripts/import_gpu_selfplay_to_db.py scripts/measure_game_quality.py \
+            scripts/run_gpu_selfplay.py scripts/run_whole_turn_selfplay.py \
+            tests/integration/test_small_trial.py
+          then
+            echo "None of the small trial's programs changed."
+            exit 0
+          fi
+          sudo loginctl enable-linger "$USER"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          timeout 30 sh -c 'until systemctl --user show-environment >/dev/null 2>&1; do sleep 1; done'
+          python -m pytest tests/integration/test_small_trial.py -rA
+
       - name: Run bounded Python core suite
         working-directory: ai-service
         env:
@@ -582,8 +653,6 @@ jobs:
       # The parity tests compare the Python rules with the TypeScript ones.
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
-        with:
-          node-version: '20'
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
@@ -624,7 +693,6 @@ jobs:
             --profile ai-healthcheck \
             --log-jsonl results/ai_healthcheck.log.jsonl \
             --summary-json results/ai_healthcheck_summary.json \
-            --max-moves 200 \
             --fail-on-anomaly
 
       - name: Upload AI healthcheck summary
@@ -673,6 +741,10 @@ jobs:
     # Runs 3 configs (2p, 3p, 4p) × 5 games each; parity replay adds overhead.
     timeout-minutes: 45
 
+    env:
+      # If a program crashes in native code, print where each thread was.
+      PYTHONFAULTHANDLER: '1'
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -680,7 +752,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Setup Python AI toolchain
@@ -957,7 +1028,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Run database migrations

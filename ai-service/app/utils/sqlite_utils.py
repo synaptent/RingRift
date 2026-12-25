@@ -100,3 +100,54 @@ def connect_safe(
         with contextlib.suppress(Exception):
             conn.close()
         raise
+
+
+def open_readonly_sqlite(
+    db_path: str | Path,
+    *,
+    timeout: float = 5.0,
+) -> sqlite3.Connection:
+    """Open a SQLite database for reading without modifying it or deleting a WAL.
+
+    Handles two SQLite pitfalls:
+    - An empty database file is rejected before SQLite opens it, because SQLite
+      would delete a ``-wal`` file next to it even under ``mode=ro``.
+    - macOS's SQLite raises ``SQLITE_CANTOPEN`` for a WAL-mode database without
+      a ``-wal`` file under ``mode=ro``; in that case reopen with ``mode=rw``
+      and ``PRAGMA query_only=ON``.
+    """
+    path = Path(db_path)
+    wal_path = path.with_name(path.name + "-wal")
+    try:
+        size: int | None = path.stat().st_size
+    except OSError:
+        size = None
+    if size == 0:
+        if wal_path.exists():
+            msg = f"Refusing to open empty database {path} beside WAL file {wal_path.name}"
+        else:
+            msg = f"Refusing to open empty database {path}"
+        err = sqlite3.OperationalError(msg)
+        err.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN
+        raise err
+
+    uri = path.resolve().as_uri()
+    conn = sqlite3.connect(f"{uri}?mode=ro", uri=True, timeout=timeout)
+    try:
+        conn.execute("PRAGMA schema_version").fetchone()
+        return conn
+    except sqlite3.OperationalError as e:
+        conn.close()
+        if getattr(e, "sqlite_errorcode", None) != sqlite3.SQLITE_CANTOPEN or wal_path.exists():
+            raise
+    except BaseException:
+        conn.close()
+        raise
+    conn = sqlite3.connect(f"{uri}?mode=rw", uri=True, timeout=timeout)
+    try:
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA schema_version").fetchone()
+        return conn
+    except BaseException:
+        conn.close()
+        raise

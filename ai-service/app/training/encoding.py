@@ -16,7 +16,7 @@ import numpy as np
 from app.ai.game_state_utils import (
     infer_num_players,
     infer_rings_per_player,
-    select_threat_opponent,
+    select_threat_opponent_half_board_goal,
 )
 from app.ai.neural_net import (
     HEX8_BOARD_SIZE,
@@ -420,7 +420,7 @@ class HexStateEncoder:
                 None,
             )
         else:
-            threat_pid = select_threat_opponent(state, current_player)
+            threat_pid = select_threat_opponent_half_board_goal(state, current_player)
             if threat_pid is not None:
                 opp_player = next(
                     (
@@ -1042,7 +1042,7 @@ class HexStateEncoderV3:
                 None,
             )
         else:
-            threat_pid = select_threat_opponent(state, current_player)
+            threat_pid = select_threat_opponent_half_board_goal(state, current_player)
             if threat_pid is not None:
                 opp_player = next(
                     (p for p in state.players if p.player_number == threat_pid),
@@ -1516,7 +1516,7 @@ class SquareStateEncoder:
         num_players = infer_num_players(state)
         rings_per_player = infer_rings_per_player(state)
         current_player = state.current_player
-        threat_opponent = select_threat_opponent(state, current_player)
+        threat_opponent = select_threat_opponent_half_board_goal(state, current_player)
 
         # Get player objects
         my_player = next(

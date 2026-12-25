@@ -81,7 +81,9 @@ Primary execution scripts for pipelines and workflows.
 
 - `run_training_loop.py` - Automated training pipeline
 - `run_gauntlet.py` - Model evaluation gauntlet
+- `measure_game_quality.py` - Are stored games usable, sensible and different? Also lets a player play fixed positions (square8 and hex8, 2 players, by hand only)
 - `run_gpu_selfplay.py` - GPU-accelerated selfplay
+- `run_whole_turn_selfplay.py` - Games of the whole-turn player against itself (square8 and hex8, 2 players, by hand only)
 - `run_tournament.py` - Tournament execution
 - `run_distributed_training.py` - Multi-node training
 - `run_canonical_selfplay_parity_gate.py` - Parity validation

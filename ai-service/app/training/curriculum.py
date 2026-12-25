@@ -16,6 +16,13 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# What the GPU simulator can play, by the name it is asked for. Without
+# --use-heuristic it prefers moves near the centre and evaluates nothing.
+SIMULATOR_OPTIONS = {
+    "heuristic": ["--engine-mode", "heuristic-only", "--use-heuristic"],
+    "random": ["--engine-mode", "random"],
+}
+
 
 @dataclass
 class CurriculumStage:
@@ -222,9 +229,9 @@ class CurriculumConfig:
     output_dir: str = "curriculum_runs"
 
     # Engine configuration
-    engine: str = "descent"  # descent, mcts
-    engine_mix: str = "single"  # single, per_game, per_player
-    engine_ratio: float = 0.5  # MCTS ratio when mixing
+    engine: str = "heuristic"  # heuristic, random (see SIMULATOR_OPTIONS)
+    engine_mix: str | None = "single"  # The simulator can't mix engines: anything else is refused
+    engine_ratio: float = 0.5  # Only for a mix, so without effect
 
 
 @dataclass
@@ -239,10 +246,15 @@ class GenerationResult:
     eval_games_played: int = 0
 
 
-class CurriculumTrainer:
-    """Runs iterative curriculum training with self-play and promotion.
+class CurriculumNotReadyError(RuntimeError):
+    """The curriculum lacks a step without which it can't judge a model."""
 
-    Each generation:
+
+class CurriculumTrainer:
+    """Meant to run iterative curriculum training with self-play and promotion.
+
+    run() refuses to start until training and evaluation are written: see
+    check_ready(). Each generation is meant to:
     1. Generate self-play games with current model
     2. Train on accumulated data
     3. Evaluate against previous generation
@@ -250,15 +262,42 @@ class CurriculumTrainer:
     """
 
     def __init__(self, config: CurriculumConfig, base_model: str | None = None):
+        """Prepare a run.
+
+        Raises:
+            ValueError: The simulator would play something else than the config asks for.
+        """
+        if config.engine not in SIMULATOR_OPTIONS:
+            raise ValueError(
+                f"The curriculum's games come from the GPU simulator, which can't play {config.engine!r}. "
+                f"Choose one of: {', '.join(SIMULATOR_OPTIONS)}"
+            )
+        if config.engine_mix not in (None, "", "single"):
+            raise ValueError(f"The GPU simulator can't mix engines, so engine_mix={config.engine_mix!r} is refused")
         self.config = config
         self.base_model = base_model
         self.run_dir = Path(config.output_dir) / f"run_{int(time.time())}"
-        self.run_dir.mkdir(parents=True, exist_ok=True)
         self.current_model: str | None = base_model
         self.generation_data: list[Path] = []
 
+    def check_ready(self) -> None:
+        """Refuse a run that would promote models without having trained or tested them.
+
+        Remove this together with the NotImplementedErrors below, once both steps are real.
+        """
+        raise CurriculumNotReadyError(
+            "The curriculum can't run yet. Two steps are missing: real training on the generated games, "
+            "and a real win rate from games against the previous model. "
+            "No game was started and no model was promoted."
+        )
+
     def run(self) -> list[GenerationResult]:
-        """Run full curriculum training loop."""
+        """Run full curriculum training loop.
+
+        Raises:
+            CurriculumNotReadyError: Always, for now. No game was made and no folder written.
+        """
+        self.check_ready()
         results = []
 
         for gen in range(self.config.generations):
@@ -304,18 +343,19 @@ class CurriculumTrainer:
     def _generate_selfplay(self, generation: int) -> Path:
         """Generate self-play games for this generation."""
         gen_dir = self.run_dir / f"gen_{generation}"
-        gen_dir.mkdir(exist_ok=True)
+        gen_dir.mkdir(parents=True, exist_ok=True)
         games_path = gen_dir / "games.db"
 
         # Use subprocess to run selfplay generation
         import subprocess
         cmd = [
-            "python", "scripts/run_gpu_selfplay.py",
+            # Stores the games in games.db. The simulator alone ignores --record-db.
+            "python", "scripts/store_run_gpu_selfplay.py",
             "--board", str(self.config.board_type.value) if self.config.board_type else "square8",
             "--num-players", str(self.config.num_players),
             "--num-games", str(self.config.games_per_generation),
-            "--engine-mode", self.config.engine,
-            "--record-db", str(games_path),
+            *SIMULATOR_OPTIONS[self.config.engine],
+            "--output-dir", str(gen_dir),
             "--skip-resource-check",
         ]
 
@@ -329,26 +369,11 @@ class CurriculumTrainer:
 
     def _train_generation(self, generation: int) -> float:
         """Train model on accumulated data."""
-        gen_dir = self.run_dir / f"gen_{generation}"
-
-        # Combine data from recent generations
-        # For now, return placeholder loss
-        logger.info(f"[Curriculum] Training for {self.config.training_epochs} epochs")
-
-        # Placeholder - actual training would use train.py
-        return 0.1 + 0.01 * generation  # Simulated decreasing loss
+        raise NotImplementedError("The curriculum doesn't train yet: train.py would have to run on generation_data")
 
     def _evaluate_generation(self, generation: int) -> float:
         """Evaluate current model against previous generation."""
-        if generation == 0 or self.current_model is None:
-            # First generation or no previous model - use baseline
-            return 0.55
-
-        logger.info(f"[Curriculum] Evaluating with {self.config.eval_games} games")
-
-        # Placeholder - actual evaluation would run tournament
-        import random
-        return 0.45 + random.random() * 0.2  # Simulated win rate 45-65%
+        raise NotImplementedError("The curriculum doesn't play evaluation games yet, so it has no win rate")
 
     def _promote_model(self, generation: int) -> None:
         """Promote the current generation's model."""

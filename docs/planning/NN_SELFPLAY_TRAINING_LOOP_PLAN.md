@@ -20,7 +20,7 @@ The neural network training pipeline is bottlenecked on generating high-quality 
 | Parallel Selfplay      | `ai-service/app/training/parallel_selfplay.py` | Supports Gumbel engine                |
 | GPU Heuristic Selfplay | `ai-service/app/ai/gpu_parallel_games.py`      | 10-500 games/sec                      |
 | Training Loop          | `ai-service/app/training/train_loop.py`        | Iterative self-play → train → promote |
-| Curriculum Training    | `ai-service/app/training/curriculum.py`        | Multi-generation with promotion       |
+| Curriculum Training    | `ai-service/app/training/curriculum.py`        | Not usable: refuses to start for now  |
 
 ### Key Bottleneck:
 
