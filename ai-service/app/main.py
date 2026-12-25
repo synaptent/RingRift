@@ -296,7 +296,10 @@ async def lifespan(app: FastAPI):
                     else:
                         logger.warning(f"[Startup] Unknown node role: {node_role}")
                 except Exception as e:
-                    logger.warning(f"[Startup] Failed to start {node_role} profile: {e}")
+                    logger.error(f"[Startup] The programs of the {node_role} profile were not all started: {e}")
+                    # The programs that did start get their events; the other events stay in the queue
+                    from app.coordination.event_queue_reading import stop_holding_waiting_events
+                    stop_holding_waiting_events("Startup")
 
             # Legacy: Start core daemons if RINGRIFT_START_DAEMONS=1
             if os.environ.get("RINGRIFT_START_DAEMONS", "0") == "1":
