@@ -219,6 +219,9 @@ Selfplay workers can also be managed via systemd:
 sudo cp config/systemd/ringrift-selfplay@.service /etc/systemd/system/
 sudo systemctl daemon-reload
 
+# Workers stay stopped until this is set
+echo "RINGRIFT_SELFPLAY_AUTOSTART=true" | sudo tee -a /etc/ringrift/node.conf
+
 # Start worker for specific config
 sudo systemctl start ringrift-selfplay@square8_2p
 sudo systemctl start ringrift-selfplay@square19_3p

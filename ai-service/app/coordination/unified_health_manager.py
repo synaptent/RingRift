@@ -611,7 +611,7 @@ class UnifiedHealthManager(UnifiedHealthRecoveryMixin, HandlerBase):
 
         # Trigger rollback
         try:
-            from app.training.rollback_manager import RollbackManager
+            from app.training.rollback_manager import RollbackManager, event_details
 
             # Get or create rollback manager
             if not hasattr(self, "_rollback_manager"):
@@ -627,6 +627,7 @@ class UnifiedHealthManager(UnifiedHealthRecoveryMixin, HandlerBase):
                 model_id=config_key,
                 reason=f"Auto-rollback: Critical regression (win_rate={win_rate:.2%})",
                 triggered_by="auto_regression_critical",
+                **event_details(payload),
             )
 
             if result.get("success"):
@@ -651,7 +652,7 @@ class UnifiedHealthManager(UnifiedHealthRecoveryMixin, HandlerBase):
                     )
                 except (RuntimeError, OSError, ConnectionError) as e:
                     logger.warning(f"Could not emit rollback event: {e}")
-            else:
+            elif not result.get("skipped"):  # The reason is in the log already
                 logger.error(
                     f"[UnifiedHealthManager] Rollback failed for {config_key}: "
                     f"{result.get('error')}"

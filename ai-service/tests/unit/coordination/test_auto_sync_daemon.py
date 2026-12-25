@@ -1434,7 +1434,7 @@ class TestReverseSyncPullStrategy:
                 "192.168.1.1", "ubuntu", "~/.ssh/key", "/data/games"
             )
 
-            assert result == []
+            assert result == {}
 
     @pytest.mark.asyncio
     async def test_rsync_pull_success(self, pull_daemon, temp_dir):

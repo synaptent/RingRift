@@ -208,7 +208,10 @@ async def test_execute_training_work_records_structured_failure_when_training_di
 
 @pytest.mark.asyncio
 async def test_execute_training_work_records_timeout_output(monkeypatch, tmp_path):
-    """Timeout failures should retain the partial subprocess output."""
+    """Timeout failures should retain the partial subprocess output.
+
+    The model of an earlier attempt must not count as the result of this one.
+    """
     import app.coordination.npz_validation as npz_validation
     from scripts.p2p.managers import work_discovery_manager
     from scripts.p2p.work_executors import training_executor
@@ -238,6 +241,10 @@ async def test_execute_training_work_records_timeout_output(monkeypatch, tmp_pat
     monkeypatch.setattr(training_executor, "_try_fetch_npz_from_s3", fake_s3_fetch)
     monkeypatch.setattr(training_executor.asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(training_executor.asyncio, "wait_for", fake_wait_for)
+
+    for earlier in ("candidate_hex8_2p.pth", "candidate_hex8_2p_job-work-timeout-1a2b3c4d.pth"):
+        (tmp_path / "models").mkdir(exist_ok=True)
+        (tmp_path / "models" / earlier).write_bytes(b"model" * 1000)
 
     work_item = {"work_id": "work-timeout"}
     result = await training_executor.execute_training_work(
@@ -273,14 +280,13 @@ async def _train_a_candidate(monkeypatch, tmp_path, push, games="16"):
     npz_path = tmp_path / "data" / "training" / "hex8_2p.npz"
     _write_valid_npz(npz_path)
 
-    candidate_path = tmp_path / "models" / "candidate_hex8_2p.pth"
     stdout = f"epoch 1\nTRAINING_SUMMARY: loss=0.1234 samples=640 games={games} epochs=1\n".encode()
 
     async def fake_s3_fetch(*args, **kwargs):
         return False
 
     async def fake_exec(*args, **kwargs):
-        return _SuccessProc(candidate_path, stdout)
+        return _SuccessProc(tmp_path / args[args.index("--save-path") + 1], stdout)
 
     monkeypatch.setattr(training_executor, "_try_fetch_npz_from_s3", fake_s3_fetch)
     monkeypatch.setattr(training_executor, "_try_push_candidate_to_s3", push)
@@ -372,3 +378,20 @@ async def test_the_start_uploads_waiting_candidates_only_if_s3_is_on(monkeypatch
     assert len(results) == uploads
     assert calls == ([("aws", "s3", "ls")] + [("aws", "s3", "cp")] * uploads if uploads else [])
     assert caplog.text.count("RINGRIFT_S3_ENABLED is off") == (0 if uploads else 1)
+
+
+@pytest.mark.asyncio
+async def test_a_second_training_leaves_the_model_of_the_first_alone(monkeypatch, tmp_path):
+    """The leader may still fetch the first model, whose result counts, from this computer."""
+    monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
+    push = AsyncMock(return_value=True)
+
+    results = [await _train_a_candidate(monkeypatch, tmp_path, push) for _ in range(2)]
+
+    names = [Path(result["model_path"]).name for result in results]
+    assert len(set(names)) == 2
+    assert [call.args[1] for call in push.await_args_list] == names
+    for result, name in zip(results, names):
+        assert Path(result["candidate_model_path"]) == tmp_path / "models" / name
+        assert (tmp_path / "models" / name).exists()
+        assert name.startswith("candidate_hex8_2p_job-work-success-")
