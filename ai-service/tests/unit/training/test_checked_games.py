@@ -8,11 +8,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 
 from app.ai.nnue_policy import NNUEPolicyDataset, NNUEPolicyDatasetConfig
 from app.db.game_replay import GameReplayDB
 from app.models import BoardType
-from app.training import checked_games, train_cli
+from app.training import checked_games, train_cli, train_loop
 from app.training.checked_games import (
     OPTION,
     VERSION,
@@ -33,11 +34,14 @@ from app.training.nnue_dataset import (
 from app.training.npz_combiner import NPZCombinerConfig, combine_npz_files, discover_and_combine_for_config
 from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks
 from app.training.train import train_model
+from app.training.training_entrypoints import train_from_file
 from app.training.training_exclusions import TrainingExclusion
 from scripts import (
+    distill_to_nnue,
     merge_balanced_values,
     merge_training_datasets,
     minimal_alphazero_loop,
+    soft_target_transfer_pipeline,
     train_all_nnue_models,
 )
 from tests.unit.coordination.test_canonical_replay_check import (  # game is a fixture
@@ -46,6 +50,7 @@ from tests.unit.coordination.test_canonical_replay_check import (  # game is a f
     _make,
     _merge,
     _sql,
+    game,
 )
 
 NOT_MARKED = "it doesn't say that its games passed the replay check"
@@ -193,6 +198,26 @@ def test_joined_files_with_different_moves_say_so(caplog):
     assert "don't have the same moves of a game (learn_from)" in caplog.text
 
 
+def test_a_refused_file_is_not_a_failed_training(tmp_path):
+    """The callers of train_from_file go on after a failed training as if there were a model."""
+    with pytest.raises(TrainingExclusion, match=NOT_MARKED):
+        train_from_file(str(_file(tmp_path / "a.npz")), str(tmp_path / "model.pth"))
+
+
+def test_programs_that_never_check_their_games_stop_before_the_first(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(train_loop, "generate_dataset", lambda **_: pytest.fail("played"))
+    monkeypatch.setattr(train_loop, "generate_dataset_gpu_parallel", lambda **_: pytest.fail("played"))
+    for optimized in (False, True):
+        with pytest.raises(TrainingExclusion, match=OPTION):
+            train_loop.run_training_loop(TrainConfig(), use_optimized_pipeline=optimized)
+    monkeypatch.setattr(soft_target_transfer_pipeline, "generate_soft_targets", lambda **_: pytest.fail("played"))
+    arguments = ["--board-type", "hex8", "--num-players", "2", "--output", "model.pth"]
+    monkeypatch.setattr("sys.argv", ["soft_target_transfer_pipeline.py", *arguments])
+    with pytest.raises(TrainingExclusion, match=OPTION):
+        soft_target_transfer_pipeline.main()
+
+
 def _combine(files, output):
     config = NPZCombinerConfig(require_matching_config=False)
     assert combine_npz_files(files, output, config).success
@@ -297,6 +322,21 @@ def test_streaming_reads_the_same_games_without_checking_again(tmp_path, game, r
     loaded = NNUESQLiteDataset([path], _config())
     assert len(list(streaming)) == len(list(streaming)) == len(loaded)
     assert replays.count("good") == 2  # By the streaming one when it was made, and by the other
+
+
+def test_distillation_leaves_out_failing_games(tmp_path, game, replays, monkeypatch):
+    path = _ready(_make(tmp_path / "games.db", game, "good", "other_winner"))
+    config = distill_to_nnue.DistillationConfig(board_type=BoardType.HEX8)
+    used = []
+    monkeypatch.setattr(
+        distill_to_nnue.DistillationDataset, "_sample_from_game",
+        lambda self, db, game_id, *_: used.append(game_id) or iter([(torch.zeros(1), torch.zeros(1))]),
+    )
+    for _ in range(2):
+        assert len(list(distill_to_nnue.DistillationDataset([path], None, config))) == 1
+    assert used == ["good", "good"] and sorted(replays) == ["good", "other_winner"]
+    allowed = distill_to_nnue.DistillationDataset([path], None, config, allow_unchecked_games=True)
+    assert len(list(allowed)) == 2
 
 
 def test_only_canonical_can_say_that_a_game_is_checked(tmp_path, game, replays):

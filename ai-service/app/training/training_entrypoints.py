@@ -8,6 +8,7 @@ from typing import Any
 
 from app.training.config import TrainConfig
 from app.training.train_config import FullTrainingConfig
+from app.training.training_exclusions import TrainingExclusion
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +153,8 @@ def train_from_file(
             "epochs_completed": result.get("epochs_completed", 0) if result else 0,
             "epoch_losses": result.get("epoch_losses", []) if result else [],
         }
+    except TrainingExclusion:
+        raise  # There is no model, and the caller must not go on as if there were
     except (RuntimeError, ValueError, OSError, KeyError, ImportError) as exc:
         logger.error("Training failed: %s", exc)
         return {

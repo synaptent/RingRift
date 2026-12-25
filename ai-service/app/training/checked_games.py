@@ -97,6 +97,15 @@ def refuse_unchecked_files(paths: Iterable[str | os.PathLike[str]], allow: bool 
     )
 
 
+def refuse_own_games(allow: bool) -> None:
+    """For a program that plays games and trains on them without the check. It stops before the first game."""
+    if not allow:
+        raise TrainingExclusion(
+            "This program trains on games that it doesn't check, and training refuses their file. "
+            f"Use scripts/minimal_alphazero_loop.py, which checks them, or add {OPTION}"
+        )
+
+
 def copied_marks(arrays: Mapping[str, Any]) -> dict[str, Any]:
     """The marks of a file that is made from this one, with some or all of its rows."""
     return {name: arrays[name] for name in MARKS if name in arrays}

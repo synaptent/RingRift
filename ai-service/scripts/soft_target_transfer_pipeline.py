@@ -148,6 +148,7 @@ def train_with_soft_targets(
     epochs: int = 20,
     batch_size: int = 256,
     learning_rate: float = 1e-3,
+    allow_unchecked_games: bool = False,
 ) -> dict:
     """Train model with soft policy targets."""
     from app.models import BoardType
@@ -173,6 +174,7 @@ def train_with_soft_targets(
         data_path=data_path,
         save_path=output_path,
         early_stopping_patience=5,
+        allow_unchecked_games=allow_unchecked_games,
     )
 
     logger.info(f"Training complete: {output_path}")
@@ -219,6 +221,8 @@ def validate_output(model_path: str, data_path: str) -> bool:
 
 
 def main():
+    from app.training.checked_games import add_option, refuse_own_games
+
     parser = argparse.ArgumentParser(description="Soft-target transfer learning pipeline")
 
     # Required arguments
@@ -244,7 +248,11 @@ def main():
     parser.add_argument("--keep-data", action="store_true", help="Keep generated data")
     parser.add_argument("--skip-validation", action="store_true", help="Skip validation")
 
+    add_option(parser)
+
     args = parser.parse_args()
+    if not args.data_path:
+        refuse_own_games(args.allow_unchecked_games)
 
     # Determine data path
     if args.data_path:
@@ -287,6 +295,7 @@ def main():
         epochs=args.epochs,
         batch_size=args.batch_size,
         learning_rate=args.learning_rate,
+        allow_unchecked_games=args.allow_unchecked_games,
     )
 
     # Validate output

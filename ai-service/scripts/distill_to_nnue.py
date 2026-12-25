@@ -55,6 +55,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,6 +85,7 @@ from app.ai.nnue import (
 )
 from app.db import GameReplayDB
 from app.models import BoardType, GameState
+from app.training.checked_games import add_option, game_problem, marked_games
 
 
 @dataclass
@@ -203,7 +205,9 @@ class DistillationDataset(IterableDataset):
         config: DistillationConfig,
         device: str = "cpu",
         max_positions: int | None = None,
+        allow_unchecked_games: bool = False,
     ):
+        self.allow_unchecked_games = allow_unchecked_games
         self.db_paths = db_paths
         self.teacher_model = teacher_model
         self.config = config
@@ -228,6 +232,9 @@ class DistillationDataset(IterableDataset):
 
             try:
                 db = GameReplayDB(db_path)
+                left_out: Counter[str] = Counter()
+                with db._get_conn() as conn:
+                    marked = marked_games(conn)
                 for game_meta, initial_state, moves in db.iterate_games(
                     board_type=self.config.board_type
                 ):
@@ -241,6 +248,13 @@ class DistillationDataset(IterableDataset):
                     if total_moves < self.config.min_game_length:
                         continue
 
+                    if not self.allow_unchecked_games and game_id not in marked:
+                        with db._get_conn() as conn:  # Replays a game once, also over several epochs
+                            problem = game_problem(conn, game_id)
+                        if problem is not None:
+                            left_out[problem] += 1
+                            continue
+
                     # Sample positions from this game
                     for sample in self._sample_from_game(
                         db, game_id, initial_state, moves, total_moves
@@ -251,6 +265,8 @@ class DistillationDataset(IterableDataset):
                         positions_yielded += 1
                         if positions_yielded % 100 == 0:
                             logger.info(f"Sampled {positions_yielded} positions")
+                if left_out:
+                    logger.warning("%s: left out games that fail the replay check: %s", db_path, dict(left_out))
                 if db.unreadable_games:
                     logger.warning("%s: left out %d games whose moves can't be read", db_path, len(db.unreadable_games))
 
@@ -313,6 +329,7 @@ def train_nnue_distillation(
     db_paths: list[str],
     config: DistillationConfig,
     device: str = "cpu",
+    allow_unchecked_games: bool = False,
 ) -> tuple[RingRiftNNUE, dict]:
     """Train NNUE via distillation from NN teacher.
 
@@ -370,6 +387,7 @@ def train_nnue_distillation(
             config=config,
             device=device,
             max_positions=num_train,
+            allow_unchecked_games=allow_unchecked_games,
         )
         train_loader = DataLoader(
             train_dataset,
@@ -394,7 +412,9 @@ def train_nnue_distillation(
             train_loss += loss.item()
             train_batches += 1
 
-        avg_train_loss = train_loss / max(train_batches, 1)
+        if not train_batches:
+            raise RuntimeError("No positions to train on. The log says which games were left out")
+        avg_train_loss = train_loss / train_batches
         metrics["train_losses"].append(avg_train_loss)
 
         # Validation
@@ -404,6 +424,7 @@ def train_nnue_distillation(
             config=config,
             device=device,
             max_positions=num_val,
+            allow_unchecked_games=allow_unchecked_games,
         )
         val_loader = DataLoader(
             val_dataset,
@@ -623,6 +644,7 @@ def main() -> None:
         default=None,
         help="Path to existing NNUE checkpoint to resume training from.",
     )
+    add_option(parser)
 
     args = parser.parse_args()
 
@@ -710,6 +732,7 @@ def main() -> None:
         db_paths=args.db,
         config=config,
         device=device,
+        allow_unchecked_games=args.allow_unchecked_games,
     )
 
     # Save checkpoint
