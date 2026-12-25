@@ -22,6 +22,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.ai.feature_versions import refuse_mixed_files
 from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums  # noqa: E402
 
 
@@ -30,6 +31,7 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
 
     Returns number of samples in merged dataset.
     """
+    refuse_mixed_files(input_paths)
     if verbose:
         print(f"Merging {len(input_paths)} datasets...")
 

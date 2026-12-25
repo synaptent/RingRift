@@ -635,7 +635,7 @@ def train_model(
 
     from app.training.training_exclusions import check_trainer_inputs
 
-    check_trainer_inputs(data_path)
+    check_trainer_inputs(data_path, int(getattr(config, "feature_version", 1) or 1))
 
     # Compute data_path_str early — used in error messages throughout
     if isinstance(data_path, list):

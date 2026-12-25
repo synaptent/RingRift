@@ -13,10 +13,11 @@ from functools import lru_cache
 
 import numpy as np
 
+from app.ai.feature_versions import supported_feature_version
 from app.ai.game_state_utils import (
     infer_num_players,
     infer_rings_per_player,
-    select_threat_opponent_half_board_goal,
+    select_threat_opponent_for_inputs,
 )
 from app.ai.neural_net import (
     HEX8_BOARD_SIZE,
@@ -178,7 +179,7 @@ class HexStateEncoder:
         self.board_size = board_size
         self.radius = (board_size - 1) // 2
         self.policy_size = policy_size
-        self.feature_version = int(feature_version)
+        self.feature_version = supported_feature_version(feature_version)
         self.action_encoder = ActionEncoderHex(
             board_size=board_size, policy_size=policy_size
         )
@@ -420,7 +421,7 @@ class HexStateEncoder:
                 None,
             )
         else:
-            threat_pid = select_threat_opponent_half_board_goal(state, current_player)
+            threat_pid = select_threat_opponent_for_inputs(state, current_player, self.feature_version)
             if threat_pid is not None:
                 opp_player = next(
                     (
@@ -715,7 +716,7 @@ class HexStateEncoderV3:
         self.board_size = board_size
         self.radius = (board_size - 1) // 2
         self.policy_size = policy_size
-        self.feature_version = int(feature_version)
+        self.feature_version = supported_feature_version(feature_version)
         self.action_encoder = ActionEncoderHex(
             board_size=board_size, policy_size=policy_size
         )
@@ -1042,7 +1043,7 @@ class HexStateEncoderV3:
                 None,
             )
         else:
-            threat_pid = select_threat_opponent_half_board_goal(state, current_player)
+            threat_pid = select_threat_opponent_for_inputs(state, current_player, self.feature_version)
             if threat_pid is not None:
                 opp_player = next(
                     (p for p in state.players if p.player_number == threat_pid),
@@ -1253,6 +1254,8 @@ def get_encoder_for_board_type(
         version: Encoder version ("v2" or "v3"). V3 produces 16 channels
                  (64 with frame stacking) for HexNeuralNet_v3.
         feature_version: Feature encoding version for global feature layout.
+                 From version 4 on, the inputs for 3 and 4 players describe the
+                 opponent of the corrected choice (app/ai/feature_versions.py).
 
     Returns:
         HexStateEncoder/HexStateEncoderV3 for HEXAGONAL/HEX8 boards, None for square boards
@@ -1340,7 +1343,7 @@ class SquareStateEncoder:
         """
         self.board_type = board_type
         self.board_size = board_size
-        self.feature_version = int(feature_version)
+        self.feature_version = supported_feature_version(feature_version)
 
     def encode_state(self, state: GameState) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -1516,7 +1519,7 @@ class SquareStateEncoder:
         num_players = infer_num_players(state)
         rings_per_player = infer_rings_per_player(state)
         current_player = state.current_player
-        threat_opponent = select_threat_opponent_half_board_goal(state, current_player)
+        threat_opponent = select_threat_opponent_for_inputs(state, current_player, self.feature_version)
 
         # Get player objects
         my_player = next(

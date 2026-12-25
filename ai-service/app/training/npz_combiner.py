@@ -48,6 +48,12 @@ from app.training.data_quality import embed_checksums_in_save_kwargs, take_check
 # Session 17.24: Default parallelism for NPZ loading
 NPZ_LOAD_PARALLELISM = 4
 
+from app.ai.feature_versions import (
+    UnusableFeatureVersion,
+    file_feature_version,
+    refuse_feature_version_mix,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -60,6 +66,7 @@ class NPZMetadata:
     board_type: str | None = None
     num_players: int | None = None
     encoder_version: str | None = None
+    feature_version: int | None = None
     in_channels: int | None = None
     spatial_size: int | None = None
     policy_size: int | None = None
@@ -241,6 +248,8 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
         elif "encoder_type" in data.files:
             encoder_version = str(data["encoder_type"].item())
 
+        feature_version = file_feature_version(path)
+
         # Extract dimensions
         in_channels = None
         if "in_channels" in data.files:
@@ -308,6 +317,7 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
         board_type=board_type,
         num_players=num_players,
         encoder_version=encoder_version,
+        feature_version=feature_version,
         in_channels=in_channels,
         spatial_size=spatial_size,
         policy_size=policy_size,
@@ -342,6 +352,12 @@ def validate_npz_compatibility(
                 f"Config mismatch: {first.path.name} is {first.config_key}, "
                 f"{meta.path.name} is {meta.config_key}"
             )
+
+        try:
+            refuse_feature_version_mix(
+                first.feature_version, meta.feature_version, f"{first.path.name} and {meta.path.name}")
+        except ValueError as exc:
+            return False, str(exc)
 
         # Check encoder compatibility
         if config.require_matching_encoder and first.encoder_version != meta.encoder_version:
@@ -438,6 +454,8 @@ def combine_npz_files(
                 f"(age: {meta.age_hours:.1f}h)" if meta.age_hours else
                 f"Found {meta.sample_count} samples in {meta.path.name}"
             )
+        except UnusableFeatureVersion as e:
+            return CombineResult(success=False, error=str(e))
         except (OSError, ValueError, zipfile.BadZipFile) as e:
             logger.warning(f"Failed to read {path}: {e}")
             left_out[str(path)] = str(e)

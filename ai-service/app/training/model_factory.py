@@ -8,7 +8,6 @@ December 2025: Extracted from train.py to improve modularity.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 from dataclasses import dataclass
@@ -18,6 +17,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
+from app.ai.feature_versions import refuse_feature_version_mix, set_network_feature_version
 from app.ai.neural_net import (
     HEX8_BOARD_SIZE,
     HEX_BOARD_SIZE,
@@ -229,8 +229,7 @@ def create_model(config: ModelConfig, device: torch.device | None = None) -> nn.
         )
 
     # Set feature version for compatibility checking
-    with contextlib.suppress(Exception):
-        model.feature_version = config.feature_version
+    set_network_feature_version(model, config.feature_version)
 
     # Move to device if specified
     if device is not None:
@@ -467,6 +466,15 @@ def validate_model_value_head(
                     break
 
 
+def _refuse_weights_of_other_version(path: str, feature_version: int) -> None:
+    """Training from version 4 on doesn't start from weights that learned other inputs, or the reverse."""
+    if os.path.exists(path):
+        from app.ai._neural_net_legacy import _inspect_runtime_checkpoint_contract
+
+        trained = _inspect_runtime_checkpoint_contract(path).get("feature_version")
+        refuse_feature_version_mix(feature_version, trained, f"Start weights {path}")
+
+
 def warn_if_resume_path_missing(resume_path: str | None) -> bool:
     """Log a WARNING when --resume names a path that does not exist (training starts at epoch 0)."""
     if resume_path is not None and not os.path.exists(resume_path):
@@ -700,6 +708,7 @@ def prepare_training_model_artifacts(
                 canonical_path,
             )
 
+    _refuse_weights_of_other_version(init_weights_path or save_path, config_feature_version)
     if init_weights_path is not None and os.path.exists(init_weights_path):
         try:
             from app.ai.neural_net.architecture_registry import (
@@ -919,6 +928,7 @@ def prepare_training_model_artifacts(
     resume_rng_state: dict[str, Any] | None = None
     if resume_path is not None:
         warn_if_resume_path_missing(resume_path)
+        _refuse_weights_of_other_version(resume_path, config_feature_version)
     if resume_path is not None and os.path.exists(resume_path):
         model_to_load = model.module if distributed else model
         rng_holder: dict[str, Any] = {}

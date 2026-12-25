@@ -16,6 +16,7 @@ from pathlib import Path
 
 import torch
 
+from app.ai.feature_versions import refuse_mixed_weights
 from app.utils.torch_utils import safe_load_checkpoint
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,7 @@ class CheckpointAverager:
         if not checkpoints:
             raise ValueError("No checkpoints available for averaging")
 
+        refuse_mixed_weights(checkpoints)
         # Find keys that exist in ALL checkpoints (intersection)
         common_keys = set(checkpoints[0].keys())
         for ckpt in checkpoints[1:]:
@@ -187,8 +189,10 @@ def average_checkpoints(
         state_dict = ckpt.get('model_state_dict', ckpt)
 
         if averaged is None:
+            first = state_dict
             averaged = {k: v.clone().float() for k, v in state_dict.items()}
         else:
+            refuse_mixed_weights([first, state_dict])
             for k in averaged:
                 averaged[k] += state_dict[k].float()
         num_ckpts += 1

@@ -30,6 +30,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import Dataset
 
+from app.ai.feature_versions import refuse_if_version_gets_lost
 from app.utils.numpy_utils import safe_load_npz
 
 logging.basicConfig(level=logging.INFO)
@@ -60,6 +61,7 @@ class GraphPolicyDataset(Dataset):
         board_type: str = "square8",
         action_space_size: int = 6158,
     ):
+        refuse_if_version_gets_lost(npz_path)
         data = safe_load_npz(npz_path)
 
         self.features = data["features"]  # (N, C, H, W)
