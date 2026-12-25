@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import re
 import socket
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.coordination.canonical_replay_check import ReplayRound, has_waiting_games, warn_about_failing_files
 from app.coordination.canonical_schema import import_version
 from app.coordination.pulled_databases import (
     check_kept,
@@ -118,8 +120,10 @@ class SyncPullMixin(SyncMixinBase):
             logger.warning(f"[AutoSyncDaemon] SyncRouter import failed: {e}")
             return 0
 
-        # Pull from each source
+        # Pull from each source. All of them share the time for the replay check
+        self.__dict__["_replay_rounds"] = {}
         total_pulled = 0
+        random.shuffle(sources)  # So that a node that takes up the time isn't always first
         for source in sources:
             try:
                 pulled = await self._pull_from_node(source.node_id)
@@ -135,6 +139,8 @@ class SyncPullMixin(SyncMixinBase):
                 # Record failure for circuit breaker
                 if self._circuit_breaker:
                     self._circuit_breaker.record_failure(source.node_id)
+
+        warn_about_failing_files()
 
         # Update stats
         # Dec 28, 2025: Fixed sync_cycles -> syncs_completed (correct field name)
@@ -182,6 +188,9 @@ class SyncPullMixin(SyncMixinBase):
                 delete_pulled(kept)
                 attempts.pop(kept, None)
             else:
+                if has_waiting_games(kept):  # It isn't stuck, only not finished
+                    attempts[kept] = (version, tries)
+                    continue
                 attempts[kept] = (version, tries + 1)
                 logger.warning(
                     f"[AutoSyncDaemon] {kept} still has games that aren't merged "
@@ -756,7 +765,10 @@ class SyncPullMixin(SyncMixinBase):
         if games_dir is None:
             games_dir = Path(__file__).resolve().parent.parent.parent / "data" / "games"
 
-        merged, problem = await asyncio.to_thread(merge_pulled, pulled_db, games_dir / canonical_name)
+        canonical = games_dir / canonical_name
+        rounds: dict[Path, ReplayRound] | None = self.__dict__.get("_replay_rounds")
+        replay = None if rounds is None else rounds.setdefault(canonical, ReplayRound(canonical))
+        merged, problem = await asyncio.to_thread(merge_pulled, pulled_db, canonical, replay)
         if merged:
             logger.info(f"[AutoSyncDaemon] Merged {merged} games from {source_node} into {canonical_name}")
         if problem:

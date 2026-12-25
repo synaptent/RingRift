@@ -628,8 +628,8 @@ class TestEventsAtProgramStart:
         monkeypatch.setattr(events, "DEFAULT_EVENT_DB", tmp_path / "events.db")
         routers = []
 
-        def start():
-            routers.append(UnifiedEventRouter(poll_interval=0.01))
+        def start(**settings):
+            routers.append(UnifiedEventRouter(poll_interval=0.01, **settings))
             return routers[-1]
 
         yield start
@@ -771,6 +771,44 @@ class TestEventsAtProgramStart:
         assert not router._reads_queue
         router.subscribe("OTHER", lambda event: None)
         assert router._cp_poller._running
+
+    @pytest.mark.parametrize("on_the_data_bus", [False, True])
+    def test_a_program_gets_its_own_events_only_once_after_a_hold(self, start_router, on_the_data_bus):
+        from app.coordination.cross_process_events import get_event_queue
+        from app.distributed.data_events import DataEvent, get_event_bus
+
+        router, received = start_router(dedup_ttl_seconds=0.05), []
+        router.hold_events()
+        router.subscribe(DataEventType.REGRESSION_DETECTED, lambda event: received.append(event.payload["number"]))
+
+        def send(number):
+            if on_the_data_bus:
+                event = DataEvent(DataEventType.REGRESSION_DETECTED, {"number": number})
+                asyncio.run(get_event_bus().publish(event))
+            else:
+                asyncio.run(router.publish(DataEventType.REGRESSION_DETECTED, {"number": number}))
+
+        send(1)
+        send(2)
+        assert received == [1, 2]
+        assert self._unacked(router) == 2
+        time.sleep(0.1)  # Dedup has forgotten them now
+
+        router.receivers_ready()
+        get_event_queue().publish("REGRESSION_DETECTED", {"number": 3})  # As another program would
+        self._wait_for(lambda: self._unacked(router) == 0)
+        assert received == [1, 2, 3]
+        assert not router._delivered_in_queue
+
+    def test_an_own_event_without_a_receiver_waits_for_one(self, start_router):
+        router, received = start_router(dedup_ttl_seconds=0.05), []
+        router.hold_events()
+        asyncio.run(router.publish("EVENT", {}))
+        time.sleep(0.1)
+
+        router.subscribe("EVENT", received.append)
+        router.receivers_ready()
+        self._wait_for(lambda: len(received) == 1)
 
     def test_a_running_program_does_not_hold_events_again(self, start_router):
         from app.coordination.cross_process_events import get_event_queue

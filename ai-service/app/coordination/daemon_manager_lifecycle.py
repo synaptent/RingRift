@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -465,7 +466,7 @@ class DaemonManagerLifecycleMixin:
         try:
             from app.coordination.event_router import get_router
             get_router().hold_events()
-        except (ImportError, RuntimeError) as e:
+        except (ImportError, RuntimeError, sqlite3.Error) as e:
             logger.warning(f"[DaemonManager] Could not hold the events that wait in the queue: {e}")
 
         # Phase 8 (Dec 2025): Validate critical subsystems before starting
