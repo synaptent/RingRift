@@ -378,7 +378,7 @@ class VoterConfigChangeProtocol:
             try:
                 async with aiohttp.ClientSession() as session:
                     async with session.post(
-                        url, headers=cluster_auth_headers(),
+                        url, headers=cluster_auth_headers(url),
                         json={
                             "proposal_id": proposal.proposal_id,
                             "phase": phase,
@@ -482,7 +482,7 @@ class VoterConfigChangeProtocol:
             try:
                 async with aiohttp.ClientSession() as session:
                     async with session.post(
-                        url, headers=cluster_auth_headers(),
+                        url, headers=cluster_auth_headers(url),
                         json=config.to_dict(),
                         timeout=aiohttp.ClientTimeout(total=10.0),
                     ) as response:

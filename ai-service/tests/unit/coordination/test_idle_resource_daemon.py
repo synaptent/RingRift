@@ -1165,22 +1165,16 @@ class TestDistributedJobOperations:
         assert result is False
 
     @pytest.mark.asyncio
-    async def test_distribute_job_via_ssh_no_ssh(self, daemon):
-        """Test job distribution when SSH unavailable."""
-        node = NodeStatus(
-            node_id="test-node",
-            host="10.0.0.1",
-            gpu_memory_total_gb=24.0,
-        )
-        # Should fail gracefully when no SSH available
-        result = await daemon._distribute_job_via_ssh(
-            node=node,
-            board_type="hex8",
-            num_players=2,
-            games=100,
-        )
-        # Returns False when SSH unavailable
-        assert result is False
+    async def test_a_node_without_p2p_is_refused_and_not_tried_over_ssh(self, daemon, caplog):
+        """Nothing is started, and the log gives the reason."""
+        node = NodeStatus(node_id="test-node", host="10.0.0.1", gpu_memory_total_gb=24.0)
+        with (
+            patch.object(daemon, "_distribute_job_via_p2p", AsyncMock(return_value=False)),
+            patch("app.coordination.idle_resource_spawn_mixin.SSHExecutor") as ssh,
+        ):
+            assert await daemon._distribute_job(node, "hex8_2p", 100) is False
+        ssh.assert_not_called()
+        assert "not started over SSH" in caplog.text
 
 
 # =============================================================================

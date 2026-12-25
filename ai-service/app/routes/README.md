@@ -75,13 +75,19 @@ All responses use Pydantic models for validation:
 | -------------------------------- | ------ | --------------------------- |
 | `/api/cluster/status`            | GET    | Cluster-wide status summary |
 | `/api/cluster/sync/status`       | GET    | Sync subsystem status       |
-| `/api/cluster/sync/trigger`      | POST   | Trigger manual sync         |
+| `/api/cluster/sync/trigger`      | POST   | Trigger manual sync (admin) |
 | `/api/cluster/manifest`          | GET    | Data manifest summary       |
 | `/api/cluster/nodes`             | GET    | List all cluster nodes      |
 | `/api/cluster/nodes/{node_id}`   | GET    | Get specific node details   |
 | `/api/cluster/health`            | GET    | Simple health check         |
 | `/api/cluster/health/aggregated` | GET    | Aggregated cluster health   |
 | `/api/cluster/config`            | GET    | Cluster configuration       |
+
+The `GET` routes only report what already runs in this service and never start anything. For a part
+that is not running the values are `null` (`p2p_running`, `running` and `not_running` name it), or the
+answer is 503 with "... not running". The backpressure values are the last measurement.
+
+The `POST` route requires the `X-Admin-Key` header, like the service's other admin actions.
 
 ### Training API (`training.py`)
 
@@ -91,6 +97,10 @@ All responses use Pydantic models for validation:
 | `/api/training/feedback`              | GET    | Training feedback status     |
 | `/api/training/{config_key}/velocity` | GET    | Elo velocity for config      |
 | `/api/training/{config_key}/momentum` | GET    | Training momentum for config |
+
+These routes read the FeedbackAccelerator that already runs in this service. Without one they answer
+503 "FeedbackAccelerator not running". The velocity covers all the Elo history that is kept:
+`lookback_hours` (above 0, at most 8760) is not used in the calculation, only repeated in the answer.
 
 ## Database Integration
 

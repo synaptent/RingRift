@@ -10,9 +10,13 @@ import { getClientEnv } from './clientEnv';
  */
 export function getSocketBaseUrl(): string {
   const env = getClientEnv();
-  const wsUrl = env.VITE_WS_URL as string | undefined;
+  const rawWsUrl = env.VITE_WS_URL as string | undefined;
+  let wsUrl = typeof rawWsUrl === 'string' ? rawWsUrl.trim() : '';
+  while (wsUrl.endsWith('/')) {
+    wsUrl = wsUrl.slice(0, -1);
+  }
   if (wsUrl) {
-    return wsUrl.replace(/\/$/, '');
+    return wsUrl;
   }
 
   const apiUrl = configuredApiBase();

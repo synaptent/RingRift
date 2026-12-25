@@ -43,11 +43,12 @@ from ..rules.legacy.move_type_aliases import convert_legacy_move_type
 from ..rules.mutable_state import MoveUndo, MutableGameState
 from ..utils.memory_config import MemoryConfig
 from ..utils.torch_utils import ModelCorruptionError
-from .bounded_transposition_table import BoundedTranspositionTable
+from .bounded_transposition_table import MCTS_TABLES, SharedLimitTable
+from .finished_trees import tree_cleaner
 from .game_state_utils import infer_num_players
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
 from .heuristic_ai import HeuristicAI
-from .position_history import begin_search, earlier_frames, search_key
+from .position_history import begin_search, earlier_frames, search_key, time_left
 from .tt_key import tt_key
 from .mcts_tree import (
     MCTSNode,
@@ -412,11 +413,11 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
         # Transposition table to cache neural network evaluations
         # Key: state_hash, Value: (value, policy)
-        # Entry size estimate: ~400 bytes (MCTS stores larger policies)
-        tt_limit = self.memory_config.get_transposition_table_limit_bytes()
-        self.transposition_table = BoundedTranspositionTable.from_memory_limit(
-            tt_limit,
-            entry_size_estimate=400,
+        # A policy covers every move the board can have (27 KB on square8 with
+        # 4 players), so the limits count what the entries really take: one for
+        # this player and one for all MCTS players of the process.
+        self.transposition_table = SharedLimitTable(
+            self.memory_config.get_transposition_table_limit_bytes(), MCTS_TABLES,
         )
 
         # Dynamic batch sizing (optional)
@@ -428,7 +429,8 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         else:
             self.dynamic_sizer = dynamic_sizer
 
-        # Lightweight tree root for incremental search
+        # The branch of the move played, per search mode: the next move can go on from it
+        self.last_root: MCTSNode | None = None
         self.last_root_lite: MCTSNodeLite | None = None
         self._search_session: tuple | None = None
 
@@ -436,6 +438,9 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # This allows extraction of visit count distributions for soft policy targets
         self._training_root: MCTSNode | None = None
         self._training_root_lite: MCTSNodeLite | None = None
+        # False only in the live service, where nothing reads the finished tree
+        # (get_visit_distribution and get_last_search_root then find none).
+        self.keep_finished_tree: bool = True
 
         # Self-play exploration controls (AlphaZero-style).
         # These are enabled only when AIConfig.self_play is True.
@@ -459,6 +464,8 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # Similar to MinimaxAI's policy ordering but integrated into MCTS priors
         self.nnue_policy_model: RingRiftNNUEWithPolicy | None = None
         self._pending_nnue_policy_init: bool = False
+        # Its file name, once looked for and found unusable.
+        self.optional_network_missing: str | None = None
 
         # Policy temperature for NNUE priors - higher values flatten the distribution
         # to reduce the influence of low-confidence policy predictions.
@@ -501,6 +508,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         self._mp_value_ref: float = 0.0
         self._mp_num_players: int | None = None
         self._mp_reuse_ok: bool = True
+        self._history_seconds: float = 0.0  # of this move, spent before the search
 
     def get_last_search_root(self) -> MCTSNode | None:
         """Return the root node from the most recent legacy search.
@@ -569,6 +577,8 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
         # Use cached model loading to avoid repeated disk I/O
         self.nnue_policy_model = _get_cached_nnue_policy(board_type, num_players)
+        if self.nnue_policy_model is None:
+            self.optional_network_missing = f"nnue_policy_{board_type.value}_{num_players}p.pt"
 
     def _compute_nnue_policy(
         self,
@@ -697,8 +707,24 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
     def select_move(self, game_state: GameState) -> Move | None:
         """Select the best move using MCTS."""
+        if self.keep_finished_tree:
+            move, _ = self.select_move_and_policy(game_state)
+            return move
+        before = [self.last_root, self.last_root_lite]
         move, _ = self.select_move_and_policy(game_state)
+        self._release_finished_tree(before)
         return move
+
+    def _release_finished_tree(self, before: list[Any]) -> None:
+        """Free all but the branch that the next move can go on from.
+
+        ``before``: what the search just done could go on from. Its other
+        branches are of no use any more either.
+        """
+        finished = [*before, self._training_root, self._training_root_lite]
+        self._training_root = self._training_root_lite = None
+        if any(root is not None for root in finished):
+            tree_cleaner.add(finished, [self.last_root, self.last_root_lite])
 
     def select_move_and_policy(
         self,
@@ -778,7 +804,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         """
         num_players = infer_num_players(game_state)
         self._mp_num_players = num_players
-        begin_search(self.neural_net, game_state)
+        self._history_seconds = begin_search(self.neural_net, game_state)
         if num_players <= 2 or self.neural_net is None:
             return True
         use_hex_nn = (
@@ -903,7 +929,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         root.to_move_is_root = game_state.current_player == self.player_number
 
         board_type = game_state.board.type
-        end_time = time.monotonic() + time_limit
+        end_time = time.monotonic() + time_left(time_limit, self._history_seconds)
         cutoff = active_deadline()
         if cutoff is not None:
             end_time = min(end_time, cutoff)
@@ -2314,7 +2340,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         self._maybe_seed_root_priors(root, game_state)
         root.to_move_is_root = game_state.current_player == self.player_number
 
-        end_time = time.monotonic() + time_limit
+        end_time = time.monotonic() + time_left(time_limit, self._history_seconds)
         cutoff = active_deadline()
         if cutoff is not None:
             end_time = min(end_time, cutoff)

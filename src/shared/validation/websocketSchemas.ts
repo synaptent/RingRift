@@ -116,13 +116,16 @@ export type RematchResponsePayload = z.infer<typeof RematchResponsePayloadSchema
  */
 const BoardTypeSchema = z.enum(['square8', 'square19', 'hex8', 'hexagonal']);
 
+/** The largest value of the queue's database columns (a Prisma Int). */
+const MAX_DB_INT = 2_147_483_647;
+
 /**
  * Numeric range schema for matchmaking preferences.
  */
 const NumericRangeSchema = z
   .object({
-    min: z.number().int().nonnegative(),
-    max: z.number().int().nonnegative(),
+    min: z.number().int().nonnegative().max(MAX_DB_INT),
+    max: z.number().int().nonnegative().max(MAX_DB_INT),
   })
   .refine((data) => data.min <= data.max, {
     message: 'min must be less than or equal to max',

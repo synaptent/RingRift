@@ -55,6 +55,46 @@ describe('sandbox history playback alignment', () => {
     expect(views.map((v) => v?.currentPlayer)).toEqual([1, 1, 1, 1, 2, 2]);
   });
 
+  it('continues action numbers through repeated saves, including forced no-action phases', async () => {
+    const config = {
+      boardType: 'square8' as const,
+      numPlayers: 2,
+      playerKinds: ['human', 'human'] as Array<'human' | 'ai'>,
+    };
+    const start = () => new ClientSandboxEngine({ config, interactionHandler: handler });
+    const reload = (engine: ClientSandboxEngine) => {
+      const saved = JSON.parse(JSON.stringify(serializeGameState(engine.getGameState())));
+      const next = start();
+      next.initFromSerializedState(saved, ['human', 'human'], handler);
+      return next;
+    };
+
+    const first = start();
+    await first.handleHumanCellClick({ x: 3, y: 4 });
+    await first.handleHumanCellClick({ x: 3, y: 2 });
+    expect(first.getGameState().moveHistory.map((m) => m.moveNumber)).toEqual([1, 2, 3, 4]);
+
+    const second = reload(first);
+    await second.handleHumanCellClick({ x: 5, y: 5 });
+    await second.handleHumanCellClick({ x: 6, y: 6 });
+    const { moveHistory, history } = second.getGameState();
+    expect(moveHistory.slice(4).map((m) => m.type)).toEqual([
+      'place_ring',
+      'move_stack',
+      'no_line_action',
+      'no_territory_action',
+    ]);
+    expect(moveHistory.map((m) => m.moveNumber)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(history.slice(-4).map((entry) => entry.moveNumber)).toEqual([5, 6, 7, 8]);
+    expect(history.slice(-4).map((entry) => entry.action.moveNumber)).toEqual([5, 6, 7, 8]);
+
+    const third = reload(second);
+    await third.handleHumanCellClick({ x: 1, y: 2 });
+    expect(third.getGameState().moveHistory.map((m) => m.moveNumber)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9,
+    ]);
+  });
+
   it('steps through earlier moves of a loaded saved game', async () => {
     const config = {
       boardType: 'square8' as const,

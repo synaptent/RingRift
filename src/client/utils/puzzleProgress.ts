@@ -11,7 +11,7 @@ export const SOLVED_PUZZLES_STORAGE_KEY = 'ringrift_solved_puzzles_v1';
  * - hard: 6+ rings (13 puzzles, up to 10-ring chains)
  */
 export function getPuzzleDifficulty(score: number): PuzzleDifficulty {
-  if (score <= 3) return 'easy';
+  if (!Number.isFinite(score) || score <= 3) return 'easy';
   if (score <= 5) return 'medium';
   return 'hard';
 }
@@ -34,6 +34,7 @@ export function getDifficultyLabel(tier: PuzzleDifficulty): string {
  */
 export function getDailyPuzzleIndex(count: number, now: Date = new Date()): number {
   if (!Number.isSafeInteger(count) || count <= 0) return 0;
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) return 0;
   const key = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(
     now.getUTCDate()
   ).padStart(2, '0')}`;

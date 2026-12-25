@@ -128,7 +128,7 @@ def start_selfplay_via_http(node: NodeInfo, board_type: str, num_players: int, n
     }).encode()
 
     try:
-        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", **cluster_auth_headers()})
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", **cluster_auth_headers(url)})
         with urllib.request.urlopen(req, timeout=10) as resp:
             result = json.load(resp)
             if result.get("success"):

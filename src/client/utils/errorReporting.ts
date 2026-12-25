@@ -250,6 +250,15 @@ export function extractErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+/** No clear answer: the server may have acted on the request. */
+export function isUnconfirmed(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { code, response } = error as { code?: unknown; response?: { status?: unknown } };
+  // A gateway sends 502 or 504 when it gets no usable answer from the server.
+  if (response) return response.status === 502 || response.status === 504;
+  return code === 'ECONNABORTED' || code === 'ETIMEDOUT' || code === 'ERR_NETWORK';
+}
+
 export function setupGlobalErrorHandlers(): void {
   if (!ERROR_REPORTING_ENABLED) return;
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {

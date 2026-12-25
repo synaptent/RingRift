@@ -162,7 +162,7 @@ class WorkDistributor:
             timeout = aiohttp.ClientTimeout(total=10)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 url = f"{leader_url}/work/add"
-                async with session.post(url, headers=cluster_auth_headers(), json=payload) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json=payload) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         remote_id = data.get("work_id")

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from app.config.cluster_auth import cluster_auth_headers
 from app.config.coordination_defaults import (
     build_ssh_options as centralized_build_ssh_options,
     build_ssh_options_list as centralized_build_ssh_options_list,
@@ -523,9 +524,7 @@ async def trigger_remote_pull(
             "source_node_id": source_node_id,
             "files": files,
         }
-        headers = {}
-        if auth_token:
-            headers["Authorization"] = f"Bearer {auth_token}"
+        headers = cluster_auth_headers(url, auth_token or "")
 
         async with aiohttp.ClientSession() as session:
             async with session.post(

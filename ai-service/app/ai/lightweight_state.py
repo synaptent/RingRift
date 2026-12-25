@@ -317,27 +317,24 @@ class LightweightState:
 
         return undo
 
-    def make_capture(self, from_key: str, to_key: str, player: int) -> MoveUndo:
-        """Apply a capture move and return undo information."""
+    def make_capture(
+        self, from_key: str, target_key: str, to_key: str, player: int
+    ) -> MoveUndo:
+        """Apply one capture segment and return undo information.
+
+        The attacking stack goes to its landing space, and the top ring of the
+        target goes under it. Like ``make_move_stack`` this leaves out what the
+        path and the landing space do to markers. A capture that doesn't fit
+        the board raises ``ValueError``, as in the full rules: ignoring it
+        would score a capture like doing nothing.
+        """
+        attacker = self.stacks.get(from_key)
+        target = self.stacks.get(target_key)
+        if attacker is None or target is None or to_key in self.stacks:
+            raise ValueError(
+                f"Capture {from_key!r} over {target_key!r} to {to_key!r} does not fit the board"
+            )
         undo = MoveUndo()
-
-        if from_key not in self.stacks or to_key not in self.stacks:
-            return undo  # Invalid move
-
-        from_stack = self.stacks[from_key]
-        to_stack = self.stacks[to_key]
-
-        # Save original states
-        undo.modified_stacks[from_key] = LightweightStack(
-            position_key=from_key,
-            rings=list(from_stack.rings),
-            controlling_player=from_stack.controlling_player,
-        )
-        undo.modified_stacks[to_key] = LightweightStack(
-            position_key=to_key,
-            rings=list(to_stack.rings),
-            controlling_player=to_stack.controlling_player,
-        )
 
         # Leave marker at from position
         if from_key not in self.markers:
@@ -347,14 +344,28 @@ class LightweightState:
             )
             undo.added_marker_keys.append(from_key)
 
-        # Capture: from_stack lands on to_stack and takes control
-        to_stack.rings.extend(from_stack.rings)
-        to_stack.controlling_player = from_stack.controlling_player
+        # The target loses its top ring. A stack of one ring disappears.
+        captured = target.rings[-1]
+        if len(target.rings) == 1:
+            undo.removed_stacks[target_key] = target
+            del self.stacks[target_key]
+        else:
+            undo.modified_stacks[target_key] = target
+            self.stacks[target_key] = LightweightStack(
+                position_key=target_key,
+                rings=target.rings[:-1],
+                controlling_player=target.rings[-2],
+            )
 
-        # Remove from_stack
+        # The attacker lands with the captured ring at its bottom
+        undo.removed_stacks[from_key] = attacker
         del self.stacks[from_key]
-        undo.removed_stacks[from_key] = undo.modified_stacks[from_key]
-        del undo.modified_stacks[from_key]
+        self.stacks[to_key] = LightweightStack(
+            position_key=to_key,
+            rings=[captured, *attacker.rings],
+            controlling_player=attacker.controlling_player,
+        )
+        undo.added_stack_keys.append(to_key)
 
         return undo
 

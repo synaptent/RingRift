@@ -48,6 +48,14 @@ async function sendViaSES(options: EmailOptions): Promise<boolean> {
   const fromAddress = config.email.from || 'noreply@ringrift.ai';
 
   try {
+    if (config.email.limits) {
+      const limitReached = await reserveEmailSend(options, config.email.limits);
+      if (limitReached) {
+        logger.error('Email not sent: sending limit reached', { limit: limitReached });
+        return false;
+      }
+    }
+
     const command = new SendEmailCommand({
       Source: fromAddress,
       Destination: {
@@ -208,13 +216,15 @@ export const sendEmail = async (options: EmailOptions): Promise<boolean> => {
     return false;
   }
 
+  const normalizedOptions: EmailOptions = { ...options, to: options.to.trim() };
+
   switch (provider) {
     case 'resend':
-      return sendViaResend(options);
+      return sendViaResend(normalizedOptions);
     case 'ses':
-      return sendViaSES(options);
+      return sendViaSES(normalizedOptions);
     case 'mock':
-      return sendViaMock(options);
+      return sendViaMock(normalizedOptions);
     default:
       logger.error('Unsupported email provider');
       return false;
