@@ -31,12 +31,45 @@ import {
 import { games as controls } from '../tests/utils/differentialRecords';
 import { digest } from '../tests/utils/pythonBoardDigest';
 
-type Trace = (typeof controls)[number] & { turnProtocol?: 'explicit-v2'; fingerprints?: string[] };
+type Trace = (typeof controls)[number] & {
+  turnProtocol?: 'explicit-v2';
+  fingerprints?: string[];
+  stillOpen?: boolean;
+};
 const key = (game: Trace) => [game.board, game.players, game.seed].join('/');
+
+/**
+ * Four pinned recordings stop as soon as one player alone has rings, with that
+ * player as the winner. By RR-CANON-R172 this player first has to be the only
+ * one who can place, move or capture for three rounds in a row. So the game is
+ * still open there, and another player can still win it on territory.
+ */
+const STILL_OPEN: Record<string, string> = {
+  'hex8/3/3000': 'player 2 could capture in the last round before losing its rings',
+  'hexagonal/3/3000': 'player 3 has been alone for two rounds, the third is still to be played',
+  'hexagonal/4/4000': 'player 3 could still move on the last turn before losing its rings',
+  'square19/4/4000': 'player 4 could still move on the last turn before losing its rings',
+};
+function byCurrentRule(game: Trace): Trace {
+  if (!STILL_OPEN[key(game)]) return game;
+  const [, , status, winner, position] = game.states[game.states.length - 1];
+  assert(status === 'completed' && winner !== null, 'Expected the older ending of ' + key(game));
+  return {
+    ...game,
+    stillOpen: true,
+    states: [...game.states.slice(0, -1), [winner, 'ring_placement', 'active', null, position]],
+  };
+}
 function cohort(args: string[]): { traces: Trace[]; input_sha256?: string } {
   if (!args.length) {
     assert.equal(controls.length, 12);
-    return { traces: controls };
+    const traces = controls.map(byCurrentRule);
+    assert.deepEqual(
+      traces.filter((t) => t.stillOpen).map(key),
+      Object.keys(STILL_OPEN),
+      'Wrong open games'
+    );
+    return { traces };
   }
   assert(
     args.length === 2 &&
@@ -145,7 +178,9 @@ async function verify(trace: Trace, audit?: HostAudit) {
   const numPlayers = trace.players;
   const length = trace.moves.length;
   assert(
-    length > 0 && trace.states.length === length && trace.states[length - 1][2] === 'completed',
+    length > 0 &&
+      trace.states.length === length &&
+      trace.states[length - 1][2] === (trace.stillOpen ? 'active' : 'completed'),
     'Incomplete trace'
   );
   const players: Player[] = Array.from({ length: numPlayers }, (_, i) => ({
@@ -191,7 +226,7 @@ async function verify(trace: Trace, audit?: HostAudit) {
       dbPath: 'fixture',
       gameId,
       totalMoves: length,
-      completed: true,
+      completed: !trace.stillOpen,
       winner: trace.states[length - 1][3],
       moves,
       rows: trace.moves.map((m, i) => ({
@@ -229,6 +264,10 @@ async function verify(trace: Trace, audit?: HostAudit) {
     if (audit) host.observe(trace, audit);
     const result = await host.recoverMoves(moves);
     check(host.getGameState(), trace, length - 1, 'server recovery');
+    if (trace.stillOpen) {
+      assert(!reason && !result, 'Open game has a result');
+      return 'still_open';
+    }
     assert(reason && result?.reason === reason, 'Terminal reason differs between readers');
     return reason;
   } finally {
@@ -271,6 +310,7 @@ async function main() {
       audit,
       games: traces.length,
       passed: traces.length - failures.length,
+      stillOpen: traces.filter((t) => t.stillOpen).map(key),
       verifiedActions: actions,
       failures,
     }) + '\n'
