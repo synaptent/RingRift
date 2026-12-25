@@ -14,6 +14,8 @@ on:
       - 'scripts/validate-deployment-config.ts'
       - 'monitoring/**'
       - 'scripts/validate-monitoring-configs.sh'
+      - 'scripts/run-db-backup-restore-drill.ts'
+      - 'prisma/**'
   pull_request:
     paths:
       - 'docker-compose*.yml'
@@ -23,6 +25,8 @@ on:
       - 'scripts/validate-deployment-config.ts'
       - 'monitoring/**'
       - 'scripts/validate-monitoring-configs.sh'
+      - 'scripts/run-db-backup-restore-drill.ts'
+      - 'prisma/**'
   # Lets a GitHub merge queue run this check on the combined result.
   merge_group:
 
@@ -203,6 +207,51 @@ jobs:
           fi
 
           echo "✅ Common configuration checks completed"
+
+  # Runs the whole drill on an empty database that exists only in this job.
+  backup-restore-drill:
+    name: Backup and Restore Drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The pull request has already run it; the merge queue does not wait for it.
+    if: github.event_name != 'merge_group'
+    env:
+      DATABASE_URL: postgresql://ringrift:password@localhost:5432/ringrift
+      DATABASE_URL_RESTORE: postgresql://ringrift:password@localhost:5432/ringrift_restore_drill
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node toolchain
+        uses: ./.github/actions/setup-node
+        with:
+          node-version: '22'
+          run-prisma-generate: 'true'
+
+      - name: Start an empty database
+        run: |
+          docker compose up -d postgres
+          timeout 60 bash -c 'until docker compose exec -T postgres pg_isready -h localhost -U ringrift; do sleep 1; done'
+          npx prisma migrate deploy
+
+      - name: Run the drill
+        run: TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/run-db-backup-restore-drill.ts --env ci
+
+      - name: Check that the tables were restored
+        run: |
+          tables() {
+            docker compose exec -T postgres psql -U ringrift -d "$1" -At -v ON_ERROR_STOP=1 \
+              -c "select table_name from information_schema.tables where table_schema = 'public' order by 1"
+          }
+          tables ringrift | tee source.txt
+          tables ringrift_restore_drill > restored.txt
+          grep -qx users source.txt
+          diff source.txt restored.txt
+
+      - name: Show the report
+        if: always()
+        run: cat results/ops/db_backup_restore.ci.*.json
 
   # Optional: Build test to ensure Docker images can be built
   build-test:

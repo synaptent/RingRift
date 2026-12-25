@@ -22,6 +22,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
 import { PrismaClient } from '@prisma/client';
+import { PrismaPg } from '@prisma/adapter-pg';
 
 export interface ShellCheckResult {
   exitCode: number | null;
@@ -182,7 +183,7 @@ BACKUP_FILE_NAME="${backupFileName}"
 BACKUP_CONTAINER_PATH="/backups/${backupFileName}"
 
 echo "[db-backup-restore] Taking logical backup into \${BACKUP_CONTAINER_PATH}..."
-"\${COMPOSE_CMD}" exec postgres \\
+\${COMPOSE_CMD} exec -T postgres \\
   pg_dump -U ringrift -d ringrift \\
   -f "\${BACKUP_CONTAINER_PATH}"
 
@@ -232,11 +233,11 @@ BACKUP_HOST_PATH="${backupHostPath}"
 
 echo "[db-backup-restore] Creating restore database \${RESTORE_DB} (if needed)..."
 # createdb will fail if the DB already exists; allow callers to manage cleanup/name
-"\${COMPOSE_CMD}" exec postgres \\
+\${COMPOSE_CMD} exec -T postgres \\
   createdb -U ringrift "\${RESTORE_DB}" || true
 
 echo "[db-backup-restore] Restoring from \${BACKUP_HOST_PATH} into \${RESTORE_DB}..."
-"\${COMPOSE_CMD}" exec -T postgres \\
+\${COMPOSE_CMD} exec -T postgres \\
   psql -U ringrift -d "\${RESTORE_DB}" < "\${BACKUP_HOST_PATH}"
 `;
 
@@ -261,11 +262,12 @@ export async function runRestoreSmokeTest(
   }
 
   let prisma: PrismaClient | null = null;
-  const previousDatabaseUrl = process.env.DATABASE_URL;
 
   try {
-    process.env.DATABASE_URL = restoreDatabaseUrl;
-    prisma = new PrismaClient();
+    // Prisma 7 needs a driver adapter, as in src/server/database/connection.ts.
+    prisma = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: restoreDatabaseUrl }),
+    });
 
     await prisma.$connect();
     // Lightweight health query; aligns with checkDatabaseHealth in connection.ts.
@@ -281,11 +283,6 @@ export async function runRestoreSmokeTest(
   } finally {
     if (prisma) {
       await prisma.$disconnect().catch(() => undefined);
-    }
-    if (previousDatabaseUrl === undefined) {
-      delete process.env.DATABASE_URL;
-    } else {
-      process.env.DATABASE_URL = previousDatabaseUrl;
     }
   }
 }
