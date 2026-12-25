@@ -9,6 +9,7 @@ import errno
 import fcntl
 import hashlib
 import os
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -1730,22 +1731,19 @@ def test_resilient_transfer_ssh_fallbacks_fetch_below_home(remote_home, tmp_path
 
 @pytest.fixture(scope="module")
 def sample_played_game():
-    """One real 20-move game so GameReplayDB, completeness check, and merge_pulled run without mocks."""
+    """A game played to its end, as only a whole game passes the replay check. So all of merge_pulled runs."""
     from app.game_engine import GameEngine
-    from app.models import BoardType
+    from app.models import BoardType, GameStatus
     from app.training.initial_state import create_initial_state
+    from app.training.search_policy import policy_moves
 
+    rng = random.Random(1)
     initial = state = create_initial_state(BoardType.HEX8, num_players=2)
-    moves, states = [], [initial]
-    for _ in range(20):
-        legal = GameEngine.get_valid_moves(state, state.current_player)
-        move = legal[0] if legal else GameEngine.synthesize_bookkeeping_move(
-            GameEngine.get_phase_requirement(state, state.current_player), state
-        )
-        moves.append(move)
-        state = GameEngine.apply_move(state, move)
-        states.append(state)
-    return moves, states
+    moves = []
+    while state.game_status == GameStatus.ACTIVE:
+        moves.append(rng.choice(policy_moves(state)))
+        state = GameEngine.apply_move(state, moves[-1])
+    return moves, (initial, state)
 
 
 def _write_replay_db(path: Path, sample_played_game, games: dict[str, str]) -> Path:
