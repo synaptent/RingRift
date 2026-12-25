@@ -241,3 +241,17 @@ async def test_the_web_calls_give_the_reason(handle, mode, status):
     assert response.status == status, response.text
     assert handler._start_local_job.called is (status == 200)
     assert ("'maxn' is refused" in response.text) is (status == 400)
+
+
+@pytest.mark.asyncio
+async def test_a_second_training_leaves_the_model_of_the_first_alone(spawner, tmp_path):
+    (tmp_path / "data" / "training").mkdir(parents=True)
+    (tmp_path / "data" / "training" / "hex8_2p.npz").write_bytes(b"data")
+    with patch.object(spawner, "_spawn_and_track_job", return_value=(SimpleNamespace(), MagicMock())) as start:
+        for _ in range(2):
+            assert await spawner._start_training_job("job-1", JobType.TRAINING, "hex8", 2)
+
+    commands = [call.kwargs["cmd"] for call in start.call_args_list]
+    paths = [command[command.index("--save-path") + 1] for command in commands]
+    assert len(set(paths)) == 2
+    assert all(path.startswith("models/candidate_hex8_2p_job-job-1-") for path in paths)

@@ -11,6 +11,7 @@ import pytest
 
 from app.errors import NetworkRequiredError
 from app.models import GameStatus
+from app.training.pfsp_opponent_selector import PFSPOpponentSelector
 from app.training.selfplay_config import EngineMode, SelfplayConfig
 from app.training.selfplay_runner import (
     GameResult,
@@ -20,6 +21,7 @@ from app.training.selfplay_runner import (
     SelfplayRunner,
     run_selfplay,
 )
+from app.utils.program_version import program_version
 
 
 class _StubRunner(SelfplayRunner):
@@ -109,6 +111,40 @@ class TestSelfplayRunnerRegressions:
             runner.run_game(0)
 
         runner.record_pfsp_result.assert_called_once_with("cur_model", "opp_model", True, False)
+
+    def test_only_a_loaded_opponent_is_named_and_counted(self):
+        cfg = SelfplayConfig(board_type="square8", num_players=2, num_games=1, record_db=None)
+        runner = HeuristicSelfplayRunner(cfg)
+        runner._pfsp_enabled = True
+        runner._pfsp_selector = PFSPOpponentSelector()
+        runner._pfsp_selector.register_model("earlier", "square8_2p")
+
+        fake_state = SimpleNamespace(
+            game_status=GameStatus.COMPLETED,
+            current_player=1,
+            winner=1,
+        )
+        with patch("app.training.initial_state.create_initial_state", return_value=fake_state):
+            result = runner.run_game(0)
+            assert result.metadata["pfsp_opponent"] is None
+            assert result.metadata["engine"] == "heuristic"
+            assert not runner._pfsp_selector._matchups
+
+            runner._loaded_opponents.add("earlier")
+            result = runner.run_game(1)
+            assert result.metadata["pfsp_opponent"] == "earlier"
+            assert [r.total_games for r in runner._pfsp_selector._matchups.values()] == [1]
+
+    def test_start_says_that_no_opponent_is_loaded(self, caplog):
+        cfg = SelfplayConfig(board_type="square8", num_players=2, num_games=1, record_db=None)
+        runner = _StubRunner(cfg)
+        with (
+            caplog.at_level("INFO", logger="app.training.selfplay_runner"),
+            patch("app.training.pfsp_opponent_selector.wire_pfsp_events"),
+            patch("app.training.pfsp_opponent_selector.bootstrap_pfsp_opponents"),
+        ):
+            runner._init_pfsp()
+        assert caplog.text.count("No opponent network is loaded") == 1
 
     def test_gumbel_pfsp_records_player1_win_and_preserves_gpu_tree_on_reinit(self):
         cfg = SelfplayConfig(board_type="square8", num_players=2, num_games=1, record_db=None)
@@ -226,6 +262,18 @@ class TestSelfplayRunnerRegressions:
 
         fake_manifest.register_game.assert_called_once()
         assert fake_manifest.register_game.call_args.kwargs["engine_mode"] == EngineMode.HEURISTIC.value
+
+    def test_a_stored_game_names_the_version_that_made_it(self, tmp_path):
+        runner = _StubRunner(SelfplayConfig(board_type="square8", num_players=2, record_db=str(tmp_path / "games.db")))
+        runner._db = MagicMock()
+        runner._register_game_location = MagicMock()
+        result = runner.run_game(0)
+        result.metadata = {"engine": "made-up"}
+        result.initial_state = result.final_state = SimpleNamespace()
+        result.move_objects = [SimpleNamespace()]
+        runner._save_game_to_db(result)
+        stored = runner._db.store_game.call_args.kwargs["metadata"]
+        assert stored == {"engine": "made-up", **program_version()}
 
     def test_nan_and_negative_feedback_events_do_not_corrupt_rate_or_temperature(self):
         cfg = SelfplayConfig(board_type="square8", num_players=2, num_games=10, record_db=None)

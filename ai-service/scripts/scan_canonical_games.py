@@ -19,11 +19,16 @@ Usage:
         --target-dir /Volumes/RingRift-Data/canonical_games \
         --skip-ts-parity
 
-    # Dry run (preview without migrating)
+    # Dry run (preview without migrating, and without the replay check)
     PYTHONPATH=. python scripts/scan_canonical_games.py \
         --source-dirs /Volumes/RingRift-Data/cluster_games \
         --target-dir /Volumes/RingRift-Data/canonical_games \
         --dry-run
+
+A game is migrated only if it also passes the replay check, with or without TS parity. 1,000
+games take from 1 minute (square8, 2 players) to about half an hour (hexagonal). A database
+that was scanned to its end isn't looked at again with the same state file. After an error it
+is, but then only the games without a result are.
 
 December 28, 2025: Initial implementation for recovering canonical games.
 """
@@ -36,10 +41,18 @@ import logging
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.coordination.canonical_replay_check import CHECK_FAILED, NO_LIMIT, CheckedGames, ReplayRound
+from app.coordination.canonical_schema import LostMovesError, ensure_canonical_schema
+from app.coordination.pulled_databases import _copy_new_games
+from app.utils.sqlite_utils import connect_safe
 
 logging.basicConfig(
     level=logging.INFO,
@@ -120,6 +133,7 @@ class ScanSummary:
     candidates_passed_ts_parity: int = 0
     candidates_failed_ts_parity: int = 0
     candidates_ts_error: int = 0
+    games_failed_replay: int = 0
     games_migrated: int = 0
     games_already_in_target: int = 0
     errors: int = 0
@@ -204,9 +218,8 @@ def has_games_tables(db_path: Path) -> bool:
 # =============================================================================
 
 def inventory_games(db_path: Path, state: ScanState) -> Iterator[GameInfo]:
-    """Get all games with basic metadata from a database."""
-    try:
-        conn = sqlite3.connect(db_path)
+    """Get all games with basic metadata from a database. Raises an error if it can't be read."""
+    with closing(sqlite3.connect(db_path)) as conn:
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
 
@@ -242,8 +255,9 @@ def inventory_games(db_path: Path, state: ScanState) -> Iterator[GameInfo]:
             if has_total_moves:
                 total_moves = row["total_moves"] or 0
             else:
-                cursor.execute("SELECT COUNT(*) FROM game_moves WHERE game_id = ?", (game_id,))
-                total_moves = cursor.fetchone()[0]
+                # Not with cursor, as that would end the loop
+                query = "SELECT COUNT(*) FROM game_moves WHERE game_id = ?"
+                total_moves = conn.execute(query, (game_id,)).fetchone()[0]
 
             yield GameInfo(
                 game_id=game_id,
@@ -254,11 +268,6 @@ def inventory_games(db_path: Path, state: ScanState) -> Iterator[GameInfo]:
                 parity_status=row["parity_status"] if has_parity else None,
                 source_db=db_path,
             )
-
-        conn.close()
-
-    except Exception as e:
-        logger.error(f"Error inventorying {db_path}: {e}")
 
 
 # =============================================================================
@@ -385,122 +394,33 @@ def get_existing_game_ids(db_path: Path) -> set[str]:
         return set()
 
 
-def ensure_target_schema(db_path: Path) -> None:
-    """Ensure target database has proper schema."""
+def open_target(db_path: Path) -> ReplayRound:
+    """Make or update a canonical database, and return its replay check. Raises an error if it is damaged."""
     from app.db.game_replay import GameReplayDB
 
-    # Creating a GameReplayDB instance will ensure schema exists
-    db = GameReplayDB(str(db_path))
-    # Just accessing ensures initialization
-    del db
+    if db_path.exists():
+        ensure_canonical_schema(db_path)  # Refuses a damaged one before anything is changed
+    GameReplayDB(str(db_path)).close()  # Adds parity_status, which the training sources are chosen by
+    ensure_canonical_schema(db_path)
+    return ReplayRound(db_path, NO_LIMIT)
 
 
-def migrate_game(
-    source_db_path: Path,
-    target_db_path: Path,
-    game_id: str,
-    dry_run: bool = False,
-) -> bool:
+def migrate_games(source_db: Path, game_ids: list[str], replay: ReplayRound) -> CheckedGames:
+    """Copy the games that pass the replay check into the canonical database of that check.
+
+    Raises an error if the source or the target can't be used.
     """
-    Copy a game and its moves from source to target database.
-
-    Returns True if migration was successful.
-    """
-    if dry_run:
-        return True
-
-    try:
-        source_conn = sqlite3.connect(source_db_path)
-        source_conn.row_factory = sqlite3.Row
-
-        # Ensure target exists with proper schema
-        ensure_target_schema(target_db_path)
-
-        target_conn = sqlite3.connect(target_db_path)
-
-        # Get games columns from source
-        cursor = source_conn.cursor()
-        cursor.execute("PRAGMA table_info(games)")
-        source_columns = [row[1] for row in cursor.fetchall()]
-
-        # Get games columns from target
-        target_cursor = target_conn.cursor()
-        target_cursor.execute("PRAGMA table_info(games)")
-        target_columns = {row[1] for row in target_cursor.fetchall()}
-
-        # Find common columns
-        common_columns = [c for c in source_columns if c in target_columns]
-
-        # Copy games row
-        columns_str = ", ".join(common_columns)
-        placeholders = ", ".join(["?" for _ in common_columns])
-
-        cursor.execute(f"SELECT {columns_str} FROM games WHERE game_id = ?", (game_id,))
-        game_row = cursor.fetchone()
-
-        if game_row:
-            # Insert with parity_status = 'passed'
-            values = list(game_row)
-
-            # Update parity_status if it's in the columns
-            if "parity_status" in common_columns:
-                idx = common_columns.index("parity_status")
-                values[idx] = "passed"
-
-            target_cursor.execute(
-                f"INSERT OR REPLACE INTO games ({columns_str}) VALUES ({placeholders})",
-                values
-            )
-
-        # Copy game_moves rows
-        cursor.execute("PRAGMA table_info(game_moves)")
-        move_columns = [row[1] for row in cursor.fetchall()]
-
-        target_cursor.execute("PRAGMA table_info(game_moves)")
-        target_move_columns = {row[1] for row in target_cursor.fetchall()}
-
-        common_move_columns = [c for c in move_columns if c in target_move_columns]
-        move_columns_str = ", ".join(common_move_columns)
-        move_placeholders = ", ".join(["?" for _ in common_move_columns])
-
-        cursor.execute(f"SELECT {move_columns_str} FROM game_moves WHERE game_id = ?", (game_id,))
-        move_rows = cursor.fetchall()
-
-        for move_row in move_rows:
-            target_cursor.execute(
-                f"INSERT OR REPLACE INTO game_moves ({move_columns_str}) VALUES ({move_placeholders})",
-                list(move_row)
-            )
-
-        # Copy game_initial_state if exists
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='game_initial_state'")
-        if cursor.fetchone():
-            cursor.execute("SELECT * FROM game_initial_state WHERE game_id = ?", (game_id,))
-            initial_state_row = cursor.fetchone()
-            if initial_state_row:
-                target_cursor.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='game_initial_state'"
-                )
-                if target_cursor.fetchone():
-                    # Get columns
-                    cursor.execute("PRAGMA table_info(game_initial_state)")
-                    init_columns = [row[1] for row in cursor.fetchall()]
-                    init_columns_str = ", ".join(init_columns)
-                    init_placeholders = ", ".join(["?" for _ in init_columns])
-                    target_cursor.execute(
-                        f"INSERT OR REPLACE INTO game_initial_state ({init_columns_str}) VALUES ({init_placeholders})",
-                        list(initial_state_row)
-                    )
-
-        target_conn.commit()
-        source_conn.close()
-        target_conn.close()
-
-        return True
-
-    except Exception as e:
-        logger.error(f"Error migrating game {game_id}: {e}")
-        return False
+    checked = replay.check(source_db, game_ids)
+    _copy_new_games(source_db, replay.canonical_db, checked.passed)
+    with connect_safe(replay.canonical_db, row_factory=None) as conn:
+        marked = "SELECT 1 FROM games WHERE game_id = ? AND replay_filter_version IS NOT NULL"
+        copied = {game_id for game_id in checked.passed if conn.execute(marked, (game_id,)).fetchone()}
+        conn.executemany("UPDATE games SET parity_status = 'passed' WHERE game_id = ?", [(i,) for i in copied])
+        conn.commit()
+    for game_id in checked.passed.keys() - copied:
+        logger.error(f"Error migrating game {game_id} from {source_db}: it couldn't be copied completely")
+    checked.passed = {game_id: mark for game_id, mark in checked.passed.items() if game_id in copied}
+    return checked
 
 
 # =============================================================================
@@ -532,32 +452,42 @@ def run_scanner(config: ScanConfig) -> ScanSummary:
             target_cache[target_path] = get_existing_game_ids(target_path)
         return target_cache[target_path]
 
+    # One replay check per target DB
+    replays: dict[Path, ReplayRound] = {}
+
     # Process each source database
     games_processed = 0
+    saved_at = 0
 
     for db_idx, db_path in enumerate(remaining_dbs):
         logger.info(f"[{db_idx + 1}/{len(remaining_dbs)}] Processing {db_path.name}...")
 
         # Collect games from this DB
         games_in_db = []
-        for game_info in inventory_games(db_path, state):
-            summary.total_games_inventoried += 1
+        failed_to_migrate = False
+        try:
+            for game_info in inventory_games(db_path, state):
+                summary.total_games_inventoried += 1
 
-            # Skip games without moves
-            if game_info.total_moves < 1:
-                continue
-            summary.games_with_moves += 1
+                # Skip games without moves
+                if game_info.total_moves < 1:
+                    continue
+                summary.games_with_moves += 1
 
-            # Skip already quarantined games
-            if game_info.parity_status == "non_canonical_history":
-                continue
+                # Skip already quarantined games
+                if game_info.parity_status == "non_canonical_history":
+                    continue
 
-            # Skip already passed games (they're canonical)
-            if game_info.parity_status == "passed":
-                summary.games_already_canonical += 1
-                continue
+                # Skip already passed games (they're canonical)
+                if game_info.parity_status == "passed":
+                    summary.games_already_canonical += 1
+                    continue
 
-            games_in_db.append(game_info)
+                games_in_db.append(game_info)
+        except sqlite3.Error as e:
+            logger.error(f"Error inventorying {db_path}: {e}")
+            summary.errors += 1
+            failed_to_migrate = True
 
         logger.info(f"  Found {len(games_in_db)} candidate games")
 
@@ -565,6 +495,7 @@ def run_scanner(config: ScanConfig) -> ScanSummary:
         for batch_start in range(0, len(games_in_db), config.batch_size):
             batch = games_in_db[batch_start:batch_start + config.batch_size]
 
+            to_migrate: dict[Path, list[GameInfo]] = {}
             for game_info in batch:
                 games_processed += 1
 
@@ -582,8 +513,9 @@ def run_scanner(config: ScanConfig) -> ScanSummary:
                     continue
 
                 if result.status == "error":
+                    logger.error(f"Error validating game {game_info.game_id} from {db_path}: {result.reason}")
                     summary.errors += 1
-                    state.validated_games[game_info.game_id] = result.status
+                    failed_to_migrate = True
                     continue
 
                 summary.candidates_fast_validated += 1
@@ -593,8 +525,9 @@ def run_scanner(config: ScanConfig) -> ScanSummary:
                     result = full_validate_game(game_info.source_db, game_info.game_id)
 
                     if result.status == "error":
+                        logger.error(f"Error in the TS check of {game_info.game_id} from {db_path}: {result.reason}")
                         summary.candidates_ts_error += 1
-                        state.validated_games[game_info.game_id] = result.status
+                        failed_to_migrate = True
                         continue
 
                     if result.status == "parity_failed":
@@ -626,37 +559,54 @@ def run_scanner(config: ScanConfig) -> ScanSummary:
                         state.validated_games[game_info.game_id] = "already_migrated"
                         continue
 
-                    # Migrate
-                    if migrate_game(
-                        game_info.source_db,
-                        target_path,
-                        game_info.game_id,
-                        dry_run=config.dry_run,
-                    ):
-                        summary.games_migrated += 1
-                        state.migrated_count += 1
+                    to_migrate.setdefault(target_path, []).append(game_info)
 
-                        # Track per-config
-                        config_key = f"{game_info.board_type}_{game_info.num_players}p"
-                        summary.configs_updated[config_key] = summary.configs_updated.get(config_key, 0) + 1
+            for target_path, games in to_migrate.items():
+                ids = [game.game_id for game in games]
+                if not config.dry_run:
+                    try:
+                        if target_path not in replays:
+                            replays[target_path] = open_target(target_path)
+                        checked = migrate_games(db_path, ids, replays[target_path])
+                    except (sqlite3.Error, LostMovesError, OSError) as e:
+                        logger.error(f"Error migrating {len(ids)} games from {db_path} to {target_path}: {e}")
+                        summary.errors += len(ids)
+                        failed_to_migrate = True
+                        continue
+                    # Not noted in the state, as another database may have a better record
+                    summary.games_failed_replay += len(checked.failed)
+                    not_copied = len(ids) - len(checked.failed) - len(checked.passed)
+                    summary.errors += not_copied
+                    if not_copied or CHECK_FAILED in checked.failed.values():
+                        failed_to_migrate = True
+                    ids = list(checked.passed)
 
-                        # Update cache
-                        target_ids.add(game_info.game_id)
+                summary.games_migrated += len(ids)
+                state.migrated_count += len(ids)
+                if ids:
+                    config_key = f"{games[0].board_type}_{games[0].num_players}p"
+                    summary.configs_updated[config_key] = summary.configs_updated.get(config_key, 0) + len(ids)
+                get_target_ids(target_path).update(ids)
+                state.validated_games.update(dict.fromkeys(ids, "canonical"))
 
-                    state.validated_games[game_info.game_id] = "canonical"
+            # Checkpoint periodically
+            if not config.dry_run and games_processed - saved_at >= config.checkpoint_interval:
+                saved_at = games_processed
+                save_state(state, config.state_file)
+                logger.info(f"  Checkpoint: {games_processed} games processed, {summary.games_migrated} migrated")
 
-                # Checkpoint periodically
-                if games_processed % config.checkpoint_interval == 0:
-                    save_state(state, config.state_file)
-                    logger.info(f"  Checkpoint: {games_processed} games processed, {summary.games_migrated} migrated")
+        if failed_to_migrate:
+            continue  # So that the next run looks at it again
 
         # Mark DB as scanned
         state.scanned_dbs.append(str(db_path))
-        save_state(state, config.state_file)
+        if not config.dry_run:
+            save_state(state, config.state_file)
 
-    # Final state save
+    # Final state save. Not after a dry run, or the real one would find nothing left to do
     state.error_count = summary.errors
-    save_state(state, config.state_file)
+    if not config.dry_run:
+        save_state(state, config.state_file)
 
     return summary
 
@@ -684,6 +634,7 @@ def print_summary(summary: ScanSummary, config: ScanConfig) -> None:
         print(f"  - Errors: {summary.candidates_ts_error}")
 
     print(f"\nMigration:")
+    print(f"  - Failed the replay check: {summary.games_failed_replay}")
     print(f"  - Games migrated: {summary.games_migrated}")
     print(f"  - Already in target: {summary.games_already_in_target}")
     print(f"  - Errors: {summary.errors}")
@@ -694,7 +645,7 @@ def print_summary(summary: ScanSummary, config: ScanConfig) -> None:
             print(f"  - {config_key}: +{count} games")
 
     if config.dry_run:
-        print(f"\n[DRY RUN - no games were actually migrated]")
+        print(f"\n[DRY RUN - no games were actually migrated, and none was replayed]")
 
     print("=" * 60)
 
@@ -789,7 +740,8 @@ def main():
     print_summary(summary, config)
 
     logger.info(f"Completed in {elapsed:.1f}s")
-    logger.info(f"State saved to {config.state_file}")
+    if not config.dry_run:
+        logger.info(f"State saved to {config.state_file}")
 
 
 if __name__ == "__main__":

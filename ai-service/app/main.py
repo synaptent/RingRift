@@ -261,6 +261,12 @@ async def lifespan(app: FastAPI):
         try:
             daemon_manager = get_daemon_manager()
 
+            # With a daemon profile (18.3), hand out waiting events only once all receivers are ready
+            from app.coordination.daemon_manager import DAEMON_PROFILES
+            if os.environ.get("RINGRIFT_NODE_ROLE", "") in DAEMON_PROFILES:
+                from app.coordination.event_queue_reading import hold_waiting_events
+                hold_waiting_events("Startup")
+
             # 18.1: Always start EVENT_ROUTER - required for all event-driven daemons
             try:
                 await daemon_manager.start(DaemonType.EVENT_ROUTER)
@@ -284,7 +290,6 @@ async def lifespan(app: FastAPI):
             if node_role:
                 try:
                     from app.config.training_autostart import without_training_programs
-                    from app.coordination.daemon_manager import DAEMON_PROFILES
                     if node_role in DAEMON_PROFILES:
                         results = await daemon_manager.start_all(
                             without_training_programs(DAEMON_PROFILES[node_role], "The AI service")

@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from app.utils.candidate_names import new_candidate_name
+
 if TYPE_CHECKING:
     from app.coordination.training_trigger_types import (
         ArchitectureSpec,
@@ -347,7 +349,7 @@ class TrainingExecutor:
 
             # Build training command
             npz_path = state.npz_path or f"data/training/{config_key}.npz"
-            model_filename = f"candidate_{config_key}_{arch.name}.pth"
+            model_filename = new_candidate_name(config_key, arch.name)
             model_path = str(self._base_dir / "models" / model_filename)
 
             cmd = self._build_training_command(

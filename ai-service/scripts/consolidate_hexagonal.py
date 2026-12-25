@@ -4,10 +4,28 @@
 December 2025: One-time script to fix empty canonical hexagonal databases.
 The data exists in jsonl_converted_* and *_reimport.db files but was never
 consolidated.
+
+It refuses to write to a canonical database, as it doesn't run the replay check. So it
+does nothing any more, and is only kept to show what was done. The consolidation daemons
+and scripts/consolidate_selfplay.py run the check.
 """
 import shutil
 import sqlite3
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.coordination.canonical_schema import is_canonical
+
+
+def refuse_canonical(db_path: str) -> None:
+    """Stop the program if it would write to a canonical database."""
+    if is_canonical(db_path):
+        sys.exit(
+            f"{db_path} is a canonical database. Games only get in there through the replay check, "
+            "which this program doesn't run. Use scripts/consolidate_selfplay.py or the consolidation daemons"
+        )
 
 
 def get_table_columns(cursor, table_name: str) -> list[str]:
@@ -29,6 +47,8 @@ def consolidate_to_canonical(source_dbs: list[str], canonical_db: str) -> int:
     Returns:
         Number of games imported
     """
+    refuse_canonical(canonical_db)
+
     # Defaults for missing required columns
     DEFAULTS = {
         "total_turns": 0,
@@ -153,6 +173,7 @@ def ensure_canonical_exists(canonical_path: str, template_db: str = None) -> boo
 
     If it doesn't exist, create it from a template or with minimal schema.
     """
+    refuse_canonical(canonical_path)
     if Path(canonical_path).exists():
         return True
 
