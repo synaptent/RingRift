@@ -606,7 +606,7 @@ def load_weights_from_profile(
 
 
 class MissingPlayerError(RuntimeError):
-    """The player that the engine mode promises is missing, so no game is played."""
+    """The player that the engine mode promises is missing or has failed, so the run ends."""
 
 
 def _check_player(engine_mode: str, use_heuristic: bool, use_policy: bool) -> None:
@@ -1266,6 +1266,13 @@ class GPUSelfPlayGenerator:
 
                 # Flush at end of each batch for safety
                 flush_write_buffer()
+
+                if self.runner.policy_failure:
+                    # Its games are kept: their move_selection names both ways of choosing
+                    raise MissingPlayerError(
+                        f"Stopped after batch {batch_idx + 1} of {num_batches}: the policy network failed, and moves "
+                        f"without it are nearly random ({self.runner.policy_failure.splitlines()[0]})."
+                    )
 
                 batch_written = len(all_records) - batch_records_start
                 batch_filtered = self.filtered_short_games - batch_filtered_start
