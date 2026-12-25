@@ -2233,9 +2233,8 @@ class JobManager(EventSubscriptionMixin):
             engine_extra_args: Extra engine arguments (e.g., {"budget": 64} for gumbel-mcts)
             cuda_device: Optional GPU device index for multi-GPU nodes (sets CUDA_VISIBLE_DEVICES)
         """
-        board_norm = board_type.replace("hexagonal", "hex")  # Only for directory paths, NOT for --board args
         # Session 17.35: Use _get_data_path() to avoid doubled ai-service/ path
-        output_dir = Path(self._get_data_path("selfplay", "p2p_gpu", f"{board_norm}_{num_players}p", job_id))
+        output_dir = Path(self._get_data_path("selfplay", "p2p_gpu", f"{board_type}_{num_players}p", job_id))
         output_dir.mkdir(parents=True, exist_ok=True)
 
         # December 2025: Check disk space before spawning job to avoid silent failures
@@ -2357,7 +2356,7 @@ class JobManager(EventSubscriptionMixin):
             cmd = [
                 sys.executable,
                 script_path,
-                "--board", board_type,  # Feb 2026: Use board_type not board_norm (scripts reject "hex" alias)
+                "--board", board_type,  # Feb 2026: Use the full board name (scripts reject "hex" alias)
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
                 "--db", str(output_dir / "games.db"),  # uses --db not --record-db
@@ -2380,8 +2379,8 @@ class JobManager(EventSubscriptionMixin):
             if model_path is None:
                 cmd.append("--allow-fresh-weights")
         else:
-            # Use run_gpu_selfplay.py for GPU-optimized modes
-            script_path = self._get_script_path("run_gpu_selfplay.py")
+            # Use run_gpu_selfplay.py for GPU-optimized modes, and store its games in output_dir/games.db
+            script_path = self._get_script_path("store_run_gpu_selfplay.py")
             if not os.path.exists(script_path):
                 logger.warning(f"GPU selfplay script not found: {script_path}")
                 return False
@@ -2415,11 +2414,10 @@ class JobManager(EventSubscriptionMixin):
             cmd = [
                 sys.executable,
                 script_path,
-                "--board", board_type,  # Feb 2026: Use board_type not board_norm (run_gpu accepts both)
+                "--board", board_type,  # Feb 2026: Use the full board name (run_gpu accepts both)
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
                 "--output-dir", str(output_dir),
-                "--output-db", str(output_dir / "games.db"),
                 "--engine-mode", gpu_engine_mode,
                 "--seed", str(int(time.time() * 1000) % 2**31),
                 "--batch-size", str(optimal_batch),  # Dec 31, 2025: Pass batch size for GPU utilization
