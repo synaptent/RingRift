@@ -1185,13 +1185,13 @@ def rsync_directory_verified(
         # Snapshot files before sync (detects both new and modified files)
         files_before = _snapshot_dir_files(local_dir)
 
-        rsync_args = ["rsync", "-az", "--partial", "--copy-unsafe-links", "--checksum", f"--timeout={timeout}"]
+        # A part of a file must not get its name, or it could count as complete later
+        rsync_args = [
+            "rsync", "-az", "--partial-dir=.rsync-partial", "--copy-unsafe-links", "--checksum", f"--timeout={timeout}"]
 
         if delete:
             rsync_args.append("--delete")
         if keep_existing:
-            # Without --partial, or a part of a file would count as existing
-            rsync_args.remove("--partial")
             rsync_args.append("--ignore-existing")
 
         if include_patterns:
