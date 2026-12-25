@@ -145,4 +145,4 @@ def test_a_game_keeps_the_versions_that_made_it(tmp_path, monkeypatch):
 
     script.run_quality_tier_selfplay("square8", 2, 1, str(tmp_path), "maxn", max_moves=1)
     (game,) = _games(tmp_path.glob("games_maxn_*.jsonl"))
-    assert game["metadata"] == made_by
+    assert game["metadata"] == {**made_by, "move_selection": "maxn-search"}
