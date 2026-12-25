@@ -723,8 +723,8 @@ class BackgroundEvalWrapper:
         if self._evaluator is not None:
             self._evaluator.update_step(step)
 
-    def get_current_elo(self) -> float:
-        """Get current Elo estimate."""
+    def get_current_elo(self) -> float | None:
+        """Get current Elo estimate, or None if the latest check gave no rating."""
         if self._evaluator is not None:
             return self._evaluator.get_current_elo()
         # Use canonical INITIAL_ELO_RATING from app.config.thresholds
@@ -1474,7 +1474,7 @@ class UnifiedTrainingOrchestrator:
         logger.info(
             f"[Orchestrator] Step {self._step}: "
             f"loss={metrics.get('loss', 0):.4f}, "
-            f"elo={elo:.0f}, "
+            f"elo={'none' if elo is None else f'{elo:.0f}'}, "
             f"stage={stage}"
         )
 

@@ -11,7 +11,15 @@ import pytest
 import app.ai.policy_only_ai as policy_only_ai
 import app.training.background_eval as background_eval
 from app.ai.inference_evidence import record_fallback
-from app.ai.neural_net import HexNeuralNet_v2, HexNeuralNet_v3, HexNeuralNet_v3_Flat, NeuralNetAI, RingRiftCNN_v2
+from app.ai.neural_net import (
+    HexNeuralNet_v2,
+    HexNeuralNet_v3,
+    HexNeuralNet_v3_Flat,
+    HexNeuralNet_v4,
+    NeuralNetAI,
+    RingRiftCNN_v2,
+)
+from app.ai.neural_net.v5_heavy import HexNeuralNet_v5_Heavy, RingRiftCNN_v5_Heavy
 from app.models import AIConfig, BoardType, GamePhase
 from app.training.encoding import get_encoder_for_board_type
 from app.training.game_gauntlet import (
@@ -95,6 +103,21 @@ def test_a_hex_network_chooses_the_moves_itself(kind, players):
 def test_a_hex_network_without_a_version_is_refused():
     network, board, _ = hex_network("v3", None)
     with pytest.raises(RuntimeError, match="needs its feature version"):
+        create_neural_ai(1, board, model_getter=lambda: network, num_players=2)
+
+
+V5_SMALL = {"num_filters": 16, "num_se_blocks": 1, "num_attention_blocks": 1, "num_players": 2}
+
+
+@pytest.mark.parametrize(("kind", "board", "make"), [
+    ("v4 hex", BoardType.HEX8, lambda: HexNeuralNet_v4(board_size=9, hex_radius=4, num_players=2, **SMALL)),
+    ("v5-heavy", BoardType.HEX8, lambda: HexNeuralNet_v5_Heavy(board_size=9, **V5_SMALL)),
+    ("v5-heavy", BoardType.SQUARE8, lambda: RingRiftCNN_v5_Heavy(board_size=8, **V5_SMALL)),
+])
+def test_a_kind_that_cannot_be_loaded_is_refused_by_name(kind, board, make):
+    network = make()
+    network.feature_version = 2
+    with pytest.raises(RuntimeError, match=f"{kind} network can't be loaded from memory"):
         create_neural_ai(1, board, model_getter=lambda: network, num_players=2)
 
 

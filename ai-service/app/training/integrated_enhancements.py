@@ -879,7 +879,8 @@ class IntegratedTrainingManager:
         """Get current Elo estimate from background evaluator.
 
         Returns:
-            Current Elo rating, or None if background evaluator is not available.
+            Current Elo rating, or None if background evaluator is not available
+            or its latest check gave no rating.
         """
         if self._background_evaluator is not None:
             return self._background_evaluator.get_current_elo()
@@ -933,6 +934,8 @@ class IntegratedTrainingManager:
 
         # Check Elo improvement threshold (use config's threshold if set)
         current_elo = self.get_current_elo()
+        if current_elo is None and self._background_evaluator is not None:
+            return False  # The latest check gave no rating, so nothing shows an improvement
         if current_elo is not None:
             if not math.isfinite(current_elo):
                 return False
