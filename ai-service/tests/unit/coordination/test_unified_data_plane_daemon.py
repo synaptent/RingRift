@@ -123,6 +123,7 @@ class TestDataPlaneConfig:
         env = {
             "RINGRIFT_CATALOG_REFRESH_INTERVAL": "30",
             "RINGRIFT_REPLICATION_CHECK_INTERVAL": "120",
+            "RINGRIFT_S3_ENABLED": "true",
             "RINGRIFT_S3_BACKUP_ENABLED": "true",
             "RINGRIFT_S3_BUCKET": "my-bucket",
             "RINGRIFT_MIN_REPLICATION": "2",

@@ -32,6 +32,12 @@ if [ "${RINGRIFT_GAUNTLET_PULL_FOR_TRAINING:-false}" != "true" ]; then
     exit 0
 fi
 
+source scripts/lib/s3_switch.sh
+if ! s3_enabled; then
+    echo "$LOG_PREFIX Nothing to do, as RINGRIFT_S3_ENABLED is off"
+    exit 0
+fi
+
 min_free_gb="${RINGRIFT_SYNC_INTERNAL_MIN_FREE_GB:-10}"
 free_gb=$(df -g . | awk 'NR==2 {print $4}')
 if [ "${free_gb:-0}" -lt "$min_free_gb" ]; then
@@ -40,13 +46,16 @@ if [ "${free_gb:-0}" -lt "$min_free_gb" ]; then
 fi
 
 # 1. Pull gauntlet DBs from S3 to coordinator (incremental, size-based)
+# Into a folder of its own, as nothing compares them with the databases of this computer
+S3_GAMES="data/games/synced/s3"
+mkdir -p "$S3_GAMES"
 echo "$LOG_PREFIX Pulling gauntlet DBs from S3..."
-aws s3 sync "s3://$BUCKET/consolidated/games/" data/games/ \
+aws s3 sync "s3://$BUCKET/consolidated/games/" "$S3_GAMES/" \
     --exclude "*" --include "gauntlet_*.db" \
     --size-only --quiet
 
 # 2. Verify we have gauntlet data
-total_gauntlet=$(ls -1 data/games/gauntlet_*.db 2>/dev/null | wc -l | tr -d ' ')
+total_gauntlet=$(ls -1 "$S3_GAMES"/gauntlet_*.db 2>/dev/null | wc -l | tr -d ' ')
 echo "$LOG_PREFIX Found $total_gauntlet gauntlet DBs locally"
 
 if [ "$total_gauntlet" -eq 0 ]; then
@@ -56,7 +65,7 @@ fi
 
 # 3. Check which configs have gauntlet data newer than current NPZ
 for cfg in hex8_2p hex8_3p hex8_4p square8_2p square8_3p square8_4p square19_2p square19_3p square19_4p hexagonal_2p hexagonal_3p hexagonal_4p; do
-    gauntlet_db="data/games/gauntlet_${cfg}.db"
+    gauntlet_db="$S3_GAMES/gauntlet_${cfg}.db"
     npz_file="data/training/${cfg}.npz"
 
     if [ ! -f "$gauntlet_db" ]; then

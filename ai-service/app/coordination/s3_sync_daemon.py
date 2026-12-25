@@ -22,7 +22,8 @@ Environment Variables:
     RINGRIFT_S3_BUCKET: S3 bucket (default: ringrift-models-20251214)
     RINGRIFT_S3_REGION: AWS region (default: us-east-1)
     RINGRIFT_S3_SYNC_INTERVAL: Sync interval in seconds (default: 600)
-    RINGRIFT_S3_SYNC_ENABLED: Enable/disable daemon (default: true)
+    RINGRIFT_S3_ENABLED: The switch for all of S3 (default: off)
+    RINGRIFT_S3_SYNC_ENABLED: Also needed for this daemon (default: false)
     RINGRIFT_S3_NODE_NAMESPACING: Use node-namespaced paths (default: true)
 
 January 2026: Created to consolidate S3BackupDaemon, S3PushDaemon, S3NodeSyncDaemon.
@@ -40,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.config.s3_switch import s3_enabled
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.utils.paths import AWS_CLI
 
@@ -82,10 +84,8 @@ class S3SyncConfig:
         )
     )
     enabled: bool = field(
-        default_factory=lambda: os.environ.get(
-            "RINGRIFT_S3_SYNC_ENABLED", "true"
-        ).lower()
-        == "true"
+        default_factory=lambda: s3_enabled()
+        and os.environ.get("RINGRIFT_S3_SYNC_ENABLED", "false").lower() == "true"
     )
 
     # Node namespacing (like S3NodeSyncDaemon)
@@ -191,6 +191,8 @@ class S3SyncDaemon(HandlerBase):
 
     def _get_event_subscriptions(self) -> dict[str, Any]:
         """Subscribe to events for immediate backup."""
+        if not self.config.enabled:  # An event would start an upload otherwise
+            return {}
         return {
             "MODEL_PROMOTED": self._on_model_promoted,
             "TRAINING_COMPLETED": self._on_training_completed,

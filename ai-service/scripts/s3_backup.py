@@ -12,7 +12,7 @@ Usage:
     python scripts/s3_backup.py                    # Full backup
     python scripts/s3_backup.py --models-only      # Models only
     python scripts/s3_backup.py --dry-run          # Show what would be backed up
-    python scripts/s3_backup.py --restore latest   # Restore from latest backup
+    python scripts/s3_backup.py --restore data/games   # Restore to a new folder in data/restored_from_s3
 """
 
 import argparse
@@ -28,6 +28,11 @@ from pathlib import Path
 S3_BUCKET = os.getenv("RINGRIFT_S3_BUCKET", "ringrift-models-20251214")
 AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+RESTORE_FOLDER = AI_SERVICE_ROOT / "data" / "restored_from_s3"
+
+sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 
 # Paths to back up
 BACKUP_PATHS = {
@@ -254,7 +259,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Show what would be done")
     parser.add_argument("--models-only", action="store_true", help="Only backup models")
     parser.add_argument("--databases-only", action="store_true", help="Only backup databases")
-    parser.add_argument("--restore", type=str, metavar="PREFIX", help="Restore from S3 (e.g., 'models/best')")
+    parser.add_argument("--restore", type=str, metavar="PREFIX", help="Restore from S3 to a new folder in data/restored_from_s3 (e.g., 'models/best')")
     args = parser.parse_args()
 
     print("RingRift S3 Backup")
@@ -262,16 +267,21 @@ def main():
     print(f"  Region: {AWS_REGION}")
     print(f"  Mode: {'DRY RUN' if args.dry_run else 'LIVE'}")
 
+    if not (s3_enabled() or args.dry_run):
+        print(f"\nNothing done, as {S3_SWITCH} is off.")
+        return 1
+
     if args.restore:
         # Restore mode
         print("\n=== Restoring from S3 ===")
         s3_prefix = args.restore
 
-        if s3_prefix in BACKUP_PATHS:
-            local_path = BACKUP_PATHS[s3_prefix]
-        else:
-            # Assume it's a direct prefix
-            local_path = AI_SERVICE_ROOT / s3_prefix.replace("/", os.sep)
+        # Not over the files in use, as a database there may have games that this one lacks
+        started = datetime.now().strftime("%Y%m%d_%H%M%S")
+        local_path = RESTORE_FOLDER / started / s3_prefix.strip("/")
+        if not local_path.resolve().is_relative_to(RESTORE_FOLDER.resolve()):
+            print(f"  Not a prefix: {s3_prefix}")
+            return 1
 
         downloaded, _output = restore_from_s3(s3_prefix, local_path, args.dry_run)
         print(f"\n  Downloaded: {downloaded} files")

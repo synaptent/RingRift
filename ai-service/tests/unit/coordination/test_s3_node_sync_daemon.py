@@ -925,7 +925,7 @@ class TestS3NodeSyncDaemonLifecycle:
 
         monkeypatch.setenv("RINGRIFT_NODE_ID", "test-node")
 
-        config = S3NodeSyncConfig(sync_interval_seconds=0.1)
+        config = S3NodeSyncConfig(enabled=True, sync_interval_seconds=0.1)
         daemon = S3NodeSyncDaemon(config)
 
         # Mock the sync operations
@@ -949,11 +949,11 @@ class TestS3NodeSyncDaemonLifecycle:
     @pytest.mark.asyncio
     async def test_stop_runs_final_push(self, monkeypatch):
         """Test stop() runs a final push cycle."""
-        from app.coordination.s3_node_sync_daemon import S3NodeSyncDaemon
+        from app.coordination.s3_node_sync_daemon import S3NodeSyncConfig, S3NodeSyncDaemon
 
         monkeypatch.setenv("RINGRIFT_NODE_ID", "test-node")
 
-        daemon = S3NodeSyncDaemon()
+        daemon = S3NodeSyncDaemon(S3NodeSyncConfig(enabled=True))
         daemon._running = True
 
         with patch.object(daemon, "_run_push_cycle", new_callable=AsyncMock) as mock_push:
