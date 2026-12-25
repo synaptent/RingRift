@@ -1,6 +1,7 @@
 """Synthetic shards only. No self-play, training or real checkpoints."""
 
 import json
+import zipfile
 
 import numpy as np
 import pytest
@@ -118,3 +119,18 @@ def test_cli_preserves_unrelated_training_exclusion(monkeypatch):
     with pytest.raises(TrainingExclusion) as error:
         loop._cli()
     assert error.value is original
+
+
+@pytest.mark.parametrize("broken_first", [True, False])
+def test_cli_does_not_stop_retries_or_skip_a_truncated_shard(tmp_path, monkeypatch, broken_first):
+    monkeypatch.setattr(loop, "FEATURE_VERSION", 2)
+    broken = _shard(tmp_path / "partial.npz", 2, 0)
+    broken.write_bytes(broken.read_bytes()[:-22])  # Cut off the ZIP end record.
+    good = _shard(tmp_path / "good.npz", 2, 1)
+    output = _shard(tmp_path / "combined.npz", 2, 2)
+    previous = output.read_bytes()
+    paths = [broken, good] if broken_first else [good, broken]
+    monkeypatch.setattr(loop, "main", lambda: loop._combine_npz_files(paths, output))
+    with pytest.raises(zipfile.BadZipFile):
+        loop._cli()
+    assert output.read_bytes() == previous

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse, contextlib, hashlib, json, logging, math, os, random, re, shutil, socket, subprocess
 import sys, tempfile, time, uuid
-import zipfile
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,7 +29,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.ai.feature_versions import file_feature_version
+from app.ai.feature_versions import UnusableFeatureVersion, file_feature_version
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.models import AIConfig, BoardType, GameStatus, Move
 from app.training.checked_games import MARKS, OPTION, JoinedGames, add_option, refuse_unchecked_files
@@ -431,10 +430,8 @@ def _check_feature_versions(paths: list[Path], *, upcoming_export: bool = False)
     for path in paths:
         try:
             version = file_feature_version(path)
-        except FileNotFoundError as exc:
-            # Missing committed inputs remain a restart error, even on a second attempt.
-            raise ValueError(f"Missing training input: {path}") from exc
-        except (OSError, EOFError, ValueError, zipfile.BadZipFile) as exc:
+        except UnusableFeatureVersion as exc:
+            # A bad version is permanent. Ordinary read errors must still reach the supervisor.
             raise _FeatureVersionError(f"Cannot read feature version of {path}: {exc}") from exc
         if version is None:
             unmarked = path
@@ -1558,6 +1555,9 @@ def main() -> None:
         refuse_unchecked_files(earlier, args.allow_unchecked_games)
         # export_npz always requests a labelled file, even for an otherwise unmarked window.
         _check_feature_versions(earlier, upcoming_export=True)
+    except FileNotFoundError as exc:
+        # Preserve the restart error for missing inputs, as in _training_inputs.
+        raise ValueError(f"Expected a regular training file: {exc.filename}") from exc
     except TrainingExclusion as exc:
         logger.error(f"The loop can't go on with these files. {exc}. Or start with a new --work-dir")
         sys.exit(REFUSED_FILES)
