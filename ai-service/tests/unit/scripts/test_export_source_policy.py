@@ -40,6 +40,9 @@ def select(tmp_path, monkeypatch):
         def __init__(self, path):
             self.rows = inputs[path]
 
+        def close(self):
+            pass
+
         def query_games(self, *, limit, offset=0, **kwargs):
             return self.rows[offset : offset + limit]
 

@@ -177,7 +177,11 @@ def evaluation_keys(
             for game_id in game_ids:
                 try:
                     start, moves = db.get_initial_state(game_id), db.get_moves(game_id)
-                    if len(moves) != (db.get_game_metadata(game_id) or {}).get("total_moves", len(moves)):
+                    if (
+                        start is None
+                        or not moves
+                        or len(moves) != (db.get_game_metadata(game_id) or {}).get("total_moves", len(moves))
+                    ):
                         incomplete += 1
                     if start is not None and moves:
                         keys.add(game_key(with_right_board_size(start), moves))

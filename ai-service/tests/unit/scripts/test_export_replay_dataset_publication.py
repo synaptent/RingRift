@@ -873,6 +873,9 @@ def test_required_sources_before_publication(parallel, tmp_path, monkeypatch, ca
             if fail and self.key == "b":
                 raise failure
 
+        def close(self):
+            pass
+
         def iterate_games_with_probs(self, **kwargs):
             for record in self.iterate_games(**kwargs):
                 yield *record, {}
@@ -1437,6 +1440,9 @@ def test_read_error_after_first_row_never_certifies_partial_sources(
         def __init__(self, path):
             self.path = path
 
+        def close(self):
+            pass
+
         def iterate_games_with_probs(self, **kwargs):
             for record in self.iterate_games(**kwargs):
                 yield *record, {}
@@ -1652,6 +1658,9 @@ def test_search_policy_cannot_become_one_hot(dispatch, parallel, tmp_path):
         unreadable_games = {}
 
         def __init__(self, path):
+            pass
+
+        def close(self):
             pass
 
         def iterate_games_with_probs(self, **kwargs):

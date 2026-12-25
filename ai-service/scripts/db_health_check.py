@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from datetime import datetime
@@ -105,6 +106,7 @@ class DBHealthChecker:
 
     def __init__(self) -> None:
         self.results: dict[str, dict[str, Any]] = {}
+        self.scan_errors: list[str] = []
 
     def check_integrity(self, db_path: Path, *, in_use: bool = False) -> tuple[bool, str]:
         """Run read-only SQLite integrity check."""
@@ -190,23 +192,27 @@ class DBHealthChecker:
             result["message"] = "File not found"
             return result
 
-        result["size_bytes"] = self.get_db_size(db_path)
-
-        if result["size_bytes"] == 0:
-            sidecars = _nonempty_sidecars(db_path)
-            if sidecars:
-                sidecar_list = ", ".join(sidecars)
-                result["message"] = (
-                    f"0-byte main file with non-empty {sidecar_list} sidecar "
-                    "(active or uncheckpointed; left in place)"
-                )
-            else:
-                result["message"] = "Empty file (0 bytes; left in place)"
-            return result
-
-        # A program can open the database during the check. A read that ignores its
-        # locks may then report damage or a wrong count, so look again with locks.
+        # A program can open, move, or remove the database during the check.
+        # A read that ignores locks may then report damage or a wrong count, so
+        # look again with locks.
         try:
+            result["size_bytes"] = self.get_db_size(db_path)
+
+            if result["size_bytes"] == 0:
+                if not db_path.exists():
+                    result["message"] = "Gone during the check"
+                    return result
+                sidecars = _nonempty_sidecars(db_path)
+                if sidecars:
+                    sidecar_list = ", ".join(sidecars)
+                    result["message"] = (
+                        f"0-byte main file with non-empty {sidecar_list} sidecar "
+                        "(active or uncheckpointed; left in place)"
+                    )
+                else:
+                    result["message"] = "Empty file (0 bytes; left in place)"
+                return result
+
             before = _file_state(db_path)
             checked = self._inspect(db_path)
             if _file_state(db_path) != before:
@@ -264,30 +270,48 @@ class DBHealthChecker:
             data_dir = DATA_DIR
 
         results: dict[str, dict[str, Any]] = {}
+        self.scan_errors = []
 
-        # Find all .db files
-        for db_path in data_dir.rglob("*.db"):
-            # Skip WAL and journal files
-            if "-wal" in db_path.name or "-shm" in db_path.name:
-                continue
+        def _on_walk_error(err: OSError) -> None:
+            err_path = err.filename or str(data_dir)
+            if isinstance(err, FileNotFoundError):
+                msg = f"Gone during scan: {err_path}"
+            else:
+                msg = f"Could not scan {err_path}: {err}"
+            logger.warning(f"  ✗ {msg}")
+            self.scan_errors.append(msg)
 
-            # Skip quarantine directory
-            if "quarantine" in str(db_path):
-                continue
+        # Find all .db entries without stopping if a folder vanishes or cannot be read
+        for root, dirnames, filenames in os.walk(data_dir, onerror=_on_walk_error):
+            dirnames.sort()
+            filenames.sort()
+            root_path = Path(root)
+            for name in (*dirnames, *filenames):
+                if not name.endswith(".db"):
+                    continue
+                db_path = root_path / name
 
-            logger.info(f"Checking: {db_path}")
-            result = self.check_database(db_path)
-            results[str(db_path)] = result
+                # Skip WAL and journal files
+                if "-wal" in db_path.name or "-shm" in db_path.name:
+                    continue
 
-            status = "✓" if result["healthy"] else "✗"
-            logger.info(f"  {status} {result['message']}")
+                # Skip quarantine directory
+                if "quarantine" in str(db_path):
+                    continue
+
+                logger.info(f"Checking: {db_path}")
+                result = self.check_database(db_path)
+                results[str(db_path)] = result
+
+                status = "✓" if result["healthy"] else "✗"
+                logger.info(f"  {status} {result['message']}")
 
         self.results = results
         return results
 
     def generate_report(self) -> str:
         """Generate a summary report."""
-        if not self.results:
+        if not self.results and not self.scan_errors:
             return "No databases checked."
 
         lines = [
@@ -303,6 +327,12 @@ class DBHealthChecker:
 
         lines.append(f"Summary: {healthy}/{total} databases healthy")
         lines.append("")
+
+        if self.scan_errors:
+            lines.append("SCAN WARNINGS:")
+            for msg in self.scan_errors:
+                lines.append(f"  ✗ {msg}")
+            lines.append("")
 
         # Group by health status
         unhealthy = [(p, r) for p, r in self.results.items() if not r["healthy"]]

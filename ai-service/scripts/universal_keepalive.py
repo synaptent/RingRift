@@ -44,6 +44,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import IntEnum
@@ -82,6 +83,21 @@ MEMORY_CRITICAL_PERCENT = 85
 
 # Escalation state file
 ESCALATION_STATE_FILE = Path("/tmp/ringrift_escalation_state.json")
+KEEPALIVE_TMP_DIR = Path("/tmp")
+DISK_CLEANUP_COOLDOWN_SECONDS = 3600.0  # At most one disk cleanup per hour
+
+# Guard game files when cleaning logs; works both with and without app on sys.path.
+try:
+    from app.utils.game_files import may_hold_games
+except ImportError:
+    _GAME_FILE_PARTS = (".jsonl", ".db", ".sqlite", ".bak")
+
+    def may_hold_games(path: Path) -> bool:
+        """Fallback matching app.utils.game_files.may_hold_games without app package."""
+        name = path.name.lower()
+        return any(part in name for part in _GAME_FILE_PARTS) or any(
+            "quarantine" in folder.lower() for folder in path.parts[:-1]
+        )
 
 
 # =============================================================================
@@ -412,6 +428,9 @@ class UniversalKeepalive:
         self.daemon_mode = daemon_mode
         self.node_type = detect_node_type()
         self.ai_service_root = get_ai_service_root()
+        self.tmp_dir = KEEPALIVE_TMP_DIR
+        self.disk_cleanup_cooldown_seconds = DISK_CLEANUP_COOLDOWN_SECONDS
+        self._last_disk_cleanup_time: float | None = None
         self.running = True
         self.caffeinate_pid: int | None = None
 
@@ -699,48 +718,74 @@ class UniversalKeepalive:
         return issues
 
     def cleanup_disk(self) -> bool:
-        """Attempt to free disk space by cleaning up temporary files."""
+        """Attempt to free disk space by cleaning up non-game logs and keepalive temp files.
+
+        Fallback selfplay databases are never deleted; their disk usage is logged instead.
+        Rate-limited by disk_cleanup_cooldown_seconds so a full disk does not re-run cleanup
+        on every keepalive cycle.
+        """
+        now = time.monotonic()
+        if (
+            self._last_disk_cleanup_time is not None
+            and (now - self._last_disk_cleanup_time) < self.disk_cleanup_cooldown_seconds
+        ):
+            remaining = self.disk_cleanup_cooldown_seconds - (now - self._last_disk_cleanup_time)
+            logger.debug(
+                f"Skipping disk cleanup (cooldown active, {remaining:.0f}s remaining)"
+            )
+            return False
+
+        self._last_disk_cleanup_time = now
         logger.info("Attempting disk cleanup...")
         freed_bytes = 0
 
         try:
-            # Clean up old logs (>30 days)
+            # Clean up old non-game logs (>30 days)
             logs_dir = self.ai_service_root / "logs"
             if logs_dir.exists():
                 for log_file in logs_dir.glob("*.log"):
-                    try:
+                    if may_hold_games(log_file):
+                        continue
+                    with suppress(OSError):
+                        if may_hold_games(log_file.resolve()):
+                            continue
                         if time.time() - log_file.stat().st_mtime > 30 * 86400:
                             size = log_file.stat().st_size
                             log_file.unlink()
                             freed_bytes += size
-                    except (OSError, FileNotFoundError):
-                        pass
 
             # Clean up /tmp keepalive files (>1 day)
-            for f in Path("/tmp").glob("keepalive_*"):
-                try:
-                    if time.time() - f.stat().st_mtime > 86400:
-                        size = f.stat().st_size
-                        f.unlink()
-                        freed_bytes += size
-                except (OSError, FileNotFoundError):
-                    pass
+            if self.tmp_dir.exists():
+                for f in self.tmp_dir.glob("keepalive_*"):
+                    if may_hold_games(f):
+                        continue
+                    with suppress(OSError):
+                        if may_hold_games(f.resolve()):
+                            continue
+                        if time.time() - f.stat().st_mtime > 86400:
+                            size = f.stat().st_size
+                            f.unlink()
+                            freed_bytes += size
 
-            # Clean up fallback selfplay data (always safe)
+            # Leave fallback selfplay data intact; report how much space it uses instead.
             fallback_dir = self.ai_service_root / "data" / "selfplay" / "fallback"
             if fallback_dir.exists():
-                for db_file in fallback_dir.glob("*.db"):
-                    try:
-                        size = db_file.stat().st_size
-                        db_file.unlink()
-                        freed_bytes += size
-                    except (OSError, FileNotFoundError):
-                        pass
+                fallback_bytes = 0
+                for dirpath, _dirnames, filenames in os.walk(fallback_dir):
+                    for filename in filenames:
+                        entry = Path(dirpath) / filename
+                        with suppress(OSError):
+                            if not entry.is_symlink():
+                                fallback_bytes += entry.stat().st_size
+                logger.info(
+                    f"Fallback selfplay folder {fallback_dir} uses "
+                    f"{fallback_bytes / (1024 * 1024):.1f} MB (left intact)"
+                )
 
-            logger.info(f"Disk cleanup freed {freed_bytes / (1024*1024):.1f} MB")
+            logger.info(f"Disk cleanup freed {freed_bytes / (1024 * 1024):.1f} MB")
             return freed_bytes > 0
 
-        except (OSError, FileNotFoundError) as e:
+        except OSError as e:
             logger.error(f"Disk cleanup failed: {e}")
             return False
 

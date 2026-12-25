@@ -85,6 +85,19 @@ function database(initial: Partial<Tables>, failOn?: { table: keyof Tables; user
     ...Object.fromEntries(
       (Object.keys(tables) as (keyof Tables)[]).map((name) => [name, table(name)])
     ),
+    game: {
+      ...table('game'),
+      findMany: async ({ where }: { where: Row }) =>
+        pick('game', where).map((g) => {
+          const account = (id: unknown) => tables.user.find((u) => u.id === id) ?? null;
+          const [player1, player2] = [account(g.player1Id), account(g.player2Id)];
+          const { id, player1Id, player2Id } = g;
+          return { id, player1Id, player2Id, player1, player2, player3: null, player4: null };
+        }),
+      update: async ({ where, data }: { where: Row; data: Row }) => {
+        tables.game = tables.game.map((g) => (g.id === where.id ? { ...g, ...data } : g));
+      },
+    },
     // The one raw query: the finished games of an account.
     $queryRaw: async (_sql: TemplateStringsArray, userId: string) =>
       tables.game.filter(
@@ -337,6 +350,52 @@ describe('removing deleted accounts for good', () => {
       expect(db.user('alice-0001')).toBeUndefined();
       expect(JSON.stringify(db.tables().game)).not.toContain('Alice');
       expect(db.tables().game[0].player1Id).toBeNull();
+    });
+
+    it.each(['active', 'paused'])(
+      'closes a %s game that nobody else plays in, and replaces the name there',
+      async (status) => {
+        const state = saved(['alice-0001', 'Alice'], ['ai-g1-2', 'AI (Level 3)']);
+        const g1 = { ...game('g1', status, state), player2Id: null, finalState: null };
+        // Bob deleted his account as well, but only yesterday.
+        const g2 = game('g2', status, saved(['alice-0001', 'Alice'], ['bob-0002', 'Bob']));
+        const db = database({
+          user: [deleted('alice-0001', 31), deleted('bob-0002', 1)],
+          game: [g1, g2],
+        });
+
+        expect(await db.service.hardDeleteExpiredUsers()).toBe(1);
+
+        const closed = { status: 'abandoned', endedAt: expect.any(Date), player1Id: null };
+        const after = saved(['alice-0001', 'Deleted Player'], ['bob-0002', 'Bob']);
+        expect(db.tables().game).toEqual([
+          { ...g1, ...closed, gameState: g1.gameState.replace('Alice', 'Deleted Player') },
+          { ...g2, ...closed, gameState: JSON.stringify(after), finalState: after },
+        ]);
+      }
+    );
+
+    it('gives up the seats in waiting games', async () => {
+      const empty = { gameState: '{}', finalState: null };
+      const alone = { ...game('g1', 'waiting', saved()), ...empty, player2Id: null };
+      const shared = { ...game('g2', 'waiting', saved()), ...empty };
+      const db = database({
+        user: [deleted('alice-0001', 31), live('bob-0002')],
+        game: [alone, shared],
+      });
+
+      expect(await db.service.hardDeleteExpiredUsers()).toBe(1);
+
+      expect(db.tables().game).toEqual([
+        expect.objectContaining({ id: 'g1', status: 'abandoned', player1Id: null }),
+        // Bob is the host now.
+        expect.objectContaining({
+          id: 'g2',
+          status: 'waiting',
+          player1Id: 'bob-0002',
+          player2Id: null,
+        }),
+      ]);
     });
 
     it('puts the names back if the account cannot be removed', async () => {

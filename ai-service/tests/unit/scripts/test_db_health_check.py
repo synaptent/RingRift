@@ -247,3 +247,69 @@ def test_one_unreadable_or_vanished_database_does_not_stop_the_report(
     assert messages["vanishes.db"] == "Gone during the check"
     assert messages["healthy.db"].startswith("Healthy (")
     assert [Path(path).name for path, result in results.items() if result["healthy"]] == ["healthy.db"]
+
+
+def test_get_db_size_errors_are_caught_and_report_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Errors or vanished files inside get_db_size() get a message instead of stopping the scan."""
+    for name in ("a_vanishes.db", "b_denied.db", "c_healthy.db"):
+        _create_valid_db(tmp_path / name)
+
+    real_get_db_size = db_health_check.DBHealthChecker.get_db_size
+
+    def flaky_get_db_size(self, db_path: Path) -> int:
+        if db_path.name == "a_vanishes.db":
+            raise FileNotFoundError(str(db_path))
+        if db_path.name == "b_denied.db":
+            raise PermissionError("permission denied")
+        return real_get_db_size(self, db_path)
+
+    monkeypatch.setattr(db_health_check.DBHealthChecker, "get_db_size", flaky_get_db_size)
+
+    checker = db_health_check.DBHealthChecker()
+    results = checker.check_all_databases(tmp_path)
+
+    messages = {Path(path).name: result["message"] for path, result in results.items()}
+    assert messages["a_vanishes.db"] == "Gone during the check"
+    assert "permission denied" in messages["b_denied.db"]
+    assert messages["c_healthy.db"].startswith("Healthy (")
+    assert [Path(path).name for path, result in results.items() if result["healthy"]] == ["c_healthy.db"]
+
+
+def test_vanishing_folder_during_scan_gets_message_and_report_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subdirectory vanishing mid-scan is reported and does not abort checking later folders."""
+    import shutil
+
+    sub_a = tmp_path / "a_first"
+    sub_vanish = tmp_path / "b_vanish"
+    sub_z = tmp_path / "c_last"
+    for folder in (sub_a, sub_vanish, sub_z):
+        folder.mkdir()
+
+    _create_valid_db(sub_a / "first.db")
+    _create_valid_db(sub_vanish / "gone.db")
+    _create_valid_db(sub_z / "last.db")
+
+    real_check = db_health_check.DBHealthChecker.check_database
+
+    def check_and_remove_next_folder(self, db_path: Path, **kwargs):
+        result = real_check(self, db_path, **kwargs)
+        if db_path.name == "first.db" and sub_vanish.exists():
+            shutil.rmtree(sub_vanish)
+        return result
+
+    monkeypatch.setattr(db_health_check.DBHealthChecker, "check_database", check_and_remove_next_folder)
+
+    checker = db_health_check.DBHealthChecker()
+    results = checker.check_all_databases(tmp_path)
+
+    healthy_names = sorted(Path(path).name for path, result in results.items() if result["healthy"])
+    assert healthy_names == ["first.db", "last.db"]
+    assert any("b_vanish" in msg for msg in checker.scan_errors)
+    report = checker.generate_report()
+    assert "SCAN WARNINGS:" in report
+    assert "b_vanish" in report
+

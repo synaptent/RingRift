@@ -145,50 +145,53 @@ def load_games_from_db(
             logger.warning(f"Error opening {db_path}: {e}")
             continue
 
-        for meta, initial_state, moves in rows(db, **query_filters):
-            game_id = meta.get("game_id")
+        try:
+            for meta, initial_state, moves in rows(db, **query_filters):
+                game_id = meta.get("game_id")
 
-            if game_id in refused:
-                continue
-            metadata = _metadata_dict_from_game_meta(meta)
-            if game_id in reserved or not source_is_eligible(meta, metadata, include_sources, exclude_sources):
-                refused.add(game_id)
-                continue
-
-            if require_completed:
-                status = str(meta.get("game_status", ""))
-                if status != "completed":
+                if game_id in refused:
+                    continue
+                metadata = _metadata_dict_from_game_meta(meta)
+                if game_id in reserved or not source_is_eligible(meta, metadata, include_sources, exclude_sources):
+                    refused.add(game_id)
                     continue
 
-            initial_state = with_right_board_size(initial_state)
-            key = game_key(initial_state, moves)
-            copy = make_copy(db_path, meta)
-            if key in kept_out:
-                if tally is not None:
-                    tally.left_out([copy], EQUALS_EVALUATION)
-                continue
-            if key in loaded:
-                loaded[key]["copies"].append(copy)
-                continue
-            if max_games is not None and len(loaded) >= max_games:
-                continue
+                if require_completed:
+                    status = str(meta.get("game_status", ""))
+                    if status != "completed":
+                        continue
 
-            # Don't replay here - let workers compute final_state during encoding
-            # This is the key optimization that makes loading fast
-            # IMPORTANT: Pass winner from DB metadata so workers can set it on final_state
-            # (GameEngine.apply_move doesn't detect game end and set winner automatically)
-            loaded[key] = {
-                "game_id": game_id,
-                "initial_state": initial_state,
-                "moves": moves,
-                "final_state": None,  # Computed by worker
-                "winner": meta.get("winner"),  # From DB - used for value computation
-                "copies": [copy],  # The worker checks the game against its records
-                "loaded": copy,  # The one that the position and the moves are from
-            }
+                initial_state = with_right_board_size(initial_state)
+                key = game_key(initial_state, moves)
+                copy = make_copy(db_path, meta)
+                if key in kept_out:
+                    if tally is not None:
+                        tally.left_out([copy], EQUALS_EVALUATION)
+                    continue
+                if key in loaded:
+                    loaded[key]["copies"].append(copy)
+                    continue
+                if max_games is not None and len(loaded) >= max_games:
+                    continue
 
-        if strict_sources and db.unreadable_games:
-            raise ValueError(f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read")
+                # Don't replay here - let workers compute final_state during encoding
+                # This is the key optimization that makes loading fast
+                # IMPORTANT: Pass winner from DB metadata so workers can set it on final_state
+                # (GameEngine.apply_move doesn't detect game end and set winner automatically)
+                loaded[key] = {
+                    "game_id": game_id,
+                    "initial_state": initial_state,
+                    "moves": moves,
+                    "final_state": None,  # Computed by worker
+                    "winner": meta.get("winner"),  # From DB - used for value computation
+                    "copies": [copy],  # The worker checks the game against its records
+                    "loaded": copy,  # The one that the position and the moves are from
+                }
+
+            if strict_sources and db.unreadable_games:
+                raise ValueError(f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read")
+        finally:
+            db.close()
 
     games = []
     for game in loaded.values():

@@ -366,6 +366,12 @@ type TransactionCallback = (tx: {
 export const prismaStub = {
   user: userModelStub,
   refreshToken: refreshTokenModelStub,
+  /** The open games of a deleted account: none, unless a test says otherwise. */
+  game: {
+    findMany: jest.fn(async (_args: { where: { status: unknown } }): Promise<unknown[]> => []),
+    update: jest.fn(async (_args: unknown): Promise<void> => undefined),
+    updateMany: jest.fn(async (_args: { where: { id: string } }) => ({ count: 1 })),
+  },
   $transaction: jest.fn(async (arg: Promise<unknown>[] | TransactionCallback) => {
     // Support array-of-promises style used in some routes (for example auth refresh).
     if (Array.isArray(arg)) {

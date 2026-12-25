@@ -653,6 +653,27 @@
         return document.getElementById(id);
       }
 
+      // Text for the page: every value in markup`...` is shown as plain text, unless markup or pill made it.
+      class Markup {
+        constructor(text) {
+          this.text = text;
+        }
+        toString() {
+          return this.text;
+        }
+      }
+
+      function plainText(value) {
+        if (value instanceof Markup) return value.text;
+        if (Array.isArray(value)) return value.map(plainText).join("");
+        const codes = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+        return String(value).replace(/[&<>"']/g, (c) => codes[c]);
+      }
+
+      function markup(strings, ...values) {
+        return new Markup(strings.reduce((text, part, i) => text + plainText(values[i - 1]) + part));
+      }
+
       function setError(msg) {
         const el = $("error");
         el.textContent = msg;
@@ -710,7 +731,7 @@
       }
 
       function pill(text, kind) {
-        return `<span class="pill ${kind || ""}">${text}</span>`;
+        return markup`<span class="pill ${kind || ""}">${text}</span>`;
       }
 
       async function apiGet(path) {
@@ -776,7 +797,7 @@
 		        const offline = peers.length - online;
 		        const uptime = Number(cluster.uptime_seconds || 0);
 		        const leaderId = cluster.effective_leader_id || cluster.leader_id || "";
-		        const leaderCell = leaderId ? `<span class="mono">${leaderId}</span>` : pill("none", "bad");
+		        const leaderCell = leaderId ? markup`<span class="mono">${leaderId}</span>` : pill("none", "bad");
 
 		        const manifestAge = fmtAge(Number(selfplayStats.manifest_collected_at || 0));
 		        const totalGames = Number(selfplayStats.total_selfplay_games || 0);
@@ -794,10 +815,10 @@
             const topVersionShort = topVersion.length > 16 ? topVersion.slice(0, 13) + "…" : topVersion || "-";
 
 		        const selfVersion = String((cluster.self || {}).version || "").trim();
-		        const selfVersionCell = selfVersion ? `<span class="mono">${selfVersion}</span>` : `<span class="mono">-</span>`;
-		        $("subtitle").innerHTML = `Node <span class="mono">${cluster.node_id || "?"}</span> · role <span class="mono">${cluster.role || "?"}</span> · v ${selfVersionCell} · leader ${leaderCell} · refreshed <span class="mono">${new Date().toLocaleTimeString()}</span>`;
+		        const selfVersionCell = selfVersion ? markup`<span class="mono">${selfVersion}</span>` : markup`<span class="mono">-</span>`;
+		        $("subtitle").innerHTML = markup`Node <span class="mono">${cluster.node_id || "?"}</span> · role <span class="mono">${cluster.role || "?"}</span> · v ${selfVersionCell} · leader ${leaderCell} · refreshed <span class="mono">${new Date().toLocaleTimeString()}</span>`;
 
-        $("overview").innerHTML = `
+        $("overview").innerHTML = markup`
           <div class="kv"><div class="k">Peers</div><div class="v">${peers.length} (${online} online, ${offline} offline)</div></div>
           <div class="kv"><div class="k">Jobs</div><div class="v">${cluster.job_count || 0} local · ${cluster.training_job_count || 0} training</div></div>
           <div class="kv"><div class="k">Uptime</div><div class="v">${Math.floor(uptime / 60)}m</div></div>
@@ -805,7 +826,7 @@
           <div class="kv"><div class="k">Versions</div><div class="v">${versionSkewPill} ${versions.length} unique · <span class="mono" title="${topVersion}">${topVersionShort}</span> ×${topVersionCount}</div></div>
         `;
 
-        $("selfplayTotals").innerHTML = `
+        $("selfplayTotals").innerHTML = markup`
           <div class="kv"><div class="k">Total selfplay games</div><div class="v">${totalGames}</div></div>
           <div class="kv"><div class="k">Configs</div><div class="v">${Object.keys(selfplayStats.by_board_type || {}).length}</div></div>
           <div class="kv"><div class="k">History samples</div><div class="v">${(selfplayStats.history || []).length}</div></div>
@@ -814,7 +835,7 @@
 
         const syncInProgress = syncStatus.sync_in_progress ? pill("sync running", "warn") : pill("sync idle", "good");
         const pipelineJob = (pipelineStatus.current_job || {}).job_id ? pill("pipeline active", "warn") : pill("pipeline idle", "good");
-        $("syncPipeline").innerHTML = `
+        $("syncPipeline").innerHTML = markup`
           <div class="kv"><div class="k">Sync</div><div class="v">${syncInProgress}</div></div>
           <div class="kv"><div class="k">Pending sync requests</div><div class="v">${syncStatus.pending_sync_requests || 0}</div></div>
           <div class="kv"><div class="k">Pipeline</div><div class="v">${pipelineJob}</div></div>
@@ -846,8 +867,8 @@
           const role = n.role || (isSelf ? cluster.role : "-");
           const version = n.version || "-";
           const isSkew = Boolean(targetVersion) && version !== "-" && !versionsMatch(version, targetVersion);
-          const versionStyle = isSkew ? `style="color: var(--warn)"` : "";
-          const versionTitle = isSkew ? `title="Target: ${versionKey(targetVersion) || targetVersion}"` : "";
+          const versionStyle = isSkew ? markup`style="color: var(--warn)"` : "";
+          const versionTitle = isSkew ? markup`title="Target: ${versionKey(targetVersion) || targetVersion}"` : "";
           const jobs = `${Number(n.selfplay_jobs || 0)} sp / ${Number(n.training_jobs || 0)} tr`;
           const gpuText = n.has_gpu ? `${fmtPct(n.gpu_percent)} / ${fmtPct(n.gpu_memory_percent)}` : "-";
           const eHost = n.effective_host || n.host || "";
@@ -857,9 +878,9 @@
           if (n.host && n.port) endpointTitleParts.push(`observed ${n.host}:${n.port}`);
           if (n.reported_host && n.reported_port) endpointTitleParts.push(`reported ${n.reported_host}:${n.reported_port}`);
           const endpointTitle = endpointTitleParts.join(" · ");
-          rows.push(`
+          rows.push(markup`
             <tr>
-              <td>${isSelf ? pill("self", "good") + " " : ""}<span class="mono">${n.node_id || "?"}</span><div class="mono" style="color:rgba(255,255,255,0.55)" title="${endpointTitle}">${endpoint}</div></td>
+              <td>${isSelf ? markup`${pill("self", "good")} ` : ""}<span class="mono">${n.node_id || "?"}</span><div class="mono" style="color:rgba(255,255,255,0.55)" title="${endpointTitle}">${endpoint}</div></td>
               <td><span class="mono" ${versionStyle} ${versionTitle}>${version}</span></td>
               <td><span class="mono">${role || "-"}</span></td>
               <td>${statusPill}</td>
@@ -876,7 +897,7 @@
         addNode(cluster.self, true);
         peers.forEach((p) => addNode(p, false));
 
-        $("nodesBody").innerHTML = rows.join("") || `<tr><td colspan="10" class="mono">No nodes</td></tr>`;
+        $("nodesBody").innerHTML = rows.join("") || markup`<tr><td colspan="10" class="mono">No nodes</td></tr>`;
       }
 
       function renderSelfplay(selfplayStats) {
@@ -889,7 +910,7 @@
           const nodes = Array.isArray(entry.nodes) ? entry.nodes : [];
           const rate = rates[k];
           const rateText = Number.isFinite(rate) ? `${(rate * 60).toFixed(1)}/min` : "-";
-          return `
+          return markup`
             <tr>
               <td><span class="mono">${k}</span></td>
               <td><span class="mono">${entry.total_games || 0}</span></td>
@@ -898,7 +919,7 @@
             </tr>
           `;
         });
-        $("selfplayBody").innerHTML = rows.join("") || `<tr><td colspan="4" class="mono">No selfplay data</td></tr>`;
+        $("selfplayBody").innerHTML = rows.join("") || markup`<tr><td colspan="4" class="mono">No selfplay data</td></tr>`;
       }
 
       // Elo Leaderboard state
@@ -907,7 +928,7 @@
 
       function renderEloLeaderboard(eloData) {
         if (!eloData || !eloData.success) {
-          $("eloBody").innerHTML = `<tr><td colspan="7" class="mono">${eloData?.message || eloData?.error || "No Elo data available"}</td></tr>`;
+          $("eloBody").innerHTML = markup`<tr><td colspan="7" class="mono">${eloData?.message || eloData?.error || "No Elo data available"}</td></tr>`;
           $("eloSummary").textContent = "";
           return;
         }
@@ -920,7 +941,7 @@
         const select = $("eloConfigSelect");
         const currentVal = select.value;
         select.innerHTML = '<option value="all">All Configs</option>' +
-          configs.map(c => `<option value="${c}">${c}</option>`).join("");
+          configs.map(c => markup`<option value="${c}">${c}</option>`).join("");
         select.value = configs.includes(currentVal) ? currentVal : "all";
         state.selectedEloConfig = select.value;
 
@@ -944,14 +965,14 @@
         for (const config of configsToShow) {
           const lb = leaderboards[config] || [];
           if (configsToShow.length > 1 && lb.length > 0) {
-            rows.push(`<tr><td colspan="7" style="background: rgba(0,212,255,0.1); font-weight: 700; padding: 8px;">${config}</td></tr>`);
+            rows.push(markup`<tr><td colspan="7" style="background: rgba(0,212,255,0.1); font-weight: 700; padding: 8px;">${config}</td></tr>`);
           }
           for (const entry of lb.slice(0, selectedConfig === "all" ? 5 : 50)) {
             const modelShort = entry.model_id.length > 40 ? entry.model_id.slice(0, 37) + "..." : entry.model_id;
             const eloClass = entry.rating >= 1550 ? "good" : entry.rating <= 1450 ? "bad" : "";
             const winRate = entry.win_rate !== undefined ? `${entry.win_rate.toFixed(1)}%` : "-";
             const wld = `${entry.wins || 0}/${entry.losses || 0}/${entry.draws || 0}`;
-            rows.push(`
+            rows.push(markup`
               <tr>
                 <td><span class="mono">${entry.rank || "-"}</span></td>
                 <td><span class="mono" title="${entry.model_id}">${modelShort}</span></td>
@@ -965,7 +986,7 @@
           }
         }
 
-        $("eloBody").innerHTML = rows.join("") || `<tr><td colspan="7" class="mono">No models in leaderboard</td></tr>`;
+        $("eloBody").innerHTML = rows.join("") || markup`<tr><td colspan="7" class="mono">No models in leaderboard</td></tr>`;
       }
 
       $("eloConfigSelect").addEventListener("change", (e) => {
@@ -976,7 +997,7 @@
       function renderCanonicalHealth(health) {
         if (!health || health.success === false) {
           const msg = health?.error || health?.message || "canonical health unavailable";
-          $("canonHealthBody").innerHTML = `<tr><td colspan="6" class="mono">${msg}</td></tr>`;
+          $("canonHealthBody").innerHTML = markup`<tr><td colspan="6" class="mono">${msg}</td></tr>`;
           return;
         }
         const rows = [];
@@ -993,7 +1014,7 @@
           const historyText =
             history.games_checked !== undefined ? `${history.games_checked || 0} / ${history.non_canonical_games || 0}` : "-";
           const name = (s.db_path || item.path || "").split("/").slice(-1)[0] || "(unknown)";
-          rows.push(`
+          rows.push(markup`
             <tr>
               <td><span class="mono">${name}</span><div class="mono" style="color:rgba(255,255,255,0.55)">${fmtBytes(item.db_size_bytes)}</div></td>
               <td>${okPill}</td>
@@ -1004,13 +1025,13 @@
             </tr>
           `);
         }
-        $("canonHealthBody").innerHTML = rows.join("") || `<tr><td colspan="6" class="mono">No gate summaries found</td></tr>`;
+        $("canonHealthBody").innerHTML = rows.join("") || markup`<tr><td colspan="6" class="mono">No gate summaries found</td></tr>`;
       }
 
       function renderCanonicalJobs(jobsResp) {
         if (!jobsResp || jobsResp.success === false) {
           const msg = jobsResp?.error || jobsResp?.message || "canonical jobs unavailable";
-          $("canonJobsBody").innerHTML = `<tr><td colspan="6" class="mono">${msg}</td></tr>`;
+          $("canonJobsBody").innerHTML = markup`<tr><td colspan="6" class="mono">${msg}</td></tr>`;
           return;
         }
         const jobs = Array.isArray(jobsResp.jobs) ? jobsResp.jobs : [];
@@ -1025,7 +1046,7 @@
                 : status === "failed"
                   ? pill(status, "bad")
                   : pill(status, "warn");
-          rows.push(`
+          rows.push(markup`
             <tr>
               <td><span class="mono">${j.job_id || ""}</span></td>
               <td>${statusPill}</td>
@@ -1033,13 +1054,13 @@
               <td><span class="mono">${j.num_games || 0}</span></td>
               <td><span class="mono">${fmtAge(j.started_at)}</span></td>
               <td>
-                <button class="secondary" onclick="selectCanonJob('${j.job_id}')">Log</button>
-                ${status === "running" ? `<button class="danger" onclick="cancelCanonJob('${j.job_id}')">Cancel</button>` : ""}
+                <button class="secondary" data-job-id="${j.job_id}" onclick="selectCanonJob(this.dataset.jobId)">Log</button>
+                ${status === "running" ? markup`<button class="danger" data-job-id="${j.job_id}" onclick="cancelCanonJob(this.dataset.jobId)">Cancel</button>` : ""}
               </td>
             </tr>
           `);
         }
-        $("canonJobsBody").innerHTML = rows.join("") || `<tr><td colspan="6" class="mono">No jobs</td></tr>`;
+        $("canonJobsBody").innerHTML = rows.join("") || markup`<tr><td colspan="6" class="mono">No jobs</td></tr>`;
       }
 
       async function selectCanonJob(jobId) {
@@ -1068,7 +1089,7 @@
 
         if (!logsResp || logsResp.success === false) {
           const msg = logsResp?.error || logsResp?.message || "canonical logs unavailable";
-          select.innerHTML = `<option value="">${msg}</option>`;
+          select.innerHTML = markup`<option value="">${msg}</option>`;
           box.textContent = msg;
           return;
         }
@@ -1076,12 +1097,12 @@
         const logs = Array.isArray(logsResp.logs) ? logsResp.logs : [];
         const current = state.selectedCanonLogFile || select.value || "";
 
-        const options = [`<option value="">(select a log file)</option>`];
+        const options = [markup`<option value="">(select a log file)</option>`];
         for (const l of logs.slice(0, 150)) {
           const name = String(l.name || "");
           if (!name) continue;
           const label = `${name} · ${fmtAge(l.modified_time)} · ${fmtBytes(l.size_bytes)}`;
-          options.push(`<option value="${name}">${label}</option>`);
+          options.push(markup`<option value="${name}">${label}</option>`);
         }
         select.innerHTML = options.join("");
 
@@ -1119,7 +1140,7 @@
       function renderJobs(jobsResp) {
         if (!jobsResp || jobsResp.success === false) {
           const msg = jobsResp?.error || jobsResp?.message || "jobs unavailable";
-          $("jobsBody").innerHTML = `<tr><td colspan="7" class="mono">${msg}</td></tr>`;
+          $("jobsBody").innerHTML = markup`<tr><td colspan="7" class="mono">${msg}</td></tr>`;
           return;
         }
         const jobs = Array.isArray(jobsResp.jobs) ? jobsResp.jobs : [];
@@ -1134,7 +1155,7 @@
                   ? pill(status, "bad")
                   : pill(status, "warn");
           const canCancel = ["running", "pending", "queued"].includes(status);
-          return `
+          return markup`
             <tr>
               <td><span class="mono">${j.job_id}</span></td>
               <td><span class="mono">${j.job_type}</span></td>
@@ -1142,11 +1163,11 @@
               <td><span class="mono">${j.board_type || "-"}</span></td>
               <td><span class="mono">${j.num_players || "-"}</span></td>
               <td><span class="mono">${fmtAge(j.created_at)}</span></td>
-              <td>${canCancel ? `<button class="secondary" onclick="cancelJob('${j.job_id}')">Cancel</button>` : ""}</td>
+              <td>${canCancel ? markup`<button class="secondary" data-job-id="${j.job_id}" onclick="cancelJob(this.dataset.jobId)">Cancel</button>` : ""}</td>
             </tr>
           `;
         });
-        $("jobsBody").innerHTML = rows.join("") || `<tr><td colspan="7" class="mono">No jobs</td></tr>`;
+        $("jobsBody").innerHTML = rows.join("") || markup`<tr><td colspan="7" class="mono">No jobs</td></tr>`;
       }
 
       async function cancelJob(jobId) {
@@ -1165,7 +1186,7 @@
           return;
         }
         const updates = git.has_updates ? pill("updates available", "warn") : pill("up to date", "good");
-        $("gitBox").innerHTML = `
+        $("gitBox").innerHTML = markup`
           <div class="kv"><div class="k">Branch</div><div class="v"><span class="mono">${git.local_branch || "-"}</span></div></div>
           <div class="kv"><div class="k">Local</div><div class="v"><span class="mono">${git.local_commit || "-"}</span></div></div>
           <div class="kv"><div class="k">Remote</div><div class="v"><span class="mono">${git.remote_commit || "-"}</span></div></div>
@@ -1180,7 +1201,7 @@
           $("trainingDaemon").textContent = msg;
           $("trainingNnue").textContent = msg;
           $("trainingCmaes").textContent = msg;
-          $("trainingPromotionsBody").innerHTML = `<tr><td colspan="4" class="mono">${msg}</td></tr>`;
+          $("trainingPromotionsBody").innerHTML = markup`<tr><td colspan="4" class="mono">${msg}</td></tr>`;
           return;
         }
 
@@ -1189,7 +1210,7 @@
         const daemonPid = daemon.pid || "-";
         const daemonRunning = daemon.running ? pill("running", "good") : pill("stopped", "bad");
         const daemonUptime = daemon.uptime_seconds ? `${Math.floor(daemon.uptime_seconds / 60)}m` : "-";
-        $("trainingDaemon").innerHTML = `
+        $("trainingDaemon").innerHTML = markup`
           <div class="kv"><div class="k">Status</div><div class="v">${daemonRunning}</div></div>
           <div class="kv"><div class="k">PID</div><div class="v">${daemonPid}</div></div>
           <div class="kv"><div class="k">Uptime</div><div class="v">${daemonUptime}</div></div>
@@ -1205,7 +1226,7 @@
                              pill(nnueState, "");
         const nnueModels = nnue.models || [];
         const latestModel = nnueModels.length > 0 ? nnueModels[0] : null;
-        $("trainingNnue").innerHTML = `
+        $("trainingNnue").innerHTML = markup`
           <div class="kv"><div class="k">State</div><div class="v">${nnueStatePill}</div></div>
           <div class="kv"><div class="k">Models</div><div class="v">${nnueModels.length}</div></div>
           <div class="kv"><div class="k">Latest</div><div class="v">${latestModel ? latestModel.slice(0, 20) + "..." : "-"}</div></div>
@@ -1220,7 +1241,7 @@
                               pill(cmaesState, "");
         const cmaesProfiles = cmaes.profiles || [];
         const latestProfile = cmaesProfiles.length > 0 ? cmaesProfiles[0] : null;
-        $("trainingCmaes").innerHTML = `
+        $("trainingCmaes").innerHTML = markup`
           <div class="kv"><div class="k">State</div><div class="v">${cmaesStatePill}</div></div>
           <div class="kv"><div class="k">Profiles</div><div class="v">${cmaesProfiles.length}</div></div>
           <div class="kv"><div class="k">Latest</div><div class="v">${latestProfile ? latestProfile.slice(0, 20) + "..." : "-"}</div></div>
@@ -1238,7 +1259,7 @@
           const modelId = value.model_id || value.heuristic_profile_id || "-";
           const modelShort = modelId.length > 30 ? modelId.slice(0, 27) + "..." : modelId;
           const type = value.model_id ? "NNUE" : value.heuristic_profile_id ? "Heuristic" : "Unknown";
-          rows.push(`
+          rows.push(markup`
             <tr>
               <td><span class="pill ${type === "NNUE" ? "good" : "warn"}">${type}</span></td>
               <td><span class="mono" title="${modelId}">${modelShort}</span></td>
@@ -1251,7 +1272,7 @@
         // Show recent promotion events
         for (const p of recentPromotions.slice(0, 10)) {
           const modelShort = (p.model_id || p.profile_id || "-").slice(0, 27);
-          rows.push(`
+          rows.push(markup`
             <tr>
               <td><span class="pill">${p.type || "?"}</span></td>
               <td><span class="mono">${modelShort}</span></td>
@@ -1261,7 +1282,7 @@
           `);
         }
 
-        $("trainingPromotionsBody").innerHTML = rows.join("") || `<tr><td colspan="4" class="mono">No promotions yet</td></tr>`;
+        $("trainingPromotionsBody").innerHTML = rows.join("") || markup`<tr><td colspan="4" class="mono">No promotions yet</td></tr>`;
       }
 
       async function refreshAll(showBusy) {

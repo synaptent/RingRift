@@ -172,12 +172,17 @@ def stored_game_problem(
     numbers = numbers or list(range(len(moves)))
     if not game or not moves or not game["total_moves"] == len(moves) == len(numbers):
         return INCOMPLETE
-    if any(type(number) is not int for number in numbers) or numbers[-1] - numbers[0] != len(numbers) - 1:
+    if any(type(number) is not int for number in numbers) or numbers != list(
+        range(numbers[0], numbers[0] + len(numbers))
+    ):
         return INCOMPLETE
 
     saved_positions = {}
     for row in snapshots:
-        index = row["move_number"] - numbers[0]
+        move_number = row["move_number"]
+        if type(move_number) is not int:
+            return UNREADABLE_POSITION
+        index = move_number - numbers[0]
         try:
             text = _decompress_json(row["state_json"]) if row["compressed"] else row["state_json"]
             saved_positions[index] = _deserialize_state(text)
@@ -201,7 +206,19 @@ def first_good_copy(
         if copy != loaded:
             db = GameReplayDB(copy.db_path)
             try:
-                start, copy_moves = db.get_initial_state(copy.game_id), db.get_moves(copy.game_id)
+                try:
+                    start = db.get_initial_state(copy.game_id)
+                except (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error):
+                    first_problem = first_problem or UNREADABLE_POSITION
+                    continue
+                if start is None:
+                    first_problem = first_problem or UNREADABLE_POSITION
+                    continue
+                try:
+                    copy_moves = db.get_moves(copy.game_id)
+                except (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error):
+                    first_problem = first_problem or UNREADABLE_MOVES
+                    continue
             finally:
                 db.close()
             start = with_right_board_size(start)
