@@ -1,5 +1,6 @@
 """Scripts that ask for a file's size get it on Linux as on a Mac. Nothing here reaches another computer."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -58,10 +59,11 @@ def test_the_backup_log_is_rotated_when_it_is_large(tmp_path, program, megabytes
     assert (log.stat().st_size < 1000) is rotated
 
 
-def test_a_model_of_the_same_size_is_copied_to_a_rented_computer(tmp_path, program):
-    program("vastai", """echo '[{"id": 1, "actual_status": "running", "ssh_host": "host", "ssh_port": 22}]'""")
-    # The model there has the same size
-    program("ssh", 'case "$*" in *stat*) echo 5 ;; *) echo /root/ringrift ;; esac')
+def test_a_model_of_the_same_size_is_copied_to_every_rented_computer(tmp_path, program):
+    computers = [{"id": i, "actual_status": "running", "ssh_host": f"host{i}", "ssh_port": 22} for i in range(3)]
+    program("vastai", f"echo '{json.dumps(computers)}'")
+    # Like the real one, it reads its input unless it gets -n. The model there has the same size
+    program("ssh", '[ "$1" = -n ] || cat > /dev/null\ncase "$*" in *stat*) echo 5 ;; *) echo /root/ringrift ;; esac')
     program("scp", 'echo "${@: -1}" >> "$COPIED"')
     (tmp_path / "scripts").mkdir()
     (tmp_path / "models").mkdir()
@@ -75,4 +77,6 @@ def test_a_model_of_the_same_size_is_copied_to_a_rented_computer(tmp_path, progr
     )
 
     copied = (tmp_path / "copied").read_text().split()
-    assert copied == ["root@host:/root/ringrift/ai-service/models/ringrift_best_sq8_2p.pth"]
+    assert copied == [
+        f"root@host{i}:/root/ringrift/ai-service/models/ringrift_best_sq8_2p.pth" for i in range(3)
+    ]

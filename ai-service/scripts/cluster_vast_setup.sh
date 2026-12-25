@@ -59,7 +59,8 @@ ssh_vast() {
     local host=$1
     local port=$2
     shift 2
-    ssh -o ConnectTimeout=10 -o StrictHostKeyChecking=no -p "$port" "root@$host" "$@"
+    # Without -n, ssh reads the rest of the list of instances, and only the first one is handled
+    ssh -n -o ConnectTimeout=10 -o StrictHostKeyChecking=no -p "$port" "root@$host" "$@"
 }
 
 # SCP to a Vast instance

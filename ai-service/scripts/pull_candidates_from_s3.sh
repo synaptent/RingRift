@@ -50,15 +50,8 @@ for config in hex8_2p hex8_3p hex8_4p hexagonal_2p hexagonal_3p hexagonal_4p squ
     local_size=0
     [ -f "$local_path" ] && local_size=$(stat -c %s "$local_path" 2>/dev/null || stat -f %z "$local_path" 2>/dev/null || echo 0)
 
-    # An old name without a job is used again, so a newer model can have the same size
-    newer=false
-    if [ "$name" = "candidate_${config}.pth" ] && [ -f "$local_path" ]; then
-        s3_time=$(echo "$newest" | awk '{print $1, $2}')
-        [[ "$s3_time" > "$(date -r "$local_path" '+%Y-%m-%d %H:%M:%S')" ]] && newer=true
-    fi
-
-    # Pull if different. The aws command gives the file the time that it has in S3.
-    if [ "$s3_size" != "$local_size" ] || $newer; then
+    # Pull if different
+    if [ "$s3_size" != "$local_size" ]; then
         if aws s3 cp "$s3_path" "$local_path" --quiet 2>/dev/null; then
             pulled=$((pulled + 1))
         fi
