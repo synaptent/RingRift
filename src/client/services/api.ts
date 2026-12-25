@@ -592,6 +592,11 @@ export const authApi = {
     const { data } = response.data;
     return data.user as User;
   },
+
+  /** Deletes the signed-in account and ends its sessions on every device. */
+  async deleteAccount(): Promise<void> {
+    await api.delete('/users/me', { timeout: 30_000 });
+  },
 };
 
 interface InvitedGame {

@@ -8,3 +8,12 @@ export function tokenAccount(token: string): string | undefined {
     return undefined;
   }
 }
+
+/** The account that requests from this browser are sent for, if any. */
+export function storedAccount(): string | undefined {
+  try {
+    return tokenAccount(localStorage.getItem('token') ?? '');
+  } catch {
+    return undefined;
+  }
+}

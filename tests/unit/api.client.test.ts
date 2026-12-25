@@ -336,6 +336,17 @@ describe('API Client', () => {
         );
       });
     });
+
+    describe('deleteAccount', () => {
+      it('asks once for the signed-in account and does not wait forever', async () => {
+        mockAxiosInstance.delete.mockResolvedValue({ data: { success: true } });
+
+        await expect(authApi.deleteAccount()).resolves.toBeUndefined();
+
+        expect(mockAxiosInstance.delete).toHaveBeenCalledTimes(1);
+        expect(mockAxiosInstance.delete).toHaveBeenCalledWith('/users/me', { timeout: 30_000 });
+      });
+    });
   });
 
   // =========================================================================
