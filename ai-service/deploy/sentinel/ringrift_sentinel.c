@@ -61,7 +61,7 @@ static const char *WATCHDOG_PATHS[] = {
 
 /* Python paths to try */
 static const char *PYTHON_PATHS[] = {
-    "/Users/armand/.pyenv/versions/3.10.13/bin/python",
+    "/Users/armand/.pyenv/versions/3.11.11/bin/python",
     "/usr/local/bin/python3",
     "/usr/bin/python3",
     "python3",

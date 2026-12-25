@@ -31,8 +31,8 @@ This runbook covers the complete process for deploying and managing the RingRift
 #### On Control Node (Coordinator)
 
 ```bash
-# Python 3.10+ with dependencies
-python3 --version  # Should be 3.10 or higher
+# Python 3.11 or newer with dependencies
+python3 --version  # Must be 3.11 or higher
 
 # Install core dependencies
 cd ai-service
@@ -51,8 +51,8 @@ ssh -V
 #### On Worker Nodes
 
 ```bash
-# Python 3.10+ with PyTorch
-python3 --version
+# Python 3.11 or newer with PyTorch
+python3 --version  # Must be 3.11 or higher
 
 # Virtual environment (recommended)
 python3 -m venv ~/ringrift/ai-service/venv

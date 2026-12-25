@@ -388,7 +388,7 @@ async def run_startup_diagnostics(daemons: list[DaemonType], verbose: bool = Fal
     import sys
     results["checks"]["python_version"] = {
         "value": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
-        "ok": sys.version_info >= (3, 10),
+        "ok": sys.version_info >= (3, 11),
     }
     print(f"✓ Python: {results['checks']['python_version']['value']}")
 
