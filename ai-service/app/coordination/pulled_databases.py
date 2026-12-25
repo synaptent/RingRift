@@ -6,13 +6,14 @@ in a newer copy from the same node. Everything here blocks, so call it in a thre
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import time
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
-from app.config.thresholds import SQLITE_TIMEOUT
+from app.config.thresholds import DISK_PRODUCTION_HALT_PERCENT, SQLITE_TIMEOUT
 from app.coordination.canonical_replay_check import ReplayRound, accept_copy
 from app.coordination.canonical_schema import (
     _GAME_TABLES,
@@ -265,12 +266,13 @@ def check_kept(kept: Path) -> None:
     limit covers every other reason for that, such as a damaged database. It doesn't count a
     copy of which only games that failed the replay check are missing, as nothing more can
     come of it, and the node's next games may be good. warn_about_failing_files reports them.
+    On a nearly full disk they count too, as nothing else limits them.
     """
-    older = [
-        path
-        for path in kept.parent.glob(f"older-*/{kept.name}")
-        if _only_failing_games.get(path.resolve()) != import_version(path)
-    ]
+    older = list(kept.parent.glob(f"older-*/{kept.name}"))
+    if len(older) >= MAX_SET_ASIDE:
+        disk = shutil.disk_usage(kept.parent)
+        if 100 * (disk.total - disk.free) < DISK_PRODUCTION_HALT_PERCENT * disk.total:
+            older = [path for path in older if _only_failing_games.get(path.resolve()) != import_version(path)]
     if len(older) >= MAX_SET_ASIDE:
         raise PulledDatabaseError(
             f"{len(older)} older copies of {kept.name} are in {kept.parent}. It isn't pulled again before "

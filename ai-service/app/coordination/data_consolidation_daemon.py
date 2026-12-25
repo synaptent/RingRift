@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -659,7 +660,9 @@ class DataConsolidationDaemon(HandlerBase):
                 if resolved_path not in source_dbs and self._has_games_for_config(db_path, board_type, num_players):
                     source_dbs.add(resolved_path)
 
-        return list(source_dbs)
+        sources = list(source_dbs)
+        random.shuffle(sources)  # So that a file that takes up the time of a round isn't always first
+        return sources
 
     def _has_games_for_config(self, db_path: Path, board_type: str, num_players: int) -> bool:
         """Check if a database has games for the specified config, or may have some but can't be read."""

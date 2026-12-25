@@ -46,8 +46,8 @@ END
 """
 
 
-# Canonical databases that passed the complete check, with their version at that time
-_undamaged: dict[Path, tuple[int, ...]] = {}
+# What the complete check found in a file: its version at that time, and the damage or None
+_checked_files: dict[Path, tuple[tuple[int, ...], str | None]] = {}
 
 
 class LostMovesError(RuntimeError):
@@ -272,11 +272,19 @@ def refuse_damaged_file(db_path: Path) -> None:
     The check reads the whole file, and the daemons come back every few minutes.
     """
     version = import_version(db_path)
-    if _undamaged.get(db_path.resolve()) == version:
+    checked_version, damage = _checked_files.get(db_path.resolve(), (None, None))
+    if checked_version == version:
+        if damage:
+            raise sqlite3.DatabaseError(damage)
         return
-    with _open_read_only(db_path) as conn:
-        refuse_damaged(conn, db_path)
-    _undamaged[db_path.resolve()] = version
+    try:
+        with _open_read_only(db_path) as conn:
+            refuse_damaged(conn, db_path)
+    except sqlite3.DatabaseError as e:
+        if type(e) is sqlite3.DatabaseError:  # Not one that may pass, such as a lock
+            _checked_files[db_path.resolve()] = (version, str(e))
+        raise
+    _checked_files[db_path.resolve()] = (version, None)
 
 
 def _refuse_missing_moves(source: sqlite3.Connection, game_id: str) -> None:

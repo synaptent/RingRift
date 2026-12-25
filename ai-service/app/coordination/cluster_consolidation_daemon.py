@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import os
 import shutil
 import socket
@@ -678,6 +679,7 @@ class ClusterConsolidationDaemon(HandlerBase):
         synced_dbs = list(self._daemon_config.synced_dir.glob("*.db"))
         if not synced_dbs:
             return stats
+        random.shuffle(synced_dbs)  # So that a file that takes up the time of a round isn't always first
 
         # Merge into each canonical config
         for board_type, num_players in CANONICAL_CONFIGS:

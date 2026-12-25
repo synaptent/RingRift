@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import re
 import socket
 import time
@@ -122,6 +123,7 @@ class SyncPullMixin(SyncMixinBase):
         # Pull from each source. All of them share the time for the replay check
         self.__dict__["_replay_rounds"] = {}
         total_pulled = 0
+        random.shuffle(sources)  # So that a node that takes up the time isn't always first
         for source in sources:
             try:
                 pulled = await self._pull_from_node(source.node_id)
