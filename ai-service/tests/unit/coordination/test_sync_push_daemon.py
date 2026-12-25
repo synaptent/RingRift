@@ -10,8 +10,10 @@ Tests cover:
 
 import asyncio
 import os
+import sqlite3
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -42,9 +44,11 @@ def temp_data_dir():
         data_dir.mkdir(parents=True)
 
         # Create some test database files
-        (data_dir / "selfplay_001.db").write_text("test data 1")
-        (data_dir / "selfplay_002.db").write_text("test data 2")
-        (data_dir / "canonical_hex8_2p.db").write_text("canonical data")
+        for name in ("selfplay_001.db", "selfplay_002.db", "canonical_hex8_2p.db"):
+            with closing(sqlite3.connect(data_dir / name)) as conn:
+                conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+                conn.execute("INSERT INTO games VALUES (?)", (name,))
+                conn.commit()
 
         yield data_dir
 
@@ -62,6 +66,7 @@ def daemon(mock_manifest, temp_data_dir):
 
     with patch("app.coordination.sync_push_daemon.get_cluster_manifest", return_value=mock_manifest):
         config = SyncPushConfig(
+            enabled=True,
             push_threshold_percent=50.0,
             urgent_threshold_percent=70.0,
             cleanup_threshold_percent=75.0,
@@ -91,6 +96,7 @@ class TestSyncPushConfig:
 
         config = SyncPushConfig()
 
+        assert config.enabled is False
         assert config.push_threshold_percent == 50.0
         assert config.urgent_threshold_percent == 70.0
         assert config.cleanup_threshold_percent == 75.0
@@ -514,6 +520,14 @@ class TestSafeCleanup:
 
 class TestRunCycle:
     """Tests for run cycle at various disk thresholds."""
+
+    @pytest.mark.asyncio
+    async def test_run_cycle_does_nothing_unless_switched_on(self, daemon):
+        """The program is off by default."""
+        daemon.config.enabled = False
+        with patch.object(daemon, "_get_disk_usage", return_value=90.0) as disk_usage:
+            await daemon._run_cycle()
+        disk_usage.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_run_cycle_below_threshold(self, daemon, mock_manifest):
