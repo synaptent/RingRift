@@ -12,8 +12,10 @@ This module provides:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import subprocess
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -24,6 +26,7 @@ from app.config.coordination_defaults import (
     build_ssh_options_list as centralized_build_ssh_options_list,
     get_ssh_connect_timeout,
 )
+from app.utils.remote_database import raise_if_refused
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +511,10 @@ async def trigger_remote_pull(
         timeout: Request timeout in seconds.
 
     Returns:
-        True if the remote node accepted the pull request.
+        True if the remote node pulled the files.
+
+    Raises:
+        DatabaseReplacementRefusedError: It keeps its own copy, as games there would be lost.
     """
     try:
         import aiohttp
@@ -524,14 +530,19 @@ async def trigger_remote_pull(
             async with session.post(
                 url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout)
             ) as resp:
+                body = await resp.text()
+                raise_if_refused(body)
                 if resp.status == 200:
+                    with suppress(ValueError):
+                        if json.loads(body).get("success") is False:
+                            logger.warning(f"Remote pull failed on {target_host}:{target_port}: {body[:200]}")
+                            return False
                     logger.info(
                         f"Memory-aware: triggered remote pull on {target_host}:{target_port} "
                         f"for {len(files)} files"
                     )
                     return True
                 else:
-                    body = await resp.text()
                     logger.warning(
                         f"Remote pull rejected by {target_host}:{target_port}: "
                         f"status={resp.status}, body={body[:200]}"

@@ -9,6 +9,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.config.selfplay_autostart import AUTOSTART_VARIABLE, may_autostart_selfplay
 from app.core.async_context import safe_create_task
 from scripts.p2p.selfplay_pauses import pause_key, selfplay_pauses
 
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("p2p_orchestrator")
 
 # How long to watch a new job. Up to five are started one after the other in one
-# round of the worker's loop, which is cut off after 300 seconds.
+# round of the worker's loop.
 START_WATCH_SECONDS = 20.0
 
 
@@ -38,7 +39,8 @@ async def execute_selfplay_work(
         selfplay_scheduler: SelfplayScheduler for tracking diversity.
 
     Returns:
-        False if the job is paused on this node or failed within its first seconds.
+        False if self-play may not start by itself, if the job is paused on this node,
+        or if it failed within its first seconds.
         Otherwise True: the job goes on in the background.
     """
     work_id = work_item.get("work_id", "")
@@ -48,6 +50,11 @@ async def execute_selfplay_work(
     if not _is_selfplay_enabled_for_node():
         logger.info(f"Skipping selfplay work {work_id}: selfplay_enabled=false for this node")
         return True  # "handled" (just skipped)
+
+    # Such jobs aren't claimed at all; this stops one that arrives another way
+    if not may_autostart_selfplay("The work queue"):
+        work_item["error"] = f"selfplay_not_started: {AUTOSTART_VARIABLE} is off"
+        return False
 
     board_type = config.get("board_type", "square8")
     num_players = config.get("num_players", 2)

@@ -107,6 +107,7 @@ def manager(tmp_path):
         patch.object(manager, "_engine_mode_requires_gpu", return_value=False),
         patch.object(manager, "_should_use_gpu_tree", return_value=False),
         patch.object(manager, "_emit_task_event"),
+        patch.object(manager, "_get_model_path_for_version", return_value="network.pth"),
     ):
         yield manager
 
@@ -165,6 +166,7 @@ async def test_a_late_failure_does_not_pause(manager, clock):
 @pytest.mark.parametrize("result", ["fails", "raises", "ends well", "keeps running", "paused"])
 async def test_the_queue_learns_of_a_failure_at_the_start(result, clock, monkeypatch):
     """Every job used to be reported as completed when it had only been started."""
+    monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", "true")
     never = asyncio.Event()
 
     async def job(**_):

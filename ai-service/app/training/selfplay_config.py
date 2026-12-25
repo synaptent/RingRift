@@ -545,7 +545,7 @@ def create_argument_parser(
         type=str,
         default="nnue-guided",
         choices=engine_choices,
-        help="AI engine mode (default: nnue-guided)",
+        help="AI engine mode (default: %(default)s)",
     )
     engine_group.add_argument(
         "--search-depth",

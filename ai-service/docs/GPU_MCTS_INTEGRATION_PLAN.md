@@ -227,7 +227,7 @@ PYTHONPATH=. python scripts/run_gpu_selfplay.py \
     --num-players 2 \
     --num-games 1000 \
     --batch-size 64 \
-    --engine-mode nnue-guided \
+    --engine-mode heuristic-only --use-heuristic \
     --output-dir data/selfplay/gpu_square8_2p
 ```
 

@@ -21,6 +21,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.selfplay_autostart import may_autostart_selfplay
+
 try:
     import aiohttp
     from aiohttp import ClientTimeout
@@ -430,7 +432,7 @@ class JobCoordinationManager:
         if not node:
             return 0
 
-        if not self._local_selfplay_allowed():
+        if not self._local_selfplay_allowed() or not may_autostart_selfplay("Local GPU scaling"):
             self._local_gpu_idle_since = 0
             return 0
 

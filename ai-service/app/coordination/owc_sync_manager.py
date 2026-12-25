@@ -12,7 +12,7 @@ This daemon provides bidirectional synchronization:
 
 Key features:
 - Unified event subscriptions for all backup triggers
-- Checksum verification for data integrity
+- A database never replaces a backup that has games it lacks, see backup_databases.py
 - Multi-transport support (local copy, rsync, S3 sync)
 - Automatic detection of local vs remote OWC access
 - Configurable intervals per data type and direction
@@ -28,7 +28,7 @@ Usage:
     await manager.start()
 
 Environment Variables:
-    RINGRIFT_OWC_SYNC_ENABLED: Enable/disable manager (default: true)
+    RINGRIFT_OWC_SYNC_ENABLED: Enable/disable manager (default: false)
     RINGRIFT_OWC_BASE_PATH: OWC mount path (default: /Volumes/RingRift-Data)
     OWC_HOST: Remote host with OWC drive (default: mac-studio)
     OWC_USER: SSH user (default: armand)
@@ -51,6 +51,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.coordination.backup_databases import DatabaseBackups
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.protocols import CoordinatorStatus
 from app.coordination.event_emission_helpers import safe_emit_event
@@ -121,7 +122,7 @@ class OWCSyncConfig:
     # Enable/disable
     enabled: bool = field(
         default_factory=lambda: os.environ.get(
-            "RINGRIFT_OWC_SYNC_ENABLED", "true"
+            "RINGRIFT_OWC_SYNC_ENABLED", "false"
         ).lower() == "true"
     )
 
@@ -274,6 +275,8 @@ class OWCSyncManager(HandlerBase):
         # Checksum cache for push deduplication
         self._file_checksums: dict[str, str] = {}
         self._file_mtimes: dict[str, float] = {}
+
+        self._database_backups = DatabaseBackups()
 
         # OWC availability
         self._owc_available = True
@@ -584,6 +587,23 @@ class OWCSyncManager(HandlerBase):
         if not local_path.exists():
             return True  # Not an error, just nothing to do
 
+        if local_path.suffix == ".db":
+            size = await self._database_backups.push(
+                local_path,
+                f"{self.config.owc_base_path}/{dest_rel_path}",
+                None if self._is_local else f"{self.config.owc_user}@{self.config.owc_host}",
+                build_ssh_options(key_path=self.config.owc_ssh_key, include_keepalive=False),
+                self.config.rsync_timeout,
+            )
+            if size is None:
+                self._sync_stats.push_errors += 1
+                return False
+            if size:
+                self._sync_stats.push_files_synced += 1
+                self._sync_stats.push_bytes_synced += size
+                logger.info(f"[OWCSyncManager] Backed up {local_path.name} ({size / (1024 * 1024):.1f} MB)")
+            return True
+
         try:
             mtime = local_path.stat().st_mtime
             last_mtime = self._file_mtimes.get(str(local_path), 0)
@@ -763,54 +783,26 @@ class OWCSyncManager(HandlerBase):
             Number of errors (0 or 1).
         """
         try:
-            source_path = f"{node.ringrift_path}/data/games/"
-            node_dest = dest_base / node.name
-            node_dest.mkdir(parents=True, exist_ok=True)
-
-            ssh_cmd = build_ssh_options(
-                key_path=os.path.expanduser(node.ssh_key) if node.ssh_key else None,
-                port=node.ssh_port if node.ssh_port and node.ssh_port != 22 else None,
-                node_id=node.name,
-                include_keepalive=False,
+            pulled, failed = await self._database_backups.pull(
+                f"{node.ssh_user}@{node.best_ip}",
+                f"{node.ringrift_path}/data/games",
+                dest_base / node.name,
+                build_ssh_options(
+                    key_path=os.path.expanduser(node.ssh_key) if node.ssh_key else None,
+                    port=node.ssh_port if node.ssh_port and node.ssh_port != 22 else None,
+                    node_id=node.name,
+                    include_keepalive=False,
+                ),
+                self.config.bandwidth_limit_kbps,
+                self.config.rsync_timeout,
             )
-
-            cmd = [
-                "rsync", "-az",
-                "--include=*.db",
-                "--include=*.db-wal",
-                "--include=*.db-shm",
-                "--exclude=*",
-                f"--timeout={self.config.rsync_timeout}",
-            ]
-
-            if self.config.bandwidth_limit_kbps > 0:
-                cmd.append(f"--bwlimit={self.config.bandwidth_limit_kbps}")
-
-            cmd.extend([
-                "-e", ssh_cmd,
-                f"{node.ssh_user}@{node.best_ip}:{source_path}",
-                str(node_dest) + "/",
-            ])
-
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, stderr = await proc.communicate()
-
-            if proc.returncode == 0:
-                self._sync_stats.pull_nodes_synced += 1
-                self._sync_stats.pull_files_synced += 1
-                logger.info(f"[OWCSyncManager] Pulled games from {node.name}")
-                return 0
-            else:
+            self._sync_stats.pull_files_synced += pulled
+            if failed:
                 self._sync_stats.pull_errors += 1
-                logger.warning(
-                    f"[OWCSyncManager] Failed to pull games from {node.name}: "
-                    f"{stderr.decode()[:200]}"
-                )
                 return 1
+            self._sync_stats.pull_nodes_synced += 1
+            logger.info(f"[OWCSyncManager] Pulled {pulled} new or changed databases from {node.name}")
+            return 0
 
         except Exception as e:
             self._sync_stats.pull_errors += 1
@@ -954,6 +946,8 @@ class OWCSyncManager(HandlerBase):
 
     def _get_event_subscriptions(self) -> dict[str, Any]:
         """Get event subscriptions for immediate sync triggers."""
+        if not self.config.enabled:  # An event would start a backup otherwise
+            return {}
         return {
             "DATA_SYNC_COMPLETED": self._on_data_sync_completed,
             "TRAINING_COMPLETED": self._on_training_completed,

@@ -16,37 +16,106 @@ import asyncio
 import logging
 import random
 import re
+import shutil
 import socket
+import tempfile
+import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.coordination.canonical_replay_check import ReplayRound, has_waiting_games, warn_about_failing_files
 from app.coordination.canonical_schema import import_version
 from app.coordination.pulled_databases import (
+    PulledDatabaseError,
     check_kept,
     delete_pulled,
     keep_pulled,
     kept_databases,
     merge_pulled,
+    note_problem,
+    read_game_ids,
     set_aside,
 )
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.config.coordination_defaults import build_ssh_options, build_ssh_options_list
 from app.utils.file_names import PULLED_FOLDER, SAFE_FILE_NAME
+from app.utils.remote_database import quote_remote_path
 
 # Threshold for using ResilientTransfer vs simple rsync
 LARGE_FILE_THRESHOLD_BYTES = 50_000_000  # 50MB
 # How often to try again to merge a kept copy that hasn't changed, before a restart
 MAX_KEPT_MERGE_ATTEMPTS = 3
 KEPT_CHECK_TIMEOUT_SECONDS = 600.0
+# After this time a merged file is fetched again, in case we noted something wrong about it
+MERGED_FILE_MAX_AGE_SECONDS = 86_400.0
+# Size and time of a remote database, then of its -wal file
+_REMOTE_VERSION = re.compile(r"\d+ \d+(\.\d+)? \d+ \d+(\.\d+)?")
 
 if TYPE_CHECKING:
     from app.coordination.sync_strategies import SyncStats
     from app.distributed.circuit_breaker import CircuitBreaker
 
 logger = logging.getLogger(__name__)
+
+
+async def _run_command(cmd: list[str], timeout: float | None) -> tuple[int | None, bytes, bytes]:
+    """Run a command, and stop it if it takes too long or this task is cancelled."""
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except BaseException:
+        # Not killed at once, as rsync has a second process, which could still finish the file
+        with suppress(ProcessLookupError):
+            proc.terminate()
+            try:
+                with suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(proc.wait(), timeout=3.0)
+            finally:  # Also if we are cancelled again, as stop() does after 5 s
+                if proc.returncode is None:
+                    proc.kill()
+        raise
+    return proc.returncode, stdout, stderr
+
+
+async def list_remote_databases(ssh: list[str], remote_path: str) -> dict[str, str | None]:
+    """List a node's own databases, and those that rented nodes sent there.
+
+    Args:
+        ssh: The ssh command, ending with the node
+
+    Returns:
+        Their paths below remote_path: x.db, or synced/<sender>/x.db. The values change
+        with the content, and are None if the node can't tell size and time.
+    """
+    returncode, stdout, stderr = await _run_command([
+        *ssh,
+        f"cd {quote_remote_path(remote_path)} && {{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
+        "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null | while IFS= read -r db; do "
+        # The version. An empty -wal has no games
+        "printf '%s\\t' \"$db\"; for file in \"$db\" \"$db-wal\"; do "
+        "if [ -s \"$file\" ]; then stat -L -c '%s %.Y' \"$file\" || stat -L -f '%z %Fm' \"$file\"; else echo 0 0; fi "
+        "2>/dev/null; done | paste -sd ' ' -; done",
+    ], 30.0)
+    databases: dict[str, str | None] = {}
+    for line in sorted(stdout.decode().strip().splitlines()):
+        path, _, version = line.partition("\t")
+        path = path.strip().replace("//", "/").removeprefix("./")
+        if path.endswith(".db") and not Path(path).name.startswith("."):
+            databases[path] = version if _REMOTE_VERSION.fullmatch(version) else None
+    if returncode and not databases:
+        raise OSError(stderr.decode("utf-8", errors="replace").strip()[:200] or f"exit code {returncode}")
+    return databases
+
+
+def _file_version(path: Path) -> tuple[int, ...] | None:
+    return import_version(path) if path.exists() else None
 
 
 class SyncPullMixin(SyncMixinBase):
@@ -154,10 +223,16 @@ class SyncPullMixin(SyncMixinBase):
 
         return total_pulled
 
+    def stopped_pulls(self) -> dict[str, str]:
+        """Return the databases that aren't pulled until somebody has looked at their kept copies, with the reason."""
+        return dict(self.__dict__.get("_stopped_pulls", {}))
+
     def _find_problem_in_kept(self, kept: Path) -> str | None:
         """Check a kept copy as a fresh pull is checked, but always completely, as it may have no checksum."""
         from app.coordination.sync_integrity import check_sqlite_integrity
 
+        if kept.is_symlink():
+            return "it is a link, not a copy"
         # First, as it doesn't open an empty database, which would delete its -wal file
         is_intact, errors = check_sqlite_integrity(kept, timeout_seconds=KEPT_CHECK_TIMEOUT_SECONDS)
         if not is_intact:
@@ -179,6 +254,7 @@ class SyncPullMixin(SyncMixinBase):
             # An interrupted download is among them, and no pull has checked that one
             problem = await asyncio.to_thread(self._find_problem_in_kept, kept)
             if problem:
+                note_problem(kept, problem)
                 logger.warning(f"[AutoSyncDaemon] Not merging {kept}: {problem}")
                 complete = False
             else:
@@ -197,6 +273,18 @@ class SyncPullMixin(SyncMixinBase):
                     f"(attempt {tries + 1} of {MAX_KEPT_MERGE_ATTEMPTS}). It stays there"
                 )
         return merged_games
+
+    def _get_merge_state(self, canonical: Path) -> tuple[tuple[int, ...] | None, dict, frozenset[str]]:
+        """Return canonical's version after our last merge, the merged files, and its game ids then."""
+        return vars(self).setdefault("_merged_files", {}).get(canonical, (None, {}, frozenset()))
+
+    def _get_merged(self, canonical: Path) -> dict[tuple[str, str], tuple[str, float]]:
+        """Return the remote files whose games canonical has, with version and time of the merge.
+
+        Empty if another program has changed canonical since our last merge, as games may be gone.
+        """
+        version, files, _ = self._get_merge_state(canonical)
+        return files if version and version == _file_version(canonical) else {}
 
     async def _pull_from_node(
         self, source_node: str, base_dir: Path | None = None
@@ -267,7 +355,12 @@ class SyncPullMixin(SyncMixinBase):
             f"[AutoSyncDaemon] Found {len(remote_dbs)} databases on {source_node}"
         )
 
-        for remote_path in remote_dbs:
+        stopped = self.__dict__.setdefault("_stopped_pulls", {})
+        listed = {f"{source_node}/{remote_path}" for remote_path in remote_dbs}
+        for database in [name for name in stopped if name.startswith(f"{source_node}/") and name not in listed]:
+            del stopped[database]  # The node doesn't have it any more
+
+        for remote_path, remote_version in remote_dbs.items():
             try:
                 *folders, remote_db = remote_path.split("/")
                 is_known = not folders or (len(folders) == 2 and folders[0] == "synced")
@@ -280,7 +373,11 @@ class SyncPullMixin(SyncMixinBase):
                 # synced/<sender>/x.db stays in a folder of its own here too
                 local_dir = node_dir.joinpath(*folders)
                 incoming_dir = local_dir / "incoming"
+
                 incoming_dir.mkdir(parents=True, exist_ok=True)
+                if (incoming_dir / remote_db).is_symlink():  # Left by a pull that was interrupted, see below
+                    (incoming_dir / remote_db).unlink()
+                was_interrupted = (incoming_dir / remote_db).exists()
 
                 # If this name can't be kept now, each round would only add a copy
                 await asyncio.to_thread(check_kept, local_dir / remote_db)
@@ -291,6 +388,19 @@ class SyncPullMixin(SyncMixinBase):
                     logger.warning(f"[AutoSyncDaemon] An earlier pull was interrupted. Its file is now {aside}")
                     # That may have been the last one allowed, see above
                     await asyncio.to_thread(check_kept, local_dir / remote_db)
+                stopped.pop(f"{source_node}/{remote_path}", None)
+
+                # After check_kept, so that stopped_pulls stays right
+                canonical = games_dir / self._get_canonical_name(remote_db)
+                remote_key = (source_node, remote_path)
+                merged_version, merged_at = self._get_merged(canonical).get(remote_key, (None, 0.0))
+                if (
+                    remote_version
+                    and merged_version == remote_version
+                    and time.monotonic() - merged_at < MERGED_FILE_MAX_AGE_SECONDS
+                    and not was_interrupted
+                ):
+                    continue
 
                 # Pull database (December 2025: pass source_node for ResilientTransfer)
                 local_path = await self._rsync_pull(
@@ -299,10 +409,19 @@ class SyncPullMixin(SyncMixinBase):
                     source_node=source_node,
                 )
 
+                # A link would lead to a file of this computer, which then gets merged and changed
+                if local_path and local_path.is_symlink():
+                    logger.warning(f"[AutoSyncDaemon] Skipping {remote_path} from {source_node}: a link arrived")
+                    local_path.unlink()
+                    continue
+
                 if not local_path or not local_path.exists():
                     # This pull started without a file here, so what is left is part of a download
                     delete_pulled(incoming_dir / remote_db)
                     continue
+
+                # An HTTP server or an old torrent may have given us another file than the listed one
+                is_listed = remote_version and local_path.stat().st_size == int(remote_version.split()[0])
 
                 # Validate completeness
                 is_valid, msg = self._validate_database_completeness(local_path)
@@ -339,6 +458,10 @@ class SyncPullMixin(SyncMixinBase):
                 # Delete the pulled copy only if canonical has every game of it
                 merged, complete = await self._merge_into_canonical(local_path, source_node, games_dir=games_dir)
                 games_pulled += merged
+                already_merged = self._get_merged(canonical)
+                already_merged.pop(remote_key, None)
+                if complete and is_listed:
+                    already_merged[remote_key] = remote_version, time.monotonic()
                 if complete:
                     delete_pulled(local_path)
                 else:
@@ -346,6 +469,8 @@ class SyncPullMixin(SyncMixinBase):
                     logger.warning(f"[AutoSyncDaemon] Kept the copy of {remote_db} from {source_node}: {kept}")
 
             except Exception as e:
+                if isinstance(e, PulledDatabaseError):  # From check_kept, or keep_pulled after the download
+                    stopped[f"{source_node}/{remote_path}"] = str(e)
                 logger.warning(
                     f"[AutoSyncDaemon] Error pulling {remote_path} from {source_node}: {e}"
                 )
@@ -358,44 +483,21 @@ class SyncPullMixin(SyncMixinBase):
         ssh_user: str,
         ssh_key: str,
         remote_path: str,
-    ) -> list[str]:
-        """List a node's own databases, and those that rented nodes sent there.
-
-        Returns:
-            Their paths below remote_path: x.db, or synced/<sender>/x.db.
-        """
-        # Dec 30, 2025: Use centralized SSH config for consistent timeouts
-        cmd = build_ssh_options_list(
+    ) -> dict[str, str | None]:
+        """Do the same as list_remote_databases, but return nothing if that fails."""
+        ssh = build_ssh_options_list(
             key_path=ssh_key,
             include_keepalive=False,  # Quick listing, no keepalive needed
         )
-        cmd.extend([
-            f"{ssh_user}@{ssh_host}",
-            f"cd {remote_path} && {{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
-            "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null",
-        ])
-
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30.0)
-
-            output = stdout.decode().strip()
-            if not output:
-                return []
-
-            paths = {line.strip().replace("//", "/").removeprefix("./") for line in output.split("\n")}
-            return sorted(path for path in paths if path.endswith(".db") and not Path(path).name.startswith("."))
+            return await list_remote_databases([*ssh, f"{ssh_user}@{ssh_host}"], remote_path)
 
         except asyncio.TimeoutError:
             logger.warning(f"[AutoSyncDaemon] Timeout listing databases on {ssh_host}")
-            return []
+            return {}
         except Exception as e:
             logger.debug(f"[AutoSyncDaemon] Error listing remote dbs: {e}")
-            return []
+            return {}
 
     async def _resilient_pull(
         self,
@@ -435,7 +537,6 @@ class SyncPullMixin(SyncMixinBase):
             transfer = ResilientTransfer(
                 prefer_bittorrent=True,
                 verify_all=True,
-                quarantine_on_failure=True,
             )
 
             request = TransferRequest(
@@ -448,12 +549,13 @@ class SyncPullMixin(SyncMixinBase):
 
             result = await transfer.transfer(request)
 
-            if result.success and result.verification_passed:
+            if result.success:
                 logger.info(
                     f"[AutoSyncDaemon] Resilient pull succeeded: {db_name} via {result.transport_used} "
                     f"({result.bytes_transferred / 1024 / 1024:.1f}MB)"
                 )
-                self._sync_stats.databases_verified += 1
+                if result.verification_passed:
+                    self._sync_stats.databases_verified += 1
                 return local_path
             else:
                 logger.warning(
@@ -512,16 +614,12 @@ class SyncPullMixin(SyncMixinBase):
                     key_path=ssh_key,
                     include_keepalive=False,  # Quick size check, no keepalive needed
                 )
+                quoted_remote = quote_remote_path(f"{remote_path}/{db_name}")
                 size_cmd.extend([
                     f"{ssh_user}@{ssh_host}",
-                    f"stat -c%s '{remote_path}/{db_name}' 2>/dev/null || echo 0"
+                    f"stat -L -c%s {quoted_remote} 2>/dev/null || stat -L -f%z {quoted_remote} 2>/dev/null || echo 0",
                 ])
-                proc = await asyncio.create_subprocess_exec(
-                    *size_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+                _, stdout, _ = await _run_command(size_cmd, 15.0)
                 remote_size = int(stdout.decode().strip() or "0")
 
                 if remote_size >= LARGE_FILE_THRESHOLD_BYTES:
@@ -575,6 +673,7 @@ class SyncPullMixin(SyncMixinBase):
         cmd = [
             "rsync",
             "-az",
+            "--copy-links",
             "--timeout=60",
             "-e", ssh_options,
             remote_full,
@@ -582,14 +681,9 @@ class SyncPullMixin(SyncMixinBase):
         ]
 
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120.0)
+            returncode, _, stderr = await _run_command(cmd, 120.0)
 
-            if proc.returncode == 0 and local_path.exists():
+            if returncode == 0 and local_path.exists():
                 # December 2025: Checksum verification after pull
                 if verify_checksum:
                     try:
@@ -618,14 +712,12 @@ class SyncPullMixin(SyncMixinBase):
                             local_path.unlink(missing_ok=True)
 
                             # Retry the pull
-                            proc = await asyncio.create_subprocess_exec(
-                                *cmd,
-                                stdout=asyncio.subprocess.PIPE,
-                                stderr=asyncio.subprocess.PIPE,
-                            )
-                            _, _ = await asyncio.wait_for(proc.communicate(), timeout=120.0)
+                            try:
+                                retry_rc, _, _ = await _run_command(cmd, 120.0)
+                            except asyncio.TimeoutError:
+                                retry_rc = None
 
-                            if proc.returncode != 0 or not local_path.exists():
+                            if retry_rc != 0 or not local_path.exists():
                                 self._sync_stats.databases_verification_failed += 1
                                 return None
 
@@ -714,27 +806,60 @@ class SyncPullMixin(SyncMixinBase):
                 verify_checksum=True,
             )
 
+            local_dir.mkdir(parents=True, exist_ok=True)
             local_path = local_dir / db_name
             remote_file = f"{remote_path}/{db_name}"
+            folder = Path(tempfile.mkdtemp(prefix=f".{db_name}.", dir=local_dir))
+            received = folder / db_name
+            lock = threading.Lock()
+            finished = False
+            abandoned = False
 
-            # Run in thread pool since robust_pull is synchronous
-            result = await asyncio.get_running_loop().run_in_executor(
-                None,
-                lambda: robust_pull(ssh_host, 22, remote_file, local_path, config),
-            )
+            def pull() -> Any:
+                nonlocal finished
+                try:
+                    return robust_pull(ssh_host, 22, remote_file, received, config)
+                finally:
+                    with lock:
+                        finished = True
+                        remove = abandoned
+                    if remove:
+                        shutil.rmtree(folder, ignore_errors=True)
 
-            if result.success and local_path.exists():
-                logger.info(
-                    f"[AutoSyncDaemon] Fallback pull succeeded via {result.method}: "
-                    f"{db_name} from {ssh_host}"
-                )
-                return local_path
-            else:
+            # Run in thread pool since robust_pull is synchronous. If cancelled while
+            # running, the thread removes its temporary folder once it finishes so no
+            # later fallback transport can recreate it or drop a late file in incoming/.
+            try:
+                result = await asyncio.get_running_loop().run_in_executor(None, pull)
+            except BaseException:
+                with lock:
+                    abandoned = True
+                    remove = finished
+                if remove:
+                    shutil.rmtree(folder, ignore_errors=True)
+                raise
+
+            try:
+                if result.success and received.exists():
+                    for suffix in ("-wal", "-shm", ""):
+                        src = Path(f"{received}{suffix}")
+                        dst = Path(f"{local_path}{suffix}")
+                        if src.exists():
+                            src.replace(dst)
+                        elif suffix:
+                            dst.unlink(missing_ok=True)
+                    logger.info(
+                        f"[AutoSyncDaemon] Fallback pull succeeded via {result.method}: "
+                        f"{db_name} from {ssh_host}"
+                    )
+                    return local_path
                 logger.warning(
                     f"[AutoSyncDaemon] All fallback transports failed for {db_name}: "
                     f"{result.error}"
                 )
                 return None
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
 
         except ImportError:
             logger.debug("[AutoSyncDaemon] robust_pull not available")
@@ -765,12 +890,23 @@ class SyncPullMixin(SyncMixinBase):
         if games_dir is None:
             games_dir = Path(__file__).resolve().parent.parent.parent / "data" / "games"
 
-        canonical = games_dir / canonical_name
+        canonical_path = games_dir / canonical_name
+        already_merged = self._get_merged(canonical_path)
+        earlier_games = self._get_merge_state(canonical_path)[2]
         rounds: dict[Path, ReplayRound] | None = self.__dict__.get("_replay_rounds")
-        replay = None if rounds is None else rounds.setdefault(canonical, ReplayRound(canonical))
-        merged, problem = await asyncio.to_thread(merge_pulled, pulled_db, canonical, replay)
+        replay = None if rounds is None else rounds.setdefault(canonical_path, ReplayRound(canonical_path))
+        merged, problem = await asyncio.to_thread(merge_pulled, pulled_db, canonical_path, replay)
         if merged:
             logger.info(f"[AutoSyncDaemon] Merged {merged} games from {source_node} into {canonical_name}")
+        # Even a merge without new games changes the file. It only adds games, so if one is gone,
+        # another program changed canonical too. The version comes first, or a later change is missed
+        version = _file_version(canonical_path)
+        games = await asyncio.to_thread(read_game_ids, canonical_path)
+        if not earlier_games <= games:
+            already_merged = {}
+        if problem is None and not await asyncio.to_thread(read_game_ids, pulled_db) <= games:
+            problem = "another program has removed a game of it from the canonical database"
+        self._merged_files[canonical_path] = version, already_merged, games
         if problem:
             logger.warning(f"[AutoSyncDaemon] {pulled_db} isn't completely merged: {problem}")
         return merged, problem is None

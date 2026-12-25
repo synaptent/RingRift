@@ -14,6 +14,7 @@ This mixin provides:
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import hashlib
 import json
 import logging
@@ -21,16 +22,20 @@ import os
 import sqlite3
 import subprocess
 import time
-from contextlib import closing, suppress
+import uuid
+from collections import Counter
+from collections.abc import Iterator, Sequence
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.async_context import fire_and_forget
 import app.coordination.sync_integrity as sync_integrity
+from app.coordination.canonical_schema import import_version
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
 from app.utils.file_names import SAFE_FILE_NAME
-from app.utils.remote_database import push_database
+from app.utils.remote_database import DatabaseReplacementRefusedError, push_database
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 if TYPE_CHECKING:
@@ -38,6 +43,126 @@ if TYPE_CHECKING:
     from app.distributed.circuit_breaker import CircuitBreaker
 
 logger = logging.getLogger(__name__)
+
+_WAL_LOCK_TIMEOUT = 2.0
+
+
+def _take_jsonl_lock(path: Path) -> int:
+    """Take the lock file beside a list, which is never deleted, and return its descriptor."""
+    resolved = path.expanduser().resolve()
+    lock_path = resolved.with_name(f".{resolved.name}-lock")
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o666)
+    except PermissionError:
+        fd = os.open(lock_path, os.O_RDONLY)
+    deadline = time.monotonic() + _WAL_LOCK_TIMEOUT
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"another program has held it for {_WAL_LOCK_TIMEOUT} s") from None
+                time.sleep(0.02)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextmanager
+def _jsonl_lock(path: Path, *, rewrite: bool = False) -> Iterator[None]:
+    """Lock a list, but rather use it without the lock than not at all.
+
+    A reader always finds a whole file. A line that is added or a file that is rewritten
+    without the lock can take away another program's new line, which that program adds again
+    with its next rewrite. While another program holds the lock, the file isn't rewritten.
+    """
+    fd = None
+    try:
+        fd = _take_jsonl_lock(path)
+    except OSError as e:
+        if rewrite and isinstance(e, TimeoutError):
+            raise
+        logger.warning(f"[AutoSyncDaemon] Using {path} without its lock: {e}")
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _jsonl_entry_key(entry: dict[str, Any]) -> str:
+    if isinstance(wal_id := entry.get("wal_id"), str) and wal_id:
+        return f"id:{wal_id}"
+    return "legacy:" + json.dumps([entry.get(k) for k in ("game_id", "db_path", "timestamp", "failed_at")])
+
+
+def _read_jsonl_locked(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    entries: list[dict[str, Any]] = []
+    with _jsonl_lock(path), open(path, encoding="utf-8", errors="surrogateescape") as f:
+        for raw in f:
+            with suppress(json.JSONDecodeError):
+                if isinstance(entry := json.loads(raw), dict):
+                    entries.append(entry)
+    return entries
+
+
+def _append_jsonl_locked(path: Path, entry: dict[str, Any]) -> None:
+    entry.setdefault("wal_id", uuid.uuid4().hex)
+    payload = json.dumps(entry).encode("utf-8") + b"\n"
+    with _jsonl_lock(path), open(path, "a+b") as f:
+        f.seek(0, os.SEEK_END)
+        needs_nl = f.tell() > 0 and f.seek(-1, os.SEEK_END) >= 0 and f.read(1) != b"\n"
+        f.seek(0, os.SEEK_END)
+        f.write(b"\n" + payload if needs_nl else payload)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _rewrite_jsonl_locked(
+    path: Path, drop: Sequence[dict[str, Any]], *, replace: Sequence[dict[str, Any]] = (), keep: Sequence[dict[str, Any]] = ()
+) -> None:
+    """Drop and replace these entries, and add those to keep that are missing. All other lines stay."""
+    drop_counts = Counter(_jsonl_entry_key(e) for e in drop)
+    updates: dict[str, list[dict[str, Any]]] = {}
+    for e in replace:
+        updates.setdefault(_jsonl_entry_key(e), []).append(e)
+    with _jsonl_lock(path, rewrite=True):
+        lines: list[str] = []
+        kept: set[str | None] = set()
+        if path.exists():
+            with open(path, encoding="utf-8", errors="surrogateescape") as f:
+                for raw in f:
+                    if not (line := raw.rstrip("\r\n")).strip():
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except json.JSONDecodeError:
+                        parsed = None
+                    key = _jsonl_entry_key(parsed) if isinstance(parsed, dict) else None
+                    if key and drop_counts.get(key, 0) > 0:
+                        drop_counts[key] -= 1
+                        continue
+                    kept.add(key)
+                    if key and updates.get(key):
+                        lines.append(json.dumps(updates[key].pop(0)))
+                    else:
+                        lines.append(line)
+        lines.extend(json.dumps(e) for e in keep if _jsonl_entry_key(e) not in kept)
+        tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            with open(tmp_path, "w", encoding="utf-8", errors="surrogateescape") as f:
+                f.writelines(f"{line}\n" for line in lines)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, path)
+        except BaseException:
+            with suppress(OSError):
+                tmp_path.unlink()
+            raise
 
 
 def _database_identity(db_path: Path) -> str | None:
@@ -118,29 +243,11 @@ class SyncEphemeralMixin(SyncMixinBase):
             return
 
         try:
-            if not self._wal_path.exists() or self._wal_path.stat().st_size == 0:
-                return
-
-            loaded_count = 0
-            with open(self._wal_path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        entry = json.loads(line)
-                        if not entry.get("synced", False):
-                            self._pending_games.append(entry)
-                            loaded_count += 1
-                    except json.JSONDecodeError:
-                        continue
-
-            if loaded_count > 0:
-                logger.info(
-                    f"[AutoSyncDaemon] Recovered {loaded_count} pending games from WAL"
-                )
-
-        except (OSError, json.JSONDecodeError) as e:
+            entries = [e for e in _read_jsonl_locked(self._wal_path) if not e.get("synced", False)]
+            self._pending_games.extend(entries)
+            if entries:
+                logger.info(f"[AutoSyncDaemon] Recovered {len(entries)} pending games from WAL")
+        except OSError as e:
             logger.error(f"[AutoSyncDaemon] Failed to load WAL: {e}")
 
     def _append_to_wal(self, game_entry: dict[str, Any]) -> None:
@@ -153,34 +260,24 @@ class SyncEphemeralMixin(SyncMixinBase):
             return
 
         try:
-            with open(self._wal_path, 'a') as f:
-                f.write(json.dumps(game_entry) + '\n')
-                f.flush()
-                os.fsync(f.fileno())  # Force to disk
-
+            _append_jsonl_locked(self._wal_path, game_entry)
         except OSError as e:
-            logger.debug(f"[AutoSyncDaemon] Failed to append to WAL: {e}")
+            logger.error(f"[AutoSyncDaemon] Failed to append to WAL: {e}")
 
     def _rewrite_wal(self) -> None:
-        """Write the file anew with the games that still wait. If that fails, the old one stays."""
+        """Drop the games that this program sent. The lines of other programs stay."""
         if not self._wal_initialized or not hasattr(self, "_wal_path"):
             return
 
-        tmp_path = self._wal_path.with_name(f".{self._wal_path.name}.tmp")
+        sent = self.__dict__.setdefault("_sent_but_listed", [])
         try:
-            with open(tmp_path, "w") as f:
-                for entry in self._pending_games:
-                    f.write(json.dumps(entry) + "\n")
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, self._wal_path)
+            _rewrite_jsonl_locked(self._wal_path, sent, keep=self._pending_games)
+            sent.clear()
             logger.debug(
                 f"[AutoSyncDaemon] WAL rewritten with {len(self._pending_games)} waiting games"
             )
         except OSError as e:
-            with suppress(OSError):
-                tmp_path.unlink(missing_ok=True)
-            logger.debug(f"[AutoSyncDaemon] Failed to rewrite WAL: {e}")
+            logger.error(f"[AutoSyncDaemon] Failed to rewrite WAL: {e}")
 
     def _init_pending_writes_file(self) -> None:
         """Initialize the pending writes retry queue file.
@@ -211,8 +308,8 @@ class SyncEphemeralMixin(SyncMixinBase):
                 "failed_at": time.time(),
                 "retry_count": 0,
             }
-            with open(self._pending_writes_file, "a") as f:
-                f.write(json.dumps(entry) + "\n")
+            entry.pop("wal_id", None)
+            _append_jsonl_locked(self._pending_writes_file, entry)
             logger.info(
                 f"[AutoSyncDaemon] Persisted failed write for game {game_entry.get('game_id')} "
                 "to retry queue"
@@ -297,28 +394,17 @@ class SyncEphemeralMixin(SyncMixinBase):
                 if not self._pending_writes_file.exists():
                     continue
 
-                # Read pending writes
-                pending_writes: list[dict[str, Any]] = []
-                remaining_writes: list[dict[str, Any]] = []
-
                 try:
-                    with open(self._pending_writes_file) as f:
-                        for line in f:
-                            line = line.strip()
-                            if not line:
-                                continue
-                            try:
-                                entry = json.loads(line)
-                                pending_writes.append(entry)
-                            except json.JSONDecodeError:
-                                continue
+                    pending_writes = _read_jsonl_locked(self._pending_writes_file)
                 except OSError as e:
-                    logger.debug(f"[AutoSyncDaemon] Failed to read pending writes: {e}")
+                    logger.error(f"[AutoSyncDaemon] Failed to read pending writes: {e}")
                     continue
 
                 if not pending_writes:
                     continue
 
+                dropped: list[dict[str, Any]] = []
+                remaining_writes: list[dict[str, Any]] = []
                 logger.info(
                     f"[AutoSyncDaemon] Processing {len(pending_writes)} pending writes"
                 )
@@ -331,16 +417,20 @@ class SyncEphemeralMixin(SyncMixinBase):
                             f"[AutoSyncDaemon] Abandoning stale pending write "
                             f"(age > 24h): {entry.get('game_id')}"
                         )
+                        dropped.append(entry)
                         continue
 
                     # Try to push
                     success = await self._push_with_retry(entry, max_attempts=2)
-                    if not success:
+                    if success:
+                        dropped.append(entry)
+                    else:
                         # Increment retry count and keep in queue
                         entry["retry_count"] = entry.get("retry_count", 0) + 1
                         if entry["retry_count"] < 5:  # Max 5 retry cycles
                             remaining_writes.append(entry)
                         else:
+                            dropped.append(entry)
                             logger.error(
                                 f"[AutoSyncDaemon] Permanently failed to sync game "
                                 f"{entry.get('game_id')} after 5 retry cycles"
@@ -357,9 +447,7 @@ class SyncEphemeralMixin(SyncMixinBase):
 
                 # Rewrite the file with remaining writes
                 try:
-                    with open(self._pending_writes_file, "w") as f:
-                        for entry in remaining_writes:
-                            f.write(json.dumps(entry) + "\n")
+                    _rewrite_jsonl_locked(self._pending_writes_file, dropped, replace=remaining_writes)
                 except OSError as e:
                     logger.error(
                         f"[AutoSyncDaemon] Failed to update pending writes file: {e}"
@@ -498,7 +586,11 @@ class SyncEphemeralMixin(SyncMixinBase):
         """
         async with self._push_lock:
             games = self._pending_games.copy()
+            # Kept until a rewrite works, also if this is cancelled or the lock is taken
+            sent_but_listed = self.__dict__.setdefault("_sent_but_listed", [])
             if not games:
+                if sent_but_listed:
+                    self._rewrite_wal()
                 return True
 
             logger.info(f"[AutoSyncDaemon] Pushing {len(games)} games")
@@ -521,6 +613,7 @@ class SyncEphemeralMixin(SyncMixinBase):
                     logger.error(f"[AutoSyncDaemon] Can't send games {ids}: their database ({db_path}) doesn't exist")
                 done = {id(game) for game in own}
                 self._pending_games[:] = [game for game in self._pending_games if id(game) not in done]
+                sent_but_listed.extend(own)
 
             if sent_to:
                 sent = sum(game.get("db_path") in sent_to for game in games)
@@ -540,7 +633,7 @@ class SyncEphemeralMixin(SyncMixinBase):
             return None
         for target in targets:
             try:
-                if await self._send_prepared(db_path, target):
+                if await self._send_prepared(db_path, target, force=force):
                     return target
             except (RuntimeError, OSError, asyncio.TimeoutError) as e:
                 logger.debug(f"[AutoSyncDaemon] Push to {target} failed: {e}")
@@ -595,15 +688,18 @@ class SyncEphemeralMixin(SyncMixinBase):
         """Prepare a database and send it to a target node. Returns True if it arrived."""
         return self._prepare_for_push(db_path) and await self._send_prepared(db_path, target_node)
 
-    async def _send_prepared(self, db_path: str, target_node: str) -> bool:
-        """Send a prepared database to a target node. Returns True if the checksum there is right."""
+    async def _send_prepared(self, db_path: str, target_node: str, *, force: bool = False) -> bool:
+        """Send a prepared database to a target node. Returns True if the checksum there is right.
+
+        With force, also if the node has just refused it, as there may be no later chance.
+        """
         from app.config.cluster_config import get_cluster_nodes
         from app.coordination.sync_mutex import acquire_sync_lock, release_sync_lock
 
         source = Path(db_path)
 
         rel_name = self._ephemeral_remote_name(source)
-        if not rel_name:
+        if not rel_name or (not force and self._push_was_refused(source, target_node)):
             return False
 
         # Check circuit breaker before attempting sync (December 2025)
@@ -640,7 +736,13 @@ class SyncEphemeralMixin(SyncMixinBase):
 
         success = False
         try:
+            version = import_version(source)
             success = await self._direct_rsync(db_path, target_node, remote_path)
+        except DatabaseReplacementRefusedError as e:
+            # The node works, so this isn't a failure for the circuit breaker
+            logger.warning(f"[AutoSyncDaemon] {target_node} keeps its own copy of {db_path}: {e}")
+            self._remember_refused_push(source, target_node, version)
+            return False
         except (RuntimeError, OSError, asyncio.TimeoutError) as e:
             logger.debug(f"[AutoSyncDaemon] Rsync error: {e}")
             # Emit sync failure event (Dec 2025)

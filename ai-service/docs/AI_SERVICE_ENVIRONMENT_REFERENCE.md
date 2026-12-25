@@ -258,6 +258,16 @@ Timeout for TCP probe when selecting transport.
 
 SSH username for Vast.ai instances.
 
+### `RINGRIFT_VAST_RESTART_STOPPED`
+
+| Property | Default   | Description |
+| -------- | --------- | ----------- |
+| Type     | `boolean` | `false`     |
+
+Let `scripts/vast_keepalive.py --auto` restart stopped Vast.ai instances, which cost money
+while they run. While it is off, the log names the instances that it would have restarted.
+`--restart-stopped`, which somebody runs by hand, doesn't need it.
+
 ---
 
 ## Resource Management
@@ -472,11 +482,34 @@ Enable selfplay on this node.
 
 ### `RINGRIFT_SELFPLAY_AUTOSTART`
 
-| Property | Default   | Description                      |
-| -------- | --------- | -------------------------------- |
-| Type     | `boolean` | `false`: a node starts none alone |
+| Property | Default   | Description |
+| -------- | --------- | ----------- |
+| Type     | `boolean` | `false`     |
 
-Let a P2P node start self-play for itself when no leader gives it work.
+Let self-play start by itself. While it is off, no loop, daemon or queue worker starts
+self-play: not the P2P program (leader or worker), the master loop, the idle resource
+daemon, the cluster watchdog, the utilization optimizer, the node resilience service or
+`vast_keepalive.py --auto`. Set it on every computer that runs one of them. For a job that
+the leader sends to a node, the leader's setting decides, even if the node's own is off.
+
+Workers don't claim queued self-play while the setting is off. The queue removes a job of any
+type that waited longer than `RINGRIFT_QUEUE_MAX_PENDING_AGE_HOURS` (1.5 hours) for its first
+or next try, and never hands it out. So switching the setting on doesn't start old jobs.
+
+These boot services and scripts ask for it too, and need exactly `true`:
+`config/systemd/ringrift-selfplay@.service`, `ringrift-selfplay-worker.service` and
+`ringrift-training.service` read it from `/etc/ringrift/node.conf`; `cloud/aws/user-data.sh`
+needs it in the user data of the AWS computer. Without it that script stops at once, but the
+computer stays on and costs money until somebody ends it.
+
+These don't ask for the setting, because somebody starts them to make games:
+
+- requests by hand: `POST /selfplay/start`, `POST /start_job` and an improvement loop
+- scripts that go on until they are stopped, such as `auto_start_idle_selfplay.py --daemon`,
+  `ops/maintain_selfplay_load.sh`, `overnight_orchestrator.sh`, `cluster_activator.py --watch`,
+  `run_continuous_training.py` and `minimal_alphazero_loop.py`
+- the service `systemd/ringrift-gauntlet.service`: once somebody installs it, it plays
+  evaluation games for new candidate networks, also after a restart
 
 ### `RINGRIFT_RECORD_SELFPLAY_GAMES`
 

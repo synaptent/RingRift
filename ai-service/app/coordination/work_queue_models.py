@@ -71,8 +71,17 @@ class WorkItem:
     error: str = ""
     depends_on: list[str] = field(default_factory=list)
 
+    # When the last try ended, if the item waits for another one. Not stored: after a
+    # restart of the program the item counts as waiting since it was created
+    last_try_ended_at: float = 0.0
+
+    def waiting_hours(self) -> float:
+        """How long this item has waited for its first or next try."""
+        return (time.time() - max(self.created_at, self.last_try_ended_at)) / 3600
+
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
+        del data["last_try_ended_at"]
         data["work_type"] = self.work_type.value
         data["status"] = self.status.value
         return data
@@ -119,7 +128,10 @@ class WorkItem:
         return any(dep_id not in completed_ids for dep_id in self.depends_on)
 
     def is_timed_out(self) -> bool:
-        """Check if this work has timed out."""
+        """Check if this work has timed out.
+
+        Counts from the claim, or from the last time its worker renewed it.
+        """
 
         if self.status not in (WorkStatus.CLAIMED, WorkStatus.RUNNING):
             return False

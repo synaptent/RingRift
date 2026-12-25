@@ -9,6 +9,8 @@ import logging
 import os
 import shutil
 import sqlite3
+import threading
+import time
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,6 +33,7 @@ from app.coordination.sync_push_mixin import SyncPushMixin
 from app.coordination.sync_strategies import AutoSyncConfig, SyncStats
 from app.db import GameReplayDB
 from app.utils.remote_database import push_database
+from scripts.p2p.managers.sync_planner import SyncPlanner  # Here, as torch writes cache files at its first import
 from tests.fixtures.only_inside import only_inside
 from tests.unit.coordination.test_sync_pull_mixin_safety import played
 
@@ -104,6 +107,30 @@ def _checksum(result: tuple | OSError):
 def _verification_counts(daemon: AutoSyncDaemon) -> dict[str, int]:
     counters = ("databases_verified", "databases_verification_failed", "databases_verification_not_checked")
     return {name: getattr(daemon._sync_stats, name) for name in counters if getattr(daemon._sync_stats, name)}
+
+
+def _make_planner(data_dir: Path, contents: list[bytes]):
+    """Return a SyncPlanner, and a session whose requests get these files one after another."""
+    def respond(content: bytes) -> AsyncMock:
+        async def iter_chunked(_size: int):
+            yield content[:100]
+            await asyncio.sleep(0.01)
+            yield content[100:]
+
+        response = MagicMock(status=200, content=MagicMock(iter_chunked=iter_chunked))
+        return AsyncMock(__aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock(return_value=False))
+
+    session = AsyncMock(__aexit__=AsyncMock(return_value=False), get=MagicMock(side_effect=map(respond, contents)))
+    session.__aenter__.return_value = session
+    planner = SyncPlanner(
+        node_id="receiver",
+        data_directory=data_dir,
+        get_peers=dict,
+        get_self_info=MagicMock,
+        peers_lock=threading.Lock(),
+        is_leader=lambda: False,
+    )
+    return planner, session
 
 
 def _make_sender(tmp_path: Path, node_id: str = "node-sender") -> AutoSyncDaemon:
@@ -663,7 +690,7 @@ class TestPendingGamesStayUntilSent:
         daemon._emit_game_synced = AsyncMock()
         daemon._emit_sync_failed = AsyncMock()
         daemon._get_ephemeral_sync_targets = AsyncMock(return_value=["node-a", "node-b"])
-        daemon._send_prepared = AsyncMock(side_effect=lambda db_path, _target: sent[Path(db_path).name])
+        daemon._send_prepared = AsyncMock(side_effect=lambda db_path, _target, **_: sent[Path(db_path).name])
         for game_id, name in (("1", "a.db"), ("2", "b.db"), ("3", "a.db")):
             (tmp_path / name).touch()
             game = {"game_id": game_id, "db_path": str(tmp_path / name), "synced": False}
@@ -714,7 +741,7 @@ class TestPendingGamesStayUntilSent:
             await daemon._push_pending_games()
         assert self._pending(daemon) == ["1", "2", "3"]
 
-        async def save_another(db_path: str, _target: str) -> bool:
+        async def save_another(db_path: str, _target: str, **_) -> bool:
             if db_path.endswith("a.db"):
                 daemon._pending_games.append({"game_id": "4", "db_path": db_path, "synced": False})
             return True
@@ -729,7 +756,7 @@ class TestPendingGamesStayUntilSent:
         daemon = self._daemon(tmp_path, {})
         started, stop = asyncio.Event(), asyncio.Event()
 
-        async def fail_in_first_push(_db_path: str, _target: str) -> bool:
+        async def fail_in_first_push(_db_path: str, _target: str, **_) -> bool:
             started.set()
             await stop.wait()
             return running.done()
@@ -1160,3 +1187,246 @@ class TestEphemeralPushTargetSafety:
         found = discovery.find_databases_for_config("hex8", 2, use_cache=False)
         assert [info.path for info in found] == [db_path]
         assert found[0].game_count == 1
+
+    @pytest.mark.asyncio
+    async def test_ephemeral_push_refusal_skips_circuit_breaker_and_repeat_until_content_changes(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from app.utils.remote_database import REPLACEMENT_REFUSED_PREFIX, DatabaseReplacementRefusedError
+
+        db_path = tmp_path / "selfplay.db"
+        _create_valid_db(db_path, game_id="g1", created_at="2026-12-24T01:00:00Z")
+        node_cfg = self._remote_node("/remote/data/games")
+        host = _make_sender(tmp_path, node_id="ephemeral-1")
+        host._circuit_breaker = MagicMock()
+        host._circuit_breaker.allow_request.return_value = True
+
+        refusal_line = f"{REPLACEMENT_REFUSED_PREFIX} 3 target games missing or shorter in staged copy"
+        push_mock = AsyncMock(side_effect=DatabaseReplacementRefusedError(refusal_line))
+
+        with (
+            caplog.at_level("WARNING", logger="app.coordination.sync_ephemeral_mixin"),
+            patch("app.db.write_lock.is_database_safe_to_sync", return_value=True),
+            patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+            patch("app.coordination.sync_mutex.release_sync_lock"),
+            patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-b": node_cfg}),
+            patch("app.config.cluster_config.get_node_bandwidth_kbs", return_value=0),
+            patch("app.coordination.sync_ephemeral_mixin.push_database", push_mock),
+        ):
+            ok1 = await host._rsync_to_target(str(db_path), "node-b")
+            ok2 = await host._rsync_to_target(str(db_path), "node-b")
+            assert push_mock.await_count == 1  # Not tried again for the same content
+
+            # But the last push before the computer stops tries it again
+            host._pending_games = [{"game_id": "g1", "db_path": str(db_path), "synced": False}]
+            host._get_ephemeral_sync_targets = AsyncMock(return_value=["node-b"])
+            host._emit_sync_failed = AsyncMock()
+            await host._push_pending_games()
+            assert push_mock.await_count == 1
+            await host._push_pending_games(force=True)
+            assert push_mock.await_count == 2
+
+        assert ok1 is False and ok2 is False
+        host._circuit_breaker.record_failure.assert_not_called()
+        warnings = [r for r in caplog.records if r.levelname == "WARNING" and REPLACEMENT_REFUSED_PREFIX in r.message]
+        assert len(warnings) == 2
+
+        # Add a new game -> content changes -> tried again and succeeds
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                "INSERT INTO games (game_id, created_at) VALUES (?, ?)",
+                ("g2", "2026-12-24T02:00:00Z"),
+            )
+            conn.commit()
+        push_mock.side_effect = None
+        push_mock.return_value = (0, b"")
+        with (
+            patch("app.db.write_lock.is_database_safe_to_sync", return_value=True),
+            patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+            patch("app.coordination.sync_mutex.release_sync_lock"),
+            patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-b": node_cfg}),
+            patch("app.config.cluster_config.get_node_bandwidth_kbs", return_value=0),
+            patch("app.coordination.sync_ephemeral_mixin.push_database", push_mock),
+            patch(
+                "app.coordination.sync_integrity.verify_pushed_copy",
+                new=AsyncMock(return_value=ChecksumVerificationResult(True, "")),
+            ),
+        ):
+            ok3 = await host._rsync_to_target(str(db_path), "node-b")
+        assert ok3 is True
+        assert push_mock.await_count == 3
+        host._circuit_breaker.record_success.assert_called_once_with("node-b")
+
+    @pytest.mark.asyncio
+    async def test_broadcast_aria2_and_remote_pull_refusals_do_not_fall_through(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from app.coordination.sync_push_mixin import SyncPushMixin
+        from app.utils.remote_database import REPLACEMENT_REFUSED_PREFIX
+
+        class _Broadcaster(SyncPushMixin):
+            _sync_stats = MagicMock()
+
+            def get_bandwidth_for_node(self, *args):
+                return 100_000
+
+            def _check_memory_for_sync(self, *args, **kwargs):
+                return True
+
+            async def _emit_sync_failure(self, *args):
+                pass
+
+            async def _emit_sync_stalled(self, *args):
+                pass
+
+        db_path = tmp_path / "selfplay.db"
+        _create_valid_db(db_path, game_id="g1")
+        refusal_line = f"{REPLACEMENT_REFUSED_PREFIX} 2 target games missing or shorter in staged copy"
+        target = {"node_id": "node-b", "host": "192.0.2.50"}
+
+        # 1. aria2 refusal stops immediately without calling trigger_remote_pull or push_database
+        aria2_proc = MagicMock(
+            returncode=1,
+            communicate=AsyncMock(return_value=(b"", refusal_line.encode())),
+        )
+        remote_pull_mock = AsyncMock(return_value=False)
+        push_mock = AsyncMock(return_value=(0, b""))
+        sender1 = _Broadcaster()
+        with (
+            caplog.at_level("WARNING", logger="app.coordination.sync_push_mixin"),
+            patch("app.config.node_identity.get_tailscale_ip", return_value="192.0.2.1"),
+            patch("app.config.cluster_config.get_cluster_nodes", return_value={}),
+            patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=aria2_proc)),
+            patch("app.coordination.rsync_command_builder.trigger_remote_pull", remote_pull_mock),
+            patch("app.coordination.sync_push_mixin.push_database", push_mock),
+        ):
+            res = await sender1.sync_to_target_with_retry(db_path, target, max_retries=3)
+        assert not res["success"]
+        assert aria2_proc.communicate.await_count == 1
+        assert refusal_line in res["error"]
+        remote_pull_mock.assert_not_awaited()
+        push_mock.assert_not_awaited()
+
+        # 2. remote_pull (sync_planner replace_database) refusal stops without calling push_database
+        mock_resp = AsyncMock()
+        mock_resp.status = 200
+        mock_resp.text.return_value = json.dumps({"success": False, "error": f"games/selfplay.db: {refusal_line}"})
+        mock_session = AsyncMock()
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=False)
+        mock_session.post = MagicMock(
+            return_value=AsyncMock(
+                __aenter__=AsyncMock(return_value=mock_resp),
+                __aexit__=AsyncMock(return_value=False),
+            )
+        )
+        sender2 = _Broadcaster()
+        with (
+            patch("app.config.node_identity.get_tailscale_ip", return_value=None),
+            patch("app.config.cluster_config.get_cluster_nodes", return_value={}),
+            patch("aiohttp.ClientSession", return_value=mock_session),
+            patch("app.coordination.sync_push_mixin.push_database", push_mock),
+        ):
+            res2 = await sender2.sync_to_target_with_retry(db_path, target, max_retries=3)
+        assert not res2["success"]
+        assert refusal_line in res2["error"]
+        push_mock.assert_not_awaited()
+        assert mock_session.post.call_count == 1  # Not retried 3 times
+
+    @pytest.mark.asyncio
+    async def test_sync_planner_pull_stops_on_replacement_refusal_and_removes_partial(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from app.utils.remote_database import REPLACEMENT_REFUSED_PREFIX
+
+        data_dir = tmp_path / "data"
+        target_db = data_dir / "games" / "x.db"
+        target_db.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(target_db)) as conn:
+            conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, total_moves INTEGER)")
+            conn.execute("INSERT INTO games VALUES ('g1', 10)")
+            conn.execute("INSERT INTO games VALUES ('g2', 20)")
+            conn.commit()
+        before = target_db.read_bytes()
+
+        smaller_db = tmp_path / "smaller.db"
+        with closing(sqlite3.connect(smaller_db)) as conn:
+            conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, total_moves INTEGER)")
+            conn.execute("INSERT INTO games VALUES ('g1', 10)")
+            conn.commit()
+        smaller_bytes = smaller_db.read_bytes()
+
+        planner, mock_session = _make_planner(data_dir, [smaller_bytes] * 4)
+        with (
+            caplog.at_level("WARNING", logger="scripts.p2p.managers.sync_planner"),
+            patch("scripts.p2p.network.get_client_session", return_value=mock_session),
+        ):
+            res = await planner.handle_sync_pull_request(
+                source_host="192.0.2.10",
+                source_port=8770,
+                source_reported_host="192.0.2.11",
+                source_reported_port=8771,
+                source_node_id="sender",
+                files=["games/x.db"],
+                data_dir=data_dir,
+                auth_headers_fn=lambda _url: {},
+            )
+
+        assert res["success"] is False
+        assert REPLACEMENT_REFUSED_PREFIX in res["error"]
+        assert "1" in res["error"]
+        # Refusal broke out of both port and source loops (tried once, not 4 times)
+        assert mock_session.get.call_count == 1
+        assert target_db.read_bytes() == before
+        assert not target_db.with_name("x.db.partial").exists()
+        warnings = [r for r in caplog.records if r.levelname == "WARNING" and REPLACEMENT_REFUSED_PREFIX in r.message]
+        assert len(warnings) == 1
+
+    @pytest.mark.asyncio
+    async def test_two_pulls_of_a_file_do_not_mix(self, tmp_path: Path) -> None:
+        """A sender that timed out asks again, while the first pull may still go on."""
+        from app.utils.remote_database import replace_database
+
+        def make_database(count: int) -> bytes:
+            path = tmp_path / f"{count}.db"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, total_moves INTEGER)")
+                conn.executemany("INSERT INTO games VALUES (?, 10)", [(number,) for number in range(count)])
+                conn.commit()
+            return path.read_bytes()
+
+        contents = [make_database(count) for count in (100, 2000)]
+        replaced = []
+
+        def replace_slowly(staged: Path, target: Path) -> None:
+            before = staged.read_bytes()
+            time.sleep(0.2)
+            replaced.append(staged.read_bytes())
+            assert replaced[-1] == before
+            replace_database(staged, target)
+
+        data_dir = tmp_path / "data"
+        planner, session = _make_planner(data_dir, contents)
+        with (
+            patch("scripts.p2p.network.get_client_session", return_value=session),
+            patch("app.utils.remote_database.replace_database", new=replace_slowly),
+        ):
+            results = await asyncio.gather(
+                *(
+                    planner.handle_sync_pull_request(
+                        source_host="192.0.2.10",
+                        source_port=8770,
+                        source_reported_host=None,
+                        source_reported_port=None,
+                        source_node_id="sender",
+                        files=["games/x.db"],
+                        data_dir=data_dir,
+                        auth_headers_fn=lambda _url: {},
+                    )
+                    for _ in contents
+                )
+            )
+        assert [result["success"] for result in results] == [True, True], results
+        assert replaced == contents
+        assert sorted(path.name for path in (data_dir / "games").iterdir()) == [".x.db-lock", "x.db"]
+        assert not planner._pull_locks

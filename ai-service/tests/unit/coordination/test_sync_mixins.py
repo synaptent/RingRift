@@ -421,11 +421,12 @@ class TestSyncEphemeralMixin:
         # Should not raise
 
     def test_rewrite_wal(self, mock_daemon, tmp_path, monkeypatch):
-        """Test _rewrite_wal() drops the games that no longer wait."""
+        """Test _rewrite_wal() drops the games that were sent."""
         monkeypatch.chdir(tmp_path)
         mock_daemon._init_ephemeral_wal()
         mock_daemon._wal_path.write_text('{"game_id": "sent"}\n')
         mock_daemon._pending_games = []
+        mock_daemon._sent_but_listed = [{"game_id": "sent"}]
         mock_daemon._rewrite_wal()
         assert mock_daemon._wal_path.read_text() == ""
 

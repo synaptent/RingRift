@@ -52,6 +52,7 @@ from app.coordination.daemon_types import (
     _check_deprecated_daemon,
     validate_startup_order_consistency,
 )
+from app.coordination.event_queue_reading import hold_waiting_events, release_waiting_events
 
 
 class DependencyValidationError(Exception):
@@ -675,6 +676,9 @@ class DaemonLifecycleManager:
         # This prevents sync events from being lost.
         ordered_types = self._apply_critical_startup_order(sorted_types)
 
+        # Until all receivers are ready, nothing from the queue between programs is handed out
+        hold_waiting_events("DaemonManager")
+
         for daemon_type in ordered_types:
             results[daemon_type] = await self.start(daemon_type)
 
@@ -682,6 +686,7 @@ class DaemonLifecycleManager:
         if on_started_callback:
             await on_started_callback()
 
+        release_waiting_events("DaemonManager")
         return results
 
     async def stop_all(self) -> dict[DaemonType, bool]:

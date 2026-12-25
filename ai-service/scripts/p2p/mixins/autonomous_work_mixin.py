@@ -4,6 +4,7 @@ April 2026: Extracted from p2p_orchestrator.py (Part 3 Phase 2 follow-up).
 """
 from __future__ import annotations
 
+from app.config.selfplay_autostart import may_autostart_selfplay
 from scripts.p2p.p2p_mixin_base import P2PMixinBase
 from scripts.p2p.startup_infrastructure import *  # noqa: F401,F403
 
@@ -226,6 +227,10 @@ class AutonomousWorkMixin(P2PMixinBase):
         """
         await self.worker_pull_controller.report_work_result(work_item, success)
 
+    async def _renew_work(self, work_id: str, started: bool) -> str | None:
+        """Tell the leader that this node starts, or still has, a job that it claimed."""
+        return await self.worker_pull_controller.renew_work(work_id, started)
+
     async def _execute_claimed_work(self, work_item: dict[str, Any]) -> bool:
         """Execute a claimed work item locally.
 
@@ -374,6 +379,8 @@ class AutonomousWorkMixin(P2PMixinBase):
         Returns:
             True if job was successfully spawned, False otherwise.
         """
+        if not may_autostart_selfplay("Predictive scaling"):
+            return False
         try:
             node_id = peer_info.get("node_id", "unknown")
             logger.info(f"[PredictiveScaling] Spawning preemptive job on {node_id}")

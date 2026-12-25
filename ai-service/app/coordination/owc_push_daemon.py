@@ -16,7 +16,7 @@ Usage:
     await daemon.start()
 
 Environment Variables:
-    RINGRIFT_OWC_PUSH_ENABLED: Enable/disable daemon (default: true)
+    RINGRIFT_OWC_PUSH_ENABLED: Enable/disable daemon (default: false)
     RINGRIFT_OWC_PUSH_INTERVAL: Push interval in seconds (default: 21600 = 6 hours)
     RINGRIFT_OWC_PUSH_PATH: OWC mount path (default: /Volumes/RingRift-Data)
     OWC_HOST: Remote host with OWC drive (default: mac-studio)
@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.coordination.backup_databases import DatabaseBackups
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.protocols import CoordinatorStatus
 from app.config.coordination_defaults import build_ssh_options
@@ -76,7 +77,7 @@ class OWCPushConfig:
 
     enabled: bool = field(
         default_factory=lambda: os.environ.get(
-            "RINGRIFT_OWC_PUSH_ENABLED", "true"
+            "RINGRIFT_OWC_PUSH_ENABLED", "false"
         ).lower() == "true"
     )
     push_interval: float = field(
@@ -148,6 +149,7 @@ class OWCPushDaemon(HandlerBase):
         self._push_stats = OWCPushStats()
         self._last_push_times: dict[str, float] = {}  # path -> mtime at last push
         self._file_checksums: dict[str, str] = {}  # path -> SHA256 for dedup
+        self._database_backups = DatabaseBackups()
         self._base_path = Path(os.environ.get("RINGRIFT_BASE_PATH", "."))
         self._owc_available = True
 
@@ -334,6 +336,23 @@ class OWCPushDaemon(HandlerBase):
         if not local_path.exists():
             return False
 
+        if local_path.suffix == ".db":
+            size = await self._database_backups.push(
+                local_path,
+                f"{self.config.owc_base_path}/{dest_rel_path}",
+                None if self._is_local else f"{self.config.owc_user}@{self.config.owc_host}",
+                build_ssh_options(key_path=self.config.owc_ssh_key, include_keepalive=False),
+                self.config.rsync_timeout,
+            )
+            if size is None:
+                self._push_stats.push_errors += 1
+            if not size:
+                return False
+            self._push_stats.total_files_pushed += 1
+            self._push_stats.total_bytes_pushed += size
+            logger.info(f"[OWCPush] Backed up {local_path.name} ({size / (1024 * 1024):.1f} MB)")
+            return True
+
         try:
             mtime = local_path.stat().st_mtime
             last_push = self._last_push_times.get(str(local_path), 0)
@@ -445,6 +464,8 @@ class OWCPushDaemon(HandlerBase):
 
         Subscribes to data events to trigger immediate pushes.
         """
+        if not self.config.enabled:  # An event would start a backup otherwise
+            return {}
         return {
             "DATA_SYNC_COMPLETED": self._on_data_sync_completed,
             "TRAINING_COMPLETED": self._on_training_completed,

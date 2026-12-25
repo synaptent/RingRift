@@ -495,113 +495,68 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             for lock_msg in ["database is locked", "database locked", "busy"]
         )
 
+    def _connect(self) -> sqlite3.Connection:
+        """Open a connection. If the database is locked, wait and try again.
+
+        Setting the journal mode is the first step that can meet a lock. Nothing
+        has been written by then, so this can be repeated safely.
+        """
+        retries = DATABASE_LOCK_RETRY_CONFIG
+        for attempt in retries.attempts() if retries is not None else [None]:
+            conn = sqlite3.connect(str(self._db_path), timeout=float(SQLITE_TIMEOUT))
+            try:
+                conn.row_factory = sqlite3.Row
+                # Set journal mode (WAL for local, DELETE for NFS)
+                conn.execute(f"PRAGMA journal_mode={self._journal_mode}")
+                # How long each later statement, and the commit, waits for a lock
+                conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+                conn.execute("PRAGMA foreign_keys = ON")
+                return conn
+            except BaseException as e:
+                conn.close()
+                if not (isinstance(e, sqlite3.OperationalError) and self._is_database_locked(e)):
+                    raise
+                if attempt is None or not attempt.should_retry:
+                    logger.error(f"Database still locked, giving up connecting ({self._db_path.name})")
+                    raise
+                logger.warning(
+                    f"Database locked during connect ({self._db_path.name}), "
+                    f"retry {attempt.number}/{attempt.max_attempts} in {attempt.delay:.1f}s"
+                )
+            attempt.wait()
+        raise AssertionError("unreachable: the last attempt returns or raises")
+
     @contextmanager
     def _get_conn(self):
-        """Get a database connection with proper cleanup and retry for locks.
+        """Get a connection for one transaction: committed at the end, undone after any error.
 
-        Uses configurable journal mode and busy timeout for better concurrency.
-        WAL mode is best for local storage, DELETE mode is best for NFS.
-
-        January 2026: Added retry with exponential backoff for database locks.
-        When concurrent processes contend for the same database, the busy_timeout
-        PRAGMA may not be enough. This retry logic provides a second layer of
-        protection with longer wait times between attempts.
+        Only connecting is tried again when the database is locked. The block itself
+        can't be run twice from here, so its error reaches the caller as it is. A lock
+        met in the block or at the commit has already been waited for (busy_timeout).
+        A caller that can do its whole write from the start may repeat it.
 
         Raises:
-            DiskSpaceError: If commit fails due to ENOSPC (disk full).
-                This is converted from sqlite3.OperationalError for proper handling.
+            DiskSpaceError: If the disk is full, instead of sqlite3.OperationalError.
         """
-        import time
-
         if self._read_only_snapshot:
             with self._snapshot_conn() as conn:
                 yield conn
             return
 
-        last_error: Exception | None = None
-
-        # January 2026: Retry loop for database locks
-        if DATABASE_LOCK_RETRY_CONFIG is not None:
-            attempts = list(DATABASE_LOCK_RETRY_CONFIG.attempts())
-        else:
-            # Fallback: single attempt if retry not available
-            from dataclasses import dataclass
-
-            @dataclass
-            class FakeAttempt:
-                number: int = 1
-                should_retry: bool = False
-                delay: float = 0.0
-
-            attempts = [FakeAttempt()]
-
-        for attempt in attempts:
+        conn = self._connect()
+        try:
+            yield conn
+            conn.commit()
+        except BaseException as e:
             try:
-                conn = sqlite3.connect(str(self._db_path), timeout=float(SQLITE_TIMEOUT))
-                conn.row_factory = sqlite3.Row
-                # Set journal mode (WAL for local, DELETE for NFS)
-                conn.execute(f"PRAGMA journal_mode={self._journal_mode}")
-                # Wait for locks using centralized threshold (10s standard, was 30s)
-                conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
-                conn.execute("PRAGMA foreign_keys = ON")
-                try:
-                    yield conn
-                    conn.commit()
-                    return  # Success - exit the retry loop
-                except sqlite3.OperationalError as e:
-                    conn.rollback()
-                    # Dec 28, 2025: Check for ENOSPC specifically
-                    if is_enospc_error(e):
-                        handle_enospc_error(e, self._db_path, operation="database commit")
-                        raise
-
-                    # January 2026: Check for database lock - retry if possible
-                    if self._is_database_locked(e):
-                        last_error = e
-                        if attempt.should_retry:
-                            delay = attempt.delay
-                            logger.warning(
-                                f"Database locked during commit ({self._db_path.name}), "
-                                f"retry {attempt.number}/{DATABASE_LOCK_RETRY_CONFIG.max_attempts} "
-                                f"in {delay:.1f}s"
-                            )
-                            time.sleep(delay)
-                            continue
-                        else:
-                            logger.error(
-                                f"Database locked after {DATABASE_LOCK_RETRY_CONFIG.max_attempts} "
-                                f"retries ({self._db_path.name})"
-                            )
-                    raise
-                except (sqlite3.Error, OSError):
-                    conn.rollback()
-                    raise
-                finally:
-                    conn.close()
-
-            except sqlite3.OperationalError as e:
-                # Connection-level lock (failed to even connect)
-                if self._is_database_locked(e):
-                    last_error = e
-                    if attempt.should_retry:
-                        delay = attempt.delay
-                        logger.warning(
-                            f"Database locked during connect ({self._db_path.name}), "
-                            f"retry {attempt.number}/{DATABASE_LOCK_RETRY_CONFIG.max_attempts} "
-                            f"in {delay:.1f}s"
-                        )
-                        time.sleep(delay)
-                        continue
-                    else:
-                        logger.error(
-                            f"Database locked after {DATABASE_LOCK_RETRY_CONFIG.max_attempts} "
-                            f"retries ({self._db_path.name})"
-                        )
-                raise
-
-        # If we get here, all retries exhausted
-        if last_error:
-            raise last_error
+                conn.rollback()
+            except sqlite3.Error as rollback_error:  # Must not hide the first error
+                logger.warning(f"Rollback failed ({self._db_path.name}): {rollback_error}")
+            if isinstance(e, sqlite3.OperationalError) and is_enospc_error(e):
+                handle_enospc_error(e, self._db_path, operation="database write")
+            raise
+        finally:
+            conn.close()
 
     def checkpoint_wal(self) -> tuple[int, int]:
         """Perform WAL checkpoint to prevent unbounded WAL growth.
@@ -631,50 +586,48 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         return (0, 0)
 
     def _init_schema(self) -> None:
-        """Initialize database schema with migration support."""
+        """Create the tables of a new database, or upgrade an older one.
+
+        Either is one transaction that takes the write lock first. So another thread or
+        program that opens the same file sees none of it or all of it, and after an error
+        the file is as it was.
+        """
         with self._get_conn() as conn:
-            # Check if schema_metadata table exists (indicates v2+ schema)
-            has_metadata = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_metadata'"
-            ).fetchone() is not None
-
-            if not has_metadata:
-                # Check if games table exists (indicates v1 schema needing migration)
-                has_games = conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
-                ).fetchone() is not None
-
-                if has_games:
-                    # Existing v1 database - needs migration from v1
-                    logger.info("Detected v1 schema, running migration to v2")
-                    self._migrate_v1_to_v2(conn)
-                    # Continue with further migrations if needed (v2->v3, v3->v4, etc.)
-                    current_version = self._get_schema_version(conn)
-                    if current_version < SCHEMA_VERSION:
-                        logger.info(
-                            f"Continuing migrations from v{current_version} to v{SCHEMA_VERSION}"
-                        )
-                        self._run_migrations(conn, current_version, SCHEMA_VERSION)
-                else:
-                    # Fresh database - create current schema directly
+            version = self._find_schema_version(conn)
+            if version < SCHEMA_VERSION:
+                conn.execute("BEGIN IMMEDIATE")
+                version = self._find_schema_version(conn)  # Somebody else may have done it meanwhile
+                if version == 0:
                     logger.info(f"Creating fresh v{SCHEMA_VERSION} schema")
-                    conn.executescript(SCHEMA_SQL)
+                    self._create_tables(conn)
                     self._set_schema_version(conn, SCHEMA_VERSION)
-            else:
-                # Has metadata table - check version
-                current_version = self._get_schema_version(conn)
-                if current_version < SCHEMA_VERSION:
-                    logger.info(
-                        f"Schema version {current_version} < {SCHEMA_VERSION}, running migrations"
-                    )
-                    self._run_migrations(conn, current_version, SCHEMA_VERSION)
-                elif current_version > SCHEMA_VERSION:
-                    raise ValueError(
-                        f"Database schema version {current_version} is newer than "
-                        f"supported version {SCHEMA_VERSION}. Please upgrade the application."
-                    )
+                elif version < SCHEMA_VERSION:
+                    logger.info(f"Schema version {version} < {SCHEMA_VERSION}, running migrations")
+                    self._run_migrations(conn, version, SCHEMA_VERSION)
+            if version > SCHEMA_VERSION:
+                raise ValueError(
+                    f"Database schema version {version} is newer than "
+                    f"supported version {SCHEMA_VERSION}. Please upgrade the application."
+                )
 
             self._cache_table_columns(conn)
+
+    def _find_schema_version(self, conn: sqlite3.Connection) -> int:
+        """Return the schema version: 0 for a new file, 1 for tables without a version."""
+        has_tables = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('games', 'schema_metadata')"
+        ).fetchone()
+        return self._get_schema_version(conn) if has_tables else 0
+
+    @staticmethod
+    def _create_tables(conn: sqlite3.Connection) -> None:
+        """Run SCHEMA_SQL in the open transaction, which executescript() would commit first."""
+        statement = ""
+        for line in SCHEMA_SQL.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
 
     def _get_schema_version(self, conn: sqlite3.Connection) -> int:
         """Get current schema version from database."""
