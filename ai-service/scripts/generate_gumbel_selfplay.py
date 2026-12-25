@@ -296,6 +296,7 @@ def create_gumbel_ai(
 
     ai_config = AIConfig(
         difficulty=9,  # Master level (Gumbel MCTS)
+        num_players=config.num_players,  # Decides which network file is the board's own
         randomness=0.0,
         think_time_ms=config.think_time_ms if config.think_time_ms > 0 else None,
         use_neural_net=True,
@@ -817,6 +818,12 @@ def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
                 f"No trained network for player {player} on {config.board_type} with "
                 f"{config.num_players} players (the reason is logged above). "
                 "No games are made without one, also with --allow-fresh-weights."
+            )
+        outputs = getattr(getattr(network, "model", None), "num_players", None)
+        if outputs != config.num_players:
+            raise RuntimeError(
+                f"The network {network.loaded_checkpoint_path} has {outputs} value outputs, "
+                f"but the game has {config.num_players} players. No games are made with it."
             )
     logger.info(f"Model loaded for {config.num_players} players, beginning game loop")
 
