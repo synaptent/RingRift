@@ -1,8 +1,8 @@
 """How the event router reads the queue between programs.
 
 QueueReadingMixin is part of UnifiedEventRouter. It decides which events from the queue
-are handed out, and when. send_only() is for short programs. hold_waiting_events() and release_waiting_events() are for the
-start of a long-running program.
+are handed out, and when. send_only() is for short programs, hold_waiting_events() and
+release_waiting_events() are for the start of a long-running one.
 """
 
 from __future__ import annotations
