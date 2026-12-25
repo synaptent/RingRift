@@ -5048,6 +5048,11 @@ class NeuralNetAI(BaseAI):
         checkpoints to disk. Architecture parameters are inferred from tensor
         shapes in the state_dict.
 
+        Weights don't say which feature version they were trained with, so the
+        caller passes it in ``config.feature_version``. On hex boards the inputs
+        depend on it; without it the network is refused. Square boards get the
+        same inputs in versions 1 to 3 and don't need it.
+
         Args:
             state_dict: PyTorch state_dict (parameter name -> tensor)
             board_type: Board type for the model
@@ -5242,8 +5247,11 @@ class NeuralNetAI(BaseAI):
                 "num_filters": num_filters,
                 "num_players": num_players_override,
             }
-            # V3/V4 models have hex_radius and max_distance parameters
-            if "v3" in model_class_name.lower() or "v4" in model_class_name.lower():
+            if policy_size_override is not None:
+                # Flat policy heads differ in size between hex8 and hexagonal
+                model_kwargs["policy_size"] = policy_size_override
+            elif "v3" in model_class_name.lower() or "v4" in model_class_name.lower():
+                # V3/V4 models with spatial heads have hex_radius and max_distance parameters
                 model_kwargs["hex_radius"] = hex_radius
                 model_kwargs["max_distance"] = effective_board_size - 1
             self.model = cls(**model_kwargs)
@@ -5267,6 +5275,9 @@ class NeuralNetAI(BaseAI):
         self.model.load_state_dict(state_dict)
         self.model.eval()
 
+        if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
+            self._hex_encoder = self._hex_encoder_for_weights(conv1_weight, board_type)
+
         self._initialized_board_type = board_type
         self.loaded_checkpoint_path = "<in-memory>"
         logger.info(
@@ -5276,6 +5287,21 @@ class NeuralNetAI(BaseAI):
             num_res_blocks,
             num_players_override,
         )
+
+    def _hex_encoder_for_weights(self, conv1_weight: Any, board_type: BoardType) -> Any:
+        """The encoder a hex network from memory was trained with. Never guesses."""
+        from app.training.encoding import get_encoder_for_board_type
+
+        if getattr(self.config, "feature_version", None) is None:
+            raise ValueError(
+                f"A {board_type.value} network from memory needs its feature version (AIConfig.feature_version): "
+                "the weights don't record which inputs they were trained with."
+            )
+        channels = int(conv1_weight.shape[1])
+        encoder = {40: "v2", 64: "v3"}.get(channels)
+        if encoder is None:
+            raise ValueError(f"No hex encoder makes the {channels} input channels of this network")
+        return get_encoder_for_board_type(board_type, encoder, self.feature_version)
 
     def _maybe_rebuild_model_to_match_checkpoint(
         self,
