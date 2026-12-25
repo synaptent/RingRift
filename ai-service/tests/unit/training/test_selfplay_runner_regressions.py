@@ -21,6 +21,7 @@ from app.training.selfplay_runner import (
     SelfplayRunner,
     run_selfplay,
 )
+from app.utils.program_version import program_version
 
 
 class _StubRunner(SelfplayRunner):
@@ -261,6 +262,18 @@ class TestSelfplayRunnerRegressions:
 
         fake_manifest.register_game.assert_called_once()
         assert fake_manifest.register_game.call_args.kwargs["engine_mode"] == EngineMode.HEURISTIC.value
+
+    def test_a_stored_game_names_the_version_that_made_it(self, tmp_path):
+        runner = _StubRunner(SelfplayConfig(board_type="square8", num_players=2, record_db=str(tmp_path / "games.db")))
+        runner._db = MagicMock()
+        runner._register_game_location = MagicMock()
+        result = runner.run_game(0)
+        result.metadata = {"engine": "made-up"}
+        result.initial_state = result.final_state = SimpleNamespace()
+        result.move_objects = [SimpleNamespace()]
+        runner._save_game_to_db(result)
+        stored = runner._db.store_game.call_args.kwargs["metadata"]
+        assert stored == {"engine": "made-up", **program_version()}
 
     def test_nan_and_negative_feedback_events_do_not_corrupt_rate_or_temperature(self):
         cfg = SelfplayConfig(board_type="square8", num_players=2, num_games=10, record_db=None)
