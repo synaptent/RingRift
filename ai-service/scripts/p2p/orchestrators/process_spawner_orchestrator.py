@@ -30,6 +30,7 @@ from scripts.p2p.config.selfplay_job_configs import (
 )
 from scripts.p2p.orchestrators.base_orchestrator import BaseOrchestrator, HealthCheckResult
 from scripts.p2p.selfplay_pauses import QUICK_FAILURE_SECONDS, pause_key, selfplay_pauses
+from scripts.p2p.types import JobType
 
 if TYPE_CHECKING:
     from scripts.p2p_orchestrator import P2POrchestrator
@@ -356,6 +357,11 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
             # Route to appropriate handler based on job type
             job_type_val = job_type.value if hasattr(job_type, "value") else str(job_type)
+            try:
+                job_type = JobType(job_type_val)  # ClusterJob.to_dict() needs the enum, not its text
+            except ValueError:
+                self._log_warning(f"Unknown job type: {job_type_val}")
+                return None
 
             if "selfplay" in job_type_val and not self._local_selfplay_allowed():
                 self._log_info(
