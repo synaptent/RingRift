@@ -150,7 +150,10 @@ class DatabaseBackups:
         if not all(SAFE_FILE_NAME.fullmatch(part) for part in path.split("/")):
             raise OSError("its name isn't safe")
         name = backup.name
-        source = quote_remote_path(f"{games_dir.rstrip('/')}/{path}".removesuffix(name))
+        source = f"{games_dir.rstrip('/')}/{path}".removesuffix(name)
+        # rsync quotes a path itself since 3.2.4, but not before, so only one that needs no quotes always works
+        if quote_remote_path(source) != source:
+            raise OSError(f"the name of its folder can't be given to every rsync: {source}")
         backup.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=backup.parent, prefix=f".{name}.") as temporary:
             # --copy-links, as a link would lead to a file of this computer
