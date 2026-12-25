@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from app.coordination.canonical_replay_check import ReplayRound, has_waiting_games, warn_about_failing_files
 from app.coordination.canonical_schema import import_version
 from app.coordination.pulled_databases import (
+    PulledDatabaseError,
     check_kept,
     delete_pulled,
     keep_pulled,
@@ -154,6 +155,10 @@ class SyncPullMixin(SyncMixinBase):
 
         return total_pulled
 
+    def stopped_pulls(self) -> dict[str, str]:
+        """Return the databases that aren't pulled until somebody has looked at their kept copies, with the reason."""
+        return dict(self.__dict__.get("_stopped_pulls", {}))
+
     def _find_problem_in_kept(self, kept: Path) -> str | None:
         """Check a kept copy as a fresh pull is checked, but always completely, as it may have no checksum."""
         from app.coordination.sync_integrity import check_sqlite_integrity
@@ -267,6 +272,9 @@ class SyncPullMixin(SyncMixinBase):
         )
 
         incoming_dir.mkdir(parents=True, exist_ok=True)
+        stopped = self.__dict__.setdefault("_stopped_pulls", {})
+        for database in [name for name in stopped if name.startswith(f"{source_node}/")]:
+            del stopped[database]  # Those that are still stopped are noted again below
 
         for remote_db in remote_dbs:
             try:
@@ -277,7 +285,11 @@ class SyncPullMixin(SyncMixinBase):
                     continue
 
                 # If this name can't be kept now, each round would only add a copy
-                await asyncio.to_thread(check_kept, node_dir / remote_db)
+                try:
+                    await asyncio.to_thread(check_kept, node_dir / remote_db)
+                except PulledDatabaseError as e:
+                    stopped[f"{source_node}/{remote_db}"] = str(e)
+                    raise
 
                 # Left by a pull that was interrupted. The next one would replace it
                 if (incoming_dir / remote_db).exists():

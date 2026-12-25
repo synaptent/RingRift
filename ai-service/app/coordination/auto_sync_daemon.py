@@ -1920,6 +1920,7 @@ class AutoSyncDaemon(
                 "games_extracted": self._sync_stats.games_quality_extracted,
                 "games_prioritized": self._sync_stats.games_added_to_priority,
             },
+            "stopped_pulls": self.stopped_pulls(),
             "gossip": gossip_status,
             "manifest": manifest_status,
         }
@@ -2096,6 +2097,13 @@ class AutoSyncDaemon(
                 healthy=True,
                 status=CoordinatorStatus.STOPPED,
                 message="Daemon disabled by configuration",
+            )
+
+        # Games of these databases stay outside until somebody acts
+        if stopped := self.stopped_pulls():
+            return HealthCheckResult.degraded(
+                f"{len(stopped)} databases aren't pulled any more: {', '.join(sorted(stopped))}",
+                stopped_pulls=stopped,
             )
 
         # Check sync health

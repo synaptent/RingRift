@@ -9,7 +9,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -426,6 +426,33 @@ def test_copies_with_failing_games_do_not_stop_the_pull(tmp_path, game, monkeypa
         pulled_databases.check_kept(kept)
 
 
+def test_a_pull_that_kept_copies_have_stopped_is_reported(tmp_path, game, monkeypatch):
+    """Each copy has an unfinished game. That may still be finished, so the copy counts."""
+    monkeypatch.setattr(pulled_databases.shutil, "disk_usage", lambda path: SimpleNamespace(total=100, free=50))
+    daemon = _Daemon()
+
+    def pull(number, name="selfplay_hex8_2p.db"):
+        def download(path):
+            _make(path, game, f"good{number}", f"open{number}")
+            _sql(path, f"UPDATE games SET game_status = 'active' WHERE game_id = 'open{number}'")
+            return path
+
+        return _pull(daemon, tmp_path, download, names=(name,))
+
+    for number in range(4):
+        assert pull(number) == 1
+        assert not daemon.stopped_pulls()
+    assert pull(4) == 0
+    [(name, reason)] = daemon.stopped_pulls().items()
+    assert name == "node-a/selfplay_hex8_2p.db"
+    assert "3 older copies" in reason
+
+    for copy in (tmp_path / "data" / "games" / "pulled" / "node-a").glob("older-*/*.db"):
+        copy.unlink()
+    assert pull(4) == 1
+    assert not daemon.stopped_pulls()
+
+
 @pytest.mark.parametrize("way", ["data", "cluster", "comprehensive"])
 @pytest.mark.parametrize("damage", ["not a database", "damaged"])
 def test_a_round_with_a_file_that_cannot_be_read_is_not_complete(tmp_path, game, way, damage):
@@ -495,6 +522,35 @@ def test_a_damaged_file_is_only_read_completely_once(tmp_path, canonical, game, 
     _sql(source, "CREATE TABLE changed (x)")
     assert list(ReplayRound(canonical).check(source, ["a"]).passed) == ["a"]
     assert len(looks) == 3
+
+
+def test_a_long_look_for_damage_leaves_time_for_the_other_files(tmp_path, canonical, game, monkeypatch):
+    ensure_canonical_schema(canonical)
+    clock = [0.0]
+    monkeypatch.setattr(canonical_replay_check.time, "monotonic", lambda: clock[0])
+
+    def refuse_damaged_file(path):
+        clock[0] += 100
+
+    monkeypatch.setattr(canonical_replay_check, "refuse_damaged_file", refuse_damaged_file)
+    changing = tmp_path / "in" / "a.db"
+    other = _make(tmp_path / "in" / "b.db", game, "good")
+    for number in range(2):
+        _make(changing, game, f"new{number}")
+        replay = ReplayRound(canonical, 60)
+        assert list(replay.check(changing, [f"new{number}"]).passed) == [f"new{number}"]
+        assert list(replay.check(other, ["good"]).passed) == ["good"]
+
+
+def test_a_read_error_that_may_pass_is_not_remembered(tmp_path, canonical, game, monkeypatch):
+    ensure_canonical_schema(canonical)
+    source = _make(tmp_path / "in" / "a.db", game, "a")
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            canonical_replay_check, "_fingerprint", MagicMock(side_effect=sqlite3.OperationalError("disk I/O error"))
+        )
+        assert ReplayRound(canonical).check(source, ["a"]).failed == {"a": canonical_replay_check.CHECK_FAILED}
+    assert list(ReplayRound(canonical).check(source, ["a"]).passed) == ["a"]
 
 
 def test_a_round_does_not_read_on_when_its_time_is_up(tmp_path, canonical, game, monkeypatch):
