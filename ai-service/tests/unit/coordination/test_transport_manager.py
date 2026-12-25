@@ -701,6 +701,10 @@ class TestTransferP2p:
 class TestTransferS3:
     """Tests for _transfer_s3 method."""
 
+    @pytest.fixture(autouse=True)
+    def switched_on(self, monkeypatch):
+        monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
+
     @pytest.mark.asyncio
     async def test_s3_success(self):
         """S3 transfer should succeed with both upload and download."""
@@ -825,8 +829,8 @@ class TestTransferFile:
                     result = await manager.transfer_file(
                         source_node="node-1",
                         target_node="node-2",
-                        source_path="/data/file.db",
-                        target_path="/data/file.db",
+                        source_path="/data/file.npz",
+                        target_path="/data/file.npz",
                         size_bytes=50_000_000,
                     )
 
@@ -865,8 +869,8 @@ class TestTransferFile:
                     result = await manager.transfer_file(
                         source_node="node-1",
                         target_node="node-2",
-                        source_path="/data/file.db",
-                        target_path="/data/file.db",
+                        source_path="/data/file.npz",
+                        target_path="/data/file.npz",
                         size_bytes=200_000_000,  # Large file
                     )
 
@@ -890,8 +894,8 @@ class TestTransferFile:
                 result = await manager.transfer_file(
                     source_node="node-1",
                     target_node="node-2",
-                    source_path="/data/file.db",
-                    target_path="/data/file.db",
+                    source_path="/data/file.npz",
+                    target_path="/data/file.npz",
                     size_bytes=200_000_000,
                 )
 
@@ -915,8 +919,8 @@ class TestTransferFile:
                     await manager.transfer_file(
                         source_node="node-1",
                         target_node="node-2",
-                        source_path="/data/file.db",
-                        target_path="/data/file.db",
+                        source_path="/data/file.npz",
+                        target_path="/data/file.npz",
                         size_bytes=500_000,  # Small file
                     )
 
@@ -1263,6 +1267,26 @@ class TestExecuteTransfer:
             )
             mock_base64.assert_called_once()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("source", "target"),
+        [
+            ("games/canonical_a.db", "games/canonical_a.db"),
+            ("games/a.copy", "games/A.DB"),
+            ("games/a.db-wal", "games/a.db-wal"),
+            ("games/a.db", "games/a.copy"),
+        ],
+    )
+    async def test_transfer_file_refuses_databases(self, source, target):
+        """The transports would write over a database that may have other games."""
+        manager = TransportManager()
+        with patch.object(manager, "_execute_transfer") as execute:
+            result = await manager.transfer_file("node-1", "node-2", source, target)
+        execute.assert_not_called()
+        assert result.success is False
+        assert "programs that compare them" in result.error
+        assert manager._stats["failed_transfers"] == 1
+
 
 # =============================================================================
 # Test Timeout Handling
@@ -1286,8 +1310,8 @@ class TestTimeoutHandling:
                 result = await manager.transfer_file(
                     source_node="node-1",
                     target_node="node-2",
-                    source_path="/data/file.db",
-                    target_path="/data/file.db",
+                    source_path="/data/file.npz",
+                    target_path="/data/file.npz",
                 )
 
         assert result.success is False
@@ -1307,8 +1331,8 @@ class TestTimeoutHandling:
                 result = await manager.transfer_file(
                     source_node="node-1",
                     target_node="node-2",
-                    source_path="/data/file.db",
-                    target_path="/data/file.db",
+                    source_path="/data/file.npz",
+                    target_path="/data/file.npz",
                 )
 
         assert result.success is False
@@ -1341,8 +1365,8 @@ class TestChecksumVerification:
                     result = await manager.transfer_file(
                         source_node="node-1",
                         target_node="node-2",
-                        source_path="/data/file.db",
-                        target_path="/data/file.db",
+                        source_path="/data/file.npz",
+                        target_path="/data/file.npz",
                         verify_checksum=True,
                     )
 
@@ -1367,8 +1391,8 @@ class TestChecksumVerification:
                     result = await manager.transfer_file(
                         source_node="node-1",
                         target_node="node-2",
-                        source_path="/data/file.db",
-                        target_path="/data/file.db",
+                        source_path="/data/file.npz",
+                        target_path="/data/file.npz",
                         verify_checksum=False,
                     )
 

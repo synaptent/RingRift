@@ -6,8 +6,9 @@ This daemon ensures ALL games from ALL sources are backed up to:
 
 Key Features:
 - Discovers all game databases using GameDiscovery patterns
-- Syncs to OWC external drive via rsync over SSH
-- Pushes to S3 directly or triggers OWC→S3 mirror
+- Syncs to OWC external drive over SSH, and keeps both copies if a database lacks games
+- Pushes to S3 directly or triggers OWC→S3 mirror. This needs RINGRIFT_S3_ENABLED and
+  RINGRIFT_S3_BACKUP_ENABLED, both off by default
 - Event-driven: responds to DATA_SYNC_COMPLETED events
 - Periodic backup cycle (default: 5 minutes)
 
@@ -31,12 +32,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.config.s3_switch import s3_enabled
+from app.coordination.backup_databases import DatabaseBackups
 from app.coordination.handler_base import HandlerBase
 from app.coordination.contracts import HealthCheckResult, CoordinatorStatus
 
@@ -87,12 +91,12 @@ class BackupConfig:
         default_factory=lambda: os.getenv("RINGRIFT_OWC_BACKUP_ENABLED", "true").lower() == "true"
     )
     enable_s3_backup: bool = field(
-        default_factory=lambda: os.getenv("RINGRIFT_S3_BACKUP_ENABLED", "true").lower() == "true"
+        default_factory=lambda: s3_enabled() and os.getenv("RINGRIFT_S3_BACKUP_ENABLED", "false").lower() == "true"
     )
 
     # Rsync settings
     rsync_timeout: int = 300  # 5 minutes
-    rsync_bwlimit: int = 0  # No limit by default (KB/s, 0 = unlimited)
+    rsync_bwlimit: int = 0  # KB/s for files that aren't databases, 0 = unlimited
 
 
 @dataclass
@@ -155,6 +159,7 @@ class UnifiedBackupDaemon(HandlerBase):
         )
         self._backup_stats = BackupStats()
         self._discovery: Any = None  # Lazy loaded
+        self._database_copies = DatabaseBackups()
         self._last_backup_hashes: dict[str, str] = {}  # Track what we've backed up
 
     @classmethod
@@ -295,10 +300,10 @@ class UnifiedBackupDaemon(HandlerBase):
         return backed_up
 
     async def _sync_to_owc(self, db_path: Path) -> str | None:
-        """Sync a database to OWC external drive.
+        """Sync a database or an .npz file to OWC external drive.
 
         Args:
-            db_path: Path to the database file.
+            db_path: Path to the file.
 
         Returns:
             Remote path on OWC if sync succeeded, None otherwise.
@@ -316,79 +321,36 @@ class UnifiedBackupDaemon(HandlerBase):
             ssh_target = f"{self.config.owc_ssh_user}@{self.config.owc_host}"
             ssh_key = os.path.expanduser(self.config.owc_ssh_key)
 
-            # Ensure remote directory exists
-            mkdir_cmd = [
-                "ssh", "-i", ssh_key,
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "ConnectTimeout=10",
-                ssh_target,
-                f"mkdir -p {self.config.owc_base_path}/{remote_subdir}"
-            ]
-            await asyncio.to_thread(
-                subprocess.run, mkdir_cmd, check=True, capture_output=True, timeout=30
+            ssh = f"ssh -i {shlex.quote(ssh_key)} -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes"
+            if db_path.suffix != ".db":
+                return remote_path if await self._send_file(db_path, remote_path, ssh_target, ssh) else None
+            # If this database lacks games of the backup, both stay
+            size = await self._database_copies.push(
+                db_path, remote_path, ssh_target, ssh, self.config.rsync_timeout
             )
+            return None if size is None else remote_path
 
-            # Feb 2026: Memory-aware transfer - use scp if memory is high
-            use_rsync = True
-            try:
-                from app.coordination.rsync_command_builder import should_use_rsync
-                use_rsync = should_use_rsync()
-            except ImportError:
-                pass
-
-            if not use_rsync:
-                # Use scp (less memory than rsync's delta algorithm)
-                scp_cmd = [
-                    "scp", "-i", ssh_key,
-                    "-o", "StrictHostKeyChecking=no",
-                    "-o", "ConnectTimeout=10",
-                    str(db_path), f"{ssh_target}:{remote_path}",
-                ]
-                result = await asyncio.to_thread(
-                    subprocess.run,
-                    scp_cmd,
-                    capture_output=True,
-                    timeout=self.config.rsync_timeout,
-                )
-                if result.returncode == 0:
-                    logger.debug(f"[UnifiedBackup] Memory-aware: scp'd {db_path.name} to OWC")
-                    return remote_path
-                logger.info("[UnifiedBackup] scp fallback failed, trying rsync")
-
-            # Rsync the database
-            rsync_cmd = [
-                "rsync", "-avz", "--progress",
-                "-e", f"ssh -i {ssh_key} -o StrictHostKeyChecking=no",
-            ]
-            if self.config.rsync_bwlimit > 0:
-                rsync_cmd.extend(["--bwlimit", str(self.config.rsync_bwlimit)])
-            rsync_cmd.extend([str(db_path), f"{ssh_target}:{remote_path}"])
-
-            result = await asyncio.to_thread(
-                subprocess.run,
-                rsync_cmd,
-                capture_output=True,
-                timeout=self.config.rsync_timeout,
-            )
-
-            if result.returncode == 0:
-                logger.debug(f"[UnifiedBackup] Synced {db_path.name} to OWC")
-                return remote_path
-            else:
-                logger.warning(
-                    f"[UnifiedBackup] rsync to OWC failed: {result.stderr.decode()[:200]}"
-                )
-                return None
-
-        except subprocess.TimeoutExpired:
-            logger.warning(f"[UnifiedBackup] OWC sync timed out for {db_path.name}")
-            return None
-        except subprocess.CalledProcessError as e:
-            logger.warning(f"[UnifiedBackup] OWC sync failed: {e}")
-            return None
         except Exception as e:
             logger.error(f"[UnifiedBackup] OWC sync error: {e}")
             return None
+
+    async def _send_file(self, path: Path, remote_path: str, ssh_target: str, ssh: str) -> bool:
+        """Copy a file that isn't a database to the external drive."""
+        folder = shlex.quote(str(Path(remote_path).parent))
+        limit = [f"--bwlimit={self.config.rsync_bwlimit}"] if self.config.rsync_bwlimit > 0 else []
+        commands = (
+            [*shlex.split(ssh), ssh_target, f"mkdir -p {folder}"],
+            ["rsync", "-az", "--copy-links", *limit, "-e", ssh, str(path), f"{ssh_target}:{remote_path}"],
+        )
+        for command in commands:
+            result = await asyncio.to_thread(
+                subprocess.run, command, capture_output=True, timeout=self.config.rsync_timeout
+            )
+            if result.returncode:
+                error = result.stderr.decode(errors="replace").strip()[:200]
+                logger.error(f"[UnifiedBackup] {path} isn't backed up: {error}")
+                return False
+        return True
 
     async def _push_to_s3(self, db_path: Path) -> str | None:
         """Push a database to S3.

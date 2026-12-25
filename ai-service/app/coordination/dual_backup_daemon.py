@@ -27,7 +27,9 @@ Usage:
     await daemon.run_full_backup()
 
 Environment Variables:
-    RINGRIFT_DUAL_BACKUP_ENABLED: Enable/disable daemon (default: true)
+    RINGRIFT_DUAL_BACKUP_ENABLED: Enable/disable daemon (default: false). The external drive
+        also needs RINGRIFT_OWC_PUSH_ENABLED, and S3 needs RINGRIFT_S3_ENABLED and
+        RINGRIFT_S3_PUSH_ENABLED
     RINGRIFT_DUAL_BACKUP_VERIFY: Verify checksums after backup (default: true)
     RINGRIFT_DUAL_BACKUP_INTERVAL: Full backup interval in seconds (default: 86400 = 24h)
 """
@@ -44,6 +46,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.config.s3_switch import S3_SWITCH
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.protocols import CoordinatorStatus
 from app.coordination.event_emission_helpers import safe_emit_event
@@ -89,7 +92,7 @@ class DualBackupConfig:
 
     enabled: bool = field(
         default_factory=lambda: os.environ.get(
-            "RINGRIFT_DUAL_BACKUP_ENABLED", "true"
+            "RINGRIFT_DUAL_BACKUP_ENABLED", "false"
         ).lower() == "true"
     )
     verify_backups: bool = field(
@@ -296,6 +299,20 @@ class DualBackupDaemon(HandlerBase):
         Jan 3, 2026: Migrated to RetryConfig for centralized retry behavior.
         """
         last_result = None
+
+        # Their _push_if_modified doesn't ask
+        if destination == BackupDestination.OWC:
+            from app.coordination.owc_push_daemon import get_owc_push_daemon
+
+            pusher, off = get_owc_push_daemon(), "The push to the external drive is off (RINGRIFT_OWC_PUSH_ENABLED)"
+        else:
+            from app.coordination.s3_push_daemon import get_s3_push_daemon
+
+            pusher, off = get_s3_push_daemon(), f"The push to S3 is off ({S3_SWITCH} and RINGRIFT_S3_PUSH_ENABLED)"
+        if not pusher.config.enabled:
+            return BackupResult(
+                file_path=str(file_path), destination=destination, status=BackupStatus.FAILED, error=off
+            )
 
         # Create retry config matching original exponential backoff behavior
         retry_config = RetryConfig(
@@ -516,6 +533,8 @@ class DualBackupDaemon(HandlerBase):
 
     def _get_event_subscriptions(self) -> dict[str, Any]:
         """Get event subscriptions for this daemon."""
+        if not self.config.enabled:  # An event would start a backup otherwise
+            return {}
         return {
             "CONSOLIDATION_COMPLETE": self._on_data_changed,
             "TRAINING_COMPLETED": self._on_data_changed,
