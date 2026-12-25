@@ -51,6 +51,7 @@ from typing import Optional
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Light-weight significance helper (used for promotion gating).
+from app.config.rollback_switch import ROLLBACK_SWITCH, may_roll_back_automatically
 from app.training.significance import wilson_score_interval
 
 # Evaluation caching for pool-based promotion gating
@@ -1804,6 +1805,10 @@ def rollback_model(config: dict, dry_run: bool = False) -> bool:
     if dry_run:
         print(f"[DRY-RUN] Would rollback {best_model} from {backup_model}")
         return True
+
+    if not may_roll_back_automatically():
+        print(f"Rollback to {backup_model.name} proposed, not done: {ROLLBACK_SWITCH} is off")
+        return False
 
     try:
         shutil.copy2(backup_model, best_model)

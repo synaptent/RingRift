@@ -452,7 +452,8 @@ Execute manual rollback.
 
 ### POST /rollback/auto
 
-Trigger automatic rollback evaluation.
+Check all configs and roll back those that meet the criteria. The request is the order, so it needs no
+`RINGRIFT_AUTO_ROLLBACK`.
 
 ---
 

@@ -25,8 +25,13 @@ deploy_to_node() {
     # Create workspace
     ssh -o StrictHostKeyChecking=no -p $port root@$addr "mkdir -p $REPO_PATH" 2>/dev/null
 
-    # Sync code (exclude large files)
+    # Sync code (exclude large files and databases)
     rsync -avz --progress \
+        --exclude='*.db' \
+        --exclude='*.db-*' \
+        --exclude='*.sqlite*' \
+        --exclude='/data/games' \
+        --exclude='/data/selfplay' \
         --exclude='.git' \
         --exclude='*.pt' \
         --exclude='*.npz' \

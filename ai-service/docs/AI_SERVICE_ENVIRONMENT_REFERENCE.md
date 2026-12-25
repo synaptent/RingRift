@@ -524,7 +524,9 @@ Evaluation games have a setting of their own, the next one.
 Let training, evaluation and tournaments start by themselves. Each program says once in its log that this is
 off and how to switch it on. Self-play has its own setting (`RINGRIFT_SELFPLAY_AUTOSTART`). While this one is off:
 
-- the P2P program starts no training, CMA-ES tuning, validation or tournament by itself
+- the P2P program starts no training, CMA-ES tuning, validation or tournament by itself. While the setting is on, its
+  data loop trains only on files that name their board, one number of players and an input version it can train. The
+  log says why it leaves out a file
 - the queue filler adds self-play only, and no training, tournament or parameter sweep
 - the master loop, the AI service with `RINGRIFT_ORCHESTRATION=true` and a new cluster leader leave out the
   programs listed in `app/config/training_autostart.py`. Two of them train nothing themselves:
@@ -869,6 +871,17 @@ Maximum concurrent syncs across cluster.
 
 Sync lock timeout in seconds.
 
+### `RINGRIFT_AUTO_ROLLBACK`
+
+| Property | Default | Description                      |
+| -------- | ------- | -------------------------------- |
+| Type     | `bool`  | Off (`1`, `true`, `yes` or `on`) |
+
+Lets programs return to an older network by themselves. While it is off, they propose or report
+the return and change nothing. A return that a person asks for or approves doesn't need it:
+`approve_pending_rollback()`, `model_registry_cli.py rollback`, `elo_reconciliation_cli.py rollback`,
+`POST /rollback/execute` and `POST /rollback/auto`.
+
 ### `RINGRIFT_S3_ENABLED`
 
 | Property | Default | Description                      |
@@ -877,6 +890,19 @@ Sync lock timeout in seconds.
 
 Lets P2P upload candidate models to S3: after a training, and at its start those that S3 doesn't
 have yet. While it is off, they stay on the computer that trained them, and the log says so.
+
+The S3 daemons, `scripts/s3_backup.py`, `coordinator_s3_backup.py`, `owc_s3_mirror.py`,
+`data_aggregator.py` and the shell scripts for S3 need it too. Some other programs use S3 without
+asking it. The daemons that upload databases also need their own setting, and that is off by default
+as well:
+
+| Daemon                                                     | Its own setting              |
+| ---------------------------------------------------------- | ---------------------------- |
+| `s3_push_daemon.py`                                        | `RINGRIFT_S3_PUSH_ENABLED`   |
+| `s3_sync_daemon.py`                                        | `RINGRIFT_S3_SYNC_ENABLED`   |
+| `s3_node_sync_daemon.py`                                   | `RINGRIFT_S3_NODE_SYNC`      |
+| `unified_backup_daemon.py`, `unified_data_plane_daemon.py` | `RINGRIFT_S3_BACKUP_ENABLED` |
+| `selfplay_upload_daemon.py`                                | `RINGRIFT_S3_UPLOAD_ENABLED` |
 
 ### `RINGRIFT_S3_BUCKET`
 

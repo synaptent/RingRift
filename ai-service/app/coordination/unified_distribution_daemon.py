@@ -89,6 +89,7 @@ from app.coordination.distribution_shared import (
     get_adaptive_timeout,
 )
 from app.config.cluster_auth import cluster_auth_headers
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 
 # Add parent to path for imports
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -1068,6 +1069,10 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
         Returns:
             True if at least one file was uploaded successfully.
         """
+        if not s3_enabled():
+            logger.warning(f"[S3Distribution] {len(files)} files stay on this computer, as {S3_SWITCH} is off")
+            return False
+
         # Mar 6, 2026: Cross-process governor for S3 distribution uploads
         _governor_slot = None
         try:

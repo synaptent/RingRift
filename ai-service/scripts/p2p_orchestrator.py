@@ -148,6 +148,7 @@ from scripts.p2p.mixins.state_persistence_mixin import StatePersistenceMixin
 # argparse and signal no longer needed here — main() moved to scripts/p2p/entrypoint.py
 
 if TYPE_CHECKING:
+    from scripts.p2p.training_file import TrainingFileKind
     from app.coordination.unified_queue_populator import UnifiedQueuePopulator as QueuePopulator
     from app.coordination.p2p_auto_deployer import P2PAutoDeployer
     from scripts.p2p.loops import LoopManager
@@ -1451,8 +1452,8 @@ class P2POrchestrator(
             data_dir, training_dir
         )
 
-    async def _start_auto_training(self, data_path: str):
-        """Start automatic training job on local node."""
+    async def _start_auto_training(self, data_path: Path, kind: TrainingFileKind):
+        """Start automatic training job on local node, for the board and players of the file."""
         try:
             run_dir = os.path.join(self._get_ai_service_path(), "models", f"auto_train_{int(time.time())}")
             Path(run_dir).mkdir(parents=True, exist_ok=True)
@@ -1460,12 +1461,12 @@ class P2POrchestrator(
             cmd = [
                 sys.executable,  # Use venv Python
                 self._get_script_path("run_nn_training_baseline.py"),
-                "--board", "square8",
-                "--num-players", "2",
+                "--board", kind.board,
+                "--num-players", str(kind.players),
                 "--run-dir", run_dir,
-                "--data-path", data_path,
+                "--data-path", str(data_path),
                 "--epochs", "20",  # Jan 2026: Reduced from 50 to prevent overfitting (patience=7 will early stop)
-                "--model-version", "v3",
+                "--model-version", kind.model_version,
             ]
 
             env = os.environ.copy()
@@ -1616,9 +1617,9 @@ class P2POrchestrator(
             "details": result.details,
         }
 
-    async def _auto_rollback_check(self) -> list[dict[str, Any]]:
-        """Automatically check and execute rollbacks. Delegates to AnalyticsCacheManager."""
-        results = await self.analytics_cache_manager.auto_rollback_check()
+    async def _auto_rollback_check(self, *, asked_by_a_person: bool = False) -> list[dict[str, Any]]:
+        """Check and execute rollbacks. Delegates to AnalyticsCacheManager."""
+        results = await self.analytics_cache_manager.auto_rollback_check(asked_by_a_person=asked_by_a_person)
         return [
             {
                 "success": r.success,

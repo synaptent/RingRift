@@ -14,7 +14,8 @@ Usage:
 Environment Variables:
     RINGRIFT_S3_BUCKET: S3 bucket name (default: ringrift-models-20251214)
     RINGRIFT_S3_REGION: AWS region (default: us-east-1)
-    RINGRIFT_S3_IMPORT_ENABLED: Enable/disable daemon (default: true)
+    RINGRIFT_S3_ENABLED: The switch for all of S3 (default: off)
+    RINGRIFT_S3_IMPORT_ENABLED: Enable/disable daemon, if S3 is on (default: true)
     RINGRIFT_S3_IMPORT_ON_STARTUP: Auto-import on startup (default: false)
 """
 
@@ -26,11 +27,14 @@ import json
 import logging
 import os
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.config.s3_switch import s3_enabled
+from app.coordination.database_downloads import INSTALL_ERRORS, install_download
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.mixins.import_mixin import ImportDaemonMixin
 from app.coordination.protocols import CoordinatorStatus
@@ -53,7 +57,7 @@ class S3ImportConfig:
         default_factory=lambda: os.environ.get("RINGRIFT_S3_REGION", "us-east-1")
     )
     enabled: bool = field(
-        default_factory=lambda: os.environ.get(
+        default_factory=lambda: s3_enabled() and os.environ.get(
             "RINGRIFT_S3_IMPORT_ENABLED", "true"
         ).lower() == "true"
     )
@@ -214,6 +218,28 @@ class S3ImportDaemon(HandlerBase, ImportDaemonMixin):
         Returns:
             True if download succeeded
         """
+        if local_path.exists():
+            # Beside the old file, which stays if the download is damaged or lacks games
+            with tempfile.TemporaryDirectory(dir=local_path.parent, prefix=f".{local_path.name}.") as folder:
+                copy = Path(folder, local_path.name)
+                if not await self._download_file(s3_key, copy):
+                    return False
+                size = copy.stat().st_size
+                try:
+                    if local_path.name.endswith(".db"):
+                        await install_download(copy, local_path)
+                    else:
+                        copy.replace(local_path)
+                except INSTALL_ERRORS as e:
+                    logger.warning(f"[S3Import] Kept {local_path}: {e}")
+                    self._import_stats.import_errors += 1
+                    self._import_stats.total_files_imported -= 1
+                    self._import_stats.total_bytes_imported -= size
+                    del self._imported_files[s3_key]
+                    return False
+            self._imported_files[s3_key] = str(local_path)
+            return True
+
         try:
             local_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -270,7 +296,7 @@ class S3ImportDaemon(HandlerBase, ImportDaemonMixin):
 
     async def refresh_inventory(self) -> None:
         """Refresh the S3 inventory (list all available files)."""
-        if not self._check_aws_credentials():
+        if not self.config.enabled or not self._check_aws_credentials():
             self._s3_available = False
             return
 
@@ -495,6 +521,8 @@ class S3ImportDaemon(HandlerBase, ImportDaemonMixin):
 
     def _get_event_subscriptions(self) -> dict[str, Any]:
         """Get event subscriptions for this daemon."""
+        if not self.config.enabled:
+            return {}
         return {
             "CLUSTER_RECOVERY_REQUESTED": self._on_recovery_requested,
             "NODE_BOOTSTRAP_REQUESTED": self._on_bootstrap_requested,

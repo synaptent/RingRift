@@ -79,6 +79,7 @@ from app.coordination.protocols import (
 from app.coordination.handler_base import HandlerBase
 from app.core.async_context import fire_and_forget
 from app.config.cluster_auth import cluster_auth_headers
+from app.config.s3_switch import s3_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +142,7 @@ class DataPlaneConfig:
             replication_check_interval=float(
                 os.getenv("RINGRIFT_REPLICATION_CHECK_INTERVAL", "300")
             ),
-            s3_enabled=os.getenv("RINGRIFT_S3_BACKUP_ENABLED", "false").lower() == "true",
+            s3_enabled=s3_enabled() and os.getenv("RINGRIFT_S3_BACKUP_ENABLED", "false").lower() == "true",
             s3_bucket=os.getenv("RINGRIFT_S3_BUCKET", "ringrift-models-20251214"),
             min_replication_factor=int(
                 os.getenv("RINGRIFT_MIN_REPLICATION", "3")

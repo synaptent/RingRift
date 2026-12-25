@@ -44,6 +44,7 @@ from scripts.p2p.loops.validation_loop import ValidationLoop
 from scripts.p2p.managers import cmaes_coordinator, tournament_manager
 from scripts.p2p.mixins import training_pipeline_mixin
 from scripts.p2p.mixins.training_pipeline_mixin import TrainingPipelineMixin
+from scripts.p2p.training_file import TrainingFileKind
 
 SETTING = "RINGRIFT_TRAINING_AUTOSTART"
 AI_SERVICE = Path(__file__).resolve().parents[3]
@@ -77,11 +78,14 @@ async def p2p_improvement_cycles():
 
 
 async def p2p_data_loop():
-    loop = MagicMock(_start_training=AsyncMock(), _data_stats={"training_triggered": 0})
+    loop = MagicMock(_start_training=AsyncMock(), _data_stats={"training_triggered": 0}, _file_kinds={})
     loop.config.auto_training_threshold_mb = 0
     loop._has_training_jobs.return_value = False
+    loop._training_file_kind = AsyncMock(return_value=TrainingFileKind("square8", 2, "v3"))
     with tempfile.TemporaryDirectory() as folder:
-        Path(folder, "made_up.npz").write_bytes(b"made up")
+        made_up = Path(folder, "made_up.npz")
+        made_up.write_bytes(b"made up")
+        loop._file_kinds[made_up] = None
         await DataManagementLoop._check_and_trigger_training(loop, Path(folder))
     return loop._start_training.call_count
 

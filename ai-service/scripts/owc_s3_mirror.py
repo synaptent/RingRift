@@ -51,6 +51,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.config.s3_switch import S3_SWITCH, s3_enabled
+
 # Ensure AWS CLI is in PATH (pip-installed version on mac-studio)
 _aws_paths = [
     os.path.expanduser("~/Library/Python/3.9/bin"),
@@ -666,6 +670,10 @@ Examples:
     )
 
     args = parser.parse_args()
+
+    if not s3_enabled() and not args.estimate and (args.daemon or not args.dry_run):
+        logger.error(f"Nothing done, as {S3_SWITCH} is off")
+        sys.exit(1)
 
     config = OWCMirrorConfig()
     config.sync_interval_seconds = args.interval

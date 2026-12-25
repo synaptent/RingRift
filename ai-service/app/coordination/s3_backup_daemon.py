@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.utils.retry import RetryConfig
 
@@ -199,6 +200,11 @@ class S3BackupDaemon(HandlerBase):
 
         # Initialize event for wake-up
         self._pending_event = asyncio.Event()
+
+        if not s3_enabled():
+            # Without events, no backup becomes pending
+            logger.info(f"S3BackupDaemon does nothing, as {S3_SWITCH} is off")
+            return
 
         # Subscribe to MODEL_PROMOTED events
         try:

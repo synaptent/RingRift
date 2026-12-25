@@ -60,7 +60,7 @@ from app.core.async_context import safe_create_task
 logger = logging.getLogger(__name__)
 
 # Import event normalization (December 2025)
-from app.coordination.event_queue_reading import QueueReadingMixin, send_only
+from app.coordination.event_queue_reading import SELFPLAY_EVENTS, TRAINING_EVENTS, QueueReadingMixin, listen_as, send_only
 from app.coordination.event_normalization import (
     UnknownEventTypeError,
     normalize_event_type,
@@ -2008,6 +2008,8 @@ def get_router() -> UnifiedEventRouter:
             # unit tests.
             enable_cp_polling = os.environ.get("PYTEST_CURRENT_TEST") is None and not QueueReadingMixin.program_only_sends
             _router = UnifiedEventRouter(enable_cross_process_polling=enable_cp_polling)
+            if QueueReadingMixin.program_name is not None:
+                _router.listen_as(*QueueReadingMixin.program_name)
         return _router
 
 
@@ -2023,7 +2025,7 @@ def reset_router() -> None:
         if _router is not None:
             _router.stop()
             _router = None
-        QueueReadingMixin.program_only_sends = False
+        QueueReadingMixin.forget_program()
         _router_runtime_loop = None
 
 
@@ -2276,6 +2278,9 @@ __all__ = [  # noqa: RUF022
     "publish_sync",
     "reset_router",
     "send_only",
+    "SELFPLAY_EVENTS",
+    "TRAINING_EVENTS",
+    "listen_as",
     "subscribe",
     "unsubscribe",
     "validate_event_flow",

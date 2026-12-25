@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.config.rollback_switch import ROLLBACK_SWITCH, may_roll_back_automatically
 from app.utils.paths import DATA_DIR
 
 if TYPE_CHECKING:
@@ -118,6 +119,7 @@ class RollbackResult:
     rolled_back_to: int | None = None
     from_version: int | None = None
     error: str | None = None
+    skipped: bool = False  # Nothing was done on purpose, see rollback_model()
 
 
 class RollbackManager:
@@ -354,9 +356,10 @@ class RollbackManager:
         """Execute a rollback to a previous version.
 
         Several receivers, also in several programs, can get the same event, and some only
-        hours later. An automatic rollback is carried out only if the event is recent and
-        names exactly the version in production. One that a person asks for always is. One that
-        a person approves is carried out if the version it was proposed for is in production.
+        hours later. An automatic rollback is carried out only if RINGRIFT_AUTO_ROLLBACK is on,
+        the event is recent and it names exactly the version in production. One that a person
+        asks for always is. One that a person approves is carried out if the version it was
+        proposed for is in production.
 
         Args:
             model_id: Model to rollback
@@ -432,6 +435,11 @@ class RollbackManager:
 
         if triggered_by not in TRIGGERED_BY_A_PERSON:
             why_not = self._why_not(model_id, from_version, detected_at, regressed_version)
+            if why_not is None and not may_roll_back_automatically():
+                why_not = (
+                    f"{ROLLBACK_SWITCH} is off. A person can roll back with "
+                    f"scripts/model_registry_cli.py rollback {model_id}"
+                )
             if why_not:
                 logger.warning(f"No automatic rollback of {model_id} ({triggered_by}): {why_not}")
                 result["skipped"] = True
@@ -583,6 +591,7 @@ class RollbackManager:
             rolled_back_to=result_dict.get("to_version"),
             from_version=result_dict.get("from_version"),
             error=result_dict.get("error"),
+            skipped=result_dict.get("skipped", False),
         )
 
     def _emit_rollback_metric(self, model_id: str, triggered_by: str):
@@ -761,7 +770,12 @@ class AutoRollbackHandler:
             logger.info("[AutoRollbackHandler] Auto-rollback disabled, logging only")
             return
 
-        if severity == RegressionSeverity.CRITICAL:
+        automatic = may_roll_back_automatically()
+
+        if severity == RegressionSeverity.CRITICAL and not automatic:
+            self._propose_rollback(event)
+
+        elif severity == RegressionSeverity.CRITICAL:
             # CRITICAL: Immediate auto-rollback
             logger.warning(
                 f"[AutoRollbackHandler] CRITICAL regression - triggering auto-rollback for {model_id}"
@@ -774,33 +788,8 @@ class AutoRollbackHandler:
             )
 
         elif severity == RegressionSeverity.SEVERE:
-            if self.require_approval_for_severe:
-                # Log pending rollback for manual approval
-                version = event_details(event.to_dict())["regressed_version"]
-                in_production, why_unknown = self._version_in_production(model_id)
-                named = version is not None
-                if not named:
-                    version = in_production
-                elif in_production not in (None, version):
-                    logger.warning(
-                        f"[AutoRollbackHandler] No rollback proposed for {model_id}: the regression "
-                        f"is about v{version}, but v{in_production} is in production"
-                    )
-                    return
-                about = f"v{version}" if named else f"no version named; in production: {version or why_unknown}"
-                logger.warning(
-                    f"[AutoRollbackHandler] SEVERE regression detected for {model_id} ({about}). "
-                    f"Manual approval required. Use approve_pending_rollback({model_id!r}) to execute."
-                )
-                if version is not None or model_id not in self._pending_rollbacks:
-                    self._pending_rollbacks[model_id] = {
-                        "version": version,
-                        "version_named": named,
-                        "version_unknown_because": None if named else why_unknown,
-                        "event": event.to_dict(),
-                        "timestamp": event.timestamp,
-                        "reason": event.reason,
-                    }
+            if self.require_approval_for_severe or not automatic:
+                self._propose_rollback(event)
             else:
                 # Auto-rollback SEVERE if approval not required
                 logger.warning(
@@ -822,7 +811,9 @@ class AutoRollbackHandler:
                 elo_drop = 0.0
             if not math.isfinite(elo_drop):
                 elo_drop = 0.0
-            if elo_drop > 30:
+            if elo_drop > 30 and not automatic:
+                self._propose_rollback(event)
+            elif elo_drop > 30:
                 logger.warning(
                     f"[AutoRollbackHandler] MODERATE regression with elo_drop={elo_drop:.1f} > 30 - "
                     f"triggering auto-rollback for {model_id}"
@@ -840,6 +831,35 @@ class AutoRollbackHandler:
                 # Track but don't act
 
         # MINOR regressions are logged by the detector but not acted upon here
+
+    def _propose_rollback(self, event: RegressionEvent) -> None:
+        """Keep a rollback for a person to approve, see approve_pending_rollback()."""
+        model_id = event.model_id
+        version = event_details(event.to_dict())["regressed_version"]
+        in_production, why_unknown = self._version_in_production(model_id)
+        named = version is not None
+        if not named:
+            version = in_production
+        elif in_production not in (None, version):
+            logger.warning(
+                f"[AutoRollbackHandler] No rollback proposed for {model_id}: the regression "
+                f"is about v{version}, but v{in_production} is in production"
+            )
+            return
+        about = f"v{version}" if named else f"no version named; in production: {version or why_unknown}"
+        logger.warning(
+            f"[AutoRollbackHandler] {event.severity.name} regression detected for {model_id} ({about}). "
+            f"Manual approval required. Use approve_pending_rollback({model_id!r}) to execute."
+        )
+        if version is not None or model_id not in self._pending_rollbacks:
+            self._pending_rollbacks[model_id] = {
+                "version": version,
+                "version_named": named,
+                "version_unknown_because": None if named else why_unknown,
+                "event": event.to_dict(),
+                "timestamp": event.timestamp,
+                "reason": event.reason,
+            }
 
     # =========================================================================
     # Event Bus Subscription (December 2025)

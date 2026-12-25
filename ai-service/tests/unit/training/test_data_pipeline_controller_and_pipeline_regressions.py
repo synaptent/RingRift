@@ -277,7 +277,7 @@ class TestDataPipelineRegressions:
         assert len(created) == 1
         assert created[0].kwargs["return_heuristics"] is True
         assert ctx.total_samples == 10
-        assert ctx.num_data_files == 1
+        assert ctx.num_games is None  # the file doesn't name its games
 
     def test_all_zero_quality_weights_avoids_nan_report_and_sampler_crash(self, tmp_path):
         npz_path = tmp_path / "low_q.npz"

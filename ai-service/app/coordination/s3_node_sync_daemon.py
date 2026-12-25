@@ -18,6 +18,8 @@ Usage:
     RINGRIFT_S3_NODE_SYNC=true python scripts/master_loop.py
 
 Configuration:
+    RINGRIFT_S3_ENABLED - The switch for all of S3 (default: off)
+    RINGRIFT_S3_NODE_SYNC - Also needed for both daemons of this file (default: false)
     RINGRIFT_S3_BUCKET - S3 bucket (default: ringrift-models-20251214)
     RINGRIFT_S3_SYNC_INTERVAL - Sync interval in seconds (default: 3600 = 1 hour)
     RINGRIFT_S3_PUSH_GAMES - Push game databases (default: true)
@@ -52,6 +54,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.coordination.event_handler_utils import extract_config_key
 from app.coordination.handler_base import HandlerBase
 from app.coordination.contracts import CoordinatorStatus, HealthCheckResult
@@ -87,6 +90,11 @@ class S3NodeSyncConfig:
     )
     aws_region: str = field(
         default_factory=lambda: os.getenv("AWS_REGION", "us-east-1")
+    )
+
+    # Off by default, as databases are only copied by programs that compare them first
+    enabled: bool = field(
+        default_factory=lambda: s3_enabled() and os.getenv("RINGRIFT_S3_NODE_SYNC", "false").lower() == "true"
     )
 
     # Sync settings
@@ -242,6 +250,8 @@ class S3NodeSyncDaemon(HandlerBase):
         - SELFPLAY_COMPLETE: Push games to S3 after significant batches
         - MODEL_PROMOTED: Trigger high-priority model backup
         """
+        if not self.config.enabled:
+            return {}
         return {
             "training_completed": self._on_training_completed,
             "selfplay_complete": self._on_selfplay_complete,
@@ -250,6 +260,9 @@ class S3NodeSyncDaemon(HandlerBase):
 
     async def _on_start(self) -> None:
         """Hook called before main loop starts."""
+        if not self.config.enabled:
+            logger.info(f"S3NodeSyncDaemon is off. It needs {S3_SWITCH} and RINGRIFT_S3_NODE_SYNC")
+            return
         logger.info(
             f"S3NodeSyncDaemon starting on {self.node_id} "
             f"(bucket: {self.config.s3_bucket}, interval: {self.config.sync_interval_seconds}s)"
@@ -259,6 +272,8 @@ class S3NodeSyncDaemon(HandlerBase):
 
     async def _on_stop(self) -> None:
         """Hook called after main loop stops."""
+        if not self.config.enabled:
+            return
         # Final push before shutdown
         logger.info("Running final S3 push before shutdown")
         await self._run_push_cycle()
@@ -266,7 +281,8 @@ class S3NodeSyncDaemon(HandlerBase):
 
     async def _run_cycle(self) -> None:
         """Main work loop iteration - push local data to S3."""
-        await self._run_push_cycle()
+        if self.config.enabled:
+            await self._run_push_cycle()
 
     def health_check(self) -> HealthCheckResult:
         """Check daemon health. Overrides HandlerBase for S3-specific checks."""
@@ -835,6 +851,9 @@ class S3ConsolidationDaemon:
 
     async def start(self) -> None:
         """Start consolidation daemon."""
+        if not self.config.enabled:
+            logger.info(f"S3ConsolidationDaemon is off. It needs {S3_SWITCH} and RINGRIFT_S3_NODE_SYNC")
+            return
         self._running = True
         logger.info("S3ConsolidationDaemon starting")
 
@@ -1164,6 +1183,8 @@ class S3ConsolidationHandler(HandlerBase):
 
     async def _run_cycle(self) -> None:
         """Run one consolidation cycle."""
+        if not self._daemon.config.enabled:
+            return
         try:
             await self._daemon._run_consolidation()
             self._daemon._last_consolidation_time = time.time()
@@ -1225,6 +1246,9 @@ async def ensure_training_data_from_s3(config_key: str) -> bool:
         return True
 
     # Need to pull from S3
+    if not s3_enabled():
+        logger.warning(f"No local training data for {config_key}, and {S3_SWITCH} is off")
+        return False
     daemon = S3NodeSyncDaemon(config)
     result = await daemon.pull_training_data(config_key)
 
@@ -1264,6 +1288,8 @@ async def main() -> None:
         daemon = S3NodeSyncDaemon()
 
     if args.once:
+        if not daemon.config.enabled:
+            sys.exit(f"Nothing was copied, as S3 is off. It needs {S3_SWITCH} and RINGRIFT_S3_NODE_SYNC=true")
         if isinstance(daemon, S3NodeSyncDaemon):
             await daemon._run_push_cycle()
         else:

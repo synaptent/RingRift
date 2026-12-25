@@ -260,8 +260,9 @@ def _setup_two_version_registry(tmp_path: Path, model_id: str = "hex8_2p") -> Mo
 
 class TestRollbackManagerParity:
     def test_quality_rollback_watcher_handles_real_dict_rollback_result(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch
     ) -> None:
+        monkeypatch.setenv("RINGRIFT_AUTO_ROLLBACK", "true")
         registry = _setup_two_version_registry(tmp_path, "hex8_2p")
         manager = RollbackManager(
             registry=registry,

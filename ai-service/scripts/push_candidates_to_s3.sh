@@ -20,6 +20,12 @@ if [ -f /etc/ringrift/node.conf ]; then
     export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_REGION
 fi
 
+source "$(dirname "${BASH_SOURCE[0]}")/lib/s3_switch.sh"
+if ! s3_enabled; then
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Nothing to do, as RINGRIFT_S3_ENABLED is off"
+    exit 0
+fi
+
 S3_BUCKET="${RINGRIFT_S3_BUCKET:-ringrift-models-20251214}"
 S3_PREFIX="consolidated/models"
 MODELS_DIR="${RINGRIFT_AI_PATH:-$HOME/ringrift/ai-service}/models"
@@ -37,7 +43,7 @@ touch "$LOCK_FILE"
 trap "rm -f $LOCK_FILE" EXIT
 
 pushed=0
-for candidate in "$MODELS_DIR"/candidate_*p.pth; do
+for candidate in "$MODELS_DIR"/candidate_*p.pth "$MODELS_DIR"/candidate_*p_*job-*.pth; do
     [ -f "$candidate" ] || continue
 
     basename=$(basename "$candidate")

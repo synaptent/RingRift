@@ -36,6 +36,54 @@ def _update_work_result(work_item: dict[str, Any], **fields: Any) -> dict[str, A
     return result
 
 
+def _file_state(path: Path) -> tuple[int, ...] | None:
+    """What changes if the file is replaced or written to, or None if it can't be read."""
+    try:
+        state = path.stat()
+    except OSError:
+        return None
+    return state.st_ino, state.st_size, state.st_mtime_ns
+
+
+def _count_plain_names(path: Path) -> int | None:
+    """The number of different games in a file whose names are stored as text, as the export does.
+
+    Names stored as Python objects would have to be unpickled, which can run code. Only the
+    training does that, in a process of its own.
+    """
+    import numpy as np
+
+    from app.training.data_loader import different_games
+
+    with np.load(path, allow_pickle=False) as data:  # ValueError if one of the two needs pickle
+        if not {"game_ids", "values"} <= set(data.files):
+            return None
+        names = different_games(data["game_ids"], len(data["values"]))
+    return None if names is None else len(names)
+
+
+async def _count_games(path: Path, state_at_start: tuple[int, ...] | None) -> int | None:
+    """The number of different games in a training file, for a training that didn't report it.
+
+    None if that can't be told, or if the file isn't the one that the training started with.
+    """
+    if state_at_start is None:
+        return None
+    games = None
+    unchanged = _file_state(path) == state_at_start
+    if unchanged:
+        try:
+            games = await asyncio.to_thread(_count_plain_names, path)
+        except Exception as e:  # The model is there: a missing number must not turn it into a failure
+            logger.warning(f"The number of games is unknown: can't count those in {path}: {e}")
+            return None
+        unchanged = _file_state(path) == state_at_start
+    if not unchanged:
+        logger.warning(f"The number of games is unknown: {path} changed during the training")
+        return None
+    return games
+
+
 def _append_work_warning(
     work_item: dict[str, Any],
     *,
@@ -1083,6 +1131,12 @@ async def execute_training_work(
     # 681 consecutive Lambda timeouts were caused by 2h being too short.
     _LARGE_BOARDS = ("square19", "hexagonal")
     TRAINING_TIMEOUT_SECONDS = 14400 if board_type in _LARGE_BOARDS else 7200
+    # The file the training really reads: it may be another than npz_path if it was
+    # fetched from the cluster or converted from JSONL.
+    _actual_data_path = npz_path
+    with contextlib.suppress(ValueError, IndexError):
+        _actual_data_path = Path(cmd[cmd.index("--data-path") + 1])
+    _data_at_start = _file_state(_actual_data_path)
     try:
         # Mar 4, 2026: expandable_segments reduces VRAM fragmentation on nodes
         # where selfplay processes already hold large VRAM allocations.
@@ -1144,16 +1198,8 @@ async def execute_training_work(
                 # Mar 5, 2026: Estimate training_samples from the NPZ file used
                 # for training. Previously reported 0, causing ALL 2,414+ generations
                 # to record training_samples=0 in generation_tracking.db.
-                # Extract actual --data-path from cmd (may differ from npz_path
-                # when fetched from cluster or converted from JSONL).
                 _timeout_samples = 0
                 _timeout_loss = 0.0
-                _actual_data_path = npz_path
-                try:
-                    _dp_idx = cmd.index("--data-path")
-                    _actual_data_path = Path(cmd[_dp_idx + 1])
-                except (ValueError, IndexError):
-                    pass
                 try:
                     import numpy as _np
                     _npz_data = _np.load(str(_actual_data_path), mmap_mode='r')
@@ -1162,16 +1208,14 @@ async def execute_training_work(
                             _timeout_samples = len(_npz_data[_key])
                             break
                     _npz_data.close()
-                except (AttributeError, KeyError, OSError, TypeError, ValueError) as _e:
+                except Exception as _e:  # Also BadZipFile: the model is there and must not be lost
                     logger.debug(f"Could not read NPZ for sample count: {_e}")
-                _timeout_games = 0
-                if _timeout_samples > 0:
-                    avg_moves = 100 if board_type in _LARGE_BOARDS else 40
-                    _timeout_games = max(1, _timeout_samples // avg_moves)
+                _timeout_games = await _count_games(_actual_data_path, _data_at_start)
                 logger.info(
                     f"Model file exists despite timeout: {model_file} "
                     f"({model_file.stat().st_size / 1e6:.1f}MB). "
-                    f"Reporting success with estimated samples={_timeout_samples}."
+                    f"Reporting success with estimated samples={_timeout_samples}, "
+                    f"games={'unknown' if _timeout_games is None else _timeout_games}."
                 )
                 _update_work_result(
                     work_item,
@@ -1180,7 +1224,6 @@ async def execute_training_work(
                     model_path=f"models/{model_filename}",
                     final_loss=_timeout_loss,
                     training_samples=_timeout_samples,
-                    training_games=_timeout_games,
                     config_key=config_key,
                     model_version=model_version,
                     board_type=board_type,
@@ -1189,6 +1232,7 @@ async def execute_training_work(
                     timeout_seconds=TRAINING_TIMEOUT_SECONDS,
                     subprocess_output_tail=timeout_output[-10000:] or None,
                 )
+                work_item["result"]["training_games"] = _timeout_games  # None too, as below
                 return True
             return _record_work_failure(
                 work_item,
@@ -1211,18 +1255,20 @@ async def execute_training_work(
             # train.py prints at completion. Fallback to regex for older versions.
             final_loss = 0.0
             training_samples = 0
-            training_games = 0
+            training_games: int | None = 0
 
             # First try: structured summary line (reliable)
             for line in reversed(output.splitlines()):
                 if line.startswith("TRAINING_SUMMARY:"):
                     summary_match = re.search(
-                        r'loss=([0-9.]+)\s+samples=(\d+)\s+games=(\d+)', line
+                        r'loss=([0-9.]+)\s+samples=(\d+)\s+games=(\d+|unknown)', line
                     )
                     if summary_match:
                         final_loss = float(summary_match.group(1))
                         training_samples = int(summary_match.group(2))
-                        training_games = int(summary_match.group(3))
+                        # None: the training files don't name their games. That isn't estimated below.
+                        games = summary_match.group(3)
+                        training_games = None if games == "unknown" else int(games)
                     break
 
             # Fallback: regex search (for older train.py versions)
@@ -1270,12 +1316,14 @@ async def execute_training_work(
                 model_path=model_path,
                 final_loss=final_loss,
                 training_samples=training_samples,
-                training_games=training_games,
                 config_key=config_key,
                 model_version=model_version,
                 board_type=board_type,
                 num_players=num_players,
             )
+            # Set here because None is left out above. The readers take a missing number
+            # for 0, and one of them replaces 0 by an estimate.
+            work_item["result"]["training_games"] = training_games
             if candidate_path.exists():
                 work_item["result"]["candidate_model_path"] = str(candidate_path)
                 work_item["result"]["candidate_model_size"] = candidate_path.stat().st_size

@@ -17,6 +17,12 @@ BUCKET="ringrift-models-20251214"
 AI_DIR="${HOME}/ringrift/ai-service"
 LOG_PREFIX="[s3-backup $(date +%H:%M)]"
 
+source "$(dirname "${BASH_SOURCE[0]}")/lib/s3_switch.sh"
+if ! s3_enabled; then
+    echo "$LOG_PREFIX Nothing to do, as RINGRIFT_S3_ENABLED is off"
+    exit 0
+fi
+
 # Skip if no AWS credentials
 if ! aws sts get-caller-identity >/dev/null 2>&1; then
     echo "$LOG_PREFIX ERROR: No AWS credentials"

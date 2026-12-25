@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
+
 
 @dataclass
 class S3BackupConfig:
@@ -359,6 +361,10 @@ async def main() -> None:
     )
 
     args = parser.parse_args()
+
+    if not s3_enabled() and (args.daemon or not args.dry_run):
+        logger.error(f"Nothing done, as {S3_SWITCH} is off")
+        sys.exit(1)
 
     config = S3BackupConfig()
     config.sync_interval_seconds = args.interval

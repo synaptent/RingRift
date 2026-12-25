@@ -54,6 +54,13 @@ REMOTE_RESULTS_DIR = f"{REMOTE_AI_SERVICE}/logs/lps_ablation"
 LOCAL_AI_SERVICE = Path(__file__).parent.parent.resolve()
 LOCAL_RESULTS_DIR = LOCAL_AI_SERVICE / "logs" / "lps_ablation_cluster"
 
+# Only code is deployed. Whatever a host has besides stays there, above all its games
+NOT_DEPLOYED = [
+    "__pycache__", "*.pyc", ".git", "venv", "*.egg-info", "logs",
+    "data/games", "data/selfplay", "*.db", "*.db-*", "*.sqlite*",
+]  # fmt: skip
+EXCLUDES = [part for name in NOT_DEPLOYED for part in ("--exclude", name)]
+
 
 @dataclass
 class HostConfig:
@@ -113,15 +120,9 @@ def run_ssh(host: HostConfig, cmd: str, timeout: int = 300) -> tuple[int, str, s
 def run_rsync(host: HostConfig, local_path: str, remote_path: str) -> tuple[int, str, str]:
     """Run rsync to deploy files with checksum verification (December 2025)."""
     rsync_cmd = [
-        "rsync", "-avz", "--delete", "--checksum",
+        "rsync", "-avz", "--checksum",
         "-e", f"ssh -p {host.port} -o StrictHostKeyChecking=no -o ConnectTimeout=30",
-        "--exclude", "__pycache__",
-        "--exclude", "*.pyc",
-        "--exclude", ".git",
-        "--exclude", "venv",
-        "--exclude", "*.egg-info",
-        "--exclude", "data/games",
-        "--exclude", "logs",
+        *EXCLUDES,
         local_path,
         f"{host.ssh_target}:{remote_path}"
     ]
@@ -145,13 +146,7 @@ def deploy_via_tarball(host: HostConfig) -> tuple[str, bool, str]:
     # Create tarball excluding unnecessary files
     tar_cmd = [
         "tar", "-czf", str(tarball_path),
-        "--exclude", "__pycache__",
-        "--exclude", "*.pyc",
-        "--exclude", ".git",
-        "--exclude", "venv",
-        "--exclude", "*.egg-info",
-        "--exclude", "data/games",
-        "--exclude", "logs",
+        *EXCLUDES,
         "-C", str(LOCAL_AI_SERVICE.parent),
         LOCAL_AI_SERVICE.name
     ]
@@ -188,7 +183,7 @@ def deploy_via_tarball(host: HostConfig) -> tuple[str, bool, str]:
     # Extract on remote
     rc, _, stderr = run_ssh(
         host,
-        f"cd {REMOTE_BASE} && rm -rf ai-service && tar -xzf /tmp/ringrift_ai_deploy.tar.gz && rm /tmp/ringrift_ai_deploy.tar.gz",
+        f"cd {REMOTE_BASE} && tar -xzf /tmp/ringrift_ai_deploy.tar.gz && rm /tmp/ringrift_ai_deploy.tar.gz",
         timeout=120
     )
     if rc != 0:
