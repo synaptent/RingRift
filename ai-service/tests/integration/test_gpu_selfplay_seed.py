@@ -124,7 +124,7 @@ def test_the_quality_tier_stores_its_seed(tmp_path, quiet):
 
 @pytest.fixture
 def seeds_from_command(monkeypatch, tmp_path):
-    """Return the seeds that a command line passes on, without playing games."""
+    """Return the seeds (or another setting) that a command line passes on, without playing games."""
     for check in ("check_disk_space", "check_memory", "check_gpu_memory"):
         monkeypatch.setattr(resource_guard, check, lambda *_, **__: True)
     monkeypatch.setattr(resource_guard, "get_degradation_level", lambda: 0)
@@ -133,7 +133,7 @@ def seeds_from_command(monkeypatch, tmp_path):
     class Stop(Exception):
         pass
 
-    def seeds(*options: str, rounds: int = 1) -> list[int | None]:
+    def seeds(*options: str, rounds: int = 1, setting: str = "seed") -> list[int | None]:
         passed = []
 
         def stop_after_rounds(_seconds):
@@ -141,7 +141,7 @@ def seeds_from_command(monkeypatch, tmp_path):
                 raise Stop
 
         for function in ("run_gpu_selfplay", "run_quality_tier_selfplay"):
-            monkeypatch.setattr(script, function, lambda **kwargs: passed.append(kwargs["seed"]))
+            monkeypatch.setattr(script, function, lambda **kwargs: passed.append(kwargs[setting]))
         monkeypatch.setattr(script.time, "sleep", stop_after_rounds)
         monkeypatch.setattr(sys, "argv", [
             "run_gpu_selfplay.py", "--board", "square8", "--num-players", "2", "--batch-size", "2",
@@ -162,6 +162,14 @@ def test_the_command_passes_its_seed_on(seeds_from_command, tier):
     assert seeds_from_command(*tier, "--seed", "0") == [0]
     assert seeds_from_command(*tier, "--seed", "11") == [11]
     assert seeds_from_command(*tier) == [None]  # The run then draws a fresh one
+
+
+@pytest.mark.parametrize(("level", "asked", "made"), [
+    (0, 100, 100), (2, 100, 50), (3, 100, 25), (3, 12, 10), (2, 4, 4), (3, 4, 4),
+])
+def test_a_busy_computer_never_makes_more_games_than_asked_for(seeds_from_command, monkeypatch, level, asked, made):
+    monkeypatch.setattr(resource_guard, "get_degradation_level", lambda: level)
+    assert seeds_from_command("--num-games", str(asked), setting="num_games") == [made]
 
 
 def test_each_continuous_round_has_its_own_seed(seeds_from_command):

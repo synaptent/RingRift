@@ -212,10 +212,11 @@ class SyncPullMixin(SyncMixinBase):
         resolved_base = base_dir if base_dir is not None else Path(__file__).resolve().parent.parent.parent
         games_dir = resolved_base / "data" / "games"
         node_dir = games_dir / PULLED_FOLDER / source_node
-        incoming_dir = node_dir / "incoming"
 
         # First, as the node may be gone by now
-        games_pulled = await self._merge_kept_databases(source_node, node_dir, games_dir)
+        games_pulled = 0
+        for kept_dir in (node_dir, *sorted(node_dir.glob("synced/*"))):
+            games_pulled += await self._merge_kept_databases(source_node, kept_dir, games_dir)
 
         # Get node SSH config
         try:
@@ -257,28 +258,35 @@ class SyncPullMixin(SyncMixinBase):
             f"[AutoSyncDaemon] Found {len(remote_dbs)} databases on {source_node}"
         )
 
-        incoming_dir.mkdir(parents=True, exist_ok=True)
-
-        for remote_db in remote_dbs:
+        for remote_path in remote_dbs:
             try:
-                if not SAFE_FILE_NAME.fullmatch(remote_db):
+                *folders, remote_db = remote_path.split("/")
+                is_known = not folders or (len(folders) == 2 and folders[0] == "synced")
+                if not is_known or not all(map(SAFE_FILE_NAME.fullmatch, (*folders, remote_db))):
                     logger.warning(
-                        f"[AutoSyncDaemon] Skipping unsafe remote database name from {source_node}: {remote_db!r}"
+                        f"[AutoSyncDaemon] Skipping unsafe remote database name from {source_node}: {remote_path!r}"
                     )
                     continue
 
+                # synced/<sender>/x.db stays in a folder of its own here too
+                local_dir = node_dir.joinpath(*folders)
+                incoming_dir = local_dir / "incoming"
+                incoming_dir.mkdir(parents=True, exist_ok=True)
+
                 # If this name can't be kept now, each round would only add a copy
-                await asyncio.to_thread(check_kept, node_dir / remote_db)
+                await asyncio.to_thread(check_kept, local_dir / remote_db)
 
                 # Left by a pull that was interrupted. The next one would replace it
                 if (incoming_dir / remote_db).exists():
-                    aside = await asyncio.to_thread(set_aside, incoming_dir / remote_db, node_dir)
+                    aside = await asyncio.to_thread(set_aside, incoming_dir / remote_db, local_dir)
                     logger.warning(f"[AutoSyncDaemon] An earlier pull was interrupted. Its file is now {aside}")
+                    # That may have been the last one allowed, see above
+                    await asyncio.to_thread(check_kept, local_dir / remote_db)
 
                 # Pull database (December 2025: pass source_node for ResilientTransfer)
                 local_path = await self._rsync_pull(
                     ssh_host, ssh_user, ssh_key,
-                    remote_games_path, remote_db, incoming_dir,
+                    "/".join((remote_games_path, *folders)), remote_db, incoming_dir,
                     source_node=source_node,
                 )
 
@@ -306,7 +314,7 @@ class SyncPullMixin(SyncMixinBase):
                     timeout_seconds=15.0 if use_fast else 30.0,
                 )
                 if integrity.status == IntegrityStatus.NOT_CHECKED:
-                    kept = await asyncio.to_thread(keep_pulled, local_path, node_dir)
+                    kept = await asyncio.to_thread(keep_pulled, local_path, local_dir)
                     logger.warning(
                         f"[AutoSyncDaemon] {remote_db} from {source_node} couldn't be checked, "
                         f"so it isn't merged yet: {integrity[1]}. It is kept as {kept}"
@@ -325,12 +333,12 @@ class SyncPullMixin(SyncMixinBase):
                 if complete:
                     delete_pulled(local_path)
                 else:
-                    kept = await asyncio.to_thread(keep_pulled, local_path, node_dir)
+                    kept = await asyncio.to_thread(keep_pulled, local_path, local_dir)
                     logger.warning(f"[AutoSyncDaemon] Kept the copy of {remote_db} from {source_node}: {kept}")
 
             except Exception as e:
                 logger.warning(
-                    f"[AutoSyncDaemon] Error pulling {remote_db} from {source_node}: {e}"
+                    f"[AutoSyncDaemon] Error pulling {remote_path} from {source_node}: {e}"
                 )
 
         return games_pulled
@@ -342,17 +350,21 @@ class SyncPullMixin(SyncMixinBase):
         ssh_key: str,
         remote_path: str,
     ) -> list[str]:
-        """List database files on a remote node.
+        """List a node's own databases, and those that rented nodes sent there.
 
         Returns:
-            List of database filenames (not full paths).
+            Their paths below remote_path: x.db, or synced/<sender>/x.db.
         """
         # Dec 30, 2025: Use centralized SSH config for consistent timeouts
         cmd = build_ssh_options_list(
             key_path=ssh_key,
             include_keepalive=False,  # Quick listing, no keepalive needed
         )
-        cmd.extend([f"{ssh_user}@{ssh_host}", f"ls -1 {remote_path}/*.db 2>/dev/null || echo ''"])
+        cmd.extend([
+            f"{ssh_user}@{ssh_host}",
+            f"cd {remote_path} && {{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
+            "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null",
+        ])
 
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -366,14 +378,8 @@ class SyncPullMixin(SyncMixinBase):
             if not output:
                 return []
 
-            # Extract just filenames
-            dbs = []
-            for line in output.split("\n"):
-                line = line.strip()
-                if line.endswith(".db"):
-                    dbs.append(Path(line).name)
-
-            return dbs
+            paths = {line.strip().replace("//", "/").removeprefix("./") for line in output.split("\n")}
+            return sorted(path for path in paths if path.endswith(".db") and not Path(path).name.startswith("."))
 
         except asyncio.TimeoutError:
             logger.warning(f"[AutoSyncDaemon] Timeout listing databases on {ssh_host}")
@@ -533,7 +539,8 @@ class SyncPullMixin(SyncMixinBase):
         # Feb 2026: Memory-aware transfer - try aria2/HTTP if memory is high
         try:
             from app.coordination.rsync_command_builder import should_use_rsync, aria2_pull_file
-            if not should_use_rsync():
+            # The address below is of a file directly in the games folder
+            if not should_use_rsync() and Path(remote_path).parent.name != "synced":
                 http_url = f"http://{ssh_host}:8766/games/{db_name}"
                 logger.info(
                     f"[AutoSyncDaemon] Memory-aware: using aria2 for {db_name} from {ssh_host}"
@@ -580,17 +587,20 @@ class SyncPullMixin(SyncMixinBase):
                         from app.coordination.sync_integrity import verify_sync_checksum
 
                         remote_file_path = f"{remote_path}/{db_name}"
-                        checksum_ok, error = await verify_sync_checksum(
-                            source_path=str(local_path),
-                            dest_path=remote_file_path,
-                            ssh_host=ssh_host,
-                            ssh_user=ssh_user,
-                            ssh_key=ssh_key,
-                        )
 
-                        # Note: For pulls, the "source" is remote and "dest" is local
-                        # So we swap the comparison
-                        if not checksum_ok:
+                        async def verify() -> tuple[bool | None, str]:
+                            """Compare the copy with its source. None if a checksum is missing."""
+                            result = await verify_sync_checksum(
+                                source_path=str(local_path),
+                                dest_path=remote_file_path,
+                                ssh_host=ssh_host,
+                                ssh_user=ssh_user,
+                                ssh_key=ssh_key,
+                            )
+                            return None if result.is_not_checked else result[0], result[1]
+
+                        checksum_ok, error = await verify()
+                        if checksum_ok is False:
                             logger.error(
                                 f"[AutoSyncDaemon] Checksum mismatch after pull for {db_name} "
                                 f"from {ssh_host}: {error}"
@@ -606,35 +616,27 @@ class SyncPullMixin(SyncMixinBase):
                             )
                             _, _ = await asyncio.wait_for(proc.communicate(), timeout=120.0)
 
-                            if proc.returncode == 0 and local_path.exists():
-                                # Verify again
-                                checksum_ok2, error2 = await verify_sync_checksum(
-                                    source_path=str(local_path),
-                                    dest_path=remote_file_path,
-                                    ssh_host=ssh_host,
-                                    ssh_user=ssh_user,
-                                    ssh_key=ssh_key,
-                                )
-                                if not checksum_ok2:
-                                    logger.error(
-                                        f"[AutoSyncDaemon] Checksum still mismatched after "
-                                        f"retry for {db_name}: {error2}"
-                                    )
-                                    local_path.unlink(missing_ok=True)
-                                    self._sync_stats.databases_verification_failed += 1
-                                    return None
-                                else:
-                                    self._sync_stats.databases_verified += 1
-                                    logger.info(
-                                        f"[AutoSyncDaemon] Pull verified after retry: {db_name}"
-                                    )
-                            else:
+                            if proc.returncode != 0 or not local_path.exists():
                                 self._sync_stats.databases_verification_failed += 1
                                 return None
-                        else:
+
+                            checksum_ok, error = await verify()
+                            if checksum_ok is False:
+                                logger.error(
+                                    f"[AutoSyncDaemon] Checksum still mismatched after "
+                                    f"retry for {db_name}: {error}"
+                                )
+                                local_path.unlink(missing_ok=True)
+                                self._sync_stats.databases_verification_failed += 1
+                                return None
+
+                        if checksum_ok:
                             self._sync_stats.databases_verified += 1
-                            logger.debug(
-                                f"[AutoSyncDaemon] Pull checksum verified: {db_name}"
+                            logger.debug(f"[AutoSyncDaemon] Pull checksum verified: {db_name}")
+                        else:
+                            # rsync finished, and the content is still checked before a merge
+                            logger.warning(
+                                f"[AutoSyncDaemon] Pull of {db_name} from {ssh_host} not verified: {error}"
                             )
 
                     except ImportError:
@@ -768,7 +770,11 @@ class SyncPullMixin(SyncMixinBase):
             selfplay_hex8_2p.db -> canonical_hex8_2p.db
             games_square8_4p.db -> canonical_square8_4p.db
             hex8_2p_selfplay.db -> canonical_hex8_2p.db
+            games-0123456789ab.db -> canonical_games.db
         """
+        # sync_ephemeral_mixin adds this to the name, so that each database has its own copy
+        db_name = re.sub(r"-[0-9a-f]{12}(?=\.db\Z)", "", db_name)
+
         # Extract board type and player count from name
         # Try common patterns
         patterns = [

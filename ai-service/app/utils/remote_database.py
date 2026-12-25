@@ -15,9 +15,11 @@ A program that has the old database open during the switch is not covered: SQLit
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import shlex
+from contextlib import suppress
 from pathlib import Path
 
 SIDE_FILES = ("-wal", "-shm", "-journal")
@@ -71,6 +73,18 @@ def _has_digest(path: str, digest: str) -> str:
     return f"[ \"$({_MD5} 2>/dev/null < {quote_remote_path(path)} | cut -d' ' -f1)\" = {digest} ]"
 
 
+def discard_command(target: str, digest: str) -> str:
+    """Build the command that deletes the copy at staged_path() if it is incomplete.
+
+    It stays if its hash can't be computed, as it may be complete then.
+    """
+    staged = quote_remote_path(staged_path(target, digest))
+    return (
+        f"{{ sum=$(md5sum < {staged}) || sum=$(md5 -q < {staged}); }} 2>/dev/null && "
+        f'sum=${{sum%% *}} && [ ${{#sum}} = 32 ] && [ "$sum" != {digest} ] && rm -f {staged}'
+    )
+
+
 def _is_in_place(target: str, digest: str) -> str:
     quoted = quote_remote_path(target)
     alone = " && ".join(f"[ ! -e {quoted}{suffix} ]" for suffix in SIDE_FILES)
@@ -118,3 +132,52 @@ def install_command(target: str, digest: str) -> str:
         # The connection may have dropped after an earlier try did it
         f"{{ {_is_in_place(target, digest)}; }}"
     )
+
+
+async def push_database(
+    source: Path,
+    node: str,
+    remote_dest: str,
+    ssh_opts: str,
+    rsync_args: list[str],
+    timeout: float,
+) -> tuple[int | None, bytes]:
+    """Copy a prepared database to node and put it in place. Returns the exit code and the error."""
+    digest = await asyncio.to_thread(file_md5, source)
+    staged = staged_path(remote_dest, digest)
+    cmd = [
+        "rsync",
+        *rsync_args,
+        "-e",
+        ssh_opts,
+        str(source),
+        f"{node}:{staged}",
+    ]
+
+    async def run(command: list[str]) -> tuple[int | None, bytes, bytes]:
+        proc = await asyncio.create_subprocess_exec(
+            *command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except BaseException:  # Also if cancelled, or it would run on beside the next push
+            with suppress(ProcessLookupError):
+                proc.kill()
+            raise
+        return proc.returncode, stdout, stderr
+
+    on_node = [*shlex.split(ssh_opts), node]
+    returncode, state, stderr = await run([*on_node, prepare_command(remote_dest, digest)])
+    if state.strip() == b"folder":
+        return 1, f"Remote path is a folder, not a database: {remote_dest}".encode()
+    if returncode == 0 and state.strip() != b"unchanged":
+        returncode, _, stderr = await run(cmd)
+        if returncode == 0:
+            returncode, _, stderr = await run([*on_node, install_command(remote_dest, digest)])
+            if returncode:
+                # If a game was saved meanwhile, this copy is of no use, and the next push would
+                # leave another beside it, as its digest differs. A complete one can be used again
+                await run([*on_node, discard_command(remote_dest, digest)])
+    return returncode, stderr
