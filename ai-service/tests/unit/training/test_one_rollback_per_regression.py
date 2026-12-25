@@ -1,24 +1,28 @@
 """An automatic rollback needs a recent event that names the version in production."""
 
 import asyncio
+import inspect
 import logging
+import sqlite3
 import threading
 import time
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.training import rollback_manager
+from app.training import post_epoch_handler, rollback_manager
 from app.training.model_registry import ModelMetrics, ModelRegistry, ModelStage
-from app.training.regression_detector import RegressionEvent, RegressionSeverity
+from app.training.regression_detector import RegressionDetector, RegressionEvent, RegressionSeverity
 from app.training.rollback_manager import (
     AutoRollbackHandler,
     QualityRollbackWatcher,
     RollbackManager,
     event_details,
 )
+from app.training.training_epoch_reporting import handle_epoch_reporting_and_feedback
+from app.training.unified_orchestrator import UnifiedTrainingOrchestrator
 
 MODEL = "hex8_2p"
 
@@ -273,21 +277,207 @@ def test_a_later_event_about_the_restored_version_counts(registry, program):
     assert result["from_version"] == 2
 
 
-@pytest.mark.parametrize("triggered_by", ["manual", "auto_regression_approved"])
-def test_a_person_can_always_roll_back(registry, program, triggered_by):
-    assert program().rollback_model(MODEL, triggered_by=triggered_by)["success"]
+def test_a_person_can_always_roll_back(registry, program):
+    assert program().rollback_model(MODEL)["success"]
     assert _in_production(registry) == [2]
 
-    assert program().rollback_model(MODEL, to_version=1, triggered_by=triggered_by)["success"]
+    assert program().rollback_model(MODEL, to_version=1)["success"]
     assert _in_production(registry) == [1]
 
 
-def test_an_approved_rollback_is_carried_out(registry, program):
+# --- Rollbacks that wait for a person's approval ---
+
+
+def _propose_after_regression(handler, version=None):
+    handler.on_regression(
+        RegressionEvent(
+            model_id=MODEL,
+            severity=RegressionSeverity.SEVERE,
+            timestamp=time.time(),
+            current_elo=1400.0,
+            baseline_elo=1600.0,
+            elo_drop=200.0,
+            version=version,
+        )
+    )
+
+
+def _propose_after_elo_drop(handler):
+    handler._on_elo_significant_change(SimpleNamespace(payload={"model_id": MODEL, "elo_delta": -80.0}))
+
+
+@pytest.fixture(params=[_propose_after_regression, _propose_after_elo_drop])
+def propose(request):
+    return request.param
+
+
+def _approve_in_the_orchestrator(handler):
+    return UnifiedTrainingOrchestrator.approve_rollback(SimpleNamespace(_rollback_handler=handler), MODEL)
+
+
+@pytest.mark.parametrize(
+    "approve", [lambda handler: handler.approve_pending_rollback(MODEL), _approve_in_the_orchestrator]
+)
+def test_an_approved_rollback_is_carried_out(registry, program, propose, approve):
+    handler = AutoRollbackHandler(program())
+    propose(handler)
+    assert handler.get_pending_rollbacks()[MODEL]["version"] == 3
+    assert _in_production(registry) == [3]  # Nothing happens before the approval
+
+    assert approve(handler)["success"]
+    assert _in_production(registry) == [2]
+    assert handler.get_pending_rollbacks() == {}
+
+
+def test_an_approval_leaves_a_version_promoted_since(tmp_path, registry, program, propose, caplog):
+    handler = AutoRollbackHandler(program())
+    propose(handler)
+    new = _promote(registry, tmp_path, 1700.0)
+
+    result = handler.approve_pending_rollback(MODEL)
+
+    assert not result["success"]
+    assert "proposed for v3" in result["error"] and f"v{new} is in production" in result["error"]
+    assert result["error"] in caplog.text
+    assert _in_production(registry) == [new]
+    assert handler.get_pending_rollbacks() == {}
+
+
+def test_a_proposal_keeps_the_version_the_event_names(tmp_path, registry, program):
+    handler = AutoRollbackHandler(program())
+    _propose_after_regression(handler, version=3)
+    new = _promote(registry, tmp_path, 1700.0)
+
+    assert "proposed for v3" in handler.approve_pending_rollback(MODEL)["error"]
+    assert _in_production(registry) == [new]
+
+
+@pytest.mark.parametrize(
+    "version, text", [(3, "(v3)"), (None, "(no version named; in production: 3)")]
+)
+def test_a_proposal_says_whether_the_event_named_the_version(program, caplog, version, text):
+    handler = AutoRollbackHandler(program())
+    _propose_after_regression(handler, version=version)
+
+    assert text in caplog.text
+    assert handler.get_pending_rollbacks()[MODEL]["version_named"] is (version is not None)
+
+
+def test_a_late_event_leaves_the_valid_proposal(registry, program, caplog):
+    handler = AutoRollbackHandler(program())
+    _propose_after_regression(handler, version=3)
+    _propose_after_regression(handler, version=2)
+
+    assert "about v2, but v3 is in production" in caplog.text
+    assert handler.get_pending_rollbacks()[MODEL]["version"] == 3
+    assert handler.approve_pending_rollback(MODEL)["success"]
+
+
+def test_an_unreadable_registry_keeps_the_proposal(registry, program, propose, monkeypatch, caplog):
+    first, second = AutoRollbackHandler(program()), AutoRollbackHandler(program())
+    propose(first)
+    with monkeypatch.context() as patched:
+        locked = sqlite3.OperationalError("database is locked")
+        patched.setattr(registry, "list_models", lambda *a, **k: (_ for _ in ()).throw(locked))
+        propose(first)
+        propose(second)
+
+    assert "database is locked" in caplog.text
+    assert first.get_pending_rollbacks()[MODEL]["version"] == 3
+    waiting = second.get_pending_rollbacks()[MODEL]
+    assert waiting["version"] is None
+    assert "database is locked" in waiting["version_unknown_because"]
+    answer = second.approve_pending_rollback(MODEL)["error"]
+    assert "unknown version" in answer and "database is locked" in answer
+    assert _in_production(registry) == [3]
+    assert first.approve_pending_rollback(MODEL)["success"]
+
+
+def _report_from_the_epoch_report(detector, monkeypatch):
+    """The end of an epoch in train.py. Returns whether training got the regression back."""
+    given = dict.fromkeys(inspect.signature(handle_epoch_reporting_and_feedback).parameters)
+    given.update(
+        epoch=60,
+        avg_train_loss=1.0,
+        avg_val_loss=1.06,
+        avg_policy_accuracy=0.5,
+        best_val_loss=1.0,
+        optimizer=SimpleNamespace(param_groups=[{"lr": 0.001}]),
+        config=SimpleNamespace(board_type=SimpleNamespace(value="hex8")),
+        num_players=2,
+        is_main=True,
+        epoch_losses=[],
+        loss_monitor=MagicMock(),
+        has_regression_detector=True,
+        get_regression_detector=lambda **_: detector,
+        regression_severity=RegressionSeverity,
+    )
+    return handle_epoch_reporting_and_feedback(**given).skip_checkpoint_on_regression
+
+
+def _report_from_the_epoch_handler(detector, monkeypatch):
+    """The end of an epoch in the training loop with PostEpochHandler."""
+    monkeypatch.setattr(post_epoch_handler, "HAS_REGRESSION_DETECTOR", True)
+    monkeypatch.setattr(post_epoch_handler, "get_regression_detector", lambda **_: detector)
+    context = SimpleNamespace(
+        is_main_process=True,
+        config=SimpleNamespace(board_type=SimpleNamespace(value="hex8")),
+        resolved=SimpleNamespace(num_players=2),
+    )
+    metrics = SimpleNamespace(epoch=60, avg_val_loss=1.06)
+    return post_epoch_handler.PostEpochHandler()._check_regression(context, metrics)
+
+
+@pytest.mark.parametrize("report", [_report_from_the_epoch_report, _report_from_the_epoch_handler])
+def test_training_goes_on_if_the_registry_cannot_be_read(registry, program, monkeypatch, report):
+    handler = AutoRollbackHandler(program())
+    detector = RegressionDetector()
+    detector.set_baseline(model_id=MODEL, elo=-1000.0)
+    detector.add_listener(handler)
+    locked = sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(registry, "list_models", MagicMock(side_effect=locked))
+
+    assert report(detector, monkeypatch)  # No exception, and training still learns of the regression
+
+    waiting = handler.get_pending_rollbacks()[MODEL]
+    assert waiting["event"]["severity"] == "severe"
+    assert "database is locked" in waiting["version_unknown_because"]
+
+
+def test_an_approval_keeps_a_newer_proposal(registry, program, monkeypatch):
+    manager = program()
+    handler = AutoRollbackHandler(manager)
+    _propose_after_regression(handler)
+    newer = {"version": 4, "reason": "newer"}
+    roll_back = manager.rollback_model
+
+    def and_a_newer_proposal(**kwargs):
+        result = roll_back(**kwargs)
+        handler._pending_rollbacks[MODEL] = newer
+        return result
+
+    monkeypatch.setattr(manager, "rollback_model", and_a_newer_proposal)
+
+    assert handler.approve_pending_rollback(MODEL)["success"]
+    assert handler.get_pending_rollbacks() == {MODEL: newer}
+
+
+def test_an_approval_without_a_known_version_does_nothing(registry, program):
     handler = AutoRollbackHandler(program())
     handler._pending_rollbacks[MODEL] = {"reason": "made up"}
 
+    assert "unknown version" in handler.approve_pending_rollback(MODEL)["error"]
+    assert _in_production(registry) == [3]
+
+
+def test_a_proposal_for_an_older_version_makes_room(tmp_path, registry, program):
+    handler = AutoRollbackHandler(program())
+    _propose_after_elo_drop(handler)
+    new = _promote(registry, tmp_path, 1700.0)
+    _propose_after_elo_drop(handler)
+
+    assert handler.get_pending_rollbacks()[MODEL]["version"] == new
     assert handler.approve_pending_rollback(MODEL)["success"]
-    assert _in_production(registry) == [2]
 
 
 def test_failed_rollback_does_not_count(registry, program, monkeypatch):
