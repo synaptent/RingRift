@@ -258,9 +258,8 @@ class TestTrainValidationParityFixes:
             with pytest.raises(ValueError, match="structure validation FAILED"):
                 validate_npz_structure_files([missing], fail_on_invalid=True)
 
-        with patch("app.training.train_validation._check_checksum_available", return_value=True):
-            csum_res = validate_data_checksums([missing], fail_on_mismatch=False)
-            assert missing in csum_res
-            assert csum_res[missing][0] is False
-            with pytest.raises(ValueError, match="checksum verification failed"):
-                validate_data_checksums([missing], fail_on_mismatch=True)
+        csum_res = validate_data_checksums([missing], fail_on_mismatch=False)
+        assert missing in csum_res
+        assert csum_res[missing][0] is False
+        with pytest.raises(ValueError, match="checksum verification failed"):
+            validate_data_checksums([missing], fail_on_mismatch=True)

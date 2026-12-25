@@ -70,12 +70,12 @@ def _config(**overrides):
     return cfg
 
 
-def _pipeline(path, *, use_streaming: bool, config):
+def _pipeline(path, *, use_streaming: bool, config, data_dir=None, **options):
     return prepare_training_data_pipeline(
         config=config,
         data_path=str(path),
         data_path_str=str(path),
-        data_dir=None,
+        data_dir=data_dir,
         augment_hex_symmetry=False,
         use_streaming=use_streaming,
         sampling_weights="uniform",
@@ -93,6 +93,7 @@ def _pipeline(path, *, use_streaming: bool, config):
         auto_streaming_threshold_bytes=1 << 40,
         has_data_catalog=False,
         get_data_catalog=None,
+        **options,
     )
 
 

@@ -33,6 +33,7 @@ from app.training.distributed import (
 )
 from app.training.game_split import build_train_val_subsets
 from app.training.train_dataset_inference import infer_dataset_metadata
+from app.training.train_validation import validate_data_checksums
 from app.utils.numpy_utils import safe_load_npz
 
 logger = logging.getLogger(__name__)
@@ -313,6 +314,7 @@ def prepare_training_data_pipeline(
     auto_streaming_threshold_bytes: int,
     has_data_catalog: bool,
     get_data_catalog: Any,
+    allow_checksum_mismatch: bool = False,
 ) -> TrainingDataPipelineContext | None:
     """Prepare dataset loaders, streaming readers, and dataset statistics."""
     train_streaming_loader: StreamingDataLoader | WeightedStreamingDataLoader | None = None
@@ -401,6 +403,8 @@ def prepare_training_data_pipeline(
                 "No data files found for streaming training. "
                 "Ensure --data-path or --data-dir points to valid .npz files."
             )
+        if is_main:
+            validate_data_checksums(data_paths, fail_on_mismatch=not allow_checksum_mismatch)
 
         first_path = data_paths[0]
         dataset_history_length: int | None = None
@@ -771,6 +775,8 @@ def prepare_training_data_pipeline(
 
     if isinstance(data_path, list):
         data_path_str = data_path[0] if data_path else ""
+    if is_main:
+        validate_data_checksums([data_path_str], fail_on_mismatch=not allow_checksum_mismatch)
 
     use_heuristics = model_version in (
         "v5",

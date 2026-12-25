@@ -42,6 +42,8 @@ from typing import Any
 
 import numpy as np
 
+from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums
+
 # Session 17.24: Default parallelism for NPZ loading
 NPZ_LOAD_PARALLELISM = 4
 
@@ -132,6 +134,7 @@ class LoadedNPZData:
     n_samples: int
     weight: float
     error: str | None = None
+    has_checksums: bool = False
 
 
 def _load_single_npz(
@@ -156,6 +159,7 @@ def _load_single_npz(
         with np.load(path, allow_pickle=True) as data:
             # Extract all arrays into memory
             arrays = {key: data[key].copy() for key in data.files}
+            has_checksums = take_checksums(arrays, path)
 
             # Get quality scores if available
             quality_scores = arrays.get("quality_score")
@@ -179,6 +183,7 @@ def _load_single_npz(
                 game_ids=game_ids,
                 n_samples=n_samples,
                 weight=weight,
+                has_checksums=has_checksums,
             )
     except (OSError, ValueError) as e:
         logger.warning(f"Failed to load {path}: {e}")
@@ -636,6 +641,9 @@ def combine_npz_files(
             "min_quality_score": config.min_quality_score,
         },
     })
+
+    if any(item.has_checksums for item in loaded_data):
+        save_kwargs = embed_checksums_in_save_kwargs(save_kwargs)
 
     # Ensure output directory exists and write atomically via sibling temp .npz file
     output_path.parent.mkdir(parents=True, exist_ok=True)

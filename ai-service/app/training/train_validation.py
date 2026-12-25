@@ -32,6 +32,7 @@ import math
 import os
 from dataclasses import dataclass
 
+from app.training.data_quality import verify_npz_checksums
 from app.utils.parallel_defaults import maybe_parallel_map
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,6 @@ logger = logging.getLogger(__name__)
 # Lazy import flags
 _HAS_FRESHNESS_CHECK = None
 _HAS_DATA_VALIDATION = None
-_HAS_CHECKSUM_VERIFICATION = None
 _HAS_STRUCTURE_VALIDATION = None
 
 
@@ -61,16 +61,6 @@ def _check_validation_available() -> bool:
             importlib.util.find_spec("app.training.data_validation") is not None
         )
     return _HAS_DATA_VALIDATION
-
-
-def _check_checksum_available() -> bool:
-    """Check if checksum verification module is available."""
-    global _HAS_CHECKSUM_VERIFICATION
-    if _HAS_CHECKSUM_VERIFICATION is None:
-        _HAS_CHECKSUM_VERIFICATION = (
-            importlib.util.find_spec("app.training.npz_checksum") is not None
-        )
-    return _HAS_CHECKSUM_VERIFICATION
 
 
 def _check_structure_available() -> bool:
@@ -384,98 +374,60 @@ def validate_training_data_files(
     return results
 
 
-def _verify_single_checksum(path: str) -> tuple[str, bool, int, list[str]]:
-    """Verify checksums for a single NPZ file (helper for parallel execution).
-
-    Jan 12, 2026: Extracted for parallel validation in validate_data_checksums().
-
-    Args:
-        path: Path to NPZ file
-
-    Returns:
-        Tuple of (path, valid, num_computed, errors)
-    """
-    from app.training.npz_checksum import verify_npz_checksums
-
-    try:
-        all_valid, computed, errors = verify_npz_checksums(path)
-        return (path, all_valid and not errors, len(computed) if computed else 0, errors)
-    except (OSError, ValueError, KeyError, RuntimeError, TypeError) as e:
-        return (path, False, 0, [f"Checksum error: {e}"])
-
-
 def validate_data_checksums(
     data_paths: list[str],
-    fail_on_mismatch: bool = False,
+    fail_on_mismatch: bool = True,
 ) -> dict[str, tuple[bool, list[str]]]:
-    """Verify embedded checksums in training data files.
+    """Compare the training data with the checksums that its export stored. The only check of this kind.
 
-    Jan 12, 2026: Now uses parallel execution for checksum verification.
-    Use RINGRIFT_FORCE_SEQUENTIAL=true to disable for debugging.
+    Files without checksums, or of another type than .npz, can't be checked. Each is named in a warning.
 
     Args:
-        data_paths: List of paths to .npz files
-        fail_on_mismatch: If True, raise on checksum mismatch
+        data_paths: Paths of all files that training will read
+        fail_on_mismatch: If False, only warn (a person asked for it, see --allow-checksum-mismatch)
 
     Returns:
-        Dict mapping path to (valid, errors) tuple
+        Dict mapping path to (valid, errors) tuple, for .npz files
 
     Raises:
-        ValueError: If fail_on_mismatch is True and checksums don't match
+        ValueError: If fail_on_mismatch is True and a file is missing or doesn't fit its checksums
     """
-    if not _check_checksum_available():
-        logger.debug("Checksum verification module not available")
-        return {}
-
-    non_empty_paths = [os.fspath(p) for p in data_paths if p]
-    if not non_empty_paths:
-        return {}
-
-    valid_paths = [p for p in non_empty_paths if os.path.exists(p)]
-    missing_paths = [p for p in non_empty_paths if not os.path.exists(p)]
-
+    paths = [os.fspath(path) for path in data_paths if path]
     results: dict[str, tuple[bool, list[str]]] = {}
-    any_failed = False
+    to_check = []
+    for path in dict.fromkeys(paths):
+        if not os.path.exists(path):
+            results[path] = (False, ["File not found"])
+        elif path.endswith(".npz"):
+            to_check.append(path)
+        else:
+            logger.warning(f"{path} was not checked for damage: only .npz files have checksums")
 
-    for missing_path in missing_paths:
-        logger.warning(f"  ✗ {missing_path}: file not found")
-        results[missing_path] = (False, [f"File not found: {missing_path}"])
-        any_failed = True
+    if to_check:
+        size_mb = sum(map(os.path.getsize, to_check)) / (1024 * 1024)
+        logger.info(f"Checking {len(to_check)} training file(s) for damage ({size_mb:.0f} MB)...")
+    checked = maybe_parallel_map(
+        verify_npz_checksums,
+        to_check,
+        parallel_threshold=4,
+        use_processes=False,  # Threads, as reading and hashing let others run
+    ) if to_check else []
+    for path, (valid, computed, errors) in zip(to_check, checked, strict=True):
+        results[path] = (valid, errors)
+        if valid and computed:
+            logger.info(f"  {path}: all {len(computed)} columns fit their checksums")
+        elif valid:
+            logger.warning(f"{path} was not checked for damage: it has no checksums")
 
-    if valid_paths:
-        logger.info(f"Verifying data checksums for {len(valid_paths)} file(s) (parallel)...")
-
-        # Verify checksums in parallel (I/O + hash computation)
-        path_results = maybe_parallel_map(
-            _verify_single_checksum,
-            valid_paths,
-            parallel_threshold=4,
-            use_processes=False,  # Threads for I/O-bound operations
-        )
-
-        # Collect results and log
-        for path, valid, num_computed, errors in path_results:
-            if valid:
-                if num_computed:
-                    logger.info(f"  ✓ {path}: checksums verified ({num_computed} arrays)")
-                else:
-                    logger.debug(f"  ○ {path}: no embedded checksums (legacy file)")
-                results[path] = (True, [])
-            else:
-                logger.warning(f"  ✗ {path}: checksum verification failed")
-                for error in errors[:3]:
-                    logger.warning(f"    - {error}")
-                if len(errors) > 3:
-                    logger.warning(f"    ... and {len(errors) - 3} more errors")
-                results[path] = (False, errors)
-                any_failed = True
-
-    if any_failed and fail_on_mismatch:
-        raise ValueError(
-            "Training data checksum verification failed. "
-            "Data may be corrupted - consider re-exporting."
-        )
-
+    problems = [f"{path}: {'; '.join(errors)}" for path, (valid, errors) in results.items() if not valid]
+    if problems:
+        message = "Training data checksum verification failed.\n  " + "\n  ".join(problems)
+        if fail_on_mismatch:
+            raise ValueError(
+                f"{message}\nThe data may be damaged, so it needs a new export or a new copy. "
+                "To train on it all the same, start with --allow-checksum-mismatch."
+            )
+        logger.warning(f"{message}\nTraining goes on, as --allow-checksum-mismatch was given.")
     return results
 
 
@@ -598,10 +550,6 @@ def validate_npz_structure_files(
     return results
 
 
-# Default size limit for checksum verification (MB)
-CHECKSUM_SIZE_LIMIT_MB = 500
-
-
 def validate_training_data(
     data_paths: list[str],
     board_type: str | None = None,
@@ -613,7 +561,6 @@ def validate_training_data(
     max_data_age_hours: float = 1.0,
     allow_stale_data: bool = False,
     fail_on_invalid: bool = False,
-    checksum_size_limit_mb: float = CHECKSUM_SIZE_LIMIT_MB,
 ) -> DataValidationResult:
     """Unified validation of all training data quality checks.
 
@@ -633,7 +580,6 @@ def validate_training_data(
         max_data_age_hours: Maximum acceptable data age in hours.
         allow_stale_data: If True, warn but don't fail on stale data.
         fail_on_invalid: If True, raise on any validation failure.
-        checksum_size_limit_mb: Skip checksum for files larger than this (MB).
 
     Returns:
         DataValidationResult with aggregated results from all checks.
@@ -719,35 +665,16 @@ def validate_training_data(
                     f"Content validation failed: {result.samples_with_issues} issues"
                 )
 
-    # Checksum verification (skip large files)
     checksum_results = None
     if check_checksums and valid_paths:
-        # Filter out files larger than size limit
-        paths_for_checksum = []
-        for path in valid_paths:
-            try:
-                file_size_mb = os.path.getsize(path) / (1024 * 1024)
-            except OSError as e:
+        checksum_results = validate_data_checksums(
+            data_paths=valid_paths,
+            fail_on_mismatch=False,  # We'll handle failure below
+        )
+        for path, (valid, _errs) in checksum_results.items():
+            if not valid:
                 all_valid = False
-                errors.append(f"Cannot stat file for checksum: {path} ({e})")
-                continue
-            if file_size_mb <= checksum_size_limit_mb:
-                paths_for_checksum.append(path)
-            else:
-                logger.info(
-                    f"  ○ {path}: skipping checksum "
-                    f"(file size {file_size_mb:.0f}MB > {checksum_size_limit_mb}MB limit)"
-                )
-
-        if paths_for_checksum:
-            checksum_results = validate_data_checksums(
-                data_paths=paths_for_checksum,
-                fail_on_mismatch=False,  # We'll handle failure below
-            )
-            for path, (valid, _errs) in checksum_results.items():
-                if not valid:
-                    all_valid = False
-                    errors.append(f"Checksum verification failed: {path}")
+                errors.append(f"Checksum verification failed: {path}")
 
     # Create combined result
     result = DataValidationResult(
@@ -770,7 +697,6 @@ def validate_training_data(
 
 
 __all__ = [
-    "CHECKSUM_SIZE_LIMIT_MB",
     "DataValidationResult",
     "FreshnessResult",
     "StructureValidationResult",
