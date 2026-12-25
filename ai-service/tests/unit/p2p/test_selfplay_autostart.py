@@ -277,7 +277,8 @@ def test_an_old_job_is_never_handed_out(tmp_path, caplog, batch):
 
 @pytest.mark.parametrize("end", ["fails", "is released", "times out"])
 @pytest.mark.parametrize("stopped", [False, True])
-def test_a_long_job_still_gets_its_next_try(tmp_path, end, stopped):
+@pytest.mark.parametrize("cleanup", [None, "cleanup_stale_items", "_inline_cleanup"])
+def test_a_long_job_still_gets_its_next_try(tmp_path, end, stopped, cleanup):
     """It waits since its last try ended, which a timeout may have done long ago."""
     queue = WorkQueue(db_path=tmp_path / "queue.db", use_raft=False)
     queue.policy_manager = None
@@ -293,9 +294,15 @@ def test_a_long_job_still_gets_its_next_try(tmp_path, end, stopped):
         queue.release_work("long")
     else:
         assert queue.check_timeouts() == ["long"]
-    claimed = queue.claim_work("node")
     # A worker that reports the end does so now
-    assert (claimed is None) is (stopped and end == "times out")
+    expired = stopped and end == "times out"
+    if cleanup:
+        getattr(queue, cleanup)()
+        assert ("long" in queue.items) is not expired
+    assert (queue.claim_work("node") is None) is expired
+    if cleanup and not expired:
+        getattr(queue, cleanup)()
+        assert "long" in queue.items  # The new try has only begun
 
 
 @pytest.mark.parametrize("setting, restarted", [(None, 0), ("false", 0), ("true", 1)])

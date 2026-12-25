@@ -703,9 +703,9 @@ class WorkQueueStorageMixin:
         to_remove = []
         for wid, item in self.items.items():
             age = now - item.created_at
-            if item.status == WorkStatus.PENDING and age > max_pending_age:
+            if item.status == WorkStatus.PENDING and item.waiting_hours() * 3600 > max_pending_age:
                 to_remove.append(wid)
-            elif item.status == WorkStatus.CLAIMED and age > max_claimed_age:
+            elif item.status == WorkStatus.CLAIMED and now - (item.claimed_at or item.created_at) > max_claimed_age:
                 to_remove.append(wid)
             elif item.status in (WorkStatus.COMPLETED, WorkStatus.FAILED, WorkStatus.CANCELLED, WorkStatus.TIMEOUT) and age > max_terminal_age:
                 to_remove.append(wid)
@@ -742,7 +742,7 @@ class WorkQueueStorageMixin:
         """Remove stale items that were never executed (December 2025).
 
         Handles:
-        1. PENDING items older than max_pending_age - never claimed, should be removed
+        1. PENDING items that waited longer than max_pending_age for their first or next try - removed
         2. CLAIMED items older than max_claimed_age - claimer crashed, reset to pending
 
         This prevents the queue from filling with items that will never execute,
@@ -752,14 +752,13 @@ class WorkQueueStorageMixin:
         - Workers crash after claiming
 
         Args:
-            max_pending_age_hours: Remove PENDING items older than this
+            max_pending_age_hours: Remove PENDING items that waited longer than this
             max_claimed_age_hours: Reset CLAIMED items older than this
 
         Returns:
             Dict with counts: {"removed_stale_pending": N, "reset_stale_claimed": M}
         """
         now = time.time()
-        pending_cutoff = now - (max_pending_age_hours * 3600)
         claimed_cutoff = now - (max_claimed_age_hours * 3600)
 
         removed_pending = 0
@@ -771,11 +770,11 @@ class WorkQueueStorageMixin:
             for work_id, item in self.items.items():
                 if (item.status == WorkStatus.PENDING
                     and item.created_at > 0
-                    and item.created_at < pending_cutoff):
+                    and item.waiting_hours() > max_pending_age_hours):
                     to_remove.append(work_id)
                     logger.warning(
                         f"Removing stale PENDING item: {work_id} ({item.work_type.value}) "
-                        f"(age: {(now - item.created_at) / 3600:.1f}h)"
+                        f"(waited {item.waiting_hours():.1f}h)"
                     )
 
             # Remove stale pending
