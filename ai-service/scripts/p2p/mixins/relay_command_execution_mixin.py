@@ -4,8 +4,14 @@ April 2026: Extracted from p2p_orchestrator.py (Part 3 Phase 2 follow-up).
 """
 from __future__ import annotations
 
+import logging
+from typing import Any
+
+from app.utils.game_files import may_hold_games
 from scripts.p2p.p2p_mixin_base import P2PMixinBase
 from scripts.p2p.startup_infrastructure import *  # noqa: F401,F403
+
+logger = logging.getLogger(__name__)
 
 
 class RelayCommandExecutionMixin(P2PMixinBase):
@@ -35,6 +41,7 @@ class RelayCommandExecutionMixin(P2PMixinBase):
 
                 ok = False
                 err = ""
+                result_extra: dict[str, Any] = {}
                 if cmd_type == "start_job":
                     job_type = JobType(str(payload.get("job_type") or "selfplay"))
                     board_type = str(payload.get("board_type") or "square8")
@@ -95,13 +102,28 @@ class RelayCommandExecutionMixin(P2PMixinBase):
                         data_dir = self.get_data_directory()
                         freed_bytes = 0
                         deleted_count = 0
+                        kept_count = 0
                         data_root = data_dir.resolve()
                         for file_path in files:
-                            full_path = data_dir / (str(file_path or "").lstrip("/"))
+                            rel_path = str(file_path or "").lstrip("/")
+                            if not rel_path:
+                                continue
+                            full_path = data_dir / rel_path
                             try:
                                 resolved = full_path.resolve()
                                 resolved.relative_to(data_root)
-                            except (AttributeError):
+                            except (AttributeError, ValueError):
+                                logger.info(
+                                    f"[P2P] Relay cleanup_files: skipping path outside data dir: {file_path}"
+                                )
+                                continue
+                            if resolved == data_root:
+                                continue
+                            if may_hold_games(full_path) or may_hold_games(resolved):
+                                logger.warning(
+                                    f"[P2P] Relay cleanup_files: refusing to delete game file: {file_path}"
+                                )
+                                kept_count += 1
                                 continue
                             if not resolved.exists():
                                 continue
@@ -110,12 +132,18 @@ class RelayCommandExecutionMixin(P2PMixinBase):
                                 resolved.unlink()
                                 freed_bytes += size
                                 deleted_count += 1
-                            except (AttributeError):
+                            except (AttributeError, OSError):
                                 continue
-                        print(
+                        logger.info(
                             f"[P2P] Relay cleanup_files: {deleted_count} files deleted, "
+                            f"{kept_count} game files kept, "
                             f"{freed_bytes / 1e6:.1f}MB freed (reason={reason})"
                         )
+                        result_extra = {
+                            "freed_bytes": freed_bytes,
+                            "deleted_count": deleted_count,
+                            "kept_count": kept_count,
+                        }
                         ok = True
                 elif cmd_type == "canonical_selfplay":
                     job_id = str(payload.get("job_id") or "")
@@ -144,7 +172,10 @@ class RelayCommandExecutionMixin(P2PMixinBase):
 
                 if ok:
                     self._add_pending_relay_ack(cmd_id)
-                    self._add_pending_relay_result({"id": cmd_id, "ok": True})
+                    result_payload: dict[str, Any] = {"id": cmd_id, "ok": True}
+                    if result_extra:
+                        result_payload.update(result_extra)
+                    self._add_pending_relay_result(result_payload)
                     self.relay_command_attempts.pop(cmd_id, None)
                 else:
                     if not err:

@@ -17,7 +17,7 @@ Endpoints:
     POST /job/kill - Forcefully kill a stuck job
     POST /cleanup - Trigger disk cleanup
     POST /restart_stuck_jobs - Restart stuck selfplay jobs
-    POST /cleanup_files - Delete specific files
+    POST /cleanup/files - Delete specific non-game files (refuses game files)
 
 Requires the implementing class to have:
     - node_id: str
@@ -60,6 +60,7 @@ from app.config.nnue_cluster_training import (
     report_nnue_training_blocked,
 )
 from app.core.async_context import safe_create_task
+from app.utils.game_files import may_hold_games
 from scripts.p2p.network import NonBlockingAsyncLockWrapper
 
 from scripts.p2p.handlers.base import BaseP2PHandler
@@ -774,26 +775,29 @@ class JobsApiHandlersMixin(BaseP2PHandler):
             return web.json_response({"error": str(e)}, status=500)
 
     async def handle_cleanup_files(self, request: web.Request) -> web.Response:
-        """Delete specific files from this node (for post-sync cleanup).
+        """Delete specific non-game files from this node; refuse game files.
 
-        Called by leader after successful sync to training nodes to free
-        disk space on source nodes with high disk usage.
+        Kept for compatibility with older peers that may still request file
+        cleanup. Any file that may hold recorded games (databases and their
+        -wal/-shm/-journal sidecars, .jsonl/.jsonl.gz, or anything in a
+        quarantine folder) is refused and kept regardless of caller.
 
         Request body:
             files: List of file paths to delete (relative to data directory)
             reason: Reason for cleanup
 
         Returns:
-            success: True if any files were deleted
+            success: True when request was processed
             freed_bytes: Total bytes freed
-            deleted_count: Number of files deleted
+            deleted_count: Number of non-game files deleted
+            kept_count: Number of game files refused and kept
         """
         try:
             data = await request.json()
             files = data.get("files", [])
             reason = data.get("reason", "manual")
 
-            if not files:
+            if not isinstance(files, list) or not files:
                 return web.json_response(
                     {"success": False, "error": "No files specified"},
                     status=400,
@@ -802,18 +806,30 @@ class JobsApiHandlersMixin(BaseP2PHandler):
             logger.info(f"Cleanup files request: {len(files)} files, reason={reason}")
 
             data_dir = self.get_data_directory()
+            data_root = data_dir.resolve()
             freed_bytes = 0
             deleted_count = 0
+            kept_count = 0
 
             for file_path in files:
+                rel_path = str(file_path or "").lstrip("/")
+                if not rel_path:
+                    continue
                 # Security: only allow deletion within data directory
-                full_path = data_dir / (file_path or "").lstrip("/")
+                full_path = data_dir / rel_path
                 try:
-                    data_root = data_dir.resolve()
                     resolved = full_path.resolve()
                     resolved.relative_to(data_root)
                 except (AttributeError, ValueError):
                     logger.info(f"Cleanup: skipping path outside data dir: {file_path}")
+                    continue
+
+                if resolved == data_root:
+                    continue
+
+                if may_hold_games(full_path) or may_hold_games(resolved):
+                    logger.warning(f"Cleanup: refusing to delete game file: {file_path}")
+                    kept_count += 1
                     continue
 
                 if resolved.exists():
@@ -825,12 +841,16 @@ class JobsApiHandlersMixin(BaseP2PHandler):
                     except Exception as e:  # noqa: BLE001
                         logger.error(f"Failed to delete {file_path}: {e}")
 
-            logger.info(f"Cleanup complete: {deleted_count} files, {freed_bytes / 1e6:.1f}MB freed")
+            logger.info(
+                f"Cleanup complete: {deleted_count} files deleted, "
+                f"{kept_count} game files kept, {freed_bytes / 1e6:.1f}MB freed"
+            )
 
             return web.json_response({
                 "success": True,
                 "freed_bytes": freed_bytes,
                 "deleted_count": deleted_count,
+                "kept_count": kept_count,
             })
         except Exception as e:  # noqa: BLE001
             return web.json_response({"error": str(e)}, status=500)

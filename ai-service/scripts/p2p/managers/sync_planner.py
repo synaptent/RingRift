@@ -118,6 +118,11 @@ try:
 except ImportError:
     MAX_DISK_USAGE_PERCENT = 90.0
 
+try:
+    from scripts.p2p.constants import DISK_WARNING_THRESHOLD as LOW_DISK_SOURCE_THRESHOLD
+except ImportError:
+    LOW_DISK_SOURCE_THRESHOLD = 70.0
+
 
 @dataclass
 class SyncPlannerConfig:
@@ -1273,12 +1278,11 @@ class SyncPlanner(EventSubscriptionMixin):
     def _plan_training_sync_jobs(
         self,
         *,
-        manifest: "ClusterDataManifest",
-        eligible_training_nodes: list["NodeInfo"],
-        should_cleanup_source: Callable[["NodeInfo"], bool],
-        peers_snapshot: dict[str, "NodeInfo"],
+        manifest: ClusterDataManifest,
+        eligible_training_nodes: list[NodeInfo],
+        peers_snapshot: dict[str, NodeInfo],
         max_files_per_job: int = 500,
-    ) -> tuple[list["DataSyncJob"], dict[str, list[str]]]:
+    ) -> tuple[list[DataSyncJob], dict[str, float]]:
         """Plan training sync jobs by comparing file manifests.
 
         Feb 26, 2026: Extracted from sync_selfplay_to_training_nodes to run
@@ -1286,12 +1290,23 @@ class SyncPlanner(EventSubscriptionMixin):
         blocking the event loop for 120-178s when run synchronously.
 
         Returns:
-            Tuple of (sync_jobs, sources_to_cleanup)
+            Tuple of (sync_jobs, low_disk_sources) where low_disk_sources maps
+            source node IDs short of disk space to their disk usage percentage.
+            Source game files are never requested for post-sync deletion.
         """
         from ..models import DataSyncJob
 
-        sources_to_cleanup: dict[str, list[str]] = {}
+        low_disk_sources: dict[str, float] = {}
         sync_jobs: list[DataSyncJob] = []
+
+        for source_id in manifest.node_manifests:
+            source_node = peers_snapshot.get(source_id)
+            if source_node is None and source_id == self.node_id:
+                source_node = self._get_self_info()
+            if source_node is not None:
+                disk_pct = float(getattr(source_node, "disk_percent", 0) or 0)
+                if disk_pct >= LOW_DISK_SOURCE_THRESHOLD:
+                    low_disk_sources[source_id] = round(disk_pct, 1)
 
         for target_node in eligible_training_nodes:
             target_manifest = manifest.node_manifests.get(target_node.node_id)
@@ -1302,10 +1317,6 @@ class SyncPlanner(EventSubscriptionMixin):
             for source_id, source_manifest_item in manifest.node_manifests.items():
                 if source_id == target_node.node_id:
                     continue
-
-                # Use pre-snapshotted peers to avoid lock contention
-                source_node = peers_snapshot.get(source_id)
-                needs_cleanup = source_node and should_cleanup_source(source_node)
 
                 files_to_sync = []
                 for file_info in source_manifest_item.files:
@@ -1351,40 +1362,31 @@ class SyncPlanner(EventSubscriptionMixin):
                         f"from {source_id} to {target_node.node_id}"
                     )
 
-                    if needs_cleanup:
-                        if source_id not in sources_to_cleanup:
-                            sources_to_cleanup[source_id] = []
-                        sources_to_cleanup[source_id].extend(
-                            files_to_sync[:max_files_per_job]
-                        )
-
-        return sync_jobs, sources_to_cleanup
+        return sync_jobs, low_disk_sources
 
     async def sync_selfplay_to_training_nodes(
         self,
         *,
-        get_training_nodes: Callable[[], list["NodeInfo"]],
-        should_sync_to_node: Callable[["NodeInfo"], bool],
-        should_cleanup_source: Callable[["NodeInfo"], bool],
+        get_training_nodes: Callable[[], list[NodeInfo]],
+        should_sync_to_node: Callable[[NodeInfo], bool],
         collect_manifest: Callable[[], Any],
-        execute_sync_job: Callable[["DataSyncJob"], Any],
-        cleanup_synced_files: Callable[[str, list[str]], Any],
+        execute_sync_job: Callable[[DataSyncJob], Any],
         get_sync_router: Callable[[], Any] | None = None,
-        cluster_manifest: "ClusterDataManifest | None" = None,
+        cluster_manifest: ClusterDataManifest | None = None,
         max_files_per_job: int = 500,
     ) -> dict[str, Any]:
         """Sync selfplay data to training primary nodes.
 
         This method orchestrates syncing selfplay data from source nodes
-        to training-capable nodes, with disk-aware filtering and cleanup.
+        to training-capable nodes, with disk-aware filtering. Source game
+        files are kept after copying; source nodes short of disk space are
+        reported in logs and the return payload.
 
         Args:
             get_training_nodes: Callback to get training primary nodes
             should_sync_to_node: Callback to check if node has disk capacity
-            should_cleanup_source: Callback to check if source needs cleanup
             collect_manifest: Async callback to collect cluster manifest
             execute_sync_job: Async callback to execute a sync job
-            cleanup_synced_files: Async callback to cleanup files on source
             get_sync_router: Optional callback to get SyncRouter for quality routing
             cluster_manifest: Optional pre-collected cluster manifest
             max_files_per_job: Maximum files per sync job (default: 500)
@@ -1395,7 +1397,7 @@ class SyncPlanner(EventSubscriptionMixin):
             - training_nodes: list of node IDs synced to
             - sync_jobs_created: number of jobs created
             - successful_syncs: number of successful syncs
-            - sources_cleaned: number of sources cleaned up
+            - low_disk_sources: dict mapping low-disk source node IDs to disk percent
 
         December 2025: Extracted from P2POrchestrator._sync_selfplay_to_training_nodes()
         """
@@ -1527,11 +1529,10 @@ class SyncPlanner(EventSubscriptionMixin):
         # Feb 26, 2026: Run file comparison in a thread to avoid blocking the
         # event loop. With 19K+ files × multiple nodes, this loop was taking
         # 120-178s synchronously and starving the HTTP server.
-        sync_jobs, sources_to_cleanup = await asyncio.to_thread(
+        sync_jobs, low_disk_sources = await asyncio.to_thread(
             self._plan_training_sync_jobs,
             manifest=manifest,
             eligible_training_nodes=eligible_training_nodes,
-            should_cleanup_source=should_cleanup_source,
             peers_snapshot=peers_snapshot,
             max_files_per_job=max_files_per_job,
         )
@@ -1571,20 +1572,15 @@ class SyncPlanner(EventSubscriptionMixin):
                 job.status = "failed"
                 self.stats.sync_jobs_failed += 1
 
-        # Cleanup source nodes with high disk usage after successful syncs
-        cleanup_results = {}
-        if successful_syncs > 0 and sources_to_cleanup:
-            logger.info(
-                f"Running post-sync cleanup on {len(sources_to_cleanup)} source nodes..."
+        # Report source nodes that are short of disk space without deleting game files
+        if low_disk_sources:
+            summary = ", ".join(
+                f"{source_id} ({disk_pct:.1f}%)"
+                for source_id, disk_pct in sorted(low_disk_sources.items())
             )
-            for source_id, files in sources_to_cleanup.items():
-                try:
-                    success = await cleanup_synced_files(source_id, files)
-                    cleanup_results[source_id] = success
-                except (OSError, ConnectionError, TimeoutError, asyncio.TimeoutError) as e:
-                    # Dec 2025: Narrowed from broad Exception - cleanup errors
-                    logger.debug(f"Cleanup failed for {source_id}: {e}")
-                    cleanup_results[source_id] = False
+            logger.warning(
+                f"Source nodes short of disk space (keeping game files after sync): {summary}"
+            )
 
         self.stats.last_sync_execution = time.time()
 
@@ -1613,7 +1609,7 @@ class SyncPlanner(EventSubscriptionMixin):
             "training_nodes": [n.node_id for n in eligible_training_nodes],
             "sync_jobs_created": len(sync_jobs),
             "successful_syncs": successful_syncs,
-            "sources_cleaned": sum(1 for v in cleanup_results.values() if v),
+            "low_disk_sources": low_disk_sources,
         }
 
     # =========================================================================

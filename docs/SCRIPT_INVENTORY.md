@@ -259,7 +259,7 @@ Operational note:
 | `ai-service/scripts/monitor_selfplay_jobs.py`                 | deployment | y   | 2025-12-28    |  282 |
 | `ai-service/scripts/node_resilience.py`                       | deployment | y   | 2026-02-24    | 1488 |
 | `ai-service/scripts/orchestrated_data_sync.py`                | deployment | y   | 2025-12-27    |  261 |
-| `ai-service/scripts/owc_lifecycle_manager.py`                 | deployment | y   | 2026-03-18    |  512 |
+| `ai-service/scripts/owc_lifecycle_manager.py`                 | deployment | y   | 2026-12-24    |  131 |
 | `ai-service/scripts/owc_s3_mirror.py`                         | deployment | y   | 2026-03-18    |  709 |
 | `ai-service/scripts/p2p_cluster_status.py`                    | deployment | y   | 2025-12-28    |  502 |
 | `ai-service/scripts/p2p_file_monitor.py`                      | deployment | y   | 2026-01-24    |  125 |

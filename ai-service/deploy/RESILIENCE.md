@@ -37,7 +37,7 @@ Notes:
 
 - Training sync (leader-only): `POST /sync/training`
 - Cluster-wide sync (leader-only): `POST /sync/start`
-- Cleanup (leader-triggered): `POST /cleanup` and `POST /cleanup/files`
+- Cleanup (leader-triggered): `POST /cleanup` (local disk cleanup; `POST /cleanup/files` is kept for older callers and refuses game files)
 
 `p2p_orchestrator.py` sync now pulls files over HTTP via `GET /sync/file` (served only from `ai-service/data/**` and requires auth when `RINGRIFT_CLUSTER_AUTH_TOKEN` is set).
 
