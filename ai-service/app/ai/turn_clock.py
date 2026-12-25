@@ -8,7 +8,8 @@ time a step does not use stays for the later ones.
 
 The limit is a target. The turn guard keeps the time it has at this level, and
 every search gets at least ``LEAST`` of the think time, so that it can finish
-looking at one move. Off for every level.
+looking at one move. ``_TURN_LIMIT_TIERS`` in ladder_config.py says which levels
+have a limit.
 """
 
 from __future__ import annotations

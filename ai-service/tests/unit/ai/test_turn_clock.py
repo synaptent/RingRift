@@ -10,7 +10,8 @@ from app import main
 from app.ai import turn_clock, turn_guard
 from app.ai.turn_clock import TurnClock, turn_start
 from app.ai.turn_tactics import _moves_for
-from app.config.ladder_config import get_ladder_tier_config, list_ladder_tiers
+from app.config import ladder_config
+from app.config.ladder_config import get_effective_ladder_config, get_ladder_tier_config, list_ladder_tiers
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GamePhase, GameStatus, MoveType
 from app.training.initial_state import create_initial_state
@@ -210,7 +211,17 @@ def test_the_service_shares_a_turn_only_where_a_level_says_so(monkeypatch):
     assert play(monkeypatch, None) == ([1000, 1000], 1)
 
 
-def test_no_level_has_a_turn_limit():
-    configs = list_ladder_tiers()
-    assert configs
-    assert all(config.turn_limit is None for config in configs)
+def test_exactly_the_approved_levels_have_a_turn_limit():
+    limits = {(c.difficulty, c.board_type, c.num_players): c.turn_limit for c in list_ladder_tiers()}
+    assert {key: limit for key, limit in limits.items() if limit is not None} == {
+        (5, BoardType.SQUARE8, 2): 1.5,
+        (7, BoardType.SQUARE8, 2): 1.5,
+    }
+    # Copies of level 7, which were not tested with a limit.
+    assert all(limits[level, BoardType.SQUARE8, 2] is None for level in (8, 9, 10))
+
+
+def test_a_promoted_model_keeps_the_limit(monkeypatch):
+    monkeypatch.setattr(ladder_config, "_RUNTIME_OVERRIDES", {(7, BoardType.SQUARE8, 2): {"model_id": "other"}})
+    config = get_effective_ladder_config(7, BoardType.SQUARE8, 2)
+    assert (config.model_id, config.turn_limit) == ("other", 1.5)
