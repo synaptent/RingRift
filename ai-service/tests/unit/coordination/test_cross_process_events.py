@@ -634,6 +634,53 @@ time.sleep(0.05)
         assert time.monotonic() - started < 4
         assert events.event_queue_connection_stats()["tracked_connections"] == 0
 
+    def test_stop_leaves_the_rest_of_a_batch_for_the_next_start(self, temp_db_path, reset_global_queue):
+        """At exit the receivers are shut before the poller, so it must not hand them more events."""
+        from app.coordination import cross_process_events as events
+
+        queue = events.get_event_queue(temp_db_path)
+        for number in range(3):
+            queue.publish("EVENT", {"number": number})
+        begun, go_on = threading.Event(), threading.Event()
+        first, later = [], []
+
+        def slow_receiver(event):
+            first.append(event.payload["number"])
+            begun.set()
+            go_on.wait(10)
+
+        poller = events.CrossProcessEventPoller("test", poll_interval=60, db_path=temp_db_path)
+        poller.register_handler(None, slow_receiver)
+        poller.start()
+        assert begun.wait(10)
+        stopping = threading.Thread(target=poller.stop)
+        stopping.start()
+        assert poller._stop_event.wait(10)
+        go_on.set()
+        stopping.join()
+        assert first == [0]
+
+        again = events.CrossProcessEventPoller("test", poll_interval=0.01, db_path=temp_db_path)
+        again.register_handler(None, lambda event: later.append(event.payload["number"]))
+        again.start()
+        deadline = time.monotonic() + 10
+        while len(later) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        again.stop()
+        assert later == [1, 2]
+
+    def test_a_poller_started_again_still_waits_between_polls(self, temp_db_path, reset_global_queue):
+        from app.coordination import cross_process_events as events
+
+        poller = events.CrossProcessEventPoller("test", poll_interval=60, db_path=temp_db_path)
+        poller.start()
+        poller.stop()
+        with patch.object(events.CrossProcessEventQueue, "poll", return_value=[]) as poll:
+            poller.start()
+            time.sleep(0.3)
+            poller.stop()
+        assert poll.call_count == 1
+
     def test_poller_calls_handlers(self, reset_global_queue):
         """Test poller calls registered handlers when events arrive."""
         import warnings

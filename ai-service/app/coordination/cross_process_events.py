@@ -1107,6 +1107,10 @@ class CrossProcessEventPoller:
                 )
 
                 for event in events:
+                    if not self._running:
+                        # The receivers may be shut already. An event that isn't
+                        # acked comes again when this subscriber next starts.
+                        break
                     try:
                         # Call type-specific handlers
                         if event.event_type in self._handlers:
