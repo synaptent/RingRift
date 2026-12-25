@@ -55,7 +55,8 @@ def evaluate_moves_parallel(
 
     Args:
         state_data: Serialized lightweight state data
-        move_data: List of (from_key, to_key, player, move_type) tuples
+        move_data: List of (from_key, to_key, player, move_type) tuples, captures with a fifth
+            part (see batch_evaluate_positions)
         player_number: Player to evaluate for
         weights: Weight dictionary
         num_workers: Number of workers (default: NUM_WORKERS)
@@ -149,6 +150,7 @@ def serialize_state_for_parallel(arrays: BoardArrays) -> dict:
         'idx_to_position': arrays.idx_to_position,
         'stack_owner': arrays.stack_owner.tobytes(),
         'stack_height': arrays.stack_height.tobytes(),
+        'stack_next_owner': arrays.stack_next_owner.tobytes(),
         'marker_owner': arrays.marker_owner.tobytes(),
         'is_collapsed': arrays.is_collapsed.tobytes(),
         'territory_owner': arrays.territory_owner.tobytes(),
@@ -179,6 +181,7 @@ def _reconstruct_board_arrays(data: dict) -> BoardArrays:
     # Reconstruct numpy arrays from bytes
     arrays.stack_owner = np.frombuffer(data['stack_owner'], dtype=np.int8).copy()
     arrays.stack_height = np.frombuffer(data['stack_height'], dtype=np.int8).copy()
+    arrays.stack_next_owner = np.frombuffer(data['stack_next_owner'], dtype=np.int8).copy()
     arrays.marker_owner = np.frombuffer(data['marker_owner'], dtype=np.int8).copy()
     arrays.is_collapsed = np.frombuffer(data['is_collapsed'], dtype=np.bool_).copy()
     arrays.territory_owner = np.frombuffer(data['territory_owner'], dtype=np.int8).copy()
