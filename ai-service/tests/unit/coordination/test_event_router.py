@@ -751,6 +751,57 @@ class TestEventsAtProgramStart(QueueTests):
         self._wait_for(lambda: len(second) == len(types))
         assert first == second == list(range(len(types)))
 
+    @staticmethod
+    def _send_at(sent_at, event_type, payload):
+        """Put an event into the queue that was sent at another time than now."""
+        from app.coordination.cross_process_events import get_event_queue
+
+        queue = get_event_queue()
+        event_id = queue.publish(event_type, payload)
+        connection = queue._get_connection()
+        connection.execute("UPDATE events SET created_at = ? WHERE event_id = ?", (sent_at, event_id))
+        connection.commit()
+
+    def test_equal_events_sent_at_different_times_all_arrive(self, start_router):
+        """After a restart, events that were sent hours apart are read within seconds."""
+        now = time.time()
+        changes = ["online", "offline", "online", "offline", "online"]
+        for hours_ago, change in zip((5, 4, 3, 2, 1), changes, strict=True):
+            self._send_at(now - hours_ago * 3600, f"host_{change}", {"host": "a"})
+        router, received = start_router(), []
+        router.hold_events()
+        for change in ("online", "offline"):
+            router.subscribe(f"host_{change}", lambda event, change=change: received.append(change))
+
+        router.receivers_ready()
+        self._wait_for(lambda: self._unacked(router) == 0)
+        assert received == changes
+
+    def test_an_event_sent_by_two_routes_arrives_once_after_a_restart(self, start_router):
+        sent_at = time.time() - 3600
+        for route in ("data_bus", "router"):
+            self._send_at(sent_at, "host_online", {"host": "a", "source": route})
+            sent_at += 1
+        router, received = start_router(), []
+        router.subscribe("host_online", received.append)
+
+        router.receivers_ready()
+        self._wait_for(lambda: self._unacked(router) == 0)
+        assert len(received) == 1
+
+    def test_a_new_event_arrives_although_an_equal_one_was_waiting(self, start_router):
+        from app.distributed.data_events import DataEvent, get_event_bus
+
+        self._send_at(time.time() - 3600, "host_online", {"host": "a"})
+        router, received = start_router(), []
+        router.subscribe(DataEventType.HOST_ONLINE, received.append)
+        router.receivers_ready()
+        self._wait_for(lambda: len(received) == 1)
+
+        asyncio.run(get_event_bus().publish(DataEvent(DataEventType.HOST_ONLINE, {"host": "a"})))
+        self._wait_for(lambda: self._unacked(router) == 0)
+        assert len(received) == 2  # Once from the queue and once from the bus, no copy
+
     def test_held_events_stay_if_the_start_fails(self, start_router):
         from app.coordination.cross_process_events import get_event_queue
 
