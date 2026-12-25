@@ -1,0 +1,244 @@
+"""Tests for shared safe read-only SQLite opening and its four callers."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from app.coordination.integrity_check_daemon import IntegrityCheckConfig, IntegrityCheckDaemon
+from app.training.canonical_sources import check_database_parity_status, validate_canonical_sources
+from app.training.data_quality import DatabaseQualityChecker, validate_database_for_export
+from app.utils.game_discovery import GameDiscovery
+from app.utils.sqlite_utils import open_readonly_sqlite
+from tests.fixtures.only_inside import only_inside
+
+
+@pytest.fixture(autouse=True)
+def _restrict_to_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    only_inside(tmp_path, monkeypatch)
+
+
+def _make_wal_db_without_wal(tmp_path: Path, target: Path, *, with_orphan: bool = False) -> Path:
+    """Create a closed WAL-mode DB copied alone (without -wal/-shm)."""
+    source = tmp_path / f"_src_{target.name}"
+    with closing(sqlite3.connect(str(source))) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            """
+            CREATE TABLE games (
+                game_id TEXT PRIMARY KEY,
+                board_type TEXT NOT NULL,
+                num_players INTEGER NOT NULL,
+                winner INTEGER,
+                total_moves INTEGER NOT NULL,
+                game_status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                parity_status TEXT DEFAULT 'passed'
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE game_moves (
+                game_id TEXT NOT NULL,
+                move_number INTEGER NOT NULL,
+                move_json TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO games VALUES ('g1', 'hex8', 2, 1, 20, 'completed', '2026-12-24T00:00:00Z', 'passed')"
+        )
+        conn.execute(
+            "INSERT INTO games VALUES ('g2', 'hex8', 2, 2, 22, 'completed', '2026-12-24T00:01:00Z', 'passed')"
+        )
+        for gid in ("g1", "g2"):
+            for i in range(1, 21):
+                conn.execute(
+                    "INSERT INTO game_moves VALUES (?, ?, ?)",
+                    (gid, i, '{"type":"place_ring","to":{"x":0,"y":0}}'),
+                )
+        if with_orphan:
+            conn.execute(
+                "INSERT INTO games VALUES ('orphan1', 'hex8', 2, 1, 10, 'completed', '2026-12-24T00:02:00Z', 'passed')"
+            )
+        conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(source.read_bytes())
+    assert target.read_bytes()[18:20] == b"\x02\x02"  # WAL mode header
+    assert not target.with_name(target.name + "-wal").exists()
+    return target
+
+
+def _make_empty_db_with_wal(path: Path) -> tuple[Path, Path]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    wal = path.with_name(path.name + "-wal")
+    wal.write_bytes(b"unsaved games in wal")
+    return path, wal
+
+
+class TestOpenReadonlySqlite:
+    """Shared read-only opener handles WAL-without-wal and empty-with-wal safely."""
+
+    def test_wal_db_without_wal_opens_readonly(self, tmp_path: Path) -> None:
+        db = _make_wal_db_without_wal(tmp_path, tmp_path / "alone.db")
+        with closing(open_readonly_sqlite(db, timeout=3.5)) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM games").fetchone() == (2,)
+            with pytest.raises(sqlite3.OperationalError):
+                conn.execute("DELETE FROM games")
+
+    def test_empty_db_beside_wal_raises_before_sqlite_and_names_wal(self, tmp_path: Path) -> None:
+        db, wal = _make_empty_db_with_wal(tmp_path / "empty.db")
+        with (
+            patch("app.utils.sqlite_utils.sqlite3.connect") as mock_connect,
+            pytest.raises(sqlite3.OperationalError) as exc_info,
+        ):
+            open_readonly_sqlite(db, timeout=5.0)
+
+        mock_connect.assert_not_called()
+        assert exc_info.value.sqlite_errorcode == sqlite3.SQLITE_CANTOPEN
+        assert "empty.db-wal" in str(exc_info.value)
+        assert wal.read_bytes() == b"unsaved games in wal"
+
+    def test_empty_db_without_wal_raises_cantopen_before_sqlite(self, tmp_path: Path) -> None:
+        db = tmp_path / "bare_empty.db"
+        db.touch()
+        with (
+            patch("app.utils.sqlite_utils.sqlite3.connect") as mock_connect,
+            pytest.raises(sqlite3.OperationalError) as exc_info,
+        ):
+            open_readonly_sqlite(db)
+
+        mock_connect.assert_not_called()
+        assert exc_info.value.sqlite_errorcode == sqlite3.SQLITE_CANTOPEN
+
+    def test_timeout_is_forwarded(self, tmp_path: Path) -> None:
+        db = _make_wal_db_without_wal(tmp_path, tmp_path / "t.db")
+        seen_timeouts: list[float] = []
+        real_connect = sqlite3.connect
+
+        def spy_connect(*args, **kwargs):
+            seen_timeouts.append(kwargs["timeout"])
+            return real_connect(*args, **kwargs)
+
+        with (
+            patch("app.utils.sqlite_utils.sqlite3.connect", side_effect=spy_connect),
+            closing(open_readonly_sqlite(db, timeout=7.25)) as conn,
+        ):
+            assert conn.execute("SELECT COUNT(*) FROM games").fetchone() == (2,)
+        assert seen_timeouts and all(t == 7.25 for t in seen_timeouts)
+
+
+class TestReadonlyCallers:
+    """All four callers read WAL-without-wal DBs and leave empty DB WAL sidecars intact."""
+
+    def test_game_discovery_reads_wal_without_wal_and_preserves_empty_wal(
+        self, tmp_path: Path
+    ) -> None:
+        db = _make_wal_db_without_wal(
+            tmp_path, tmp_path / "data" / "games" / "synced" / "node-1" / "selfplay-1234.db"
+        )
+        empty, wal = _make_empty_db_with_wal(tmp_path / "data" / "games" / "empty.db")
+
+        discovery = GameDiscovery(root_path=tmp_path)
+        assert discovery._count_games_in_db(db, "hex8", 2) == 2
+        assert discovery._count_all_games(db) == 2
+        assert discovery._get_config_counts_dict(db) == {("hex8", 2): 2}
+        found = discovery.find_databases_for_config("hex8", 2, use_cache=False)
+        assert [info.path for info in found] == [db]
+        assert found[0].game_count == 2
+
+        assert discovery._count_games_in_db(empty, "hex8", 2) == 0
+        assert discovery._count_all_games(empty) == 0
+        assert discovery._get_config_counts_dict(empty) == {}
+        assert wal.read_bytes() == b"unsaved games in wal"
+
+    def test_data_quality_reads_wal_without_wal_and_preserves_empty_wal(
+        self, tmp_path: Path
+    ) -> None:
+        db = _make_wal_db_without_wal(tmp_path, tmp_path / "quality.db")
+        empty, wal = _make_empty_db_with_wal(tmp_path / "empty_q.db")
+
+        checker = DatabaseQualityChecker()
+        assert checker.check_schema_consistency(db) is True
+        assert checker.check_data_integrity(db) is True
+        assert checker.check_game_quality(db) is True
+        report = checker._generate_full_report(db)
+        assert report.total_games == 2
+        assert report.valid_games == 2
+        ok, msg = validate_database_for_export(db, board_type="hex8", num_players=2)
+        assert ok is True, msg
+
+        assert checker.check_schema_consistency(empty) is False
+        assert checker.check_data_integrity(empty) is False
+        assert checker.check_game_quality(empty) is False
+        assert wal.read_bytes() == b"unsaved games in wal"
+
+    def test_canonical_sources_reads_wal_without_wal_and_preserves_empty_wal(
+        self, tmp_path: Path
+    ) -> None:
+        db = _make_wal_db_without_wal(tmp_path, tmp_path / "canonical_hex8_2p.db")
+        empty, wal = _make_empty_db_with_wal(tmp_path / "empty_canon.db")
+
+        passed, reason = check_database_parity_status(db)
+        assert passed is True, reason
+
+        # Full validate_canonical_sources counts games and hashes the closed WAL snapshot
+        sha = hashlib.sha256(db.read_bytes()).hexdigest()
+        gate_path = tmp_path / "gate_hex8_2p.json"
+        gate_path.write_text(
+            json.dumps(
+                {
+                    "canonical_ok": True,
+                    "board_type": "hex8",
+                    "num_players": 2,
+                    "db_sha256": sha,
+                    "parity_gate": {
+                        "passed_canonical_parity_gate": True,
+                        "total_games_checked": 2,
+                    },
+                    "canonical_config": {"games_checked": 2, "non_canonical_games": 0},
+                    "canonical_history": {"games_checked": 2, "non_canonical_games": 0},
+                }
+            ),
+            encoding="utf-8",
+        )
+        registry = tmp_path / "TRAINING_DATA_REGISTRY.md"
+        registry.write_text(
+            "| DB | Board | Players | Status | Gate | Notes |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
+            "| `canonical_hex8_2p.db` | hex8 | 2 | canonical | gate_hex8_2p.json | ok |\n",
+            encoding="utf-8",
+        )
+        res = validate_canonical_sources(registry, [db])
+        assert res["ok"] is True, res
+
+        # Empty DB beside -wal fails without touching the -wal
+        empty_passed, empty_reason = check_database_parity_status(empty)
+        assert empty_passed is False
+        assert "empty_canon.db-wal" in empty_reason
+        assert wal.read_bytes() == b"unsaved games in wal"
+
+    def test_integrity_check_daemon_reads_wal_without_wal_and_preserves_empty_wal(
+        self, tmp_path: Path
+    ) -> None:
+        db = _make_wal_db_without_wal(tmp_path, tmp_path / "scan.db", with_orphan=True)
+        empty, wal = _make_empty_db_with_wal(tmp_path / "empty_scan.db")
+
+        daemon = IntegrityCheckDaemon(IntegrityCheckConfig(data_dir=str(tmp_path)))
+        orphans = asyncio.run(daemon._check_database(db))
+        assert [o.game_id for o in orphans] == ["orphan1"]
+
+        with pytest.raises(sqlite3.OperationalError, match=r"empty_scan\.db-wal"):
+            asyncio.run(daemon._check_database(empty))
+        assert wal.read_bytes() == b"unsaved games in wal"

@@ -1137,37 +1137,23 @@ export const SandboxGameHost: React.FC = () => {
     ...(humanSeat !== undefined && { myPlayerNumber: humanSeat }),
   });
 
-  // Map victory reason to the type expected by GameAnnouncements
-  const mapVictoryCondition = (
-    reason: string | undefined
-  ): 'elimination' | 'territory' | 'last_player_standing' => {
-    switch (reason) {
-      case 'ring_elimination':
-        return 'elimination';
-      case 'territory_control':
-        return 'territory';
-      default:
-        return 'last_player_standing';
-    }
-  };
-
   // Use the automatic game state announcements hook
   useGameStateAnnouncements({
-    currentPlayerName,
-    isYourTurn: isLocalPlayerTurn && !shownComputer,
-    phase: sandboxGameState?.currentPhase,
-    previousPhase: undefined, // Let the hook track this internally
-    phaseDescription: undefined,
+    ...(isConfigured &&
+      sandboxGameState?.gameStatus === 'active' &&
+      !sandboxVictoryResult && {
+        currentPlayerName,
+        isYourTurn: isLocalPlayerTurn && !shownComputer,
+        phase: sandboxGameState.currentPhase,
+      }),
     timeRemaining: null,
     isGameOver: !!sandboxVictoryResult,
-    winnerName:
-      sandboxVictoryResult?.winner !== undefined
-        ? sandboxGameState?.players.find((p) => p.playerNumber === sandboxVictoryResult.winner)
-            ?.username || `Player ${sandboxVictoryResult.winner}`
-        : undefined,
-    victoryCondition: sandboxVictoryResult
-      ? mapVictoryCondition(sandboxVictoryResult.reason)
-      : undefined,
+    ...(sandboxVictoryResult && { victoryCondition: sandboxVictoryResult.reason }),
+    ...(sandboxVictoryResult?.winner !== undefined && {
+      winnerName:
+        sandboxGameState?.players.find((p) => p.playerNumber === sandboxVictoryResult.winner)
+          ?.username || `Player ${sandboxVictoryResult.winner}`,
+    }),
     isWinner: humanSeat !== undefined && sandboxVictoryResult?.winner === humanSeat,
     announce,
   });

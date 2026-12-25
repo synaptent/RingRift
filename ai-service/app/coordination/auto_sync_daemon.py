@@ -440,7 +440,7 @@ class AutoSyncDaemon(
 
     # =========================================================================
     # December 2025: WAL and pending writes methods moved to SyncEphemeralMixin
-    # Methods: _init_ephemeral_wal, _load_ephemeral_wal, _append_to_wal, _clear_wal,
+    # Methods: _init_ephemeral_wal, _load_ephemeral_wal, _append_to_wal, _rewrite_wal,
     #          _init_pending_writes_file, _persist_failed_write, _push_with_retry,
     #          _process_pending_writes
     # =========================================================================

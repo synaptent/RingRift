@@ -17,7 +17,6 @@ import asyncio
 import json
 import logging
 import os
-import shlex
 import sqlite3
 import subprocess
 import time
@@ -25,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.async_context import fire_and_forget
+import app.coordination.sync_integrity as sync_integrity
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
 from app.config.cluster_auth import remote_aria2_command, remote_curl_command
@@ -32,7 +32,7 @@ from app.utils.file_names import SAFE_FILE_NAME as _SAFE_FILE_NAME
 from app.utils.remote_database import (
     file_md5,
     install_command,
-    prepare_command,
+    push_database,
     quote_remote_path,
     staged_path,
 )
@@ -471,8 +471,7 @@ class SyncPushMixin(SyncMixinBase):
 
         # Dec 2025: CRITICAL - Checkpoint WAL before transfer to prevent corruption
         try:
-            from app.coordination.sync_integrity import prepare_database_for_transfer
-            prep_success, prep_msg = prepare_database_for_transfer(source)
+            prep_success, prep_msg = sync_integrity.prepare_database_for_transfer(source)
             if not prep_success:
                 logger.warning(
                     f"[AutoSyncDaemon] Failed to prepare {source} for broadcast: {prep_msg}"
@@ -485,8 +484,6 @@ class SyncPushMixin(SyncMixinBase):
                     "duration_seconds": time.time() - start_time,
                     "error": f"Failed to prepare database for transfer: {prep_msg}",
                 }
-        except ImportError:
-            pass  # sync_integrity not available
         except (OSError, sqlite3.Error) as e:
             logger.warning(f"[AutoSyncDaemon] Error preparing database for broadcast: {e}")
             return {
@@ -574,7 +571,6 @@ class SyncPushMixin(SyncMixinBase):
 
         # Not straight to remote_dest, see app/utils/remote_database.py
         remote_dest = f"{games_path}/synced/{source.name}"
-        digest = await asyncio.to_thread(file_md5, source)
         node = f"{ssh_user}@{target['host']}"
         ssh_opts = build_ssh_options(
             key_path="~/.ssh/id_cluster",
@@ -585,8 +581,7 @@ class SyncPushMixin(SyncMixinBase):
         # that aria2c did not finish can already have the full size.
         use_checksum = file_size_mb < 100
 
-        cmd = [
-            "rsync",
+        rsync_args = [
             "-avz",
             "--progress",
             f"--bwlimit={bandwidth_kbps}",
@@ -594,35 +589,15 @@ class SyncPushMixin(SyncMixinBase):
             "--delay-updates",
         ]
         if use_checksum:
-            cmd.append("--checksum")
-        cmd.extend(["-e", ssh_opts, str(source), f"{node}:{staged_path(remote_dest, digest)}"])
+            rsync_args.append("--checksum")
         dynamic_timeout = max(120, min(1800, int(60 + file_size_mb * 2)))
-
-        async def run(command: list[str]) -> tuple[int | None, bytes, bytes]:
-            proc = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=dynamic_timeout)
-            return proc.returncode, stdout, stderr
-
-        async def push() -> tuple[int | None, bytes]:
-            """Copy the database and put it in place. Returns the exit code and the error."""
-            on_node = [*shlex.split(ssh_opts), node]
-            returncode, state, stderr = await run([*on_node, prepare_command(remote_dest, digest)])
-            if state.strip() == b"folder":
-                return 1, f"Remote path is a folder, not a database: {remote_dest}".encode()
-            if returncode == 0 and state.strip() != b"unchanged":
-                returncode, _, stderr = await run(cmd)
-                if returncode == 0:
-                    returncode, _, stderr = await run([*on_node, install_command(remote_dest, digest)])
-            return returncode, stderr
 
         try:
             logger.info(f"[AutoSyncDaemon] Syncing {source.name} to {target['node_id']}")
 
-            returncode, stderr = await push()
+            returncode, stderr = await push_database(
+                source, node, remote_dest, ssh_opts, rsync_args, dynamic_timeout
+            )
 
             duration = time.time() - start_time
 
@@ -633,9 +608,7 @@ class SyncPushMixin(SyncMixinBase):
                 verify_checksum = target.get("verify_checksum", True)
                 if verify_checksum and node_config:
                     try:
-                        from app.coordination.sync_integrity import verify_pushed_copy
-
-                        checksum_result = await verify_pushed_copy(
+                        checksum_result = await sync_integrity.verify_pushed_copy(
                             source_path=str(source),
                             dest_path=remote_dest,
                             ssh_host=target["host"],
@@ -673,8 +646,6 @@ class SyncPushMixin(SyncMixinBase):
                                 f"{source.name} -> {target['node_id']}"
                             )
 
-                    except ImportError:
-                        logger.debug("[AutoSyncDaemon] sync_integrity not available, skipping verification")
                     except Exception as e:
                         logger.warning(f"[AutoSyncDaemon] Broadcast checksum verification error: {e}")
                         self._sync_stats.databases_verification_not_checked += 1
