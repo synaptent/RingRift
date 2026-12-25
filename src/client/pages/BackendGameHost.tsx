@@ -612,7 +612,20 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     if (!pendingRingPlacement) return;
 
     const handleRingPlacementKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.key !== 'Enter' && event.key !== 'Escape') return;
+      // Focus can fall back to the page while a key is held or a dialog
+      // takes focus. Only a fresh, plain key may change the pending rings.
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        document.querySelector('[aria-modal="true"], dialog[open]')
+      )
+        return;
 
       const target = event.target as HTMLElement | null;
       if (target) {
