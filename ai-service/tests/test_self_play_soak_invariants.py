@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 import sys
@@ -473,6 +474,37 @@ def test_ai_healthcheck_profile_cli_writes_summary_json(
 
 
 # (duplicate test_* definitions removed; single copies remain above)
+
+
+def test_healthcheck_plays_without_networks_and_says_so(monkeypatch, tmp_path):
+    bands = set()
+
+    def fake_run(args):
+        bands.add(args.difficulty_band)
+        return [], []
+
+    monkeypatch.setattr(soak, "run_self_play_soak", fake_run)
+    args = argparse.Namespace(log_jsonl=str(tmp_path / "health.jsonl"), max_moves=200, seed=1)
+    _, summary = soak.run_ai_healthcheck_profile(args)
+
+    assert bands == {"light-no-network"}
+    assert summary["neural_networks"]["covered"] is False
+    assert "NOT COVERED" in summary["neural_networks"]["note"]
+
+
+def test_light_no_network_band_keeps_the_players_and_drops_their_networks():
+    levels = set()
+    for index in range(12):
+        players, info = soak._build_mixed_ai_pool(index, [1, 2], "mixed", 177, BoardType.SQUARE8, "light-no-network")
+        levels.update(info[f"player_{seat}_difficulty"] for seat in (1, 2))
+        assert not any(k.endswith("_nn_model_id") for k in info)
+        for player in players.values():
+            assert player.config.use_neural_net is False
+            assert getattr(player, "neural_net", None) is None
+            # Minimax: neither its evaluation nor its move ordering network.
+            assert not getattr(player, "_pending_nnue_init", False)
+            assert not getattr(player, "_pending_policy_init", False)
+    assert levels == {1, 2, 4, 5}
 
 
 @pytest.mark.parametrize("seats", [2, 3, 4])

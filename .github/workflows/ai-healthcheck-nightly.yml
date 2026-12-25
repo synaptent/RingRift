@@ -37,6 +37,14 @@ jobs:
             --max-moves 250 \
             --fail-on-anomaly
 
+      - name: Say what was covered
+        if: always()
+        run: |
+          {
+            echo "## AI Self-Play Healthcheck"
+            echo "Neural networks are NOT covered: the trained files are not in the repository, so every player runs without one."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload AI healthcheck nightly summary
         if: always()
         uses: actions/upload-artifact@v7

@@ -1286,9 +1286,10 @@ def _build_mixed_ai_pool(
         # CI replays must run without private checkpoints. The regular
         # light band can select neural levels even on the first game.
         difficulty_choices = [1, 2]
-    elif difficulty_band == "light":
+    elif difficulty_band in ("light", "light-no-network"):
         # Lighter band for memory-/time-conscious soaks: Random,
-        # Heuristic, and (for square8 only) low-depth Minimax.
+        # Heuristic, and (for square8 only) low-depth Minimax and Descent.
+        # "light-no-network" has the same players, with networks switched off.
         #
         # Note: square19/hex move generation is expensive enough that even
         # shallow Minimax can dominate runtime. For those boards, keep the
@@ -1327,7 +1328,7 @@ def _build_mixed_ai_pool(
         # Neural tiers (D4+ / D6+ / Descent) should use a compatible default NN
         # checkpoint when available. If none exists for this board, disable NN
         # to avoid crashes during lazy NeuralNetAI initialization.
-        use_neural_net = bool(profile.get("use_neural_net", False))
+        use_neural_net = bool(profile.get("use_neural_net", False)) and difficulty_band != "light-no-network"
         if use_neural_net:
             best_model_id = _resolve_default_nn_model_id(
                 board_type,
@@ -1363,6 +1364,9 @@ def _build_mixed_ai_pool(
             nn_model_id=nn_model_id,
             heuristic_eval_mode=heuristic_eval_mode,
             use_neural_net=use_neural_net,
+            # Minimax has a second network, for the order of moves, that
+            # use_neural_net does not switch off.
+            use_policy_ordering=False if difficulty_band == "light-no-network" else None,
             allow_fresh_weights=False,
             weight_noise=weight_noise,
         )
@@ -2992,10 +2996,11 @@ def run_ai_healthcheck_profile(
     board_names = ["square8", "square19", "hexagonal"]
 
     # Single mixed-engine 2p pairing using the "light" difficulty band
-    # (Random/Heuristic/low-depth Minimax) to keep runtime bounded while still
-    # exercising realistic AI move generation.
+    # (Random/Heuristic/low-depth Minimax/Descent) to keep runtime bounded while
+    # still exercising realistic AI move generation. The trained networks are not
+    # in the repository, so the players say openly that they use none.
     engine_mode = "mixed"
-    difficulty_band = "light"
+    difficulty_band = "light-no-network"
     num_players = 2
 
     games_per_config_env = os.getenv("RINGRIFT_AI_HEALTHCHECK_GAMES")
@@ -3043,6 +3048,14 @@ def run_ai_healthcheck_profile(
         records=all_records,
         invariant_samples=all_samples,
     )
+
+    health_summary["neural_networks"] = {
+        "covered": False,
+        "note": (
+            "NOT COVERED: every player here runs with its network switched off, "
+            "so this check says nothing about loading or using a trained network."
+        ),
+    }
 
     # Attach resolved health-check configuration for downstream inspection.
     health_summary.setdefault(
@@ -3890,7 +3903,8 @@ def main() -> None:  # pragma: no cover - CLI entrypoint
             "AI self-play healthcheck starting with profile 'ai-healthcheck'. "
             "This profile runs a bounded mixed-engine self-play job across "
             "square8, square19, and hexagonal boards and aggregates invariant "
-            "violations by INV-* id.",
+            "violations by INV-* id. Neural networks are not covered: every "
+            "player runs without one.",
         )
 
         records, summary = run_ai_healthcheck_profile(args)
