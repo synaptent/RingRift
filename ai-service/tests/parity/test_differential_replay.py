@@ -309,6 +309,9 @@ class TestDifferentialReplay:
         # Build Python and TS step sequences.
         py_steps = get_recorded_game_steps(str(db_path), game_id)
         assert py_steps, "Golden game should have at least one recorded step"
+        assert all(step.phase_after for step in py_steps), (
+            "The golden game was stored without its history entries, so there is nothing to compare"
+        )
 
         ts_steps = run_ts_replay(str(db_path), game_id)
         if ts_steps is None:

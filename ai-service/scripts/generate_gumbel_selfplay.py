@@ -747,7 +747,7 @@ def save_game_to_db(
     }
 
     # Use incremental recording to properly store move_probs and search_stats.
-    # The position before and after every move would take 30 times the space, and nothing reads it.
+    # The position before and after every move would take 30 times the space, and no program needs it.
     with GameRecorder(db, result.initial_state, result.game_id, store_history_entries=False) as recorder:
         state = result.initial_state
         for idx, move_data in enumerate(result.moves):
