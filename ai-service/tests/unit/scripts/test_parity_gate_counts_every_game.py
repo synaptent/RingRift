@@ -135,7 +135,7 @@ def test_without_npx_nothing_passes(monkeypatch, tmp_path, make_db):
 
 
 @pytest.mark.parametrize(("change", "reason"), [
-    ("DELETE FROM game_moves WHERE game_id = 'two'", "no moves are stored"),
+    ("DELETE FROM game_moves WHERE game_id = 'two'", "none are stored"),
     ("UPDATE game_moves SET move_json = 'x' WHERE game_id = 'two' AND move_number = 3", ""),
 ])
 def test_a_game_that_lost_its_moves_is_not_compared(tmp_path, make_db, typescript, change, reason):
