@@ -3346,7 +3346,7 @@ class JobManager(EventSubscriptionMixin):
 
             _stdout, stderr = await asyncio.wait_for(
                 proc.communicate(),
-                timeout=600  # 10 minutes max
+                timeout=4 * 3600  # The replay check takes up to half an hour per 1,000 games
             )
 
             # December 28, 2025: Unregister process after completion

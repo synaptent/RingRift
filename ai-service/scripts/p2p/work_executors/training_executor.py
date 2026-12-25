@@ -527,7 +527,8 @@ async def _try_local_jsonl_export(
             cwd=str(ai_service_root),
             env={**__import__("os").environ, "PYTHONPATH": str(ai_service_root)},
         )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=600)
+        # The replay check takes up to half an hour per 1,000 games
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=4 * 3600)
         if proc.returncode == 0 and _finalize_atomic_output_path(
             temp_output_path,
             final_output_path,

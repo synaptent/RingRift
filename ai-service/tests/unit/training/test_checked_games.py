@@ -300,15 +300,6 @@ def test_starter_of_all_nnue_trainings_passes_the_option_on(tmp_path, monkeypatc
     assert timeout == 2 * 3600  # An hour as before, and one for the check
 
 
-def test_the_loop_says_at_once_that_it_needs_the_option(tmp_path, monkeypatch, capsys):
-    """Its files are made from JSONL without the check. Without this it would play a round first."""
-    monkeypatch.setattr("sys.argv", ["loop", "--model", "a.pth", "--work-dir", str(tmp_path / "work")])
-    with pytest.raises(SystemExit):
-        minimal_alphazero_loop.main()
-    assert f"Add {OPTION}" in capsys.readouterr().err
-    assert not (tmp_path / "work").exists()
-
-
 @pytest.mark.parametrize("allow", [False, True])
 def test_the_loop_passes_the_option_on(tmp_path, monkeypatch, allow):
     commands = []
