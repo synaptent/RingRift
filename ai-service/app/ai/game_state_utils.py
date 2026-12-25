@@ -14,6 +14,7 @@ from typing import Any
 from app.models import BoardType, GameState
 from app.rules.core import (
     get_rings_per_player,
+    get_territory_victory_minimum,
     get_territory_victory_threshold,
     get_victory_threshold,
 )
@@ -100,17 +101,60 @@ def _get_player_counts(state: Any, player_number: int) -> tuple[int, int]:
     return 0, 0
 
 
+def _multiplayer_territory(
+    state: Any,
+    player_number: int,
+    player_numbers: list[int],
+    board_type: BoardType | None,
+    threshold: int,
+) -> tuple[int, int]:
+    """Spaces a player holds and needs for a Territory win with 3 or 4 players (RR-CANON-R062-v2).
+
+    The victory check asks for both: the minimum for this number of players, and
+    more than all opponents together. The opponents' spaces are taken as they are
+    now. Spaces are counted on the board, as the victory check does: the search's
+    ``MutableGameState.make_move`` doesn't add every collapsed space to
+    ``territory_spaces``. Only a state without a board is measured by that field.
+    The minimum is found as in ``core.get_state_territory_victory_minimum``;
+    ``threshold`` is the older goal of half the board.
+    """
+    minimum = getattr(
+        state,
+        "territory_victory_minimum",
+        getattr(state, "_territory_victory_minimum", None),
+    )
+    if not _is_positive_int(minimum):
+        minimum = threshold
+        if board_type is not None:
+            minimum = min(threshold, get_territory_victory_minimum(board_type, len(player_numbers)))
+    collapsed = getattr(state, "collapsed_spaces", None)  # MutableGameState
+    if collapsed is None:
+        collapsed = getattr(getattr(state, "board", None), "collapsed_spaces", None)
+    if collapsed is None:
+        held = _get_player_counts(state, player_number)[1]
+        opponents = sum(_get_player_counts(state, pid)[1] for pid in player_numbers if pid != player_number)
+    else:
+        held = sum(owner == player_number for owner in collapsed.values())
+        opponents = len(collapsed) - held
+    return held, max(minimum, opponents + 1)
+
+
 def victory_progress_for_player(state: Any, player_number: int) -> float:
     """Estimate how close a player is to winning by any canonical path.
 
     We treat "victory progress" as the maximum of:
       - ring-elimination progress (eliminated_rings / victory_threshold)
-      - territory-control progress (territory_spaces / territory_victory_threshold)
+      - territory-control progress (spaces held / spaces needed to win; with 3 or 4
+        players see _multiplayer_territory)
       - LPS proximity (exclusive-action streak nearing 3 consecutive rounds)
 
     This is used for Paranoid-style multi-player reductions to pick the
     "most dangerous opponent" without privileging any single victory type.
     """
+    return _victory_progress(state, player_number)
+
+
+def _victory_progress(state: Any, player_number: int, *, half_board_goal: bool = False) -> float:
     eliminated, territory = _get_player_counts(state, player_number)
 
     rules_options = getattr(
@@ -152,6 +196,11 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
             territory_threshold = get_territory_victory_threshold(board_type)
         else:
             territory_threshold = 1
+
+    if num_players > 2 and not half_board_goal:
+        territory, territory_threshold = _multiplayer_territory(
+            state, player_number, player_numbers, board_type, territory_threshold
+        )
 
     elim_progress = float(eliminated) / float(victory_threshold)
     terr_progress = float(territory) / float(territory_threshold)
@@ -244,13 +293,31 @@ def select_threat_opponent(
     For 3p/4p Paranoid reductions we treat the leading opponent (by
     victory_progress_for_player) as the primary adversary.
     """
+    return _select_threat(state, perspective_player_number, half_board_goal=False)
+
+
+def select_threat_opponent_half_board_goal(
+    state: Any,
+    perspective_player_number: int,
+) -> int | None:
+    """The choice that existing 3p/4p networks were trained with. Keep it as it is.
+
+    It measures Territory by half the board and by the players' ``territory_spaces``,
+    so it can miss an opponent who is about to win. Only the encoders use it, because
+    another choice would change the inputs of those networks. Everything else uses
+    ``select_threat_opponent``.
+    """
+    return _select_threat(state, perspective_player_number, half_board_goal=True)
+
+
+def _select_threat(state: Any, perspective_player_number: int, *, half_board_goal: bool) -> int | None:
     best_player: int | None = None
     best_progress = -1.0
 
     for pid in _iter_player_numbers(state):
         if pid == perspective_player_number:
             continue
-        progress = victory_progress_for_player(state, pid)
+        progress = _victory_progress(state, pid, half_board_goal=half_board_goal)
         if progress > best_progress:
             best_progress = progress
             best_player = pid

@@ -1,4 +1,5 @@
 import type { LineRewardChoice } from '../../../shared/types/game';
+import { useChoiceRevision } from '../../hooks/useChoiceRevision';
 import { Button } from '../ui/Button';
 
 export interface LineRewardChoicesProps {
@@ -17,13 +18,20 @@ const count = (n: number | undefined) => (n ? `${n} ${n === 1 ? 'space' : 'space
 
 /** The two ways to take a line that is longer than it needs to be. */
 export function LineRewardChoices({ choice, onSelect }: LineRewardChoicesProps) {
+  const revision = useChoiceRevision(choice);
+
   const segments = choice.segments ?? [];
   const whole = segments.find((segment) => segment.isCollapseAll);
   const parts = segments.filter((segment) => !segment.isCollapseAll);
   const wholeCount = count(whole?.positions?.length);
 
   return (
-    <div className="grid w-full gap-2" role="group" aria-label="Ways to take this line">
+    <div
+      key={revision}
+      className="grid w-full gap-2"
+      role="group"
+      aria-label="Ways to take this line"
+    >
       {(whole || !segments.length) && (
         <Button
           variant="outline"

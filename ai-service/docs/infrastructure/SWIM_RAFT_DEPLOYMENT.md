@@ -63,7 +63,8 @@ pip install pysyncobj>=0.3.14
 | ---- | -------- | ------------------------- |
 | 8770 | TCP/HTTP | P2P orchestrator REST API |
 | 7947 | UDP      | SWIM gossip protocol      |
-| 4321 | TCP      | Raft consensus RPC        |
+| 4321 | TCP      | Raft: work queue          |
+| 4322 | TCP      | Raft: job assignments     |
 
 Ensure these ports are accessible between all cluster nodes.
 
@@ -405,7 +406,7 @@ RAFT_VOTERS = [
 
 - [ ] Install dependencies: `pip install swim-p2p>=1.2.0 pysyncobj>=0.3.14`
 - [ ] Open UDP port 7947 between all nodes
-- [ ] Open TCP port 4321 between voter nodes
+- [ ] Open TCP ports 4321 and 4322 between voter nodes
 - [ ] Set environment variables on all nodes
 - [ ] Start with Stage 1 (SWIM hybrid mode)
 - [ ] Monitor for 24+ hours before Stage 2

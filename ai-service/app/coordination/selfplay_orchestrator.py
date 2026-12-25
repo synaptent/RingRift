@@ -1070,7 +1070,7 @@ class SelfplayOrchestrator:
                         timeout=aiohttp.ClientTimeout(total=5)
                     ) as session:
                         async with session.post(
-                            f"{p2p_url}/queue/selfplay", headers=cluster_auth_headers(),
+                            f"{p2p_url}/queue/selfplay", headers=cluster_auth_headers(p2p_url),
                             json={
                                 "config_key": config_key,
                                 "num_games": num_games,

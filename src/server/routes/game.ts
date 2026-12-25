@@ -20,7 +20,11 @@ import {
 } from '../../shared/validation/schemas';
 import { getValidatedQuery, validateQuery, validateParams } from '../middleware/validateRequest';
 import { GameState } from '../../shared/types/game';
-import { getDisplayUsername } from './user';
+import {
+  DELETED_USER_DISPLAY_NAME,
+  getDisplayUsername,
+  withDisplayName,
+} from '../utils/deletedUsers';
 import { config } from '../config';
 import { createDecisionPhaseFixtureGame } from '../game/testFixtures/decisionPhaseFixtures';
 import { getAIServiceClient, type LadderHealthQuery } from '../services/AIServiceClient';
@@ -32,6 +36,7 @@ import {
 import type { WebSocketServer } from '../websocket/server';
 import { assertUserCanViewGame } from './game/accessControl';
 import type { GameRouteContext } from './game/routeContext';
+import { toGameReply } from './game/gameReply';
 import { joinGame } from './game/joinGame';
 import { registerCreateGameRoute } from './game/createGameRoute';
 import { registerLeaveGameRoute } from './game/leaveGameRoute';
@@ -729,7 +734,7 @@ router.get(
       }
 
       return {
-        ...game,
+        ...toGameReply(game),
         ...(resultReason && { resultReason }),
       };
     });
@@ -828,7 +833,9 @@ router.get(
           status: game.status,
           isRated: game.isRated,
           playerCount,
-          players: [game.player1, game.player2, game.player3, game.player4].filter(Boolean),
+          players: [game.player1, game.player2, game.player3, game.player4]
+            .filter(Boolean)
+            .map(withDisplayName),
           createdAt: game.createdAt,
         },
       },
@@ -981,12 +988,17 @@ router.get(
     // The winner carries the same public profile fields as the seated players
     // and nothing else; an unfinished game (or a draw) has no winner.
     const winner = game.winner
-      ? { id: game.winner.id, username: game.winner.username, rating: game.winner.rating }
+      ? withDisplayName({
+          id: game.winner.id,
+          username: game.winner.username,
+          rating: game.winner.rating,
+        })
       : null;
+    const moves = game.moves.map((move) => ({ ...move, player: withDisplayName(move.player) }));
 
     res.json({
       success: true,
-      data: { game: { ...game, winner } },
+      data: { game: { ...toGameReply(game), winner, moves } },
     });
   })
 );
@@ -1357,7 +1369,9 @@ router.get(
 
     res.json({
       success: true,
-      data: { moves },
+      data: {
+        moves: moves.map((move) => ({ ...move, player: withDisplayName(move.player) })),
+      },
     });
   })
 );
@@ -1749,23 +1763,54 @@ router.get(
       },
     });
 
+    const historyConflict = () =>
+      createError(
+        'Game history is inconsistent. Reload the game to try again.',
+        409,
+        'HISTORY_CONFLICT'
+      );
     try {
       await verifyHostedHistory(game, moves);
     } catch (error) {
-      if (error instanceof HostedHistoryConflict)
-        throw createError(
-          'Game history is inconsistent. Reload the game to try again.',
-          409,
-          'HISTORY_CONFLICT'
-        );
+      if (error instanceof HostedHistoryConflict) throw historyConflict();
       throw error;
     }
 
-    // Format response according to the API specification
-    // Player names are transformed to show "Deleted Player" for anonymized users
+    // An import can store the uploader's account on moves by several seats.
+    // Keep the original id, but avoid crediting that account for someone else's turn.
+    const seats = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].slice(
+      0,
+      game.maxPlayers
+    );
+    let swapped = false;
     const formattedMoves = moves.map((move) => {
-      const moveData = move.moveData as Prisma.JsonObject | null;
-      const rawAutoResolved = moveData?.decisionAutoResolved as Prisma.JsonObject | undefined;
+      // Older saves can contain JSON text. Use the same object shape for
+      // replay and the badge, after verifying the original rows.
+      let moveData: Record<string, unknown>;
+      try {
+        moveData = readGameSnapshot(move.moveData);
+      } catch {
+        throw historyConflict();
+      }
+
+      const seat = moveData.player;
+      let playerName = getDisplayUsername(move.player?.username);
+      if (
+        playerName !== DELETED_USER_DISPLAY_NAME &&
+        typeof seat === 'number' &&
+        Number.isInteger(seat) &&
+        seat >= 1 &&
+        seat <= seats.length &&
+        move.playerId &&
+        seats.includes(move.playerId) &&
+        seats[swapped ? 2 - seat : seat - 1] !== move.playerId
+      ) {
+        playerName = `Player ${seat}`;
+      }
+      // The swap itself belongs to the original seat. Only subsequent moves change sides.
+      if (game.maxPlayers === 2 && moveData.type === 'swap_sides') swapped = true;
+
+      const rawAutoResolved = moveData.decisionAutoResolved as Prisma.JsonObject | undefined;
 
       // Project any persisted decisionAutoResolved metadata into a compact
       // autoResolved badge payload for the history API. This intentionally
@@ -1782,9 +1827,9 @@ router.get(
       return {
         moveNumber: move.moveNumber,
         playerId: move.playerId,
-        playerName: getDisplayUsername(move.player?.username),
+        playerName,
         moveType: move.moveType,
-        moveData: moveData || {},
+        moveData,
         timestamp: move.timestamp.toISOString(),
         ...(autoResolved && { autoResolved }),
       };
@@ -2179,7 +2224,7 @@ router.get(
 
     res.json({
       success: true,
-      data: { games },
+      data: { games: games.map(toGameReply) },
     });
   })
 );

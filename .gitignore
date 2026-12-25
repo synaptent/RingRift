@@ -396,7 +396,6 @@ ai-service/app/distributed/README_cluster_monitor.md
 ai-service/data/.manifest_cache.json
 ai-service/config/robust_cmaes_extended.json
 ai-service/scripts/analyze_cluster_games.py
-ai-service/scripts/dashboard_server.py
 ai-service/scripts/deploy_keepalive.py
 ai-service/archive/deprecated_scripts/cluster_monitor_daemon.py
 ai-service/scripts/deploy_persona_tournament.py

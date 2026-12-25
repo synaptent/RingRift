@@ -254,7 +254,7 @@ describe('auditLogger', () => {
         req: { ip: '10.0.0.1', method: 'GET', path: '/x' },
       });
       expect(infoSpy.mock.calls[0]).toEqual([
-        { ...base, ip: '10.0.0.1', method: 'POST', path: '/api/x?y=1' },
+        { ...base, ip: '10.0.0.1', method: 'POST', path: '/api/x' },
       ]);
       expect(infoSpy.mock.calls[1]).toEqual([
         { ...base, ip: '10.0.0.1', method: 'GET', path: '/x' },

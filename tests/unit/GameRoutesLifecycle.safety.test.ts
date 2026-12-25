@@ -1,5 +1,6 @@
-import express, { Express, NextFunction, Request, Response } from 'express';
+import express, { ErrorRequestHandler, Express, NextFunction, Request, Response } from 'express';
 import request from 'supertest';
+import { errorHandler } from '../../src/server/middleware/errorHandler';
 import { registerCreateGameRoute } from '../../src/server/routes/game/createGameRoute';
 import { registerLeaveGameRoute } from '../../src/server/routes/game/leaveGameRoute';
 import { registerUserGamesRoute } from '../../src/server/routes/game/userGamesRoute';
@@ -53,9 +54,13 @@ jest.mock('../../src/server/utils/logger', () => ({
     warn: jest.fn(),
     error: jest.fn(),
   },
+  withRequestContext: jest.fn(),
 }));
 
-function buildApp(wsServer: Partial<WebSocketServer> | null = null): Express {
+function buildApp(
+  wsServer: Partial<WebSocketServer> | null = null,
+  onError?: ErrorRequestHandler
+): Express {
   const app = express();
   app.use(express.json());
   app.use((req: Request, _res: Response, next: NextFunction) => {
@@ -75,6 +80,7 @@ function buildApp(wsServer: Partial<WebSocketServer> | null = null): Express {
   registerLeaveGameRoute(router, context);
   registerUserGamesRoute(router);
   app.use('/api/games', router);
+  if (onError) app.use(onError);
 
   app.use(
     (
@@ -111,6 +117,19 @@ describe('Game lifecycle routes safety regressions', () => {
   });
 
   describe('POST /api/games (createGameRoute)', () => {
+    it('answers 400 when asked for an AI type that cannot be played', async () => {
+      const res = await request(buildApp(null, errorHandler))
+        .post('/api/games')
+        .send({
+          ...validCreatePayload,
+          aiOpponents: { count: 1, difficulty: [5], aiType: 'ig_gmo' },
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.message).toContain('ig_gmo is not available');
+      expect(mockGameCreate).not.toHaveBeenCalled();
+    });
+
     it('retries prisma.game.create on P2002 inviteCode race collision instead of failing 500', async () => {
       const p2002 = Object.assign(new Error('Unique constraint failed'), {
         code: 'P2002',

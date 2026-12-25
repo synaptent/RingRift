@@ -346,6 +346,47 @@ export async function getReadinessStatus(
   };
 }
 
+const DEPENDENCY_LABELS: Record<ServiceName, string> = {
+  database: 'Database',
+  redis: 'Redis',
+  aiService: 'AI service',
+};
+
+const lastLoggedReasons = new Map<ServiceName, string>();
+
+/**
+ * The readiness answer for the HTTP probes. In production it names the failing
+ * dependency and its status; the full reason goes to the server log, once for each
+ * new reason, so that frequent probes don't repeat it. Elsewhere it is unchanged.
+ */
+export function toProbeResponse(response: HealthCheckResponse): HealthCheckResponse {
+  if (!config.isProduction || !response.checks) {
+    return response;
+  }
+  const checks: NonNullable<HealthCheckResponse['checks']> = {};
+  for (const name of Object.keys(response.checks) as ServiceName[]) {
+    const check = response.checks[name];
+    if (!check) continue;
+    const { error: reason, ...rest } = check;
+    if (reason === undefined) {
+      lastLoggedReasons.delete(name);
+      checks[name] = rest;
+      continue;
+    }
+    if (lastLoggedReasons.get(name) !== reason) {
+      lastLoggedReasons.set(name, reason);
+      logger.warn('Dependency check failed', {
+        event: 'health_check_dependency_failed',
+        service: name,
+        status: check.status,
+        error: reason,
+      });
+    }
+    checks[name] = { ...rest, error: `${DEPENDENCY_LABELS[name]} health check failed` };
+  }
+  return { ...response, checks };
+}
+
 /**
  * Check if the service is ready to serve traffic (for HTTP response code).
  * Returns true if status is 'healthy' or 'degraded' (can still serve with degraded dependencies).

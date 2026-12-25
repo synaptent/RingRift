@@ -63,19 +63,20 @@ def evaluate_stack_control_light(
     score = (my_count - opp_count_avg) * weight_stack_control
 
     # Penalties for having too few stacks - SYMMETRIC
+    # The weights are positive, as in every weight set, so they are subtracted.
     # Compute my penalty
     my_penalty = 0.0
     if my_count == 0:
-        my_penalty = weight_no_stacks_penalty
+        my_penalty = -weight_no_stacks_penalty
     elif my_count == 1:
-        my_penalty = weight_single_stack_penalty
+        my_penalty = -weight_single_stack_penalty
 
     # Compute opponent penalty (averaged)
     opp_penalty = 0.0
     if opp_count_avg < 0.5:  # Effectively 0 stacks
-        opp_penalty = weight_no_stacks_penalty
+        opp_penalty = -weight_no_stacks_penalty
     elif opp_count_avg < 1.5:  # Effectively 1 stack
-        opp_penalty = weight_single_stack_penalty
+        opp_penalty = -weight_single_stack_penalty
 
     # Symmetric penalty: my_penalty - opp_penalty
     score += my_penalty - opp_penalty
@@ -331,8 +332,8 @@ def evaluate_position_light(
     score += evaluate_stack_control_light(
         state, player_number,
         weights.get('WEIGHT_STACK_CONTROL', 10.0),
-        weights.get('WEIGHT_NO_STACKS_PENALTY', -50.0),
-        weights.get('WEIGHT_SINGLE_STACK_PENALTY', -10.0),
+        weights.get('WEIGHT_NO_STACKS_PENALTY', 50.0),
+        weights.get('WEIGHT_SINGLE_STACK_PENALTY', 10.0),
         weights.get('WEIGHT_STACK_DIVERSITY_BONUS', 5.0),
     )
 

@@ -598,7 +598,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
     });
 
     expect(mockSandboxValue.setBackendSandboxError).toHaveBeenCalledWith(
-      'Backend sandbox game could not be created; falling back to local-only board only.'
+      'Started local practice. Check your games in the lobby. An online game may also have started with its clock running.'
     );
 
     expect(mockMaybeRunSandboxAiIfNeeded).toHaveBeenCalled();

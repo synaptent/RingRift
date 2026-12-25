@@ -756,6 +756,106 @@ class TestGPUParallelWeights:
 
         with np.load(out, allow_pickle=False) as data:
             assert str(data["generator"]) == "gpu_parallel"
-            assert int(data["generator_version"]) == 2
+            assert int(data["generator_version"]) == 3
         (warning,) = [x for x in capsys.readouterr().out.splitlines() if x.startswith("WARNING")]
         assert all(name in warning for name in GPU_TUNABLE_WEIGHTS)
+
+
+class TestGPUParallelSavesWholeGames:
+    """The saved positions and moves must be those of the simulated games."""
+
+    @staticmethod
+    def _generate(out_path: Path, board_type: BoardType, num_players: int, num_games: int = 3) -> list:
+        """Write a file from real simulated games. Return the positions it was made from."""
+        positions = []
+
+        def extract(state):
+            positions.append(state)
+            return np.zeros((1, 9, 9), dtype=np.float32), np.zeros((4,), dtype=np.float32)
+
+        fake_nn = MagicMock()
+        fake_nn._extract_features.side_effect = extract
+        with (
+            patch("app.ai.neural_net.NeuralNetAI", return_value=fake_nn),
+            patch(
+                "app.training.generate_data.augment_data",
+                side_effect=lambda f, g, pi, pv, *a, **kw: [(f, g, pi, pv)],
+            ),
+            patch("app.training.generate_data.check_disk_space", return_value=True),
+        ):
+            generate_dataset_gpu_parallel(
+                num_games=num_games,
+                output_file=str(out_path),
+                board_type=board_type,
+                seed=11,
+                num_players=num_players,
+                history_length=0,
+                gpu_batch_size=num_games,
+            )
+        return positions
+
+    @pytest.mark.parametrize(
+        ("board_type", "num_players"),
+        [(BoardType.SQUARE8, 2), (BoardType.SQUARE8, 4), (BoardType.HEX8, 2), (BoardType.HEX8, 3)],
+    )
+    def test_every_decision_is_saved_with_a_legal_move(
+        self, tmp_path: Path, board_type: BoardType, num_players: int
+    ) -> None:
+        from app.ai.neural_net import encode_move_for_board
+        from app.game_engine import GameEngine
+
+        out = tmp_path / "games.npz"
+        positions = self._generate(out, board_type, num_players)
+
+        with np.load(out, allow_pickle=True) as data:
+            indices, values = data["policy_indices"], data["values"]
+        starts = [i for i, state in enumerate(positions) if not state.board.stacks and not state.move_history]
+        assert len(starts) == 3, "one opening position for each game"
+        assert len(positions) == len(indices) == len(values) > 3 * 20
+        assert np.all(values != 0), "every game has a winner"
+        for state, saved in zip(positions, indices, strict=True):
+            legal = {
+                encode_move_for_board(move, state.board)
+                for move in GameEngine.get_valid_moves(state, state.current_player)
+            }
+            assert len(saved) == 1
+            assert saved[0] in legal
+
+        # The winner's positions get positive values, all others negative ones
+        for start, end in zip(starts, [*starts[1:], len(positions)], strict=True):
+            signs = {}
+            for state, value in zip(positions[start:end], values[start:end], strict=True):
+                signs.setdefault(state.current_player, set()).add(value > 0)
+            assert sorted(sign for (sign,) in signs.values()) == [False] * (num_players - 1) + [True]
+
+    def test_a_game_that_does_not_replay_is_left_out_whole(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from app.ai import gpu_canonical_export
+
+        convert = gpu_canonical_export.convert_gpu_history_to_canonical
+
+        def lose_a_move(state, game, board):
+            records = convert(state, game, board)
+            return records[:10] + records[11:] if game == 1 else records
+
+        whole = self._generate(tmp_path / "whole.npz", BoardType.SQUARE8, 2)
+        with patch.object(gpu_canonical_export, "convert_gpu_history_to_canonical", lose_a_move):
+            fewer = self._generate(tmp_path / "fewer.npz", BoardType.SQUARE8, 2)
+
+        assert "WARNING: 1 of 3 games left out" in capsys.readouterr().out
+        starts = [i for i, state in enumerate(whole) if not state.board.stacks and not state.move_history]
+        assert len(fewer) == len(whole) - (starts[2] - starts[1])
+
+    def test_no_file_is_written_when_no_game_replays(self, tmp_path: Path) -> None:
+        from app.ai import gpu_canonical_export
+
+        out = tmp_path / "games.npz"
+        out.write_bytes(b"an earlier file")
+        with (
+            patch.object(gpu_canonical_export, "convert_gpu_history_to_canonical", lambda *args: []),
+            pytest.raises(RuntimeError, match="None of the 2 simulated games"),
+        ):
+            self._generate(out, BoardType.SQUARE8, 2, num_games=2)
+
+        assert out.read_bytes() == b"an earlier file"

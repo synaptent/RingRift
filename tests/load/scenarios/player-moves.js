@@ -186,6 +186,9 @@ const MOVE_HTTP_ENDPOINT_ENABLED = (() => {
  let myGamePollCount = 0;
 
 export function setup() {
+  // k6 writes nothing for a counter that stays untouched. Report a zero, so that
+  // the SLO checks can tell "none happened" from "not measured".
+  for (const counter of [trueErrors, contractFailures, idLifecycleMismatches]) counter.add(0);
   console.log('Starting player move submission load test');
   console.log('Focus: Move processing latency and turn throughput');
 

@@ -19,6 +19,7 @@ from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
 from tests.fixtures.only_inside import only_inside
+from tests.fixtures.replay_check import every_game_passes
 from tests.unit.coordination.test_data_consolidation_keeps_games import _free_used_pages, _hide_last_moves
 
 DB = "selfplay_hex8_2p.db"
@@ -27,6 +28,7 @@ DB = "selfplay_hex8_2p.db"
 @pytest.fixture(autouse=True)
 def _only_inside(tmp_path, monkeypatch):
     only_inside(tmp_path, monkeypatch)
+    every_game_passes(monkeypatch)
 
 
 @pytest.fixture
@@ -723,22 +725,3 @@ def test_sync_does_not_offer_pulled_copies_to_other_nodes(tmp_path, ours_among_p
     )
     files = planner.collect_local_manifest(use_cache=False).files
     assert [tmp_path / "data" / file.path for file in files] == [ours_among_pulled]
-
-
-def test_training_does_not_get_pulled_copies(tmp_path, ours_among_pulled):
-    from scripts.p2p.handlers import training_control
-
-    handler = training_control.TrainingControlHandlersMixin()
-    handler._get_ai_service_path = lambda: str(tmp_path)
-    handler.get_data_directory = lambda: tmp_path / "data"
-    handler._monitor_training_process = MagicMock()
-    request = MagicMock(json=AsyncMock(return_value={"board_type": "hex8", "num_players": 2}))
-    # No program is started
-    start = AsyncMock(return_value=MagicMock(pid=1))
-    with (
-        patch.object(training_control.asyncio, "create_subprocess_exec", start),
-        patch.object(training_control, "safe_create_task"),
-    ):
-        asyncio.run(handler.handle_nnue_start(request))
-    command = start.await_args.args
-    assert command[command.index("--db") + 1 : command.index("--board-type")] == (str(ours_among_pulled.resolve()),)

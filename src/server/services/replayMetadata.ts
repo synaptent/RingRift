@@ -1,6 +1,8 @@
+import type { Prisma } from '@prisma/client';
 import { readFinalScore, matchesFinalScore } from '../../shared/engine/finalScore';
 import type { PlayerRecordInfo } from '../../shared/types/gameRecord';
 import type { GameResult, RulesOptions } from '../../shared/types/game';
+import { DELETED_USER_DISPLAY_NAME } from '../utils/deletedUsers';
 
 export function readGameSnapshot(data: unknown): Record<string, unknown> {
   if (data == null) return {};
@@ -8,6 +10,63 @@ export function readGameSnapshot(data: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error('Invalid saved game snapshot');
   return value;
+}
+
+type SeatId = 'player1Id' | 'player2Id' | 'player3Id' | 'player4Id';
+type SeatedGame = Partial<Record<SeatId, string | null>> & {
+  status?: string;
+  maxPlayers?: number;
+  gameState?: unknown;
+  finalState?: unknown;
+};
+
+/**
+ * The people in a finished game whose accounts were removed for good, by seat. The
+ * database has emptied their seats, but the saved game still says who sat there.
+ * An empty seat without such a person belongs to a computer player.
+ */
+export function removedPlayers(game: SeatedGame): Map<number, { id: string; username: string }> {
+  const removed = new Map<number, { id: string; username: string }>();
+  if (!['completed', 'abandoned', 'finished'].includes(game.status ?? '')) return removed;
+  const ids = [game.player1Id, game.player2Id, game.player3Id, game.player4Id];
+  const seats = ids.slice(0, game.maxPlayers);
+  if (seats.every(Boolean)) return removed;
+
+  const saved =
+    readGameSnapshot(game.finalState).players ?? readGameSnapshot(game.gameState).players;
+  if (!Array.isArray(saved)) return removed;
+  type SavedPlayer = { id?: unknown; type?: unknown; playerNumber?: number } | null;
+  for (const player of saved as SavedPlayer[]) {
+    // After a swap with a computer player, a person has that player's old number.
+    // That person's account still has a seat.
+    if (player?.type !== 'human' || typeof player.id !== 'string' || ids.includes(player.id))
+      continue;
+    const seat = player.playerNumber;
+    if (seat && seats[seat - 1] === null)
+      removed.set(seat, { id: player.id, username: DELETED_USER_DISPLAY_NAME });
+  }
+  return removed;
+}
+
+/**
+ * A saved game in which this person is called "Deleted Player", in the form it was
+ * saved in: an object, or the text of one. Undefined if there is nothing to change.
+ */
+export function withoutPlayerName(
+  saved: unknown,
+  userId: string
+): string | Prisma.InputJsonObject | undefined {
+  const state = readGameSnapshot(saved);
+  if (!Array.isArray(state.players)) return undefined;
+  let changed = false;
+  const players = (state.players as ({ id?: unknown; username?: unknown } | null)[]).map((p) => {
+    if (p?.id !== userId || p.username === DELETED_USER_DISPLAY_NAME) return p;
+    changed = true;
+    return { ...p, username: DELETED_USER_DISPLAY_NAME };
+  });
+  if (!changed) return undefined;
+  const result = { ...state, players };
+  return typeof saved === 'string' ? JSON.stringify(result) : (result as Prisma.InputJsonObject);
 }
 
 /** Project only the public replay inputs, never the internal session snapshot. */

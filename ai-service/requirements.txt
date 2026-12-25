@@ -1,3 +1,4 @@
+# Needs Python 3.11 or newer: several packages below can't be installed on older versions.
 # What the AI service needs to run. The Docker images and the web server install this file.
 # Test and check tools go in requirements-dev.txt.
 # NOTE: This file is kept in sync with the narrative/status document
@@ -20,10 +21,6 @@ redis==7.4.1
 httpx==0.29.0
 prometheus_client==0.27.0
 sdnotify==0.3.2  # Systemd watchdog notifications for P2P orchestrator
-
-# Dashboard server
-flask==3.1.3
-flask-cors==6.0.5
 
 # Core ML/Data Science libraries (Latest versions with numpy 2.x)
 numpy==2.2.6

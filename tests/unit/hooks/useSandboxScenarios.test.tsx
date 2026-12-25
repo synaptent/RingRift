@@ -106,6 +106,29 @@ describe('useSandboxScenarios', () => {
   });
 
   describe('setters', () => {
+    it.each([0, 2])('leaves review if move %i cannot be reconstructed', (index) => {
+      const { result } = renderHook(() =>
+        useSandboxScenarios({ initSandboxWithScenario: mockInitSandboxWithScenario })
+      );
+
+      act(() => {
+        result.current.setHistoryViewIndex(index);
+        result.current.setIsViewingHistory(true);
+      });
+      expect(result.current.isViewingHistory).toBe(true);
+      expect(result.current.historyViewIndex).toBe(index);
+
+      // The host reports a failed lookup and falls back to the current board.
+      act(() => result.current.setHasHistorySnapshots(false));
+      expect(result.current.hasHistorySnapshots).toBe(false);
+      expect(result.current.isViewingHistory).toBe(false);
+
+      act(() => result.current.setHasHistorySnapshots(true));
+      expect(result.current.isViewingHistory).toBe(false);
+      act(() => result.current.setIsViewingHistory(true));
+      expect(result.current.isViewingHistory).toBe(true);
+    });
+
     it('setShowScenarioPicker updates state', () => {
       const { result } = renderHook(() =>
         useSandboxScenarios({

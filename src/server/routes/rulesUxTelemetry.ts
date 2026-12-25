@@ -4,6 +4,7 @@ import { asyncHandler, createError } from '../middleware/errorHandler';
 import { telemetryRateLimiter } from '../middleware/rateLimiter';
 import { getMetricsService } from '../services/MetricsService';
 import { isRulesUxEventType, type RulesUxEventPayload } from '../../shared/telemetry/rulesUxEvents';
+import { BOARD_CONFIGS, type BoardType } from '../../shared/types/game';
 
 const router = Router();
 
@@ -125,7 +126,8 @@ function coerceRulesUxEventPayload(raw: unknown): RulesUxEventPayload {
     throw createError('Invalid rules UX telemetry type', 400, 'INVALID_RULES_UX_EVENT_TYPE');
   }
 
-  if (typeof boardType !== 'string' || boardType.trim().length === 0) {
+  const trimmedBoardType = typeof boardType === 'string' ? boardType.trim() : '';
+  if (!Object.prototype.hasOwnProperty.call(BOARD_CONFIGS, trimmedBoardType)) {
     throw createError(
       'Invalid board type for rules UX telemetry',
       400,
@@ -146,12 +148,9 @@ function coerceRulesUxEventPayload(raw: unknown): RulesUxEventPayload {
     );
   }
 
-  const normalizedBoardType = truncateString(boardType.trim());
   const payload: RulesUxEventPayload = {
     type,
-    // RulesUxEventPayload expects BoardType but we accept any string at runtime
-    // and rely on MetricsService to normalise label values.
-    boardType: normalizedBoardType as unknown as RulesUxEventPayload['boardType'],
+    boardType: trimmedBoardType as BoardType,
     numPlayers,
   };
 

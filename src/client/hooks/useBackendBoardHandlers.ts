@@ -1002,6 +1002,7 @@ export function useBackendBoardHandlers(
                 to: pos,
                 timestamp: Date.now(),
               };
+              openPendingPlacement.current = null;
               submitMove({
                 type: 'place_ring',
                 to: pendingPlaceMove.to,
@@ -1050,6 +1051,9 @@ export function useBackendBoardHandlers(
           const currentCount = counts[0];
           if (counts.length === 1) {
             const chosen = placeMovesAtPos[0];
+            // A direct placement replaces any preview still listening for Enter.
+            openPendingPlacement.current = null;
+            setPendingRingPlacement(null);
             submitMove({
               type: 'place_ring',
               to: chosen.to,
@@ -1610,6 +1614,8 @@ export function useBackendBoardHandlers(
           placeMovesAtPos.find((m) => (m.placementCount ?? 1) === 1) || placeMovesAtPos[0];
         if (!chosen) return;
 
+        openPendingPlacement.current = null;
+        setPendingRingPlacement(null);
         submitMove({
           type: 'place_ring',
           to: chosen.to,
@@ -1656,6 +1662,8 @@ export function useBackendBoardHandlers(
         return;
       }
 
+      openPendingPlacement.current = null;
+      setPendingRingPlacement(null);
       submitMove({
         type: 'place_ring',
         to: chosen.to,

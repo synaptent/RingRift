@@ -125,7 +125,7 @@ async def register_with_p2p(role: str) -> bool:
         req = urllib.request.Request(
             f"{get_local_p2p_url()}/register_service",
             data=data,
-            headers={"Content-Type": "application/json", **cluster_auth_headers()},
+            headers={"Content-Type": "application/json", **cluster_auth_headers(get_local_p2p_url())},
             method="POST",
         )
 

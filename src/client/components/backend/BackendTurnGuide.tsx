@@ -10,6 +10,7 @@ import {
 import type { DecisionAutoResolvedMeta } from '../../../shared/types/websocket';
 import type { HUDViewModel } from '../../adapters/gameViewModels';
 import type { PendingRingPlacement } from '../../hooks/useBackendBoardHandlers';
+import { useChoiceRevision } from '../../hooks/useChoiceRevision';
 import { useTurnHelp, type RulesUxHelpContext } from '../../hooks/useTurnHelp';
 import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
 import { TeachingOverlay } from '../TeachingOverlay';
@@ -64,13 +65,21 @@ export interface BackendTurnGuideProps {
 }
 
 // Mounted once per AI decision. Ordinary socket updates keep the same timer.
-function ComputerProgress({ player }: { player: GameState['players'][number] }) {
+function ComputerProgress({
+  player,
+  gameState,
+}: {
+  player: GameState['players'][number];
+  gameState: GameState;
+}) {
   const [startedAt] = useState(Date.now);
   return (
     <AIThinkTimeProgress
       isAiThinking
       thinkingStartedAt={startedAt}
       aiDifficulty={player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5}
+      boardType={gameState.boardType}
+      playerCount={gameState.players.length}
     />
   );
 }
@@ -120,6 +129,7 @@ export function BackendTurnGuide({
     viewModel.players.find((p) => p.playerNumber === player)?.username ?? `Player ${player}`;
   const isPlaying = mySeat !== undefined;
   const choice = isPlaying ? pendingChoice : null;
+  const revision = useChoiceRevision(choice);
   const canAct = isPlaying && isConnected && !result && (isMyTurn || !!choice);
 
   const guide = ((): TurnGuide => {
@@ -203,6 +213,14 @@ export function BackendTurnGuide({
           ) : canAct && optionalStep ? (
             <Button
               variant="outline"
+              key={JSON.stringify([
+                gameState.id,
+                currentPlayer,
+                phase,
+                moveHistory.length,
+                optionalStep,
+                revision,
+              ])}
               onClick={onDecline}
               data-testid={`backend-skip-${optionalStep}-button`}
             >
@@ -244,6 +262,7 @@ export function BackendTurnGuide({
               gameState.history?.length,
             ].join(':')}
             player={thinkingAI}
+            gameState={gameState}
           />
         )}
         {!result && autoResolved && (

@@ -78,6 +78,7 @@ class BoardArrays:
         "player_territory",
         "position_to_idx",
         "stack_height",
+        "stack_next_owner",
         "stack_owner",
         "territory_owner",
         "victory_rings",
@@ -110,6 +111,8 @@ class BoardArrays:
         # Board state arrays (initialized to 0 = empty/neutral)
         self.stack_owner = np.zeros(self.num_positions, dtype=np.int8)
         self.stack_height = np.zeros(self.num_positions, dtype=np.int8)
+        # Who controls the stack once its top ring is captured (0: nobody, it is gone)
+        self.stack_next_owner = np.zeros(self.num_positions, dtype=np.int8)
         self.marker_owner = np.zeros(self.num_positions, dtype=np.int8)
         self.is_collapsed = np.zeros(self.num_positions, dtype=np.bool_)
         self.territory_owner = np.zeros(self.num_positions, dtype=np.int8)
@@ -253,6 +256,7 @@ class BoardArrays:
                 idx = arrays.position_to_idx[key]
                 arrays.stack_owner[idx] = stack.controlling_player
                 arrays.stack_height[idx] = stack.stack_height
+                arrays.stack_next_owner[idx] = stack.rings[-2] if len(stack.rings) > 1 else 0
 
         # Populate marker data
         for key, marker in state.markers.items():
@@ -307,6 +311,7 @@ class BoardArrays:
         # Copy mutable arrays
         new.stack_owner = self.stack_owner.copy()
         new.stack_height = self.stack_height.copy()
+        new.stack_next_owner = self.stack_next_owner.copy()
         new.marker_owner = self.marker_owner.copy()
         new.is_collapsed = self.is_collapsed.copy()
         new.territory_owner = self.territory_owner.copy()
@@ -336,6 +341,7 @@ class BoardArrays:
         # Reset mutable arrays to zero
         self.stack_owner.fill(0)
         self.stack_height.fill(0)
+        self.stack_next_owner.fill(0)
         self.marker_owner.fill(0)
         self.is_collapsed.fill(False)
         self.territory_owner.fill(0)
@@ -349,6 +355,7 @@ class BoardArrays:
                 idx = self.position_to_idx[key]
                 self.stack_owner[idx] = stack.controlling_player
                 self.stack_height[idx] = stack.stack_height
+                self.stack_next_owner[idx] = stack.rings[-2] if len(stack.rings) > 1 else 0
 
         # Populate marker data
         for key, marker in state.markers.items():
@@ -389,6 +396,7 @@ class BoardArrays:
         """Reset all mutable arrays to zero for reuse from pool."""
         self.stack_owner.fill(0)
         self.stack_height.fill(0)
+        self.stack_next_owner.fill(0)
         self.marker_owner.fill(0)
         self.is_collapsed.fill(False)
         self.territory_owner.fill(0)
@@ -399,7 +407,7 @@ class BoardArrays:
 
 def batch_evaluate_positions(
     base_arrays: BoardArrays,
-    moves: list[tuple[str, str, int, int]],  # (from_key, to_key, player, move_type)
+    moves: list[tuple],  # (from_key, to_key, player, move_type[, capture_target_key])
     player_number: int,
     weights: dict[str, float],
 ) -> np.ndarray:
@@ -410,6 +418,7 @@ def batch_evaluate_positions(
         base_arrays: Base board state as NumPy arrays
         moves: List of (from_key, to_key, player, move_type) tuples
             move_type: 0=place_ring, 1=move_stack, 2=capture
+            A capture has a fifth part, the key of the stack it captures from.
         player_number: Player to evaluate for
         weights: Weight dictionary
 
@@ -429,8 +438,8 @@ def batch_evaluate_positions(
 
     # Extract finite weights
     w_stack = _get_finite_weight(weights, "WEIGHT_STACK_CONTROL", 10.0)
-    w_no_stacks = _get_finite_weight(weights, "WEIGHT_NO_STACKS_PENALTY", -50.0)
-    w_single_stack = _get_finite_weight(weights, "WEIGHT_SINGLE_STACK_PENALTY", -10.0)
+    w_no_stacks = _get_finite_weight(weights, "WEIGHT_NO_STACKS_PENALTY", 50.0)
+    w_single_stack = _get_finite_weight(weights, "WEIGHT_SINGLE_STACK_PENALTY", 10.0)
     w_territory = _get_finite_weight(weights, "WEIGHT_TERRITORY", 15.0)
     w_rings = _get_finite_weight(weights, "WEIGHT_RINGS_IN_HAND", 3.0)
     w_center = _get_finite_weight(weights, "WEIGHT_CENTER_CONTROL", 8.0)
@@ -464,7 +473,7 @@ def batch_evaluate_positions(
     delta_rings_in_hand = np.zeros(num_moves, dtype=np.int32)
 
     # Process each move to compute deltas
-    for i, (from_key, to_key, move_player, move_type) in enumerate(moves):
+    for i, (from_key, to_key, move_player, move_type, *target) in enumerate(moves):
         to_idx = base_arrays.position_to_idx.get(to_key, -1)
         from_idx = base_arrays.position_to_idx.get(from_key, -1) if from_key else -1
 
@@ -545,19 +554,22 @@ def batch_evaluate_positions(
                 else:
                     delta_opp_center[i] += center_delta
 
-            # Capture: mover takes over target stack if present at to_idx
-            target_owner = base_arrays.stack_owner[to_idx]
-            if target_owner > 0 and target_owner != move_player:
-                if is_my_move:
-                    # We capture opponent's stack
-                    delta_opp_stacks[i] -= 1
-                    if base_arrays.center_mask[to_idx]:
-                        delta_opp_center[i] -= 1
-                elif target_owner == player_number:
-                    # Opponent captures our stack
-                    delta_my_stacks[i] -= 1
-                    if base_arrays.center_mask[to_idx]:
-                        delta_my_center[i] -= 1
+            # The target loses its top ring: the ring below takes over, or the stack is gone
+            target_key = target[0] if target else ""
+            target_idx = base_arrays.position_to_idx.get(target_key, -1)
+            if target_idx < 0 or base_arrays.stack_owner[target_idx] == 0:
+                raise ValueError(f"Capture from {from_key!r} has no target stack at {target_key!r}")
+            old_owner = base_arrays.stack_owner[target_idx]
+            new_owner = base_arrays.stack_next_owner[target_idx]
+            if old_owner != new_owner:
+                in_center = bool(base_arrays.center_mask[target_idx])
+                for owner, change in ((old_owner, -1), (new_owner, 1)):
+                    if owner == player_number:
+                        delta_my_stacks[i] += change
+                        delta_my_center[i] += change * in_center
+                    elif owner > 0:
+                        delta_opp_stacks[i] += change
+                        delta_opp_center[i] += change * in_center
 
     # Compute final features
     final_my_stacks = base_my_stacks + delta_my_stacks
@@ -570,8 +582,9 @@ def batch_evaluate_positions(
 
     # Stack control score
     scores += (final_my_stacks - final_opp_stacks) * w_stack
-    scores += np.where(final_my_stacks == 0, w_no_stacks, 0)
-    scores += np.where(final_my_stacks == 1, w_single_stack, 0)
+    # The penalty weights are positive, as in every weight set
+    scores -= np.where(final_my_stacks == 0, w_no_stacks, 0)
+    scores -= np.where(final_my_stacks == 1, w_single_stack, 0)
 
     # Territory score (unchanged by most moves)
     scores += (base_my_territory - base_opp_territory) * w_territory
@@ -613,7 +626,7 @@ def batch_evaluate_positions(
 def prepare_moves_for_batch(
     moves: list,  # List of Move objects
     position_to_idx: dict[str, int],
-) -> list[tuple[str, str, int, int]]:
+) -> list[tuple]:
     """
     Convert Move objects to tuples for batch processing.
 
@@ -622,7 +635,8 @@ def prepare_moves_for_batch(
         position_to_idx: Position key to index mapping
 
     Returns:
-        List of (from_key, to_key, player, move_type) tuples
+        List of (from_key, to_key, player, move_type) tuples. Captures have a
+        fifth part, the key of the stack they capture from.
     """
     result = []
 
@@ -646,7 +660,10 @@ def prepare_moves_for_batch(
             # Skip non-board-changing moves (line processing, etc.)
             move_type = -1
 
-        result.append((from_key, to_key, player, move_type))
+        prepared = (from_key, to_key, player, move_type)
+        if move_type == 2:
+            prepared += (move.capture_target.to_key() if move.capture_target is not None else "",)
+        result.append(prepared)
 
     return result
 

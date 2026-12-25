@@ -14,9 +14,11 @@
  *   node verify-slos.js results/baseline_staging_20251207.json json
  *   node verify-slos.js results/baseline_staging_20251207.json markdown --env production
  * 
+ * An SLO without data is reported as "not measured", never as passed.
+ *
  * Exit codes:
- *   0 - All SLOs passed
- *   1 - One or more SLOs breached
+ *   0 - No SLO breached (some may not have been measured)
+ *   1 - One or more SLOs breached, or nothing was measured
  *   2 - Error (file not found, parse error, etc.)
  */
 
@@ -113,12 +115,13 @@ function extractMetrics(results) {
     game_creation_times: [],
     ai_response_times: [],
     server_processing_times: [],
-    contract_failures: 0,
-    lifecycle_mismatches: 0,
-    stalled_moves: 0,
+    contract_failures: null,
+    lifecycle_mismatches: null,
+    stalled_moves: null,
+    moves_attempted: null,
     ws_connection_successes: 0,
     ws_connection_attempts: 0,
-    concurrent_games_max: 0,
+    concurrent_games_max: null,
     true_errors_total: 0,
     auth_token_expired_total: 0,
     rate_limit_hit_total: 0,
@@ -126,6 +129,7 @@ function extractMetrics(results) {
     has_auth_expired_metric: false,
     has_rate_limit_metric: false
   };
+  let activeGames = 0;
 
   for (const entry of results) {
     // Handle k6 Point metrics
@@ -166,14 +170,18 @@ function extractMetrics(results) {
           metrics.server_processing_times.push(value);
           break;
         case 'contract_failures_total':
-          metrics.contract_failures = Math.max(metrics.contract_failures, value);
+          metrics.contract_failures = (metrics.contract_failures ?? 0) + value;
           break;
         case 'id_lifecycle_mismatches_total':
-          metrics.lifecycle_mismatches = Math.max(metrics.lifecycle_mismatches, value);
+          metrics.lifecycle_mismatches = (metrics.lifecycle_mismatches ?? 0) + value;
           break;
         case 'stalled_moves_total':
         case 'ws_move_stalled_total':
-          metrics.stalled_moves = Math.max(metrics.stalled_moves, value);
+          metrics.stalled_moves = (metrics.stalled_moves ?? 0) + value;
+          break;
+        case 'moves_attempted_total':
+        case 'ws_moves_attempted_total':
+          metrics.moves_attempted = (metrics.moves_attempted ?? 0) + value;
           break;
         case 'true_errors_total':
           metrics.true_errors_total += value;
@@ -189,13 +197,13 @@ function extractMetrics(results) {
           break;
         case 'concurrent_active_games':
         case 'concurrent_games':
-          if (value > metrics.concurrent_games_max) {
-            metrics.concurrent_games_max = value;
-          }
+          // The load tests report +1 when a game starts and -1 when it ends.
+          activeGames += value;
+          metrics.concurrent_games_max = Math.max(metrics.concurrent_games_max ?? 0, activeGames);
           break;
         case 'websocket_connection_success_rate':
         case 'ws_connection_success_rate':
-          metrics.ws_connection_successes++;
+          if (value === 1) metrics.ws_connection_successes++;
           metrics.ws_connection_attempts++;
           break;
       }
@@ -330,7 +338,7 @@ function verifySLOs(metrics, env) {
     target: wsConnectTarget,
     actual: Math.round(wsP95),
     unit: slos.latency_websocket_connect.unit,
-    passed: wsP95 <= wsConnectTarget || metrics.ws_connecting_times.length === 0,
+    passed: wsP95 <= wsConnectTarget,
     priority: slos.latency_websocket_connect.priority,
     note: metrics.ws_connecting_times.length === 0 ? 'No WebSocket data collected' : null
   };
@@ -343,7 +351,7 @@ function verifySLOs(metrics, env) {
     target: moveTarget,
     actual: Math.round(moveP95),
     unit: slos.latency_move_e2e.unit,
-    passed: moveP95 <= moveTarget || metrics.move_latencies.length === 0,
+    passed: moveP95 <= moveTarget,
     priority: slos.latency_move_e2e.priority,
     note: metrics.move_latencies.length === 0 ? 'No move data collected' : null
   };
@@ -356,7 +364,7 @@ function verifySLOs(metrics, env) {
     target: serverTarget,
     actual: Math.round(serverP95),
     unit: slos.latency_move_server.unit,
-    passed: serverP95 <= serverTarget || metrics.server_processing_times.length === 0,
+    passed: serverP95 <= serverTarget,
     priority: slos.latency_move_server.priority,
     note: metrics.server_processing_times.length === 0 ? 'No server processing data collected' : null
   };
@@ -369,7 +377,7 @@ function verifySLOs(metrics, env) {
     target: aiTarget,
     actual: Math.round(aiP95),
     unit: slos.latency_ai_response.unit,
-    passed: aiP95 <= aiTarget || metrics.ai_response_times.length === 0,
+    passed: aiP95 <= aiTarget,
     priority: slos.latency_ai_response.priority,
     note: metrics.ai_response_times.length === 0 ? 'No AI data collected' : null
   };
@@ -382,7 +390,7 @@ function verifySLOs(metrics, env) {
     target: gameCreateTarget,
     actual: Math.round(gameCreateP95),
     unit: slos.latency_game_creation.unit,
-    passed: gameCreateP95 <= gameCreateTarget || metrics.game_creation_times.length === 0,
+    passed: gameCreateP95 <= gameCreateTarget,
     priority: slos.latency_game_creation.priority,
     note: metrics.game_creation_times.length === 0 ? 'No game creation data collected' : null
   };
@@ -422,9 +430,9 @@ function verifySLOs(metrics, env) {
     target: gamesTarget,
     actual: metrics.concurrent_games_max,
     unit: slos.concurrent_games.unit,
-    passed: metrics.concurrent_games_max >= gamesTarget || metrics.concurrent_games_max === 0,
+    passed: metrics.concurrent_games_max >= gamesTarget,
     priority: slos.concurrent_games.priority,
-    note: metrics.concurrent_games_max === 0 ? 'No concurrent games data collected' : null
+    note: metrics.concurrent_games_max === null ? 'No concurrent games data collected' : null
   };
 
   // Concurrent Players Capacity
@@ -434,7 +442,7 @@ function verifySLOs(metrics, env) {
     target: playersTarget,
     actual: metrics.max_vus,
     unit: slos.concurrent_players.unit,
-    passed: metrics.max_vus >= playersTarget || metrics.max_vus === 0,
+    passed: metrics.max_vus >= playersTarget,
     priority: slos.concurrent_players.priority,
     note: metrics.max_vus === 0 ? 'No VU data collected' : null
   };
@@ -462,7 +470,8 @@ function verifySLOs(metrics, env) {
   };
 
   // Move Stall Rate
-  const totalMoves = metrics.move_latencies.length;
+  // A move that never got an answer has no latency, so count the attempts.
+  const totalMoves = metrics.moves_attempted ?? metrics.move_latencies.length;
   const stallRate = totalMoves > 0 
     ? (metrics.stalled_moves / totalMoves) * 100 
     : 0;
@@ -472,13 +481,47 @@ function verifySLOs(metrics, env) {
     target: stallTarget,
     actual: parseFloat(stallRate.toFixed(3)),
     unit: slos.move_stall_rate.unit,
-    passed: stallRate <= stallTarget || totalMoves === 0,
+    passed: stallRate <= stallTarget,
     priority: slos.move_stall_rate.priority,
-    note: totalMoves === 0 ? 'No move data collected' : null
+    note: totalMoves === 0
+      ? 'No move data collected'
+      : metrics.stalled_moves === null
+        ? 'Stalled moves not reported'
+        : null
   };
+
+  // An SLO without data is neither passed nor breached.
+  const noRequests = metrics.total_requests === 0;
+  const notMeasured = {
+    availability: noRequests,
+    error_rate: noRequests,
+    true_error_rate: noRequests || !metrics.has_true_errors_metric,
+    latency_api_p95: noRequests && metrics.http_req_duration_p95 === undefined,
+    latency_api_p99: noRequests && metrics.http_req_duration_p99 === undefined,
+    latency_websocket_connect: metrics.ws_connecting_times.length === 0,
+    latency_move_e2e: metrics.move_latencies.length === 0,
+    latency_move_server: metrics.server_processing_times.length === 0,
+    latency_ai_response: metrics.ai_response_times.length === 0,
+    latency_game_creation: metrics.game_creation_times.length === 0,
+    concurrent_games: metrics.concurrent_games_max === null,
+    concurrent_players: metrics.max_vus === 0,
+    contract_failures: metrics.contract_failures === null,
+    lifecycle_mismatches: metrics.lifecycle_mismatches === null,
+    move_stall_rate: totalMoves === 0 || metrics.stalled_moves === null
+  };
+  for (const [key, result] of Object.entries(results)) {
+    if (notMeasured[key]) {
+      Object.assign(result, { status: 'not_measured', actual: null, passed: false });
+      result.note = result.note || 'No data collected';
+    } else {
+      result.status = result.passed ? 'passed' : 'breached';
+    }
+  }
 
   return results;
 }
+
+const statusIcons = { passed: '✅', breached: '❌', not_measured: '➖' };
 
 /**
  * Format console output
@@ -487,18 +530,21 @@ function formatConsole(results, env) {
   const passed = Object.values(results).filter(r => r.passed).length;
   const total = Object.keys(results).length;
   const criticalBreaches = Object.values(results).filter(
-    r => r.priority === 'critical' && !r.passed
+    r => r.priority === 'critical' && r.status === 'breached'
   );
   const highBreaches = Object.values(results).filter(
-    r => r.priority === 'high' && !r.passed
+    r => r.priority === 'high' && r.status === 'breached'
   );
+  const notMeasured = Object.values(results).filter(r => r.status === 'not_measured').length;
   
   const statusIcon = criticalBreaches.length > 0 ? '❌' : 
-                     highBreaches.length > 0 ? '⚠️' : '✅';
+                     highBreaches.length > 0 || notMeasured > 0 ? '⚠️' : '✅';
   const statusMsg = criticalBreaches.length > 0 
     ? `CRITICAL BREACHES: ${criticalBreaches.length}` 
     : highBreaches.length > 0
     ? `HIGH PRIORITY BREACHES: ${highBreaches.length}`
+    : notMeasured > 0
+    ? `No high-priority breach, ${notMeasured} SLOs not measured`
     : 'All SLOs Met';
 
   console.log(`
@@ -519,7 +565,7 @@ function formatConsole(results, env) {
     console.log(`║  [${priority.toUpperCase()}]`.padEnd(80) + '║');
     
     for (const [key, slo] of slosInPriority) {
-      const status = slo.passed ? '✅' : '❌';
+      const status = statusIcons[slo.status];
       const value = formatValue(slo.actual, slo.unit);
       const target = formatValue(slo.target, slo.unit);
       const note = slo.note ? ` (${slo.note})` : '';
@@ -539,6 +585,7 @@ function formatConsole(results, env) {
  * Format value with unit
  */
 function formatValue(value, unit) {
+  if (value === null) return 'no data';
   if (unit === 'percent') return `${value}%`;
   if (unit === 'ms') return `${value}ms`;
   if (unit === 'games') return `${value} games`;
@@ -560,12 +607,13 @@ function formatJSON(results, env, sourceFile) {
     passed_count: Object.values(results).filter(r => r.passed).length,
     total_count: Object.keys(results).length,
     breaches_by_priority: {
-      critical: Object.values(results).filter(r => r.priority === 'critical' && !r.passed).length,
-      high: Object.values(results).filter(r => r.priority === 'high' && !r.passed).length,
-      medium: Object.values(results).filter(r => r.priority === 'medium' && !r.passed).length
+      critical: Object.values(results).filter(r => r.priority === 'critical' && r.status === 'breached').length,
+      high: Object.values(results).filter(r => r.priority === 'high' && r.status === 'breached').length,
+      medium: Object.values(results).filter(r => r.priority === 'medium' && r.status === 'breached').length
     },
+    not_measured_count: Object.values(results).filter(r => r.status === 'not_measured').length,
     critical_breaches: Object.entries(results)
-      .filter(([_, r]) => r.priority === 'critical' && !r.passed)
+      .filter(([_, r]) => r.priority === 'critical' && r.status === 'breached')
       .map(([key, r]) => ({ slo: key, ...r })),
     slos: results
   };
@@ -589,7 +637,7 @@ function formatMarkdown(results, env) {
   // Summary by priority
   const priorities = ['critical', 'high', 'medium'];
   for (const priority of priorities) {
-    const breaches = Object.values(results).filter(r => r.priority === priority && !r.passed);
+    const breaches = Object.values(results).filter(r => r.priority === priority && r.status === 'breached');
     if (breaches.length > 0) {
       md += `⚠️ **${breaches.length} ${priority.toUpperCase()} breach(es)**\n`;
     }
@@ -601,7 +649,7 @@ function formatMarkdown(results, env) {
   md += `|-----|--------|--------|--------|----------|\n`;
   
   for (const [key, slo] of Object.entries(results)) {
-    const status = slo.passed ? '✅ Pass' : '❌ Fail';
+    const status = { passed: '✅ Pass', breached: '❌ Fail', not_measured: '➖ Not measured' }[slo.status];
     const value = formatValue(slo.actual, slo.unit);
     const target = formatValue(slo.target, slo.unit);
     const note = slo.note ? ` ⚠️` : '';
@@ -641,6 +689,7 @@ const reportData = {
   slo_definitions_version: sloConfig.version,
   all_passed: allPassed,
   passed_count: Object.values(sloResults).filter(r => r.passed).length,
+  not_measured_count: Object.values(sloResults).filter(r => r.status === 'not_measured').length,
   total_count: Object.keys(sloResults).length,
   slos: sloResults
 };
@@ -652,4 +701,6 @@ try {
   console.error(`Warning: Could not write report file: ${error.message}`);
 }
 
-process.exit(allPassed ? 0 : 1);
+const statuses = Object.values(sloResults).map(r => r.status);
+const nothingMeasured = statuses.every(status => status === 'not_measured');
+process.exit(statuses.includes('breached') || nothingMeasured ? 1 : 0);

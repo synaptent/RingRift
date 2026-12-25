@@ -89,21 +89,19 @@ describe('Server services reliability regressions', () => {
       );
     });
 
-    it('warns and falls back to default on unreadable DATA_RETENTION_* env vars and accepts valid values silently', () => {
+    it('logs an error and disables cleanup on unreadable DATA_RETENTION_* env vars and accepts valid values silently', () => {
       const prev = process.env.DATA_RETENTION_DELETED_USERS_DAYS;
       try {
-        // Negative control: valid positive integer applies cleanly without warning
+        // Negative control: valid positive integer applies cleanly without error/warning
         process.env.DATA_RETENTION_DELETED_USERS_DAYS = '14';
         const validSvc = createDataRetentionService(prisma as never);
         expect(validSvc.getConfig().deletedUserRetentionDays).toBe(14);
-        expect(logger.warn).not.toHaveBeenCalled();
+        expect(logger.error).not.toHaveBeenCalled();
 
         process.env.DATA_RETENTION_DELETED_USERS_DAYS = '7days';
         const svc = createDataRetentionService(prisma as never);
-        expect(svc.getConfig().deletedUserRetentionDays).toBe(
-          DEFAULT_RETENTION.deletedUserRetentionDays
-        );
-        expect(logger.warn).toHaveBeenCalledWith(
+        expect(svc.getConfig().deletedUserRetentionDays).toBeNull();
+        expect(logger.error).toHaveBeenCalledWith(
           expect.stringMatching(/Invalid data retention environment variable/i),
           expect.objectContaining({
             envName: 'DATA_RETENTION_DELETED_USERS_DAYS',

@@ -309,6 +309,9 @@ function classifyGameStateFailure(res, pollCountBefore) {
 }
 
 export function setup() {
+  // k6 writes nothing for a counter that stays untouched. Report a zero, so that
+  // the SLO checks can tell "none happened" from "not measured".
+  for (const counter of [trueErrors, contractFailures, idLifecycleMismatches]) counter.add(0);
   console.log('Starting concurrent games stress test');
   console.log('Target: 100+ simultaneous active games');
 

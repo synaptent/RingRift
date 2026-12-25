@@ -2227,6 +2227,50 @@ class TestCheckHealth:
             with contextlib.suppress(asyncio.CancelledError):
                 await info.task
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("during, stopped, started", [("stop", 1, 0), ("start", 1, 1)])
+    async def test_shutdown_ends_a_round_of_restarts(self, during, stopped, started):
+        """Once shutdown() has begun, _check_health() should start nothing more."""
+        config = DaemonManagerConfig(enable_coordination_wiring=False, auto_restart_failed=True)
+        manager = DaemonManager(config)
+        manager._factories.clear()
+        manager._daemons.clear()
+
+        async def factory():
+            await asyncio.sleep(3600)
+
+        tasks = []
+        for daemon_type in (DaemonType.EVENT_ROUTER, DaemonType.MODEL_SYNC):
+            manager.register_factory(daemon_type, factory)
+            info = manager._daemons[daemon_type]
+            info.state = DaemonState.RUNNING
+            info.task = asyncio.create_task(asyncio.sleep(3600))
+            info.start_time = time.time() - 120
+            info.startup_grace_period = 0.0
+            info.instance = MagicMock()
+            tasks.append(info.task)
+
+        async def unhealthy(daemon_type, *_args, **_kwargs):
+            return daemon_type, {"healthy": False, "message": "Unhealthy"}
+
+        async def shutdown_begins(_daemon_type):
+            manager._shutdown_event.set()
+
+        manager._check_single_daemon_health = unhealthy
+        manager.stop = AsyncMock()
+        manager.start = AsyncMock()
+        getattr(manager, during).side_effect = shutdown_begins
+
+        try:
+            await manager._check_health()
+
+            assert manager.stop.await_count == stopped
+            assert manager.start.await_count == started
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
 
 # =============================================================================
 # Event Handler Tests

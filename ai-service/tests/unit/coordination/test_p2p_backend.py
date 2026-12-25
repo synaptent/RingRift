@@ -573,7 +573,7 @@ class TestDiscoverP2PLeaderUrl:
 
         mock_session = AsyncMock()
 
-        def mock_get(url):
+        def mock_get(url, headers=None):
             cm = AsyncMock()
             if "/status" in url:
                 cm.__aenter__ = AsyncMock(return_value=mock_response)

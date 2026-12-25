@@ -219,10 +219,9 @@ class TestThreatOpponentSelection(unittest.TestCase):
     def test_select_threat_opponent_prefers_territory_leader(self) -> None:
         game_state = _make_square8_state(num_players=3)
 
-        # Player 2 is one space from territory victory.
-        game_state.players[1].territory_spaces = (
-            game_state.territory_victory_threshold - 1
-        )
+        # Player 2 is one space from territory victory: 22 are needed.
+        game_state.board.collapsed_spaces = {f"{n % 8},{n // 8}": 2 for n in range(21)}
+        game_state.players[1].territory_spaces = 21
         game_state.players[1].eliminated_rings = 0
 
         # Player 3 has some eliminations but is further from any win path.
@@ -240,7 +239,8 @@ class TestThreatOpponentSelection(unittest.TestCase):
         game_state.lps_consecutive_exclusive_rounds = 1
 
         # Even if player 2 is ahead on material, LPS proximity should dominate.
-        game_state.players[1].territory_spaces = 20  # ~60% progress
+        game_state.board.collapsed_spaces = {f"{n % 8},{n // 8}": 2 for n in range(13)}
+        game_state.players[1].territory_spaces = 13  # 59% progress
         game_state.players[1].eliminated_rings = 9   # 50% progress
 
         threat = select_threat_opponent(game_state, perspective_player_number=1)
