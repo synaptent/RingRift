@@ -316,11 +316,13 @@ class SyncHandlersMixin(BaseP2PHandler):
             else:
                 rel_path = file_path
 
-            # The name as it will be stored, without a "/" at its end. Some disks ignore upper and lower case
-            stored_name = Path(rel_path).name.lower()
+            # The name as it will be stored, without a "/" at its end
+            stored_name = Path(rel_path).name
             is_database = stored_name.endswith(".db")
-            # A side file would be applied to whatever database is here
-            if ".." in Path(rel_path).parts or stored_name.endswith(tuple(f".db{suffix}" for suffix in SIDE_FILES)):
+            # A side file would be applied to whatever database is here. Some disks ignore upper and lower
+            # case, so x.DB may be x.db there, but wouldn't be compared as a database
+            endings = tuple(f".db{suffix}" for suffix in ("", *SIDE_FILES))
+            if ".." in Path(rel_path).parts or (stored_name.lower().endswith(endings) and not is_database):
                 return self.error_response("This file can't be stored here", status=400)
 
             # Resolve to actual storage path based on tier
