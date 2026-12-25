@@ -664,7 +664,6 @@ jobs:
             --profile ai-healthcheck \
             --log-jsonl results/ai_healthcheck.log.jsonl \
             --summary-json results/ai_healthcheck_summary.json \
-            --max-moves 200 \
             --fail-on-anomaly
 
       - name: Upload AI healthcheck summary

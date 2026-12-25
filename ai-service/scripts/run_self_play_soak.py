@@ -424,6 +424,8 @@ class GameRecord:
     db_recorded: bool = False
     db_game_id: str | None = None
     db_record_error: str | None = None
+    # An AI returned no move and a random legal one was played instead.
+    ai_returned_no_move: bool = False
 
 
 def _record_invariant_violation(
@@ -2534,6 +2536,7 @@ def run_self_play_soak(
                 used_pie_rule=swap_sides_moves_for_game > 0,
                 victory_type=vtype,
                 stalemate_tiebreaker=stalemate_tb,
+                ai_returned_no_move=ai_fallback_used,
                 moves=training_moves,
                 initial_state=training_initial_state,
                 failure_debug=failure_debug,
@@ -2976,6 +2979,47 @@ def _build_healthcheck_summary(
     return health_summary
 
 
+# Move limits for the health check, about a third above the longest finished
+# 2-player games of the same kind (mixed engines) in the stored databases, read
+# on 2026-12-25: square8 235 of 1,185 games, square19 756 of 313, hexagonal
+# 1,235 of 293. Both count the moves that the program adds by itself, which the
+# length in the report leaves out. Reaching a limit means that something is
+# wrong, or that the players have changed and the limit is too low.
+HEALTHCHECK_MAX_MOVES = {"square8": 400, "square19": 1000, "hexagonal": 1600}
+
+
+def _healthcheck_board_result(
+    board_name: str, planned: int, max_moves: int, records: list[GameRecord], samples: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Say how many of a board's planned games were finished, and what went wrong."""
+    finished = 0
+    problems = []
+    for r in records:
+        game = f"{board_name} game {r.index} (seed {r.seed})"
+        if r.status == "completed" and not r.skipped:
+            finished += 1
+        else:
+            reason = r.db_record_error or r.termination_reason
+            problems.append(f"{game} not finished: {reason} after {r.length} moves")
+        if r.ai_returned_no_move:
+            problems.append(f"{game}: an AI returned no move, a random one was played")
+        for kind, count in sorted(r.invariant_violations_by_type.items()):
+            # Only the first MAX_INVARIANT_VIOLATION_SAMPLES of a board are kept.
+            move = next(
+                (s["move_index"] for s in samples if s["game_index"] == r.index and s["type"] == kind), "not kept"
+            )
+            problems.append(f"{game} broke a rule: {kind}, count {count}, first at move {move}")
+    if len(records) < planned:
+        problems.append(f"{board_name} stopped early: {planned - len(records)} of {planned} games never started")
+    return {
+        "planned": planned,
+        "started": len(records),
+        "finished": finished,
+        "max_moves": max_moves,
+        "problems": problems,
+    }
+
+
 def run_ai_healthcheck_profile(
     args: argparse.Namespace,
 ) -> tuple[list[GameRecord], dict[str, Any]]:
@@ -2990,7 +3034,9 @@ def run_ai_healthcheck_profile(
     - INV-S-MONOTONIC / INV-ELIMINATION-MONOTONIC via S/total elimination
       monotonicity checks.
     - INV-ACTIVE-NO-MOVES via ACTIVE_NO_MOVES / ACTIVE_NO_CANDIDATE_MOVES.
-    - INV-TERMINATION (soft) via max_moves_games and termination reasons.
+    - INV-TERMINATION: every planned game must finish by the rules. The
+      ``problems`` list of the summary names each one that did not, and with
+      ``--fail-on-anomaly`` any problem fails the run.
     """
     # Canonical board set for health checks: small/medium/hex.
     board_names = ["square8", "square19", "hexagonal"]
@@ -3015,6 +3061,7 @@ def run_ai_healthcheck_profile(
 
     all_records: list[GameRecord] = []
     all_samples: list[dict[str, Any]] = []
+    board_results: dict[str, dict[str, Any]] = {}
 
     # Derive a base directory for per-board JSONL logs from the user-supplied
     # --log-jsonl path.
@@ -3030,7 +3077,8 @@ def run_ai_healthcheck_profile(
         per_board_args.num_players = num_players
         per_board_args.num_games = games_per_config
         per_board_args.seed = base_seed + index * 100000
-        # Keep caller-specified max_moves / gc_interval untouched.
+        # An explicit --max-moves applies to every board; gc_interval is kept.
+        per_board_args.max_moves = args.max_moves or HEALTHCHECK_MAX_MOVES[board_name]
         per_board_args.summary_json = None
         per_board_args.log_jsonl = os.path.join(
             base_dir,
@@ -3040,6 +3088,9 @@ def run_ai_healthcheck_profile(
         records, samples = run_self_play_soak(per_board_args)
         all_records.extend(records)
         all_samples.extend(samples)
+        board_results[board_name] = _healthcheck_board_result(
+            board_name, games_per_config, per_board_args.max_moves, records, samples
+        )
 
     health_summary = _build_healthcheck_summary(
         profile="ai-healthcheck",
@@ -3049,6 +3100,10 @@ def run_ai_healthcheck_profile(
         invariant_samples=all_samples,
     )
 
+    health_summary["games_by_board"] = board_results
+    health_summary["planned_games"] = sum(b["planned"] for b in board_results.values())
+    health_summary["finished_games"] = sum(b["finished"] for b in board_results.values())
+    health_summary["problems"] = [p for b in board_results.values() for p in b["problems"]]
     health_summary["neural_networks"] = {
         "covered": False,
         "note": (
@@ -3067,7 +3122,7 @@ def run_ai_healthcheck_profile(
             "difficulty_band": difficulty_band,
             "num_players": num_players,
             "games_per_config": games_per_config,
-            "max_moves": args.max_moves,
+            "max_moves": {name: b["max_moves"] for name, b in board_results.items()},
             "base_seed": base_seed,
             "strict_no_move_invariant": bool(STRICT_NO_MOVE_INVARIANT),
         },
@@ -3259,6 +3314,7 @@ def _has_anomalies(records: list[GameRecord]) -> bool:
     anomalous_prefixes = (
         "step_exception:",
         "error_reset",
+        "reset_exception:",
         "ai_selected_illegal_move:",
         "illegal_move_for_phase:",
         "phase_move_mismatch:",
@@ -3947,7 +4003,11 @@ def main() -> None:  # pragma: no cover - CLI entrypoint
         with open(args.summary_json, "w", encoding="utf-8") as f:
             json.dump(summary, f, indent=2, sort_keys=True)
 
-    if args.fail_on_anomaly and _has_anomalies(records):
+    # Only the health check fills "problems": there every planned game must finish.
+    problems = summary.get("problems") or []
+    for problem in problems:
+        print(f"[healthcheck] {problem}", file=sys.stderr)
+    if args.fail_on_anomaly and (problems or _has_anomalies(records)):
         print(
             "Self-play soak detected invariant/engine anomalies; "
             "exiting with non-zero status due to --fail-on-anomaly.",

@@ -34,7 +34,6 @@ jobs:
             --profile ai-healthcheck \
             --log-jsonl results/ai_healthcheck_nightly.log.jsonl \
             --summary-json results/ai_healthcheck_nightly_summary.json \
-            --max-moves 250 \
             --fail-on-anomaly
 
       - name: Say what was covered
@@ -43,6 +42,11 @@ jobs:
           {
             echo "## AI Self-Play Healthcheck"
             echo "Neural networks are NOT covered: the trained files are not in the repository, so every player runs without one."
+            echo ""
+            jq -r '"Finished \(.finished_games) of \(.planned_games) planned games.", "",
+              (.games_by_board | to_entries[] | "- \(.key): \(.value.finished) of \(.value.planned), move limit \(.value.max_moves)"), "",
+              (.problems[] | "- ❌ \(.)")' ai-service/results/ai_healthcheck_nightly_summary.json \
+              || echo "No report was written, so nothing was checked."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload AI healthcheck nightly summary
