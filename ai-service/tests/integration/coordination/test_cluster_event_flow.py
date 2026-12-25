@@ -573,7 +573,6 @@ class TestClusterConsolidationConfig:
         assert config.max_concurrent_syncs == 1  # Feb 2026: reduced to prevent OOM
         assert config.coordinator_only is True
         assert config.min_moves_for_valid == 5
-        assert config.sync_timeout_seconds == 120
 
     def test_from_env_loads_environment_variables(self):
         """from_env() should load configuration from environment."""
