@@ -53,6 +53,7 @@ from app.coordination.sync_integrity import compute_file_checksum
 from app.utils.remote_database import SIDE_FILES, DatabaseReplacementRefusedError, replace_database_in_thread
 from scripts.p2p.handlers.base import BaseP2PHandler
 from scripts.p2p.handlers.timeout_decorator import handler_timeout, HANDLER_TIMEOUT_DELIVERY
+from app.config.s3_switch import s3_enabled
 
 if TYPE_CHECKING:
     from scripts.p2p.models import DataManifest, SyncJob, SyncPlan
@@ -264,7 +265,7 @@ class SyncHandlersMixin(BaseP2PHandler):
             # Determine storage tier
             storage_tier = "local"
             owc_path: Path | None = None
-            S3_BUCKET = os.environ.get("RINGRIFT_S3_BUCKET", "")
+            S3_BUCKET = os.environ.get("RINGRIFT_S3_BUCKET", "") if s3_enabled() else ""
             S3_PREFIX = os.environ.get("RINGRIFT_S3_PREFIX", "sync-archive")
 
             if local_disk_usage >= CRITICAL_DISK_THRESHOLD:
