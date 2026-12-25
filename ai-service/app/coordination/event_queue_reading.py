@@ -1,0 +1,107 @@
+"""How the event router reads the queue between programs.
+
+QueueReadingMixin is part of UnifiedEventRouter. It decides which events from the queue
+are handed out, and when. hold_waiting_events() and release_waiting_events() are for the
+start of a long-running program.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import threading
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from app.coordination.event_normalization import normalize_event_type
+
+if TYPE_CHECKING:
+    from app.coordination.cross_process_events import CrossProcessEvent, CrossProcessEventPoller
+
+logger = logging.getLogger(__name__)
+
+
+class QueueReadingMixin:
+    """The part of UnifiedEventRouter that deals with the queue between programs."""
+
+    _global_subscribers: list[Callable[..., Any]]
+    _subscribers: dict[str, list[Callable[..., Any]]]
+
+    def _init_queue_reading(self) -> None:
+        self._cp_poller: CrossProcessEventPoller | None = None
+        self._receivers_ready = False
+        # Events in the queue that this program's receivers got at once when it sent them
+        self._delivered_in_queue: set[int] = set()
+        self._delivered_in_queue_lock = threading.Lock()
+
+    def _may_take(self, event: CrossProcessEvent) -> bool:
+        """Whether an event from the queue may be handed out and acked now.
+
+        The poller starts before the program has registered its receivers. Until
+        receivers_ready(), an event without a receiver stays in the queue.
+        """
+        return self._receivers_ready or self._has_receiver(normalize_event_type(event.event_type))
+
+    def _has_receiver(self, event_type: str) -> bool:
+        return bool(self._global_subscribers) or bool(self._subscribers.get(event_type))
+
+    def _note_delivered(self, queue_event_id: int) -> None:
+        """Remember an event in the queue that the receivers here have got already.
+
+        The poller may read it much later, when dedup has forgotten it. It isn't acked
+        here, because another program can read the queue under the same name.
+        """
+        if self._cp_poller and queue_event_id > 0:
+            with self._delivered_in_queue_lock:
+                self._delivered_in_queue.add(queue_event_id)
+
+    def _already_delivered(self, queue_event_id: int) -> bool:
+        with self._delivered_in_queue_lock:
+            if queue_event_id not in self._delivered_in_queue:
+                return False
+            # The poller goes through the queue in order, so it is past all earlier ones
+            self._delivered_in_queue = {i for i in self._delivered_in_queue if i > queue_event_id}
+            return True
+
+    def hold_events(self) -> None:
+        """Hold all events from the queue until receivers_ready().
+
+        For the very start of a program that is sure to call receivers_ready() at the
+        end of its start. All its receivers then get the waiting events in order. If the
+        start fails, receivers_ready() must not be called: the events stay in the queue.
+        """
+        if self._cp_poller and not self._receivers_ready:
+            self._cp_poller.hold()
+
+    def receivers_ready(self) -> None:
+        """Say that this program has registered all its receivers.
+
+        From now on, events from the queue that have no receiver here are acked too.
+        A program that doesn't call this leaves them unacked until they expire.
+        """
+        self._receivers_ready = True
+        if self._cp_poller:
+            self._cp_poller.resume()
+
+
+def hold_waiting_events(program: str) -> None:
+    """Hold the events that wait in the queue until release_waiting_events().
+
+    Not being able to do so must not end the start of the program.
+    """
+    try:
+        from app.coordination.event_router import get_router
+
+        get_router().hold_events()
+    except (ImportError, RuntimeError, sqlite3.Error) as e:
+        logger.warning(f"[{program}] Could not hold the events that wait in the queue: {e}")
+
+
+def release_waiting_events(program: str) -> None:
+    """Hand out the waiting events: all receivers of the program are ready now."""
+    try:
+        from app.coordination.event_router import get_router
+
+        get_router().receivers_ready()
+    except (ImportError, RuntimeError, sqlite3.Error) as e:
+        logger.warning(f"[{program}] Could not tell the event router that all receivers are ready: {e}")

@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.coordination.event_queue_reading import hold_waiting_events
 from app.coordination.event_router import (
     EventSource,
     RouterEvent,
@@ -762,6 +763,11 @@ class TestEventsAtProgramStart:
         router.subscribe("EVENT", received.append)
         router.receivers_ready()
         self._wait_for(lambda: len(received) == 1)
+
+    def test_a_locked_queue_does_not_end_the_start(self, caplog):
+        with patch("app.coordination.event_router.get_router", side_effect=sqlite3.OperationalError("locked")):
+            hold_waiting_events("Test")
+        assert "[Test] Could not hold the events that wait in the queue: locked" in caplog.text
 
     def test_a_running_program_does_not_hold_events_again(self, start_router):
         from app.coordination.cross_process_events import get_event_queue

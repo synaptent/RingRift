@@ -60,6 +60,7 @@ from app.core.async_context import safe_create_task
 logger = logging.getLogger(__name__)
 
 # Import event normalization (December 2025)
+from app.coordination.event_queue_reading import QueueReadingMixin
 from app.coordination.event_normalization import (
     UnknownEventTypeError,
     normalize_event_type,
@@ -415,7 +416,7 @@ class RouterEvent:
 EventCallback = Callable[[RouterEvent], Union[None, Any]]
 
 
-class UnifiedEventRouter:
+class UnifiedEventRouter(QueueReadingMixin):
     """Routes events between all event systems.
 
     Acts as a facade over the 3 event buses, providing:
@@ -484,11 +485,7 @@ class UnifiedEventRouter:
         self._last_cp_failure_time: float = 0.0
 
         # Cross-process polling
-        self._cp_poller: CrossProcessEventPoller | None = None
-        self._receivers_ready = False
-        # Events in the queue that this program's receivers got at once when it sent them
-        self._delivered_in_queue: set[int] = set()
-        self._delivered_in_queue_lock = threading.Lock()
+        self._init_queue_reading()
         self._enable_cp_polling = enable_cross_process_polling
         self._poll_interval = poll_interval
 
@@ -535,55 +532,6 @@ class UnifiedEventRouter:
             )
             self._cp_poller.register_handler(None, self._on_cross_process_event)
             self._cp_poller.start()
-
-    def _may_take(self, event: CrossProcessEvent) -> bool:
-        """Whether an event from the queue may be handed out and acked now.
-
-        The poller starts before the program has registered its receivers. Until
-        receivers_ready(), an event without a receiver stays in the queue.
-        """
-        return self._receivers_ready or self._has_receiver(normalize_event_type(event.event_type))
-
-    def _has_receiver(self, event_type: str) -> bool:
-        return bool(self._global_subscribers) or bool(self._subscribers.get(event_type))
-
-    def _note_delivered(self, queue_event_id: int) -> None:
-        """Remember an event in the queue that the receivers here have got already.
-
-        The poller may read it much later, when dedup has forgotten it. It isn't acked
-        here, because another program can read the queue under the same name.
-        """
-        if self._cp_poller and queue_event_id > 0:
-            with self._delivered_in_queue_lock:
-                self._delivered_in_queue.add(queue_event_id)
-
-    def _already_delivered(self, queue_event_id: int) -> bool:
-        with self._delivered_in_queue_lock:
-            if queue_event_id not in self._delivered_in_queue:
-                return False
-            # The poller goes through the queue in order, so it is past all earlier ones
-            self._delivered_in_queue = {i for i in self._delivered_in_queue if i > queue_event_id}
-            return True
-
-    def hold_events(self) -> None:
-        """Hold all events from the queue until receivers_ready().
-
-        For the very start of a program that is sure to call receivers_ready() at the
-        end of its start. All its receivers then get the waiting events in order. If the
-        start fails, receivers_ready() must not be called: the events stay in the queue.
-        """
-        if self._cp_poller and not self._receivers_ready:
-            self._cp_poller.hold()
-
-    def receivers_ready(self) -> None:
-        """Say that this program has registered all its receivers.
-
-        From now on, events from the queue that have no receiver here are acked too.
-        A program that doesn't call this leaves them unacked until they expire.
-        """
-        self._receivers_ready = True
-        if self._cp_poller:
-            self._cp_poller.resume()
 
     async def start(self) -> None:
         """Start the event router.
