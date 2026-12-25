@@ -541,6 +541,11 @@ def _replay_positions(
     except sqlite3.OperationalError as e:  # A table or column that this database doesn't have
         raise UnreadableMovesError(game_id, e) from e
     moves = read_all_moves(game_id, [row[1] for row in rows], total_moves)
+    if [row[0] for row in rows] != list(range(total_moves)):
+        raise UnreadableMovesError(
+            game_id, f"it should have moves 0 to {total_moves - 1}, but has {len(rows)}, "
+            f"numbered from {rows[0][0]} to {rows[-1][0]}"
+        )
     state = _parse_state(*start) if start else None
     if state is None:
         raise UnreadableMovesError(game_id, "its start position is missing or can't be read")
@@ -586,6 +591,19 @@ def _game_positions(
             reason = e.reason
     parsed = ((number, _parse_state(*row)) for number, row in stored.items() if number % every_n == 0)
     return [(number, state) for number, state in parsed if state is not None], reason
+
+
+def _warn_about_games(unreadable: dict[str, str], stored_only: dict[str, str]) -> None:
+    """Say how many games gave no positions, or only the few stored ones, each with an example."""
+    if unreadable:
+        game_id, reason = next(iter(unreadable.items()))
+        logger.warning(f"Left out {len(unreadable)} games whose moves can't be read, such as {game_id}: {reason}")
+    if stored_only:
+        game_id, reason = next(iter(stored_only.items()))
+        logger.warning(
+            f"Used only the few stored positions of {len(stored_only)} games, as their "
+            f"moves can't be used, such as {game_id}: {reason}"
+        )
 
 
 def _labels(state: GameState, winner: int | None, config: NNUEDatasetConfig) -> list[tuple[int, float]]:
@@ -721,18 +739,7 @@ class NNUESQLiteDataset(Dataset):
             self.samples = self.samples[:self.max_samples]
 
         logger.info(f"Total NNUE samples: {len(self.samples)}")
-        if self.unreadable_games:
-            game_id, reason = next(iter(self.unreadable_games.items()))
-            logger.warning(
-                f"Left out {len(self.unreadable_games)} games whose moves can't be read, "
-                f"such as {game_id}: {reason}"
-            )
-        if self.stored_positions_only:
-            game_id, reason = next(iter(self.stored_positions_only.items()))
-            logger.warning(
-                f"Used only the few stored positions of {len(self.stored_positions_only)} games, as their "
-                f"moves can't be used, such as {game_id}: {reason}"
-            )
+        _warn_about_games(self.unreadable_games, self.stored_positions_only)
         self._log_positions_per_game()
 
         # Validate the extracted samples
@@ -858,6 +865,10 @@ class NNUESQLiteDataset(Dataset):
                 game for game in _training_games(conn, self.config)
                 if self.only_games is None or game[0] in self.only_games
             ]
+            if self.max_samples:
+                # The cap may be reached before the last game. Ids can start with the name of their source,
+                # so in their order only some sources would be used
+                random.Random(0).shuffle(games)
             for done, (game_id, winner, total_moves) in enumerate(games, start=1):
                 positions, reason = _game_positions(conn, game_id, total_moves, self.config.sample_every_n_moves)
                 if self.max_samples:
@@ -873,12 +884,13 @@ class NNUESQLiteDataset(Dataset):
                     for number, state in positions
                     for player, value in _labels(state, winner, self.config)
                 )
-                if len(batch) >= self.gpu_batch_size or done == len(games):
+                enough = bool(self.max_samples) and len(samples) + len(batch) >= self.max_samples
+                if len(batch) >= self.gpu_batch_size or done == len(games) or enough:
                     samples.extend(self._make_samples(batch))
                     batch = []
                 if done % 1000 == 0:
                     logger.info(f"Read {done} of {len(games)} games")
-                if self.max_samples and len(samples) >= self.max_samples:
+                if enough:
                     break
         return samples
 
@@ -1193,6 +1205,9 @@ class NNUEStreamingDataset(IterableDataset):
         self.buffer_size = buffer_size
         self.epoch = epoch
         self.skip_games = skip_games or set()  # Held out for validation
+        # As in NNUESQLiteDataset, from the last pass
+        self.unreadable_games: dict[str, str] = {}
+        self.stored_positions_only: dict[str, str] = {}
         self.feature_dim = get_feature_dim(self.config.board_type)
 
     def set_epoch(self, epoch: int) -> None:
@@ -1219,6 +1234,9 @@ class NNUEStreamingDataset(IterableDataset):
         if self.shuffle_games:
             rng.shuffle(db_paths)
 
+        self.unreadable_games.clear()
+        self.stored_positions_only.clear()
+
         # Use buffer for shuffling samples within a window
         buffer: list[tuple[torch.Tensor, torch.Tensor]] = []
 
@@ -1240,6 +1258,9 @@ class NNUEStreamingDataset(IterableDataset):
             except (sqlite3.DatabaseError, ValueError, KeyError, RuntimeError) as e:
                 logger.error(f"Error streaming from {db_path}: {e}")
 
+        if self.epoch == 0:  # The same games again in later epochs
+            _warn_about_games(self.unreadable_games, self.stored_positions_only)
+
         # Yield remaining samples in buffer
         if buffer:
             rng.shuffle(buffer)
@@ -1254,7 +1275,7 @@ class NNUEStreamingDataset(IterableDataset):
                     continue
                 positions, reason = _game_positions(conn, game_id, total_moves, self.config.sample_every_n_moves)
                 if reason is not None:
-                    logger.debug(f"The moves of game {game_id} can't be used: {reason}")
+                    (self.stored_positions_only if positions else self.unreadable_games)[game_id] = reason
                 for _, state in positions:
                     for player, value in _labels(state, winner, self.config):
                         try:

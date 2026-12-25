@@ -12,7 +12,7 @@ import torch
 from app.ai.nnue import extract_features_from_gamestate
 from app.db.game_replay import GameReplayDB
 from app.game_engine import GameEngine
-from app.models import BoardType
+from app.models import BoardType, GameStatus, MoveType, Position, RingStack
 from app.training.initial_state import create_initial_state
 from app.training.nnue_dataset import (
     NNUEDatasetConfig,
@@ -106,6 +106,10 @@ def test_streaming_gives_the_same_positions(make_db):
 @pytest.mark.parametrize(("damage", "reason"), [
     ("DELETE FROM game_moves WHERE game_id = 'b'", "none are stored"),
     ("UPDATE game_moves SET move_json = '{' WHERE game_id = 'b' AND move_number = 3", ""),
+    ("DELETE FROM game_moves WHERE game_id = 'b' AND move_number > 5", "moves 0 to 44, but has 6"),
+    ("DELETE FROM game_moves WHERE game_id = 'b' AND move_number = 44", "but has 44"),
+    ("DELETE FROM game_moves WHERE game_id = 'b' AND move_number = 20", "but has 44"),
+    ("UPDATE game_moves SET move_number = 45 WHERE game_id = 'b' AND move_number = 0", "numbered from 1 to 45"),
     ("DELETE FROM game_initial_state WHERE game_id = 'b'", "start position"),
     # The stored position after move 19 is the one after move 39
     ("UPDATE game_state_snapshots SET state_json = (SELECT state_json FROM game_state_snapshots WHERE game_id = 'b' "
@@ -119,7 +123,69 @@ def test_stored_positions_are_used_if_the_moves_cannot_be(make_db, caplog, damag
     assert numbers(dataset, "b") == [19, 39, 44]
     assert dataset.stored_positions_only.keys() == {"b"}
     assert reason in dataset.stored_positions_only["b"]
-    assert "Used only the few stored positions of 1 games" in caplog.text
+    assert caplog.text.count("Used only the few stored positions of 1 games") == 1
+    streaming = NNUEStreamingDataset([path], config())
+    for epoch in range(2):  # Said once, not in every epoch
+        streaming.set_epoch(epoch)
+        assert len(list(streaming)) == 2 * (MOVES + 3)
+    assert streaming.stored_positions_only == dataset.stored_positions_only
+    assert caplog.text.count("Used only the few stored positions of 1 games") == 2
+
+
+def test_streaming_names_a_game_that_is_left_out(make_db, caplog):
+    path = make_db(["a", "b"])
+    run_sql(path, "DELETE FROM game_moves WHERE game_id = 'b'", "DELETE FROM game_state_snapshots")
+    streaming = NNUEStreamingDataset([path], config())
+    assert len(list(streaming)) == 2 * MOVES
+    assert streaming.unreadable_games.keys() == {"b"}
+    assert "Left out 1 games" in caplog.text
+
+
+def test_forced_eliminations_are_played_as_recorded(tmp_path, monkeypatch):
+    """Four stacks in a corner that can't move, with everything else collapsed."""
+    state = create_initial_state(BoardType.SQUARE8, num_players=2)
+    for (x, y), owner in {(0, 0): 1, (1, 0): 2, (0, 1): 2, (1, 1): 1}.items():
+        position = Position(x=x, y=y)
+        state.board.stacks[position.to_key()] = RingStack(
+            position=position, rings=[owner] * 2, stackHeight=2, capHeight=2, controllingPlayer=owner)
+    for number in range(64):
+        x, y = divmod(number, 8)
+        if max(x, y) > 1:
+            state.board.collapsed_spaces[f"{x},{y}"] = 1 + number % 2
+    for player in state.players:
+        player.rings_in_hand = 0
+    states, moves = [state], []
+    while states[-1].game_status == GameStatus.ACTIVE and len(moves) < 40:
+        state = states[-1]
+        legal = GameEngine.get_valid_moves(state, state.current_player)
+        requirement = GameEngine.get_phase_requirement(state, state.current_player)
+        moves.append(legal[0] if legal else GameEngine.synthesize_bookkeeping_move(requirement, state))
+        states.append(GameEngine.apply_move(state, moves[-1], trace_mode=True, recorded_replay=True))
+    assert MoveType.FORCED_ELIMINATION in {move.type for move in moves}
+
+    path = str(tmp_path / "forced.db")
+    db = GameReplayDB(path)
+    db.store_game(game_id="a", initial_state=states[0], final_state=states[-1], moves=moves, metadata={},
+                  store_history_entries=False)
+    db.close()
+    run_sql(path, "UPDATE games SET game_status = 'completed', winner = 1, schema_version = 99")
+
+    settings = []
+    apply_move = GameEngine.apply_move
+
+    def note_settings(*args, **options):
+        settings.append(options)
+        return apply_move(*args, **options)
+
+    monkeypatch.setattr(GameEngine, "apply_move", note_settings)
+    dataset = NNUESQLiteDataset([path], config())
+    # Without these the engine may add eliminations of its own
+    assert settings == [{"trace_mode": True, "recorded_replay": True}] * len(moves)
+    assert numbers(dataset) == list(range(len(moves)))
+    assert dataset.stored_positions_only == {}
+    for sample in dataset.samples:
+        expected = extract_features_from_gamestate(states[sample.move_number], sample.player_number)
+        np.testing.assert_array_equal(sample.features, expected)
 
 
 def test_a_game_with_all_positions_stored_is_not_played_again(make_db, played, monkeypatch):
@@ -138,6 +204,15 @@ def test_a_cap_is_spread_over_the_games(make_db):
     assert len(dataset) == 64
     assert {game: len(numbers(dataset, game)) for game in "abcd"} == dict.fromkeys("abcd", 8)
     assert max(numbers(dataset)) > MOVES / 2
+
+
+def test_a_cap_does_not_favour_the_first_ids(make_db):
+    path = make_db([f"{source}{number}" for source in "ab" for number in range(8)])
+    dataset = NNUESQLiteDataset([path], config(), max_samples=128)  # Room for 8 of the 16 games
+    used = set(dataset.get_game_ids())
+    assert len(used) == 8
+    assert {game_id[0] for game_id in used} == {"a", "b"}
+    assert dataset.get_game_ids() == NNUESQLiteDataset([path], config(), max_samples=128).get_game_ids()
 
 
 def test_an_old_cache_is_named(make_db, tmp_path, caplog):
@@ -247,6 +322,11 @@ def test_streaming_holds_out_games_even_with_one_database(make_db, train, monkey
     assert made["NNUESQLiteDataset"]["only_games"] == held_out
     assert (report["validation_split"], report["train_games"], report["val_games"]) == ("by_game", 6, 2)
     assert list_training_games([path], config()) == list("abcdefgh")
+
+
+def test_streaming_reports_the_validation_games_it_used(make_db, train):
+    report, _ = train([make_db("abcdefgh")], streaming=True, val_split=0.5, max_samples=160)
+    assert (report["train_games"], report["val_games"], report["val_size"]) == (4, 1, 16)
 
 
 @pytest.mark.parametrize("streaming", [False, True])

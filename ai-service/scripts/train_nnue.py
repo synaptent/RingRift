@@ -4055,7 +4055,11 @@ def train_nnue(
             only_games=val_games,
         )
         dataset_size = -1  # Unknown for streaming
-        logger.info(f"Streaming {train_game_count} games from {len(db_paths)} DBs, {len(val_games)} games held out")
+        val_game_count = len(set(val_dataset.get_game_ids()))
+        logger.info(
+            f"Streaming {train_game_count} games from {len(db_paths)} DBs, "
+            f"{len(val_games)} games held out, {val_game_count} of them used for validation"
+        )
     else:
         # Standard mode: load all into memory
         dataset = NNUESQLiteDataset(
@@ -4083,7 +4087,8 @@ def train_nnue(
         except ValueError as e:
             logger.error(str(e))
             return {"error": str(e)}
-        train_game_count = len(set(game_ids)) - len(val_games)
+        val_game_count = len(val_games)
+        train_game_count = len(set(game_ids)) - val_game_count
         train_dataset = Subset(dataset, [i for i, game in enumerate(game_ids) if game not in val_games])
         val_dataset = Subset(dataset, [i for i, game in enumerate(game_ids) if game in val_games])
         logger.info(
@@ -5082,7 +5087,7 @@ def train_nnue(
         # Results without this entry are from a check that split positions, not games. They look better than they are
         "validation_split": "random" if demo else "by_game",
         "train_games": None if demo else train_game_count,
-        "val_games": None if demo else len(val_games),
+        "val_games": None if demo else val_game_count,
         "model_params": model_params,
         "hidden_dim": hidden_dim,
         "num_hidden_layers": num_hidden_layers,
