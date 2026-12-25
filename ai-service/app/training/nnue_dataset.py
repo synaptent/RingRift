@@ -20,8 +20,10 @@ import json
 import logging
 import math
 import os
+import random
 import sqlite3
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +32,7 @@ import torch
 from torch.utils.data import Dataset, IterableDataset, Sampler
 
 from app.db.replay_serialization import UnreadableMovesError, read_all_moves
+from app.game_engine import GameEngine
 from app.utils.numpy_utils import safe_load_npz
 
 from ..ai.nnue import (
@@ -39,7 +42,6 @@ from ..ai.nnue import (
     get_feature_dim,
 )
 from ..models import BoardType, GameState
-from ..rules.default_engine import DefaultRulesEngine
 from ..rules.legacy.replay_compatibility import CANONICAL_SCHEMA_VERSION
 
 logger = logging.getLogger(__name__)
@@ -490,12 +492,161 @@ class NNUEDatasetConfig:
     min_schema_version: int = CANONICAL_SCHEMA_VERSION  # Default: only canonical games
 
 
+def _training_games(conn: sqlite3.Connection, config: NNUEDatasetConfig) -> list[Any]:
+    """The finished games of a database that the configuration allows for training."""
+    _ensure_training_columns(conn)  # Migrate schema if needed
+    params: list[Any] = [config.board_type.value.lower(), config.num_players, config.min_game_length]
+    # RR-CANON compliance: filter by schema_version if require_canonical_schema
+    schema_filter = ""
+    if config.require_canonical_schema:
+        schema_filter = "AND COALESCE(schema_version, 0) >= ?"
+        params.append(config.min_schema_version)
+    return conn.execute(f"""
+        SELECT game_id, winner, total_moves
+        FROM games
+        WHERE game_status = 'completed'
+          AND winner IS NOT NULL
+          AND board_type = ?
+          AND num_players = ?
+          AND total_moves >= ?
+          AND COALESCE(excluded_from_training, 0) = 0
+          {schema_filter}
+        ORDER BY game_id
+    """, params).fetchall()
+
+
+def _parse_state(raw: bytes | str, compressed: object) -> GameState | None:
+    """Read a stored position, or return None if it can't be read."""
+    try:
+        return GameState(**json.loads(_decompress_state_json(raw, bool(compressed))))
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _replay_positions(
+    conn: sqlite3.Connection, game_id: str, total_moves: int, every_n: int, stored: dict[int, tuple[Any, Any]],
+) -> list[tuple[int, GameState]]:
+    """The position before every Nth move, made by playing the recorded moves again.
+
+    Raises UnreadableMovesError if that can't be done for the whole game, or if it leads to
+    another board than a stored position shows. So no one uses just the first part of a game.
+    """
+    try:
+        start = conn.execute(
+            "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?", (game_id,)
+        ).fetchone()
+        rows = conn.execute(
+            "SELECT move_number, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number", (game_id,)
+        ).fetchall()
+    except sqlite3.OperationalError as e:  # A table or column that this database doesn't have
+        raise UnreadableMovesError(game_id, e) from e
+    moves = read_all_moves(game_id, [row[1] for row in rows], total_moves)
+    state = _parse_state(*start) if start else None
+    if state is None:
+        raise UnreadableMovesError(game_id, "its start position is missing or can't be read")
+
+    positions = []
+    for (number, _), move in zip(rows, moves, strict=True):
+        if number % every_n == 0:
+            positions.append((number, state))
+        try:
+            # Recorded games hold their forced eliminations as moves, so the engine must not add its own
+            state = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
+        except (ValueError, TypeError, KeyError, RuntimeError) as e:
+            raise UnreadableMovesError(game_id, f"move {number} can't be played: {e}") from e
+        # A stored position has the number of the move that led to it
+        expected = _parse_state(*stored[number]) if number in stored else None
+        if expected is not None and expected.board != state.board:
+            raise UnreadableMovesError(game_id, f"move {number} leads to another board than the stored one")
+    return positions
+
+
+def _game_positions(
+    conn: sqlite3.Connection, game_id: str, total_moves: int, every_n: int,
+) -> tuple[list[tuple[int, GameState]], str | None]:
+    """Every Nth position of a game with its number, and why the moves couldn't be used, if so.
+
+    Most databases store only every 20th position and the last one. So the moves are played
+    again, unless all wanted positions are stored. If the moves can't be used, the stored
+    positions are all there is.
+    """
+    stored = {
+        number: (state_json, compressed)
+        for number, state_json, compressed in conn.execute(
+            "SELECT move_number, state_json, compressed FROM game_state_snapshots "
+            "WHERE game_id = ? ORDER BY move_number",
+            (game_id,),
+        )
+    }
+    reason = None
+    if not stored.keys() >= set(range(0, total_moves, every_n)):
+        try:
+            return _replay_positions(conn, game_id, total_moves, every_n, stored), None
+        except UnreadableMovesError as e:
+            reason = e.reason
+    parsed = ((number, _parse_state(*row)) for number, row in stored.items() if number % every_n == 0)
+    return [(number, state) for number, state in parsed if state is not None], reason
+
+
+def _labels(state: GameState, winner: int | None, config: NNUEDatasetConfig) -> list[tuple[int, float]]:
+    """The players from whose view a position is used, each with the game's result for them."""
+    # All players for balanced training, or only the one to move
+    players = range(1, config.num_players + 1) if config.dual_perspective else [max(state.current_player or 1, 1)]
+    if not winner:  # Draw
+        return [(player, 0.0) for player in players] if config.include_draws else []
+    return [(player, 1.0 if player == winner else -1.0) for player in players]
+
+
+def list_training_games(db_paths: list[str], config: NNUEDatasetConfig) -> list[str]:
+    """The ids of all games that the databases hold for training."""
+    game_ids: set[str] = set()
+    for db_path in db_paths:
+        if not os.path.exists(db_path):
+            continue
+        conn = sqlite3.connect(db_path)
+        try:
+            game_ids.update(row[0] for row in _training_games(conn, config))
+        except sqlite3.DatabaseError as e:
+            logger.error(f"Error listing games in {db_path}: {e}")
+        finally:
+            conn.close()
+    return sorted(game_ids)
+
+
+def choose_validation_games(game_ids: Sequence[str], share: float, seed: int) -> set[str]:
+    """Choose whole games for validation, so that no game is on both sides.
+
+    Positions of one game are alike and share their result. Split by position, the check would
+    mostly ask for results the network has already seen.
+
+    Args:
+        game_ids: The game of each position. A game may be named many times
+        share: The share of the positions to hold out, met as closely as whole games allow
+        seed: The same seed chooses the same games
+    """
+    if share <= 0:
+        return set()
+    positions = Counter(game_ids)
+    if len(positions) < 2:
+        raise ValueError(f"Validation needs whole games of its own, so at least 2 games; found {len(positions)}")
+    order = sorted(positions)
+    random.Random(seed).shuffle(order)
+    chosen: set[str] = set()
+    held_out = 0
+    for game_id in order[:-1]:  # At least one game stays for training
+        if chosen and held_out + positions[game_id] / 2 > share * len(game_ids):
+            break
+        chosen.add(game_id)
+        held_out += positions[game_id]
+    return chosen
+
+
 class NNUESQLiteDataset(Dataset):
     """PyTorch Dataset that loads NNUE training samples from SQLite game DBs.
 
     This dataset:
     1. Loads completed games from SQLite databases
-    2. Replays each game to extract position snapshots
+    2. Plays each game's moves again to get its positions
     3. Labels each position with the game outcome
     4. Extracts NNUE features from each position
 
@@ -510,6 +661,7 @@ class NNUESQLiteDataset(Dataset):
         max_samples: int | None = None,
         use_gpu_extraction: bool = False,
         gpu_batch_size: int = 256,
+        only_games: set[str] | None = None,
     ):
         """Initialize the NNUE dataset.
 
@@ -520,6 +672,7 @@ class NNUESQLiteDataset(Dataset):
             max_samples: Optional limit on number of samples
             use_gpu_extraction: Use GPU-accelerated batch feature extraction
             gpu_batch_size: Batch size for GPU extraction
+            only_games: Use only the games with these ids (default: all)
         """
         self.db_paths = db_paths
         self.config = config or NNUEDatasetConfig()
@@ -527,11 +680,14 @@ class NNUESQLiteDataset(Dataset):
         self.max_samples = max_samples
         self.use_gpu_extraction = use_gpu_extraction and torch.cuda.is_available()
         self.gpu_batch_size = gpu_batch_size
+        self.only_games = only_games
 
         self.feature_dim = get_feature_dim(self.config.board_type)
         self.samples: list[NNUESample] = []
-        # Games left out as their moves can't be read, with the reason
+        # Games left out as their moves can't be read or played, with the reason
         self.unreadable_games: dict[str, str] = {}
+        # The same, but with some stored positions, which are used instead
+        self.stored_positions_only: dict[str, str] = {}
 
         # Load from cache if available
         if cache_path and os.path.exists(cache_path):
@@ -571,6 +727,13 @@ class NNUESQLiteDataset(Dataset):
                 f"Left out {len(self.unreadable_games)} games whose moves can't be read, "
                 f"such as {game_id}: {reason}"
             )
+        if self.stored_positions_only:
+            game_id, reason = next(iter(self.stored_positions_only.items()))
+            logger.warning(
+                f"Used only the few stored positions of {len(self.stored_positions_only)} games, as their "
+                f"moves can't be used, such as {game_id}: {reason}"
+            )
+        self._log_positions_per_game()
 
         # Validate the extracted samples
         if self.samples:
@@ -589,6 +752,11 @@ class NNUESQLiteDataset(Dataset):
                 )
             if not validation.is_valid:
                 logger.warning("Dataset validation failed - training may have issues")
+
+    def _log_positions_per_game(self) -> None:
+        if self.samples:
+            positions = Counter(game_id for game_id, _ in {(s.game_id, s.move_number) for s in self.samples})
+            logger.info(f"{len(positions)} games, {positions.total() / len(positions):.1f} positions a game")
 
     def _extract_from_cached_features(self, db_path: str) -> list[NNUESample] | None:
         """Try to extract samples from cached NNUE features table.
@@ -656,6 +824,8 @@ class NNUESQLiteDataset(Dataset):
                     # Apply sampling rate
                     if row['move_number'] % self.config.sample_every_n_moves != 0:
                         continue
+                    if self.only_games is not None and row['game_id'] not in self.only_games:
+                        continue
 
                     samples.append(NNUESample(
                         features=features,
@@ -680,319 +850,54 @@ class NNUESQLiteDataset(Dataset):
         if cached_samples is not None:
             return cached_samples
 
-        # Fall back to snapshot/replay extraction
+        # Fall back to playing the games again
         samples: list[NNUESample] = []
+        batch: list[tuple[GameState, int, float, str, int]] = []
         with sqlite3.connect(db_path) as conn:
-            _ensure_training_columns(conn)  # Migrate schema if needed
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-
-            # Get completed games with winners
-            # RR-CANON compliance: filter by schema_version if require_canonical_schema
-            board_type_str = self.config.board_type.value.lower()
-            schema_filter = ""
-            params = [
-                board_type_str,
-                self.config.num_players,
-                self.config.min_game_length,
+            games = [
+                game for game in _training_games(conn, self.config)
+                if self.only_games is None or game[0] in self.only_games
             ]
-            if self.config.require_canonical_schema:
-                schema_filter = "AND COALESCE(schema_version, 0) >= ?"
-                params.append(self.config.min_schema_version)
-
-            query = f"""
-                SELECT game_id, board_type, num_players, winner, total_moves
-                FROM games
-                WHERE game_status = 'completed'
-                  AND winner IS NOT NULL
-                  AND board_type = ?
-                  AND num_players = ?
-                  AND total_moves >= ?
-                  AND COALESCE(excluded_from_training, 0) = 0
-                  {schema_filter}
-            """
-            cursor.execute(query, params)
-            games = cursor.fetchall()
-
-            # For GPU extraction, batch collect states first
-            if self.use_gpu_extraction:
-                return self._extract_from_db_gpu_batch(conn, cursor, games)
-
-            # Batch load all snapshots to avoid N+1 query pattern (December 2025)
-            game_ids = [g['game_id'] for g in games]
-            snapshots_by_game: dict[str, list[Any]] = {gid: [] for gid in game_ids}
-
-            if game_ids:
-                # Chunk IN queries to stay safely below SQLite's variable limit
-                for chunk_start in range(0, len(game_ids), 500):
-                    id_chunk = game_ids[chunk_start:chunk_start + 500]
-                    placeholders = ",".join("?" * len(id_chunk))
-                    snapshot_query = f"""
-                        SELECT game_id, move_number, state_json, compressed
-                        FROM game_state_snapshots
-                        WHERE game_id IN ({placeholders})
-                        ORDER BY game_id, move_number
-                    """
-                    cursor.execute(snapshot_query, id_chunk)
-                    for snap in cursor.fetchall():
-                        gid = snap['game_id']
-                        if gid in snapshots_by_game:
-                            snapshots_by_game[gid].append(snap)
-
-            for game_row in games:
-                game_id = game_row['game_id']
-                winner = game_row['winner']
-                total_moves = game_row['total_moves']
-
-                # Use batch-loaded snapshots
-                snapshots = snapshots_by_game.get(game_id, [])
-
-                # Determine expected positions based on sampling rate
-                # Use snapshots if we have at least 1 - faster than full replay
-                # Note: Lowered threshold from max(expected_samples//2, 5) to 1
-                # because most cluster DBs only store final state snapshot
-                if not snapshots:
-                    # No snapshots at all - must use slow replay
-                    samples.extend(self._extract_via_replay(
-                        conn, game_id, winner, total_moves
-                    ))
-                    continue
-
-                # Check if snapshots have actual game data (not just initial state at move 0)
-                # We only need any snapshot with move_number > 0 that has a valid players list
-                # Note: Late-game snapshots may have empty stacks, but still contain valid game state
-                has_useful_snapshots = False
-                for snap in snapshots:
-                    move_num = snap['move_number']
-                    # Any snapshot at move > 0 is useful (even with empty board at end-game)
-                    if move_num > 0:
-                        try:
-                            snap_json = _decompress_state_json(
-                                snap['state_json'], bool(snap['compressed'])
-                            )
-                            snap_dict = json.loads(snap_json)
-                            # Check for valid game state: has players list with data
-                            players = snap_dict.get('players', [])
-                            if len(players) > 0:
-                                has_useful_snapshots = True
-                                break
-                        except (OSError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError):
-                            continue
-
-                if not has_useful_snapshots:
-                    # No useful mid-game snapshots - try replay (may fail for hybrid games)
-                    replay_samples = self._extract_via_replay(
-                        conn, game_id, winner, total_moves
-                    )
-                    samples.extend(replay_samples)
-                    continue
-
-                # Sample positions from snapshots (only if we have good coverage)
-                for _i, snapshot in enumerate(snapshots):
-                    move_num = snapshot['move_number']
-
-                    # Sample every Nth position
-                    if move_num % self.config.sample_every_n_moves != 0:
-                        continue
-
-                    # Parse state JSON
-                    try:
-                        state_json = _decompress_state_json(
-                            snapshot['state_json'], bool(snapshot['compressed'])
-                        )
-                        state_dict = json.loads(state_json)
-                        game_state = GameState(**state_dict)
-                    except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, UnicodeDecodeError) as e:
-                        logger.debug(f"Failed to parse state for {game_id}:{move_num}: {e}")
-                        continue
-
-                    # Determine which perspectives to extract from
-                    if self.config.dual_perspective:
-                        # Extract from all player perspectives for balanced training
-                        perspectives = list(range(1, self.config.num_players + 1))
-                    else:
-                        # Extract only from current player's perspective
-                        current_player = game_state.current_player
-                        if current_player is None or current_player < 1:
-                            current_player = 1
-                        perspectives = [current_player]
-
-                    for player_perspective in perspectives:
-                        # Calculate value: +1 if this player wins, -1 if loses
-                        if winner == player_perspective:
-                            value = 1.0
-                        elif winner is None or winner == 0:
-                            value = 0.0  # Draw
-                        else:
-                            value = -1.0  # Loss
-
-                        # Skip draws if configured
-                        if value == 0.0 and not self.config.include_draws:
-                            continue
-
-                        # Extract NNUE features from this player's perspective
-                        try:
-                            features = extract_features_from_gamestate(
-                                game_state, player_perspective
-                            )
-                        except (ValueError, RuntimeError, IndexError, KeyError) as e:
-                            logger.debug(f"Feature extraction failed for {game_id}:{move_num}:P{player_perspective}: {e}")
-                            continue
-
-                        sample = NNUESample(
-                            features=features,
-                            value=value,
-                            player_number=player_perspective,
-                            game_id=game_id,
-                            move_number=move_num,
-                        )
-                        samples.append(sample)
-
-                    if self.max_samples and len(samples) >= self.max_samples:
-                        return samples
-
+            for done, (game_id, winner, total_moves) in enumerate(games, start=1):
+                positions, reason = _game_positions(conn, game_id, total_moves, self.config.sample_every_n_moves)
+                if self.max_samples:
+                    # Spread the capped samples over many games, with at least 8 positions of each
+                    views = self.config.num_players if self.config.dual_perspective else 1
+                    room = max(8, math.ceil(self.max_samples / (len(games) * views)))
+                    if len(positions) > room:
+                        positions = [positions[i * len(positions) // room] for i in range(room)]
+                if reason is not None:
+                    (self.stored_positions_only if positions else self.unreadable_games)[game_id] = reason
+                batch.extend(
+                    (state, player, value, game_id, number)
+                    for number, state in positions
+                    for player, value in _labels(state, winner, self.config)
+                )
+                if len(batch) >= self.gpu_batch_size or done == len(games):
+                    samples.extend(self._make_samples(batch))
+                    batch = []
+                if done % 1000 == 0:
+                    logger.info(f"Read {done} of {len(games)} games")
+                if self.max_samples and len(samples) >= self.max_samples:
+                    break
         return samples
 
-    def _extract_from_db_gpu_batch(
-        self,
-        conn: sqlite3.Connection,
-        cursor: sqlite3.Cursor,
-        games: list[Any],
-    ) -> list[NNUESample]:
-        """GPU-accelerated batch extraction from database.
-
-        Collects states in batches, then processes them on GPU for faster
-        feature extraction.
-        """
-        samples: list[NNUESample] = []
-
-        # Collect batch data: (state, player_number, value, game_id, move_number)
-        batch_states: list[GameState] = []
-        batch_players: list[int] = []
-        batch_values: list[float] = []
-        batch_game_ids: list[str] = []
-        batch_move_nums: list[int] = []
-
-        for game_row in games:
-            game_id = game_row['game_id']
-            winner = game_row['winner']
-
-            # Get state snapshots for this game
-            snapshot_query = """
-                SELECT move_number, state_json, compressed
-                FROM game_state_snapshots
-                WHERE game_id = ?
-                ORDER BY move_number
-            """
-            cursor.execute(snapshot_query, (game_id,))
-            snapshots = cursor.fetchall()
-
-            if not snapshots:
-                # Fall back to replay for games without snapshots
-                replay_samples = self._extract_via_replay(
-                    conn, game_id, winner, game_row['total_moves']
-                )
-                samples.extend(replay_samples)
+    def _make_samples(self, batch: list[tuple[GameState, int, float, str, int]]) -> list[NNUESample]:
+        """Turn positions with their labels into samples."""
+        if not batch:
+            return []
+        if self.use_gpu_extraction:
+            return self._process_gpu_batch(*(list(column) for column in zip(*batch, strict=True)))
+        samples = []
+        for state, player, value, game_id, number in batch:
+            try:
+                features = extract_features_from_gamestate(state, player)
+            except (ValueError, RuntimeError, IndexError, KeyError) as e:
+                logger.debug(f"Feature extraction failed for {game_id}:{number}:P{player}: {e}")
                 continue
-
-            # Check if snapshots have actual board data (not just initial empty state)
-            has_useful_snapshots = False
-            for snap in snapshots:
-                move_num = snap['move_number']
-                if move_num > 0:
-                    try:
-                        snap_json = _decompress_state_json(
-                            snap['state_json'], bool(snap['compressed'])
-                        )
-                        snap_dict = json.loads(snap_json)
-                        board_data = snap_dict.get('board', {})
-                        stacks = board_data.get('stacks', {})
-                        if stacks:
-                            has_useful_snapshots = True
-                            break
-                    except (OSError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError):
-                        continue
-
-            if not has_useful_snapshots:
-                # Snapshots are initial-only or have empty boards - use replay
-                replay_samples = self._extract_via_replay(
-                    conn, game_id, winner, game_row['total_moves']
-                )
-                samples.extend(replay_samples)
-                continue
-
-            for snapshot in snapshots:
-                move_num = snapshot['move_number']
-
-                # Sample every Nth position
-                if move_num % self.config.sample_every_n_moves != 0:
-                    continue
-
-                # Parse state JSON
-                try:
-                    state_json = _decompress_state_json(
-                        snapshot['state_json'], bool(snapshot['compressed'])
-                    )
-                    state_dict = json.loads(state_json)
-                    game_state = GameState(**state_dict)
-                except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, UnicodeDecodeError):
-                    continue
-
-                # Determine which perspectives to extract from
-                if self.config.dual_perspective:
-                    # Extract from all player perspectives for balanced training
-                    perspectives = list(range(1, self.config.num_players + 1))
-                else:
-                    # Extract only from current player's perspective
-                    current_player = game_state.current_player
-                    if current_player is None or current_player < 1:
-                        current_player = 1
-                    perspectives = [current_player]
-
-                for player_perspective in perspectives:
-                    # Calculate value
-                    if winner == player_perspective:
-                        value = 1.0
-                    elif winner is None or winner == 0:
-                        if not self.config.include_draws:
-                            continue
-                        value = 0.0
-                    else:
-                        value = -1.0
-
-                    # Add to batch
-                    batch_states.append(game_state)
-                    batch_players.append(player_perspective)
-                    batch_values.append(value)
-                    batch_game_ids.append(game_id)
-                    batch_move_nums.append(move_num)
-
-                # Process batch when full
-                if len(batch_states) >= self.gpu_batch_size:
-                    batch_samples = self._process_gpu_batch(
-                        batch_states, batch_players, batch_values,
-                        batch_game_ids, batch_move_nums
-                    )
-                    samples.extend(batch_samples)
-
-                    # Clear batch
-                    batch_states = []
-                    batch_players = []
-                    batch_values = []
-                    batch_game_ids = []
-                    batch_move_nums = []
-
-                    if self.max_samples and len(samples) >= self.max_samples:
-                        return samples[:self.max_samples]
-
-        # Process remaining batch
-        if batch_states:
-            batch_samples = self._process_gpu_batch(
-                batch_states, batch_players, batch_values,
-                batch_game_ids, batch_move_nums
-            )
-            samples.extend(batch_samples)
-
+            samples.append(NNUESample(
+                features=features, value=value, player_number=player, game_id=game_id, move_number=number,
+            ))
         return samples
 
     def _process_gpu_batch(
@@ -1042,117 +947,6 @@ class NNUESQLiteDataset(Dataset):
                     continue
             return samples
 
-    def _extract_via_replay(
-        self,
-        conn: sqlite3.Connection,
-        game_id: str,
-        winner: int,
-        total_moves: int,
-    ) -> list[NNUESample]:
-        """Extract samples by replaying moves when snapshots aren't available.
-
-        This method loads the initial state and all moves for a game, then
-        replays the game to extract position features at sampled positions.
-        """
-        samples: list[NNUESample] = []
-        cursor = conn.cursor()
-
-        # Get initial state
-        cursor.execute(
-            "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?",
-            (game_id,)
-        )
-        initial_row = cursor.fetchone()
-        if not initial_row:
-            logger.debug(f"Skipping {game_id}: no initial state")
-            return []
-
-        try:
-            initial_json = _decompress_state_json(initial_row[0], bool(initial_row[1]))
-            state_dict = json.loads(initial_json)
-            state = GameState(**state_dict)
-        except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, UnicodeDecodeError) as e:
-            logger.debug(f"Failed to parse initial state for {game_id}: {e}")
-            return []
-
-        # Get all moves for this game
-        cursor.execute(
-            """
-            SELECT move_number, move_json
-            FROM game_moves
-            WHERE game_id = ?
-            ORDER BY move_number
-            """,
-            (game_id,)
-        )
-        # Read them all first, so that a game with an unreadable move gives no samples
-        rows = cursor.fetchall()
-        try:
-            moves = read_all_moves(game_id, [row[1] for row in rows], total_moves)
-        except UnreadableMovesError as e:
-            self.unreadable_games[game_id] = e.reason
-            return []
-
-        # Create rules engine for move application
-        engine = DefaultRulesEngine()
-
-        # Replay game and sample positions
-        for (move_number, _), move in zip(rows, moves, strict=True):
-            # Sample every Nth position
-            if move_number % self.config.sample_every_n_moves == 0:
-                # Determine which perspectives to extract from
-                if self.config.dual_perspective:
-                    # Extract from all player perspectives for balanced training
-                    perspectives = list(range(1, self.config.num_players + 1))
-                else:
-                    # Extract only from current player's perspective
-                    current_player = state.current_player
-                    if current_player is None or current_player < 1:
-                        current_player = 1
-                    perspectives = [current_player]
-
-                for player_perspective in perspectives:
-                    # Calculate value: +1 if this player wins, -1 if loses
-                    if winner == player_perspective:
-                        value = 1.0
-                    elif winner is None or winner == 0:
-                        value = 0.0  # Draw
-                    else:
-                        value = -1.0  # Loss
-
-                    # Skip draws if configured
-                    if value == 0.0 and not self.config.include_draws:
-                        continue
-
-                    # Extract NNUE features from this player's perspective
-                    try:
-                        features = extract_features_from_gamestate(
-                            state, player_perspective
-                        )
-                        sample = NNUESample(
-                            features=features,
-                            value=value,
-                            player_number=player_perspective,
-                            game_id=game_id,
-                            move_number=move_number,
-                        )
-                        samples.append(sample)
-                    except (ValueError, RuntimeError, IndexError, KeyError) as e:
-                        logger.debug(f"Feature extraction failed for {game_id}:{move_number}:P{player_perspective}: {e}")
-
-            # Apply move to advance state
-            try:
-                state = engine.apply_move(state, move)
-            except (ValueError, TypeError, KeyError, RuntimeError) as e:
-                logger.debug(f"Failed to apply move {move_number} for {game_id}: {e}")
-                break  # Stop replay on error
-
-            # Check if we've collected enough samples
-            if self.max_samples and len(samples) >= self.max_samples:
-                break
-
-        return samples
-
     def _load_from_cache(self, cache_path: str) -> None:
         """Load samples from NPZ cache file with memory-mapped loading for large files."""
         logger.info(f"Loading NNUE dataset from cache: {cache_path}")
@@ -1170,6 +964,11 @@ class NNUESQLiteDataset(Dataset):
             player_numbers = np.array(data['player_numbers'], dtype=np.int32)
             game_ids = np.array(data['game_ids'], dtype=object)
             move_numbers = np.array(data['move_numbers'], dtype=np.int32)
+            if 'moves_replayed' not in data:
+                logger.warning(
+                    "This cache is from before the reader played the moves again, so it may hold only a few "
+                    "positions of each game. For all of them, name a new cache file"
+                )
 
         # For large datasets, store as contiguous arrays for faster access
         if len(values) > 100000:
@@ -1207,6 +1006,7 @@ class NNUESQLiteDataset(Dataset):
             self.samples = self.samples[:self.max_samples]
 
         logger.info(f"Loaded {len(self.samples)} samples from cache")
+        self._log_positions_per_game()
 
     def _save_to_cache(self, cache_path: str) -> None:
         """Save samples to NPZ cache file."""
@@ -1236,6 +1036,7 @@ class NNUESQLiteDataset(Dataset):
             move_numbers=move_numbers,
             board_type=self.config.board_type.value,
             num_players=self.config.num_players,
+            moves_replayed=True,
         )
 
         logger.info(f"Saved {len(self.samples)} samples to {cache_path}")
@@ -1256,6 +1057,10 @@ class NNUESQLiteDataset(Dataset):
         features = torch.from_numpy(sample.features).float()
         value = torch.tensor([sample.value], dtype=torch.float32)
         return features, value
+
+    def get_game_ids(self) -> list[str]:
+        """The game of each sample, in the order of the samples."""
+        return [sample.game_id for sample in self.samples]
 
     def get_move_numbers(self) -> np.ndarray:
         """Get move numbers for all samples (for phase-based weighting)."""
@@ -1379,6 +1184,7 @@ class NNUEStreamingDataset(IterableDataset):
         seed: int | None = None,
         buffer_size: int = 10000,
         epoch: int = 0,
+        skip_games: set[str] | None = None,
     ):
         self.db_paths = db_paths
         self.config = config or NNUEDatasetConfig()
@@ -1386,6 +1192,7 @@ class NNUEStreamingDataset(IterableDataset):
         self.base_seed = seed if seed is not None else 42
         self.buffer_size = buffer_size
         self.epoch = epoch
+        self.skip_games = skip_games or set()  # Held out for validation
         self.feature_dim = get_feature_dim(self.config.board_type)
 
     def set_epoch(self, epoch: int) -> None:
@@ -1442,83 +1249,19 @@ class NNUEStreamingDataset(IterableDataset):
         """Stream samples from a single database."""
         conn = sqlite3.connect(db_path)
         try:
-            _ensure_training_columns(conn)  # Migrate schema if needed
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-
-            # RR-CANON compliance: filter by schema_version if require_canonical_schema
-            board_type_str = self.config.board_type.value.lower()
-            schema_filter = ""
-            params = [
-                board_type_str,
-                self.config.num_players,
-                self.config.min_game_length,
-            ]
-            if self.config.require_canonical_schema:
-                schema_filter = "AND COALESCE(g.schema_version, 0) >= ?"
-                params.append(self.config.min_schema_version)
-
-            query = f"""
-                SELECT g.game_id, g.winner, g.total_moves,
-                       s.move_number, s.state_json, s.compressed
-                FROM games g
-                JOIN game_state_snapshots s ON g.game_id = s.game_id
-                WHERE g.game_status = 'completed'
-                  AND g.winner IS NOT NULL
-                  AND g.board_type = ?
-                  AND g.num_players = ?
-                  AND g.total_moves >= ?
-                  AND COALESCE(g.excluded_from_training, 0) = 0
-                  {schema_filter}
-                ORDER BY g.game_id, s.move_number
-            """
-            cursor.execute(query, params)
-
-            for row in cursor:
-                move_num = row['move_number']
-
-                # Sample every Nth position
-                if move_num % self.config.sample_every_n_moves != 0:
+            for game_id, winner, total_moves in _training_games(conn, self.config):
+                if game_id in self.skip_games:
                     continue
-
-                winner = row['winner']
-                try:
-                    state_json = _decompress_state_json(
-                        row['state_json'], bool(row['compressed'])
-                    )
-                    state_dict = json.loads(state_json)
-                    game_state = GameState(**state_dict)
-                except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, UnicodeDecodeError):
-                    continue
-
-                # Determine which perspectives to extract from
-                if self.config.dual_perspective:
-                    # Extract from all player perspectives for balanced training
-                    perspectives = list(range(1, self.config.num_players + 1))
-                else:
-                    # Extract only from current player's perspective
-                    perspectives = [game_state.current_player or 1]
-
-                for player_perspective in perspectives:
-                    # Calculate value
-                    if winner == player_perspective:
-                        value = 1.0
-                    elif winner is None or winner == 0:
-                        if not self.config.include_draws:
+                positions, reason = _game_positions(conn, game_id, total_moves, self.config.sample_every_n_moves)
+                if reason is not None:
+                    logger.debug(f"The moves of game {game_id} can't be used: {reason}")
+                for _, state in positions:
+                    for player, value in _labels(state, winner, self.config):
+                        try:
+                            features = extract_features_from_gamestate(state, player)
+                        except (ValueError, RuntimeError, IndexError, KeyError):
                             continue
-                        value = 0.0
-                    else:
-                        value = -1.0
-
-                    # Extract features from this player's perspective
-                    try:
-                        features = extract_features_from_gamestate(game_state, player_perspective)
-                    except (ValueError, RuntimeError, IndexError, KeyError):
-                        continue
-
-                    features_tensor = torch.from_numpy(features).float()
-                    value_tensor = torch.tensor([value], dtype=torch.float32)
-                    yield features_tensor, value_tensor
+                        yield torch.from_numpy(features).float(), torch.tensor([value], dtype=torch.float32)
         finally:
             conn.close()
 
@@ -1703,7 +1446,7 @@ def count_available_samples(
     db_paths: list[str],
     config: NNUEDatasetConfig | None = None,
 ) -> dict[str, int]:
-    """Count available training samples without loading them.
+    """Count the positions available for training without loading them.
 
     Args:
         db_paths: List of SQLite database paths
@@ -1724,39 +1467,20 @@ def count_available_samples(
         conn = None
         try:
             conn = sqlite3.connect(db_path)
-            _ensure_training_columns(conn)  # Migrate schema if needed
-            cursor = conn.cursor()
-
-            # RR-CANON compliance: filter by schema_version if require_canonical_schema
-            board_type_str = config.board_type.value.lower()
-            schema_filter = ""
-            params = [
-                board_type_str,
-                config.num_players,
-                config.min_game_length,
-                config.sample_every_n_moves,
-            ]
-            if config.require_canonical_schema:
-                schema_filter = "AND COALESCE(g.schema_version, 0) >= ?"
-                params.append(config.min_schema_version)
-
-            query = f"""
-                SELECT COUNT(*) FROM (
-                    SELECT s.move_number
-                    FROM games g
-                    JOIN game_state_snapshots s ON g.game_id = s.game_id
-                    WHERE g.game_status = 'completed'
-                      AND g.winner IS NOT NULL
-                      AND g.board_type = ?
-                      AND g.num_players = ?
-                      AND g.total_moves >= ?
-                      AND s.move_number % ? = 0
-                      AND COALESCE(g.excluded_from_training, 0) = 0
-                      {schema_filter}
-                )
-            """
-            cursor.execute(query, params)
-            count = cursor.fetchone()[0]
+            games = _training_games(conn, config)
+            every_n = config.sample_every_n_moves
+            try:
+                with_moves = {row[0] for row in conn.execute("SELECT DISTINCT game_id FROM game_moves")}
+            except sqlite3.OperationalError:  # No such table
+                with_moves = set()
+            stored = dict(conn.execute(
+                "SELECT game_id, COUNT(*) FROM game_state_snapshots WHERE move_number % ? = 0 GROUP BY game_id",
+                (every_n,),
+            ).fetchall())
+            count = sum(
+                math.ceil(total_moves / every_n) if game_id in with_moves else stored.get(game_id, 0)
+                for game_id, _, total_moves in games
+            )
             counts[db_path] = count
             total += count
         except (sqlite3.DatabaseError, sqlite3.OperationalError, TypeError) as e:

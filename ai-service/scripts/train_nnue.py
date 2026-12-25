@@ -60,7 +60,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader, Subset, random_split
 
 from app.ai.nnue import (
     MultiPlayerNNUE,
@@ -90,7 +90,9 @@ from app.training.nnue_dataset import (
     NNUESQLiteDataset,
     NNUEStreamingDataset,
     PrioritizedExperienceSampler,
+    choose_validation_games,
     count_available_samples,
+    list_training_games,
 )
 from app.training.canonical_sources import enforce_canonical_sources
 from app.training.seed_utils import seed_all
@@ -4025,35 +4027,35 @@ def train_nnue(
         # For validation, load a small subset into memory
         logger.info("Using streaming DataLoader for memory-efficient training")
 
-        # Split DBs: 90% for training stream, 10% for validation
-        np.random.seed(seed)
-        shuffled_dbs = db_paths.copy()
-        np.random.shuffle(shuffled_dbs)
-        val_db_count = max(1, int(len(shuffled_dbs) * val_split))
-        val_dbs = shuffled_dbs[:val_db_count]
-        train_dbs = shuffled_dbs[val_db_count:]
-
-        if not train_dbs:
-            train_dbs = val_dbs  # Fall back if only 1 DB
+        # Hold out whole games for validation, from all databases
+        all_games = list_training_games(db_paths, config)
+        try:
+            val_games = choose_validation_games(all_games, val_split, seed)
+        except ValueError as e:
+            logger.error(str(e))
+            return {"error": str(e)}
+        train_game_count = len(all_games) - len(val_games)
 
         streaming_dataset = NNUEStreamingDataset(
-            db_paths=train_dbs,
+            db_paths=db_paths,
             config=config,
             shuffle_games=True,
             seed=seed,
             buffer_size=streaming_buffer,
+            skip_games=val_games,
         )
 
         # Load validation set into memory (smaller subset)
         val_dataset = NNUESQLiteDataset(
-            db_paths=val_dbs,
+            db_paths=db_paths,
             config=config,
             max_samples=max_samples // 10 if max_samples else 10000,
             use_gpu_extraction=gpu_extraction,
             gpu_batch_size=gpu_extraction_batch,
+            only_games=val_games,
         )
         dataset_size = -1  # Unknown for streaming
-        logger.info(f"Streaming from {len(train_dbs)} DBs, validation from {len(val_dbs)} DBs")
+        logger.info(f"Streaming {train_game_count} games from {len(db_paths)} DBs, {len(val_games)} games held out")
     else:
         # Standard mode: load all into memory
         dataset = NNUESQLiteDataset(
@@ -4075,14 +4077,19 @@ def train_nnue(
 
     # Split into train/val for non-streaming mode
     if not streaming and not demo:
-        val_size = int(len(dataset) * val_split)
-        train_size = len(dataset) - val_size
-        train_dataset, val_dataset = random_split(
-            dataset,
-            [train_size, val_size],
-            generator=torch.Generator().manual_seed(seed),
+        game_ids = dataset.get_game_ids()
+        try:
+            val_games = choose_validation_games(game_ids, val_split, seed)
+        except ValueError as e:
+            logger.error(str(e))
+            return {"error": str(e)}
+        train_game_count = len(set(game_ids)) - len(val_games)
+        train_dataset = Subset(dataset, [i for i, game in enumerate(game_ids) if game not in val_games])
+        val_dataset = Subset(dataset, [i for i, game in enumerate(game_ids) if game in val_games])
+        logger.info(
+            f"Train size: {len(train_dataset)} ({train_game_count} games), "
+            f"Val size: {len(val_dataset)} ({len(val_games)} games)"
         )
-        logger.info(f"Train size: {len(train_dataset)}, Val size: {len(val_dataset)}")
     elif demo:
         val_size = int(len(dataset) * val_split)
         train_size = len(dataset) - val_size
@@ -4839,7 +4846,7 @@ def train_nnue(
 
         # Check for training anomalies (NaN/Inf, loss spikes)
         if anomaly_detector is not None:
-            step = epoch * len(train_loader) if hasattr(train_loader, '__len__') else epoch
+            step = epoch if streaming else epoch * len(train_loader)  # A stream has no length
             has_anomaly = anomaly_detector.check_loss(train_loss, step)
             if has_anomaly:
                 logger.warning(f"Epoch {epoch}: Training anomaly detected (loss={train_loss:.4f})")
@@ -4983,6 +4990,7 @@ def train_nnue(
                     "num_hidden_layers": num_hidden_layers,
                     "epoch": epoch + 1,
                     "val_loss": val_loss,
+                    "validation_split": "random" if demo else "by_game",
                     "architecture_version": arch_version,
                     **nnue_checkpoint_metadata(board_type, num_players),
                 }
@@ -5007,6 +5015,7 @@ def train_nnue(
                         "num_hidden_layers": num_hidden_layers,
                         "epoch": epoch + 1,
                         "val_loss": val_loss,
+                        "validation_split": "random" if demo else "by_game",
                         "architecture_version": arch_version,
                         **nnue_checkpoint_metadata(board_type, num_players),
                         "is_ema": True,
@@ -5052,6 +5061,7 @@ def train_nnue(
                 "num_hidden_layers": num_hidden_layers,
                 "epoch": epoch + 1,
                 "val_loss": best_val_loss,
+                "validation_split": "random" if demo else "by_game",
                 "architecture_version": raw_model.ARCHITECTURE_VERSION if hasattr(raw_model, 'ARCHITECTURE_VERSION') else "v1.0.0",
                 **nnue_checkpoint_metadata(board_type, num_players),
                 "quantized": True,
@@ -5069,6 +5079,10 @@ def train_nnue(
         "dataset_size": dataset_size if dataset_size > 0 else "streaming",
         "train_size": "streaming" if streaming else len(train_dataset),
         "val_size": len(val_dataset),
+        # Results without this entry are from a check that split positions, not games. They look better than they are
+        "validation_split": "random" if demo else "by_game",
+        "train_games": None if demo else train_game_count,
+        "val_games": None if demo else len(val_games),
         "model_params": model_params,
         "hidden_dim": hidden_dim,
         "num_hidden_layers": num_hidden_layers,
