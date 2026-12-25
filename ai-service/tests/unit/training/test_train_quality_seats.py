@@ -24,7 +24,8 @@ def loss_parts():
     quality = compile(ast.Module(body=[branch], type_ignores=[]), str(source), "exec")
     ordinary = run_path(str(app / "ai/neural_losses.py"))["multi_player_value_loss"]
     weighted = run_path(str(app / "training/game_split.py"))["weighted_value_loss"]
-    return ordinary, weighted, quality
+    rating = run_path(str(app / "training/quality_weighted_loss.py"))
+    return ordinary, weighted, rating, quality
 
 
 @pytest.mark.parametrize(
@@ -39,7 +40,7 @@ def loss_parts():
     ],
 )
 def test_quality_value_loss_uses_active_seats(loss_parts, players, prediction, target, expected):
-    ordinary, weighted, quality = loss_parts
+    ordinary, weighted, rating, quality = loss_parts
     # Two identical rows keep the production weight standard deviation defined.
     pred = torch.tensor([prediction] * 2, dtype=torch.float32)
     truth = torch.tensor([target] * 2, dtype=torch.float32)
@@ -52,6 +53,8 @@ def test_quality_value_loss_uses_active_seats(loss_parts, players, prediction, t
         "torch": torch,
         "multi_player_value_loss": ordinary,
         "weighted_value_loss": weighted,
+        "policy_target_quality": rating["policy_target_quality"],
+        "quality_sample_weights": rating["quality_sample_weights"],
         "value_pred": pred,
         "value_targets": truth,
         "effective_num_players": seats,

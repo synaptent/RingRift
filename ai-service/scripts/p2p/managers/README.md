@@ -203,10 +203,11 @@ sync_mtime_tolerance_seconds = 60   # Clock skew tolerance
 
 ```python
 # Search modes -> generate_gumbel_selfplay.py
-SEARCH_ENGINE_MODES = {"maxn", "brs", "mcts", "gumbel-mcts", "policy-only", "nn-descent", "nn-minimax"}
+SEARCH_ENGINE_MODES = {"gumbel-mcts", "gumbel-mcts-only", "gumbel", "gpu-gumbel"}
 
-# Simple modes -> run_gpu_selfplay.py (GPU-optimized)
-# random, heuristic, nnue-guided
+# mixed, mixed-opponents -> selfplay.py
+# heuristic, heuristic-only -> run_gpu_selfplay.py --use-heuristic
+# Any other name is refused: see app/config/queue_engine_modes.py
 ```
 
 **Key Methods**:

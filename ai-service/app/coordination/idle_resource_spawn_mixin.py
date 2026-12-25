@@ -828,11 +828,7 @@ class IdleResourceSpawnMixin:
             # Select engine based on board type for feasible throughput
             # Large boards (square19, hexagonal) use lighter engines
             if board_type in ("square19", "hexagonal"):
-                import random
-                if num_players >= 3:
-                    engine_mode = random.choice(["heuristic-only", "brs", "maxn"])
-                else:
-                    engine_mode = random.choice(["heuristic-only", "policy-only"])
+                engine_mode = "heuristic-only"
             else:
                 engine_mode = "gumbel-mcts"  # GPU-accelerated Gumbel MCTS for small boards
 
