@@ -69,7 +69,7 @@ except ImportError:  # pragma: no cover
     HAS_MODEL_CACHE = False
     _clear_model_cache = None  # type: ignore[assignment]
 
-from .ai import turn_guard
+from .ai import fast_turn_search, turn_guard
 from .ai.descent_ai import DescentAI
 from .ai.factory import neural_demo_enabled
 from .ai.finished_trees import release_player
@@ -307,6 +307,11 @@ async def lifespan(app: FastAPI):
 
         except Exception as e:
             logger.warning(f"Could not initialize daemon manager: {e}")
+
+    search = fast_turn_search.status()
+    if not search["in_use"]:
+        logger.warning("[Startup] Compiled turn search not in use: %s. With two players on square8 and hex8, "
+                       "levels 2 to 10 play weaker, without their check for wins and losses.", search["reason"])
 
     pruning = asyncio.create_task(_prune_idle_ais(AI_CACHE_PRUNE_SECONDS))
     logger.info("RingRift AI Service started")
@@ -1062,12 +1067,13 @@ async def root():
 async def health_check():
     """Health check with component status for container orchestration.
 
-    Returns 200 if healthy, 503 if degraded/unhealthy.
+    Returns 200 if healthy, 503 if degraded/unhealthy. Without the compiled turn
+    search the service still plays, so that is reported but doesn't change the status.
     """
     from fastapi.responses import JSONResponse
     from app.distributed.health_registry import health_endpoint_handler
 
-    result = health_endpoint_handler()
+    result = {**health_endpoint_handler(), "compiled_turn_search": fast_turn_search.status()}
     status_code = 200 if result["status"] == "healthy" else 503
     return JSONResponse(content=result, status_code=status_code)
 
