@@ -21,7 +21,8 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal
+from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal, missing_network
+from app.config.selfplay_autostart import may_autostart_selfplay
 from app.core.async_context import safe_create_task
 from scripts.p2p.config.selfplay_job_configs import (
     coerce_config_to_profile,
@@ -36,9 +37,6 @@ if TYPE_CHECKING:
     from scripts.p2p_orchestrator import P2POrchestrator
 
 logger = logging.getLogger(__name__)
-
-# Off by default: a computer that starts self-play for itself, without the leader
-AUTOSTART_VARIABLE = "RINGRIFT_SELFPLAY_AUTOSTART"
 
 # The job type says which hardware to use. The engine mode says who plays.
 SELFPLAY_JOB_TYPES = ("selfplay", "cpu_selfplay", "gpu_selfplay", "hybrid_selfplay", "gumbel_selfplay")
@@ -416,6 +414,9 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             engine_mode = "heuristic-only"
 
         board_type = {"hex": "hexagonal"}.get(board_type, board_type)
+        if engine_mode in GUMBEL_MODES and not await self._has_network(job_id, board_type, num_players):
+            return None
+
         folder = "gumbel" if engine_mode in GUMBEL_MODES else "p2p_gpu"
         output_dir = Path(
             getattr(self._p2p, "ringrift_path", "."),
@@ -492,6 +493,24 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
         return job
 
+    async def _has_network(self, job_id: str, board_type: str, num_players: int) -> bool:
+        """Whether this node can play a Gumbel job. If not, ask for the network and look again after a pause."""
+        key = pause_key(board_type, num_players, "gumbel-mcts")
+        if (wait := selfplay_pauses.remaining(key)) > 0:
+            self._log_info(f"Not starting self-play {key}: paused for {wait:.0f} more seconds")
+            return False
+        reason = await asyncio.to_thread(missing_network, board_type, num_players)
+        if reason is None:
+            return True
+
+        self._log_error(f"Not starting selfplay job {job_id}: {reason}")
+        selfplay_pauses.record(key, selfplay_pauses.now(), succeeded=False)
+        name = f"canonical_{board_type}_{num_players}p.pth"
+        self._p2p.job_manager._emit_model_not_found(
+            board_type, num_players, "v2", os.path.join(self._get_ai_service_path(), "models", name)
+        )
+        return False
+
     def _node_has_gpu(self) -> bool:
         """Whether this node has a graphics card, found at runtime or named in the cluster's settings."""
         if getattr(getattr(self._p2p, "self_info", None), "has_gpu", False):
@@ -542,7 +561,6 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             "--simulation-budget", str(budget),
             "--output-dir", str(output_dir),
             "--db", str(output_dir / "games.db"),
-            "--allow-fresh-weights",
         ]
         # Check if GPU tree is disabled for this node
         node_config = self._load_distributed_hosts().get("hosts", {}).get(self.node_id, {})
@@ -993,6 +1011,9 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         except ImportError:
             pass  # Fallback: no filtering if helper unavailable
 
+        if not may_autostart_selfplay("The leader's job distribution"):
+            return
+
         for node in healthy_nodes:
             load_score = node.get_load_score()
             if load_score >= LOAD_MAX_FOR_NEW_JOBS:
@@ -1332,8 +1353,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
         # Start jobs if below target
         if current_jobs < target_selfplay:
-            if os.environ.get(AUTOSTART_VARIABLE, "").lower() not in ("true", "1", "yes"):
-                logger.info(f"LOCAL: Not starting self-play: {AUTOSTART_VARIABLE} is off")
+            if not may_autostart_selfplay("Local job management"):
                 return 0
             needed = min(target_selfplay - current_jobs, 3)  # Max 3 per cycle
             logger.info(f"LOCAL: Starting {needed} selfplay job(s) ({current_jobs}/{target_selfplay})")

@@ -109,7 +109,7 @@ We reuse existing training infrastructure described in [`AI_TRAINING_AND_DATASET
 - Heuristic-weight training via [`python.train_heuristic_weights`](../../ai-service/app/training/train_heuristic_weights.py).
 - Neural net training via [`python.train_model`](../../ai-service/app/training/train.py) and [`python.TrainConfig`](../../ai-service/app/config/training_config.py).
 - Model versioning via [`python.ModelVersionManager`](../../ai-service/app/training/model_versioning.py) and helpers like [`python.save_model_checkpoint`](../../ai-service/app/training/model_versioning.py).
-- Curriculum-based self-play and promotion via [`python.CurriculumConfig`](../../ai-service/app/training/curriculum.py) and [`python.CurriculumTrainer`](../../ai-service/app/training/curriculum.py).
+- Curriculum-based self-play and promotion (not usable yet: refuses to start until it really trains and evaluates) via [`python.CurriculumConfig`](../../ai-service/app/training/curriculum.py) and [`python.CurriculumTrainer`](../../ai-service/app/training/curriculum.py).
 - Auto-tournaments and Elo-based comparison via [`python.AutoTournamentPipeline`](../../ai-service/app/training/auto_tournament.py).
 
 ### 2.4 Evaluation, gating, and perf
@@ -256,7 +256,6 @@ Rules:
 **Training data & method**
 
 - Neural training via `run_tier_training_pipeline.py --tier D6` (GPU required for full runs).
-- Optional curriculum loops using [`python.CurriculumTrainer`](../../ai-service/app/training/curriculum.py).
 
 **Outputs & versioning**
 
@@ -555,7 +554,7 @@ Human calibration is **advisory but important**:
 For each tier T ∈ {D2–D10}, the pipeline is:
 
 1. **Train candidate for tier T:**
-   - Run the appropriate training jobs (heuristic or NN) for Square-8 2-player using [`python.train_heuristic_weights`](../../ai-service/app/training/train_heuristic_weights.py), [`python.train_model`](../../ai-service/app/training/train.py), or [`python.CurriculumTrainer`](../../ai-service/app/training/curriculum.py).
+   - Run the appropriate training jobs (heuristic or NN) for Square-8 2-player using [`python.train_heuristic_weights`](../../ai-service/app/training/train_heuristic_weights.py) or [`python.train_model`](../../ai-service/app/training/train.py).
    - Produce candidate artefacts and assign a candidate id `CANDIDATE_T_ID`.
 
 2. **Run automated evaluation and gating:**

@@ -669,6 +669,38 @@ time.sleep(0.05)
         again.stop()
         assert later == [1, 2]
 
+    def test_an_undelivered_event_and_all_after_it_come_again(self, temp_db_path, reset_global_queue):
+        """Acking a later event would skip the undelivered one at the next start."""
+        from app.coordination import cross_process_events as events
+
+        queue = events.get_event_queue(temp_db_path)
+        for number in range(4):
+            queue.publish("EVENT", {"number": number})
+        first, later = [], []
+
+        def receiver_that_shuts(event):
+            if event.payload["number"] == 1:
+                raise events.EventNotDeliveredError("shut")
+            first.append(event.payload["number"])
+
+        def run(receiver):
+            poller = events.CrossProcessEventPoller("test", poll_interval=60, db_path=temp_db_path, stable=True)
+            poller.register_handler(None, receiver)
+            poller.start()
+            return poller
+
+        poller = run(receiver_that_shuts)
+        poller._thread.join(10)
+        assert first == [0]
+        assert not poller._running
+
+        poller = run(lambda event: later.append(event.payload["number"]))
+        deadline = time.monotonic() + 10
+        while len(later) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        poller.stop()
+        assert later == [1, 2, 3]
+
     def test_a_poller_started_again_still_waits_between_polls(self, temp_db_path, reset_global_queue):
         from app.coordination import cross_process_events as events
 

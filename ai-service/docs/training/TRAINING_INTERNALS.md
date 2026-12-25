@@ -106,33 +106,7 @@ Generation-based iterative training with self-play.
 
 ### Usage
 
-```bash
-# Launch curriculum training
-cd ai-service
-python -m app.training.curriculum \
-  --board-type square8 \
-  --generations 10 \
-  --games-per-gen 1000 \
-  --eval-games 100 \
-  --output-dir curriculum_runs/square8_2p
-```
-
-### CurriculumConfig
-
-```python
-from app.training.curriculum import CurriculumTrainer, CurriculumConfig
-
-config = CurriculumConfig(
-    generations=10,
-    games_per_generation=1000,
-    eval_games=100,
-    max_moves=200,
-    historical_mix_ratio=0.3,  # 30% historical data
-)
-
-trainer = CurriculumTrainer(config)
-trainer.run()
-```
+`CurriculumTrainer` (`python -m app.training.train --curriculum`) refuses to start for now. Its training and evaluation steps are not written yet, so it has no win rate to promote a model by. `CurriculumController`, which moves through stages by results that the caller reports, is not affected.
 
 ### Position Complexity Estimation
 
