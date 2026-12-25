@@ -431,6 +431,7 @@ async def push_database(
     cmd = [
         "rsync",
         *rsync_args,
+        "--copy-links",  # A link would lead to a file of the node
         "-e",
         ssh_opts,
         str(source),
@@ -462,8 +463,8 @@ async def push_database(
             if PUT_BACK_PREFIX.encode() in stderr:
                 logger.warning(f"{node}: {stderr.decode('utf-8', errors='replace').strip()}")
             if returncode:
+                raise_if_refused(stderr)  # First, as an error of the clean-up below would hide it
                 # If a game was saved meanwhile, this copy is of no use, and the next push would
                 # leave another beside it, as its digest differs. A complete one can be used again
                 await run([*on_node, discard_command(remote_dest, digest)])
-                raise_if_refused(stderr)
     return returncode, stderr

@@ -61,7 +61,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-async def _run_command(cmd: list[str], timeout: float) -> tuple[int | None, bytes, bytes]:
+async def _run_command(cmd: list[str], timeout: float | None) -> tuple[int | None, bytes, bytes]:
     """Run a command, and stop it if it takes too long or this task is cancelled."""
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -82,6 +82,36 @@ async def _run_command(cmd: list[str], timeout: float) -> tuple[int | None, byte
                     proc.kill()
         raise
     return proc.returncode, stdout, stderr
+
+
+async def list_remote_databases(ssh: list[str], remote_path: str) -> dict[str, str | None]:
+    """List a node's own databases, and those that rented nodes sent there.
+
+    Args:
+        ssh: The ssh command, ending with the node
+
+    Returns:
+        Their paths below remote_path: x.db, or synced/<sender>/x.db. The values change
+        with the content, and are None if the node can't tell size and time.
+    """
+    returncode, stdout, stderr = await _run_command([
+        *ssh,
+        f"cd {quote_remote_path(remote_path)} && {{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
+        "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null | while IFS= read -r db; do "
+        # The version. An empty -wal has no games
+        "printf '%s\\t' \"$db\"; for file in \"$db\" \"$db-wal\"; do "
+        "if [ -s \"$file\" ]; then stat -L -c '%s %.Y' \"$file\" || stat -L -f '%z %Fm' \"$file\"; else echo 0 0; fi "
+        "2>/dev/null; done | paste -sd ' ' -; done",
+    ], 30.0)
+    databases: dict[str, str | None] = {}
+    for line in sorted(stdout.decode().strip().splitlines()):
+        path, _, version = line.partition("\t")
+        path = path.strip().replace("//", "/").removeprefix("./")
+        if path.endswith(".db") and not Path(path).name.startswith("."):
+            databases[path] = version if _REMOTE_VERSION.fullmatch(version) else None
+    if returncode and not databases:
+        raise OSError(stderr.decode("utf-8", errors="replace").strip()[:200] or f"exit code {returncode}")
+    return databases
 
 
 def _file_version(path: Path) -> tuple[int, ...] | None:
@@ -201,6 +231,8 @@ class SyncPullMixin(SyncMixinBase):
         """Check a kept copy as a fresh pull is checked, but always completely, as it may have no checksum."""
         from app.coordination.sync_integrity import check_sqlite_integrity
 
+        if kept.is_symlink():
+            return "it is a link, not a copy"
         # First, as it doesn't open an empty database, which would delete its -wal file
         is_intact, errors = check_sqlite_integrity(kept, timeout_seconds=KEPT_CHECK_TIMEOUT_SECONDS)
         if not is_intact:
@@ -343,6 +375,8 @@ class SyncPullMixin(SyncMixinBase):
                 incoming_dir = local_dir / "incoming"
 
                 incoming_dir.mkdir(parents=True, exist_ok=True)
+                if (incoming_dir / remote_db).is_symlink():  # Left by a pull that was interrupted, see below
+                    (incoming_dir / remote_db).unlink()
                 was_interrupted = (incoming_dir / remote_db).exists()
 
                 # If this name can't be kept now, each round would only add a copy
@@ -374,6 +408,12 @@ class SyncPullMixin(SyncMixinBase):
                     "/".join((remote_games_path, *folders)), remote_db, incoming_dir,
                     source_node=source_node,
                 )
+
+                # A link would lead to a file of this computer, which then gets merged and changed
+                if local_path and local_path.is_symlink():
+                    logger.warning(f"[AutoSyncDaemon] Skipping {remote_path} from {source_node}: a link arrived")
+                    local_path.unlink()
+                    continue
 
                 if not local_path or not local_path.exists():
                     # This pull started without a file here, so what is left is part of a download
@@ -444,41 +484,13 @@ class SyncPullMixin(SyncMixinBase):
         ssh_key: str,
         remote_path: str,
     ) -> dict[str, str | None]:
-        """List a node's own databases, and those that rented nodes sent there.
-
-        Returns:
-            Their paths below remote_path: x.db, or synced/<sender>/x.db. The values change
-            with the content, and are None if the node can't tell size and time.
-        """
-        # Dec 30, 2025: Use centralized SSH config for consistent timeouts
-        cmd = build_ssh_options_list(
+        """Do the same as list_remote_databases, but return nothing if that fails."""
+        ssh = build_ssh_options_list(
             key_path=ssh_key,
             include_keepalive=False,  # Quick listing, no keepalive needed
         )
-        cmd.extend([
-            f"{ssh_user}@{ssh_host}",
-            f"cd {quote_remote_path(remote_path)} && {{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
-            "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null | while IFS= read -r db; do "
-            # The version. An empty -wal has no games
-            "printf '%s\\t' \"$db\"; for file in \"$db\" \"$db-wal\"; do "
-            "if [ -s \"$file\" ]; then stat -c '%s %.Y' \"$file\" || stat -f '%z %Fm' \"$file\"; else echo 0 0; fi "
-            "2>/dev/null; done | paste -sd ' ' -; done",
-        ])
-
         try:
-            _, stdout, _ = await _run_command(cmd, 30.0)
-
-            output = stdout.decode().strip()
-            if not output:
-                return {}
-
-            databases: dict[str, str | None] = {}
-            for line in sorted(output.splitlines()):
-                path, _, version = line.partition("\t")
-                path = path.strip().replace("//", "/").removeprefix("./")
-                if path.endswith(".db") and not Path(path).name.startswith("."):
-                    databases[path] = version if _REMOTE_VERSION.fullmatch(version) else None
-            return databases
+            return await list_remote_databases([*ssh, f"{ssh_user}@{ssh_host}"], remote_path)
 
         except asyncio.TimeoutError:
             logger.warning(f"[AutoSyncDaemon] Timeout listing databases on {ssh_host}")
@@ -605,7 +617,7 @@ class SyncPullMixin(SyncMixinBase):
                 quoted_remote = quote_remote_path(f"{remote_path}/{db_name}")
                 size_cmd.extend([
                     f"{ssh_user}@{ssh_host}",
-                    f"stat -c%s {quoted_remote} 2>/dev/null || stat -f%z {quoted_remote} 2>/dev/null || echo 0",
+                    f"stat -L -c%s {quoted_remote} 2>/dev/null || stat -L -f%z {quoted_remote} 2>/dev/null || echo 0",
                 ])
                 _, stdout, _ = await _run_command(size_cmd, 15.0)
                 remote_size = int(stdout.decode().strip() or "0")
@@ -661,6 +673,7 @@ class SyncPullMixin(SyncMixinBase):
         cmd = [
             "rsync",
             "-az",
+            "--copy-links",
             "--timeout=60",
             "-e", ssh_options,
             remote_full,

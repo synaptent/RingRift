@@ -1810,6 +1810,26 @@ def test_pull_skips_unchanged_and_fetches_new_db_game(remote_home, tmp_path, sam
 
 
 @needs_rsync
+def test_pull_of_a_linked_database_leaves_the_file_behind_the_link_alone(remote_home, tmp_path, sample_played_game):
+    """The same path often exists on both computers. Here it is the same file."""
+    own = _write_replay_db(tmp_path / "own.db", sample_played_game, {"g1": "completed", "running": "active"})
+    link = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(own)
+    before = own.read_bytes()
+    daemon = _make_sender(tmp_path)
+
+    assert _run_pull_round(daemon, tmp_path) == 1
+    [kept] = (tmp_path / "data" / "games" / "pulled" / "node").rglob("*.db")
+    assert not kept.is_symlink()
+    assert own.read_bytes() == before
+
+    _write_replay_db(own, sample_played_game, {"g2": "completed"})  # The link itself doesn't change
+    assert _run_pull_round(daemon, tmp_path) == 1
+    assert rows_in(tmp_path / "data" / "games" / "canonical_hex8_2p.db") == [("g1",), ("g2",)]
+
+
+@needs_rsync
 def test_new_games_of_one_database_do_not_fetch_the_others_again(remote_home, tmp_path, sample_played_game):
     games = remote_home / "ringrift" / "ai-service" / "data" / "games"
     for name, played in {"a": {"a": "completed", "running": "active"}, "b": {"b": "completed"}}.items():
@@ -2304,6 +2324,23 @@ def test_copy_of_a_switch_that_stopped_halfway_is_named_if_there_is_a_new_databa
     assert asyncio.run(push_database(everything, "user@node", "~/x.db", "ssh", ["-a"], 60)) == (0, b"")
     assert rows_in(target) == [("a",), ("b",), ("c",)]
     assert not checked.exists()
+
+
+def test_refusal_is_not_hidden_by_an_error_of_the_clean_up(tmp_path, monkeypatch):
+    source = _make_games_db(tmp_path / "x.db", {"a": 10})
+    refusal = f"{remote_database.REPLACEMENT_REFUSED_PREFIX} 1 target games missing or shorter in staged copy"
+    answers = [(0, b""), (0, b""), (3, refusal.encode())]  # Preparation, copy, installation
+
+    async def start(*_command, **_kwargs):
+        if not answers:
+            raise OSError("the node doesn't answer any more")
+        returncode, stderr = answers.pop(0)
+        return MagicMock(returncode=returncode, communicate=AsyncMock(return_value=(b"", stderr)))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    with pytest.raises(DatabaseReplacementRefusedError, match="1 target games missing"):
+        asyncio.run(push_database(source, "user@node", "~/x.db", "ssh", ["-a"], 60))
+    assert not answers
 
 
 def test_older_clean_up_does_not_take_the_copy_that_is_being_checked(pushed):
