@@ -300,6 +300,26 @@ def test_file_of_an_interrupted_pull_is_set_aside(daemon, tmp_path, games, make_
     assert _all_files(games / "pulled") == set()
 
 
+def test_stopped_pulls_are_named_by_sender(daemon, tmp_path, games, make_db):
+    """Two senders use the same file name. One pull is only stopped by what an interrupted one left."""
+    node_dir = games / "pulled" / "node-a"
+    names = [f"synced/rented-{number}/{DB}" for number in (1, 2)]
+    for name, folders in zip(names, (("older-1", "older-2", "older-3"), ("older-1", "older-2", "incoming")), strict=True):
+        for folder in folders:
+            make_db((node_dir / name).parent / folder / DB, {"running": -6})
+    download = MagicMock()
+
+    for _ in range(2):
+        _pull(daemon, tmp_path, download, names=names)
+        stopped = daemon.stopped_pulls()
+        assert set(stopped) == {f"node-a/{name}" for name in names}
+        assert all("3 older copies" in reason and "no finished game" in reason for reason in stopped.values())
+    download.assert_not_called()
+
+    _pull(daemon, tmp_path, download, names=names[1:])  # The node has deleted the first
+    assert set(daemon.stopped_pulls()) == {f"node-a/{names[1]}"}
+
+
 @pytest.mark.parametrize("has_canonical", [True, False])
 @pytest.mark.parametrize("fault", ["damaged", "incomplete"])
 def test_interrupted_download_is_checked_before_it_is_merged(

@@ -25,11 +25,13 @@ from typing import TYPE_CHECKING, Any
 from app.coordination.canonical_replay_check import ReplayRound, has_waiting_games, warn_about_failing_files
 from app.coordination.canonical_schema import import_version
 from app.coordination.pulled_databases import (
+    PulledDatabaseError,
     check_kept,
     delete_pulled,
     keep_pulled,
     kept_databases,
     merge_pulled,
+    note_problem,
     read_game_ids,
     set_aside,
 )
@@ -188,6 +190,10 @@ class SyncPullMixin(SyncMixinBase):
 
         return total_pulled
 
+    def stopped_pulls(self) -> dict[str, str]:
+        """Return the databases that aren't pulled until somebody has looked at their kept copies, with the reason."""
+        return dict(self.__dict__.get("_stopped_pulls", {}))
+
     def _find_problem_in_kept(self, kept: Path) -> str | None:
         """Check a kept copy as a fresh pull is checked, but always completely, as it may have no checksum."""
         from app.coordination.sync_integrity import check_sqlite_integrity
@@ -213,6 +219,7 @@ class SyncPullMixin(SyncMixinBase):
             # An interrupted download is among them, and no pull has checked that one
             problem = await asyncio.to_thread(self._find_problem_in_kept, kept)
             if problem:
+                note_problem(kept, problem)
                 logger.warning(f"[AutoSyncDaemon] Not merging {kept}: {problem}")
                 complete = False
             else:
@@ -313,6 +320,11 @@ class SyncPullMixin(SyncMixinBase):
             f"[AutoSyncDaemon] Found {len(remote_dbs)} databases on {source_node}"
         )
 
+        stopped = self.__dict__.setdefault("_stopped_pulls", {})
+        listed = {f"{source_node}/{remote_path}" for remote_path in remote_dbs}
+        for database in [name for name in stopped if name.startswith(f"{source_node}/") and name not in listed]:
+            del stopped[database]  # The node doesn't have it any more
+
         for remote_path, remote_version in remote_dbs.items():
             try:
                 *folders, remote_db = remote_path.split("/")
@@ -327,17 +339,8 @@ class SyncPullMixin(SyncMixinBase):
                 local_dir = node_dir.joinpath(*folders)
                 incoming_dir = local_dir / "incoming"
 
-                canonical = games_dir / self._get_canonical_name(remote_db)
-                remote_key = (source_node, remote_path)
-                merged_version, merged_at = self._get_merged(canonical).get(remote_key, (None, 0.0))
-                if (
-                    remote_version
-                    and merged_version == remote_version
-                    and time.monotonic() - merged_at < MERGED_FILE_MAX_AGE_SECONDS
-                    and not (incoming_dir / remote_db).exists()
-                ):
-                    continue
                 incoming_dir.mkdir(parents=True, exist_ok=True)
+                was_interrupted = (incoming_dir / remote_db).exists()
 
                 # If this name can't be kept now, each round would only add a copy
                 await asyncio.to_thread(check_kept, local_dir / remote_db)
@@ -348,6 +351,19 @@ class SyncPullMixin(SyncMixinBase):
                     logger.warning(f"[AutoSyncDaemon] An earlier pull was interrupted. Its file is now {aside}")
                     # That may have been the last one allowed, see above
                     await asyncio.to_thread(check_kept, local_dir / remote_db)
+                stopped.pop(f"{source_node}/{remote_path}", None)
+
+                # After check_kept, so that stopped_pulls stays right
+                canonical = games_dir / self._get_canonical_name(remote_db)
+                remote_key = (source_node, remote_path)
+                merged_version, merged_at = self._get_merged(canonical).get(remote_key, (None, 0.0))
+                if (
+                    remote_version
+                    and merged_version == remote_version
+                    and time.monotonic() - merged_at < MERGED_FILE_MAX_AGE_SECONDS
+                    and not was_interrupted
+                ):
+                    continue
 
                 # Pull database (December 2025: pass source_node for ResilientTransfer)
                 local_path = await self._rsync_pull(
@@ -410,6 +426,8 @@ class SyncPullMixin(SyncMixinBase):
                     logger.warning(f"[AutoSyncDaemon] Kept the copy of {remote_db} from {source_node}: {kept}")
 
             except Exception as e:
+                if isinstance(e, PulledDatabaseError):  # From check_kept, or keep_pulled after the download
+                    stopped[f"{source_node}/{remote_path}"] = str(e)
                 logger.warning(
                     f"[AutoSyncDaemon] Error pulling {remote_path} from {source_node}: {e}"
                 )
