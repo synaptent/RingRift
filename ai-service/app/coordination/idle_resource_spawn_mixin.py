@@ -784,12 +784,8 @@ class IdleResourceSpawnMixin:
         config_key: str,
         games: int,
     ) -> bool:
-        """Distribute a selfplay job to a node.
-
-        Dec 2025: Added SSH fallback when P2P is unavailable. This allows
-        spawning jobs on nodes even if their P2P daemon isn't running.
-        """
-        # Parse config key first (needed for both methods) using canonical utility
+        """Distribute a selfplay job to a node through its P2P daemon."""
+        # Parse config key first using canonical utility
         parsed = parse_config_key(config_key)
         if not parsed:
             logger.warning(f"Invalid config key: {config_key}")
@@ -797,19 +793,18 @@ class IdleResourceSpawnMixin:
         board_type = parsed.board_type
         num_players = parsed.num_players
 
-        # Phase 1: Try P2P first (preferred)
         p2p_success = await self._distribute_job_via_p2p(
             node, board_type, num_players, games
         )
         if p2p_success:
             return True
 
-        # Phase 2: SSH fallback for nodes discovered via SSH
-        if HAS_SSH_FALLBACK:
-            return await self._distribute_job_via_ssh(
-                node, board_type, num_players, games
-            )
-
+        # Not started over SSH instead: the program there stored its games in no known
+        # place, and a failed run counted as a success
+        logger.error(
+            f"[IdleResourceDaemon] Not starting selfplay {config_key} on {node.node_id}: "
+            "its P2P daemon did not start it, and selfplay is not started over SSH"
+        )
         return False
 
     async def _distribute_job_via_p2p(
@@ -864,95 +859,4 @@ class IdleResourceSpawnMixin:
             return False
         except Exception as e:
             logger.debug(f"P2P job dispatch failed: {e}")
-            return False
-
-    async def _distribute_job_via_ssh(
-        self,
-        node: NodeStatus,
-        board_type: str,
-        num_players: int,
-        games: int,
-    ) -> bool:
-        """Distribute job via SSH when P2P is unavailable.
-
-        Dec 2025: SSH-based job spawn for nodes not in P2P cluster.
-        Spawns selfplay as a background process on the remote node.
-
-        Args:
-            node: Target node info.
-            board_type: Board type (e.g., 'hex8', 'square8').
-            num_players: Number of players.
-            games: Number of games to run.
-
-        Returns:
-            True if job was spawned successfully.
-        """
-        if not HAS_SSH_FALLBACK or SSHExecutor is None or get_configured_hosts is None:
-            return False
-
-        try:
-            # Get SSH config for this node
-            configured_hosts = get_configured_hosts()
-            host_config = configured_hosts.get(node.node_id)
-
-            if host_config is None:
-                # Try to find by IP
-                for name, cfg in configured_hosts.items():
-                    if cfg.best_ip == node.host:
-                        host_config = cfg
-                        break
-
-            if host_config is None or host_config.best_ip is None:
-                logger.debug(
-                    f"[IdleResourceDaemon] No SSH config for {node.node_id}, "
-                    "cannot distribute via SSH"
-                )
-                return False
-
-            executor = SSHExecutor(
-                host=host_config.best_ip,
-                user=host_config.ssh_user,
-                port=host_config.ssh_port,
-                key_path=host_config.ssh_key,
-                connect_timeout=10,
-                max_retries=2,
-            )
-
-            # Build selfplay command
-            # Use nohup to detach from SSH session
-            ringrift_path = host_config.ringrift_path or "~/ringrift/ai-service"
-
-            # Expand ~ in path
-            if ringrift_path.startswith("~"):
-                ringrift_path = ringrift_path.replace("~", "$HOME", 1)
-
-            selfplay_cmd = (
-                f"cd {ringrift_path} && "
-                f"PYTHONPATH=. nohup python scripts/selfplay.py "
-                f"--board {board_type} --num-players {num_players} "
-                f"--num-games {games} --engine gumbel-mcts "
-                f"> /tmp/selfplay_{board_type}_{num_players}p_{int(time.time())}.log 2>&1 &"
-            )
-
-            logger.info(
-                f"[IdleResourceDaemon] SSH spawn on {node.node_id}: "
-                f"{board_type}_{num_players}p x{games} games"
-            )
-
-            result = await executor.run(selfplay_cmd, timeout=30)
-
-            if result.success:
-                logger.info(
-                    f"[IdleResourceDaemon] SSH spawn successful on {node.node_id}"
-                )
-                return True
-            else:
-                logger.warning(
-                    f"[IdleResourceDaemon] SSH spawn failed on {node.node_id}: "
-                    f"{result.stderr}"
-                )
-                return False
-
-        except Exception as e:
-            logger.warning(f"[IdleResourceDaemon] SSH job distribution failed: {e}")
             return False
