@@ -1188,6 +1188,16 @@ def create_baseline_ai(
         raise ValueError(f"Unknown baseline: {baseline}")
 
 
+def _recorded_feature_version(model_info: Any) -> int | None:
+    """The feature version a network in memory, or the dict around its weights, records. None: not recorded."""
+    if isinstance(model_info, dict):
+        metadata = model_info.get("_versioning_metadata")
+        config = metadata.get("config") if isinstance(metadata, dict) else getattr(metadata, "config", None)
+        version = config.get("feature_version") if isinstance(config, dict) else None
+        return model_info.get("feature_version") if version is None else version
+    return getattr(getattr(model_info, "module", model_info), "feature_version", None)
+
+
 def create_neural_ai(
     player: int,
     board_type: Any,  # BoardType
@@ -1405,6 +1415,7 @@ def create_neural_ai(
             num_players=num_players,
             use_neural_net=True,
             nn_state_dict=state_dict,
+            feature_version=_recorded_feature_version(model_info),
             policy_temperature=temperature,
             rngSeed=ai_rng_seed,
         )
