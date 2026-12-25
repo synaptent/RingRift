@@ -6,15 +6,18 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.coordination import sync_push_daemon
 from app.coordination.sync_push_daemon import SyncPushDaemon
 from app.distributed import cluster_manifest
 from scripts.p2p.handlers import sync
@@ -127,6 +130,97 @@ def test_database_with_a_slash_at_its_end_is_compared_too(receiver, tmp_path):
 def test_other_files_are_stored_as_before(receiver, tmp_path):
     assert send(receiver, b"new", "data/training/a.npz")[0] == 200
     assert (tmp_path / "data" / "training" / "a.npz").read_bytes() == b"new"
+
+
+def test_a_large_file_is_confirmed_only_if_it_is_here(receiver, tmp_path):
+    """Its sender doesn't send the content. The file can only have come another way."""
+    target, content = tmp_path / "data" / "games" / "a.db", b"whole file"
+    data = {
+        "file_path": "data/games/a.db",
+        "checksum": hashlib.sha256(content).hexdigest(),
+        "file_size": len(content),
+        "source_node": "node",
+        "pull_required": True,
+    }
+
+    def announce() -> bool:
+        response = asyncio.run(receiver.handle_sync_push(SimpleNamespace(json=AsyncMock(return_value=data))))
+        assert response.status == 200
+        return json.loads(response.body)["checksum_verified"]
+
+    manifest = cluster_manifest.get_cluster_manifest.return_value
+    assert not announce()
+    for other in (content[:5], b"other file"):
+        target.write_bytes(other)
+        assert not announce()
+    manifest.register_sync_receipt.assert_not_called()
+
+    target.write_bytes(content)
+    assert announce()
+    assert manifest.register_sync_receipt.call_args.args[0].verified
+
+
+@pytest.fixture
+def sender(tmp_path):
+    """A sender with a real manifest, for the files in tmp_path/games."""
+    daemon = SyncPushDaemon()
+    daemon._manifest = cluster_manifest.ClusterManifest(tmp_path / "manifest.db")
+    daemon._coordinator_url = "http://192.0.2.1"
+    daemon._get_data_dir = lambda: tmp_path / "games"
+    daemon._emit_event = AsyncMock()
+    daemon._session = MagicMock()
+    daemon._session.post.return_value.__aexit__ = AsyncMock(return_value=None)
+    return daemon
+
+
+def answer(daemon: SyncPushDaemon, status: int, verified: bool) -> None:
+    result = {"checksum_verified": verified, "node_id": "coordinator"}
+    response = MagicMock(status=status, json=AsyncMock(return_value=result), text=AsyncMock(return_value=""))
+    daemon._session.post.return_value.__aenter__ = AsyncMock(return_value=response)
+
+
+def make_old(path: Path, *game_ids: str) -> None:
+    make(path, *game_ids)
+    old = time.time() - 2 * 86_400
+    os.utime(path, (old, old))
+
+
+@pytest.mark.parametrize(("status", "size"), [(200, 50), (200, 0), (409, 50), (400, 50)])
+def test_an_unconfirmed_file_stays_unsent_but_lets_others_through(sender, tmp_path, monkeypatch, status, size):
+    monkeypatch.setattr(sync_push_daemon, "MAX_INLINE_SIZE_MB", size)
+    sender.config.max_files_per_cycle = 1
+    for name in ("a.db", "b.db"):
+        make_old(tmp_path / "games" / name, name)
+
+    answer(sender, status, verified=False)
+    assert asyncio.run(sender._push_pending_files()) == 0
+    assert len(sender._manifest.get_pending_sync_files(data_dir=tmp_path / "games")) == 2
+
+    answer(sender, 200, verified=True)
+    assert asyncio.run(sender._push_pending_files()) == 1  # The other one
+    [unsent] = sender._manifest.get_pending_sync_files(data_dir=tmp_path / "games")
+    assert asyncio.run(sender._push_pending_files()) == 0  # It waits
+    monkeypatch.setattr(sync_push_daemon, "NOT_TAKEN_WAIT_SECONDS", -1.0)
+    assert asyncio.run(sender._push_pending_files()) == 1
+    assert Path(sender._session.post.call_args.kwargs["json"]["file_path"]) == unsent
+    assert not sender._manifest.get_pending_sync_files(data_dir=tmp_path / "games")
+
+
+@pytest.mark.parametrize("changed", ["a.db", "a.db-wal"])
+def test_a_file_that_changed_after_it_was_sent_is_sent_again(sender, tmp_path, changed):
+    folder = tmp_path / "games"
+    make_old(folder / "a.db", "one")
+    answer(sender, 200, verified=True)
+    assert asyncio.run(sender._push_pending_files()) == 1
+    assert not sender._manifest.get_pending_sync_files(max_age_hours=0, data_dir=folder)
+
+    (folder / changed).touch()
+    if changed == "a.db-wal":
+        (folder / changed).write_bytes(b"new games")
+    later = time.time() + 60
+    os.utime(folder / changed, (later, later))
+    with patch.object(cluster_manifest.time, "time", return_value=later + 60):
+        assert sender._manifest.get_pending_sync_files(max_age_hours=0, data_dir=folder) == [folder / "a.db"]
 
 
 def test_sender_brings_in_the_wal_file_or_waits(tmp_path):
