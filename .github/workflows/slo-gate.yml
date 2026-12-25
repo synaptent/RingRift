@@ -219,6 +219,8 @@ jobs:
         env:
           BASE_URL: ${{ steps.config.outputs.target_url || 'http://localhost:3000' }}
 
+      # This job starts no AI service. Without one a game waits for the player to
+      # accept the local opponent, so the load tests ask for that opponent at once.
       - name: Run load test (baseline)
         if: steps.config.outputs.load_test_scenario == 'baseline'
         id: load-test-baseline
@@ -235,6 +237,7 @@ jobs:
             --env BASE_URL=${{ steps.config.outputs.target_url || 'http://localhost:3000' }} \
             --env THRESHOLD_ENV=${{ steps.config.outputs.environment }} \
             --env K6_SUMMARY_DIR=tests/load/results \
+            --env LOADTEST_AI_MODE=${{ steps.config.outputs.target_url && 'service' || 'local_heuristic' }} \
             tests/load/scenarios/websocket-gameplay.js
 
       - name: Run load test (target-scale)
@@ -253,6 +256,7 @@ jobs:
             --env BASE_URL=${{ steps.config.outputs.target_url || 'http://localhost:3000' }} \
             --env THRESHOLD_ENV=${{ steps.config.outputs.environment }} \
             --env K6_SUMMARY_DIR=tests/load/results \
+            --env LOADTEST_AI_MODE=${{ steps.config.outputs.target_url && 'service' || 'local_heuristic' }} \
             tests/load/scenarios/websocket-gameplay.js
 
       - name: Run load test (websocket-gameplay)
@@ -271,6 +275,7 @@ jobs:
             --env BASE_URL=${{ steps.config.outputs.target_url || 'http://localhost:3000' }} \
             --env THRESHOLD_ENV=${{ steps.config.outputs.environment }} \
             --env K6_SUMMARY_DIR=tests/load/results \
+            --env LOADTEST_AI_MODE=${{ steps.config.outputs.target_url && 'service' || 'local_heuristic' }} \
             tests/load/scenarios/websocket-gameplay.js
 
       - name: Determine results file
