@@ -559,6 +559,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          # The commit before this change is needed to see whether the small trial's programs changed.
+          fetch-depth: 2
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
@@ -595,6 +598,32 @@ jobs:
         env:
           PYTHONPATH: .
         run: python -m pytest tests/integration/test_service_stop.py
+
+      # It takes four minutes, so it runs only when one of its programs changed.
+      # Its limits are set by systemd, which needs a session of the user.
+      - name: Run the small trial at its smallest size
+        working-directory: ai-service
+        env:
+          PYTHONPATH: .
+          RINGRIFT_REHEARSE_TRIAL: '1'
+        run: |
+          # HEAD^1 is main in a pull request and the commit before in the merge queue.
+          if git diff --quiet HEAD^1 -- \
+            ../.github/workflows/ci.yml \
+            app/ai/fast_turn_search.py app/ai/gumbel_mcts_ai.py app/ai/native \
+            scripts/export_replay_dataset.py scripts/generate_gumbel_selfplay.py \
+            scripts/import_gpu_selfplay_to_db.py scripts/measure_game_quality.py \
+            scripts/run_gpu_selfplay.py scripts/run_whole_turn_selfplay.py \
+            tests/integration/test_small_trial.py
+          then
+            echo "None of the small trial's programs changed."
+            exit 0
+          fi
+          sudo loginctl enable-linger "$USER"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          timeout 30 sh -c 'until systemctl --user show-environment >/dev/null 2>&1; do sleep 1; done'
+          python -m pytest tests/integration/test_small_trial.py -rA
 
       - name: Run bounded Python core suite
         working-directory: ai-service
@@ -711,6 +740,10 @@ jobs:
     # CI Safety: End-to-end selfplay + TS↔Python replay parity gate
     # Runs 3 configs (2p, 3p, 4p) × 5 games each; parity replay adds overhead.
     timeout-minutes: 45
+
+    env:
+      # If a program crashes in native code, print where each thread was.
+      PYTHONFAULTHANDLER: '1'
 
     steps:
       - name: Checkout code

@@ -108,13 +108,8 @@ def ensure_canonical_schema(db_path: Path) -> None:
     if the database is damaged, as new games could then overwrite old ones that are still
     readable, and LostMovesError if games in it have lost their moves.
     """
-    if not db_path.exists() or not db_path.stat().st_size:
-        for suffix in ("-wal", "-journal"):
-            side_file = db_path.with_name(db_path.name + suffix)
-            if side_file.exists() and side_file.stat().st_size:  # SQLite would delete it
-                raise sqlite3.DatabaseError(f"{db_path} has no games, but {side_file.name} may hold them")
-    else:
-        refuse_damaged_file(db_path)
+    refuse_damaged_target(db_path)
+    if db_path.exists() and db_path.stat().st_size:
         _refuse_lost_moves(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -285,6 +280,26 @@ def refuse_damaged_file(db_path: Path) -> None:
             _checked_files[db_path.resolve()] = (version, str(e))
         raise
     _checked_files[db_path.resolve()] = (version, None)
+
+
+def refuse_damaged_target(db_path: Path) -> None:
+    """Raise sqlite3.DatabaseError if nothing may be written into a database.
+
+    One that is missing or empty can be made new, but not beside a side file with content, as
+    SQLite would delete that.
+    """
+    if db_path.exists() and db_path.stat().st_size:
+        refuse_damaged_file(db_path)
+        return
+    for suffix in ("-wal", "-journal"):
+        side_file = db_path.with_name(db_path.name + suffix)
+        if side_file.exists() and side_file.stat().st_size:
+            raise sqlite3.DatabaseError(f"{db_path} has no games, but {side_file.name} may hold them")
+
+
+def mark_undamaged(db_path: Path) -> None:
+    """Don't check a database again because of what this process has just written into it."""
+    _checked_files[db_path.resolve()] = (import_version(db_path), None)
 
 
 def _refuse_missing_moves(source: sqlite3.Connection, game_id: str) -> None:

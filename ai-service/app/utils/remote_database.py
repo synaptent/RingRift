@@ -17,15 +17,135 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
+import os
+import pathlib
 import re
 import shlex
-from contextlib import suppress
+import sqlite3
+from contextlib import closing, suppress
 from pathlib import Path
 
 SIDE_FILES = ("-wal", "-shm", "-journal")
+REPLACEMENT_REFUSED_PREFIX = "DATABASE_REPLACEMENT_REFUSED:"
+CANNOT_CHECK_PREFIX = f"{REPLACEMENT_REFUSED_PREFIX} cannot check:"
 
 # Reads standard input. macOS nodes may only have md5.
 _MD5 = "{ md5sum 2>/dev/null || md5 -q; }"
+
+
+class DatabaseReplacementRefusedError(RuntimeError):
+    """Raised when replacing a database would lose games or the target cannot be checked."""
+
+
+def raise_if_refused(message: str | bytes | None) -> None:
+    """Raise DatabaseReplacementRefusedError if the output of a node says that it refused a copy."""
+    if isinstance(message, bytes):
+        message = message.decode("utf-8", errors="replace")
+    for line in (message or "").splitlines():
+        if REPLACEMENT_REFUSED_PREFIX in line:
+            raise DatabaseReplacementRefusedError(line[line.index(REPLACEMENT_REFUSED_PREFIX):].strip())
+
+
+def check_database_replacement(staged: str, target: str) -> str | None:
+    """Return None if staged may replace target, or one line that says why not.
+
+    It may not if a game would be missing, have fewer moves, or be unfinished again. A game
+    that is unfinished in the target doesn't count, as its program may have dropped it since.
+    The status alone doesn't say that: a game stopped at the move limit is saved as "active".
+
+    The line starts with CANNOT_CHECK_PREFIX if the two could not be compared. The copy can be
+    good then, so it should not be deleted.
+
+    Uses only the Python standard library, as install_command() runs its source on the node.
+    """
+    conn = None
+    try:
+        if os.path.isdir(target):
+            return f"{REPLACEMENT_REFUSED_PREFIX} target is a folder"
+        if not os.path.exists(target):
+            return None
+        has_side_file = any(
+            os.path.exists(target + suffix) and os.path.getsize(target + suffix) for suffix in ("-wal", "-journal")
+        )
+        if not os.path.getsize(target):
+            if has_side_file:  # SQLite would delete it
+                return f"{CANNOT_CHECK_PREFIX} target is empty, but its side file is not"
+            return None
+
+        def attach(path: str, name: str, options: str) -> set[str]:
+            """Attach a database and return its tables."""
+            conn.execute(f"ATTACH DATABASE ? AS {name}", (f"{pathlib.Path(path).resolve().as_uri()}?{options}",))
+            return {row[0] for row in conn.execute(f"SELECT name FROM {name}.sqlite_master WHERE type = 'table'")}
+
+        def columns(table: str) -> set[str]:
+            schema, name = table.split(".")
+            return {row[1] for row in conn.execute(f"PRAGMA {schema}.table_info({name})")}
+
+        conn = sqlite3.connect(":memory:", uri=True, timeout=30.0)
+        try:
+            old_tables = attach(target, "old", "mode=ro")
+        except sqlite3.OperationalError as exc:
+            # macOS's SQLite can't open a closed WAL database for reading only. A locked one stays refused
+            if has_side_file or "unable to open" not in str(exc):
+                raise
+            conn.close()
+            conn = sqlite3.connect(":memory:", uri=True, timeout=30.0)
+            old_tables = attach(target, "old", "mode=ro&immutable=1")
+        if "games" not in old_tables:
+            return None
+
+        new_tables = attach(staged, "new", "mode=ro&immutable=1")
+        if "games" not in new_tables:
+            return f"{REPLACEMENT_REFUSED_PREFIX} staged copy has no games table"
+
+        def unfinished(schema: str, alias: str) -> str:
+            if not {"game_status", "completed_at"} <= columns(f"{schema}.games"):
+                return "0"
+            status = f"{alias}.game_status IN ('waiting', 'active', 'paused', 'in_progress')"
+            return f"COALESCE({status} AND {alias}.completed_at IS NULL, 0)"
+
+        joins = "LEFT JOIN new.games AS n ON n.game_id = o.game_id"
+        lost = f"n.game_id IS NULL OR {unfinished('new', 'n')}"
+        if "total_moves" in columns("old.games") & columns("new.games"):
+            lost += " OR n.total_moves IS NULL AND o.total_moves IS NOT NULL OR n.total_moves < o.total_moves"
+        if "game_moves" in old_tables:
+            # Rows can stay when the moves in them are lost, see LostMovesError
+            has_json = "move_json" in columns("old.game_moves")
+            moves = "COUNT(NULLIF(move_json, ''))" if has_json else "COUNT(*)"
+            count = f"(SELECT game_id, {moves} AS moves FROM {{}}.game_moves GROUP BY game_id)"
+            joins += f" LEFT JOIN {count.format('old')} AS om ON om.game_id = o.game_id"
+            if "game_moves" in new_tables and (not has_json or "move_json" in columns("new.game_moves")):
+                joins += f" LEFT JOIN {count.format('new')} AS nm ON nm.game_id = o.game_id"
+                lost += " OR COALESCE(nm.moves, 0) < COALESCE(om.moves, 0)"
+            else:
+                lost += " OR om.moves > 0"
+        lost = f"({lost}) AND NOT {unfinished('old', 'o')}"
+        missing = conn.execute(f"SELECT COUNT(*) FROM old.games AS o {joins} WHERE {lost}").fetchone()[0]
+        if missing:
+            return f"{REPLACEMENT_REFUSED_PREFIX} {missing} target games missing or shorter in staged copy"
+        return None
+    except Exception as exc:  # noqa: BLE001
+        return f"{CANNOT_CHECK_PREFIX} {exc}"
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+_REMOTE_CHECK_SCRIPT = (
+    "from __future__ import annotations\n"
+    "import os, pathlib, sqlite3, sys\n"
+    # In two parts, as a shell can print this whole command, for example if it was killed.
+    # That must not look like a refusal
+    f"REPLACEMENT_REFUSED_PREFIX = {REPLACEMENT_REFUSED_PREFIX[:9]!r} {REPLACEMENT_REFUSED_PREFIX[9:]!r}\n"
+    f"CANNOT_CHECK_PREFIX = REPLACEMENT_REFUSED_PREFIX + {CANNOT_CHECK_PREFIX.removeprefix(REPLACEMENT_REFUSED_PREFIX)!r}\n"
+    + inspect.getsource(check_database_replacement)
+    + "\n"
+    "refusal = check_database_replacement(sys.argv[1], sys.argv[2])\n"
+    "if refusal is not None:\n"
+    "    sys.stderr.write(refusal + '\\n')\n"
+    "    sys.exit(1 if refusal.startswith(CANNOT_CHECK_PREFIX) else 3)\n"
+)
 
 
 def quote_remote_path(path: str) -> str:
@@ -110,27 +230,70 @@ def prepare_command(target: str, digest: str) -> str:
 
 
 def replace_database(staged: Path, target: Path) -> None:
-    """Do what install_command does, for a node that fetched the copy itself."""
+    """Do what install_command does, for a node that fetched the copy itself.
+
+    Raises DatabaseReplacementRefusedError if games would be lost, or sqlite3.DatabaseError if
+    the copy is damaged, as it may have no checksum. Both files stay then.
+    This reads both databases completely, so async code has to use replace_database_in_thread.
+    """
     if target.name.endswith(".db"):
+        if target.exists():
+            with closing(sqlite3.connect(f"{staged.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
+                problem = conn.execute("PRAGMA quick_check(1)").fetchone()[0]
+            if problem != "ok":
+                raise sqlite3.DatabaseError(f"The copy for {target} is damaged: {problem}")
+        refusal = check_database_replacement(str(staged), str(target))
+        if refusal is not None:
+            raise DatabaseReplacementRefusedError(refusal)
         for suffix in ("", *SIDE_FILES):
             Path(f"{target}{suffix}").unlink(missing_ok=True)
     staged.replace(target)
 
 
+async def replace_database_in_thread(staged: Path, target: Path) -> None:
+    """Run replace_database without blocking the event loop.
+
+    A thread can't be stopped. So if this is cancelled, it waits for the thread before it raises
+    CancelledError. Otherwise the caller could delete the copy after the check, and the thread
+    then the old database.
+    """
+    # Not asyncio.to_thread, whose task is also cancelled when the event loop stops
+    replacing = asyncio.get_running_loop().run_in_executor(None, replace_database, staged, target)
+    cancelled = False
+    while not replacing.done():
+        try:
+            await asyncio.wait([replacing])
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        replacing.exception()  # Or asyncio logs that nobody read it
+        raise asyncio.CancelledError
+    replacing.result()
+
+
 def install_command(target: str, digest: str) -> str:
     """Build the command that puts the copy at staged_path() in place of the database.
 
-    Fails without changing anything if the copy is incomplete. Can be repeated.
+    Fails without changing the database if the copy is incomplete, or if
+    check_database_replacement refuses it or can't run. Prints why. Only a copy that would
+    lose games is deleted. Can be repeated.
     """
     quoted = quote_remote_path(target)
     staged = staged_path(target, digest)
+    quoted_staged = quote_remote_path(staged)
     old = " ".join([quoted, *(f"{quoted}{suffix}" for suffix in SIDE_FILES)])
+    missing_py = f"'{CANNOT_CHECK_PREFIX[:9]}''{CANNOT_CHECK_PREFIX[9:]} python3 not found on remote node'"
     return (
+        # The connection may have dropped after an earlier try already installed it
+        f"if [ ! -e {quoted_staged} ] && {_is_in_place(target, digest)}; then :; "
+        f"elif [ -d {quoted} ]; then echo {shlex.quote(f'Remote path is a folder, not a database: {target}')} >&2; exit 1; "
+        f"elif ! {_has_digest(staged, digest)}; then echo 'Staged database missing or incomplete' >&2; exit 1; "
+        f"elif ! command -v python3 >/dev/null 2>&1; then echo {missing_py} >&2; exit 1; "
+        f"else python3 -c {shlex.quote(_REMOTE_CHECK_SCRIPT)} {quoted_staged} {quoted}; case $? in "
         # The order matters, see the top of this file
-        f"{{ [ ! -d {quoted} ] && {_has_digest(staged, digest)} && "
-        f"rm -f {old} && mv -f {quote_remote_path(staged)} {quoted}; }} || "
-        # The connection may have dropped after an earlier try did it
-        f"{{ {_is_in_place(target, digest)}; }}"
+        f"0) rm -f {old} && mv -f {quoted_staged} {quoted};; "
+        f"3) rm -f {quoted_staged}; exit 1;; "
+        "*) exit 1;; esac; fi"
     )
 
 
@@ -142,7 +305,10 @@ async def push_database(
     rsync_args: list[str],
     timeout: float,
 ) -> tuple[int | None, bytes]:
-    """Copy a prepared database to node and put it in place. Returns the exit code and the error."""
+    """Copy a prepared database to node and put it in place. Returns the exit code and the error.
+
+    Raises DatabaseReplacementRefusedError if games there would be lost, see check_database_replacement.
+    """
     digest = await asyncio.to_thread(file_md5, source)
     staged = staged_path(remote_dest, digest)
     cmd = [
@@ -180,4 +346,5 @@ async def push_database(
                 # If a game was saved meanwhile, this copy is of no use, and the next push would
                 # leave another beside it, as its digest differs. A complete one can be used again
                 await run([*on_node, discard_command(remote_dest, digest)])
+                raise_if_refused(stderr)
     return returncode, stderr

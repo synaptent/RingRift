@@ -147,6 +147,16 @@ function applyFilters(games: GameSummary[], filters: ReplayGameQueryParams): Gam
   });
 }
 
+function gamePage(userGames: GameSummary[], filters: ReplayGameQueryParams) {
+  const filteredGames = applyFilters(userGames, filters);
+  const totalFiltered = filteredGames.length;
+  const pageLimit = filters.limit ?? DEFAULT_PAGE_SIZE;
+  const pageOffset = filters.offset ?? 0;
+  const pageGames = filteredGames.slice(pageOffset, pageOffset + pageLimit);
+  const hasMore = pageOffset + pageLimit < totalFiltered;
+  return { totalFiltered, pageLimit, pageOffset, pageGames, hasMore };
+}
+
 /**
  * Build lightweight ReplayMoveRecord entries for MoveInfo from the canonical
  * GameRecord + backend GameHistoryResponse.
@@ -730,13 +740,18 @@ function AccountReplayPanel({
     [userGames, loadReplayForGame]
   );
 
-  // Pagination handler for the local filtered list.
-  const handlePageChange = useCallback((newOffset: number) => {
-    setFilters((prev) => ({
-      ...prev,
-      offset: Math.max(0, newOffset),
-    }));
-  }, []);
+  function browseGames(next: ReplayGameQueryParams) {
+    // Only retire a selection when navigating away from its row. A late
+    // history or details response must not take over the new page.
+    if (
+      selectedGameId &&
+      !gamePage(userGames, next).pageGames.some((g) => g.id === selectedGameId)
+    ) {
+      cancelReplayLoad();
+      setReplayError(null);
+    }
+    setFilters(next);
+  }
 
   // Fork from current position into a new sandbox game.
   const handleFork = useCallback(() => {
@@ -752,13 +767,7 @@ function AccountReplayPanel({
   // Derived collections for GameList & MoveInfo
   // ═══════════════════════════════════════════════════════════════════════════
 
-  const filteredGames = applyFilters(userGames, filters);
-  const totalFiltered = filteredGames.length;
-  const pageLimit = filters.limit ?? DEFAULT_PAGE_SIZE;
-  const pageOffset = filters.offset ?? 0;
-  const pageGames = filteredGames.slice(pageOffset, pageOffset + pageLimit);
-  const hasMore = pageOffset + pageLimit < totalFiltered;
-
+  const { totalFiltered, pageLimit, pageOffset, pageGames, hasMore } = gamePage(userGames, filters);
   const listGames: ReplayGameMetadata[] = pageGames.map(mapSummaryToReplayMetadata);
 
   const currentReplayMove: ReplayMoveRecord | null =
@@ -866,7 +875,7 @@ function AccountReplayPanel({
                   <GameFilters
                     filters={filters}
                     sources={userGames.map((game) => game.source)}
-                    onFilterChange={setFilters}
+                    onFilterChange={browseGames}
                     className="mt-1"
                   />
 
@@ -881,7 +890,9 @@ function AccountReplayPanel({
                     offset={pageOffset}
                     limit={pageLimit}
                     hasMore={hasMore}
-                    onPageChange={handlePageChange}
+                    onPageChange={(offset) =>
+                      browseGames({ ...filters, offset: Math.max(0, offset) })
+                    }
                   />
                   {!hasGames && gamesError && (
                     <Button

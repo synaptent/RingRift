@@ -12,7 +12,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.queue_engine_modes import GUMBEL_MODES, STARTED_ENGINE_MODES, engine_mode_refusal
+from app.config.queue_engine_modes import (
+    GUMBEL_MODES,
+    STARTED_ENGINE_MODES,
+    engine_mode_refusal,
+    missing_network,
+)
 from app.coordination.queue_strategies.population_work import QueuePopulationWorkMixin
 from app.coordination.selfplay_engine_bandit import AVAILABLE_ENGINES
 from app.training.selfplay_config import EngineMode, parse_selfplay_args
@@ -22,6 +27,12 @@ from scripts.p2p.managers.node_selector import NodeSelector
 from scripts.p2p.managers.selfplay_scheduler import SelfplayScheduler
 from scripts.p2p.selfplay_pauses import selfplay_pauses
 from scripts.p2p.work_executors.selfplay_executor import execute_selfplay_work
+
+
+@pytest.fixture(autouse=True)
+def _autostart(monkeypatch):
+    """These tests are about how self-play starts by itself, which is off by default."""
+    monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", "true")
 
 JOB = {"board_type": "hex8", "num_players": 3, "num_games": 5}
 
@@ -72,6 +83,43 @@ async def test_the_script_accepts_a_mixed_job_and_stores_its_games(manager, star
     assert config.engine_mode is EngineMode.MIXED
     assert (config.board_type, config.num_players, config.num_games) == ("hex8", 3, 5)
     assert Path(config.record_db).parts[-3:] == ("hex8_3p", "job", "games.db")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", [None, "no network here"])
+async def test_a_gumbel_job_starts_only_with_a_network(manager, start, reason):
+    with (
+        patch.object(manager, "_check_yaml_gpu_config", return_value=True),
+        patch.object(manager, "_get_model_path_for_version", return_value=None),
+        patch("scripts.p2p.managers.job_manager.missing_network", return_value=reason),
+    ):
+        done = await manager.run_gpu_selfplay_job(job_id="job", engine_mode="gumbel-mcts", **JOB)
+    assert done is start.called is (reason is None)
+    if reason:
+        assert manager._emit_task_event.call_args.kwargs["error"] == reason
+
+
+@pytest.mark.parametrize("board, file, found", [
+    ("hex8", None, False),
+    ("hex8", "canonical_hex8_3p.pth", True),
+    ("hex8", "canonical_hex8_3p.pth.sha256", False),
+    ("hex8", "canonical_hex8_2p.pth", False),
+    ("hex8", "nnue/nnue_hex8_3p.pt", False),
+    ("hex", "canonical_hexagonal_3p_v5-heavy.pth", True),
+    ("square8", "ringrift_best_sq8_3p.pth", True),
+    ("square19", "canonical_square8_3p.pth", False),
+])
+def test_the_network_must_be_for_the_board_and_the_players(tmp_path, monkeypatch, board, file, found):
+    selector = "app.training.selfplay_model_selector"
+    monkeypatch.setattr("app.config.queue_engine_modes._MODELS_DIR", tmp_path)
+    monkeypatch.setattr(f"{selector}._MODELS_DIR", tmp_path)
+    monkeypatch.setattr(f"{selector}.SelfplayModelSelector._get_latest_checkpoint", lambda self: None)
+    if file:
+        (tmp_path / file).parent.mkdir(exist_ok=True)
+        (tmp_path / file).write_bytes(b"x")
+    reason = missing_network(board, 3)
+    assert (reason is None) is found
+    assert found or "no network for" in reason
 
 
 @pytest.mark.asyncio

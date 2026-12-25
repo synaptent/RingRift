@@ -40,9 +40,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
+import sqlite3
+import tempfile
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
+
+from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database_in_thread
 
 if TYPE_CHECKING:
     from app.distributed.hosts import HostConfig
@@ -107,6 +111,7 @@ class TransferResult:
         error: Error message if transfer failed
         retries: Number of retries performed
         checksum: SHA256 checksum of transferred file
+        not_checked: The file has the right checksum, but its content could not be checked in time
     """
 
     success: bool
@@ -116,6 +121,7 @@ class TransferResult:
     error: str = ""
     retries: int = 0
     checksum: str = ""
+    not_checked: bool = False
 
 
 class ResilientTransfer:
@@ -146,7 +152,9 @@ class ResilientTransfer:
         self._aria2_transport = None
         self._hosts_config = None
 
-    async def transfer(self, request: TransferRequest) -> TransferResult:
+    async def transfer(
+        self, request: TransferRequest, transports: list[str] | None = None
+    ) -> TransferResult:
         """Execute a resilient file transfer.
 
         Transport selection:
@@ -156,10 +164,28 @@ class ResilientTransfer:
 
         Args:
             request: TransferRequest with source, target, and options
+            transports: Use these instead
 
         Returns:
             TransferResult with success status and details
         """
+        target = request.target_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Until the file is known to be good, the one at the target stays as it is, and only the
+        # new one can go to quarantine. BitTorrent chooses the name, so this has to be a folder
+        with tempfile.TemporaryDirectory(prefix=f".{target.name}.", dir=target.parent) as folder:
+            received = Path(folder) / target.name
+            result = await self._transfer(replace(request, target_path=received), transports)
+            if received.exists() and (result.success or (result.not_checked and not target.exists())):
+                try:
+                    await replace_database_in_thread(received, target)
+                except (DatabaseReplacementRefusedError, sqlite3.DatabaseError) as e:
+                    result.success = False
+                    result.error = str(e)
+        return result
+
+    async def _transfer(self, request: TransferRequest, transports: list[str] | None) -> TransferResult:
+        """Do what transfer() describes, with a target where there is no file yet."""
         result = TransferResult(success=False)
 
         # 1. Pre-transfer: Get expected checksum if not provided
@@ -173,7 +199,10 @@ class ResilientTransfer:
         # 3. Select transport based on file size and preferences
         # December 2025: Added base64 and chunked as final fallbacks for
         # connections that experience "Connection reset by peer" errors
-        if request.expected_size and request.expected_size > HUGE_FILE_THRESHOLD:
+        if transports:
+            result = await self._transfer_with_retry(request, transports)
+
+        elif request.expected_size and request.expected_size > HUGE_FILE_THRESHOLD:
             # Huge files MUST use BitTorrent, with chunked fallback for
             # connections where BitTorrent/rsync fail due to connection resets
             logger.info(
@@ -207,10 +236,11 @@ class ResilientTransfer:
             if not type_valid:
                 result.success = False
                 result.verification_passed = False
-                result.error = f"Type validation failed: {type_error}"
+                result.not_checked = type_valid is None
+                result.error = f"Type validation {'not finished' if result.not_checked else 'failed'}: {type_error}"
 
                 # Quarantine the file
-                if self.quarantine_on_failure:
+                if self.quarantine_on_failure and not result.not_checked:
                     await self._quarantine_file(request.target_path, "type_validation")
 
         return result
@@ -740,14 +770,14 @@ class ResilientTransfer:
 
     async def _validate_file_type(
         self, request: TransferRequest
-    ) -> tuple[bool, str]:
+    ) -> tuple[bool | None, str]:
         """Validate file based on its type.
 
         Args:
             request: Transfer request with file type
 
         Returns:
-            Tuple of (is_valid, error_message)
+            Tuple of (is_valid, error_message). is_valid is None if the check could not be finished
         """
         if not request.target_path.exists():
             return False, "File does not exist"
@@ -767,15 +797,13 @@ class ResilientTransfer:
             # Dec 29, 2025: Use adaptive timeout for large databases
             db_size_mb = request.target_path.stat().st_size / (1024 * 1024)
             use_fast = db_size_mb > 100  # Fast check for DBs > 100MB
-            valid, errors = check_sqlite_integrity(
+            integrity = check_sqlite_integrity(
                 request.target_path,
                 use_fast_check=use_fast,
                 timeout_seconds=15.0 if use_fast else 30.0,
             )
-            if valid:
-                return True, ""
-            else:
-                return False, "; ".join(errors)
+            valid, errors = integrity
+            return (None if integrity.is_not_checked else valid), "; ".join(errors)
 
         elif request.file_type == "pth":
             # For PyTorch models, try to load the metadata

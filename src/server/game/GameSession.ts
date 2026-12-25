@@ -435,17 +435,6 @@ export class GameSession {
           aiDifficulty: difficulty,
           aiProfile,
         });
-
-        try {
-          globalAIEngine.createAIFromProfile(playerNumber, aiProfile, this.gameId);
-        } catch (err) {
-          logger.error('Failed to configure AI player', {
-            gameId: this.gameId,
-            playerNumber,
-            difficulty,
-            error: (err as Error).message,
-          });
-        }
       }
     }
 
@@ -641,9 +630,6 @@ export class GameSession {
       this.localOpponents.add(id);
       this.gameEngine.setLocalOpponent(id);
     }
-    if (game.moves.length || gameStateSnapshot._localOpponents?.length) {
-      this.refreshAISeats(this.gameEngine.getGameState());
-    }
     if (game.status === 'active' && gameStateSnapshot._pendingAI !== undefined) {
       const pending = gameStateSnapshot._pendingAI;
       const offer = pending?.offer;
@@ -716,6 +702,26 @@ export class GameSession {
     }
 
     this.rulesFacade = new RulesBackendFacade(this.gameEngine, this.pythonRulesClient);
+
+    // Seat configuration is shared across sessions. A rejected restore must not
+    // replace another session's settings or leave seats behind for a retry.
+    if (game.moves.length || gameStateSnapshot._localOpponents?.length) {
+      this.refreshAISeats(this.gameEngine.getGameState());
+    } else {
+      for (const { type, playerNumber, aiProfile } of players) {
+        if (type !== 'ai' || !aiProfile) continue;
+        try {
+          globalAIEngine.createAIFromProfile(playerNumber, aiProfile, this.gameId);
+        } catch (err) {
+          logger.error('Failed to configure AI player', {
+            gameId: this.gameId,
+            playerNumber,
+            difficulty: aiProfile.difficulty,
+            error: (err as Error).message,
+          });
+        }
+      }
+    }
 
     // Auto-start logic - handle both waiting games AND active AI games that need initialization
     // AI games are created with status 'active' (see game.ts), but still need startGame() and AI turn

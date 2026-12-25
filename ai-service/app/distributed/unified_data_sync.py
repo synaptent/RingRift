@@ -1071,10 +1071,19 @@ class UnifiedDataSyncService:
         Returns:
             Number of new games added
         """
+        from app.coordination.canonical_schema import mark_undamaged, refuse_damaged_target
         from app.db.move_data_validator import MIN_MOVES_REQUIRED
 
         aggregated_path = AI_SERVICE_ROOT / self.config.aggregator_db
         aggregated_path.parent.mkdir(parents=True, exist_ok=True)
+
+        try:
+            refuse_damaged_target(aggregated_path)
+        except (sqlite3.Error, OSError) as e:
+            logger.error(
+                f"{source_db.name} from {host_name} not merged, as {aggregated_path} must be looked at: {e}"
+            )
+            return 0
 
         try:
             # Open source database
@@ -1175,6 +1184,7 @@ class UnifiedDataSyncService:
                 return 0
 
             agg_conn.commit()
+            mark_undamaged(aggregated_path)
 
             # Get count after
             count_after = agg_cursor.execute("SELECT COUNT(*) FROM games").fetchone()[0]
