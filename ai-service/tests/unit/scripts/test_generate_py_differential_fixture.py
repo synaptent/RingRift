@@ -1,6 +1,8 @@
 """The options for the number of games and the first seed."""
 
 import json
+import runpy
+import sys
 
 import pytest
 
@@ -17,6 +19,15 @@ def test_chosen_games_and_seeds(tmp_path) -> None:
     assert all(g["states"][-1][2] == "completed" for g in games)
     with pytest.raises(FileExistsError):
         generator.main(str(out), games_each=1, first_seed=700000, boards=("square8",))
+
+
+def test_the_command_from_the_description(tmp_path, monkeypatch) -> None:
+    [command] = [line.split() for line in generator.__doc__.splitlines() if "--games 100" in line]
+    out = tmp_path / "games.json"
+    arguments = [{"OUT.json": str(out), "100": "1", "hex8": "square8"}.get(word, word) for word in command[2:]]
+    monkeypatch.setattr(sys, "argv", ["generate_py_differential_fixture.py", *arguments])
+    runpy.run_path(generator.__file__, run_name="__main__")
+    assert {g["seed"] for g in json.loads(out.read_text())} == {700000}
 
 
 def test_an_unfinished_game_keeps_the_batch(tmp_path, monkeypatch, capsys) -> None:

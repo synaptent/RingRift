@@ -12,8 +12,9 @@ The optional small-board cohorts write a separate new file for
 scripts/verify-recorded-playback.ts. It never replaces a pinned fixture.
 
 For other games, give the number per board and player count and the first
-seed. These too always go to a new file:
-  python scripts/generate_py_differential_fixture.py --games 100 --first-seed 700000 --boards square8 hex8 OUT.json
+seed. These too always go to a new file. Name it before --boards, which
+takes every name after it as a board:
+  python scripts/generate_py_differential_fixture.py OUT.json --games 100 --first-seed 700000 --boards square8 hex8
 --by-type draws the type of move before the move. Every allowed move stays
 possible, but rare types such as recovery slides aren't drowned by the many
 placements.
