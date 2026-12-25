@@ -1190,8 +1190,9 @@ class TestNodeUnhealthyEvent:
     """Tests for NODE_UNHEALTHY event emission."""
 
     @pytest.mark.asyncio
-    async def test_emits_node_unhealthy_on_persistent_failure(self, daemon, sample_node):
+    async def test_emits_node_unhealthy_on_persistent_failure(self, daemon, sample_node, monkeypatch):
         """Emits NODE_UNHEALTHY after max consecutive failures."""
+        monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", "true")
         sample_node.is_reachable = True  # Start reachable
         sample_node.gpu_utilization = 5.0  # Idle
         sample_node.consecutive_failures = daemon.config.max_consecutive_failures - 1
@@ -1229,8 +1230,9 @@ class TestMaxActivationsPerCycle:
     """Tests for max activations per cycle limit."""
 
     @pytest.mark.asyncio
-    async def test_respects_max_activations_limit(self, daemon):
+    async def test_respects_max_activations_limit(self, daemon, monkeypatch):
         """_run_cycle respects max_activations_per_cycle."""
+        monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", "true")
         daemon.config.max_activations_per_cycle = 2
 
         # Create 5 idle nodes

@@ -27,6 +27,7 @@ from typing import Any
 
 from app.config.cluster_auth import cluster_auth_headers, load_cluster_auth_token
 from app.config.ports import P2P_DEFAULT_PORT, get_local_p2p_url
+from app.config.selfplay_autostart import may_autostart_selfplay
 
 try:
     from aiohttp import ClientSession, ClientTimeout
@@ -514,7 +515,7 @@ class P2PSelfplayBridge:
 
         Phase 3.1: Uses curriculum weights to select configs for new selfplay jobs.
         """
-        if not self.config.auto_scale_selfplay:
+        if not self.config.auto_scale_selfplay or not may_autostart_selfplay("P2P integration"):
             return {"action": "disabled"}
 
         current_rate = await self.get_current_rate()

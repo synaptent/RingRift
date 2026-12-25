@@ -32,6 +32,12 @@ from app.integration.p2p_integration import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _autostart(monkeypatch):
+    """These tests are about how self-play starts by itself, which is off by default."""
+    monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", "true")
+
+
 class TestP2PIntegrationConfig:
     """Tests for P2PIntegrationConfig dataclass."""
 
