@@ -1438,6 +1438,10 @@ def main() -> None:
     # that aren't always cleaned up, causing GH200 training processes to hang
     # indefinitely (12+ hours observed). os._exit bypasses thread cleanup.
     import os as _os
+
+    from app.coordination.event_router import send_only
+
+    send_only()  # os._exit() skips the exit hook that takes this run's name off the event queue
     _os._exit(0)
 
 

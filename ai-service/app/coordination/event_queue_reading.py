@@ -25,9 +25,9 @@ logger = logging.getLogger(__name__)
 # What a run of self-play or training may receive from other programs under its own name:
 # only what steers the run itself. Events that start work somewhere (training, promotion,
 # rollback, export, copying, more games) stay with the programs that share the usual name.
+# LOW_QUALITY_DATA_WARNING and QUALITY_SCORE_UPDATED do too: the pause that the first one
+# starts has no end of its own, so one bad database could stop all self-play of a board.
 SELFPLAY_EVENTS = (
-    "LOW_QUALITY_DATA_WARNING",
-    "QUALITY_SCORE_UPDATED",
     "QUALITY_PENALTY_APPLIED",
     "CURRICULUM_ADVANCED",
     "HYPERPARAMETER_UPDATED",
@@ -131,8 +131,8 @@ class QueueReadingMixin:
     def listen_as(self, name: str, event_types: Iterable[str]) -> None:
         """Read the queue under a name of this run's own, and only these event types.
 
-        The run gets the events sent from now on. It takes none away from the programs
-        that share the usual name, and none of theirs is delivered to it.
+        The run gets the events sent after its first receiver is registered. It takes none
+        away from the programs that share the usual name, and none of theirs is delivered to it.
         """
         self.send_only()
         self._own_event_types = frozenset(normalize_event_type(t).upper() for t in event_types)

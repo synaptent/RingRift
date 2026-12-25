@@ -856,6 +856,9 @@ class TestRunsWithTheirOwnName(QueueTests):
         rows = get_event_queue()._get_connection().execute("SELECT process_name FROM subscribers")
         return sorted(row[0] for row in rows)
 
+    def test_a_quality_warning_does_not_pause_every_run(self):
+        assert not {"LOW_QUALITY_DATA_WARNING", "QUALITY_SCORE_UPDATED"} & set(SELFPLAY_EVENTS)
+
     @pytest.mark.parametrize("wanted", [SELFPLAY_EVENTS, TRAINING_EVENTS])
     def test_only_the_short_list_is_delivered(self, start_router, wanted):
         from app.coordination.cross_process_events import get_event_queue
