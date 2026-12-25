@@ -543,7 +543,7 @@ class UnifiedEventRouter:
         receivers_ready(), an event without a receiver stays in the queue.
         """
         event_type = normalize_event_type(event.event_type)
-        if self._own_event_types is not None and event_type not in self._own_event_types:
+        if self._own_event_types is not None and event_type.upper() not in self._own_event_types:
             return False
         return (
             self._receivers_ready
@@ -585,7 +585,7 @@ class UnifiedEventRouter:
         that share the usual name, and none of theirs is delivered to it.
         """
         self.send_only()
-        self._own_event_types = frozenset(normalize_event_type(t) for t in event_types)
+        self._own_event_types = frozenset(normalize_event_type(t).upper() for t in event_types)
         if not (HAS_CROSS_PROCESS and self._enable_cp_polling):
             return
         self._cp_poller = CrossProcessEventPoller(

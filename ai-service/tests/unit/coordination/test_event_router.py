@@ -818,19 +818,20 @@ class TestRunsWithTheirOwnName(QueueTests):
 
         assert not self.STARTS_WORK & set(wanted)
         every_type = {normalize_event_type(t) for t in DataEventType} | self.STARTS_WORK
-        assert set(wanted) <= every_type
+        steering = {t for t in every_type if t.upper() in wanted}  # Some names are sent in lower case
+        assert len(steering) == len(wanted)
 
         run, received = start_router(), []
         run.listen_as("run", wanted)
         for event_type in every_type:
             run.subscribe(event_type, lambda event: received.append(event.event_type))
         run.receivers_ready()
-        for event_type in every_type - set(wanted):
+        for event_type in every_type - steering:
             get_event_queue().publish(event_type, {})
-        for event_type in wanted:  # Last, so all others have been looked at before
+        for event_type in steering:  # Last, so all others have been looked at before
             get_event_queue().publish(event_type, {})
-        self._wait_for(lambda: len(received) >= len(wanted))
-        assert sorted(received) == sorted(wanted)
+        self._wait_for(lambda: len(received) >= len(steering))
+        assert sorted(received) == sorted(steering)
 
     def test_the_master_loop_gets_every_event_also_if_a_run_reads_first(self, start_router):
         from app.coordination.cross_process_events import get_event_queue
