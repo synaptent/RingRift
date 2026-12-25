@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import json
 import random
+from itertools import pairwise
 
 import pytest
 
 from app.ai import fast_turn_search as fts
 from app.ai.native import build
-from app.ai.turn_race import TurnRaceAI
+from app.ai.turn_race import WEIGHTS, TurnRaceAI
 from app.db.game_replay import GameReplayDB
 from app.models import BoardType, GameStatus
 from app.training.initial_state import create_initial_state
@@ -52,6 +53,10 @@ def _arguments(output, board="square8", **changes):
     return [text for name, value in options.items() for text in (f"--{name}", str(value))]
 
 
+def _counts(capsys):
+    return json.loads(capsys.readouterr().out.splitlines()[-1])
+
+
 def _games(path):
     return list(GameReplayDB(str(path)).iterate_games())
 
@@ -60,7 +65,8 @@ def _games(path):
 def test_games_are_complete_and_reach_the_training_file(board, tmp_path, capsys):
     database = tmp_path / "games.db"
     assert script.main(_arguments(database, board)) == 0
-    assert json.loads(capsys.readouterr().out.splitlines()[-1])["stored"] == 2
+    counts = _counts(capsys)
+    assert (counts["started"], counts["saved"], counts["discarded"]) == (2, 2, {})
 
     games = _games(database)
     assert len(games) == 2
@@ -71,14 +77,23 @@ def test_games_are_complete_and_reach_the_training_file(board, tmp_path, capsys)
         assert meta["source"] == about["source"] == "whole_turn_selfplay"
         assert about["move_selection"] == "whole-turn-search"
         assert about.items() >= program_version().items()
-        assert (about["seed"], about["think_time_ms"], about["opening_turns"]) == (7, 20, 4)
-        assert 0 < about["random_opening_moves"] < len(moves)
+        assert (about["seed"], about["opening_turns"]) == (7, 4)
+        assert about["player_settings"] == {
+            "player": "turn_race", "think_time_ms": 20, "weights": list(WEIGHTS[BoardType(board)]),
+            "search_options": {}, "compiled_search": build.source_hash(),
+        }
+        # Four turns of chance, and the step after them is the first of a turn
+        opening = about["random_opening_moves"]
+        assert about["chance_moves"] == list(range(opening))
+        players = [move.player for move in moves[:opening + 1]]
+        assert sum(one != two for one, two in pairwise(players)) == 4 and players[-1] != players[-2]
         # A value for each turn that was searched, all of them after the opening
-        steps = [step for step, _, _ in about["turn_values"]]
+        steps = [step for step, *_ in about["turn_values"]]
         assert steps and steps == sorted(set(steps))
-        assert about["random_opening_moves"] <= steps[0] and steps[-1] < len(moves)
-        # The automatic steps are in the record
+        assert opening <= steps[0] and steps[-1] < len(moves)
+        # The automatic steps are in the record, and nothing that looks like shares of a search
         assert {"no_line_action", "no_territory_action"} <= {move.type.value for move in moves}
+        assert not GameReplayDB(str(database)).get_move_probs_batch([meta["game_id"]]).get(meta["game_id"])
     assert {json.loads(meta["metadata_json"])["game_index"] for meta, _, _ in games} == {0, 1}
 
     out = tmp_path / "experimental_out.npz"
@@ -110,19 +125,32 @@ def test_a_game_that_is_not_over_at_the_limit_is_not_stored(tmp_path, monkeypatc
     checks = iter(range(10_000))
     monkeypatch.setattr(script.CpuLimit, "used", lambda self: 60.0 if next(checks) > 20 else 0.0)
     assert script.main(_arguments(tmp_path / "games.db")) == 0
-    counts = json.loads(capsys.readouterr().out.splitlines()[-1])
-    assert counts["unfinished"] == 1 and "stored" not in counts
+    counts = _counts(capsys)
+    assert (counts["started"], counts["saved"], counts["discarded"]) == (1, 0, {"CPU limit": 1})
     assert _games(tmp_path / "games.db") == []
 
 
 def test_a_game_with_moves_of_another_player_is_not_stored(tmp_path, monkeypatch, capsys):
-    def not_covered(self, state, moves):
+    def not_covered(*_):
         raise fts.Unsupported
 
     monkeypatch.setattr(TurnRaceAI, "_planned", not_covered)
     assert script.main(_arguments(tmp_path / "games.db")) == 0
-    assert json.loads(capsys.readouterr().out.splitlines()[-1])["not covered"] == 2
+    counts = _counts(capsys)
+    assert (counts["started"], counts["saved"], counts["discarded"]) == (2, 0, {"position not covered": 2})
     assert _games(tmp_path / "games.db") == []
+
+
+def test_a_search_that_switches_itself_off_stops_the_run(tmp_path, monkeypatch, capsys):
+    def differs(*_):
+        fts._switch_off("test")
+        raise fts.Unsupported
+
+    monkeypatch.setattr(TurnRaceAI, "_planned", differs)
+    assert script.main(_arguments(tmp_path / "games.db")) == 1
+    counts = _counts(capsys)
+    assert (counts["started"], counts["saved"], counts["discarded"]) == (1, 0, {"position not covered": 1})
+    assert "switched itself off" in counts["stopped"]
 
 
 def test_a_game_that_does_not_replay_stops_the_run(tmp_path, monkeypatch, capsys):
@@ -134,7 +162,9 @@ def test_a_game_that_does_not_replay_stops_the_run(tmp_path, monkeypatch, capsys
 
     monkeypatch.setattr(script, "play_game", lose_a_step)
     assert script.main(_arguments(tmp_path / "games.db")) == 1
-    assert "does not replay" in capsys.readouterr().err
+    counts = _counts(capsys)
+    assert (counts["started"], counts["saved"], counts["discarded"]) == (1, 0, {"failed replay check": 1})
+    assert "does not replay" in counts["stopped"]
     assert _games(tmp_path / "games.db") == []
 
 

@@ -11,7 +11,11 @@ chooses every move. Its search stops by time, so the same seed gives the same op
 always the same games.
 
 A game is stored only if it was played to its end, if the search covered every position, and if it
-passes the replay check of the training export. A game that fails that check stops the run.
+passes the replay check of the training export. A game that fails that check stops the run. The last
+line of the output counts every game that was started, and says why games were discarded.
+
+The export doesn't know "chance_moves" yet: it would teach the random opening as good play. Don't
+train on these games before it leaves those steps out.
 """
 
 from __future__ import annotations
@@ -29,7 +33,8 @@ from typing import TYPE_CHECKING
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.ai import fast_turn_search as fts
-from app.ai.turn_race import DEFAULT_THINK_MS, TurnRaceAI
+from app.ai.native.build import source_hash
+from app.ai.turn_race import DEFAULT_THINK_MS, WEIGHTS, TurnRaceAI
 from app.ai.turn_tactics import _moves_for
 from app.db.game_replay import GameReplayDB
 from app.db.unified_recording import record_completed_game
@@ -54,6 +59,10 @@ class OutOfTime(Exception):
 
 class NotCovered(Exception):
     """The whole-turn search has no answer, and another player would have to choose the move."""
+
+
+class DoesNotReplay(Exception):
+    """The replay check of the training export found a problem."""
 
 
 class CpuLimit:
@@ -109,15 +118,24 @@ def play_game(
         found = player.thoughts[searches:]
         if move is None or any("fallback" in thought for thought in found):
             raise NotCovered
-        values += [[len(moves), thought["value"], thought["exact"]] for thought in found]
+        values += [[len(moves), thought["value"], thought["exact"], thought["expansions"]] for thought in found]
         moves.append(move)
         state = _apply(state, move)
     return state, moves, {
         "move_selection": MOVE_SELECTION,
+        # With "git_commit" and the speed of the computer, all that sets the strength of the player
+        "player_settings": {
+            "player": "turn_race",
+            "think_time_ms": think_ms,
+            "weights": list(WEIGHTS[first.board.type]),
+            "search_options": {},  # Those of TurnRaceAI: none, so its defaults
+            "compiled_search": source_hash(),  # Of turn_search.cpp; a library built from another file isn't used
+        },
         "opening_turns": opening_turns,
-        "random_opening_moves": opening_moves,  # Steps before the first move of the player
-        "think_time_ms": think_ms,
-        "turn_values": values,  # [step, value in log-odds for the player to move, whether it is exact]
+        "random_opening_moves": opening_moves,
+        "chance_moves": list(range(opening_moves)),  # Steps not chosen by the player, automatic ones too
+        # [step, value in log-odds for the player to move, whether it is exact, positions expanded]
+        "turn_values": values,
         "termination_reason": derive_victory_type(state)[0],
     }
 
@@ -126,36 +144,43 @@ def run(
     board: BoardType, games: int, cpu_seconds: float, seed: int, output: Path,
     think_ms: int = DEFAULT_THINK_MS, opening_turns: int = OPENING_TURNS,
 ) -> dict:
-    """Play up to ``games`` games into a new database. Return the counts."""
+    """Play up to ``games`` games into a new database. Return the counts, with "stopped" if a fault ended the run."""
     if output.exists():
         raise FileExistsError(f"{output} exists; give a new file")
     if fts.get_core() is None:
         raise RuntimeError("The compiled turn search is missing or switched off (app/ai/native/build.py)")
-    limit, database, counts = CpuLimit(cpu_seconds), GameReplayDB(str(output)), Counter()
-    for index in range(games):
+    limit, database = CpuLimit(cpu_seconds), GameReplayDB(str(output))
+    started, saved, discarded, stopped = 0, 0, Counter(), None
+    while started < games and stopped is None and limit.used() < cpu_seconds:
+        index, started = started, started + 1
         game_id = str(uuid.uuid4())
         game_seed = random.Random(f"{seed}:{index}").getrandbits(31)
         first = create_initial_state(board, 2).model_copy(update={"id": game_id, "rng_seed": game_seed})
         try:
             last, moves, about = play_game(first, game_seed, opening_turns, think_ms, limit)
+            problem = replay_problem(first, moves, last.winner)
+            if problem is not None:
+                raise DoesNotReplay(problem)
         except OutOfTime:
-            counts["unfinished"] += 1
-            break
+            discarded["CPU limit"] += 1
         except NotCovered:
-            counts["not covered"] += 1
+            discarded["position not covered"] += 1
             if fts.get_core() is None:
-                raise RuntimeError("The turn search switched itself off: it differs from the rules engine") from None
-            continue
-        problem = replay_problem(first, moves, last.winner)
-        if problem is not None:
-            raise RuntimeError(f"Seed {seed}, game {index} does not replay: {problem}")
-        about |= {"source": SOURCE, "seed": seed, "game_index": index, **program_version()}
-        # The gate of the writer refuses, for example, games of more than 500 steps.
-        stored = record_completed_game(
-            database, first, last, moves, metadata=about, game_id=game_id, store_history_entries=False
-        )
-        counts["stored" if stored else "refused by the writer"] += 1
-    return {**counts, "cpu_seconds": round(limit.used(), 1)}
+                stopped = "the turn search switched itself off: it differs from the rules engine"
+        except DoesNotReplay as error:
+            discarded["failed replay check"] += 1
+            stopped = f"game {index} of seed {seed} does not replay: {error}"
+        else:
+            about |= {"source": SOURCE, "seed": seed, "game_index": index, **program_version()}
+            # The writer has a check of its own. It refuses, for example, games of more than 500 steps.
+            if record_completed_game(
+                database, first, last, moves, metadata=about, game_id=game_id, store_history_entries=False
+            ):
+                saved += 1
+            else:
+                discarded["refused by the writer"] += 1
+    counts = {"started": started, "saved": saved, "discarded": dict(discarded), "cpu_seconds": round(limit.used(), 1)}
+    return counts if stopped is None else counts | {"stopped": stopped}
 
 
 def _above_zero(kind):
@@ -170,7 +195,7 @@ def _above_zero(kind):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--board", required=True, choices=["square8", "hex8"])
-    parser.add_argument("--games", required=True, type=_above_zero(int), help="Play at most this many games")
+    parser.add_argument("--games", required=True, type=_above_zero(int), help="Start at most this many games")
     parser.add_argument("--cpu-seconds", required=True, type=_above_zero(float),
                         help="Stop after this much CPU time; a game that is not over is thrown away")
     parser.add_argument("--seed", required=True, type=int, help="Stored with each game")
@@ -186,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Stopped: {error}", file=sys.stderr)
         return 1
     print(json.dumps(counts))
-    return 0
+    return 1 if "stopped" in counts else 0
 
 
 if __name__ == "__main__":
