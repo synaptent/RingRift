@@ -214,10 +214,10 @@ class WorkerPullController:
         port = getattr(peer, "port", 8770)
         return f"http://{host}:{port}{endpoint}"
 
-    def _auth_headers(self) -> dict[str, str]:
+    def _auth_headers(self, url: str) -> dict[str, str]:
         """Get authentication headers from orchestrator."""
         if hasattr(self._orchestrator, "_auth_headers"):
-            return self._orchestrator._auth_headers()
+            return self._orchestrator._auth_headers(url)
         return {}
 
     @staticmethod
@@ -277,7 +277,7 @@ class WorkerPullController:
                         peer,
                         f"/work/claim?node_id={node_id}&{self._capabilities_param(capabilities)}"
                     )
-                    async with session.get(url, headers=self._auth_headers()) as resp:
+                    async with session.get(url, headers=self._auth_headers(url)) as resp:
                         if resp.status == 200:
                             self._stats.last_work_from_leader = time.time()
                             self._stats.last_claim_time = time.time()
@@ -347,7 +347,7 @@ class WorkerPullController:
                         f"/work/claim_batch?node_id={node_id}&{self._capabilities_param(capabilities)}"
                         f"&max_items={max_items}"
                     )
-                    async with session.get(url, headers=self._auth_headers()) as resp:
+                    async with session.get(url, headers=self._auth_headers(url)) as resp:
                         if resp.status == 200:
                             self._stats.last_work_from_leader = time.time()
                             self._stats.last_claim_time = time.time()
@@ -423,7 +423,7 @@ class WorkerPullController:
                     error_msg = work_item.get("error") or "execution_failed"
                     payload = {"work_id": work_id, "error": error_msg}
 
-                async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                     if resp.status == 200:
                         logger.debug(
                             f"Reported work {work_id} result: {'success' if success else 'failed'}"

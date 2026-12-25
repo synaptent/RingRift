@@ -81,6 +81,25 @@ class RtState(ctypes.Structure):
     ]
 
 
+class RtTurn(ctypes.Structure):
+    _fields_ = [("key", ctypes.c_uint64), ("rings", ctypes.c_int32), ("territory", ctypes.c_int32),
+                ("completed", ctypes.c_int32), ("winner", ctypes.c_int32), ("at", ctypes.c_int32),
+                ("length", ctypes.c_int32), ("value", ctypes.c_float)]
+
+
+class RtThink(ctypes.Structure):
+    """What a whole-turn search did; ``value`` is in log-odds for the player to move, +-1000 less turns is exact."""
+
+    _fields_ = [("value", ctypes.c_float), ("exact", ctypes.c_int32), ("expansions", ctypes.c_int32),
+                ("plan_turns", ctypes.c_int32), ("deepest", ctypes.c_int32), ("root_turns", ctypes.c_int32),
+                ("root_complete", ctypes.c_int32), ("judged", ctypes.c_int32), ("safe", ctypes.c_int32),
+                ("nodes", ctypes.c_int64), ("bytes", ctypes.c_int64)]
+
+
+TERMS = 8
+_Weights = ctypes.c_float * TERMS
+
+
 # Order of the C++ enums.
 PHASES = (GamePhase.RING_PLACEMENT, GamePhase.MOVEMENT, GamePhase.CAPTURE, GamePhase.CHAIN_CAPTURE,
           GamePhase.LINE_PROCESSING, GamePhase.TERRITORY_PROCESSING, GamePhase.FORCED_ELIMINATION,
@@ -368,6 +387,14 @@ class Core:
                                   move, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int64)]
         lib.rt_guard.argtypes = [state, ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_uint8), ctypes.c_int,
                                  ctypes.POINTER(ctypes.c_int64)]
+        weights = ctypes.POINTER(ctypes.c_float)
+        lib.rt_turns.argtypes = [state, ctypes.c_double, ctypes.c_int64, ctypes.c_uint64, weights,
+                                 ctypes.POINTER(RtTurn), ctypes.c_int, move, ctypes.c_int,
+                                 ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int64)]
+        lib.rt_terms.argtypes = [state, weights]
+        lib.rt_think.argtypes = [state, ctypes.c_double, ctypes.c_int, ctypes.c_uint64, weights, ctypes.c_double,
+                                 ctypes.c_int64, ctypes.c_int, ctypes.c_int, move, ctypes.c_int,
+                                 ctypes.POINTER(RtThink), state, ctypes.POINTER(ctypes.c_int)]
         self._lib = lib
 
     def generate(self, state: RtState) -> list[RtMove]:
@@ -396,6 +423,39 @@ class Core:
         n = self._lib.rt_guard(ctypes.byref(state), player, seconds, verdicts, self.ROOM, ctypes.byref(nodes))
         _need(n >= 0)
         return verdicts[:n], nodes.value
+
+    def turns(
+        self, state: RtState, seconds: float = 1e6, node_limit: int = 2**62, seed: int = 0, weights=(0.0,) * TERMS,
+        room: int = 300_000,
+    ) -> tuple[list[tuple[RtTurn, list[RtMove]]], bool]:
+        """The distinct end-of-turn positions of the player to move, each with a line to it, and whether all are there."""
+        ends, line = (RtTurn * room)(), (RtMove * (room * 20))()
+        complete, nodes = ctypes.c_int(), ctypes.c_int64()
+        n = self._lib.rt_turns(ctypes.byref(state), seconds, node_limit, seed, _Weights(*weights), ends, room,
+                               line, room * 20, ctypes.byref(complete), ctypes.byref(nodes))
+        _need(n >= 0)
+        return [(end, line[end.at:end.at + end.length]) for end in ends[:n]], bool(complete.value)
+
+    def terms(self, state: RtState) -> list[float]:
+        out = _Weights()
+        _need(self._lib.rt_terms(ctypes.byref(state), out) == TERMS)
+        return list(out)
+
+    def think(
+        self, state: RtState, seconds: float, weights, seed: int = 0, max_expansions: int = 2**31 - 1,
+        explore: float = 0.1, inner_nodes: int = 3000, root_width: int = 40, width: int = 12,
+        cancelled: ctypes.c_int | None = None,
+    ) -> tuple[list[RtMove], RtThink, RtState]:
+        """A whole turn for the player to move, what the search found, and the position the turn ends in.
+
+        Once another thread sets ``cancelled`` the search ends, and what it returns is of no use.
+        """
+        line, found, after = (RtMove * _MAX_LINE)(), RtThink(), RtState()
+        n = self._lib.rt_think(ctypes.byref(state), seconds, max_expansions, seed, _Weights(*weights), explore,
+                               inner_nodes, root_width, width, line, _MAX_LINE, ctypes.byref(found), ctypes.byref(after),
+                               None if cancelled is None else ctypes.byref(cancelled))
+        _need(n > 0)
+        return line[:n], found, after
 
 
 _core: Core | None = None

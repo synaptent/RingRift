@@ -1851,7 +1851,7 @@ def _register_evaluation_worker(
             url = f"{leader_url}/work/claim_evaluation?node_id={node_id}&capabilities={caps_str}"
             try:
                 async with aiohttp.ClientSession() as session:
-                    async with session.get(url, headers=cluster_auth_headers(), timeout=ClientTimeout(total=30)) as resp:
+                    async with session.get(url, headers=cluster_auth_headers(url), timeout=ClientTimeout(total=30)) as resp:
                         if resp.status == 200:
                             data = await resp.json()
                             if data.get("status") == "claimed":
@@ -1870,7 +1870,7 @@ def _register_evaluation_worker(
             try:
                 async with aiohttp.ClientSession() as session:
                     async with session.post(
-                        url, headers=cluster_auth_headers(),
+                        url, headers=cluster_auth_headers(url),
                         json={"job_id": job_id, "results": results},
                         timeout=ClientTimeout(total=30),
                     ) as resp:
@@ -1888,7 +1888,7 @@ def _register_evaluation_worker(
             try:
                 async with aiohttp.ClientSession() as session:
                     async with session.post(
-                        url, headers=cluster_auth_headers(),
+                        url, headers=cluster_auth_headers(url),
                         json={"job_id": job_id, "error": error},
                         timeout=ClientTimeout(total=30),
                     ) as resp:

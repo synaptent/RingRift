@@ -779,7 +779,7 @@ class NodeDataAgent(HandlerBase):
 
                 async with aiohttp.ClientSession() as session:
                     async with session.post(
-                        f"{coordinator_url}/catalog/report", headers=cluster_auth_headers(),
+                        f"{coordinator_url}/catalog/report", headers=cluster_auth_headers(coordinator_url),
                         json=report_data,
                         timeout=30,
                     ) as resp:

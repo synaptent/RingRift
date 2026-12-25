@@ -516,43 +516,23 @@ Rate limit headers are included in responses:
             },
             aiType: {
               type: 'string',
-              enum: [
-                'random',
-                'heuristic',
-                'minimax',
-                'mcts',
-                'descent',
-                'policy_only',
-                'gumbel_mcts',
-                'ig_gmo',
-              ],
-              description:
-                'Single AI algorithm type (legacy; policy_only/ig_gmo are override-only)',
+              enum: ['random', 'heuristic', 'minimax', 'mcts', 'descent', 'gumbel_mcts'],
+              description: 'Single AI algorithm type (legacy)',
             },
             aiTypes: {
               type: 'array',
               items: {
                 type: 'string',
-                enum: [
-                  'random',
-                  'heuristic',
-                  'minimax',
-                  'mcts',
-                  'descent',
-                  'policy_only',
-                  'gumbel_mcts',
-                  'ig_gmo',
-                ],
+                enum: ['random', 'heuristic', 'minimax', 'mcts', 'descent', 'gumbel_mcts'],
               },
-              description:
-                'Per-opponent AI types (overrides aiType when provided; policy_only/ig_gmo are override-only)',
+              description: 'Per-opponent AI types (overrides aiType when provided)',
             },
           },
           example: {
             count: 3,
             difficulty: [3, 7, 9],
             mode: 'service',
-            aiTypes: ['policy_only', 'gumbel_mcts', 'ig_gmo'],
+            aiTypes: ['minimax', 'gumbel_mcts', 'mcts'],
           },
         },
         RulesOptions: {

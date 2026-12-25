@@ -11,9 +11,9 @@ For the current research evidence, see [docs/RESULTS.md](/docs/RESULTS.md).
 
 ## Prerequisites
 
-- Node.js `^20.19`, `^22.12`, or `24+`
+- Node.js `^22.12` or `24+`
 - npm `9+`
-- Python `3.10+` (`3.11` recommended)
+- Python `3.11` or newer
 - Docker and Docker Compose for local Postgres and Redis
 
 ## Two-minute product demo

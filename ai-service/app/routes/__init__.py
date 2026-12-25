@@ -36,6 +36,7 @@ from fastapi import Depends, FastAPI, HTTPException
 
 # Import existing routers
 from app.routes.replay import router as replay_router
+from app.routes.cluster import admin_router as cluster_admin_router
 from app.routes.cluster import router as cluster_router
 from app.routes.training import router as training_router
 from app.routes.human_games import router as human_games_router
@@ -79,6 +80,12 @@ def include_all_routes(
 
     # Cluster monitoring routes (added Dec 2025)
     app.include_router(cluster_router, prefix="/api", tags=["cluster"])
+    app.include_router(
+        cluster_admin_router,
+        prefix="/api",
+        tags=["cluster"],
+        dependencies=[Depends(verify_admin)],
+    )
 
     # Training status routes (added Dec 2025 - Phase 15)
     app.include_router(training_router, prefix="/api", tags=["training"])

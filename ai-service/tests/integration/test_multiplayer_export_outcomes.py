@@ -93,21 +93,23 @@ def _export_parallel(initial, moves, winner: int, players: int):
     ), result.error
 
 
-def test_game_that_ends_earlier_now_is_cut_and_labelled_from_the_replay(tmp_path, finished_4p) -> None:
-    """Old rules played on past the end and stored another winner."""
+def test_game_that_ends_earlier_now(tmp_path, finished_4p) -> None:
+    """Old rules played on past the end and stored another winner.
+
+    The replay filter leaves such a game out of an export. The encoder alone, given a
+    game that is in no database, stops at the end and takes the winner of the replay.
+    """
     initial, moves, final = finished_4p
     stored = final.winner % 4 + 1
     recorded = [*moves, *moves[:6]]
     expected = compute_multi_player_values(final, num_players=4)
 
-    sequential = _export_sequential(tmp_path, initial, recorded, final, stored, 4)
-    parallel, error = _export_parallel(initial, recorded, stored, 4)
+    assert _export_sequential(tmp_path, initial, recorded, final, stored, 4) is None
+    (values, move_numbers), error = _export_parallel(initial, recorded, stored, 4)
 
     assert error is None
-    for values, move_numbers in (sequential, parallel):
-        np.testing.assert_allclose(values, np.tile(expected, (len(values), 1)), atol=1e-6)
-        assert move_numbers.max() < len(moves)
-    np.testing.assert_array_equal(sequential[1], parallel[1])
+    np.testing.assert_allclose(values, np.tile(expected, (len(values), 1)), atol=1e-6)
+    assert move_numbers.max() < len(moves)
 
 
 def test_game_that_hits_an_illegal_move_is_skipped(tmp_path, finished_4p) -> None:
@@ -130,13 +132,12 @@ def test_game_that_never_reaches_a_result_is_skipped(tmp_path) -> None:
     assert error == "replay_unusable:undecided"
 
 
-def test_two_player_cut_off_game_still_uses_the_stored_winner(tmp_path) -> None:
+def test_two_player_cut_off_game_is_left_out_of_an_export(tmp_path) -> None:
     initial, moves, final = _play(2, seed=101, max_moves=10)
 
-    sequential = _export_sequential(tmp_path, initial, moves, final, 2, 2)
-    parallel, _ = _export_parallel(initial, moves, 2, 2)
-    for values, _ in (sequential, parallel):
-        np.testing.assert_allclose(values, np.tile([-1.0, 1.0, 0.0, 0.0], (len(values), 1)))
+    assert _export_sequential(tmp_path, initial, moves, final, 2, 2) is None
+    (values, _), _ = _export_parallel(initial, moves, 2, 2)  # In no database
+    np.testing.assert_allclose(values, np.tile([-1.0, 1.0, 0.0, 0.0], (len(values), 1)))
 
 
 def test_move_index_limit_shortens_samples_but_not_the_label(tmp_path, finished_4p) -> None:

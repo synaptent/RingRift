@@ -76,7 +76,7 @@ Dependencies on parent class methods:
     - _start_p2p_auto_deployer()
     - _update_self_info_async()
     - get_peers_list_ro()
-    - _auth_headers()
+    - _auth_headers(url)
     - _peer_query
 """
 
@@ -208,7 +208,7 @@ class HeartbeatLoopMixin(P2PMixinBase):
                     scheme = (scheme or "http").lower()
                     url = f"{scheme}://{host}:{port}/relay/peers"
 
-                    async with session.get(url, headers=self._auth_headers()) as resp:
+                    async with session.get(url, headers=self._auth_headers(url)) as resp:
                         if resp.status != 200:
                             self._update_peer_reputation(seed_addr, success=False)
                             continue
@@ -986,10 +986,11 @@ class HeartbeatLoopMixin(P2PMixinBase):
         for peer_addr in self.known_peers:
             try:
                 scheme, host, port = self._parse_peer_address(peer_addr)
+                url = f"{scheme}://{host}:{port}/relay/peers"
                 async with aiohttp.ClientSession() as session, session.get(
-                    f"{scheme}://{host}:{port}/relay/peers",
+                    url,
                     timeout=aiohttp.ClientTimeout(total=5),
-                    headers=self._auth_headers()
+                    headers=self._auth_headers(url)
                 ) as resp:
                     if resp.status == 200:
                         data = await resp.json()

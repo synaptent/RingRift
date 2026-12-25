@@ -641,7 +641,7 @@ class JobManagementMixin(P2PMixinBase):
                 last_err: str | None = None
                 for url in self._urls_for_peer(node, "/restart_stuck_jobs"):
                     try:
-                        async with session.post(url, json={}, headers=self._auth_headers()) as resp:
+                        async with session.post(url, json={}, headers=self._auth_headers(url)) as resp:
                             if resp.status != 200:
                                 last_err = f"http_{resp.status}"
                                 continue
@@ -732,7 +732,7 @@ class JobManagementMixin(P2PMixinBase):
                 last_err: str | None = None
                 for url in self._urls_for_peer(node, "/start_job"):
                     try:
-                        async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                        async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                             if resp.status == 200:
                                 result = await resp.json()
                                 if result.get("success"):
@@ -822,7 +822,7 @@ class JobManagementMixin(P2PMixinBase):
                 last_err: str | None = None
                 for url in self._urls_for_peer(node, "/start_job"):
                     try:
-                        async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                        async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                             if resp.status != 200:
                                 last_err = f"http_{resp.status}"
                                 continue
@@ -931,7 +931,7 @@ class JobManagementMixin(P2PMixinBase):
                                     "type": cmd_type,
                                     "payload": payload or {},
                                 },
-                                headers=self._auth_headers(),
+                                headers=self._auth_headers(url),
                             ) as resp:
                                 if resp.status != 200:
                                     last_err = f"http_{resp.status}"
@@ -973,7 +973,7 @@ class JobManagementMixin(P2PMixinBase):
                                                     "type": cmd_type,
                                                     "payload": payload or {},
                                                 },
-                                                headers=self._auth_headers(),
+                                                headers=self._auth_headers(url),
                                             ) as resp2:
                                                 if resp2.status == 200:
                                                     data2 = await resp2.json()

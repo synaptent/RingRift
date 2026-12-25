@@ -7,7 +7,7 @@ name = "ringrift-env"
 version = "0.1.0"
 description = "RingRift as a multi-agent RL environment (PettingZoo AEC-style API over the canonical Python rules engine)"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 keywords = ["reinforcement-learning", "multi-agent", "board-game", "alphazero", "pettingzoo"]
 dependencies = [

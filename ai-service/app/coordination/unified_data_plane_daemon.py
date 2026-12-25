@@ -792,9 +792,10 @@ class UnifiedDataPlaneDaemon(HandlerBase, CoordinatorProtocol):
                 if not ip:
                     continue
 
+                url = f"http://{ip}:{P2P_DEFAULT_PORT}/data-plane/manifest"
                 try:
                     async with session.post(
-                        f"http://{ip}:{P2P_DEFAULT_PORT}/data-plane/manifest", headers=cluster_auth_headers(),
+                        url, headers=cluster_auth_headers(url),
                         json=manifest,
                         timeout=aiohttp.ClientTimeout(total=10.0),
                     ) as resp:

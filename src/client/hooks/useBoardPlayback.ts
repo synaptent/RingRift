@@ -1,10 +1,11 @@
 /**
  * Plays what happened on the board, one step at a time, between the game state
- * and the board. The game itself never waits for it: rules, clocks and input all
- * use the real state, and touching the board finishes whatever is playing.
+ * and the board. The game itself never waits for it: rules and input use the real
+ * state, and touching the board finishes whatever is playing. Only the practice
+ * page's own clock waits, while it shows a computer's move.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GameState } from '../../shared/types/game';
 import type { HUDViewModel } from '../adapters/gameViewModels';
 import type { MoveAnimationData } from '../components/BoardView';
@@ -25,6 +26,8 @@ import {
 const SLIDE_GRACE_MS = 250;
 
 export interface UseBoardPlaybackOptions {
+  /** In practice the human clock waits while the computer's move is shown. */
+  practice?: boolean;
   /** The game has a result, which waits until the last move has been shown. */
   over: boolean;
   /** False while the board shows something else, such as an earlier move. */
@@ -47,6 +50,8 @@ export interface BoardPlayback {
   /** The state whose board and totals to draw. */
   shown: GameState | null;
   playing: boolean;
+  /** Whose move is on show, or null when nothing is playing. */
+  mover: number | null;
   /** The game is over but its last moves are still on show. */
   ending: boolean;
   animation: MoveAnimationData | undefined;
@@ -61,13 +66,29 @@ export interface BoardPlayback {
 /** Pressing one of these spaces plays a move or answers a question. */
 const ACTS = '.valid-move-cell, [data-decision-highlight]';
 
+const BOARD = '[data-testid="board-view"]';
+const CONTROLS =
+  'button, a[href], summary, label, input, select, textarea, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="slider"]';
+/** Controls that use more keys than Enter and Space. */
+const TAKES_KEYS =
+  'input:not([type="checkbox"]), select, textarea, [contenteditable], [role="slider"]';
+
 const isModifier = (key: string) => ['Shift', 'Control', 'Alt', 'Meta', 'Tab'].includes(key);
+
+/** Whether this press works a button, switch, link or field next to the board. */
+const worksControl = ({ target }: Event, key?: string) => {
+  if (!(target instanceof Element) || target.closest(BOARD)) return false;
+  const control = target.closest(CONTROLS);
+  if (!control) return false;
+  return key === undefined || key === 'Enter' || key === ' ' || control.matches(TAKES_KEYS);
+};
 
 export function useBoardPlayback(
   state: GameState | null,
   {
     over,
     enabled = true,
+    practice = false,
     rate = 1,
     localSeats,
     connected = true,
@@ -80,6 +101,7 @@ export function useBoardPlayback(
   const motion = !effectiveReducedMotion;
   const [stored, setPlayback] = useState(IDLE);
   const options: PlaybackOptions = {
+    practice,
     motion,
     rate,
     turnLimitMs,
@@ -101,36 +123,65 @@ export function useBoardPlayback(
       ? receive(stored, state, over, options)
       : settle(stored, state, over, !connected);
   if (asked && !over) playback = hurry(playback);
-  if (playback !== stored) setPlayback(playback);
+
+  // BoardView remembers the last arrival by ID. Undo can reuse even the
+  // same game, move number and landing for a genuinely new flight.
+  const [timeline, setTimeline] = useState(0);
+  if (playback !== stored) {
+    const previous = stored.latest;
+    if (
+      previous &&
+      (state?.id !== previous.id || state.moveHistory.length < previous.moveHistory.length)
+    ) {
+      setTimeline(timeline + 1);
+    }
+    setPlayback(playback);
+  }
 
   const { latest, steps, scale, trace } = playback;
   const head = steps.length > 0 ? steps[0] : undefined;
   const playing = head !== undefined;
 
+  // The timer and the board can both report completion. Neither may
+  // advance a replacement step that inherited the same move number.
+  const finishStep = useCallback(() => {
+    if (!head) return;
+    setPlayback((p) => (p.steps[0] === head ? advance(p, head.id, { rate }) : p));
+  }, [head, rate]);
+
   useEffect(() => {
     if (!head) return;
     const ms = head.ms * scale + (head.kind === 'slide' && motion ? SLIDE_GRACE_MS : 0);
-    const timer = setTimeout(() => setPlayback((p) => advance(p, head.id, { rate })), ms);
+    const timer = setTimeout(finishStep, ms);
     return () => clearTimeout(timer);
-  }, [head, scale, rate, motion]);
+  }, [head, scale, finishStep, motion]);
 
   const onAnimationComplete = useCallback(() => {
     if (head?.kind !== 'slide' || !motion) return;
-    setPlayback((p) => advance(p, head.id, { rate }));
-  }, [head, rate, motion]);
+    finishStep();
+  }, [head, finishStep, motion]);
 
   // Whoever is waiting for the board to catch up.
   const waiting = useRef(new Map<() => void, number>());
   const shownMoves = playing ? -1 : (latest?.moveHistory.length ?? 0);
   const shownMovesRef = useRef(shownMoves);
+  const latestId = latest?.id ?? null;
+  const latestMoves = latest?.moveHistory.length ?? 0;
+  const timelineRef = useRef<{ id: string | null; moves: number }>({
+    id: latestId,
+    moves: latestMoves,
+  });
   useEffect(() => {
     shownMovesRef.current = shownMoves;
+    const prev = timelineRef.current;
+    const timelineReset = latestId !== prev.id || latestMoves < prev.moves;
+    timelineRef.current = { id: latestId, moves: latestMoves };
     for (const [resolve, moves] of waiting.current) {
-      if (shownMoves < moves) continue;
+      if (!timelineReset && shownMoves < moves) continue;
       waiting.current.delete(resolve);
       resolve();
     }
-  }, [shownMoves]);
+  }, [shownMoves, latestId, latestMoves]);
   useEffect(() => {
     const waiters = waiting.current;
     return () => {
@@ -174,7 +225,7 @@ export function useBoardPlayback(
     if (!over) {
       const onPress = (event: Event) => {
         if (!(event.target instanceof Element)) return;
-        if (!event.target.closest('[data-testid="board-view"]')) return;
+        if (!event.target.closest(BOARD)) return;
         if (event instanceof KeyboardEvent) {
           if (isModifier(event.key)) return;
           // The keys that press a space.
@@ -194,11 +245,14 @@ export function useBoardPlayback(
         window.removeEventListener('keydown', onPress, true);
       };
     }
-    // At the end any press skips ahead. Wait for it to be released, or the result
-    // would open under it. The press that made the winning move does not count.
+    // At the end a press anywhere skips ahead, except on a control: that does only
+    // what it says. (Drawing the page again before a checkbox has handled its click
+    // would even undo the click.) Wait for the release, or the result would open
+    // under the press. The press that made the winning move does not count.
     let pressed = false;
     const onDown = (event: Event) => {
-      pressed = !(event instanceof KeyboardEvent && isModifier(event.key));
+      const key = event instanceof KeyboardEvent ? event.key : undefined;
+      pressed = !(key !== undefined && isModifier(key)) && !worksControl(event, key);
     };
     const onUp = () => {
       if (pressed) skip();
@@ -216,13 +270,23 @@ export function useBoardPlayback(
     };
   }, [playing, over]);
 
+  const slide = head?.slide;
+  const animation = useMemo(() => {
+    const move = slide ?? trace;
+    if (!move) return undefined;
+    return {
+      ...move,
+      id: `${timeline}:${move.id}`,
+      ...(slide && { hopMs: (slide.hopMs ?? 0) * scale }),
+    };
+  }, [slide, trace, timeline, scale]);
+
   return {
     shown: head?.state ?? latest,
     playing,
+    mover: head?.player ?? null,
     ending: playing && over,
-    animation: head?.slide
-      ? { ...head.slide, hopMs: (head.slide.hopMs ?? 0) * scale }
-      : (trace ?? undefined),
+    animation,
     claim: head?.claim && {
       ...head.claim,
       highlightMs: head.claim.highlightMs * scale,

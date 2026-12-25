@@ -1855,7 +1855,7 @@ class P2PRecoveryDaemon(HandlerBase, StatePersistenceMixin):
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    self.config.leader_election_endpoint, headers=cluster_auth_headers(),
+                    self.config.leader_election_endpoint, headers=cluster_auth_headers(self.config.leader_election_endpoint),
                     timeout=aiohttp.ClientTimeout(total=10.0),
                 ) as resp:
                     if resp.status == 200:

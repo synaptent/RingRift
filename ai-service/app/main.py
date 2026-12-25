@@ -16,7 +16,7 @@ import zlib
 import threading
 import time
 from functools import partial
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from numbers import Real
@@ -71,14 +71,19 @@ except ImportError:  # pragma: no cover
 
 from .ai import turn_guard
 from .ai.descent_ai import DescentAI
+from .ai.factory import neural_demo_enabled
+from .ai.finished_trees import release_player
 from .ai.inference_evidence import SearchEvidence, observe_search
 from .ai.move_capacity import MoveBusy, MoveCapacity, MoveSlot
 from .ai.turn_budget import selection_deadline
+from .ai.turn_clock import TurnClock
 from .ai.heuristic_ai import HeuristicAI
 from .ai.heuristic_weights import HEURISTIC_WEIGHT_PROFILES, load_trained_profiles_if_available
 from .ai.random_ai import RandomAI
+from .ai.search_gc import full_collections
 from .ai.serving_checkpoint import QUARANTINED, checkpoint_digest, checksum_matches, serving_path
 from .board_manager import BoardManager
+from .errors import NetworkRequiredError
 from .game_engine import GameEngine
 from .models import (
     AIConfig,
@@ -303,9 +308,12 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"Could not initialize daemon manager: {e}")
 
+    pruning = asyncio.create_task(_prune_idle_ais(AI_CACHE_PRUNE_SECONDS))
     logger.info("RingRift AI Service started")
 
     yield  # App runs here
+
+    pruning.cancel()
 
     # Shutdown
     logger.info("RingRift AI Service shutting down")
@@ -413,6 +421,7 @@ class CachedAIInstance:
     ai: Any
     created_at: float
     last_access: float
+    seat: tuple[str, int] | None = None  # game id and player number
 
 
 AI_INSTANCE_CACHE_ENABLED = os.getenv("RINGRIFT_AI_INSTANCE_CACHE", "1").lower() in {
@@ -423,6 +432,7 @@ AI_INSTANCE_CACHE_ENABLED = os.getenv("RINGRIFT_AI_INSTANCE_CACHE", "1").lower()
 }
 AI_INSTANCE_CACHE_TTL_SEC = int(os.getenv("RINGRIFT_AI_INSTANCE_CACHE_TTL_SEC", "1800"))
 AI_INSTANCE_CACHE_MAX = int(os.getenv("RINGRIFT_AI_INSTANCE_CACHE_MAX", "512"))
+AI_CACHE_PRUNE_SECONDS = 60.0
 
 _ai_cache_lock = threading.RLock()
 ai_instances: dict[str, CachedAIInstance] = {}
@@ -472,6 +482,7 @@ def _ai_cache_key(
             str(bool(config.use_incremental_search)),
             str(config.gpu_tree_eval_mode),
             str(bool(config.gumbel_network_tree)),
+            str(bool(config.race_scoring)),
             str(config.gumbel_simulation_budget or ""),
             str(config.network_history or ""),
         ]
@@ -483,24 +494,34 @@ def _prune_ai_cache(now: float) -> None:
     if not ai_instances:
         return
 
-    expired = [
-        key
-        for key, entry in ai_instances.items()
-        if now - entry.last_access > AI_INSTANCE_CACHE_TTL_SEC
-    ]
-    for key in expired:
-        ai_instances.pop(key, None)
+    # A player that is choosing a move now is left alone.
+    idle = {key: entry for key, entry in ai_instances.items() if not _move_capacity.is_active(entry.seat)}
+    dropped = [key for key, entry in idle.items() if now - entry.last_access > AI_INSTANCE_CACHE_TTL_SEC]
+    overflow = len(ai_instances) - len(dropped) - AI_INSTANCE_CACHE_MAX
+    if overflow > 0:
+        # Evict least-recently-used entries.
+        rest = sorted(idle.keys() - set(dropped), key=lambda key: idle[key].last_access)
+        dropped += rest[:overflow]
+    for key in dropped:
+        release_player(ai_instances.pop(key).ai)
+    if dropped:
+        AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
 
-    if len(ai_instances) <= AI_INSTANCE_CACHE_MAX:
-        return
 
-    # Evict least-recently-used entries.
-    entries_by_age = sorted(ai_instances.items(), key=lambda kv: kv[1].last_access)
-    overflow = len(ai_instances) - AI_INSTANCE_CACHE_MAX
-    for key, _entry in entries_by_age[:overflow]:
-        ai_instances.pop(key, None)
-
-    AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
+async def _prune_idle_ais(every_seconds: float) -> None:
+    """Drop expired players without waiting for the next move request."""
+    while True:
+        await asyncio.sleep(every_seconds)
+        try:
+            with _ai_cache_lock:
+                before = len(ai_instances)
+                _prune_ai_cache(time.time())
+                dropped = before - len(ai_instances)
+            if dropped:
+                logger.info("Dropped %d idle AI players", dropped)
+                full_collections.collect_when_quiet()
+        except Exception:
+            logger.exception("Could not drop idle AI players")
 
 
 def _get_cached_ai(key: str) -> Any | None:
@@ -515,11 +536,11 @@ def _get_cached_ai(key: str) -> Any | None:
         return entry.ai
 
 
-def _put_cached_ai(key: str, ai: Any) -> None:
+def _put_cached_ai(key: str, ai: Any, seat: tuple[str, int] | None = None) -> None:
     now = time.time()
     with _ai_cache_lock:
         _prune_ai_cache(now)
-        ai_instances[key] = CachedAIInstance(ai=ai, created_at=now, last_access=now)
+        ai_instances[key] = CachedAIInstance(ai=ai, created_at=now, last_access=now, seat=seat)
         AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
 
 
@@ -710,6 +731,10 @@ class MoveResponse(BaseModel):
     # "requested_neural_net_unavailable"); null when it did. Previously only
     # logged, so clients could not tell players they got a weaker engine.
     fallback_reason: str | None = None
+    # File name of the optional move-ordering network this player looked for and
+    # could not use. The move is still this level's own; null when it was loaded
+    # or not wanted.
+    optional_network_missing: str | None = None
     # C2: echoes the persona that actually served this move, or null when
     # no persona was requested / the personas feature flag is off.
     persona_id: str | None = None
@@ -1440,6 +1465,8 @@ async def admin_velocity_dashboard(
 
 
 _move_capacity = MoveCapacity(int(os.getenv("AI_MAX_CONCURRENT_REQUESTS", "16")))
+_turn_clock = TurnClock()
+WHOLE_TURN = "whole_turn"  # the name in replies and metrics; not an AIType, so no request can ask for it
 
 
 def _selection_timeout(think_time_ms: int) -> float:
@@ -1532,7 +1559,7 @@ async def _move_ai(
             board_type=request.game_state.board_type,
         )
         if key is not None:
-            _put_cached_ai(key, ai)
+            _put_cached_ai(key, ai, (request.game_state.id, request.player_number))
     # A failed or degraded request evicts its tree. Give the next decision
     # the same per-ply stream whether it hits that cache or starts cold.
     # Reseed in place so search helpers keep the same generator reference.
@@ -1597,6 +1624,52 @@ async def _prepare_vote(
     return []
 
 
+async def _whole_turn_move(
+    request: MoveRequest, response: Response, slot: MoveSlot, think_ms: int, seed: int,
+) -> MoveResponse | None:
+    """The whole-turn player's next step, or None: then the level plays as it does without that player.
+
+    It thinks once a turn and keeps its plan for the later steps in the AI cache.
+    """
+    from .ai.turn_race import TurnRaceAI
+
+    state, player, level = request.game_state, request.player_number, request.difficulty
+    if state.game_status != GameStatus.ACTIVE or state.current_player != player:
+        return None
+    started = time.time()
+    # Without the seed: a step finds its turn's plan by the position, whatever seed it comes with.
+    key = f"{state.id}|{state.board_type.value}|{player}|{level}|whole_turn|{think_ms}"
+    ai = _get_cached_ai(key) if AI_INSTANCE_CACHE_ENABLED and state.id else None
+    if ai is None:
+        ai = TurnRaceAI(player, AIConfig(difficulty=level, think_time=think_ms, randomness=0.0, num_players=2))
+        if AI_INSTANCE_CACHE_ENABLED and state.id:
+            _put_cached_ai(key, ai, (state.id, player))
+    slot.cache_keys.add(key)
+    ai.rng.seed(_per_move_seed(seed, state, player))
+    try:
+        with selection_deadline(think_ms):
+            move = await asyncio.wait_for(slot.run(ai.covered_move, state), timeout=_selection_timeout(think_ms))
+        if move is None or not await slot.run(_valid_ai_move, state, player, move):
+            logger.warning("Level %d plays without the whole-turn player in game %s", level, state.id)
+            return None
+        evaluation = await slot.run(ai.evaluate_position, state)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="whole-turn move selection timed out") from exc
+    except Exception:
+        logger.exception("The whole-turn player failed; level %d plays without it", level)
+        return None
+
+    seconds = time.time() - started
+    AI_MOVE_REQUESTS.labels(WHOLE_TURN, str(level), "success").inc()
+    AI_MOVE_LATENCY.labels(WHOLE_TURN, str(level)).observe(seconds)
+    response.headers["X-RingRift-Model-Version"] = "none"
+    logger.info("AI move: type=%s, difficulty=%d, time=%dms, eval=%s", WHOLE_TURN, level, seconds * 1000, evaluation)
+    return MoveResponse(
+        move=move, evaluation=evaluation, thinking_time_ms=int(seconds * 1000), ai_type=WHOLE_TURN,
+        difficulty=level, use_neural_net=False,
+    )
+
+
 def _valid_ai_move(state: GameState, player: int, move: Move | None) -> bool:
     """Use the same complete decision identity for serving and opening probes."""
     from .ai.mcts_tree import _move_key
@@ -1656,6 +1729,9 @@ async def _get_ai_move(
         else profile["ai_type"]
     )
     ai_type = request.ai_type or base_ai_type
+    if not _plays_as_named(ai_type):
+        # 422, not 503: the service is healthy and asking again cannot help.
+        raise HTTPException(status_code=422, detail="ai_type_unavailable")
     labels_ai_type, labels_difficulty = observe_ai_move_start(
         ai_type.value,
         request.difficulty,
@@ -1672,11 +1748,16 @@ async def _get_ai_move(
     # all-random). Mix the move number and player in for those AIs; cached
     # search AIs keep the game seed in their cache key and mix the ply
     # and seat into the decision stream in _move_ai on hits and misses.
+    game_seed = effective_seed
     if not _should_cache_ai(ai_type, request.game_state):
         effective_seed = _per_move_seed(effective_seed, request.game_state, request.player_number)
 
-
     try:
+        if ladder_config is not None and ladder_config.whole_turn_ms and request.ai_type is None:
+            reply = await _whole_turn_move(request, response, slot, ladder_config.whole_turn_ms, game_seed)
+            if reply is not None:
+                return reply
+
         use_neural_net = (
             ladder_config.use_neural_net
             if ladder_config is not None
@@ -1845,10 +1926,16 @@ async def _get_ai_move(
         else:
             ai = await _move_ai(request, slot, ai_type, config, digest)
             choose = partial(turn_guard.select_move, ai) if config.turn_guard else ai.select_move
+            step, most_ms = nullcontext(), think_time_ms
+            if ladder_config is not None and ladder_config.turn_limit:
+                seat = (request.game_state, request.player_number)
+                step_ms = _turn_clock.allowance(*seat, think_time_ms, ladder_config.turn_limit)
+                choose = partial(turn_guard.select_move, ai, step_ms=step_ms)
+                step, most_ms = _turn_clock.step(*seat), turn_guard.most_ms(step_ms, think_time_ms)
             try:
                 # Give the search a chance to finish its best complete round
                 # before the hard HTTP timeout cancels the native worker.
-                with selection_deadline(think_time_ms):
+                with step, selection_deadline(most_ms):
                     move = await asyncio.wait_for(
                         slot.run(choose, request.game_state),
                         timeout=selection_timeout,
@@ -2063,6 +2150,7 @@ async def _get_ai_move(
             heuristic_profile_id=heuristic_profile_id,
             use_neural_net=effective_use_neural_net,
             fallback_reason=fallback_reason,
+            optional_network_missing=getattr(ai, "optional_network_missing", None),
             nn_model_id=model_id,
             nn_checkpoint=nn_checkpoint if effective_use_neural_net else None,
             nnue_checkpoint=nnue_checkpoint if effective_use_neural_net else None,
@@ -3462,6 +3550,26 @@ def _get_randomness_for_difficulty(difficulty: int) -> float:
     return _get_difficulty_profile(difficulty)["randomness"]
 
 
+# The players this service can build. A request for any other name is refused, also
+# for one added to AIType later, because another player's move under that name would
+# mislead the caller. The website's test for creating games reads this list.
+_PLAYABLE_AI_TYPES = frozenset({
+    AIType.RANDOM,
+    AIType.HEURISTIC,
+    AIType.MINIMAX,
+    AIType.GPU_MINIMAX,
+    AIType.MAXN,
+    AIType.BRS,
+    AIType.MCTS,
+    AIType.GUMBEL_MCTS,
+    AIType.DESCENT,
+})
+
+
+def _plays_as_named(ai_type: AIType) -> bool:
+    return ai_type in _PLAYABLE_AI_TYPES or (ai_type == AIType.NEURAL_DEMO and neural_demo_enabled())
+
+
 def _create_ai_for_request(ai_type: AIType, player_number: int, config: AIConfig, board_type: BoardType):
     """Build the player for a live move.
 
@@ -3475,7 +3583,6 @@ def _create_ai_for_request(ai_type: AIType, player_number: int, config: AIConfig
         ai = _create_ai_instance(ai_type, player_number, config, board_type=board_type)
         if ai_type in (AIType.MAXN, AIType.BRS):
             ai.require_trained_network = False
-        return ai
     except LinkedModelCorruptionError:
         raise
     except ModelCorruptionError:
@@ -3484,7 +3591,10 @@ def _create_ai_for_request(ai_type: AIType, player_number: int, config: AIConfig
             raise
         logger.warning("MCTS network failed its checksum; playing without it", exc_info=True)
         config = config.model_copy(update={"use_neural_net": False})
-        return _create_ai_instance(ai_type, player_number, config, board_type=board_type)
+        ai = _create_ai_instance(ai_type, player_number, config, board_type=board_type)
+    if ai_type == AIType.MCTS:
+        ai.keep_finished_tree = False  # only training code reads it
+    return ai
 
 
 def _create_ai_instance(
@@ -3547,28 +3657,16 @@ def _create_ai_instance(
                 effective_config = config.model_copy(update={"board_type": board_type_value})
 
         return DescentAI(player_number, effective_config)
-    elif ai_type == AIType.IG_GMO:
-        from .ai.ig_gmo import IGGMO
+    elif ai_type == AIType.NEURAL_DEMO and neural_demo_enabled():
+        # Experimental / demo-only neural engine, never selected by the
+        # canonical difficulty ladder.
+        from .ai.neural_net import NeuralNetAI
 
-        return IGGMO(player_number, config)
-    elif ai_type == AIType.NEURAL_DEMO:
-        # Experimental / demo-only neural engine. This is never selected by
-        # the canonical difficulty ladder and must be explicitly enabled via
-        # AI_ENGINE_NEURAL_DEMO_ENABLED for safety.
-        flag = os.getenv("AI_ENGINE_NEURAL_DEMO_ENABLED", "").lower()
-        if flag in {"1", "true", "yes", "on"}:
-            from .ai.neural_net import NeuralNetAI
-
-            return NeuralNetAI(player_number, config)
-
-        logger.warning(
-            "AIType.NEURAL_DEMO requested but AI_ENGINE_NEURAL_DEMO_ENABLED "
-            "is not set; falling back to HeuristicAI."
-        )
-        return HeuristicAI(player_number, config)
+        return NeuralNetAI(player_number, config)
     else:
-        # Default to heuristic
-        return HeuristicAI(player_number, config)
+        raise NetworkRequiredError(
+            f"{ai_type.value} cannot play here: this service has no player of that name, or it is switched off"
+        )
 
 
 if __name__ == "__main__":

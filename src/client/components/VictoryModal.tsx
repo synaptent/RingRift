@@ -52,10 +52,10 @@ export interface RematchStatus {
 }
 
 /**
- * State for the training submission feature.
+ * State of sharing a finished game as a replay. Shared games stay out of AI training.
  */
 export interface TrainingSubmissionState {
-  /** Whether training submission is available for this game */
+  /** Whether this game can be shared */
   isAvailable: boolean;
   /** Whether submission is in progress */
   isSubmitting: boolean;
@@ -115,13 +115,13 @@ interface VictoryModalProps {
    */
   isSandbox?: boolean;
   /**
-   * Called when user wants to submit their winning game for AI training.
+   * Called when user wants to share their winning game as a replay.
    * Only shown when human wins against AI in sandbox mode.
-   * January 2026 - Human game training enhancement.
+   * Despite the name, human games stay out of AI training.
    */
   onSubmitForTraining?: () => Promise<void>;
   /**
-   * Current state of training submission (managed by parent component).
+   * Current state of sharing the replay (managed by parent component).
    */
   trainingSubmission?: TrainingSubmissionState;
   /** Optional total wall-clock duration for sandbox games, in milliseconds. */

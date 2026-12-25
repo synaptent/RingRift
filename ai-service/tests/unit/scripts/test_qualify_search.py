@@ -1,12 +1,15 @@
 """Exercise full two-leg bookkeeping without launching neural matches."""
 
 from copy import deepcopy
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from app.ai.serving_checkpoint import checkpoint_digest
+from app.config.ladder_config import get_ladder_tier_config
 from app.evaluation.search_pairs import legal, play_leg, summarize
+from app.models import AIType, BoardType
 from scripts.qualify_search import Controller, resolve
 
 SPEC = {"mode": "legacy", "engine": "mcts", "eval": "heuristic", "sha256": None}
@@ -119,21 +122,66 @@ def test_malformed_pair_excluded(legs, defect):
     assert score(rows)["score"] is None
 
 
-def test_model_pinning_and_board_specific_candidate_names(tmp_path):
+@pytest.fixture
+def experimental(tmp_path):
     path = tmp_path / "experimental.pth"
     path.write_bytes(b"fixture only")
-    sha = checkpoint_digest(path)
-    with pytest.raises(ValueError, match="wrong or quarantined"):
-        resolve("square8", "neural-mcts", path, "unrelated")
-    with pytest.raises(ValueError, match="already neural"):
-        resolve("hex8", "neural-mcts", path, sha)
-    assert resolve("square8", "level7", None, None)["sha256"] is None
-    assert resolve("hex8", "level7", path, sha)["sha256"] == sha
+    return path, checkpoint_digest(path)
+
+
+def test_model_pinning_and_board_specific_candidate_names(experimental):
+    path, sha = experimental
     for board in ["square8", "hex8"]:
+        with pytest.raises(ValueError, match="wrong or quarantined"):
+            resolve(board, "neural-tree", path, "unrelated")
         for mode in ["reply", "tree"]:
             for label, evaluator in [("neural", "nn"), ("hybrid", "hybrid")]:
                 arm = resolve(board, label + "-" + mode, path, sha)
-                assert (arm["mode"], arm["eval"]) == (mode, evaluator)
+                assert (arm["engine"], arm["mode"], arm["eval"]) == ("gumbel_mcts", mode, evaluator)
+                assert arm["sha256"] == sha
+
+
+@pytest.mark.parametrize("board", ["square8", "hex8"])
+def test_level7_arm_is_todays_level_7_or_refused(experimental, board):
+    """Reads the level table, so a change to the levels cannot break this test."""
+    tier = get_ladder_tier_config(7, BoardType(board), 2)
+    if tier.ai_type != AIType.MCTS:
+        with pytest.raises(ValueError, match=f"{board} level 7 plays {tier.ai_type.value}, which"):
+            resolve(board, "level7", *experimental)
+        return
+    arm = resolve(board, "level7", *experimental)
+    assert arm["engine"] == tier.ai_type.value
+    assert (arm["sha256"] is not None) == tier.use_neural_net
+
+
+@pytest.mark.parametrize("engine, neural", [
+    (AIType.MCTS, False), (AIType.MCTS, True), (AIType.DESCENT, True), (AIType.GUMBEL_MCTS, True),
+    (AIType.MINIMAX, True), (AIType.HEURISTIC, False),
+])
+def test_arms_follow_a_changed_level_table(experimental, monkeypatch, engine, neural):
+    """Only level7 follows the table. The private arms work whatever the levels play."""
+    from scripts import qualify_search as driver
+
+    def table(level, board, players):
+        return replace(get_ladder_tier_config(level, board, players), ai_type=engine, use_neural_net=neural)
+
+    monkeypatch.setattr(driver, "get_ladder_tier_config", table)
+    path, sha = experimental
+    for name in ["hybrid-reply", "hybrid-tree", "neural-reply", "neural-tree"]:
+        arm = resolve("square8", name, path, sha)
+        assert (arm["engine"], arm["sha256"]) == ("gumbel_mcts", sha)
+    if engine == AIType.MCTS:
+        arm = resolve("square8", "level7", path, sha)
+        assert (arm["engine"], arm["sha256"]) == ("mcts", sha if neural else None)
+        assert arm["eval"] == ("nn" if neural else "heuristic")
+    else:
+        with pytest.raises(ValueError, match="cannot measure"):
+            resolve("square8", "level7", path, sha)
+    if (engine, neural) == (AIType.MCTS, True):
+        with pytest.raises(ValueError, match="already neural"):
+            resolve("square8", "neural-mcts", path, sha)
+    else:
+        assert resolve("square8", "neural-mcts", path, sha)["engine"] == "mcts"
 
 
 @pytest.mark.parametrize("defect", [
@@ -258,9 +306,9 @@ def test_private_pin_honors_declared_hash_on_alias_and_target(tmp_path):
         sidecar = name.with_suffix(".pth.sha256")
         sidecar.write_text("a" * 64)
         with pytest.raises(ValueError, match="checksum"):
-            resolve("hex8", "level7", alias, sha)
+            resolve("hex8", "neural-tree", alias, sha)
         sidecar.write_text(sha)
-        assert resolve("hex8", "level7", alias, sha)["sha256"] == sha
+        assert resolve("hex8", "neural-tree", alias, sha)["sha256"] == sha
 
 
 @pytest.mark.parametrize("option", [

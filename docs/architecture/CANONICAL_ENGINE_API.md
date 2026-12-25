@@ -1298,7 +1298,8 @@ Players who disconnect during an active game have a **reconnection window** of *
 - If the window expires:
   - The player’s connection state becomes `DISCONNECTED_FINAL`.
   - Pending decisions for that player are cancelled or auto‑resolved according to timeout policy.
-  - The abandonment handler may end the game (for example, awarding the win to the remaining human opponent in a 2‑player rated game), or the game may continue if other active players remain.
+  - If a human opponent who is still in the game is connected, the player is removed: in a 2‑player game, rated or not, the opponent wins, and with three or four players the others play on (RR-CANON-R185).
+  - If none is connected, including opponents still within their own window, the game stays open and the clocks keep running. Computer players and spectators do not count. When a player returns to a game in which nobody was connected, every player still missing gets a new window, whether or not the old one had expired.
 
 Reconnection is **transport‑level**: the rules engine and orchestrator do not know about connection state. The `GameContext` and `SocketGameConnection` on the client side track connection status (`connected` \| `reconnecting` \| `disconnected`) and attempt automatic reconnection within the allowed window while clocks and decision deadlines continue to advance.
 
@@ -1368,7 +1369,7 @@ From an `IN_PROGRESS` game two independent processes may produce a terminal resu
    - Implemented via `ClockManager` / `GameSession` timers and evaluated through [`VictoryAggregate.evaluateVictory`](../../src/shared/engine/aggregates/VictoryAggregate.ts).
 
 2. **Abandonment due to reconnection‑window expiry**
-   - When a player’s state moves from `DISCONNECTED_PENDING` to `DISCONNECTED_FINAL` because the reconnection window expired, `GameSession.handleAbandonmentForDisconnectedPlayer` may end the game (for example, awarding a rated win to the remaining human opponent in a 2‑player game).
+   - When a player’s state moves from `DISCONNECTED_PENDING` to `DISCONNECTED_FINAL` because the reconnection window expired, `GameSession.handleAbandonmentForDisconnectedPlayer` may end the game (for example, awarding the win to the connected opponent in a 2‑player game). It is not called while no opponent is connected; then only the clock can end the game.
 
 These processes run concurrently; **whichever fires first wins**:
 
@@ -1378,7 +1379,7 @@ These processes run concurrently; **whichever fires first wins**:
 Persistence distinguishes these outcomes via result metadata stored with the game record (for example, separate result‑reason codes for time loss vs abandonment). Rating and leaderboard logic (`GamePersistenceService`, `RatingService`) can therefore:
 
 - Apply standard rating changes for rules‑level results (including time‑loss), and
-- Optionally treat abandonment differently for casual / unrated games or future moderation tooling.
+- Tell abandonment apart for future moderation tooling. The winner of a 2‑player game is decided in the same way in rated and unrated games.
 
 Decision‑phase **timeouts** (failure to answer a `player_choice_required` within the configured deadline) are orthogonal:
 
@@ -1647,8 +1648,15 @@ The backend maintains a **bounded reconnection window** for players via
     - `handleReconnectionTimeout(gameId, userId, playerNumber)`:
       - Marks the connection state as `disconnected_expired`.
       - Cancels all pending choices for that player via `GameSession.getInteractionHandler().cancelAllChoicesForPlayer`.
-      - Optionally triggers abandonment handling (e.g. awarding a rated win to the remaining human opponent) via `GameSession.handleAbandonmentForDisconnectedPlayer`.
+      - If a human opponent still in the game has a live socket in the room, removes the player via `GameSession.handleAbandonmentForDisconnectedPlayer` (the opponent wins, or with three or four players the others play on).
+      - Otherwise keeps the game open with the clocks running. `renewReconnectionWindows` opens a new window for the missing players when one of them returns and nobody was connected until then.
     - Subsequent `game_state` updates (for example via normal game‑update broadcasts or HTTP polling) reflect the updated game status on the client side; reconnection expiry does **not** emit its own `decision_phase_timed_out` event.
+
+- **After a restart**
+  - Players normally reopen their games themselves. After one reconnection window, `scheduleUnfinishedGames` loads the active games that nobody has opened (changed within the last 48 hours), so that their clocks run and they finish. It runs only with `RINGRIFT_APP_TOPOLOGY=single`.
+  - The server does not know who was connected before the restart. In a game that had started before it, `renewReconnectionWindows` treats everyone who has not reconnected as missing: once a player returns, they get the usual window. Two cases are left to the clock: a game that had not changed for more than 48 hours when it was loaded, and any topology other than `single`, where the player may be connected to another host.
+- **Leaving without disconnecting**
+  - A player who sends `leave_game`, or joins another game on the same connection, is missing from this game like one who lost the connection: the window opens unless the game is still open in another tab.
 
 Client adapters such as `GameContext` track these events via:
 

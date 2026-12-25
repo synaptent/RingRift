@@ -35,6 +35,7 @@ jest.mock('../../../src/client/services/GameSyncService', () => ({
   GameSyncService: {
     start: jest.fn(),
     stop: jest.fn(),
+    refreshPendingCount: () => Promise.resolve(mockGetPendingCount()).catch(() => undefined),
     subscribe: jest.fn((callback: (state: { pendingCount: number }) => void) => {
       mockSubscribers.push(callback);
       return () => {
@@ -699,7 +700,9 @@ describe('useSandboxPersistence', () => {
           localOnly: true,
           skipServerSync: true,
           syncPolicy: 'local_only',
-        })
+        }),
+        undefined,
+        expect.any(AbortSignal)
       );
       expect(result.current.pendingLocalGames).toBe(0);
     });

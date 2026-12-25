@@ -393,8 +393,10 @@ def export_game_to_canonical_dict(
     Returns:
         Game dictionary with canonical move history
     """
-    import time
+    import secrets
     from datetime import datetime
+
+    from app.utils.program_version import program_version
 
     # Get canonical moves
     moves = convert_gpu_history_to_canonical(state, game_idx, board_type)
@@ -418,7 +420,8 @@ def export_game_to_canonical_dict(
 
     # Build game dictionary
     game_dict = {
-        "game_id": f"gpu_{board_type}_{num_players}p_{game_idx}_{int(time.time())}",
+        # The random part keeps games apart that have the same number in different batches
+        "game_id": f"gpu_{board_type}_{num_players}p_{game_idx}_{secrets.token_hex(8)}",
         "board_type": board_type,
         "num_players": num_players,
         "winner": winner,
@@ -436,6 +439,7 @@ def export_game_to_canonical_dict(
         "timestamp": now_iso,
         "created_at": now_iso,
         "source": "gpu_canonical_export.py",
+        "metadata": program_version(),
     }
 
     return game_dict

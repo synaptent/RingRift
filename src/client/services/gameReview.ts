@@ -5,7 +5,7 @@ import { fingerprintGameState, summarizeBoard } from '../../shared/engine/core';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { scorePosition } from '../../shared/engine/finalScore';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
-import { playsOnAfterDeparture } from '../../shared/engine/departures';
+import { playsOnAfterDeparture, recordsDepartures } from '../../shared/engine/departures';
 import type { NotationSource } from '../../shared/engine/gameNotation';
 import {
   replaySandboxActions,
@@ -20,6 +20,8 @@ export interface GameReview {
   boardAt: (step: number) => BoardState | null;
   /** Optional full GameState snapshot at step N (0..moves.length) for rich review tools. */
   stateAt?: (step: number) => GameState | null;
+  /** Verified guest timeout with no departure move. Applies only at the last frame. */
+  clockEnding?: { expiredSeat: number; winner: number };
   /** The file this review was imported from, so exporting it keeps what the file said. */
   source?: NotationSource;
 }
@@ -343,7 +345,11 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
     final.gameStatus !== 'completed' ||
     (outcome === 'timeout' &&
       !playsOnAfterDeparture(final) &&
-      (final.players.find((p) => p.playerNumber === final.currentPlayer)?.type !== 'human' ||
+      // Without a departure move the expired clock is still the seat to play.
+      // Two different seats can time out with the same winner in older saves.
+      (end.currentPlayer !== final.currentPlayer ||
+        end.currentPhase !== 'game_over' ||
+        final.players.find((p) => p.playerNumber === final.currentPlayer)?.type !== 'human' ||
         winnerAfterDeparture(final, final.currentPlayer) !== end.winner))
   ) {
     throw new Error('The recorded moves do not reproduce the final game.');
@@ -352,6 +358,9 @@ export async function loadGuestReview(id: string): Promise<GameReview> {
   states.push(final);
   return {
     moves: raw as Move[],
+    ...(outcome === 'timeout' && !recordsDepartures(final) && final.winner !== undefined
+      ? { clockEnding: { expiredSeat: final.currentPlayer, winner: final.winner } }
+      : {}),
     boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
     stateAt: (step) => (Number.isInteger(step) ? (states[step] ?? null) : null),
   };

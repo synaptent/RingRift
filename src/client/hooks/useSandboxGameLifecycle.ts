@@ -299,13 +299,15 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         } catch (err) {
           if (signal.aborted) return;
           console.error(
-            'Failed to create backend sandbox game, falling back to local-only board',
+            'Could not confirm the backend sandbox game, falling back to a local board',
             err
           );
           startLocal();
-          setBackendSandboxError(
-            'Backend sandbox game could not be created; falling back to local-only board only.'
-          );
+          // Starting locally closes the setup screen that normally shows the error.
+          const message =
+            'Started local practice. Check your games in the lobby. An online game may also have started with its clock running.';
+          setBackendSandboxError(message);
+          toast.error(message, { id: 'sandbox-local-fallback', duration: 8000 });
         }
       });
     },
@@ -409,7 +411,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       clearSandboxChoices();
       setSandboxStallWarning(null);
       setSandboxLastProgressAt(null);
-      setLastLoadedScenario(null);
+      clearScenarioContext();
 
       // Re-initialize with the same config
       const interactionHandler = createSandboxInteractionHandler(
@@ -447,7 +449,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
     clearSandboxChoices,
     setSandboxStallWarning,
     setSandboxLastProgressAt,
-    setLastLoadedScenario,
+    clearScenarioContext,
   ]);
 
   return {

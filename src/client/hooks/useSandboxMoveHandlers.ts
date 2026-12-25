@@ -21,7 +21,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useCallback } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import type { Position } from '../../shared/types/game';
 import { positionToString, positionsEqual } from '../../shared/types/game';
 import type { InvalidMoveReason, AnalyzeInvalidMoveOptions } from './useInvalidMoveFeedback';
@@ -66,10 +66,21 @@ export function useSandboxMoveHandlers({
   analyzeInvalidMove,
   triggerInvalidMove,
 }: UseSandboxMoveHandlersOptions): UseSandboxMoveHandlersReturn {
+  // A choice can outlive the page that requested it. Only the current page
+  // may publish the result or start an AI turn, even if it reuses this engine.
+  const owner = useMemo(() => ({ engine: sandboxEngine }), [sandboxEngine]);
+  const activeOwner = useRef<typeof owner | null>(null);
+  useLayoutEffect(() => {
+    activeOwner.current = owner;
+    return () => {
+      activeOwner.current = null;
+    };
+  }, [owner]);
+
   const handleRingPlacementClick = useCallback(
     (pos: Position) => {
-      const engine = sandboxEngine;
-      if (!engine) return;
+      const engine = owner.engine;
+      if (!engine || activeOwner.current !== owner) return;
 
       const stateBefore = engine.getGameState();
       const board = stateBefore.board;
@@ -87,6 +98,7 @@ export function useSandboxMoveHandlers({
         if (landing.some((t: Position) => positionsEqual(t, pos))) {
           void (async () => {
             await engine.handleHumanCellClick(pos);
+            if (activeOwner.current !== owner) return;
             setSelected(undefined);
             setValidTargets([]);
             bumpSandboxTurn();
@@ -119,6 +131,7 @@ export function useSandboxMoveHandlers({
                   Math.max(stateBefore.history.length, stateBefore.moveHistory.length) + 1,
               };
               await engine.applyCanonicalMove(skipMove);
+              if (activeOwner.current !== owner) return;
 
               const afterSkip = engine.getGameState();
               if (afterSkip.gameStatus !== 'active') {
@@ -135,6 +148,7 @@ export function useSandboxMoveHandlers({
                   m.from && positionsEqual(m.from, selected) && m.to && positionsEqual(m.to, pos)
               );
               if (moveFromSelected) await engine.applyCanonicalMove(moveFromSelected);
+              if (activeOwner.current !== owner) return;
 
               setSelected(undefined);
               setValidTargets([]);
@@ -172,6 +186,7 @@ export function useSandboxMoveHandlers({
       // Standard ring placement click
       void (async () => {
         await engine.handleHumanCellClick(pos);
+        if (activeOwner.current !== owner) return;
         setSelected(pos);
         const targets = engine.getValidLandingPositionsForCurrentPlayer(pos);
         setValidTargets(targets);
@@ -181,7 +196,7 @@ export function useSandboxMoveHandlers({
       })();
     },
     [
-      sandboxEngine,
+      owner,
       selected,
       setSelected,
       setValidTargets,
@@ -195,8 +210,8 @@ export function useSandboxMoveHandlers({
 
   const handleChainCaptureClick = useCallback(
     (pos: Position) => {
-      const engine = sandboxEngine;
-      if (!engine) return;
+      const engine = owner.engine;
+      if (!engine || activeOwner.current !== owner) return;
 
       const stateBefore = engine.getGameState();
       const validMoves = engine.getValidMoves(stateBefore.currentPlayer);
@@ -219,6 +234,7 @@ export function useSandboxMoveHandlers({
 
       void (async () => {
         await engine.handleHumanCellClick(pos);
+        if (activeOwner.current !== owner) return;
         const after = engine.getGameState();
         if (after.gameStatus === 'active' && after.currentPhase === 'chain_capture') {
           const ctx = engine.getChainCaptureContextForCurrentPlayer();
@@ -233,7 +249,7 @@ export function useSandboxMoveHandlers({
       })();
     },
     [
-      sandboxEngine,
+      owner,
       selected,
       validTargets,
       setSelected,
@@ -248,8 +264,8 @@ export function useSandboxMoveHandlers({
 
   const handleFirstClick = useCallback(
     (pos: Position) => {
-      const engine = sandboxEngine;
-      if (!engine) return;
+      const engine = owner.engine;
+      if (!engine || activeOwner.current !== owner) return;
 
       const stateBefore = engine.getGameState();
       const phaseBefore = stateBefore.currentPhase;
@@ -275,6 +291,7 @@ export function useSandboxMoveHandlers({
           setValidTargets([]);
           void (async () => {
             await engine.handleHumanCellClick(pos);
+            if (activeOwner.current !== owner) return;
             const after = engine.getGameState();
             // DEBUG: Log post-move state for chain capture debugging
             if (after.gameStatus === 'active' && after.currentPhase === 'chain_capture') {
@@ -317,7 +334,7 @@ export function useSandboxMoveHandlers({
       }
     },
     [
-      sandboxEngine,
+      owner,
       setSelected,
       setValidTargets,
       bumpSandboxTurn,
@@ -330,8 +347,8 @@ export function useSandboxMoveHandlers({
 
   const handleTargetClick = useCallback(
     (pos: Position) => {
-      const engine = sandboxEngine;
-      if (!engine || !selected) return;
+      const engine = owner.engine;
+      if (!engine || !selected || activeOwner.current !== owner) return;
 
       const sourcePos = selected;
       const validMoves = engine.getValidMoves(engine.getGameState().currentPlayer);
@@ -351,7 +368,7 @@ export function useSandboxMoveHandlers({
           matchingRecoveryMoves.length > 1
             ? await requestRecoveryChoice(matchingRecoveryMoves)
             : matchingRecoveryMoves[0];
-        if (slide === null) return;
+        if (slide === null || activeOwner.current !== owner) return;
         setSelected(undefined);
         setValidTargets([]);
         if (slide) {
@@ -359,6 +376,7 @@ export function useSandboxMoveHandlers({
         } else {
           await engine.handleHumanCellClick(pos);
         }
+        if (activeOwner.current !== owner) return;
 
         const after = engine.getGameState();
         if (after.gameStatus === 'active' && after.currentPhase === 'chain_capture') {
@@ -375,7 +393,7 @@ export function useSandboxMoveHandlers({
       })();
     },
     [
-      sandboxEngine,
+      owner,
       selected,
       setSelected,
       setValidTargets,

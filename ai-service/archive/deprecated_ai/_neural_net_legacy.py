@@ -45,6 +45,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import time
 import warnings
 from dataclasses import dataclass
 from datetime import datetime
@@ -81,7 +82,7 @@ from app.ai.serving_checkpoint import checkpoint_digest
 from app.ai.game_state_utils import (
     infer_num_players,
     infer_rings_per_player,
-    select_threat_opponent,
+    select_threat_opponent_half_board_goal,
 )
 from .model_cache import (
     clear_model_cache,
@@ -5451,12 +5452,12 @@ class NeuralNetAI(BaseAI):
         Uses the model versioning system when available, falls back to
         direct state_dict loading for legacy checkpoints with explicit
         error handling.
+
+        Raises whenever the file isn't used, also with allow_fresh_weights: only the
+        caller may go on with fresh weights, and it then doesn't record or cache them
+        as this checkpoint.
         """
         import os
-
-        allow_fresh = bool(getattr(self.config, "allow_fresh_weights", False))
-        if os.environ.get("RINGRIFT_REQUIRE_NEURAL_NET", "").lower() in {"1", "true", "yes"}:
-            allow_fresh = False
 
         try:
             # Try to use versioned loading first
@@ -5524,9 +5525,6 @@ class NeuralNetAI(BaseAI):
                             "Model checkpoint incompatible with current global_features "
                             f"(checkpoint={meta_globals}, expected={expected_globals})"
                         )
-                        if allow_fresh:
-                            logger.warning("%s; using fresh weights (allow_fresh_weights=True).", msg)
-                            return
                         raise RuntimeError(msg)
 
                 # Guard: reject checkpoints whose value_fc1 weight shape does not
@@ -5540,9 +5538,6 @@ class NeuralNetAI(BaseAI):
                             "Model checkpoint incompatible with current feature shape "
                             f"(value_fc1 in_features: checkpoint={actual_in}, expected={expected_in})"
                         )
-                        if allow_fresh:
-                            logger.warning("%s; using fresh weights (allow_fresh_weights=True).", msg)
-                            return
                         raise RuntimeError(msg)
 
                 # Guard: reject checkpoints whose value head output shape does not
@@ -5556,9 +5551,6 @@ class NeuralNetAI(BaseAI):
                             "Model checkpoint incompatible with current num_players "
                             f"(value_fc2 out_features: checkpoint={actual_out}, expected={expected_out})"
                         )
-                        if allow_fresh:
-                            logger.warning("%s; using fresh weights (allow_fresh_weights=True).", msg)
-                            return
                         raise RuntimeError(msg)
 
                 # Guard: V3.1 rank distribution head depends on num_players^2.
@@ -5571,9 +5563,6 @@ class NeuralNetAI(BaseAI):
                             "Model checkpoint incompatible with current num_players "
                             f"(rank_dist_fc2 out_features: checkpoint={actual_rd_out}, expected={expected_rd_out})"
                         )
-                        if allow_fresh:
-                            logger.warning("%s; using fresh weights (allow_fresh_weights=True).", msg)
-                            return
                         raise RuntimeError(msg)
 
                 # Guard: Encoder/model channel match (Jan 2026 fix)
@@ -5591,9 +5580,6 @@ class NeuralNetAI(BaseAI):
                             f"This indicates encoder/model version mismatch. "
                             f"Checkpoint may be V2 (40ch), V3 (64ch), or V5-heavy (56ch)."
                         )
-                        if allow_fresh:
-                            logger.warning("%s; using fresh weights (allow_fresh_weights=True).", msg)
-                            return
                         raise RuntimeError(msg)
 
                 self.model.load_state_dict(state_dict)
@@ -5893,11 +5879,17 @@ class NeuralNetAI(BaseAI):
 
         return history_mode(self.config, state.board_type, len(state.players))
 
-    def begin_search(self, state: GameState) -> None:
-        """Note the position a search starts from (app/ai/position_history.py)."""
-        if self._history_mode(state) == "real":
-            self._ensure_model_initialized(state.board.type, num_players=infer_num_players(state))
-            self._history().begin(state)
+    def begin_search(self, state: GameState) -> float:
+        """Note the position a search starts from (app/ai/position_history.py).
+
+        Returns the seconds this took, without loading the network.
+        """
+        if self._history_mode(state) != "real":
+            return 0.0
+        self._ensure_model_initialized(state.board.type, num_players=infer_num_players(state))
+        started = time.perf_counter()
+        self._history().begin(state)
+        return time.perf_counter() - started
 
     def _history(self) -> Any:
         if self._position_history is None:
@@ -6987,7 +6979,7 @@ class NeuralNetAI(BaseAI):
                 None,
             )
         else:
-            threat_pid = select_threat_opponent(
+            threat_pid = select_threat_opponent_half_board_goal(
                 game_state, game_state.current_player
             )
             if threat_pid is not None:

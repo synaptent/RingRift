@@ -141,7 +141,7 @@ describe('envFlags helpers', () => {
 
   const PROD_BASE = {
     NODE_ENV: 'production',
-    DATABASE_URL: 'postgresql://user:pass@localhost:5432/testdb',
+    DATABASE_URL: 'postgresql://user:own-db-password@localhost:5432/testdb',
     REDIS_URL: 'redis://localhost:6379',
     AI_SERVICE_URL: 'http://ai-service:8001',
   };
@@ -175,6 +175,16 @@ describe('envFlags helpers', () => {
     expect(config.auth.jwtRefreshSecret).toBe(STRONG_REFRESH);
   });
 
+  it('does not start in production with a sample database password', async () => {
+    const strong = { JWT_SECRET: STRONG_ACCESS, JWT_REFRESH_SECRET: STRONG_REFRESH };
+    const DATABASE_URL = 'postgresql://ringrift:password@localhost:5432/ringrift';
+    await expect(loadConfigAs({ ...PROD_BASE, ...strong, DATABASE_URL })).rejects.toThrow(
+      'DATABASE_URL must not contain a sample password in production'
+    );
+    const { config } = await loadConfigAs({ NODE_ENV: 'development', DATABASE_URL });
+    expect(config.database.url).toBe(DATABASE_URL);
+  });
+
   it('rejects missing JWT secrets in production', async () => {
     await expect(loadConfigAs({ ...PROD_BASE })).rejects.toThrow(
       /Invalid JWT configuration for NODE_ENV=production: JWT secrets must be non-empty/
@@ -189,6 +199,36 @@ describe('envFlags helpers', () => {
         JWT_SECRET: 'your-super-secret-jwt-key-change-this-in-production',
         JWT_REFRESH_SECRET: 'your-super-secret-refresh-key-change-this-in-production',
       })
+    ).rejects.toThrow(/JWT secrets must not use placeholder values/);
+  });
+
+  it.each([
+    '.env.example',
+    '.env.production.example',
+    '.env.staging.example',
+    'docker-compose.yml',
+  ])('rejects the JWT secrets of %s in production, also only one of them', async (file) => {
+    const text = fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
+    const sample = (name: string) =>
+      text.match(new RegExp(`^[ -]*${name}=(?:\\$\\{${name}:-)?([^}\\s]+)`, 'm'))![1];
+    const strong = { JWT_SECRET: STRONG_ACCESS, JWT_REFRESH_SECRET: STRONG_REFRESH };
+    for (const name of ['JWT_SECRET', 'JWT_REFRESH_SECRET']) {
+      await expect(loadConfigAs({ ...PROD_BASE, ...strong, [name]: sample(name) })).rejects.toThrow(
+        /JWT secrets must not use placeholder values/
+      );
+    }
+  });
+
+  it.each([
+    'dev-jwt-secret-for-local-demo-only-32chars',
+    'dev-refresh-secret-for-local-demo-32chars',
+    'dev-jwt-secret-for-local-testing-only-32chars',
+    'dev-refresh-secret-for-local-testing-32chars',
+    'Tg7k3X9p2Qm8Yw6Rh4Bv1Fn5Jc0LdSeAiUo...',
+    'Tg7k3X9p2Qm8Yw6Rh4Bv1Fn5Jc0LdSeAiUo',
+  ])('rejects the former example value %s in production', async (value) => {
+    await expect(
+      loadConfigAs({ ...PROD_BASE, JWT_SECRET: value, JWT_REFRESH_SECRET: STRONG_REFRESH })
     ).rejects.toThrow(/JWT secrets must not use placeholder values/);
   });
 

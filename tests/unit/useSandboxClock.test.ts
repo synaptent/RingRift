@@ -389,6 +389,80 @@ describe('useSandboxClock', () => {
     act(() => jest.advanceTimersByTime(1000));
     expect(result.current.playerTimes[1]).toBe(initialTimeMs - 1000);
   });
+
+  describe("while the computer's move is still being shown", () => {
+    const vsComputer = (currentPlayer: number, moves: number) => {
+      const s = state(currentPlayer, moves);
+      s.players[1].type = 'ai';
+      return s;
+    };
+    const mount = (engine: object = {}) => {
+      const hook = renderHook(({ s, showing }) => useSandboxClock(s, true, engine, showing), {
+        initialProps: { s: vsComputer(2, 1), showing: false },
+        wrapper: StrictMode,
+      });
+      return { ...hook, ...hook.result.current.timeControl, times: () => hook.result.current };
+    };
+
+    it('starts the next turn when the move has been shown, and charges it once', () => {
+      const { rerender, times, initialTimeMs, incrementMs } = mount();
+      rerender({ s: vsComputer(1, 2), showing: true });
+      act(() => jest.advanceTimersByTime(4000));
+      expect(times().playerTimes[1]).toBe(initialTimeMs);
+
+      rerender({ s: vsComputer(1, 2), showing: false });
+      act(() => jest.advanceTimersByTime(3000));
+      expect(times().playerTimes[1]).toBe(initialTimeMs - 3000);
+
+      // A later slide in the same turn, or a new state object, gives no time back.
+      rerender({ s: vsComputer(1, 2), showing: true });
+      act(() => jest.advanceTimersByTime(1000));
+      expect(times().playerTimes[1]).toBe(initialTimeMs - 4000);
+      rerender({ s: vsComputer(2, 3), showing: false });
+      expect(times().playerTimes).toEqual({
+        1: initialTimeMs - 4000 + incrementMs,
+        2: initialTimeMs,
+      });
+    });
+
+    it('still ends the game on time, counted from the end of the move', () => {
+      const { rerender, times, initialTimeMs } = mount();
+      rerender({ s: vsComputer(1, 2), showing: true });
+      act(() => jest.advanceTimersByTime(4000));
+      rerender({ s: vsComputer(1, 2), showing: false });
+      act(() => jest.advanceTimersByTime(initialTimeMs - 1000));
+      expect(times().flaggedPlayer).toBeNull();
+      act(() => jest.advanceTimersByTime(1000));
+      expect(times().flaggedPlayer).toBe(1);
+    });
+
+    it('costs nothing when the player leaves the page or the game ends meanwhile', () => {
+      const engine = {};
+      const { rerender, unmount, initialTimeMs } = mount(engine);
+      rerender({ s: vsComputer(1, 2), showing: true });
+      act(() => jest.advanceTimersByTime(2000));
+      unmount();
+      jest.advanceTimersByTime(60_000);
+
+      const back = renderHook(({ s }) => useSandboxClock(s, true, engine), {
+        initialProps: { s: vsComputer(1, 2) },
+      });
+      expect(back.result.current.playerTimes[1]).toBe(initialTimeMs);
+      act(() => jest.advanceTimersByTime(1000));
+      expect(back.result.current.playerTimes[1]).toBe(initialTimeMs - 1000);
+
+      const other = mount();
+      other.rerender({ s: vsComputer(1, 2), showing: true });
+      act(() => jest.advanceTimersByTime(2000));
+      const over = { ...vsComputer(1, 2), gameStatus: 'completed' };
+      other.rerender({ s: over, showing: true });
+      other.rerender({ s: over, showing: false });
+      act(() => jest.advanceTimersByTime(5000));
+      expect(other.times().playerTimes[1]).toBe(initialTimeMs);
+      expect(other.times().flaggedPlayer).toBeNull();
+    });
+  });
+
   describe('terminal clock', () => {
     it('keeps zero on the first completed render and on later renders without flagging twice', () => {
       const readings: number[] = [];

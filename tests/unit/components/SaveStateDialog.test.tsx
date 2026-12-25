@@ -236,6 +236,21 @@ describe('SaveStateDialog', () => {
       expect(mockSaveCurrentGameState).toHaveBeenCalledWith(start, { name: 'Before reply' });
     });
 
+    it('keeps the opening of the chosen game when the board changes or goes away', () => {
+      const openingOf = (gameId: string) => () => ({ gameId }) as SerializedGameState;
+      const saveDialog = (gameState: GameState | null, gameId: string) =>
+        React.cloneElement(dialog(gameState), { getOpening: openingOf(gameId) });
+      const { rerender } = render(saveDialog(start, 'first'));
+      rerender(saveDialog(another, 'second'));
+      nameSave();
+      rerender(saveDialog(null, 'none'));
+      save();
+      expect(mockSaveCurrentGameState).toHaveBeenCalledWith(another, {
+        name: 'Before reply',
+        opening: { gameId: 'second' },
+      });
+    });
+
     it('keeps the chosen position when the live board goes away', () => {
       const { rerender } = render(dialog(start));
       nameSave();

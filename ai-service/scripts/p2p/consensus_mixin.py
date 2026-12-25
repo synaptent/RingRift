@@ -81,6 +81,9 @@ _consts = load_constants(
 )
 RAFT_ENABLED = _consts["RAFT_ENABLED"]
 RAFT_BIND_PORT = _consts["RAFT_BIND_PORT"]
+# Each replicated object needs a port of its own: with a shared one, only the
+# first gets connections. app/p2p/raft_state.py uses the same numbering.
+RAFT_JOB_ASSIGNMENTS_PORT = RAFT_BIND_PORT + 1
 RAFT_COMPACTION_MIN_ENTRIES = _consts["RAFT_COMPACTION_MIN_ENTRIES"]
 RAFT_AUTO_UNLOCK_TIME = _consts["RAFT_AUTO_UNLOCK_TIME"]
 CONSENSUS_MODE = _consts["CONSENSUS_MODE"]
@@ -657,10 +660,11 @@ class ConsensusMixin(P2PMixinBase):
 
             # Initialize replicated job assignments
             self._raft_job_assignments = ReplicatedJobAssignments(
-                self_addr=self_addr,
-                partner_addrs=partners,
+                self_addr=f"{self.advertise_host}:{RAFT_JOB_ASSIGNMENTS_PORT}",
+                partner_addrs=[
+                    f"{partner.rpartition(':')[0]}:{RAFT_JOB_ASSIGNMENTS_PORT}" for partner in partners
+                ],
             )
-
 
             # Dec 30, 2025: Only mark READY after ALL objects are initialized
             # The state machine prevents other code from using Raft before this point

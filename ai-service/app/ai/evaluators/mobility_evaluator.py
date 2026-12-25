@@ -310,7 +310,7 @@ class MobilityEvaluator:
         if bt_str == "hexagonal":
             return getattr(fg, "_adjacency_hex", None)
         if bt_str == "hex8":
-            return {}
+            return getattr(fg, "_adjacency_hex8", None)
         return None
 
     def _evaluate_mobility(

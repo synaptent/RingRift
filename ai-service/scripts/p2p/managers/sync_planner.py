@@ -1080,7 +1080,7 @@ class SyncPlanner(EventSubscriptionMixin):
         source_reported_port: int | None = None,
         *,
         data_dir: Path | None = None,
-        auth_headers_fn: Callable[[], dict[str, str]] | None = None,
+        auth_headers_fn: Callable[[str], dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Handle incoming request to pull files from a source node.
 
@@ -1097,7 +1097,7 @@ class SyncPlanner(EventSubscriptionMixin):
             source_reported_host: Alternative host (e.g., Tailscale IP)
             source_reported_port: Alternative port
             data_dir: Target data directory (defaults to orchestrator's data dir)
-            auth_headers_fn: Function to get auth headers (defaults to orchestrator's)
+            auth_headers_fn: Function to get the auth headers for a URL (defaults to orchestrator's)
 
         Returns:
             Dict with success status, bytes_transferred, files_completed, and error if any
@@ -1142,7 +1142,7 @@ class SyncPlanner(EventSubscriptionMixin):
         if auth_headers_fn is None and self._orchestrator:
             auth_headers_fn = self._orchestrator._auth_headers
         if auth_headers_fn is None:
-            auth_headers_fn = lambda: {}
+            auth_headers_fn = lambda _url: {}
 
         bytes_transferred = 0
         files_completed = 0
@@ -1224,7 +1224,7 @@ class SyncPlanner(EventSubscriptionMixin):
                             async with session.get(
                                 url,
                                 params={"path": rel_path},
-                                headers=auth_headers_fn(),
+                                headers=auth_headers_fn(url),
                             ) as resp:
                                 if resp.status != 200:
                                     text = ""

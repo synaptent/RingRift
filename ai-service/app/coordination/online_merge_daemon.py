@@ -1,9 +1,9 @@
 """Online Model Merge Daemon.
 
-Periodically validates shadow models that have received online learning
+Periodically validates shadow models that once received online learning
 updates and merges them into canonical models if they show improvement.
 
-January 2026 - Human game training enhancement.
+Human games no longer update shadow models: they stay out of training.
 """
 
 from __future__ import annotations
@@ -46,15 +46,14 @@ class OnlineMergeConfig:
 class OnlineMergeDaemon(HandlerBase):
     """Daemon that validates and merges shadow models into canonical models.
 
-    The shadow model receives online learning updates from human games.
+    Human games once updated the shadow models. They stay out of training now.
     This daemon periodically:
     1. Checks if shadow models exist and have received updates
     2. Runs a mini-gauntlet between shadow and canonical models
     3. If shadow wins >= 55%, merges it into canonical
     4. Backs up the old canonical model before replacement
 
-    This provides a safe way to incorporate human game learning into
-    the production models without risking catastrophic forgetting.
+    The check in step 2 needs a function that does not exist, so nothing is merged.
     """
 
     def __init__(self, config: OnlineMergeConfig | None = None) -> None:

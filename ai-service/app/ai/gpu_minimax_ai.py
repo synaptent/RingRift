@@ -26,6 +26,7 @@ import torch
 if TYPE_CHECKING:
     from .gpu_parallel_games import BatchGameState
 
+from ..errors import NetworkRequiredError
 from ..models import AIConfig, BoardType, GameState, Move, MoveType
 from ..rules.mutable_state import MutableGameState
 from .search_state import RulesSearchState
@@ -774,18 +775,23 @@ class GPUMinimaxAI(MinimaxAI):
                 player_number=self.player_number,
                 num_players=num_players,
                 model_id=getattr(self.config, 'nn_model_id', None),
+                allow_fresh=bool(getattr(self.config, "allow_fresh_weights", False)),
             )
             self.use_nnue = self.nnue_evaluator.available
-            self._pending_nnue_init = False
+            # Still pending when unusable, so that every later move stops too.
+            self._pending_nnue_init = not self.use_nnue
 
             if self.use_nnue:
                 logger.debug(
                     f"GPUMinimaxAI: NNUE initialized for {board_type}"
                 )
         except Exception as e:
-            logger.warning(f"NNUE initialization failed: {e}")
-            self._pending_nnue_init = False
-            self.use_nnue = False
+            raise NetworkRequiredError(f"GPUMinimaxAI: its network failed to load: {e}") from e
+        if not self.use_nnue:
+            raise NetworkRequiredError(
+                f"GPUMinimaxAI: no trained network for {board_type.value} with {num_players} players; "
+                "set use_neural_net=False to play without one"
+            )
 
     def reset_for_new_game(self, *, rng_seed: int | None = None) -> None:
         """Reset state for a new game."""

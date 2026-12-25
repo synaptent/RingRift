@@ -18,6 +18,7 @@ jest.mock('../../src/client/services/api', () => ({
     getProfile: jest.fn(),
     login: jest.fn(),
     register: jest.fn(),
+    logout: jest.fn(),
   },
   gameApi: {
     getGameHistory: jest.fn(),

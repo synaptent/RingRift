@@ -58,11 +58,12 @@ class GameSyncServiceImpl {
   private listeners: Set<SyncListener> = new Set();
   private syncIntervalId: ReturnType<typeof setInterval> | null = null;
   private cleanupIntervalId: ReturnType<typeof setInterval> | null = null;
-  private isSyncing = false;
+  private syncing: { session: symbol; accountId: string | undefined } | null = null;
   private interrupted = false;
   private session = Symbol();
   private accountId?: string;
-  private pendingRevision = 0;
+  private nextCountRead = 0;
+  private publishedCountRead = 0;
 
   /**
    * Start the sync service.
@@ -81,7 +82,7 @@ class GameSyncServiceImpl {
     }
     if (this.syncIntervalId !== null) return;
     // Initial pending count check
-    this.updatePendingCount();
+    void this.refreshPendingCount();
 
     // Listen for online/offline events
     window.addEventListener('online', this.handleOnline);
@@ -157,12 +158,16 @@ class GameSyncServiceImpl {
 
   private handleOnline = (): void => {
     // Network came back online - reset failure count and trigger sync
-    this.updateState({ status: this.isSyncing ? 'syncing' : 'idle', consecutiveFailures: 0 });
+    const sameAccountSyncing = this.syncing !== null && this.syncing.accountId === this.accountId;
+    this.updateState({
+      status: sameAccountSyncing ? 'syncing' : 'idle',
+      consecutiveFailures: 0,
+    });
     this.attemptSync();
   };
 
   private handleOffline = (): void => {
-    if (this.isSyncing) this.interrupted = true;
+    if (this.syncing?.session === this.session) this.interrupted = true;
     this.updateState({ status: 'offline' });
   };
 
@@ -172,13 +177,29 @@ class GameSyncServiceImpl {
     return this.interrupted ? 'syncing' : undefined;
   }
 
-  private async updatePendingCount(): Promise<void> {
+  // A local save, queue scan and post-upload recount can finish out of order.
+  // Only order successful snapshots. A failed read should not discard a useful count.
+  private pendingSnapshot(read: number, pendingCount: number) {
+    if (read < this.publishedCountRead) return undefined;
+    this.publishedCountRead = read;
+    return { pendingCount };
+  }
+
+  /** Refresh after a local save without triggering uploads or resetting backoff. */
+  async refreshPendingCount(expectedAccountId?: string): Promise<void> {
+    if (
+      expectedAccountId !== undefined &&
+      (this.syncIntervalId === null || this.accountId !== expectedAccountId)
+    ) {
+      return;
+    }
     const session = this.session;
-    const revision = this.pendingRevision;
+    const read = ++this.nextCountRead;
     try {
       const count = await getPendingCount(this.accountId);
-      if (session !== this.session || revision !== this.pendingRevision) return;
-      this.updateState({ pendingCount: count });
+      if (session !== this.session) return;
+      const snapshot = this.pendingSnapshot(read, count);
+      if (snapshot) this.updateState(snapshot);
     } catch (err) {
       console.error('[GameSyncService] Failed to get pending count:', err);
     }
@@ -187,7 +208,7 @@ class GameSyncServiceImpl {
   private async attemptSync(): Promise<void> {
     // Skip if offline, already syncing, or no pending games
     if (this.accountId && this.syncIntervalId === null) return;
-    if (!navigator.onLine || this.isSyncing) {
+    if (!navigator.onLine || this.syncing !== null) {
       return;
     }
 
@@ -205,17 +226,31 @@ class GameSyncServiceImpl {
 
     // Multiple online, manual and timer triggers can race the same IndexedDB read.
     const session = this.session;
-    this.isSyncing = true;
+    this.syncing = { session, accountId: this.accountId };
     try {
       await this.syncPendingGames(replayService, session);
     } finally {
-      this.isSyncing = false;
       // A restart or reconnect was serialized behind this pass. Coalesce
       // both into one fresh read, after the previous receipt has settled.
-      const resume = session !== this.session || this.interrupted;
+      const abandoned = session !== this.session;
+      const resume = abandoned || this.interrupted;
+      this.syncing = null;
       this.interrupted = false;
-      if (resume && this.syncIntervalId !== null && navigator.onLine) {
-        void this.attemptSync();
+      if (resume && this.syncIntervalId !== null) {
+        const nextRetry = syncRetryAt(this.state);
+        if (
+          navigator.onLine &&
+          getReplayService().isConfigured() &&
+          (nextRetry === null || Date.now() >= nextRetry)
+        ) {
+          void this.attemptSync();
+        } else if (abandoned) {
+          if (this.state.status === 'syncing') {
+            this.updateState({ status: navigator.onLine ? 'idle' : 'offline' });
+          }
+          // A lock released by the abandoned pass may now expose queued games.
+          void this.refreshPendingCount();
+        }
       }
     }
   }
@@ -224,7 +259,7 @@ class GameSyncServiceImpl {
     replayService: ReturnType<typeof getReplayService>,
     session: symbol
   ): Promise<void> {
-    // Get pending games
+    const queueRead = ++this.nextCountRead;
     let pendingGames: LocalGameRecord[];
     try {
       pendingGames = await getUnsyncedGames(this.accountId);
@@ -245,19 +280,20 @@ class GameSyncServiceImpl {
     }
 
     if (session !== this.session) return;
+    const queueCount = this.pendingSnapshot(queueRead, pendingGames.length);
     const paused = this.interruptedStatus;
     if (paused) {
-      this.updateState({ status: paused, pendingCount: pendingGames.length });
+      this.updateState({ status: paused, ...queueCount });
       return;
     }
     if (pendingGames.length === 0) {
-      this.updateState({ pendingCount: 0, status: 'idle', consecutiveFailures: 0 });
+      this.updateState({ ...queueCount, status: 'idle', consecutiveFailures: 0 });
       return;
     }
 
     this.updateState({
       status: 'syncing',
-      pendingCount: pendingGames.length,
+      ...queueCount,
       lastSyncAttempt: new Date(),
     });
 
@@ -325,6 +361,7 @@ class GameSyncServiceImpl {
     }
 
     if (session !== this.session) return;
+    const recountRead = ++this.nextCountRead;
     let newPendingCount: number;
     let recountFailed = false;
     try {
@@ -349,7 +386,8 @@ class GameSyncServiceImpl {
     }
     this.updateState({
       status: interrupted ?? (failed ? 'error' : 'idle'),
-      pendingCount: newPendingCount,
+      // A failed recount only gives an estimate based on the original queue.
+      ...this.pendingSnapshot(recountFailed ? queueRead : recountRead, newPendingCount),
       lastSuccessfulSync: syncedCount > 0 ? new Date() : this.state.lastSuccessfulSync,
       consecutiveFailures: interrupted
         ? this.state.consecutiveFailures
@@ -369,8 +407,6 @@ class GameSyncServiceImpl {
   }
 
   private updateState(partial: Partial<SyncState>): void {
-    // A fresh count supersedes the startup read even if the value stayed at zero.
-    if (partial.pendingCount !== undefined) this.pendingRevision++;
     const next = { ...this.state, ...partial };
     this.state = { ...next, nextRetryAt: syncRetryAt(next) };
     this.notifyListeners();

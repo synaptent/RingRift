@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import jwt, { SignOptions } from 'jsonwebtoken';
+import type { UserRole } from '@prisma/client';
 import { getDatabaseClient } from '../database/connection';
 import { createError } from './errorHandler';
 import { logger, getRequestContext } from '../utils/logger';
@@ -125,13 +126,14 @@ export const optionalAuth = async (
   }
 };
 
-export const authorize = (roles: string[]) => {
+/** Role names are those of the database, so a misspelled one does not compile. */
+export const authorize = (roles: readonly UserRole[]) => {
   return (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
     if (!req.user) {
       return next(createError('Authentication required', 401, 'AUTH_REQUIRED'));
     }
 
-    if (!roles.includes(req.user.role)) {
+    if (!roles.some((role) => role === req.user?.role)) {
       return next(createError('Insufficient permissions', 403, 'INSUFFICIENT_PERMISSIONS'));
     }
 
@@ -196,7 +198,7 @@ const getRefreshTokenSecret = (): string => {
 export const verifyToken = (token: string): VerifiedAccessToken => {
   try {
     const secret = getAccessTokenSecret();
-    const rawDecoded = jwt.verify(token, secret);
+    const rawDecoded = jwt.verify(token, secret, { algorithms: ['HS256'] });
     if (!rawDecoded || typeof rawDecoded !== 'object') {
       throw new Error('Invalid token payload');
     }
@@ -262,6 +264,7 @@ export const validateUser = async (userId: string, tokenVersion?: number) => {
     username: string;
     role: string;
     isActive: boolean;
+    deletedAt?: Date | string | null;
     tokenVersion?: number;
   } | null;
 
@@ -269,7 +272,7 @@ export const validateUser = async (userId: string, tokenVersion?: number) => {
     throw createError('User not found', 401, 'USER_NOT_FOUND');
   }
 
-  if (!user.isActive) {
+  if (!user.isActive || user.deletedAt != null) {
     throw createError('Account is deactivated', 401, 'ACCOUNT_DEACTIVATED');
   }
 
@@ -354,7 +357,7 @@ export const verifyRefreshToken = (
   try {
     const secret = getRefreshTokenSecret();
 
-    const rawDecoded = jwt.verify(token, secret);
+    const rawDecoded = jwt.verify(token, secret, { algorithms: ['HS256'] });
     if (!rawDecoded || typeof rawDecoded !== 'object') {
       throw new Error('Invalid refresh token payload');
     }

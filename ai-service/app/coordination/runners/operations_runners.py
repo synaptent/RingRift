@@ -1082,8 +1082,8 @@ async def create_node_data_agent() -> None:
 async def create_online_merge() -> None:
     """Create and run online model merge daemon.
 
-    January 2026: Part of human game training pipeline.
-    Validates shadow models that have received online learning updates
+    Human games no longer update shadow models: they stay out of training.
+    Validates shadow models that once received online learning updates
     and merges them into canonical models if they show improvement.
     """
     try:

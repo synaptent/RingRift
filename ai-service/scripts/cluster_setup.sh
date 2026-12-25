@@ -148,10 +148,11 @@ cmd_setup() {
     py_minor=$(echo "$py_version" | cut -d. -f2)
 
     local python_cmd="python3"
-    if [[ "$py_major" -lt 3 ]] || { [[ "$py_major" -eq 3 ]] && [[ "$py_minor" -lt 10 ]]; }; then
-        log_warn "Default Python ${py_version} is too old (need 3.10+)"
+    if [[ "$py_major" -lt 3 ]] || { [[ "$py_major" -eq 3 ]] && [[ "$py_minor" -lt 11 ]]; }; then
+        log_warn "Default Python ${py_version} is too old (need 3.11 or newer)"
         # Look for newer Python
-        for ver in 3.13 3.12 3.11 3.10; do
+        python_cmd=""
+        for ver in 3.13 3.12 3.11; do
             if ssh "$host" "which python${ver} &>/dev/null"; then
                 python_cmd="python${ver}"
                 log_info "Found ${python_cmd}"
@@ -164,6 +165,10 @@ cmd_setup() {
                 break
             fi
         done
+        if [[ -z "$python_cmd" ]]; then
+            log_error "No Python 3.11 or newer found on ${host}. Install one, then run this again."
+            exit 1
+        fi
     fi
 
     # Set up venv

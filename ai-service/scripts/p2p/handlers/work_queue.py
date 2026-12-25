@@ -884,7 +884,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
             async with aiohttp.ClientSession() as session:
                 if method == "POST":
                     async with session.post(
-                        full_url, headers=cluster_auth_headers(),
+                        full_url, headers=cluster_auth_headers(full_url),
                         json=data,
                         timeout=aiohttp.ClientTimeout(total=30),
                     ) as resp:
@@ -892,7 +892,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                         return self.json_response(result, status=resp.status)
                 else:
                     async with session.get(
-                        full_url, headers=cluster_auth_headers(),
+                        full_url, headers=cluster_auth_headers(full_url),
                         params=data,
                         timeout=aiohttp.ClientTimeout(total=30),
                     ) as resp:

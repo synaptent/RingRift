@@ -489,8 +489,7 @@ async def _try_local_jsonl_export(
     import glob
 
     # Find local JSONL files for this config
-    board_norm = board_type.replace("hexagonal", "hex")
-    jsonl_dir = ai_service_root / "data" / "selfplay" / "p2p_gpu" / f"{board_norm}_{num_players}p"
+    jsonl_dir = ai_service_root / "data" / "selfplay" / "p2p_gpu" / f"{board_type}_{num_players}p"
     if not jsonl_dir.exists():
         return None
 
