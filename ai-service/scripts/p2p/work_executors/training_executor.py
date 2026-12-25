@@ -20,6 +20,9 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
+from app.utils.candidate_names import candidate_config, new_candidate_name
+
 if TYPE_CHECKING:
     from scripts.p2p.managers.job_orchestration_manager import JobOrchestrationManager
 
@@ -144,7 +147,7 @@ async def push_stranded_candidates_to_s3(
     Mar 2026: Closes the gap where P2P restart between training completion and
     S3 push causes candidate models to be stranded on the worker node. This
     function runs at P2P startup and pushes any candidates that are newer or
-    different from the S3 version.
+    different from the S3 version. Without RINGRIFT_S3_ENABLED it does nothing.
 
     Args:
         models_dir: Path to the models directory. Defaults to auto-detection.
@@ -154,6 +157,10 @@ async def push_stranded_candidates_to_s3(
         candidates found or on error.
     """
     import time
+
+    if not s3_enabled():
+        logger.info(f"[StartupS3Push] Skipped: {S3_SWITCH} is off. All candidate models stay on this computer only")
+        return {}
 
     # Resolve models directory
     if models_dir is None:
@@ -269,18 +276,8 @@ async def push_stranded_candidates_to_s3(
                 f"(local age: {local_age_hours:.1f}h, size: {local_size / 1e6:.1f}MB)"
             )
 
-        # Extract config_key from filename: candidate_hex8_2p.pth -> hex8_2p
-        # Also handles: candidate_hex8_2p_v5-heavy.pth -> hex8_2p
-        stem = local_path.stem  # e.g. "candidate_hex8_2p" or "candidate_hex8_2p_v5-heavy"
-        config_key = stem.replace("candidate_", "", 1)
-        # Remove trailing architecture version if present
-        for ver in ("_v2", "_v3", "_v4", "_v5-heavy-large", "_v5-heavy-xl", "_v5-heavy"):
-            if config_key.endswith(ver):
-                config_key = config_key[: -len(ver)]
-                break
-
         success = await _try_push_candidate_to_s3(
-            str(local_path), filename, config_key
+            str(local_path), filename, candidate_config(filename) or local_path.stem
         )
         results[filename] = success
         if success:
@@ -799,11 +796,9 @@ async def execute_training_work(
     model_version = requested_model_version or _default_arch
 
     # Save to candidate_ instead of canonical_ to prevent overwriting the
-    # production model before evaluation confirms improvement.
-    if model_version and model_version != "v2":
-        model_filename = f"candidate_{config_key}_{model_version}.pth"
-    else:
-        model_filename = f"candidate_{config_key}.pth"
+    # production model before evaluation confirms improvement. Every attempt has a name of
+    # its own: a file with this name can only come from this attempt.
+    model_filename = new_candidate_name(config_key, model_version, work_id)
 
     # Resolve paths for training data and initial weights.
     # Without --data-path, train.py relies on flaky catalog discovery.
@@ -1403,7 +1398,10 @@ async def execute_training_work(
             # Mar 2026: Push candidate model to S3 so coordinator can discover it.
             # Workers produce candidates locally but the coordinator needs them for
             # evaluation/promotion. S3 bridges the gap without direct SSH.
-            if candidate_path.exists():
+            if candidate_path.exists() and not s3_enabled():
+                work_item["result"]["candidate_s3_pushed"] = False
+                logger.info(f"S3 candidate push skipped for {config_key}: {S3_SWITCH} is off")
+            elif candidate_path.exists():
                 s3_pushed = await _try_push_candidate_to_s3(
                     str(candidate_path), model_filename, config_key
                 )

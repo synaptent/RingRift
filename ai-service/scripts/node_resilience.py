@@ -86,6 +86,7 @@ DIVERSE_ENGINE_PROFILES = [
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.config.cluster_auth import cluster_auth_headers
+from app.config.selfplay_autostart import may_autostart_selfplay
 from scripts.lib.logging_config import setup_script_logging
 
 _log_file = (os.environ.get("RINGRIFT_NODE_RESILIENCE_LOG_FILE") or "").strip() or None
@@ -862,6 +863,13 @@ class NodeResilience:
         if self.config.num_gpus <= 0 or num_to_start <= 0:
             return
 
+        script = (self.config.selfplay_script or "scripts/run_hybrid_selfplay.py").strip()
+        script_path = script if os.path.isabs(script) else os.path.join(self.config.ai_service_dir, script)
+        if not os.path.isfile(script_path):
+            logger.error(f"Not starting GPU fallback selfplay: {script_path} does not exist")
+            return
+        is_simulator = script_path.endswith("run_gpu_selfplay.py")
+
         logger.info(f"Starting {num_to_start} GPU fallback selfplay workers with diverse profiles")
 
         # Select diverse profiles for each worker
@@ -879,7 +887,8 @@ class NodeResilience:
 
                 ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
                 # Include engine mode in output dir for easier tracking
-                engine_mode = profile["engine_mode"]
+                # The simulator has none of the profiles' other players, so its games get no other name
+                engine_mode = "heuristic-only" if is_simulator else profile["engine_mode"]
                 board_type = profile["board_type"]
                 num_players = profile["num_players"]
                 output_dir = os.path.join(
@@ -891,11 +900,8 @@ class NodeResilience:
                     ts,
                 )
 
-                script = (self.config.selfplay_script or "scripts/run_hybrid_selfplay.py").strip()
-                script_path = script if os.path.isabs(script) else os.path.join(self.config.ai_service_dir, script)
-
                 cmd: list[str]
-                if script_path.endswith("run_gpu_selfplay.py"):
+                if is_simulator:
                     cmd = [
                         sys.executable,
                         script_path,
@@ -905,6 +911,8 @@ class NodeResilience:
                         "--batch-size", str(self.config.fallback_batch_size_gpu),
                         "--max-moves", "10000",  # Avoid draws due to move limit
                         "--output-dir", output_dir,
+                        # Without --use-heuristic it prefers moves near the centre and evaluates nothing
+                        "--engine-mode", engine_mode, "--use-heuristic",
                         "--seed", str(int(time.time()) + gpu_id),
                     ]
                 else:
@@ -1060,6 +1068,8 @@ class NodeResilience:
 
     def start_local_fallback_work(self) -> None:
         """Start local fallback work when P2P is unavailable."""
+        if not may_autostart_selfplay("Node resilience"):
+            return
         # Avoid spawning new work when disk is under pressure.
         if not self.check_and_cleanup_disk():
             logger.warning("Skipping fallback work due to disk pressure")

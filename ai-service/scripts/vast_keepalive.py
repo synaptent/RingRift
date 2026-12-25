@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -30,6 +31,7 @@ from typing import Optional
 
 from scripts.lib.logging_config import setup_script_logging
 from scripts.lib.paths import AI_SERVICE_ROOT, LOGS_DIR
+from app.config.selfplay_autostart import may_autostart_selfplay
 from app.core.ssh import run_vast_ssh_command as _run_vast_ssh
 
 
@@ -94,6 +96,10 @@ def get_instance_details(instance_id: str) -> dict | None:
         except json.JSONDecodeError:
             pass
     return None
+
+
+# Lets --auto, which a cron line runs, restart stopped instances. They cost money
+RESTART_VARIABLE = "RINGRIFT_VAST_RESTART_STOPPED"
 
 
 def start_instance(instance_id: str) -> bool:
@@ -368,13 +374,21 @@ def run_keepalive_cycle() -> int:
     return alive_count
 
 
-def run_restart_stopped() -> int:
-    """Restart all stopped instances."""
+def run_restart_stopped(allowed: bool = True) -> int:
+    """Restart all stopped instances, or only name them if that isn't allowed."""
     instances = get_all_instances()
     stopped = [i for i in instances if i.get("actual_status") == "stopped"]
 
     if not stopped:
         logger.info("No stopped instances to restart")
+        return 0
+
+    if not allowed:
+        ids = ", ".join(str(inst.get("id")) for inst in stopped)
+        logger.warning(
+            f"Would restart {len(stopped)} stopped instances ({ids}), but {RESTART_VARIABLE} is off. "
+            "Running instances cost money"
+        )
         return 0
 
     logger.info(f"Restarting {len(stopped)} stopped instances...")
@@ -401,15 +415,15 @@ def run_auto_cycle():
     # 2. Keepalive
     run_keepalive_cycle()
 
-    # 3. Restart stopped instances
-    run_restart_stopped()
+    # 3. Restart stopped instances, if somebody has allowed it
+    run_restart_stopped(allowed=os.environ.get(RESTART_VARIABLE, "").strip().lower() in ("1", "true", "yes"))
 
     # 4. Fix unhealthy instances
     for health in health_results:
         if health["status"] != "running":
             continue
 
-        if health["reachable"] and not health["selfplay_running"]:
+        if health["reachable"] and not health["selfplay_running"] and may_autostart_selfplay("The Vast keepalive"):
             # Sync code and restart workers
             inst = next((i for i in get_all_instances() if str(i.get("id")) == health["id"]), None)
             if inst:

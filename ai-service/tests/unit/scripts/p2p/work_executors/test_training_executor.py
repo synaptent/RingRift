@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -25,6 +27,12 @@ def _write_valid_npz(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     features = np.ones((64, 8), dtype=np.float32)
     np.savez(path, features=features)
+
+
+def _set_switch(monkeypatch, value: str | None) -> None:
+    monkeypatch.delenv("RINGRIFT_S3_ENABLED", raising=False)
+    if value is not None:
+        monkeypatch.setenv("RINGRIFT_S3_ENABLED", value)
 
 
 class _TimeoutProc:
@@ -200,7 +208,10 @@ async def test_execute_training_work_records_structured_failure_when_training_di
 
 @pytest.mark.asyncio
 async def test_execute_training_work_records_timeout_output(monkeypatch, tmp_path):
-    """Timeout failures should retain the partial subprocess output."""
+    """Timeout failures should retain the partial subprocess output.
+
+    The model of an earlier attempt must not count as the result of this one.
+    """
     import app.coordination.npz_validation as npz_validation
     from scripts.p2p.managers import work_discovery_manager
     from scripts.p2p.work_executors import training_executor
@@ -231,6 +242,10 @@ async def test_execute_training_work_records_timeout_output(monkeypatch, tmp_pat
     monkeypatch.setattr(training_executor.asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(training_executor.asyncio, "wait_for", fake_wait_for)
 
+    for earlier in ("candidate_hex8_2p.pth", "candidate_hex8_2p_job-work-timeout-1a2b3c4d.pth"):
+        (tmp_path / "models").mkdir(exist_ok=True)
+        (tmp_path / "models" / earlier).write_bytes(b"model" * 1000)
+
     work_item = {"work_id": "work-timeout"}
     result = await training_executor.execute_training_work(
         work_item=work_item,
@@ -247,12 +262,8 @@ async def test_execute_training_work_records_timeout_output(monkeypatch, tmp_pat
     assert "CUDA stacktrace line 1" in work_item["result"]["subprocess_output_tail"]
 
 
-@pytest.mark.asyncio
-async def test_execute_training_work_surfaces_event_and_s3_followup_failures(
-    monkeypatch,
-    tmp_path,
-):
-    """Post-training signaling/upload failures should not be silent."""
+async def _train_a_candidate(monkeypatch, tmp_path, push):
+    """The result of a made-up training that saves a candidate. push stands for the upload."""
     import app.coordination.npz_validation as npz_validation
     import app.coordination.event_emission_helpers as event_emission_helpers
     import app.training.game_gauntlet as game_gauntlet
@@ -269,7 +280,6 @@ async def test_execute_training_work_surfaces_event_and_s3_followup_failures(
     npz_path = tmp_path / "data" / "training" / "hex8_2p.npz"
     _write_valid_npz(npz_path)
 
-    candidate_path = tmp_path / "models" / "candidate_hex8_2p.pth"
     stdout = (
         b"epoch 1\n"
         b"TRAINING_SUMMARY: loss=0.1234 samples=640 games=16\n"
@@ -278,14 +288,11 @@ async def test_execute_training_work_surfaces_event_and_s3_followup_failures(
     async def fake_s3_fetch(*args, **kwargs):
         return False
 
-    async def fake_push(*args, **kwargs):
-        return False
-
     async def fake_exec(*args, **kwargs):
-        return _SuccessProc(candidate_path, stdout)
+        return _SuccessProc(tmp_path / args[args.index("--save-path") + 1], stdout)
 
     monkeypatch.setattr(training_executor, "_try_fetch_npz_from_s3", fake_s3_fetch)
-    monkeypatch.setattr(training_executor, "_try_push_candidate_to_s3", fake_push)
+    monkeypatch.setattr(training_executor, "_try_push_candidate_to_s3", push)
     monkeypatch.setattr(training_executor.asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(game_gauntlet, "create_neural_ai", lambda *args, **kwargs: object())
     monkeypatch.setattr(game_gauntlet, "create_baseline_ai", lambda *args, **kwargs: object())
@@ -297,16 +304,87 @@ async def test_execute_training_work_surfaces_event_and_s3_followup_failures(
     monkeypatch.setattr(event_emission_helpers, "safe_emit_event", lambda *args, **kwargs: False)
 
     work_item = {"work_id": "work-success"}
-    result = await training_executor.execute_training_work(
+    assert await training_executor.execute_training_work(
         work_item=work_item,
         config={"board_type": "hex8", "num_players": 2},
         node_id="lambda-gh200-10",
         ringrift_path=tmp_path,
     )
 
-    assert result is True
-    assert work_item["result"]["training_event_emitted"] is False
-    assert work_item["result"]["candidate_s3_pushed"] is False
-    warning_stages = {warning["stage"] for warning in work_item["result"]["warnings"]}
+    return work_item["result"]
+
+
+@pytest.mark.asyncio
+async def test_execute_training_work_surfaces_event_and_s3_followup_failures(
+    monkeypatch,
+    tmp_path,
+):
+    """Post-training signaling/upload failures should not be silent."""
+    monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
+
+    result = await _train_a_candidate(monkeypatch, tmp_path, push=AsyncMock(return_value=False))
+
+    assert result["training_event_emitted"] is False
+    assert result["candidate_s3_pushed"] is False
+    warning_stages = {warning["stage"] for warning in result["warnings"]}
     assert "training_event_emit" in warning_stages
     assert "candidate_s3_push" in warning_stages
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch, uploads", [(None, 0), ("", 0), ("0", 0), ("false", 0), ("1", 1), ("True", 1)])
+async def test_a_candidate_is_uploaded_after_its_training_only_if_s3_is_on(
+    monkeypatch, tmp_path, caplog, switch, uploads
+):
+    _set_switch(monkeypatch, switch)
+    push = AsyncMock(return_value=True)
+
+    with caplog.at_level(logging.INFO, logger="p2p_orchestrator"):
+        result = await _train_a_candidate(monkeypatch, tmp_path, push)
+
+    assert push.await_count == uploads
+    assert result["candidate_s3_pushed"] is bool(uploads)
+    assert result["success"] and Path(result["candidate_model_path"]).exists()
+    assert "candidate_s3_push" not in {warning["stage"] for warning in result.get("warnings", [])}
+    assert ("RINGRIFT_S3_ENABLED is off" in caplog.text) is not bool(uploads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch, uploads", [(None, 0), ("0", 0), ("1", 2)])
+async def test_the_start_uploads_waiting_candidates_only_if_s3_is_on(monkeypatch, tmp_path, caplog, switch, uploads):
+    """It asked S3 and uploaded with every start, also without any training."""
+    from scripts.p2p.work_executors import training_executor
+
+    _set_switch(monkeypatch, switch)
+    for name in ("candidate_hex8_2p.pth", "candidate_hex8_3p.pth"):
+        (tmp_path / name).write_bytes(b"x" * 20_000)
+    calls = []
+
+    async def aws(*command, **_kwargs):
+        calls.append(command[:3])
+        return _FakeProc(returncode=0)
+
+    monkeypatch.setattr(training_executor.asyncio, "create_subprocess_exec", aws)
+    with caplog.at_level(logging.INFO, logger="p2p_orchestrator"):
+        results = await training_executor.push_stranded_candidates_to_s3(tmp_path)
+
+    assert len(results) == uploads
+    assert calls == ([("aws", "s3", "ls")] + [("aws", "s3", "cp")] * uploads if uploads else [])
+    assert caplog.text.count("RINGRIFT_S3_ENABLED is off") == (0 if uploads else 1)
+
+
+@pytest.mark.asyncio
+async def test_a_second_training_leaves_the_model_of_the_first_alone(monkeypatch, tmp_path):
+    """The leader may still fetch the first model, whose result counts, from this computer."""
+    monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
+    push = AsyncMock(return_value=True)
+
+    results = [await _train_a_candidate(monkeypatch, tmp_path, push) for _ in range(2)]
+
+    names = [Path(result["model_path"]).name for result in results]
+    assert len(set(names)) == 2
+    assert [call.args[1] for call in push.await_args_list] == names
+    for result, name in zip(results, names):
+        assert Path(result["candidate_model_path"]) == tmp_path / "models" / name
+        assert (tmp_path / "models" / name).exists()
+        assert name.startswith("candidate_hex8_2p_job-work-success-")
