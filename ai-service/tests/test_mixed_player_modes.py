@@ -171,14 +171,15 @@ def small_network(monkeypatch):
     return network
 
 
+@pytest.mark.parametrize("name", ["minimax", "gpu_minimax"])
 @pytest.mark.parametrize("switched_off", [False, True])
-def test_minimax_stops_before_the_game_without_its_network(monkeypatch, only, small_network, switched_off):
-    only("minimax")
+def test_minimax_stops_before_the_game_without_its_network(monkeypatch, only, small_network, name, switched_off):
+    only(name)
     if switched_off:
         monkeypatch.setenv("RINGRIFT_DISABLE_NEURAL_NET", "1")
     else:
         small_network.answer = None
-    with pytest.raises(NetworkRequiredError, match="minimax"):
+    with pytest.raises(NetworkRequiredError, match=f"^{name} "):
         _first_player()
 
 

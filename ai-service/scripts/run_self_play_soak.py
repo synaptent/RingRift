@@ -688,21 +688,22 @@ def _require_descent_network(ai: Any, board_type: BoardType, num_players: int) -
     ai.require_neural_net = True
 
 
-def _require_minimax_network(ai: Any, board_type: BoardType, num_players: int) -> None:
+def _require_minimax_network(ai: Any, name: str, board_type: BoardType, num_players: int) -> None:
     """Load Minimax's small network before the game, and stop if there is none.
 
-    MinimaxAI by itself would load it on its first move, and play on without it.
+    By itself Minimax would load it on its first move. On the CPU it plays on if
+    there is none, and on the GPU it does so if networks are switched off.
     """
     from app.ai.nnue import NNUEEvaluator
 
     if not ai._pending_nnue_init:
-        raise NetworkRequiredError("minimax has its network switched off here, so it cannot play in this mode")
+        raise NetworkRequiredError(f"{name} has its network switched off here, so it cannot play in this mode")
     ai.nnue_evaluator = NNUEEvaluator(
         board_type=board_type, player_number=ai.player_number, num_players=num_players, allow_fresh=False
     )
     if not ai.nnue_evaluator.available:
         raise NetworkRequiredError(
-            f"minimax cannot play in this mode without its network for {board_type.value} with {num_players} players"
+            f"{name} cannot play in this mode without its network for {board_type.value} with {num_players} players"
         )
     ai.use_nnue = True
     ai._pending_nnue_init = False
@@ -1217,8 +1218,8 @@ def _build_mixed_ai_pool(
             ai = _create_ai_instance(ai_type, pnum, cfg, board_type=board_type)
             if ai_type == AIType.DESCENT:
                 _require_descent_network(ai, board_type, num_players)
-            elif ai_type == AIType.MINIMAX:
-                _require_minimax_network(ai, board_type, num_players)
+            elif ai_type in (AIType.MINIMAX, AIType.GPU_MINIMAX):
+                _require_minimax_network(ai, ai_type.value, board_type, num_players)
             if ai_type in (AIType.GUMBEL_MCTS, AIType.MINIMAX, AIType.GPU_MINIMAX):
                 _stop_when_the_network_fails(ai, ai_type.value)
             ai_by_player[pnum] = ai
