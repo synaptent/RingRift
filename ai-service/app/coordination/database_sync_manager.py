@@ -594,9 +594,8 @@ class DatabaseSyncManager(SyncManagerBase):
         try:
             # Create temp directory for download (to hold DB and WAL files)
             tmp_dir = Path(tempfile.mkdtemp(prefix="db_sync_"))
-            tmp_path = tmp_dir / Path(remote_path).name
 
-            # Build rsync command (Dec 2025: use centralized timeout)
+            # Dec 2025: use centralized timeout
             from app.config.thresholds import RSYNC_TIMEOUT
             from app.utils.env_config import get_str
             # Dec 30, 2025: Look up SSH user from cluster config instead of global default
@@ -609,43 +608,14 @@ class DatabaseSyncManager(SyncManagerBase):
                 include_keepalive=True,  # Rsync transfers may be long
             )
 
-            # Dec 2025: Include WAL files (.db-wal, .db-shm) to prevent data loss
-            # Remote path might be /path/to/file.db, we need to sync from directory
-            remote_dir = str(Path(remote_path).parent) + "/"
-            db_name = Path(remote_path).name
-
-            rsync_cmd = [
-                "rsync",
-                "-avz",
-                f"--timeout={RSYNC_TIMEOUT}",
-                f"--include={db_name}",
-                f"--include={db_name}-wal",
-                f"--include={db_name}-shm",
-                "--exclude=*",
-                "-e", ssh_cmd,
-                f"{ssh_user}@{host}:{remote_dir}",
-                str(tmp_dir) + "/",
-            ]
-
-            # Run rsync
-            proc = await asyncio.create_subprocess_exec(
-                *rsync_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
+            from app.coordination.backup_databases import fetch_with_wal
 
             try:
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-            except asyncio.TimeoutError:
-                proc.kill()
-                logger.warning(f"[{self.db_type}] Rsync to {host} timed out")
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-                return False
-
-            if proc.returncode != 0:
-                logger.warning(
-                    f"[{self.db_type}] Rsync from {host} failed: {stderr.decode()[:200]}"
+                tmp_path = await fetch_with_wal(
+                    f"{ssh_user}@{host}", remote_path, tmp_dir, ssh_cmd, RSYNC_TIMEOUT, limit=timeout
                 )
+            except (OSError, asyncio.TimeoutError) as e:
+                logger.warning(f"[{self.db_type}] Rsync from {host} failed: {e or type(e).__name__}")
                 shutil.rmtree(tmp_dir, ignore_errors=True)
                 return False
 

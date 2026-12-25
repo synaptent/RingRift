@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sqlite3
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,6 +34,8 @@ from app.coordination.database_sync_manager import (
     DatabaseSyncState,
     SyncNodeInfo,
 )
+from tests.unit.coordination.test_backup_databases import make as make_with_wal
+from tests.unit.coordination.test_database_copies import FAKE_SSH
 
 
 # =============================================================================
@@ -563,7 +568,7 @@ class TestRsyncOperations:
     async def test_rsync_pull_timeout(self, sync_manager):
         """Test rsync pull timeout handling."""
         mock_proc = AsyncMock()
-        mock_proc.kill = MagicMock()
+        mock_proc.terminate = MagicMock()
         mock_proc.communicate = AsyncMock(side_effect=asyncio.TimeoutError())
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
@@ -574,7 +579,33 @@ class TestRsyncOperations:
             )
 
             assert result is False
-            mock_proc.kill.assert_called_once()
+            mock_proc.terminate.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_rsync_pull_of_a_link_takes_the_file_behind_it_and_its_wal(self, sync_manager, temp_dir, monkeypatch):
+        """A link must not be followed on this computer, and SQLite keeps the -wal beside the file itself."""
+        tools = temp_dir / "tools"
+        tools.mkdir()
+        (tools / "ssh").write_text(FAKE_SSH)
+        (tools / "ssh").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setattr("app.utils.resource_guard.check_memory", lambda **_: True)
+        sync_manager.require_move_data = False
+        real, link = temp_dir / "storage" / "real.db", temp_dir / "games" / "a.db"
+        link.parent.mkdir()
+        link.symlink_to(real)
+        merged = []
+
+        async def merge(copy):
+            assert not copy.is_symlink() and not copy.samefile(real)
+            with closing(sqlite3.connect(copy)) as conn:
+                merged.extend(row[0] for row in conn.execute("SELECT game_id FROM games ORDER BY game_id"))
+            return True
+
+        monkeypatch.setattr(sync_manager, "_merge_databases", merge)
+        with closing(make_with_wal(real, "one", "two", keep_open=True)):
+            assert await sync_manager._rsync_pull(host="192.0.2.1", remote_path=str(link))
+        assert merged == ["one", "two"]
 
     @pytest.mark.asyncio
     async def test_rsync_push_no_local_db(self, sync_manager, temp_dir):
