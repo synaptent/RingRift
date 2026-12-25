@@ -13,7 +13,8 @@ keep the checks that each program already has. No default uses version 4.
 from __future__ import annotations
 
 import zipfile
-from collections.abc import Iterable
+import zlib
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -57,15 +58,43 @@ def network_feature_version(checkpoint: Any, config: Any) -> int | None:
     return int(recorded) if version is None and uses_corrected_threat(recorded) else version
 
 
+class UnusableFeatureVersion(ValueError):
+    """A readable training file whose version field isn't one whole number."""
+
+
+def _is_hdf5(path: Path) -> bool:
+    if path.suffix.lower() in (".h5", ".hdf5"):
+        return True
+    with open(path, "rb") as stream:
+        return stream.read(8) == b"\x89HDF\r\n\x1a\n"
+
+
+def _whole_number(path: Path, read: Callable[[], Any]) -> int:
+    try:
+        value = np.asarray(read())
+        if value.size == 1 and value.dtype.kind in "iu":
+            return int(value.item())
+    except (OSError, EOFError, ValueError, TypeError, KeyError, zipfile.BadZipFile, zlib.error) as exc:
+        raise UnusableFeatureVersion(f"{path}: the recorded feature version can't be read") from exc
+    raise UnusableFeatureVersion(f"{path}: the recorded feature version isn't one whole number")
+
+
 def file_feature_version(path: str | Path) -> int | None:
-    """The version recorded in a training file, or None."""
-    if Path(path).suffix in (".h5", ".hdf5"):
+    """The version recorded in a training file, or None. Raises if it is recorded but unusable."""
+    path = Path(path)
+    if _is_hdf5(path):
         import h5py
 
         with h5py.File(path, "r") as data:
-            return int(np.asarray(data["feature_version"]).item()) if "feature_version" in data else None
-    with np.load(path, allow_pickle=False) as data:
-        return int(data["feature_version"].item()) if "feature_version" in data.files else None
+            return _whole_number(path, lambda: data["feature_version"][()]) if "feature_version" in data else None
+    data = np.load(path, allow_pickle=False)
+    if not isinstance(data, np.lib.npyio.NpzFile):
+        return None  # A single array has no room for a version
+    with data:
+        count = data.files.count("feature_version")
+        if count > 1:
+            raise UnusableFeatureVersion(f"{path}: records more than one feature version")
+        return _whole_number(path, lambda: data["feature_version"]) if count else None
 
 
 def refuse_mixed_files(paths: Iterable[str | Path], version: int | None = None) -> None:
@@ -79,6 +108,8 @@ def refuse_mixed_files(paths: Iterable[str | Path], version: int | None = None) 
             continue
         try:
             found = file_feature_version(path)
+        except UnusableFeatureVersion:
+            raise
         except (OSError, EOFError, ValueError, zipfile.BadZipFile):
             continue  # Unreadable: the program that reads it decides what to do
         if known:

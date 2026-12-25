@@ -45,7 +45,11 @@ import numpy as np
 # Session 17.24: Default parallelism for NPZ loading
 NPZ_LOAD_PARALLELISM = 4
 
-from app.ai.feature_versions import refuse_feature_version_mix
+from app.ai.feature_versions import (
+    UnusableFeatureVersion,
+    file_feature_version,
+    refuse_feature_version_mix,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -238,7 +242,7 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
         elif "encoder_type" in data.files:
             encoder_version = str(data["encoder_type"].item())
 
-        feature_version = int(data["feature_version"].item()) if "feature_version" in data.files else None
+        feature_version = file_feature_version(path)
 
         # Extract dimensions
         in_channels = None
@@ -443,6 +447,8 @@ def combine_npz_files(
                 f"(age: {meta.age_hours:.1f}h)" if meta.age_hours else
                 f"Found {meta.sample_count} samples in {meta.path.name}"
             )
+        except UnusableFeatureVersion as e:
+            return CombineResult(success=False, error=str(e))
         except (OSError, ValueError) as e:
             logger.warning(f"Failed to read {path}: {e}")
 

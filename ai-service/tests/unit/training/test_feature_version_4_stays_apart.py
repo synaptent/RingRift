@@ -5,6 +5,7 @@ The arrays have the same shape in all versions, so only the recorded number show
 
 from __future__ import annotations
 
+import zipfile
 from types import SimpleNamespace
 
 import numpy as np
@@ -328,3 +329,82 @@ def test_an_unreadable_file_is_left_to_the_program_that_reads_it(tmp_path):
     (tmp_path / "empty.npz").write_bytes(b"")
     (tmp_path / "broken.npz").write_bytes(b"PK broken")
     refuse_mixed_files([tmp_path / "empty.npz", tmp_path / "broken.npz", tmp_path / "missing.npz"], 4)
+
+
+def write_hdf5(path, version):
+    h5py = pytest.importorskip("h5py")
+    with h5py.File(path, "w") as data:
+        data["features"] = np.zeros((1, 2))
+        data["feature_version"] = version
+
+
+@pytest.mark.parametrize("name", ["rows.h5", "rows.H5", "rows.HDF5", "rows.data"])
+def test_hdf5_files_are_recognised_under_any_name(tmp_path, name):
+    write_hdf5(tmp_path / name, 4)
+    with pytest.raises(ValueError, match=MIX):
+        refuse_mixed_files([tmp_path / name], 2)
+    refuse_mixed_files([tmp_path / name], 4)
+
+
+@pytest.mark.parametrize("version", [np.array(4, dtype=object), np.array([4, 2]), np.array([]), 4.5, "4", True])
+def test_a_readable_file_with_an_unusable_version_is_refused(tmp_path, version):
+    np.savez(tmp_path / "rows.npz", features=np.zeros((1, 2)), feature_version=version)
+    for asked in (None, 2, 4):
+        with pytest.raises(ValueError, match="recorded feature version"):
+            refuse_mixed_files([tmp_path / "rows.npz"], asked)
+
+
+def test_an_hdf5_file_with_two_versions_is_refused(tmp_path):
+    write_hdf5(tmp_path / "rows.h5", [4, 2])
+    with pytest.raises(ValueError, match="recorded feature version"):
+        refuse_mixed_files([tmp_path / "rows.h5"], 4)
+
+
+@pytest.mark.filterwarnings("ignore:Duplicate name")
+def test_a_file_that_records_the_version_twice_is_refused(tmp_path):
+    path = tmp_path / "rows.npz"
+    np.savez(path, features=np.zeros((1, 2)), feature_version=2)
+    np.save(tmp_path / "four.npy", np.asarray(4))
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.write(tmp_path / "four.npy", "feature_version.npy")
+    with pytest.raises(ValueError, match="more than one feature version"):
+        refuse_mixed_files([path], 2)
+
+
+def test_a_damaged_version_field_is_refused(tmp_path):
+    path = tmp_path / "rows.npz"
+    np.savez(path, features=np.zeros((1, 2)), feature_version=np.asarray(4))
+    with zipfile.ZipFile(path) as archive:
+        start = archive.getinfo("feature_version.npy").header_offset
+    content = bytearray(path.read_bytes())
+    content[content.index(b"NUMPY", start) + 125] ^= 255  # In the number, so its checksum no longer fits
+    path.write_bytes(bytes(content))
+    with pytest.raises(ValueError, match="recorded feature version"):
+        refuse_mixed_files([path], 4)
+
+
+def test_a_single_array_counts_as_older(tmp_path):
+    np.save(tmp_path / "rows.npy", np.zeros((1, 2)))
+    refuse_mixed_files([tmp_path / "rows.npy"], 2)
+    with pytest.raises(ValueError, match=MIX):
+        refuse_mixed_files([tmp_path / "rows.npy"], 4)
+
+
+def test_the_merge_program_refuses_an_unusable_version(tmp_path):
+    from scripts.merge_training_datasets import merge_datasets
+
+    good, bad = tmp_path / "good.npz", tmp_path / "bad.npz"
+    np.savez(good, features=np.zeros((1, 2)), feature_version=2)
+    np.savez(bad, features=np.zeros((1, 2)), feature_version=np.array(4, dtype=object))
+    with pytest.raises(ValueError, match="recorded feature version"):
+        merge_datasets([str(good), str(bad)], str(tmp_path / "out.npz"))
+    assert not (tmp_path / "out.npz").exists()
+
+
+def test_the_combiner_stops_at_an_unusable_version(tmp_path):
+    good, bad = tmp_path / "good.npz", tmp_path / "bad.npz"
+    np.savez(good, features=np.zeros((1, 2)), feature_version=2)
+    np.savez(bad, features=np.zeros((1, 2)), feature_version=np.array(4, dtype=object))
+    result = combine_npz_files([good, bad], tmp_path / "out.npz", NPZCombinerConfig(require_matching_encoder=False))
+    assert not result.success
+    assert "recorded feature version" in result.error
