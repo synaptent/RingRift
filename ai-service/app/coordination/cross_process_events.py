@@ -952,6 +952,14 @@ def bridge_to_cross_process(event_type_value: str, payload: dict[str, Any], sour
     return publish_event(event_type_value, payload, source)
 
 
+class EventNotDeliveredError(RuntimeError):
+    """A handler raises this if its receivers are shut for good, e.g. at program exit.
+
+    The poller then stops without acking the event, so it comes again when this
+    subscriber next starts.
+    """
+
+
 class CrossProcessEventPoller:
     """Background poller for consuming cross-process events.
 
@@ -1124,6 +1132,13 @@ class CrossProcessEventPoller:
                         # Ack the event
                         queue.ack(self._subscriber_id, event.event_id)
                         last_event_id = max(last_event_id, event.event_id)
+
+                    except EventNotDeliveredError as e:
+                        # Go no further: acking a later event would skip this one.
+                        logger.info(f"[CrossProcessPoller] Stopped at event {event.event_id}: {e}")
+                        self._running = False
+                        self._stop_event.set()
+                        break
 
                     except Exception as e:
                         # December 2025 hardening: Use proper logging instead of print
