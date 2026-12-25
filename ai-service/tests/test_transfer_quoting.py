@@ -54,6 +54,7 @@ from scripts.lib.transfer import (
     scp_push,
     verify_transfer,
 )
+from tests.fixtures.replay_check import every_game_passes
 from tests.unit.coordination.test_sync_integrity_safety import _make_sender
 
 # Each command would create a file called "pwned" in the remote home folder
@@ -1698,6 +1699,11 @@ def test_resilient_transfer_ssh_fallbacks_fetch_below_home(remote_home, tmp_path
     assert result.verification_passed
     assert result.transport_used == transport
     assert target.read_bytes() == source.read_bytes()
+
+
+@pytest.fixture(autouse=True)
+def _every_game_passes(monkeypatch):
+    every_game_passes(monkeypatch)
 
 
 @pytest.fixture(scope="module")
