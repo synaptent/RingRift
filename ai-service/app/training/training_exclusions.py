@@ -47,7 +47,17 @@ def has_reserved_id(row: dict) -> bool:
 
 
 def source_is_reserved(raw: object) -> bool:
-    tokens = ("gauntlet", "tournament", "eval", "soak_test", "self_play_soak", "selfplay_soak", "quarantine", "human")
+    tokens = (
+        "gauntlet",
+        "tournament",
+        "eval",
+        "baseline_calibration",
+        "soak_test",
+        "self_play_soak",
+        "selfplay_soak",
+        "quarantine",
+        "human",
+    )
     return any(token in str(raw or "").lower() for token in tokens)
 
 

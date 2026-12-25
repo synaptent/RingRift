@@ -79,6 +79,41 @@ def test_human_quarantine_keeps_label_but_cannot_be_selected():
         assert not source_is_eligible(outer, inner, {"all"}, None)
 
 
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "gauntlet",
+        "gauntlet_gumbel",
+        "gauntlet_heuristic",
+        "gauntlet_eval",
+        "baseline_calibration",
+        "BASELINE_CALIBRATION",
+    ],
+)
+def test_rating_game_sources_are_reserved_and_excluded_from_selfplay(tmp_path, spelling):
+    from app.training.export_source_policy import _categorize_game_source, source_is_eligible
+
+    assert exclusions.source_is_reserved(spelling)
+    assert _categorize_game_source(spelling) in {"gauntlet", "evaluation"}
+    for outer, inner in (({"source": spelling}, {}), ({"source": "selfplay"}, {"source": spelling})):
+        assert not source_is_eligible(outer, inner, {"selfplay"}, None)
+
+    db = replay_db(
+        tmp_path / f"{spelling.lower()}.db",
+        [
+            ("rated_col", spelling, None, 0),
+            ("rated_meta", "selfplay", json.dumps({"source": spelling}), 0),
+            ("practice", "selfplay", None, 0),
+        ],
+    )
+    assert exclusions.reserved_in_sources([db]) == {"rated_col", "rated_meta"}
+
+
+@pytest.mark.parametrize("practice_source", ["selfplay", "whole_turn_selfplay", "gumbel_selfplay", "", None])
+def test_practice_sources_are_not_reserved(practice_source):
+    assert not exclusions.source_is_reserved(practice_source)
+
+
 def test_renamed_and_aliased_original(tmp_path, monkeypatch):
     p = tmp_path / "relabelled.npz"
     p.write_bytes(b"held")
