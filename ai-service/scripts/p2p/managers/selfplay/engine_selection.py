@@ -13,6 +13,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.queue_engine_modes import GUMBEL_MODES
+
 logger = logging.getLogger(__name__)
 
 
@@ -123,8 +125,8 @@ class EngineSelectionMixin:
 
     # GPU-required engine modes (require CUDA or MPS) - December 2025
     # These modes use neural network inference and require GPU acceleration
-    GPU_REQUIRED_ENGINE_MODES = {
-        "gumbel-mcts", "mcts", "mcts-only", "nnue-guided", "policy-only",
+    GPU_REQUIRED_ENGINE_MODES = GUMBEL_MODES | {
+        "mcts", "mcts-only", "nnue-guided", "policy-only",
         "nn-minimax", "nn-descent", "gnn", "hybrid",
         "gmo", "ebmo", "ig-gmo", "cage",
     }

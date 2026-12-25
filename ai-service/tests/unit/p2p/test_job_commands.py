@@ -12,12 +12,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.queue_engine_modes import STARTED_ENGINE_MODES, engine_mode_refusal, missing_network
+from app.config.queue_engine_modes import (
+    GUMBEL_MODES,
+    STARTED_ENGINE_MODES,
+    engine_mode_refusal,
+    missing_network,
+)
 from app.coordination.queue_strategies.population_work import QueuePopulationWorkMixin
 from app.coordination.selfplay_engine_bandit import AVAILABLE_ENGINES
 from app.training.selfplay_config import EngineMode, parse_selfplay_args
 from scripts.p2p.config.selfplay_job_configs import DIVERSE_PROFILES
 from scripts.p2p.managers.job_manager import JobManager
+from scripts.p2p.managers.node_selector import NodeSelector
 from scripts.p2p.managers.selfplay_scheduler import SelfplayScheduler
 from scripts.p2p.selfplay_pauses import selfplay_pauses
 from scripts.p2p.work_executors.selfplay_executor import execute_selfplay_work
@@ -180,6 +186,25 @@ async def test_every_accepted_name_starts_its_program(manager, start, mode):
         assert script == "store_run_gpu_selfplay.py"
     else:
         assert script == "generate_gumbel_selfplay.py"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", sorted(GUMBEL_MODES))
+async def test_a_gumbel_job_without_a_graphics_card_becomes_a_heuristic_one(manager, start, mode):
+    torch = MagicMock()
+    torch.cuda.is_available.return_value = torch.backends.mps.is_available.return_value = False
+    with (
+        patch.dict("sys.modules", {"torch": torch}),
+        patch.object(manager, "_check_yaml_gpu_config", return_value=False),
+    ):
+        assert await manager.run_gpu_selfplay_job(job_id="job", engine_mode=mode, **JOB)
+    assert Path(start.call_args.args[1]).name == "store_run_gpu_selfplay.py"
+
+
+def test_every_list_knows_that_gumbel_needs_a_graphics_card():
+    for owner in (JobManager, NodeSelector, SelfplayScheduler):
+        assert owner.GPU_REQUIRED_ENGINE_MODES >= GUMBEL_MODES
+        assert not owner.GPU_REQUIRED_ENGINE_MODES & {"heuristic", "heuristic-only", "mixed"}
 
 
 def test_the_lists_for_queued_jobs_have_only_accepted_names():

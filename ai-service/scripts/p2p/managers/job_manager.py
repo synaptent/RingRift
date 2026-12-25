@@ -374,8 +374,8 @@ class JobManager(EventSubscriptionMixin):
 
     # GPU-required engine modes (require CUDA or MPS) - December 2025
     # These modes use neural network inference and require GPU acceleration
-    GPU_REQUIRED_ENGINE_MODES = {
-        "gumbel-mcts", "mcts", "nnue-guided", "policy-only",
+    GPU_REQUIRED_ENGINE_MODES = GUMBEL_MODES | {
+        "mcts", "nnue-guided", "policy-only",
         "nn-minimax", "nn-descent", "gnn", "hybrid",
         "gmo", "ebmo", "ig-gmo", "cage",
         "multigame-gumbel",  # Feb 2026: batched multi-game Gumbel MCTS

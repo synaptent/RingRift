@@ -5,6 +5,7 @@ Stand-ins only: no process, daemon or network is started, and no game is played.
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,7 +16,9 @@ from app.coordination.cluster_watchdog_daemon import ClusterWatchdogDaemon, Watc
 from app.coordination.idle_resource_spawn_mixin import IdleResourceSpawnMixin
 from app.coordination.types import BoardType
 from app.coordination.utilization_optimizer import UtilizationOptimizer
+from app.coordination.work_queue import WorkItem, WorkQueue, WorkType
 from app.integration.p2p_integration import P2PIntegrationConfig, P2PSelfplayBridge
+from scripts import vast_keepalive as keepalive
 from scripts.master_loop import MasterLoopController
 from scripts.node_resilience import NodeResilience
 from scripts.p2p.loop_registry import _register_worker_pull
@@ -180,10 +183,24 @@ async def node_resilience():
     return service._start_fallback_processes_direct.call_count
 
 
+async def vast_keepalive():
+    computer = {"id": "1", "status": "running", "reachable": True, "selfplay_running": False}
+    names = ("run_keepalive_cycle", "run_restart_stopped", "sync_code_on_instance")
+    with (
+        patch.multiple(keepalive, **dict.fromkeys(names, MagicMock())),
+        patch.object(keepalive, "run_status_check", return_value=[computer]),
+        patch.object(keepalive, "get_all_instances", return_value=[{"id": "1"}]),
+        patch.object(keepalive, "restart_workers_on_instance") as start,
+        patch.object(keepalive.subprocess, "run"),
+    ):
+        keepalive.run_auto_cycle()
+    return start.call_count
+
+
 ROUTES = [
     leader_distribution, leader_gpu_scaling, local_gpu_scaling, predictive_scaling, idle_node_detection,
     autonomous_queue, queued_job, idle_resource_daemon, cluster_watchdog, utilization_optimizer,
-    p2p_integration, master_loop, node_resilience,
+    p2p_integration, master_loop, node_resilience, vast_keepalive,
 ]
 
 
@@ -209,7 +226,7 @@ def test_the_log_names_a_waiting_route_once(monkeypatch, caplog):
 
 @pytest.mark.parametrize("setting, claimed", [(None, False), ("true", True)])
 def test_queued_self_play_stays_in_the_queue_while_the_setting_is_off(monkeypatch, setting, claimed):
-    """The worker doesn't claim it, so it isn't lost."""
+    """The worker doesn't claim it."""
     monkeypatch.delenv("RINGRIFT_SELFPLAY_AUTOSTART", raising=False)
     if setting:
         monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", setting)
@@ -223,3 +240,29 @@ def test_queued_self_play_stays_in_the_queue_while_the_setting_is_off(monkeypatc
         types = loop.call_args.kwargs["get_allowed_work_types"]()
     assert ("selfplay" in types) is claimed
     assert "tournament" in types
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_old_self_play_is_never_handed_out(tmp_path, batch):
+    """After a long stop a node may ask for work before the first clean-up."""
+    queue = WorkQueue(db_path=tmp_path / "queue.db", use_raft=False)
+    queue.policy_manager = None
+    hour = 3600
+    for name, age, work_type in (
+        ("old", 90 * 24 * hour, WorkType.SELFPLAY),
+        ("new", hour, WorkType.SELFPLAY),
+        ("other", 90 * 24 * hour, WorkType.TOURNAMENT),
+    ):
+        config = {"board_type": "hex8", "num_players": 2, "engine_mode": "heuristic"}
+        queue.add_work(
+            WorkItem(work_id=name, work_type=work_type, config=config, created_at=time.time() - age), force=True
+        )
+
+    if batch:
+        claimed = queue.claim_work_batch("node", 10)
+    else:
+        claimed = [item for _ in range(3) if (item := queue.claim_work("node"))]
+    assert sorted(item.work_id for item in claimed) == ["new", "other"]
+
+    assert queue.cleanup_stale_items()["removed_stale_pending"] == 1
+    assert "old" not in queue.items

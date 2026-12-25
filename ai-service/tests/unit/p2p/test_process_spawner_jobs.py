@@ -14,7 +14,10 @@ from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, STARTED_ENG
 from app.training.selfplay_config import create_argument_parser
 from scripts.p2p.handlers.jobs_api import JobsApiHandlersMixin
 from scripts.p2p.managers.job_manager import JobManager
+from scripts.p2p.models import ClusterJob
+from scripts.p2p.network import JobSnapshot
 from scripts.p2p.orchestrators.process_spawner_orchestrator import ProcessSpawnerOrchestrator
+from scripts.p2p.types import JobType
 
 
 @pytest.fixture
@@ -77,6 +80,26 @@ async def test_both_starters_use_the_same_program_for_a_name(spawner, tmp_path, 
     assert job["engine_mode"] == kind
     (tracked,) = spawner._p2p.selfplay_scheduler.track_diversity.call_args.args
     assert tracked["engine_mode"] == kind
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job_type", ["gumbel_selfplay", JobType.GUMBEL_SELFPLAY])
+async def test_a_started_job_can_be_stored(spawner, job_type):
+    with _started(spawner) as start:
+        assert await spawner.start_local_job(job_type, board_type="hex8")
+    job = ClusterJob(job_id="job", job_type=start.call_args.kwargs["job_type"], node_id="node")
+    snapshot = JobSnapshot()
+    snapshot.update({"job": job})
+    assert snapshot.get_snapshot()["job"]["job_type"] == "gumbel_selfplay"
+    assert ClusterJob.from_dict(job.to_dict()) == job
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_job_type_starts_nothing(spawner, caplog):
+    with _started(spawner) as start:
+        assert await spawner.start_local_job("no_such_job") is None
+    start.assert_not_called()
+    assert "Unknown job type: no_such_job" in caplog.text
 
 
 @pytest.mark.asyncio
