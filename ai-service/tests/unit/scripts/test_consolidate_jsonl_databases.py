@@ -6,7 +6,15 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from scripts import consolidate_jsonl_databases
+from tests.fixtures.replay_check import every_game_passes
+
+
+@pytest.fixture(autouse=True)
+def _every_game_passes(monkeypatch):
+    every_game_passes(monkeypatch)
 
 
 def _insert_saved_position_game(db_path: Path, game_id: str) -> None:
