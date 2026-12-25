@@ -327,6 +327,8 @@ def check_kept(kept: Path) -> None:
             f"{len(older)} older copies of {kept.name} are in {kept.parent}. It isn't pulled again before "
             f"their games are merged or somebody has looked at them ({'; '.join(reasons)}){full}"
         )
+    if kept.is_symlink():
+        raise PulledDatabaseError(f"{kept} is a link, not a copy")
     if kept.exists():
         fold_wal_in(kept)
     elif unsaved := _find_unsaved(kept):
