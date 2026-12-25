@@ -82,7 +82,8 @@ def _open_read_only(db_path: Path) -> Iterator[sqlite3.Connection]:
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    quoted = table.replace('"', '""')
+    return {row[1] for row in conn.execute(f'PRAGMA table_info("{quoted}")')}
 
 
 def _stored_columns() -> list[tuple[str, str]]:

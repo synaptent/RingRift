@@ -641,7 +641,13 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             return 1
 
     def _set_schema_version(self, conn: sqlite3.Connection, version: int) -> None:
-        """Set schema version in database."""
+        """Set schema version in database, in the transaction of the setup or upgrade.
+
+        After some errors, such as a full disk, SQLite undoes the transaction by itself. A
+        migration that only logs its error must not raise the version then.
+        """
+        if not conn.in_transaction:
+            raise sqlite3.OperationalError(f"SQLite undid the change to schema version {version}, see the log")
         conn.execute(
             "INSERT OR REPLACE INTO schema_metadata (key, value) VALUES ('schema_version', ?)",
             (str(version),),

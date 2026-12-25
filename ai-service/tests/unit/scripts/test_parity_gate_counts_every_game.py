@@ -88,7 +88,7 @@ def _run_validation(monkeypatch, tmp_path, *databases):
     return end.value.code, summary
 
 
-def test_games_that_are_the_same_pass(monkeypatch, tmp_path, make_db, typescript):
+def test_games_that_are_the_same_pass(monkeypatch, tmp_path, capsys, make_db, typescript):
     database = make_db("games.db", "one", "two")
 
     code, _, suite = _run_gate(tmp_path, database)
@@ -96,6 +96,7 @@ def test_games_that_are_the_same_pass(monkeypatch, tmp_path, make_db, typescript
 
     code, summary = _run_validation(monkeypatch, tmp_path, database)
     assert (code, summary["games_passed"]) == (0, 2)
+    assert "failed" not in capsys.readouterr().err
 
 
 def test_one_game_in_fifty_that_was_not_compared_fails(monkeypatch, tmp_path, capsys, make_db, typescript):
@@ -114,7 +115,22 @@ def test_one_game_in_fifty_that_was_not_compared_fails(monkeypatch, tmp_path, ca
 
     code, summary = _run_validation(monkeypatch, tmp_path, database)
     assert (code, summary["games_passed"], summary["games_with_replay_errors"]) == (1, 49, 1)
-    assert "game 07: RuntimeError: npx executable not found" in capsys.readouterr().out
+    printed = capsys.readouterr()
+    assert "game 07: RuntimeError: npx executable not found" in printed.out
+    assert "0 of 50 games differ, 1 weren't compared. games.db, game 07: RuntimeError: npx" in printed.err
+
+
+def test_a_replay_that_prints_nothing_readable_is_no_comparison(monkeypatch, tmp_path, make_db, typescript):
+    compare = parity_validator._run_ts_replay
+    monkeypatch.setattr(
+        parity_validator, "_run_ts_replay",
+        lambda path, game_id: (0, {}) if game_id == "two" else compare(path, game_id))
+
+    code, _, suite = _run_gate(tmp_path, make_db("games.db", "one", "two"))
+
+    assert (code, suite["mismatches"], suite["not_compared"]) == (1, 0, 1)
+    [game] = suite["details"]["per_database"][0]["not_compared"]
+    assert game == {"game_id": "two", "reason": "ValueError: the TypeScript replay reported no moves"}
 
 
 def test_a_difference_is_a_mismatch(tmp_path, make_db, typescript):

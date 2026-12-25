@@ -116,6 +116,21 @@ def validate_database(
     return results
 
 
+def _why_it_failed(aggregate: dict) -> str:
+    """Name the numbers and the first reason, in few words."""
+    text = (
+        f"{aggregate['games_with_semantic_divergence']} of {aggregate['total_games_checked']} games differ, "
+        f"{aggregate['games_with_replay_errors']} weren't compared"
+    )
+    for database in aggregate["per_database"]:
+        name = Path(database["database"]).name
+        if database["error"]:
+            return f"{text}. {name}: {database['error']}"
+        for game in database["games_not_compared"]:
+            return f"{text}. {name}, {game['game_id']}: {game['reason']}"
+    return text
+
+
 def _describe(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"[:500]
 
@@ -130,6 +145,8 @@ def _compare(replay_db: GameReplayDB, db_path: Path, game_id: str) -> ParityDive
     except ParityValidationError as e:
         if e.divergence.mismatch_kinds == ["structure_error"]:
             raise (e.__context__ or e)
+        if not e.divergence.total_moves_ts:  # It ended without an error, but printed nothing that can be read
+            raise ValueError("the TypeScript replay reported no moves") from e
         return e.divergence
 
 
@@ -271,6 +288,10 @@ def main():
         print(f"{'='*60}")
         print(f"Result: {'PASSED' if aggregate['passed'] else 'FAILED'}")
         print(f"{'='*60}")
+
+    # Whoever starts this program may show only its errors
+    if not aggregate["passed"]:
+        print(f"Parity validation failed: {_why_it_failed(aggregate)}", file=sys.stderr)
 
     # Exit with appropriate code
     sys.exit(0 if aggregate["passed"] else 1)

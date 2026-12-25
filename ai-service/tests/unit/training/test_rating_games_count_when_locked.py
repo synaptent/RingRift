@@ -71,13 +71,15 @@ def asked(request, monkeypatch):
     return ASKED[request.param]
 
 
-def _check(recorder, asked):
+def _check(recorder, asked, caplog):
     assert [step for step, _ in groupby(recorder.asked)] == asked
+    left = [r.levelname for r in caplog.records if "An unfinished game may be left in the database" in r.getMessage()]
+    assert left == (["WARNING"] if recorder.locked == "__exit__" else [])
     if recorder.locked == "add_move":
         assert recorder.asked.count("add_move") == 2
 
 
-def test_in_the_tier_evaluation(monkeypatch, asked):
+def test_in_the_tier_evaluation(monkeypatch, caplog, asked):
     from app.training import tier_eval_runner
     from app.training.tier_eval_config import TierEvaluationConfig, TierOpponentConfig
 
@@ -93,10 +95,10 @@ def test_in_the_tier_evaluation(monkeypatch, asked):
     stats = tier_eval_runner._play_matchup(tier, opponent, base_seed=1, max_moves_override=3, recording_config=object())
 
     assert (stats.games, stats.wins + stats.losses + stats.draws) == (1, 1)
-    _check(_LockedRecorder.last, asked)
+    _check(_LockedRecorder.last, asked, caplog)
 
 
-def test_in_the_composite_gauntlet(monkeypatch, asked):
+def test_in_the_composite_gauntlet(monkeypatch, caplog, asked):
     from app.tournament import composite_gauntlet
 
     monkeypatch.setattr(composite_gauntlet, "get_elo_service", lambda: None)
@@ -109,4 +111,4 @@ def test_in_the_composite_gauntlet(monkeypatch, asked):
 
     assert result is not None
     assert result["game_length"] == 3
-    _check(_LockedRecorder.last, asked)
+    _check(_LockedRecorder.last, asked, caplog)
