@@ -91,6 +91,8 @@ export class WebSocketServer {
       playerNumber: number;
       gameId: string;
       userId: string;
+      /** The latest socket to ask for the game, if the first one asked in time. */
+      returning?: AuthenticatedSocket;
     }
   > = new Map();
 
@@ -1348,6 +1350,7 @@ export class WebSocketServer {
     const attempt = Symbol();
     joins.set(gameId, attempt);
     const owner = socket.userId;
+    this.noteReturn(socket, gameId);
     const current = () => joins.get(gameId) === attempt && socket.userId === owner;
     const existing = this.gameRooms.get(gameId)?.has(socket.id) || socket.rooms?.has(gameId);
     try {
@@ -1377,6 +1380,57 @@ export class WebSocketServer {
     } finally {
       if (joins.get(gameId) === attempt) joins.delete(gameId);
     }
+  }
+
+  /**
+   * Remember that an absent player asked for the game again. A busy game can keep
+   * them waiting or refuse them, but what counts is when they came back. If the
+   * first request was in time, asking again later is too.
+   */
+  private noteReturn(socket: AuthenticatedSocket, gameId: string): void {
+    const key = `${gameId}:${socket.userId}`;
+    const absence = this.pendingReconnections.get(key);
+    const presence = this.playerConnectionStates.get(key);
+    const inTime =
+      presence?.kind === 'disconnected_pending_reconnect' && presence.deadlineAt > Date.now();
+    if (absence && (absence.returning || inTime) && !this.isWaitingToRejoin(absence))
+      absence.returning = socket;
+  }
+
+  /** Back in time and still connected, but not let into the busy game yet. */
+  private isWaitingToRejoin(absence: { userId: string; returning?: AuthenticatedSocket }): boolean {
+    const socket = absence.returning;
+    return (
+      !!socket &&
+      socket.userId === absence.userId &&
+      socket.connected !== false &&
+      this.io.sockets.sockets.get(socket.id) === socket
+    );
+  }
+
+  /**
+   * Whoever came back in time must not lose because the game was too busy to
+   * let them in. They get a new window, which their join closes as usual. If
+   * they go away again instead, it runs out like any other.
+   */
+  private renewForWaitingPlayer(absence: {
+    gameId: string;
+    userId: string;
+    playerNumber: number;
+    returning?: AuthenticatedSocket;
+  }): boolean {
+    const { gameId, userId, playerNumber, returning } = absence;
+    if (!returning || !this.isWaitingToRejoin(absence)) return false;
+    const state = this.sessionManager.getSession(gameId)?.getGameState();
+    const player = state?.players.find(
+      (p) => p.type === 'human' && p.playerNumber === playerNumber && p.id === userId
+    );
+    if (state?.gameStatus !== 'active' || !player || isBeatenSeat(state, playerNumber))
+      return false;
+    this.startReconnectionWindow(gameId, player, this.io.to(gameId));
+    const renewed = this.pendingReconnections.get(`${gameId}:${userId}`);
+    if (renewed) renewed.returning = returning;
+    return true;
   }
 
   private async joinGameOnce(socket: AuthenticatedSocket, gameId: string, current: () => boolean) {
@@ -1655,6 +1709,8 @@ export class WebSocketServer {
   private async handleLeaveGame(socket: AuthenticatedSocket, gameId: string): Promise<boolean> {
     // Cancel an in-flight lookup even if the socket has not subscribed yet.
     socket.joiningGames?.delete(gameId);
+    const absence = this.pendingReconnections.get(`${gameId}:${socket.userId}`);
+    if (absence?.returning === socket) delete absence.returning;
     const room = this.gameRooms.get(gameId);
     // Only the first departure from an actual subscription is an event.
     if (!room?.delete(socket.id)) return false;
@@ -2105,6 +2161,7 @@ export class WebSocketServer {
           );
           return;
         }
+        if (pending && this.renewForWaitingPlayer(pending)) return;
         const lockedSession = this.sessionManager.getSession(gameId);
         if (!lockedSession) return;
         const state = lockedSession.getGameState();
@@ -2153,6 +2210,7 @@ export class WebSocketServer {
         // timer so a late join cannot claim an in-window return. Queue only
         // once more, and never repeat cancellation or persistence.
         if (entered || !pending || !stillExpired()) throw err;
+        if (this.renewForWaitingPlayer(pending)) return;
         this.pendingReconnections.delete(key);
         pending = undefined;
         return expire();

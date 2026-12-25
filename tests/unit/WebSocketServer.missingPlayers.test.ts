@@ -7,6 +7,7 @@ import type { Move as Row } from '@prisma/client';
 import { config } from '../../src/server/config';
 import { getDatabaseClient } from '../../src/server/database/connection';
 import { GameSession } from '../../src/server/game/GameSession';
+import { WebSocketInteractionHandler } from '../../src/server/game/WebSocketInteractionHandler';
 import { GamePersistenceService } from '../../src/server/services/GamePersistenceService';
 import { rememberDeletedUser } from '../../src/server/utils/deletedUsers';
 import { WebSocketServer } from '../../src/server/websocket/server';
@@ -198,11 +199,11 @@ function setUp(options: { seats: number; ai?: number; rated?: boolean; oldRules?
   const wait = (ms: number) => jest.advanceTimersByTimeAsync(ms);
   const present = new Map<number, any>();
   let asked = false;
-  const join = async (n: number) => {
+  const arrive = (n: number) => {
     const { io } = server;
     const room: Set<string> = io.sockets.adapter.rooms.get(GAME);
     const id = `socket-${++sockets}`;
-    const peer = {
+    const peer: any = {
       id,
       userId: `user-${n}`,
       username: `P${n}`,
@@ -217,7 +218,10 @@ function setUp(options: { seats: number; ai?: number; rated?: boolean; oldRules?
       }),
     };
     io.sockets.sockets.set(id, peer);
-    const joining = server.handleJoinGame(peer, GAME);
+    return { peer, joining: server.handleJoinGame(peer, GAME) as Promise<void> };
+  };
+  const join = async (n: number) => {
+    const { peer, joining } = arrive(n);
     await wait(50);
     // While a question is open, a join shows the board first and finishes later.
     if (!asked) await joining;
@@ -233,9 +237,21 @@ function setUp(options: { seats: number; ai?: number; rated?: boolean; oldRules?
     joinAll: async () => {
       for (let n = 1; n <= people; n++) await join(n);
     },
+    /** Ask for the game without waiting for an answer: it may be busy. */
+    knock: (n: number) => {
+      const { peer, joining } = arrive(n);
+      present.set(n, peer);
+      const visit = { answer: 'none yet' };
+      joining.then(
+        () => (visit.answer = 'let in'),
+        (error: Error) => (visit.answer = error.message)
+      );
+      return visit;
+    },
     drop: (n: number) => {
       const peer = present.get(n);
       present.delete(n);
+      Object.assign(peer, { connected: false, disconnected: true });
       server.io.sockets.adapter.rooms.get(GAME).delete(peer.id);
       server.io.sockets.sockets.delete(peer.id);
       server.handleDisconnect(peer);
@@ -395,6 +411,105 @@ describe('players who lose their connection for good', () => {
       t.drop(1);
       await t.wait(GRACE + 100);
       expect(t.outcome()).toEqual({ ...OPEN, status: 'completed', reason: 'abandonment' });
+    });
+  });
+
+  describe('while the game is too busy to let anyone in', () => {
+    const LOST = {
+      status: 'completed',
+      winner: 2,
+      savedWinner: 'user-2',
+      reason: 'abandonment',
+    };
+    let other: any;
+    beforeEach(async () => {
+      t = setUp({ seats: 2, rated: true });
+      await t.join(1);
+      other = await t.join(2);
+      t.drop(1);
+      await t.wait(GRACE - 10_000);
+    });
+
+    // A request waits for two minutes: the player's until 10 seconds before the
+    // end of the server's own first wait, which began when their time was up.
+    it.each([
+      ['just after refusing them', 125_000],
+      ['during the second wait', 140_000],
+    ])('a player who came back in time does not lose (free %s)', async (_name, busy) => {
+      t.busy(busy);
+      const visit = t.knock(1);
+      await t.wait(busy + 1000);
+      expect(visit.answer).toBe('Game is busy, please try again');
+      expect(t.outcome()).toEqual(OPEN);
+      // Nor while their page is still open and offers to try again.
+      await t.wait(GRACE * 2);
+      expect(t.outcome()).toEqual(OPEN);
+
+      await t.join(1);
+      expect(other.emit).toHaveBeenCalledWith('player_reconnected', expect.anything());
+      await t.wait(GRACE + 1000);
+      expect(t.outcome()).toEqual(OPEN);
+    });
+
+    it('a request that waits behind the end of their time still lets them in', async () => {
+      const cancel = jest.spyOn(WebSocketInteractionHandler.prototype, 'cancelAllChoicesForPlayer');
+      t.busy(20_000);
+      t.knock(1);
+      await t.wait(12_000);
+      // The page closes the old connection when it tries again.
+      t.drop(1);
+      const again = t.knock(1);
+      await t.wait(10_000);
+      expect(t.outcome()).toEqual(OPEN);
+      expect(again.answer).toBe('let in');
+      expect(cancel).not.toHaveBeenCalled();
+      // That ended the new window too.
+      await t.wait(GRACE + 1000);
+      expect(t.outcome()).toEqual(OPEN);
+    });
+
+    it('a player who was refused and then goes away loses once', async () => {
+      const abandon = jest.spyOn(GameSession.prototype, 'handleAbandonmentForDisconnectedPlayer');
+      t.busy(125_000);
+      t.knock(1);
+      await t.wait(127_000);
+      expect(t.outcome()).toEqual(OPEN);
+      t.drop(1);
+      await t.wait(GRACE + 1000);
+      expect(t.outcome()).toEqual(LOST);
+      await t.wait(GRACE * 2);
+      expect(abandon).toHaveBeenCalledTimes(1);
+      expect(t.ratingChanges).toEqual(['user-1', 'user-2']);
+    });
+
+    it('a waiting request from somebody else does not protect them', async () => {
+      t.busy(20_000);
+      t.knock(2);
+      await t.wait(21_000);
+      expect(t.outcome()).toEqual(LOST);
+    });
+
+    it('a player who came back in time but went away again loses', async () => {
+      t.busy(20_000);
+      t.knock(1);
+      await t.wait(1000);
+      t.drop(1);
+      await t.wait(20_000);
+      expect(t.outcome()).toEqual(LOST);
+    });
+
+    it('a player who comes back too late loses', async () => {
+      t.busy(20_000);
+      await t.wait(11_000);
+      t.knock(1);
+      await t.wait(10_000);
+      expect(t.outcome()).toEqual(LOST);
+    });
+
+    it('a player who never comes back loses, also after a second wait', async () => {
+      t.busy(140_000);
+      await t.wait(141_000);
+      expect(t.outcome()).toEqual(LOST);
     });
   });
 
