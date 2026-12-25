@@ -80,10 +80,15 @@ describe('runDbBackupRestoreDrill (orchestration)', () => {
     expect(report.environment).toBe('staging');
     expect(report.operator).toBe('alice');
     expect(report.overallPass).toBe(true);
-    expect(report.checks).toHaveLength(3);
+    expect(report.checks).toHaveLength(4);
 
     const names = report.checks.map((c) => c.name).sort();
-    expect(names).toEqual(['db_backup_create', 'db_restore_smoke_test', 'db_restore_to_scratch']);
+    expect(names).toEqual([
+      'db_backup_create',
+      'db_restore_contents',
+      'db_restore_smoke_test',
+      'db_restore_to_scratch',
+    ]);
 
     for (const check of report.checks) {
       expect(check.status).toBe('pass');
@@ -108,14 +113,26 @@ describe('runDbBackupRestoreDrill (orchestration)', () => {
     expect(smokeTestFn).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    ['backup and restore succeed', null],
-    ['the backup fails', Object.assign(new Error('failed'), { code: 1 })],
-  ])('names the database by host and name only when %s', async (_case, error) => {
+  /** Answers the four commands: backup, restore, contents of both databases. */
+  const answerWith = (restored: string, backupError: Error | null = null) => {
+    const outputs = [
+      '__BACKUP_FILE__=backups/ci_drill.sql\n',
+      '',
+      'games|1|7\nusers|3|42\n',
+      restored,
+    ];
     execFileMock.mockImplementation((...args: any[]) => {
-      args[3](error, '__BACKUP_FILE__=backups/ci_drill.sql\n', '');
+      args[3](backupError, outputs.shift() ?? '', '');
       return {} as any;
     });
+  };
+  const same = 'games|1|7\nusers|3|42\n';
+
+  it.each([
+    ['the drill passes', null],
+    ['the backup fails', Object.assign(new Error('failed'), { code: 1 })],
+  ])('puts only the database name in the report when %s', async (_case, error) => {
+    answerWith(same, error);
     const restoreDatabaseUrl = 'postgresql://alice:pw-in-url@db:5432/scratch?password=pw-in-query';
     const smokeTestFn = jest.fn(async (_url?: string) => ({ ok: true }));
 
@@ -126,10 +143,46 @@ describe('runDbBackupRestoreDrill (orchestration)', () => {
       smokeTestFn,
     } as any);
 
-    expect(report.targetDatabase).toBe('db:5432/scratch');
-    expect(String(writeFileMock.mock.calls[0][1])).not.toMatch(/alice|pw-/);
+    expect(report.overallPass).toBe(!error);
+    expect(report.targetDatabase).toBe('scratch');
+    expect(String(writeFileMock.mock.calls[0][1])).not.toMatch(/alice|pw-|5432/);
     // The check itself still needs the whole address.
     expect(smokeTestFn.mock.calls).toEqual(error ? [] : [[restoreDatabaseUrl]]);
+  });
+
+  it.each([
+    ['a row is missing', 'games|1|7\nusers|2|30\n', ['users']],
+    ['a row differs', 'games|1|8\nusers|3|42\n', ['games']],
+    ['a table is missing', 'users|3|42\n', ['games']],
+  ])('fails when %s in the restored database', async (_case, restored, differentTables) => {
+    answerWith(restored);
+
+    const { report } = await DrillHarness.runDbBackupRestoreDrill({
+      env: 'ci',
+      smokeTestFn: async () => ({ ok: true }),
+    } as any);
+
+    expect(report.overallPass).toBe(false);
+    expect(report.checks.filter((c) => c.status === 'fail')).toEqual([
+      expect.objectContaining({
+        name: 'db_restore_contents',
+        details: expect.objectContaining({ differentTables }),
+      }),
+    ]);
+  });
+
+  it.each([
+    ['postgresql://alice:pw@db:5432/ringrift', /Refusing to restore into ringrift/],
+    ['alice:pw@db:5432/scratch', /must look like/],
+    ['postgresql://alice:12/pw@db:5432/scratch', /must look like/],
+    ['postgresql://alice:pw@db:5432/scratch"; echo', /must look like/],
+  ])('refuses to restore into %s before it does anything', async (restoreDatabaseUrl, message) => {
+    const drill = DrillHarness.runDbBackupRestoreDrill({ env: 'ci', restoreDatabaseUrl });
+
+    await expect(drill).rejects.toThrow(message);
+    await expect(drill).rejects.not.toThrow(/alice|pw/);
+    expect(execFileMock).not.toHaveBeenCalled();
+    expect(writeFileMock).not.toHaveBeenCalled();
   });
 
   it('marks overallPass=false when backup command fails', async () => {
@@ -149,7 +202,7 @@ describe('runDbBackupRestoreDrill (orchestration)', () => {
     } as any);
 
     expect(report.overallPass).toBe(false);
-    expect(report.checks).toHaveLength(3);
+    expect(report.checks).toHaveLength(4);
 
     const backupCheck = report.checks.find((c) => c.name === 'db_backup_create');
     expect(backupCheck).toBeDefined();

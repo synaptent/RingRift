@@ -7,13 +7,15 @@
  * docs/runbooks/DATABASE_BACKUP_AND_RESTORE_DRILL.md:
  *
  * - Take a logical backup of the primary DB (via docker compose + pg_dump).
- * - Restore that backup into a separate scratch database.
+ * - Restore that backup into a new scratch database.
+ * - Compare the contents of both databases, table by table.
  * - Run a minimal Prisma-based smoke test against the restored DB.
  *
  * Produces a JSON report under results/ops/ describing all checks.
  *
  * This script does NOT change schema or production settings; it assumes you are
- * running it in a safe non-production environment (e.g. staging host).
+ * running it in a safe non-production environment (e.g. staging host) where
+ * nothing is written to the primary DB during the drill.
  */
 
 /* eslint-disable no-console */
@@ -99,39 +101,33 @@ function truncateOutput(output: string, maxLength = 2000): string {
   return `${output.slice(0, maxLength)}\n...[truncated ${truncatedBytes} bytes]`;
 }
 
-/**
- * Derive the logical database name to use for the restore DB from a URL, falling
- * back to the runbook default `ringrift_restore_drill` when not available.
- */
-function deriveRestoreDbName(restoreDatabaseUrl?: string): string {
-  if (!restoreDatabaseUrl) {
-    return 'ringrift_restore_drill';
-  }
-
-  try {
-    const url = new URL(restoreDatabaseUrl);
-    const dbName = url.pathname.replace(/^\//, '').trim();
-    return dbName || 'ringrift_restore_drill';
-  } catch {
-    return 'ringrift_restore_drill';
-  }
-}
+/** The primary database, which the drill backs up and must never restore into. */
+const SOURCE_DB = 'ringrift';
 
 /**
- * Name a database by host and name only, for the report.
+ * Read the database name from an address such as postgresql://host:5432/name.
+ * Anything else gives undefined, so that no other part of it is ever shown.
  */
-function describeDatabase(databaseUrl: string | undefined): string | undefined {
-  if (!databaseUrl) {
-    return undefined;
-  }
-
-  try {
-    const url = new URL(databaseUrl);
-    return `${url.host}${url.pathname}`;
-  } catch {
-    return '(not a database URL)';
-  }
+function databaseName(databaseUrl: string): string | undefined {
+  return /^postgres(?:ql)?:\/\/[^/?#\s]*\/([\w-]+)(?:\?[^#@\s]*)?$/.exec(databaseUrl)?.[1];
 }
+
+/** Start of every shell script here: find docker-compose or docker compose. */
+const COMPOSE_PREAMBLE = `
+set -euo pipefail
+
+if command -v docker-compose >/dev/null 2>&1; then
+  COMPOSE_CMD="docker-compose"
+elif command -v docker >/dev/null 2>&1; then
+  COMPOSE_CMD="docker compose"
+else
+  echo "[db-backup-restore] ERROR: Neither docker-compose nor docker is available on PATH." >&2
+  exit 1
+fi
+`;
+
+/** Stop at the first error, and name it by its code: the message can quote a row. */
+const PSQL = 'psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate -U ringrift';
 
 /**
  * Run a shell script via bash -lc, capturing stdout/stderr and an exit code.
@@ -183,24 +179,13 @@ async function runBackupCommand(
   const backupFileName = `${envName}_drill_${backupTimestamp}.sql`;
   const backupHostPath = path.join('backups', backupFileName);
 
-  const script = `
-set -euo pipefail
-
-if command -v docker-compose >/dev/null 2>&1; then
-  COMPOSE_CMD="docker-compose"
-elif command -v docker >/dev/null 2>&1; then
-  COMPOSE_CMD="docker compose"
-else
-  echo "[db-backup-restore] ERROR: Neither docker-compose nor docker is available on PATH." >&2
-  exit 1
-fi
-
+  const script = `${COMPOSE_PREAMBLE}
 BACKUP_FILE_NAME="${backupFileName}"
 BACKUP_CONTAINER_PATH="/backups/${backupFileName}"
 
 echo "[db-backup-restore] Taking logical backup into \${BACKUP_CONTAINER_PATH}..."
 \${COMPOSE_CMD} exec -T postgres \\
-  pg_dump -U ringrift -d ringrift \\
+  pg_dump -U ringrift -d ${SOURCE_DB} \\
   -f "\${BACKUP_CONTAINER_PATH}"
 
 # Emit the host-path of the backup so the harness can record it
@@ -226,41 +211,72 @@ echo "__BACKUP_FILE__=${backupHostPath}"
 
 /**
  * Restore the given backup file into a scratch database using docker-compose
- * / docker compose and psql, following the runbook pattern. It stops at the
- * first database error, so the scratch database must be new or empty.
+ * / docker compose and psql, following the runbook pattern. The scratch
+ * database must not exist yet.
  */
 export async function runRestoreFromBackup(
   restoreDbName: string,
   backupHostPath: string
 ): Promise<ShellCheckResult> {
-  const script = `
-set -euo pipefail
-
-if command -v docker-compose >/dev/null 2>&1; then
-  COMPOSE_CMD="docker-compose"
-elif command -v docker >/dev/null 2>&1; then
-  COMPOSE_CMD="docker compose"
-else
-  echo "[db-backup-restore] ERROR: Neither docker-compose nor docker is available on PATH." >&2
-  exit 1
-fi
-
+  const script = `${COMPOSE_PREAMBLE}
 RESTORE_DB="${restoreDbName}"
 BACKUP_HOST_PATH="${backupHostPath}"
 
-echo "[db-backup-restore] Creating restore database \${RESTORE_DB} (if needed)..."
-# createdb will fail if the DB already exists; allow callers to manage cleanup/name
+echo "[db-backup-restore] Creating restore database \${RESTORE_DB}..."
 \${COMPOSE_CMD} exec -T postgres \\
-  createdb -U ringrift "\${RESTORE_DB}" || true
+  createdb -U ringrift "\${RESTORE_DB}"
 
 echo "[db-backup-restore] Restoring from \${BACKUP_HOST_PATH} into \${RESTORE_DB}..."
 \${COMPOSE_CMD} exec -T postgres \\
-  psql -v ON_ERROR_STOP=1 -U ringrift -d "\${RESTORE_DB}" < "\${BACKUP_HOST_PATH}"
+  ${PSQL} -d "\${RESTORE_DB}" -f - < "\${BACKUP_HOST_PATH}"
 `;
 
   return await runShellScript(script, {
     ...process.env,
   });
+}
+
+/**
+ * Count the rows of every table and add up a checksum of each row.
+ * Returns one line per table: name|rows|checksum.
+ */
+async function readContents(dbName: string): Promise<ShellCheckResult> {
+  return await runShellScript(
+    `${COMPOSE_PREAMBLE}
+\${COMPOSE_CMD} exec -T postgres ${PSQL} -d "${dbName}" -At <<'SQL'
+SELECT format(
+  'SELECT %L, count(*), coalesce(sum(hashtextextended(whole_row::text, 0)), 0) FROM public.%I AS whole_row',
+  tablename, tablename
+) FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename \\gexec
+SQL
+`,
+    { ...process.env }
+  );
+}
+
+/**
+ * Compare the contents of the primary and the restored database.
+ */
+export async function compareWithSource(restoreDbName: string): Promise<{
+  ok: boolean;
+  tables: number;
+  differentTables: string[];
+  exitCodes: (number | null)[];
+}> {
+  const results = [await readContents(SOURCE_DB), await readContents(restoreDbName)];
+  const [source, restored] = results.map((result) => result.stdout.split('\n').filter(Boolean));
+  const different = [
+    ...source.filter((line) => !restored.includes(line)),
+    ...restored.filter((line) => !source.includes(line)),
+  ].map((line) => line.split('|')[0]);
+  const exitCodes = results.map((result) => result.exitCode);
+
+  return {
+    ok: exitCodes.every((code) => code === 0) && source.length > 0 && different.length === 0,
+    tables: source.length,
+    differentTables: [...new Set(different)],
+    exitCodes,
+  };
 }
 
 /**
@@ -293,10 +309,10 @@ export async function runRestoreSmokeTest(
 
     return { ok: true };
   } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
+    // The report gets only the kind of error; the full message goes to the console.
+    console.error('Smoke test failed:', err instanceof Error ? err.message : err);
+    const { name, code } = err as { name?: string; code?: string };
+    return { ok: false, error: [name ?? 'Error', code].filter(Boolean).join(' ') };
   } finally {
     if (prisma) {
       await prisma.$disconnect().catch(() => undefined);
@@ -384,7 +400,16 @@ export async function runDbBackupRestoreDrill(
 
   const effectiveSourceUrl = options.sourceDatabaseUrl ?? process.env.DATABASE_URL;
   const effectiveRestoreUrl = options.restoreDatabaseUrl ?? process.env.DATABASE_URL_RESTORE;
-  const restoreDbName = deriveRestoreDbName(effectiveRestoreUrl);
+  const restoreDbName = effectiveRestoreUrl
+    ? databaseName(effectiveRestoreUrl)
+    : 'ringrift_restore_drill';
+
+  if (!restoreDbName) {
+    throw new Error('The restore address must look like postgresql://host:5432/name');
+  }
+  if (restoreDbName === SOURCE_DB) {
+    throw new Error(`Refusing to restore into ${SOURCE_DB}, the database being backed up`);
+  }
 
   const checks: DrillCheck[] = [];
 
@@ -438,7 +463,19 @@ export async function runDbBackupRestoreDrill(
     });
   }
 
-  // Step 3: smoke test
+  // Step 3: contents
+  if (restoreStatus === 'pass') {
+    const { ok, ...details } = await compareWithSource(restoreDbName);
+    checks.push({ name: 'db_restore_contents', status: ok ? 'pass' : 'fail', details });
+  } else {
+    checks.push({
+      name: 'db_restore_contents',
+      status: 'fail',
+      details: { skipped: true, reason: 'restore_failed' },
+    });
+  }
+
+  // Step 4: smoke test
   // Allow tests (and potential callers) to inject a custom smoke test
   // implementation so we do not need to mock Prisma directly.
   const smokeTestFn = (options as any).smokeTestFn ?? runRestoreSmokeTest;
@@ -449,7 +486,7 @@ export async function runDbBackupRestoreDrill(
       name: 'db_restore_smoke_test',
       status: smokeResult.ok ? 'pass' : 'fail',
       details: {
-        restoreDatabase: describeDatabase(effectiveRestoreUrl),
+        restoreDatabaseName: restoreDbName,
         error: smokeResult.error,
       },
     });
@@ -460,7 +497,7 @@ export async function runDbBackupRestoreDrill(
       details: {
         skipped: true,
         reason: 'restore_failed',
-        restoreDatabase: describeDatabase(effectiveRestoreUrl),
+        restoreDatabaseName: restoreDbName,
       },
     });
   }
@@ -469,7 +506,9 @@ export async function runDbBackupRestoreDrill(
   const runTimestamp = now.toISOString();
   const overallPass = checks.every((check) => check.status === 'pass');
 
-  const targetDatabase = describeDatabase(effectiveRestoreUrl ?? effectiveSourceUrl);
+  const targetDatabase = effectiveRestoreUrl
+    ? restoreDbName
+    : effectiveSourceUrl && databaseName(effectiveSourceUrl);
 
   const report: DbBackupRestoreDrillReport = {
     drillType: 'db_backup_restore',
