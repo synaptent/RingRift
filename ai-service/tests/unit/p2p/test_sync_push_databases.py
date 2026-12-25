@@ -108,6 +108,11 @@ def test_a_worse_database_changes_nothing(receiver, tmp_path, content):
         "data/games/a.DB",
         "data/games/a.Db/",
         "data/games/a.db-journal",
+        "data/games/.a.db-checked",
+        "data/games/.a.DB-Checked",
+        "data/games/.a.db-lock",
+        "data/games/.a.db.0123456789ab.push",
+        "data/games/.a.db.xxxxxxxxxxxx.push.own",
         "data/../../outside.db",
         "/x/data/../y.db",
     ],
@@ -127,9 +132,10 @@ def test_database_with_a_slash_at_its_end_is_compared_too(receiver, tmp_path):
     assert games(target) == {"one", "two"}
 
 
-def test_other_files_are_stored_as_before(receiver, tmp_path):
-    assert send(receiver, b"new", "data/training/a.npz")[0] == 200
-    assert (tmp_path / "data" / "training" / "a.npz").read_bytes() == b"new"
+@pytest.mark.parametrize("name", ["data/training/a.npz", "data/games/a.db.json", "data/games/.a.json"])
+def test_other_files_are_stored_as_before(receiver, tmp_path, name):
+    assert send(receiver, b"new", name)[0] == 200
+    assert (tmp_path / name).read_bytes() == b"new"
 
 
 def test_a_large_file_is_confirmed_only_if_it_is_here(receiver, tmp_path):

@@ -275,6 +275,18 @@ def quote_remote_path(path: str) -> str:
     return shlex.quote(path)
 
 
+def is_helper_name(name: str) -> bool:
+    """Check whether a file name belongs to SQLite or to a replacement here, so that no sender may choose it.
+
+    These are x.db-wal and the like, and .x.db-checked, .x.db-lock and .x.db.<digest>.push. Some disks ignore
+    upper and lower case, so x.DB may be x.db there, but wouldn't be compared as a database.
+    """
+    lower = name.lower()
+    return not name.endswith(".db") and (
+        lower.endswith((".db", *(f".db{suffix}" for suffix in SIDE_FILES))) or (name.startswith(".") and ".db" in lower)
+    )
+
+
 def has_side_files(path: Path) -> bool:
     """Check whether a local database has side files, so that x.db alone is not all of it."""
     return any(Path(f"{path}{suffix}").exists() for suffix in SIDE_FILES)
