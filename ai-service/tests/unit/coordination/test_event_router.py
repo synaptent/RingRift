@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -21,6 +22,7 @@ import pytest
 
 from app.coordination.event_queue_reading import hold_waiting_events
 from app.coordination.event_router import (
+    DataEventType,
     EventSource,
     RouterEvent,
     UnifiedEventRouter,
