@@ -158,7 +158,14 @@ def test_no_games_without_a_trained_network(network, tmp_path, monkeypatch):
     assert not output.exists()
 
 
-def test_the_run_ends_when_a_search_does_not_return(tmp_path, monkeypatch):
+def test_the_player_never_gets_random_weights(monkeypatch):
+    """The network class would record a file that doesn't fit as loaded, so it must refuse it itself."""
+    monkeypatch.setattr("app.ai.gumbel_mcts_ai.GumbelMCTSAI", lambda player, ai_config, board: ai_config)
+    config = program.GumbelSelfplayConfig(allow_fresh_weights=True)
+    assert program.create_gumbel_ai(1, BoardType.SQUARE8, config).allow_fresh_weights is False
+
+
+def test_the_run_makes_no_more_games_when_a_search_does_not_return(tmp_path, monkeypatch):
     """The search goes on in its thread and would change the player during the next game."""
     release = threading.Event()
 

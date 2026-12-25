@@ -184,7 +184,7 @@ class GumbelSelfplayConfig:
     nn_model_id: str = ""  # Empty = use default for board
     opponent_type: str = "selfplay"
     use_gpu: bool = True
-    allow_fresh_weights: bool = False  # Allow random weights if no checkpoint
+    allow_fresh_weights: bool = False  # Accepted, but no games are made with random weights
     # GPU tree provides 10-20x speedup for MCTS search
     use_gpu_tree: bool = True  # RR-GPU-TREE-001: defensive validation added
     # Architecture version for model selection (v2, v4, v5, v5-heavy, etc.)
@@ -300,7 +300,9 @@ def create_gumbel_ai(
         think_time_ms=config.think_time_ms if config.think_time_ms > 0 else None,
         use_neural_net=True,
         gumbel_simulation_budget=config.simulation_budget,
-        allow_fresh_weights=config.allow_fresh_weights,
+        # Whatever was asked for: with True, a file that doesn't fit is replaced by random weights
+        # but still recorded as loaded, and the games would be stored as games of that network.
+        allow_fresh_weights=False,
         use_gpu_tree=config.use_gpu_tree,  # 170x speedup with GPU tensor tree
     )
 
@@ -809,7 +811,7 @@ def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
         ai_players[player] = create_gumbel_ai(player, board_type_enum, config)
         network = getattr(ai_players[player], "neural_net", None)
         if getattr(network, "loaded_checkpoint_path", None) is None:
-            # With --allow-fresh-weights the search would go on with random weights, or with the
+            # A second guard: the search would go on with random weights, or with the
             # hand-written score alone, and its games would be stored as games of the network.
             raise RuntimeError(
                 f"No trained network for player {player} on {config.board_type} with "
@@ -856,7 +858,7 @@ def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
 
             if result.stopped == "search_time_limit":
                 # That search still runs and would change the player during the next game
-                logger.error(f"Run ended after game {game_idx}, because a search didn't return")
+                logger.error(f"No more games after game {game_idx}, because a search didn't return")
                 break
 
             if (game_idx + 1) % 10 == 0:
@@ -1026,7 +1028,7 @@ def main():
     parser.add_argument(
         "--allow-fresh-weights",
         action="store_true",
-        help="Allow random/fresh weights if no trained model checkpoint exists",
+        help="Accepted for the programs that pass it. No games are made without a trained network",
     )
     parser.add_argument(
         "--use-gpu-tree",
