@@ -52,19 +52,11 @@ logger = logging.getLogger(__name__)
 # Nodes with disable_gpu_tree: true in distributed_hosts.yaml will use --no-gpu-tree
 # Other nodes (GH200, H100, etc.) will use GPU tree for 170x speedup
 # Jan 17, 2026: Added diverse harnesses for NN/NNUE training variety
+# Only names that the job manager starts (app.config.queue_engine_modes)
 AVAILABLE_ENGINES: list[str] = [
-    # Basic engines
-    "heuristic-only",   # Fast baseline, no GPU required
-    "policy-only",      # Neural policy network only (no search)
+    "heuristic-only",   # Hand-written evaluation, no GPU required
     "mixed",            # Mixed opponent pool for variety
-    # Search-based engines (high quality)
     "gumbel-mcts",      # Full Gumbel MCTS search (highest quality, GPU-accelerated)
-    "nnue-guided",      # NNUE evaluation with search (fast + strong)
-    "descent-only",     # Gradient descent on position (fast)
-    "brs",              # Best Response Search (good for multiplayer)
-    # Multiplayer-specific engines
-    "maxn",             # MaxN search for multiplayer (3-4 player)
-    "paranoid",         # Paranoid minimax (assumes all opponents cooperate against us)
 ]
 
 # Legacy list including all engines (for reference)
