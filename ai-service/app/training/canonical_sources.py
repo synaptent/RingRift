@@ -14,6 +14,8 @@ import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
+from app.utils.sqlite_utils import open_readonly_sqlite
+
 logger = logging.getLogger(__name__)
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[2]
@@ -117,7 +119,7 @@ def check_database_parity_status(db_path: Path) -> tuple[bool, str]:
         (passed, reason) tuple
     """
     try:
-        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        conn = open_readonly_sqlite(db_path)
         cursor = conn.cursor()
 
         # Check if parity_status column exists
@@ -225,7 +227,7 @@ def validate_canonical_sources(
             continue
         try:
             from contextlib import closing
-            with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            with closing(open_readonly_sqlite(db_path)) as db:
                 if db.execute("SELECT COUNT(*) FROM games").fetchone()[0] != count:
                     problems.append(f"Database '{db_name}' was only partially checked")
                     continue
