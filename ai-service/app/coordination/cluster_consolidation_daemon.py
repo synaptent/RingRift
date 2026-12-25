@@ -68,6 +68,7 @@ from app.coordination.contracts import CoordinatorStatus
 from app.coordination.event_utils import make_config_key
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.config.thresholds import SQLITE_TIMEOUT, SQLITE_MERGE_TIMEOUT
+from app.utils.file_names import databases_below
 from app.utils.sqlite_utils import connect_safe
 
 logger = logging.getLogger(__name__)
@@ -587,19 +588,33 @@ class ClusterConsolidationDaemon(HandlerBase):
         remote_path: str,
         local_path: Path,
     ) -> bool:
-        """Rsync a database file from a remote host.
-
-        Args:
-            host: Remote host
-            user: SSH username
-            remote_path: Path on remote host
-            local_path: Local destination path
+        """Copy a database from a remote host. If it lacks games of the earlier copy, both stay.
 
         Returns:
             True if successful
         """
-        local_path.parent.mkdir(parents=True, exist_ok=True)
+        from app.coordination.database_downloads import INSTALL_ERRORS, install_download
 
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=local_path.parent, prefix=f".{local_path.name}.") as temporary:
+            copy = Path(temporary, local_path.name)
+            if not await self._download_database(host, user, remote_path, copy):
+                return False
+            try:
+                await install_download(copy, local_path)
+            except INSTALL_ERRORS as e:
+                logger.error(f"[ClusterConsolidation] Kept {local_path}, the copy from {host} isn't stored: {e}")
+                return False
+        return True
+
+    async def _download_database(
+        self,
+        host: str,
+        user: str,
+        remote_path: str,
+        local_path: Path,
+    ) -> bool:
+        """Copy a database file from a remote host. Returns whether it is complete."""
         # Feb 2026: Memory-aware transfer - try aria2/HTTP if memory is high
         try:
             from app.coordination.rsync_command_builder import should_use_rsync, aria2_pull_file
@@ -676,7 +691,7 @@ class ClusterConsolidationDaemon(HandlerBase):
         stats = {"merged": 0, "duplicate": 0, "left_out": 0, "waiting": 0, "files_with_errors": set(), "errors": []}
 
         # Find all synced databases
-        synced_dbs = list(self._daemon_config.synced_dir.glob("*.db"))
+        synced_dbs = databases_below(self._daemon_config.synced_dir)
         if not synced_dbs:
             return stats
         random.shuffle(synced_dbs)  # So that a file that takes up the time of a round isn't always first

@@ -350,7 +350,7 @@ def rsync_file(
     try:
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
-        rsync_args = ["rsync", "-az", "--partial", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-links", f"--timeout={timeout}"]
 
         # Build SSH command using centralized helper
         ssh_cmd = build_ssh_command_for_rsync(host)
@@ -395,7 +395,7 @@ async def rsync_file_async(
     try:
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
-        rsync_args = ["rsync", "-az", "--partial", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-links", f"--timeout={timeout}"]
 
         # Build SSH command using centralized helper
         ssh_cmd = build_ssh_command_for_rsync(host)
@@ -457,7 +457,7 @@ def rsync_directory(
     try:
         local_dir.mkdir(parents=True, exist_ok=True)
 
-        rsync_args = ["rsync", "-az", "--partial", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-unsafe-links", f"--timeout={timeout}"]
 
         if delete:
             rsync_args.append("--delete")
@@ -524,7 +524,7 @@ async def rsync_directory_async(
     try:
         local_dir.mkdir(parents=True, exist_ok=True)
 
-        rsync_args = ["rsync", "-az", "--partial", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-unsafe-links", f"--timeout={timeout}"]
 
         if delete:
             rsync_args.append("--delete")
@@ -598,7 +598,7 @@ def rsync_push_file(
             logger.warning(f"Local file not found: {local_path}")
             return False
 
-        rsync_args = ["rsync", "-az", "--partial", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-links", f"--timeout={timeout}"]
 
         # Build SSH command using centralized helper
         ssh_cmd = build_ssh_command_for_rsync(host)
@@ -645,7 +645,7 @@ async def rsync_push_file_async(
             logger.warning(f"Local file not found: {local_path}")
             return False
 
-        rsync_args = ["rsync", "-az", "--partial", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-links", f"--timeout={timeout}"]
 
         # Build SSH command using centralized helper
         ssh_cmd = build_ssh_command_for_rsync(host)
@@ -737,7 +737,7 @@ def rsync_file_verified(
                 )
 
         # 3. Run rsync with --checksum flag
-        rsync_args = ["rsync", "-az", "--partial", "--checksum", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-links", "--checksum", f"--timeout={timeout}"]
 
         ssh_cmd = build_ssh_command_for_rsync(host)
         rsync_args.extend(["-e", ssh_cmd])
@@ -854,7 +854,7 @@ async def rsync_file_verified_async(
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
         # 3. Run rsync with --checksum flag
-        rsync_args = ["rsync", "-az", "--partial", "--checksum", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-links", "--checksum", f"--timeout={timeout}"]
 
         ssh_cmd = build_ssh_command_for_rsync(host)
         rsync_args.extend(["-e", ssh_cmd])
@@ -975,7 +975,7 @@ def rsync_push_file_verified(
         result.bytes_transferred = local_path.stat().st_size
 
         # 2. Run rsync with --checksum flag
-        rsync_args = ["rsync", "-az", "--partial", "--checksum", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-links", "--checksum", f"--timeout={timeout}"]
 
         ssh_cmd = build_ssh_command_for_rsync(host)
         rsync_args.extend(["-e", ssh_cmd])
@@ -1076,7 +1076,7 @@ async def rsync_push_file_verified_async(
         result.bytes_transferred = local_path.stat().st_size
 
         # 2. Run rsync with --checksum flag
-        rsync_args = ["rsync", "-az", "--partial", "--checksum", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-links", "--checksum", f"--timeout={timeout}"]
 
         ssh_cmd = build_ssh_command_for_rsync(host)
         rsync_args.extend(["-e", ssh_cmd])
@@ -1183,7 +1183,7 @@ def rsync_directory_verified(
         # Snapshot files before sync (detects both new and modified files)
         files_before = _snapshot_dir_files(local_dir)
 
-        rsync_args = ["rsync", "-az", "--partial", "--checksum", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-unsafe-links", "--checksum", f"--timeout={timeout}"]
 
         if delete:
             rsync_args.append("--delete")
@@ -1277,7 +1277,7 @@ async def rsync_directory_verified_async(
         # Snapshot files before sync (detects both new and modified files)
         files_before = _snapshot_dir_files(local_dir)
 
-        rsync_args = ["rsync", "-az", "--partial", "--checksum", f"--timeout={timeout}"]
+        rsync_args = ["rsync", "-az", "--partial", "--copy-unsafe-links", "--checksum", f"--timeout={timeout}"]
 
         if delete:
             rsync_args.append("--delete")

@@ -29,6 +29,7 @@ import fnmatch
 import logging
 import math
 import shutil
+import tempfile
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -1223,11 +1224,14 @@ class Aria2Transport:
         max_age_hours: float = 168,  # 1 week
         dry_run: bool = False,
     ) -> SyncResult:
-        """Sync game databases from multiple sources.
+        """Copy the game databases of each source into a folder of its own.
+
+        Files with the same name on two computers are different databases, so they are never
+        mixed. If a newer copy lacks games of the earlier one from that source, both stay.
 
         Args:
             source_urls: List of data server URLs
-            local_dir: Local directory to sync to
+            local_dir: Local directory to sync to, with one folder for each source
             max_age_hours: Only sync files newer than this
             dry_run: If True, just report what would be synced
 
@@ -1246,55 +1250,83 @@ class Aria2Transport:
                 duration_seconds=time.time() - start_time,
             )
 
+        # Here, as app.coordination imports this package
+        from app.coordination.backup_databases import SECOND_FOLDER
+        from app.coordination.database_downloads import INSTALL_ERRORS, address_folder, install_download
+
         # Filter to games category and by age
         cutoff_time = time.time() - (max_age_hours * 3600)
-        games_to_sync: dict[str, list[str]] = {}
-        game_checksums: dict[str, str] = {}
-
         category_dir = self._resolve_category_dir(local_dir, "games")
+        games_to_sync: list[tuple[Path, dict[str, FileInfo]]] = []
 
         for inventory in inventories:
+            address = urlsplit(inventory.url)
+            source_dir = category_dir / address_folder(address.hostname or "", address.port)
+            files = {}
             for file_info in inventory.files.values():
-                if file_info.category != "games":
+                if file_info.category != "games" or not file_info.name.endswith(".db"):
                     continue
-                if file_info.mtime < cutoff_time:
+                if file_info.mtime < cutoff_time or not _is_safe_filename(file_info.name):
                     continue
 
-                # Check if we already have this file
-                local_path = category_dir / file_info.name
-                if local_path.exists():
-                    local_mtime = local_path.stat().st_mtime
-                    if local_mtime >= file_info.mtime:
-                        continue
+                # Check if we already have this file, or a copy that couldn't replace the earlier one
+                copies = (source_dir / file_info.name, source_dir / SECOND_FOLDER / file_info.name)
+                if any(copy.exists() and copy.stat().st_mtime >= file_info.mtime for copy in copies):
+                    continue
+                files[file_info.name] = file_info
+            if files:
+                games_to_sync.append((source_dir, files))
 
-                bucket = games_to_sync.setdefault(file_info.name, [])
-                for src in file_info.sources:
-                    if src not in bucket:
-                        bucket.append(src)
-                if file_info.checksum and file_info.name not in game_checksums:
-                    game_checksums[file_info.name] = file_info.checksum
-
-        if not games_to_sync:
+        found = sum(len(files) for _, files in games_to_sync)
+        if not found:
             return SyncResult(
                 success=True,
                 duration_seconds=time.time() - start_time,
             )
 
-        logger.info(f"Found {len(games_to_sync)} game files to sync")
+        logger.info(f"Found {found} game files to sync")
 
         if dry_run:
             return SyncResult(
                 success=True,
                 files_synced=0,
-                files_failed=len(games_to_sync),  # Reported as "would sync"
+                files_failed=found,  # Reported as "would sync"
                 duration_seconds=time.time() - start_time,
             )
 
-        return await self.download_batch(
-            games_to_sync,
-            category_dir,
-            None,
-            expected_checksums=game_checksums or None,
+        synced = size = 0
+        errors: list[str] = []
+        for source_dir, files in games_to_sync:
+            source_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=source_dir, prefix=".download.") as temporary:
+                result = await self.download_batch(
+                    {name: file_info.sources for name, file_info in files.items()},
+                    Path(temporary),
+                    None,
+                    expected_checksums={name: info.checksum for name, info in files.items() if info.checksum} or None,
+                )
+                errors.extend(result.errors)
+                for name in files:
+                    copy = Path(temporary, name)
+                    if not copy.is_file() or Path(f"{copy}.aria2").exists():  # Not or only partly there
+                        continue
+                    copy_size = copy.stat().st_size
+                    try:
+                        await install_download(copy, source_dir / name)
+                    except INSTALL_ERRORS as e:
+                        logger.error(f"Kept {source_dir / name}, the new copy isn't stored: {e}")
+                        errors.append(f"Not stored: {name}: {e}")
+                        continue
+                    synced += 1
+                    size += copy_size
+
+        return SyncResult(
+            success=synced == found,
+            files_synced=synced,
+            files_failed=found - synced,
+            bytes_transferred=size,
+            duration_seconds=time.time() - start_time,
+            errors=errors,
         )
 
     async def sync_models(

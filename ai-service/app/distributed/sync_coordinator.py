@@ -292,6 +292,7 @@ class SyncCoordinator:
         # Transport instances (lazily initialized)
         self._aria2: Aria2Transport | None = None
         self._p2p: P2PSyncClient | None = None
+        self._database_copies = None  # Remembers what is unchanged, see _pull_databases
         self._gossip: GossipSyncDaemon | None = None
         self._ssh: SSHClient | None = None
 
@@ -530,14 +531,81 @@ class SyncCoordinator:
 
         return files_synced, bytes_transferred, errors
 
+    async def _pull_databases(self, target_dir: Path) -> tuple[int, list[str], bool]:
+        """Copy the game databases of up to three hosts over ssh, each host's into a folder of its own.
+
+        All hosts use the same database names, so a copy never goes directly into data/games.
+        If a newer copy lacks games of the earlier one, both stay.
+
+        Returns:
+            How many databases are new or changed, the errors, and whether any host was asked
+        """
+        # Here, as app.coordination imports this package
+        from app.config.coordination_defaults import build_ssh_options
+        from app.coordination.backup_databases import DatabaseBackups
+        from app.distributed.hosts import load_remote_hosts
+        from app.utils.file_names import SAFE_FILE_NAME
+        from app.utils.resource_guard import check_memory
+
+        if not check_memory(required_gb=4.0, log_warning=True):
+            return 0, ["insufficient memory for rsync"], False
+        try:
+            hosts = list(load_remote_hosts().values())
+        except (OSError, ValueError, KeyError) as e:
+            return 0, [f"failed to load hosts config: {e}"], False
+
+        if self._database_copies is None:
+            self._database_copies = DatabaseBackups()
+        circuit_breaker: NodeCircuitBreaker | None = None
+        if HAS_CIRCUIT_BREAKER and get_node_circuit_breaker:
+            circuit_breaker = get_node_circuit_breaker("sync")
+
+        hostname = socket.gethostname().lower()
+        copied = 0
+        asked = False
+        errors: list[str] = []
+        for host in hosts[:3]:
+            if host.name.lower() == hostname or self._provider.should_skip_rsync_to(host.name):
+                continue
+            if not SAFE_FILE_NAME.fullmatch(host.name):
+                errors.append(f"unsafe host name: {host.name!r}")
+                continue
+            if circuit_breaker and not circuit_breaker.can_check(host.name):
+                errors.append(f"skipped {host.name}: circuit open")
+                continue
+
+            asked = True
+            new, failed = await self._database_copies.pull(
+                host.ssh_target,
+                f"{host.work_directory}/data/games",
+                target_dir / host.name,
+                build_ssh_options(key_path=host.ssh_key_path, port=host.ssh_port),
+                bandwidth_kbps=0,
+                timeout=int(self._config.ssh_timeout),
+            )
+            copied += new
+            if failed:
+                errors.append(f"{failed} database copies from {host.name} failed")
+            if circuit_breaker:
+                if failed:
+                    circuit_breaker.record_failure(host.name)
+                else:
+                    circuit_breaker.record_success(host.name)
+
+        return copied, errors, asked
+
     async def _sync_with_p2p(
         self,
         local_dir: Path,
         pattern: str,
+        folder_per_host: bool = False,
     ) -> tuple[int, int, list[str]]:
         p2p = self._init_p2p()
         if not p2p:
             return 0, 0, ["p2p not available"]
+
+        # Here, as app.coordination imports this package
+        from app.coordination.database_downloads import address_folder
 
         try:
             from app.distributed.hosts import load_remote_hosts
@@ -583,7 +651,7 @@ class SyncCoordinator:
                     peer_host=peer_host,
                     peer_port=p2p_port,
                     pattern=pattern,
-                    local_dir=local_dir,
+                    local_dir=local_dir / address_folder(peer_host, p2p_port) if folder_per_host else local_dir,
                 )
                 if result.success:
                     files_synced += result.files_synced
@@ -1263,7 +1331,9 @@ class SyncCoordinator:
         sources: list[str] | None = None,
         board_types: list[str] | None = None,
     ) -> SyncStats:
-        """Sync selfplay game databases from cluster sources.
+        """Copy the game databases of other computers into data/games/synced, a folder for each.
+
+        They never go directly into data/games.
 
         Args:
             sources: Specific sources to sync from (auto-discovers if None)
@@ -1274,7 +1344,7 @@ class SyncCoordinator:
         """
         start_time = time.time()
         stats = SyncStats(category="games")
-        local_games_dir = self._resolve_games_dir()
+        synced_dir = self._resolve_games_dir() / "synced"
 
         # Skip if we have shared storage
         if self._provider.has_shared_storage:
@@ -1299,7 +1369,7 @@ class SyncCoordinator:
                     try:
                         result = await aria2.sync_games(
                             sources,
-                            local_games_dir,
+                            synced_dir,
                         )
                         # Dec 28, 2025: Accumulate files across transports
                         stats.files_synced += result.files_synced
@@ -1342,27 +1412,21 @@ class SyncCoordinator:
                         )
 
             if transport == "ssh" and self._config.enable_ssh:
-                include_patterns = ["*.db"]
-                files, bytes_sent, errors = await self._sync_with_rsync(
-                    local_games_dir,
-                    "data/games",
-                    include_patterns,
-                )
+                files, errors, asked = await self._pull_databases(synced_dir)
                 # Dec 28, 2025: Accumulate files across transports
                 stats.files_synced += files
-                stats.bytes_transferred += bytes_sent
                 stats.errors.extend(errors)
                 record_sync_coordinator_op(
                     "games",
                     "ssh",
                     files,
-                    bytes_sent,
+                    0,  # Not measured
                     time.time() - start_time,
                     success=len(errors) == 0,
                     error_type="rsync_error" if errors else None,
                 )
-                # Dec 28, 2025: Only return on complete success
-                if files > 0 and not errors:
+                # Dec 28, 2025: Only return on complete success, also if nothing has changed
+                if asked and not errors:
                     stats.transport_used = "ssh"
                     stats.duration_seconds = time.time() - start_time
                     return stats
@@ -1373,8 +1437,9 @@ class SyncCoordinator:
 
             if transport == "p2p" and self._config.enable_p2p:
                 files, bytes_sent, errors = await self._sync_with_p2p(
-                    local_games_dir,
+                    synced_dir,
                     "data/games/*.db",
+                    folder_per_host=True,
                 )
                 # Dec 28, 2025: Accumulate files across transports
                 stats.files_synced += files
@@ -1519,7 +1584,7 @@ class SyncCoordinator:
                     # Use aria2 for priority sync
                     result = await aria2.sync_games(
                         host_sources,
-                        self._resolve_games_dir(),
+                        self._resolve_games_dir() / "synced",
                         # Note: aria2 sync doesn't support game_id filtering yet
                         # This syncs all games from the source, but we track which ones
                         # were high-quality for metrics

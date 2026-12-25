@@ -619,12 +619,7 @@ class TestSyncHostSSH:
         host = sample_hosts[0]
         local_dir = temp_dir / "sync"
 
-        # Mock subprocess
-        mock_process = AsyncMock()
-        mock_process.returncode = 0
-        mock_process.communicate = AsyncMock(return_value=(b"", b""))
-
-        with patch("asyncio.create_subprocess_shell", return_value=mock_process):
+        with patch("app.coordination.backup_databases.DatabaseBackups.pull", AsyncMock(return_value=(1, 0))):
             # Create a fake DB file to count
             local_dir.mkdir(parents=True, exist_ok=True)
             db_path = local_dir / "test.db"
@@ -653,16 +648,11 @@ class TestSyncHostSSH:
         host = sample_hosts[0]
         local_dir = temp_dir / "sync"
 
-        # Mock subprocess failure
-        mock_process = AsyncMock()
-        mock_process.returncode = 1
-        mock_process.communicate = AsyncMock(return_value=(b"", b"Connection refused"))
-
-        with patch("asyncio.create_subprocess_shell", return_value=mock_process):
+        with patch("app.coordination.backup_databases.DatabaseBackups.pull", AsyncMock(return_value=(0, 1))):
             games, error = await service._sync_host_ssh(host, local_dir)
 
         assert games == 0
-        assert "Connection refused" in error
+        assert "1 copies failed" in error
 
     @pytest.mark.asyncio
     async def test_sync_host_ssh_timeout(self, sample_config, sample_hosts, mock_manifest, temp_dir):
@@ -679,7 +669,9 @@ class TestSyncHostSSH:
         local_dir = temp_dir / "sync"
 
         # Mock timeout
-        with patch("asyncio.create_subprocess_shell", side_effect=asyncio.TimeoutError()):
+        with patch(
+            "app.coordination.backup_databases.DatabaseBackups.pull", AsyncMock(side_effect=asyncio.TimeoutError())
+        ):
             games, error = await service._sync_host_ssh(host, local_dir)
 
         assert games == 0

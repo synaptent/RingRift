@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from app.distributed.unified_manifest import GameQualityMetadata
+from app.utils.file_names import databases_below
 
 logger = logging.getLogger(__name__)
 
@@ -264,11 +265,11 @@ def extract_quality_from_synced_db(
         logger.warning(f"Sync directory not found: {local_dir}")
         return results
 
-    for db_file in local_dir.glob("*.db"):
+    for db_file in databases_below(local_dir):
         try:
             qualities = extract_batch_quality(db_file, None, elo_lookup, config)
             if qualities:
-                results[db_file.name] = qualities
+                results[str(db_file.relative_to(local_dir))] = qualities
                 logger.debug(f"Extracted quality for {len(qualities)} games from {db_file.name}")
         except Exception as e:
             logger.warning(f"Failed to extract quality from {db_file.name}: {e}")

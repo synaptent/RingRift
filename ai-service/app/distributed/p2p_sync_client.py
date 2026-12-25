@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 # December 2025: Centralized port constants
 from app.config.ports import P2P_DEFAULT_PORT
 from app.config.cluster_auth import cluster_auth_headers
+from app.utils.file_names import databases_below
 
 # Import circuit breaker for fault tolerance
 try:
@@ -187,6 +188,11 @@ class P2PSyncClient:
                 logger.debug(f"Circuit breaker open for {peer_host}, skipping download")
                 return False, 0, ""
 
+        if local_path.name.lower().endswith((".db-wal", ".db-shm", ".db-journal")):
+            # It would be applied to whatever database is here
+            logger.error(f"Not downloading {remote_path}: a side file doesn't belong to the local database")
+            return False, 0, ""
+
         try:
             session = await self._get_session()
             url = f"http://{peer_host}:{peer_port}/sync/file"
@@ -227,7 +233,18 @@ class P2PSyncClient:
                     return False, 0, ""
 
                 # Move to final location
-                temp_path.rename(local_path)
+                if local_path.suffix.lower() == ".db":
+                    # Here, as app.coordination imports this package
+                    from app.coordination.database_downloads import INSTALL_ERRORS, install_download
+
+                    try:
+                        await install_download(temp_path, local_path)
+                    except INSTALL_ERRORS as e:
+                        logger.error(f"Kept {local_path}, {remote_path} from {peer_host} isn't stored: {e}")
+                        temp_path.unlink(missing_ok=True)
+                        return False, 0, ""
+                else:
+                    temp_path.rename(local_path)
                 # Record success
                 if HAS_CIRCUIT_BREAKER:
                     get_operation_breaker("p2p").record_success(peer_host)
@@ -402,6 +419,7 @@ class P2PFallbackSync:
     ):
         self.p2p_port = p2p_port
         self.client = P2PSyncClient(P2PSyncConfig(connect_timeout=connect_timeout))
+        self._database_copies = None  # Remembers what is unchanged, see sync_with_fallback
 
         # Track which hosts support P2P
         self._p2p_capable_hosts: dict[str, bool] = {}
@@ -428,7 +446,7 @@ class P2PFallbackSync:
         Called via asyncio.to_thread() to avoid blocking the event loop.
         """
         games = 0
-        for db_file in local_dir.glob("*.db"):
+        for db_file in databases_below(local_dir):
             try:
                 conn = sqlite3.connect(db_file)
                 cursor = conn.cursor()
@@ -452,34 +470,30 @@ class P2PFallbackSync:
     ) -> tuple[bool, int, str]:
         """Sync from host with SSH as primary and P2P HTTP as fallback.
 
+        If a newer copy of a database lacks games of the earlier one, both stay.
+
         Returns (success, games_synced, method_used).
         """
+        # Here, as app.coordination imports this package
+        from app.coordination.backup_databases import DatabaseBackups
+
+        if self._database_copies is None:
+            self._database_copies = DatabaseBackups()
+
         # Try SSH/rsync first
         try:
-            ssh_args = f"-o ConnectTimeout={ssh_timeout}"
+            ssh = f"ssh -o ConnectTimeout={ssh_timeout}"
             if ssh_port != 22:
-                ssh_args += f" -p {ssh_port}"
+                ssh += f" -p {ssh_port}"
 
-            # Dec 2025: Include WAL files (.db-wal, .db-shm) to prevent data loss
-            # Apr 2026: --no-whole-file prevents rsync from buffering entire
-            # multi-GB DB files in memory (was causing 15GB+ RSS on coordinator)
-            rsync_cmd = (
-                f'rsync -avz --checksum --no-whole-file '
-                f'--include="*.db" --include="*.db-wal" --include="*.db-shm" --exclude="*" '
-                f'-e "ssh {ssh_args}" {ssh_user}@{ssh_host}:{remote_db_path}/ {local_dir}/'
-            )
-
-            process = await asyncio.create_subprocess_shell(
-                rsync_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _stdout, _stderr = await asyncio.wait_for(
-                process.communicate(),
+            _copied, failed = await asyncio.wait_for(
+                self._database_copies.pull(
+                    f"{ssh_user}@{ssh_host}", remote_db_path, local_dir, ssh, bandwidth_kbps=0, timeout=rsync_timeout
+                ),
                 timeout=rsync_timeout,
             )
 
-            if process.returncode == 0:
+            if not failed:
                 # Count synced games (run blocking SQLite in thread)
                 games = await asyncio.to_thread(self._count_games_in_dir, local_dir)
                 return True, games, "ssh"

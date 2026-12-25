@@ -89,6 +89,7 @@ warnings.warn(
 logger = logging.getLogger(__name__)
 
 # Use centralized path constants
+from app.utils.file_names import databases_below
 from app.utils.paths import AI_SERVICE_ROOT
 
 # Use centralized port constants
@@ -782,6 +783,7 @@ class UnifiedDataSyncService:
         # Initialize sub-components
         self._manifest_replicator: ManifestReplicator | None = None
         self._p2p_fallback: P2PFallbackSync | None = None
+        self._database_copies = None  # Remembers what is unchanged, see _pull_databases
         self._content_deduplicator: ContentDeduplicator | None = None
         self._ingestion_wal: IngestionWAL | None = None
         self._gossip_daemon: GossipSyncDaemon | None = None
@@ -983,7 +985,7 @@ class UnifiedDataSyncService:
         ssh_args = self._build_ssh_args(host)
         # Handle pattern with subdirectories
         base_path = host.remote_db_path.rstrip("/")
-        cmd = f'ssh {ssh_args} {host.ssh_user}@{host.ssh_host} "find {base_path} -name \'*.db\' -type f 2>/dev/null"'
+        cmd = f'ssh {ssh_args} {host.ssh_user}@{host.ssh_host} "find {base_path} -name \'*.db\' ! -type d 2>/dev/null"'
 
         try:
             process = await asyncio.create_subprocess_shell(
@@ -1001,62 +1003,26 @@ class UnifiedDataSyncService:
             logger.debug(f"{host.name}: Failed to list remote DBs: {e}")
             return []
 
-    async def _sync_db_file(self, host: HostConfig, remote_db: str, local_dir: Path) -> Path | None:
-        """Sync a single database file from remote host.
+    async def _pull_databases(self, host: HostConfig, folder: str, local_dir: Path, bandwidth_kbps: int = 0) -> int:
+        """Copy the databases in a folder of a host, unless they are unchanged. Returns how many failed.
 
-        Args:
-            host: Host configuration
-            remote_db: Full path to remote database
-            local_dir: Local directory to sync to
-
-        Returns:
-            Path to local copy, or None if failed
+        If a newer copy of a database lacks games of the earlier one, both stay.
         """
-        ssh_args = self._build_ssh_args(host)
-        local_dir.mkdir(parents=True, exist_ok=True)
+        # Here, as app.coordination imports this package
+        from app.coordination.backup_databases import DatabaseBackups
 
-        # Create subdirectory structure if needed
-        db_name = Path(remote_db).name
-        local_path = local_dir / db_name
-
-        # Dec 2025: Include WAL files (.db-wal, .db-shm) to prevent data loss
-        # WAL files contain uncommitted transactions that would be lost otherwise
-        remote_dir = str(Path(remote_db).parent) + "/"
-
-        # Rsync with bandwidth limit and WAL file inclusion
-        bwlimit = self.config.rsync_bandwidth_limit_kbps
-        rsync_cmd = (
-            f'rsync -avz --checksum --bwlimit={bwlimit} '
-            f'--include="{db_name}" --include="{db_name}-wal" --include="{db_name}-shm" --exclude="*" '
-            f'-e "ssh {ssh_args}" {host.ssh_user}@{host.ssh_host}:{remote_dir} {local_dir}/'
+        if self._database_copies is None:
+            self._database_copies = DatabaseBackups()
+        # No limit for all of them together, as each one ends by itself if nothing arrives any more
+        _copied, failed = await self._database_copies.pull(
+            f"{host.ssh_user}@{host.ssh_host}",
+            folder,
+            local_dir,
+            f"ssh {self._build_ssh_args(host)}",
+            bandwidth_kbps=bandwidth_kbps,
+            timeout=self.config.rsync_timeout,
         )
-
-        try:
-            process = await asyncio.create_subprocess_shell(
-                rsync_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.rsync_timeout
-            )
-
-            if process.returncode != 0:
-                # Dec 27, 2025: Promote to WARNING - rsync failures are operational issues
-                logger.warning(f"{host.name}: rsync failed for {db_name}: {stderr.decode()[:100]}")
-                return None
-
-            return local_path
-
-        except asyncio.TimeoutError:
-            # Dec 27, 2025: Promote to WARNING - timeouts indicate network/host issues
-            logger.warning(f"{host.name}: rsync timeout for {db_name}")
-            return None
-        except (OSError, subprocess.SubprocessError) as e:
-            # Dec 27, 2025: Promote to WARNING - rsync errors are operational issues
-            logger.warning(f"{host.name}: rsync error for {db_name}: {e}")
-            return None
+        return failed
 
     async def _merge_into_aggregated(self, source_db: Path, host_name: str) -> int:
         """Merge games from source database into aggregated database.
@@ -1211,6 +1177,8 @@ class UnifiedDataSyncService:
         if not self._is_aggregator_node():
             return 0
 
+        from app.coordination.database_downloads import folder_below  # Here, as app.coordination imports this package
+
         logger.info("Starting cluster aggregation cycle...")
         total_new = 0
         temp_dir = AI_SERVICE_ROOT / "data" / "temp_aggregate"
@@ -1233,18 +1201,27 @@ class UnifiedDataSyncService:
                 host_dir = temp_dir / host.name
                 host_dir.mkdir(parents=True, exist_ok=True)
 
-                for remote_db in remote_dbs:
-                    # Sync the database
-                    local_copy = await self._sync_db_file(host, remote_db, host_dir)
-                    if not local_copy:
+                base = host.remote_db_path.removeprefix("~").strip("/")
+                folders = {remote_db.rpartition("/")[0] for remote_db in remote_dbs}
+                for folder in sorted(folders):
+                    above, _, _sender = folder.rpartition("/")
+                    if above.endswith("/synced") and above.removesuffix("/synced") in folders:
+                        continue  # Comes along with the folder above
+                    # The same folders here, so that two databases with the same name stay apart
+                    try:
+                        target = host_dir / folder_below(f"{folder}/", base)
+                    except OSError as e:
+                        logger.warning(f"{host.name}: Left out a folder: {e}")
                         continue
+                    await self._pull_databases(host, folder, target, self.config.rsync_bandwidth_limit_kbps)
 
+                for local_copy in databases_below(host_dir):
                     # Merge into aggregated DB
                     new_games = await self._merge_into_aggregated(local_copy, host.name)
                     total_new += new_games
 
                     if new_games > 0:
-                        logger.debug(f"{host.name}: Merged {new_games} new games from {Path(remote_db).name}")
+                        logger.debug(f"{host.name}: Merged {new_games} new games from {local_copy.name}")
 
             except Exception as e:
                 logger.warning(f"{host.name}: Aggregation failed: {e}")
@@ -1270,6 +1247,16 @@ class UnifiedDataSyncService:
 
         aggregated_path = AI_SERVICE_ROOT / self.config.aggregator_db
         if not aggregated_path.exists():
+            return 0
+
+        # Here, as app.coordination imports this package
+        from app.coordination.sync_integrity import prepare_database_for_transfer
+        from app.utils.remote_database import push_database
+
+        # Only this file is sent, so it needs the games of its -wal file
+        ready, reason = await asyncio.to_thread(prepare_database_for_transfer, aggregated_path)
+        if not ready:
+            logger.warning(f"{aggregated_path} isn't replicated: {reason}")
             return 0
 
         logger.info("Starting replication to replica nodes...")
@@ -1302,36 +1289,22 @@ class UnifiedDataSyncService:
                     # Try direct hostname
                     ssh_host = host
 
-                # Ensure remote directory exists
                 ssh_args = f"-o ConnectTimeout={self.config.ssh_timeout} -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
                 key_path = os.path.expanduser(ssh_key)
                 if os.path.exists(key_path):
                     ssh_args += f" -i {key_path}"
 
-                remote_dir = str(Path(remote_path).parent)
-                mkdir_cmd = f'ssh {ssh_args} {ssh_user}@{ssh_host} "mkdir -p {remote_dir}"'
-
-                process = await asyncio.create_subprocess_shell(
-                    mkdir_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                await asyncio.wait_for(process.communicate(), timeout=30)
-
-                # Rsync with bandwidth limit
-                rsync_cmd = f'rsync -avz --checksum --bwlimit={bwlimit} -e "ssh {ssh_args}" {aggregated_path} {ssh_user}@{ssh_host}:{remote_path}'
-
-                process = await asyncio.create_subprocess_shell(
-                    rsync_cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                _, stderr = await asyncio.wait_for(
-                    process.communicate(),
-                    timeout=self.config.rsync_timeout
+                # The replica keeps its database if this one lacks games of it
+                returncode, stderr = await push_database(
+                    aggregated_path,
+                    f"{ssh_user}@{ssh_host}",
+                    remote_path,
+                    f"ssh {ssh_args}",
+                    ["-az", f"--bwlimit={bwlimit}"],
+                    self.config.rsync_timeout,
                 )
 
-                if process.returncode == 0:
+                if returncode == 0:
                     logger.info(f"Replicated to {host}:{remote_path}")
                     success_count += 1
                 else:
@@ -1450,13 +1423,13 @@ class UnifiedDataSyncService:
         files_validated = 0
 
         try:
-            for db_file in local_dir.glob("*.db"):
+            for db_file in databases_below(local_dir):
                 try:
                     # Compute file checksum
                     file_checksum = await asyncio.get_running_loop().run_in_executor(
                         None, self._compute_file_checksum, db_file
                     )
-                    checksums[db_file.name] = file_checksum
+                    checksums[str(db_file.relative_to(local_dir))] = file_checksum
 
                     # Verify SQLite integrity
                     conn = sqlite3.connect(db_file)
@@ -1500,36 +1473,18 @@ class UnifiedDataSyncService:
     async def _sync_host_ssh(self, host: HostConfig, local_dir: Path) -> tuple[int, str]:
         """Sync from host using SSH/rsync.
 
+        If a newer copy of a database lacks games of the earlier one, both stay.
+
         Returns (games_synced, error_message).
         """
-        ssh_args = self._build_ssh_args(host)
-        # Dec 2025: Include WAL files (.db-wal, .db-shm) to prevent data loss
-        # Apr 2026: --no-whole-file forces incremental delta mode. Without this,
-        # rsync buffers the entire file in memory for large DB files, causing
-        # 15GB+ RSS on the coordinator (even over a local network).
-        rsync_cmd = (
-            f'rsync -avz --checksum --no-whole-file '
-            f'--include="*.db" --include="*.db-wal" --include="*.db-shm" --exclude="*" '
-            f'-e "ssh {ssh_args}" {host.ssh_user}@{host.ssh_host}:{host.remote_db_path}/ {local_dir}/'
-        )
-
         try:
-            process = await asyncio.create_subprocess_shell(
-                rsync_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.rsync_timeout
-            )
-
-            if process.returncode != 0:
-                return 0, stderr.decode()[:200]
+            failed = await self._pull_databases(host, host.remote_db_path, local_dir)
+            if failed:
+                return 0, f"{failed} copies failed, see the errors above"
 
             # Count games in synced DBs
             total = 0
-            for db_file in local_dir.glob("*.db"):
+            for db_file in databases_below(local_dir):
                 conn = None
                 try:
                     conn = sqlite3.connect(db_file)
@@ -1711,7 +1666,7 @@ class UnifiedDataSyncService:
 
         try:
             # Total timeout budget for all fallbacks (prevent hour-long stalls)
-            # SSH (300s max) + P2P (300s max) + aria2 (300s max) = 15 min max total
+            # SSH has no limit as long as data arrives. If it takes longer, the others are skipped
             total_budget = 900.0  # 15 minutes max for all fallback attempts
             budget_start = time.time()
 

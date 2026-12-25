@@ -55,6 +55,8 @@ sys.path.insert(0, str(ROOT))
 
 from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
 from app.distributed.aria2_transport import (
+    Aria2Config,
+    Aria2Transport,
     aria2_input_entry,
     data_server_headers,
     is_safe_relative_path,
@@ -904,6 +906,11 @@ def plan_sync(
     plan = SyncPlan()
 
     for path, remote_file in remote_files.items():
+        # sync_games copies and compares them
+        if remote_file.name.endswith(".db"):
+            plan.files_to_skip.append(f"{path} (database)")
+            continue
+
         # Category filter
         if categories and remote_file.category not in categories:
             plan.files_to_skip.append(f"{path} (category)")
@@ -986,13 +993,25 @@ def sync_data(
 
 
 def sync_games(source_urls: list[str], max_age_hours: float = 168, dry_run: bool = False):
-    """Sync selfplay game databases."""
-    return sync_data(
-        source_urls,
-        categories=["games"],
-        max_age_hours=max_age_hours,
-        dry_run=dry_run,
-    )
+    """Copy the game databases of each source into its own folder in data/games/synced."""
+    if not check_aria2():
+        logger.error("aria2c not found. Install with: apt install aria2")
+        return 0, 0
+
+    async def sync():
+        transport = Aria2Transport(Aria2Config(enable_bittorrent=False))  # Only downloads from the sources
+        try:
+            return await transport.sync_games(source_urls, ROOT / "data" / "games" / "synced", max_age_hours, dry_run)
+        finally:
+            await transport.close()
+
+    result = asyncio.run(sync())
+    if dry_run:  # Then files_failed is the number of files it would copy
+        logger.info(f"Would download {result.files_failed} databases")
+        return result.files_failed, 0
+    for error in result.errors:
+        logger.error(error)
+    return result.files_synced, result.files_failed
 
 
 def sync_models(source_urls: list[str], dry_run: bool = False):

@@ -20,3 +20,15 @@ def is_pulled_copy(db_path: Path, games_dir: Path) -> bool:
     Any other program would read an unchecked file, or count its games twice.
     """
     return db_path.is_relative_to(games_dir / PULLED_FOLDER)
+
+
+def databases_below(folder: Path) -> list[Path]:
+    """Return the databases in a folder of copies, also those in its subfolders.
+
+    A copy that lacks games of an earlier one is in a subfolder. Hidden folders have unfinished copies.
+    """
+    return sorted(
+        path
+        for path in folder.rglob("*.db")
+        if not any(part.startswith(".") for part in path.relative_to(folder).parts)
+    )

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,7 +40,11 @@ except ImportError:
 if TYPE_CHECKING:
     from aiohttp import web
 
+from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database
+
 logger = logging.getLogger(__name__)
+
+DATABASE_EXTENSIONS = ('.db', '.sqlite', '.sqlite3')
 
 
 class FileDownloadHandler:
@@ -53,7 +59,7 @@ class FileDownloadHandler:
 
     ALLOWED_EXTENSIONS = {
         '.pth', '.pt', '.onnx',  # Model files
-        '.db', '.sqlite', '.sqlite3',  # Database files
+        *DATABASE_EXTENSIONS,
         '.npz', '.npy',  # Training data
         '.json', '.yaml', '.yml',  # Config files
     }
@@ -299,6 +305,8 @@ class FileDownloadHandler:
         - file: The file content
         - path: Destination path (e.g., "models/foo.pth" or "data/foo.db")
 
+        A database never replaces one that has games or moves it lacks.
+
         Returns:
             JSON response with success status and file info
         """
@@ -375,11 +383,23 @@ class FileDownloadHandler:
         # Write file (in thread to avoid blocking)
         def _write_file() -> None:
             full_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(full_path, "wb") as f:
-                f.write(file_content)
+            if ext not in DATABASE_EXTENSIONS:
+                full_path.write_bytes(file_content)
+                return
+            if full_path.suffix != ".db" and full_path.exists():  # Only .db files are compared
+                raise DatabaseReplacementRefusedError(f"{full_path.name} exists")
+            with tempfile.TemporaryDirectory(dir=full_path.parent, prefix=f".{full_path.name}.") as temporary:
+                copy = Path(temporary, full_path.name)
+                copy.write_bytes(file_content)
+                replace_database(copy, full_path)
 
         try:
             await asyncio.to_thread(_write_file)
+        except DatabaseReplacementRefusedError as e:
+            logger.warning(f"Kept {full_path}, uploaded file not stored: {e}")
+            return self._json_response({"error": "Database not replaced", "reason": str(e)}, status=409)
+        except sqlite3.DatabaseError as e:
+            return self._json_response({"error": f"Database is damaged: {e}"}, status=400)
         except (OSError, PermissionError) as e:
             logger.error(f"Failed to write uploaded file {full_path}: {e}")
             return self._json_response(
