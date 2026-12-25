@@ -381,7 +381,13 @@ jobs:
             CRITICAL=$(jq -r '.overall.criticalBreaches' "${{ steps.slo-check.outputs.report_file }}")
             HIGH=$(jq -r '.overall.highBreaches' "${{ steps.slo-check.outputs.report_file }}")
 
+            NOT_MEASURED=$(jq -r '.overall.notMeasuredCount' "${{ steps.slo-check.outputs.report_file }}")
+
             echo "- **SLOs Passed:** ${PASSED}/${TOTAL}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Not Measured:** ${NOT_MEASURED}" >> $GITHUB_STEP_SUMMARY
+            if [ "$(jq -r '.overall.gamePlayed' "${{ steps.slo-check.outputs.report_file }}")" = "false" ]; then
+              echo "- **❌ No game was played, so this trial measured nothing**" >> $GITHUB_STEP_SUMMARY
+            fi
             if [ "$CRITICAL" != "0" ]; then
               echo "- **❌ Critical Breaches:** ${CRITICAL}" >> $GITHUB_STEP_SUMMARY
             fi
@@ -397,7 +403,7 @@ jobs:
             echo "| SLO | Target | Actual | Status | Priority |" >> $GITHUB_STEP_SUMMARY
             echo "|-----|--------|--------|--------|----------|" >> $GITHUB_STEP_SUMMARY
 
-            jq -r '.slos | to_entries[] | "| \(.value.name) | \(.value.target) \(.value.unit) | \(.value.actual) \(.value.unit) | \(if .value.passed then "✅" else "❌" end) | \(.value.priority) |"' "${{ steps.slo-check.outputs.report_file }}" >> $GITHUB_STEP_SUMMARY
+            jq -r '.slos | to_entries[] | "| \(.value.name) | \(.value.target) \(.value.unit) | \(if .value.status == "not_measured" then "not measured" else "\(.value.actual) \(.value.unit)" end) | \({passed: "✅", breached: "❌", not_measured: "➖"}[.value.status]) | \(.value.priority) |"' "${{ steps.slo-check.outputs.report_file }}" >> $GITHUB_STEP_SUMMARY
 
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "</details>" >> $GITHUB_STEP_SUMMARY

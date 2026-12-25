@@ -81,11 +81,20 @@ npx ts-node scripts/slo-gate-check.ts \
 
 ### Gate Statuses
 
-| Status        | Meaning                             | CI Behavior              |
-| ------------- | ----------------------------------- | ------------------------ |
-| `APPROVED`    | All critical + high SLOs passed     | Continues pipeline       |
-| `CONDITIONAL` | Critical passed, some high breached | Requires manual approval |
-| `BLOCKED`     | One or more critical SLOs breached  | Fails pipeline           |
+| Status        | Meaning                                                                                           | CI Behavior                                                                         |
+| ------------- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `APPROVED`    | All critical + high SLOs passed                                                                   | Continues pipeline                                                                  |
+| `CONDITIONAL` | No critical SLO breached, but some high ones breached, or some critical or high ones not measured | Requires manual approval                                                            |
+| `BLOCKED`     | One or more critical SLOs breached, or no game was played                                         | Fails pipeline (a breach only with `fail_on_breach`, a trial without a game always) |
+
+An SLO without data is reported as "not measured". It never counts as passed.
+
+### What the Nightly Check Cannot Measure
+
+The nightly `baseline` test plays with at most two players and starts no AI service, so:
+
+- **Concurrent Games** and **Concurrent Players** are measured, but two players can never reach the targets of 20 games and 60 players. The best possible result is therefore `CONDITIONAL`.
+- **AI Response Time**, **Contract Failures** and **Lifecycle Mismatches** are not measured.
 
 ---
 
@@ -194,7 +203,9 @@ jobs:
     "totalCount": 15,
     "criticalBreaches": 0,
     "highBreaches": 1,
-    "mediumBreaches": 1
+    "mediumBreaches": 1,
+    "notMeasuredCount": 0,
+    "gamePlayed": true
   },
   "decision": {
     "gateStatus": "APPROVED",
@@ -207,6 +218,7 @@ jobs:
       "target": 99.9,
       "actual": 99.95,
       "unit": "percent",
+      "status": "passed",
       "passed": true,
       "priority": "critical",
       "margin": 0.05
@@ -240,7 +252,7 @@ k6 run --out json=results.json tests/load/scenarios/websocket-gameplay.js
 
 **Cause:** Load test scenario doesn't emit error classification counters.
 
-**Fix:** This is informational. The gate will use `http_req_failed` as fallback. Update load test to emit true error counters if needed.
+**Fix:** The gate reports availability and both error rates as not measured, so it cannot approve. k6 writes nothing for a counter that is never touched: let the scenario's `setup()` call `trueErrors.add(0)`.
 
 #### Gate Status "BLOCKED" unexpectedly
 

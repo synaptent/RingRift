@@ -19,9 +19,13 @@
  *   --help                   Show help message
  *
  * Exit Codes:
- *   0 - All critical SLOs passed (gate approved)
- *   1 - One or more critical SLOs breached (gate blocked)
+ *   0 - No critical SLO breached (or --fail-on-breach not given)
+ *   1 - Critical SLO breached with --fail-on-breach, or no game was played
  *   2 - Error (file not found, parse error, etc.)
+ *
+ * An SLO without data is reported as "not measured": it counts neither as
+ * passed nor as breached, and the gate is not approved while a critical or
+ * high-priority SLO is in that state.
  *
  * Examples:
  *   npx ts-node scripts/slo-gate-check.ts --results-file tests/load/results/baseline.json
@@ -44,11 +48,15 @@ interface SLODefinition {
   operator: '<=' | '>=' | '<' | '>' | '=';
 }
 
+type SLOStatus = 'passed' | 'breached' | 'not_measured';
+
 interface SLOResult {
   name: string;
   target: number;
-  actual: number;
+  /** null when the results hold no data for this SLO. */
+  actual: number | null;
   unit: string;
+  status: SLOStatus;
   passed: boolean;
   priority: string;
   note?: string;
@@ -67,6 +75,8 @@ interface GateReport {
     criticalBreaches: number;
     highBreaches: number;
     mediumBreaches: number;
+    notMeasuredCount: number;
+    gamePlayed: boolean;
   };
   decision: {
     gateStatus: 'APPROVED' | 'BLOCKED' | 'CONDITIONAL';
@@ -82,7 +92,7 @@ interface GateReport {
 }
 
 // Default SLO definitions (aligned with tests/load/configs/slo-definitions.json)
-const getSLODefinitions = (env: string): Record<string, SLODefinition> => {
+export const getSLODefinitions = (env: string): Record<string, SLODefinition> => {
   const isProduction = env === 'production';
 
   return {
@@ -251,18 +261,20 @@ interface ExtractedMetrics {
   http_req_failed_rate?: number;
   failed_requests: number;
   total_requests: number;
-  max_vus: number;
   ws_connecting_times: number[];
   move_latencies: number[];
   ai_response_times: number[];
-  contract_failures: number;
-  lifecycle_mismatches: number;
-  stalled_moves: number;
-  concurrent_games_max: number;
-  true_errors_total: number;
   ws_connection_successes: number;
   ws_connection_attempts: number;
-  has_true_errors_metric: boolean;
+  // Undefined until the results report the metric. k6 writes nothing for a
+  // counter that is never touched, so the scenarios report a zero at the start.
+  max_vus?: number;
+  contract_failures?: number;
+  lifecycle_mismatches?: number;
+  stalled_moves?: number;
+  moves_attempted?: number;
+  concurrent_games_max?: number;
+  true_errors_total?: number;
 }
 
 function parseResults(filePath: string): unknown[] {
@@ -293,23 +305,16 @@ function parseResults(filePath: string): unknown[] {
   return results;
 }
 
-function extractMetrics(results: unknown[]): ExtractedMetrics {
+export function extractMetrics(results: unknown[]): ExtractedMetrics {
   const metrics: ExtractedMetrics = {
     latencies: [],
     failed_requests: 0,
     total_requests: 0,
-    max_vus: 0,
     ws_connecting_times: [],
     move_latencies: [],
     ai_response_times: [],
-    contract_failures: 0,
-    lifecycle_mismatches: 0,
-    stalled_moves: 0,
-    concurrent_games_max: 0,
-    true_errors_total: 0,
     ws_connection_successes: 0,
     ws_connection_attempts: 0,
-    has_true_errors_metric: false,
   };
 
   for (const entry of results) {
@@ -332,7 +337,7 @@ function extractMetrics(results: unknown[]): ExtractedMetrics {
           if (value === 1) metrics.failed_requests++;
           break;
         case 'vus':
-          if (value > metrics.max_vus) metrics.max_vus = value;
+          metrics.max_vus = Math.max(metrics.max_vus ?? 0, value);
           break;
         case 'ws_connecting':
           metrics.ws_connecting_times.push(value);
@@ -346,27 +351,29 @@ function extractMetrics(results: unknown[]): ExtractedMetrics {
           metrics.ai_response_times.push(value);
           break;
         case 'contract_failures_total':
-          metrics.contract_failures = Math.max(metrics.contract_failures, value);
+          metrics.contract_failures = (metrics.contract_failures ?? 0) + value;
           break;
         case 'id_lifecycle_mismatches_total':
-          metrics.lifecycle_mismatches = Math.max(metrics.lifecycle_mismatches, value);
+          metrics.lifecycle_mismatches = (metrics.lifecycle_mismatches ?? 0) + value;
           break;
         case 'stalled_moves_total':
         case 'ws_move_stalled_total':
-          metrics.stalled_moves = Math.max(metrics.stalled_moves, value);
+          metrics.stalled_moves = (metrics.stalled_moves ?? 0) + value;
+          break;
+        case 'moves_attempted_total':
+        case 'ws_moves_attempted_total':
+          metrics.moves_attempted = (metrics.moves_attempted ?? 0) + value;
           break;
         case 'true_errors_total':
-          metrics.true_errors_total += value;
-          metrics.has_true_errors_metric = true;
+          metrics.true_errors_total = (metrics.true_errors_total ?? 0) + value;
           break;
         case 'concurrent_active_games':
         case 'concurrent_games':
-          if (value > metrics.concurrent_games_max) {
-            metrics.concurrent_games_max = value;
-          }
+          metrics.concurrent_games_max = Math.max(metrics.concurrent_games_max ?? 0, value);
           break;
-        case 'websocket_connection_success':
-          metrics.ws_connection_successes++;
+        case 'ws_connection_success_rate':
+        case 'websocket_connection_success_rate':
+          if (value === 1) metrics.ws_connection_successes++;
           metrics.ws_connection_attempts++;
           break;
       }
@@ -388,13 +395,12 @@ function extractMetrics(results: unknown[]): ExtractedMetrics {
 
       if (entryMetrics.vus?.values) {
         const v = entryMetrics.vus.values as Record<string, number>;
-        metrics.max_vus = Math.max(metrics.max_vus, v.max || 0);
+        metrics.max_vus = Math.max(metrics.max_vus ?? 0, v.max || 0);
       }
 
-      if (entryMetrics.true_errors_total?.values && metrics.true_errors_total === 0) {
+      if (entryMetrics.true_errors_total?.values && !metrics.true_errors_total) {
         const v = entryMetrics.true_errors_total.values as Record<string, number>;
         metrics.true_errors_total = v.count || 0;
-        metrics.has_true_errors_metric = true;
       }
     }
   }
@@ -402,83 +408,102 @@ function extractMetrics(results: unknown[]): ExtractedMetrics {
   return metrics;
 }
 
-function percentile(arr: number[], p: number): number {
-  if (!arr || arr.length === 0) return 0;
+function percentile(arr: number[], p: number): number | undefined {
+  if (arr.length === 0) return undefined;
   const sorted = [...arr].sort((a, b) => a - b);
   const idx = Math.floor(sorted.length * p);
-  return sorted[Math.min(idx, sorted.length - 1)] || 0;
+  return sorted[Math.min(idx, sorted.length - 1)];
 }
 
-function evaluateSLO(key: string, definition: SLODefinition, metrics: ExtractedMetrics): SLOResult {
-  let actual: number;
-  let note: string | undefined;
+/** The measured value of an SLO, or a note saying which data is missing. */
+function measureSLO(key: string, metrics: ExtractedMetrics): number | { missing: string } {
+  const orMissing = (value: number | undefined, missing: string) => value ?? { missing };
 
   switch (key) {
-    case 'availability': {
-      const errorRate =
-        metrics.total_requests > 0 ? (metrics.true_errors_total / metrics.total_requests) * 100 : 0;
-      actual = 100 - errorRate;
-      if (metrics.total_requests === 0) note = 'No request data collected';
-      break;
-    }
+    case 'availability':
     case 'error_rate':
     case 'true_error_rate': {
-      actual =
-        metrics.total_requests > 0 ? (metrics.true_errors_total / metrics.total_requests) * 100 : 0;
-      if (!metrics.has_true_errors_metric) note = 'true_errors_total not reported';
-      break;
+      if (metrics.total_requests === 0) return { missing: 'No request data collected' };
+      if (metrics.true_errors_total === undefined) {
+        return { missing: 'true_errors_total not reported' };
+      }
+      const errorRate = (metrics.true_errors_total / metrics.total_requests) * 100;
+      return key === 'availability' ? 100 - errorRate : errorRate;
     }
     case 'latency_api_p95':
-      actual = metrics.http_req_duration_p95 || percentile(metrics.latencies, 0.95);
-      break;
+      return orMissing(
+        metrics.http_req_duration_p95 ?? percentile(metrics.latencies, 0.95),
+        'No request data collected'
+      );
     case 'latency_api_p99':
-      actual = metrics.http_req_duration_p99 || percentile(metrics.latencies, 0.99);
-      break;
+      return orMissing(
+        metrics.http_req_duration_p99 ?? percentile(metrics.latencies, 0.99),
+        'No request data collected'
+      );
     case 'latency_move_e2e':
-      actual = percentile(metrics.move_latencies, 0.95);
-      if (metrics.move_latencies.length === 0) note = 'No move data collected';
-      break;
+      return orMissing(percentile(metrics.move_latencies, 0.95), 'No move data collected');
     case 'latency_ai_response':
-      actual = percentile(metrics.ai_response_times, 0.95);
-      if (metrics.ai_response_times.length === 0) note = 'No AI data collected';
-      break;
+      return orMissing(percentile(metrics.ai_response_times, 0.95), 'No AI data collected');
     case 'contract_failures':
-      actual = metrics.contract_failures;
-      break;
+      return orMissing(metrics.contract_failures, 'contract_failures_total not reported');
     case 'lifecycle_mismatches':
-      actual = metrics.lifecycle_mismatches;
-      break;
+      return orMissing(metrics.lifecycle_mismatches, 'id_lifecycle_mismatches_total not reported');
     case 'websocket_connection_success':
-      actual =
-        metrics.ws_connection_attempts > 0
-          ? (metrics.ws_connection_successes / metrics.ws_connection_attempts) * 100
-          : 100;
-      if (metrics.ws_connection_attempts === 0) note = 'No WS connection data';
-      break;
+      return metrics.ws_connection_attempts > 0
+        ? (metrics.ws_connection_successes / metrics.ws_connection_attempts) * 100
+        : { missing: 'No WS connection data' };
     case 'move_stall_rate': {
-      const totalMoves = metrics.move_latencies.length;
-      actual = totalMoves > 0 ? (metrics.stalled_moves / totalMoves) * 100 : 0;
-      if (totalMoves === 0) note = 'No move data collected';
-      break;
+      // A move that never got an answer has no latency, so count the attempts.
+      const totalMoves = metrics.moves_attempted ?? metrics.move_latencies.length;
+      if (totalMoves === 0) return { missing: 'No move data collected' };
+      if (metrics.stalled_moves === undefined) return { missing: 'Stalled moves not reported' };
+      return (metrics.stalled_moves / totalMoves) * 100;
     }
     case 'concurrent_games':
-      actual = metrics.concurrent_games_max;
-      if (actual === 0) note = 'No concurrent games data';
-      break;
+      return orMissing(metrics.concurrent_games_max, 'No concurrent games data');
     case 'concurrent_players':
-      actual = metrics.max_vus;
-      if (actual === 0) note = 'No VU data collected';
-      break;
+      return orMissing(metrics.max_vus, 'No VU data collected');
     default:
-      actual = 0;
-      note = 'Unknown metric';
+      return { missing: 'Unknown metric' };
   }
+}
+
+/** Whether the results show at least one game or one move. */
+export function wasGamePlayed(metrics: ExtractedMetrics): boolean {
+  return (
+    (metrics.concurrent_games_max ?? 0) > 0 ||
+    (metrics.moves_attempted ?? 0) > 0 ||
+    metrics.move_latencies.length > 0
+  );
+}
+
+export function evaluateSLO(
+  key: string,
+  definition: SLODefinition,
+  metrics: ExtractedMetrics
+): SLOResult {
+  const measured = measureSLO(key, metrics);
+
+  if (typeof measured !== 'number') {
+    return {
+      name: definition.name,
+      target: definition.target,
+      actual: null,
+      unit: definition.unit,
+      status: 'not_measured',
+      passed: false,
+      priority: definition.priority,
+      note: measured.missing,
+    };
+  }
+
+  const actual = measured;
 
   // Evaluate pass/fail based on operator
   let passed: boolean;
   switch (definition.operator) {
     case '>=':
-      passed = actual >= definition.target || (note !== undefined && actual === 0);
+      passed = actual >= definition.target;
       break;
     case '>':
       passed = actual > definition.target;
@@ -506,55 +531,64 @@ function evaluateSLO(key: string, definition: SLODefinition, metrics: ExtractedM
     margin = ((definition.target - actual) / definition.target) * 100;
   }
 
-  const result: SLOResult = {
+  return {
     name: definition.name,
     target: definition.target,
     actual: Math.round(actual * 1000) / 1000, // Round to 3 decimal places
     unit: definition.unit,
+    status: passed ? 'passed' : 'breached',
     passed,
     priority: definition.priority,
     margin: Math.round(margin * 10) / 10,
   };
-
-  if (note !== undefined) {
-    result.note = note;
-  }
-
-  return result;
 }
 
-function generateReport(
+export function generateReport(
   args: CLIArgs,
   sloResults: Record<string, SLOResult>,
   metrics: ExtractedMetrics
 ): GateReport {
   const results = Object.values(sloResults);
   const passedCount = results.filter((r) => r.passed).length;
-  const criticalBreaches = results.filter((r) => !r.passed && r.priority === 'critical').length;
-  const highBreaches = results.filter((r) => !r.passed && r.priority === 'high').length;
-  const mediumBreaches = results.filter((r) => !r.passed && r.priority === 'medium').length;
+  const breaches = (priority: string) =>
+    results.filter((r) => r.status === 'breached' && r.priority === priority).length;
+  const criticalBreaches = breaches('critical');
+  const highBreaches = breaches('high');
+  const mediumBreaches = breaches('medium');
+  const notMeasured = results.filter((r) => r.status === 'not_measured');
+  const importantNotMeasured = notMeasured.filter((r) => r.priority !== 'medium').length;
+  const gamePlayed = wasGamePlayed(metrics);
 
   // Determine gate status
   let gateStatus: 'APPROVED' | 'BLOCKED' | 'CONDITIONAL';
   let reason: string;
   const recommendations: string[] = [];
 
-  if (criticalBreaches > 0) {
+  if (!gamePlayed) {
+    gateStatus = 'BLOCKED';
+    reason = 'No game was played - the trial measured nothing';
+    recommendations.push('Check why the load test could not start or join a game');
+  } else if (criticalBreaches > 0) {
     gateStatus = 'BLOCKED';
     reason = `${criticalBreaches} critical SLO(s) breached - gate blocked`;
     recommendations.push('Investigate and fix critical SLO breaches before deployment');
     recommendations.push('Check error logs for root cause analysis');
-  } else if (highBreaches > 0) {
+  } else if (highBreaches > 0 || importantNotMeasured > 0) {
     gateStatus = 'CONDITIONAL';
-    reason = `${highBreaches} high-priority SLO(s) breached - manual approval required`;
-    recommendations.push('Review high-priority breaches with team lead');
-    recommendations.push('Consider performance optimization before production');
+    reason = `${highBreaches} high-priority breached, ${importantNotMeasured} not measured - manual approval`;
+    if (highBreaches > 0) {
+      recommendations.push('Review high-priority breaches with team lead');
+      recommendations.push('Consider performance optimization before production');
+    }
   } else {
     gateStatus = 'APPROVED';
     reason = 'All critical and high-priority SLOs passed';
     if (mediumBreaches > 0) {
       recommendations.push(`${mediumBreaches} medium-priority SLO(s) should be reviewed`);
     }
+  }
+  if (notMeasured.length > 0) {
+    recommendations.push(`${notMeasured.length} SLO(s) have no data and say nothing either way`);
   }
 
   return {
@@ -563,12 +597,14 @@ function generateReport(
     gateType: args.gateType,
     resultsFile: args.resultsFile || 'unknown',
     overall: {
-      passed: criticalBreaches === 0,
+      passed: gamePlayed && criticalBreaches === 0 && importantNotMeasured === 0,
       passedCount,
       totalCount: results.length,
       criticalBreaches,
       highBreaches,
       mediumBreaches,
+      notMeasuredCount: notMeasured.length,
+      gamePlayed,
     },
     decision: {
       gateStatus,
@@ -578,7 +614,7 @@ function generateReport(
     slos: sloResults,
     metrics: {
       totalRequests: metrics.total_requests,
-      maxVUs: metrics.max_vus,
+      maxVUs: metrics.max_vus ?? 0,
     },
   };
 }
@@ -597,7 +633,7 @@ function formatConsole(report: GateReport): void {
 ╠═══════════════════════════════════════════════════════════════════════════════╣
 ║  Gate Type:     ${report.gateType.padEnd(20)} Environment: ${report.environment.padEnd(15)} ║
 ║  Status:        ${statusIcon} ${report.decision.gateStatus.padEnd(26)}                        ║
-║  SLOs Passed:   ${report.overall.passedCount}/${report.overall.totalCount}                                                           ║
+║  ${`SLOs Passed:   ${report.overall.passedCount}/${report.overall.totalCount}, not measured: ${report.overall.notMeasuredCount}`.padEnd(77)}║
 ╠═══════════════════════════════════════════════════════════════════════════════╣`);
 
   // Group by priority
@@ -609,8 +645,8 @@ function formatConsole(report: GateReport): void {
     console.log(`║  [${priority.toUpperCase()}]`.padEnd(80) + '║');
 
     for (const [, slo] of slos) {
-      const status = slo.passed ? '✅' : '❌';
-      const value = formatValue(slo.actual, slo.unit);
+      const status = { passed: '✅', breached: '❌', not_measured: '➖' }[slo.status];
+      const value = slo.actual === null ? 'no data' : formatValue(slo.actual, slo.unit);
       const target = formatValue(slo.target, slo.unit);
       const marginStr = slo.margin !== undefined && slo.passed ? ` (+${slo.margin}%)` : '';
       const line = `║    ${status} ${slo.name.substring(0, 28).padEnd(28)} ${value.padStart(10)} / ${target.padStart(10)}${marginStr}`;
@@ -656,7 +692,9 @@ function formatSummary(report: GateReport): void {
 
   console.log(`${icon} SLO Gate: ${status}`);
   console.log(`   Environment: ${report.environment}`);
-  console.log(`   SLOs: ${report.overall.passedCount}/${report.overall.totalCount} passed`);
+  console.log(
+    `   SLOs: ${report.overall.passedCount}/${report.overall.totalCount} passed, ${report.overall.notMeasuredCount} not measured`
+  );
 
   if (report.overall.criticalBreaches > 0) {
     console.log(`   ❌ Critical breaches: ${report.overall.criticalBreaches}`);
@@ -687,8 +725,8 @@ Options:
   --help                   Show help message
 
 Exit Codes:
-  0 - All critical SLOs passed (gate approved)
-  1 - One or more critical SLOs breached (gate blocked)
+  0 - No critical SLO breached (or --fail-on-breach not given)
+  1 - Critical SLO breached with --fail-on-breach, or no game was played
   2 - Error (file not found, parse error, etc.)
 
 Examples:
@@ -752,7 +790,10 @@ function main(): void {
     console.log(`\n📄 Report saved to: ${args.outputFile}`);
   }
 
-  // Exit with appropriate code
+  // Without a game there is nothing to judge, so that always fails.
+  if (!report.overall.gamePlayed) {
+    process.exit(1);
+  }
   if (args.failOnBreach && report.overall.criticalBreaches > 0) {
     process.exit(1);
   }
@@ -760,4 +801,6 @@ function main(): void {
   process.exit(0);
 }
 
-main();
+if (require.main === module) {
+  main();
+}
