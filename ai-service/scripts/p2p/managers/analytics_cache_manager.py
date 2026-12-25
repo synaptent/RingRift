@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.config.rollback_switch import may_roll_back_automatically
 from app.core.async_context import safe_create_task
 from scripts.p2p.db_helpers import p2p_db_connection
 
@@ -1305,13 +1306,15 @@ class AnalyticsCacheManager:
 
         return result
 
-    async def auto_rollback_check(self) -> list[RollbackResult]:
-        """Automatically check and execute rollbacks for critical candidates.
+    async def auto_rollback_check(self, *, asked_by_a_person: bool = False) -> list[RollbackResult]:
+        """Check and execute rollbacks for critical candidates.
+
+        Without RINGRIFT_AUTO_ROLLBACK this only happens if a person asks for it. The
+        candidates can be seen at any time with GET /rollback/status.
 
         Returns list of executed rollbacks.
         """
-        import os
-        if os.environ.get("RINGRIFT_AUTO_ROLLBACK", "").lower() not in ("1", "true", "yes"):
+        if not asked_by_a_person and not may_roll_back_automatically():
             return []
 
         executed = []

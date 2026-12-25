@@ -73,6 +73,7 @@ from app.config.nnue_cluster_training import (
     NNUE_CLUSTER_TRAINING_BLOCKED,
     report_nnue_training_blocked,
 )
+from app.config.rollback_switch import ROLLBACK_SWITCH, may_roll_back_automatically
 from scripts.p2p.p2p_mixin_base import P2PMixinBase
 
 if TYPE_CHECKING:
@@ -444,7 +445,9 @@ class TrainingPipelineMixin(P2PMixinBase):
                 )
                 if should_rollback:
                     logger.info(f"ROLLBACK NEEDED for {key}: {reason}")
-                    if self.improvement_cycle_manager.execute_rollback(cycle.board_type, cycle.num_players):
+                    if not may_roll_back_automatically():
+                        logger.info(f"Nothing rolled back for {key}: {ROLLBACK_SWITCH} is off")
+                    elif self.improvement_cycle_manager.execute_rollback(cycle.board_type, cycle.num_players):
                         self.diversity_metrics["rollbacks"] += 1
                         # Increase diversity to escape plateau
                         logger.info(f"Increasing diversity to escape training plateau for {key}")

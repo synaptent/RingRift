@@ -198,7 +198,7 @@ value = env.get("CUSTOM_VAR", "default")
 | `RINGRIFT_AUTONOMOUS_MODE`       | bool | `false` | ✓         | Enable autonomous operation        |
 | `RINGRIFT_ALLOW_PENDING_GATE`    | bool | `false` | ✓         | Allow pending_gate databases       |
 | `RINGRIFT_ALLOW_NONCANONICAL_DB` | bool | `false` |           | Allow non-canonical databases      |
-| `RINGRIFT_AUTO_ROLLBACK`         | bool | None    |           | Enable auto-rollback on regression |
+| `RINGRIFT_AUTO_ROLLBACK`         | bool | `false` |           | Return to an older model unasked   |
 | `RINGRIFT_EXTRACTED_LOOPS`       | bool | `true`  | ✓         | Use extracted loop managers        |
 | `RINGRIFT_UNIFIED_LOOP_LEGACY`   | bool | None    |           | Use legacy loop mode               |
 | `RINGRIFT_PREEMPTIVE_RECOVERY`   | bool | None    |           | Enable preemptive recovery         |

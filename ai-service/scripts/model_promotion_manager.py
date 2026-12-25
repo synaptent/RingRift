@@ -58,6 +58,7 @@ except ImportError:
     HAS_UNIFIED_ELO = False
 
 # Import event bus helpers (consolidated imports)
+from app.config.rollback_switch import ROLLBACK_SWITCH, may_roll_back_automatically
 from app.distributed.event_helpers import (
     DataEvent,
     DataEventType,
@@ -779,7 +780,6 @@ def _get_rollback_games() -> int:
 
 ROLLBACK_ELO_DROP_THRESHOLD = _get_rollback_threshold()
 ROLLBACK_MIN_GAMES = _get_rollback_games()
-ROLLBACK_ENABLED = os.environ.get("RINGRIFT_AUTO_ROLLBACK", "1").lower() in ("1", "true", "yes")
 
 
 @dataclass
@@ -800,9 +800,6 @@ def check_for_elo_regression(board_type: str, num_players: int) -> RollbackCandi
 
     Returns RollbackCandidate if rollback is recommended, None otherwise.
     """
-    if not ROLLBACK_ENABLED:
-        return None
-
     try:
         # Get promotion history
         if not PROMOTION_LOG_PATH.exists():
@@ -953,6 +950,8 @@ def perform_rollback(candidate: RollbackCandidate, *, verbose: bool = True) -> b
 def check_and_rollback_all(*, verbose: bool = True) -> list[RollbackCandidate]:
     """Check all configurations for Elo regression and perform rollbacks.
 
+    Without RINGRIFT_AUTO_ROLLBACK, the rollbacks are only shown and nothing is changed.
+
     Returns list of rollback candidates that were processed.
     """
     rollbacks = []
@@ -970,7 +969,13 @@ def check_and_rollback_all(*, verbose: bool = True) -> list[RollbackCandidate]:
             if verbose:
                 print(f"\n[model_promotion] Elo regression detected for {board_type}_{num_players}p!")
 
-            if perform_rollback(candidate, verbose=verbose):
+            if not may_roll_back_automatically():
+                print(
+                    f"[model_promotion] Nothing rolled back, {ROLLBACK_SWITCH} is off. Proposed for "
+                    f"{board_type}_{num_players}p: {candidate.current_model} -> {candidate.previous_model} "
+                    f"(Elo -{candidate.elo_drop:.0f}). To do it, run --check-rollback with {ROLLBACK_SWITCH}=true"
+                )
+            elif perform_rollback(candidate, verbose=verbose):
                 rollbacks.append(candidate)
 
     return rollbacks
@@ -1763,7 +1768,7 @@ def main():
     parser.add_argument(
         "--check-rollback",
         action="store_true",
-        help="Check for Elo regression and rollback if needed (one-shot mode)",
+        help=f"Check for Elo regression and rollback if needed (one-shot mode). Without {ROLLBACK_SWITCH}=true, only show it",
     )
     parser.add_argument(
         "--rollback-threshold",
@@ -1834,7 +1839,7 @@ def main():
         rollbacks = check_and_rollback_all(verbose=verbose)
 
         if not rollbacks:
-            print("[Rollback] No Elo regressions detected")
+            print("[Rollback] Nothing was rolled back")
         else:
             print(f"\n[Rollback] Performed {len(rollbacks)} rollback(s)")
             for r in rollbacks:

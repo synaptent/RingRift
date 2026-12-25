@@ -8,12 +8,11 @@ status checks, manual rollback execution, and automatic rollback triggers.
 Must be mixed into a class that provides:
 - self._check_rollback_conditions() -> dict
 - self._execute_rollback(config: str, dry_run: bool) -> dict
-- self._auto_rollback_check() -> list
+- self._auto_rollback_check(asked_by_a_person: bool) -> list
 """
 from __future__ import annotations
 
 import logging
-import os
 
 from aiohttp import web
 
@@ -64,17 +63,8 @@ class RecoveryHandlersMixin:
         for any that meet the criteria.
         """
         try:
-            # Temporarily enable auto-rollback for this request
-            original_env = os.environ.get("RINGRIFT_AUTO_ROLLBACK", "")
-            os.environ["RINGRIFT_AUTO_ROLLBACK"] = "true"
-
-            executed = await self._auto_rollback_check()
-
-            # Restore original env
-            if original_env:
-                os.environ["RINGRIFT_AUTO_ROLLBACK"] = original_env
-            else:
-                os.environ.pop("RINGRIFT_AUTO_ROLLBACK", None)
+            # The request itself is the order, so it needs no RINGRIFT_AUTO_ROLLBACK
+            executed = await self._auto_rollback_check(asked_by_a_person=True)
 
             return web.json_response({
                 "executed_rollbacks": executed,
