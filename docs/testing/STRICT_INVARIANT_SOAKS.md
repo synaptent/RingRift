@@ -307,13 +307,17 @@ repeatable runs:
 - `--profile ai-healthcheck` – **AI self‑play healthcheck**:
   - Configuration (see `run_ai_healthcheck_profile`):
     - Runs a small mixed-engine job across `square8`, `square19`, and `hexagonal`
-      with a light difficulty band (`mixed_(light)_2p`), bounded `num_games` per board
+      with a light difficulty band (`mixed_(light-no-network)_2p`), bounded `num_games` per board
       (default `RINGRIFT_AI_HEALTHCHECK_GAMES` or `2`), and an aggregate JSON summary.
+    - Every player runs with its neural network switched off, because the trained
+      networks are not in the repository. The check therefore does **not** cover
+      loading or using a network.
   - Output:
     - Per‑board JSONL logs (one file per board type) plus a summary JSON with:
       - `invariant_violations_by_id` keyed by `INV-*`,
       - `invariant_violations_total`,
-      - a `parity_mismatches` placeholder block reserved for future TS↔Python checks.
+      - a `parity_mismatches` placeholder block reserved for future TS↔Python checks,
+      - a `neural_networks` block that says networks are not covered.
   - Intended use:
     - Scheduled or on‑demand **AI healthcheck** that exercises the Python AI + rules
       stack under mixed engines and surfaces invariant regressions before they affect

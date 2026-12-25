@@ -32,6 +32,7 @@ jest.mock('../../src/server/game/GameSessionManager', () => {
   return {
     GameSessionManager: jest.fn().mockImplementation(() => ({
       getOrCreateSession: mockGetOrCreateSession,
+      wasInterrupted: () => false,
       getSession: mockGetSession,
       // For tests, run the operation immediately without a distributed lock.
       withGameLock: async (_gameId: string, operation: () => Promise<unknown>) => operation(),

@@ -99,7 +99,11 @@ from app.coordination.handler_base import (
     HealthCheckResult,
     CoordinatorStatus,
 )
-from app.coordination.sync_integrity import check_sqlite_integrity, quarantine_corrupted_db
+from app.coordination.canonical_schema import import_version
+from app.coordination.sync_integrity import (
+    IntegrityStatus,
+    check_sqlite_integrity,
+)
 from app.coordination.sync_mutex import acquire_sync_lock, release_sync_lock
 from app.coordination.disk_space_reservation import (
     DiskSpaceReservation,
@@ -233,6 +237,7 @@ class AutoSyncDaemon(
 
         self.node_id = socket.gethostname()
         self._sync_stats = SyncStats()
+        self._reported_damage: dict[Path, tuple[int, ...]] = {}
         self._progress = SyncProgress()  # December 2025: Real-time sync progress tracking
         self._sync_task: asyncio.Task | None = None
         self._cleanup_task: asyncio.Task | None = None
@@ -1724,17 +1729,22 @@ class AutoSyncDaemon(
                 f"{status['total_pushed']} pushed, {status['total_pulled']} pulled"
             )
 
-    async def _verify_synced_databases(self) -> bool:
+    async def _verify_synced_databases(self, data_dir: Path | None = None) -> bool:
         """Verify integrity of synced databases (December 2025 - Gap 4 fix).
 
         Runs SQLite PRAGMA integrity_check on all recently synced databases
         to detect corruption from incomplete transfers, network errors, etc.
 
+        Databases that could not be checked (busy, locked, timed out, or
+        otherwise unreadable) are logged, counted separately, left in place,
+        and retried in the next round.
+
         Returns:
-            True if all databases pass verification, False if any fail.
+            True if no databases were confirmed damaged, False if any were damaged.
         """
-        base_dir = Path(__file__).resolve().parent.parent.parent
-        data_dir = base_dir / "data" / "games"
+        if data_dir is None:
+            base_dir = Path(__file__).resolve().parent.parent.parent
+            data_dir = base_dir / "data" / "games"
 
         if not data_dir.exists():
             return True
@@ -1742,6 +1752,7 @@ class AutoSyncDaemon(
         start_time = time.time()
         verified_count = 0
         failed_count = 0
+        not_checked_count = 0
         failed_dbs: list[str] = []
 
         for db_path in data_dir.glob("*.db"):
@@ -1758,54 +1769,65 @@ class AutoSyncDaemon(
                 # to prevent test suite timeouts while still detecting corruption
                 db_size_mb = db_path.stat().st_size / (1024 * 1024)
                 use_fast = db_size_mb > 100  # Fast check for DBs > 100MB
-                is_valid, errors = check_sqlite_integrity(
+                result = check_sqlite_integrity(
                     db_path,
                     use_fast_check=use_fast,
                     timeout_seconds=15.0 if use_fast else 30.0,
                 )
+                is_valid, errors = result
+                status = getattr(
+                    result,
+                    "status",
+                    IntegrityStatus.HEALTHY if is_valid else IntegrityStatus.NOT_CHECKED,
+                )
 
-                if is_valid:
+                if status == IntegrityStatus.HEALTHY:
                     verified_count += 1
+                elif status == IntegrityStatus.NOT_CHECKED:
+                    not_checked_count += 1
+                    logger.info(
+                        f"[AutoSyncDaemon] Integrity check skipped for {db_path.name} "
+                        f"(not checked; leaving in place to retry next round): {errors}"
+                    )
                 else:
                     failed_count += 1
                     failed_dbs.append(db_path.name)
                     logger.error(
                         f"[AutoSyncDaemon] Database {db_path.name} failed integrity check: {errors}"
                     )
-                    # Phase 7 (Dec 29, 2025): Quarantine corrupted database
-                    # Move to quarantine/ directory to prevent it from participating
-                    # in sync operations and potentially spreading corruption.
-                    quarantine_dest = quarantine_corrupted_db(db_path)
-                    if quarantine_dest:
-                        logger.warning(
-                            f"[AutoSyncDaemon] Quarantined corrupted database: {db_path.name} -> {quarantine_dest}"
+                    # It stays there: its games may still be readable, and without canonical,
+                    # the next pull would make a new one with the games of one node only
+                    # Emit verification failed event, once until the file changes, as others
+                    # slow down for a while at each of them
+                    version = import_version(db_path)
+                    if self._reported_damage.get(db_path) != version:
+                        self._reported_damage[db_path] = version
+                        fire_and_forget(
+                            self._emit_sync_verification_failed(
+                                db_path.name,
+                                f"Integrity check failed: {errors[:2]}",
+                            )
                         )
-                    else:
-                        logger.error(
-                            f"[AutoSyncDaemon] Failed to quarantine corrupted database: {db_path.name}"
-                        )
-                    # Emit verification failed event
-                    fire_and_forget(
-                        self._emit_sync_verification_failed(
-                            db_path.name,
-                            f"Integrity check failed: {errors[:2]}",
-                        )
-                    )
 
             except (OSError, sqlite3.Error) as e:
                 # Database may be locked or in use - not necessarily corrupted
-                logger.debug(f"[AutoSyncDaemon] Could not verify {db_path.name}: {e}")
+                not_checked_count += 1
+                logger.info(
+                    f"[AutoSyncDaemon] Could not verify {db_path.name} "
+                    f"(not checked; will retry next round): {e}"
+                )
 
         # Update stats
         self._sync_stats.databases_verified += verified_count
         self._sync_stats.databases_verification_failed += failed_count
+        self._sync_stats.databases_verification_not_checked += not_checked_count
         self._sync_stats.last_verification_time = time.time()
 
         elapsed = time.time() - start_time
-        if verified_count > 0 or failed_count > 0:
+        if verified_count > 0 or failed_count > 0 or not_checked_count > 0:
             logger.info(
                 f"[AutoSyncDaemon] Verification complete: {verified_count} passed, "
-                f"{failed_count} failed ({elapsed:.2f}s)"
+                f"{failed_count} damaged, {not_checked_count} not checked ({elapsed:.2f}s)"
             )
 
         return failed_count == 0
@@ -1884,6 +1906,7 @@ class AutoSyncDaemon(
                 # December 2025 - Gap 4 fix: Verification stats
                 "databases_verified": self._sync_stats.databases_verified,
                 "databases_verification_failed": self._sync_stats.databases_verification_failed,
+                "databases_verification_not_checked": self._sync_stats.databases_verification_not_checked,
                 "last_verification_time": self._sync_stats.last_verification_time,
             },
             "quality_filter": {
@@ -1930,6 +1953,7 @@ class AutoSyncDaemon(
             # December 2025 - Gap 4 fix: Verification metrics
             "databases_verified": self._sync_stats.databases_verified,
             "databases_verification_failed": self._sync_stats.databases_verification_failed,
+            "databases_verification_not_checked": self._sync_stats.databases_verification_not_checked,
             "last_verification_time": self._sync_stats.last_verification_time,
             # December 2025: Real-time sync progress
             "sync_progress": self._progress.to_dict(),
@@ -2117,6 +2141,7 @@ class AutoSyncDaemon(
                 # December 2025 - Gap 4 fix: Verification stats
                 "databases_verified": self._sync_stats.databases_verified,
                 "databases_verification_failed": self._sync_stats.databases_verification_failed,
+                "databases_verification_not_checked": self._sync_stats.databases_verification_not_checked,
             },
         )
 

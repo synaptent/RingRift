@@ -489,7 +489,7 @@ Operators and engineers should treat the elevated `http_req_failed` in this spec
 - `BASE_URL=http://127.0.0.1`.
 - `WS_URL=ws://127.0.0.1`.
 - k6 scenario script: [`websocket-stress.js`](../../tests/load/scenarios/websocket-stress.js).
-- WebSocket connections target the same Socket.IO endpoint as the browser client: `/socket.io/?EIO=4&amp;transport=websocket&amp;token=…`.
+- WebSocket connections target the same Socket.IO endpoint as the browser client: `/socket.io/?EIO=4&amp;transport=websocket`. The token goes into the Socket.IO connect message; the server refuses one in the address.
 
 **Infra / availability status**
 

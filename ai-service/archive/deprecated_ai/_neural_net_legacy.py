@@ -82,7 +82,7 @@ from app.ai.serving_checkpoint import checkpoint_digest
 from app.ai.game_state_utils import (
     infer_num_players,
     infer_rings_per_player,
-    select_threat_opponent,
+    select_threat_opponent_half_board_goal,
 )
 from .model_cache import (
     clear_model_cache,
@@ -6994,7 +6994,7 @@ class NeuralNetAI(BaseAI):
                 None,
             )
         else:
-            threat_pid = select_threat_opponent(
+            threat_pid = select_threat_opponent_half_board_goal(
                 game_state, game_state.current_player
             )
             if threat_pid is not None:

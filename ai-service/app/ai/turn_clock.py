@@ -54,7 +54,7 @@ class TurnClock:
     def allowance(self, state: GameState, player: int, think_ms: int, limit: float) -> int:
         """Milliseconds for this step of a turn that may take ``limit`` times ``think_ms``."""
         start = turn_start(state, player)
-        if start is None:
+        if start is None or state.current_phase == GamePhase.GAME_OVER:
             return think_ms
         with self._lock:
             known, used = self._turns.get((state.id, player), (None, {}))

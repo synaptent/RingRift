@@ -18,8 +18,11 @@ if TYPE_CHECKING:
 
 def search_key(move: Move) -> str:
     from app.ai.mcts_tree import policy_move_key
+    from app.models import MoveType
 
     count = getattr(move, "placement_count", None)
+    if type(count) is int and count == 0 and getattr(move, "type", None) == MoveType.FORCED_ELIMINATION:
+        count = None  # GameEngine offers forced eliminations with a count of 0
     if count is not None and (type(count) is not int or not 1 <= count <= 3):
         raise ValueError("Invalid placement count in search policy")
     return policy_move_key(move)

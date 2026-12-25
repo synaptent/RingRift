@@ -43,6 +43,7 @@ import random
 import secrets
 import sys
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -724,6 +725,17 @@ class GPUSelfPlayGenerator:
             per_player_personas=per_player_personas,
         )
 
+        # How random the choice of moves was, stored with every game. The temperature is the
+        # batch's own when they are mixed, and the one before the first step under a schedule.
+        self._selection_settings: dict[str, Any] = {
+            "temperature": temperature,
+            "temperature_mix": temperature_mix,
+            "temperature_schedule": type(temperature_schedule).__name__ if temperature_schedule else None,
+            "weight_noise": 0.0,  # What a batch really used. noise_scale isn't here: nothing reads it
+            "random_opening_moves": random_opening_moves,
+        }
+        self._games_by_move_selection: Counter[str] = Counter()
+
         # January 27, 2026 (Phase 2.2): Temperature scheduling integration
         # Store temperature schedule for per-move temperature updates during games
         self.temperature_schedule = temperature_schedule
@@ -839,6 +851,7 @@ class GPUSelfPlayGenerator:
         else:
             # Restore base temperature if not mixing
             self.runner.set_temperature(self.base_temperature)
+        self._selection_settings["temperature"] = self.runner.temperature
 
         start = time.time()
         # Pass None for random mode (uniform random), weights for heuristic mode
@@ -857,6 +870,9 @@ class GPUSelfPlayGenerator:
         else:
             self._current_batch_persona = None
             weights_list = [self.weights] * self.batch_size
+        # The simulator adds this noise only to weights it makes itself
+        makes_weights = weights_list is None and self.runner.move_selection == "heuristic-weights"
+        self._selection_settings["weight_noise"] = self.runner.weight_noise if makes_weights else 0.0
 
         # Clear pending snapshots and create callback if snapshot_interval enabled
         self._pending_snapshots.clear()
@@ -888,6 +904,7 @@ class GPUSelfPlayGenerator:
 
         # Update statistics
         self.total_games += self.batch_size
+        self._games_by_move_selection[self.runner.move_selection] += self.batch_size
         self.total_moves += sum(results["move_counts"])
         self.total_time += elapsed
 
@@ -1165,6 +1182,9 @@ class GPUSelfPlayGenerator:
                         # === Training metadata ===
                         "metadata": {
                             **self._program_version,
+                            # How the moves were really chosen; engine_mode is only what was asked for
+                            "move_selection": self.runner.move_selection,
+                            "selection_settings": dict(self._selection_settings),
                             "persona": self._current_batch_persona,
                             "persona_pool": list(self.persona_pool) if self.persona_pool else None,
                         },
@@ -1278,6 +1298,9 @@ class GPUSelfPlayGenerator:
             "min_game_length": self.min_game_length,
             "filtered_short_games": self.filtered_short_games,
             "canonical_export": self.canonical_export,
+            "games_by_move_selection": dict(self._games_by_move_selection),
+            # Mixed temperatures differ from batch to batch, so each game stores its own
+            "selection_settings": {**self._selection_settings, "temperature": self.base_temperature},
         }
 
         # Add canonical validation stats if enabled
@@ -1473,6 +1496,7 @@ def run_quality_tier_selfplay(
         "avg_game_length": 0,
         "quality_tier": quality_tier,
         "seed": seed,
+        "games_by_move_selection": {f"{quality_tier}-search": num_games},
     }
 
     start_time = time.time()
@@ -1576,7 +1600,7 @@ def run_quality_tier_selfplay(
                 }
                 for m in moves_made
             ],
-            "metadata": dict(version),
+            "metadata": {**version, "move_selection": f"{quality_tier}-search"},
         }
         game_records.append(record)
 

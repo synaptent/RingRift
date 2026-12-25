@@ -21,7 +21,7 @@
  * @module hooks/useSandboxPersistence
  */
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import type { GameState } from '../../shared/types/game';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
@@ -122,6 +122,10 @@ function cloneSnapshot(value: unknown): unknown {
 // that board without retaining the game or overriding a disabled default.
 const recordingDisabled = new WeakSet<ClientSandboxEngine>();
 
+// Reset and Undo can replace the board while IndexedDB is still opening or
+// writing. Track only in-flight guest transactions in this tab, by engine.
+const pendingGuestWrites = new Map<ClientSandboxEngine, AbortController>();
+
 interface Recording {
   opening: GameState;
   status: GameSaveStatus;
@@ -203,6 +207,20 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   const [autoSaveGames, setAutoSaveGames] = useState(
     () => defaultAutoSave && (!engine || !recordingDisabled.has(engine))
   );
+  const wasSaving = useRef(autoSaveGames);
+  useLayoutEffect(() => {
+    // Apply a switch-off before yielding to IndexedDB. Mounting another
+    // board with saving already disabled is not itself a change of consent.
+    if (wasSaving.current && !autoSaveGames) {
+      for (const [pending, controller] of pendingGuestWrites) {
+        // A later opt-in on the new board must not retry the old write.
+        recordingDisabled.add(pending);
+        controller.abort();
+      }
+    }
+    wasSaving.current = autoSaveGames;
+  }, [autoSaveGames]);
+
   useEffect(() => {
     if (!engine) return;
     const recording = recordings.get(engine);
@@ -396,6 +414,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
         // pending write on opt-out, without removing an already committed save.
         while (!recordingDisabled.has(engine)) {
           const controller = new AbortController();
+          pendingGuestWrites.set(engine, controller);
           recording.discard = () => controller.abort();
           try {
             const result = await storeGameLocally(
@@ -428,6 +447,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
             notify('error', 'Failed to save game (storage unavailable)');
             return;
           } finally {
+            pendingGuestWrites.delete(engine);
             delete recording.discard;
           }
         }
