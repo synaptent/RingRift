@@ -8,7 +8,7 @@ import os
 import warnings
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import numpy as np
 import pytest
@@ -178,14 +178,18 @@ class TestTrainCliRegressions:
             "--save-path", str(tmp_path / "m.pth"),
             "--model-version", "v2",
         ]
+        ending = MagicMock()
         with (
             patch("app.training.train_cli.parse_args", return_value=__import__("app.training.train_cli", fromlist=["parse_args"]).parse_args(cli_argv)),
             patch("app.training.train.train_model", side_effect=fake_train_model),
             patch("app.training.feedback_accelerator.get_feedback_accelerator", return_value=fake_accel),
-            patch("os._exit"),
+            patch("app.coordination.event_router.send_only", ending.stop_reading_events),
+            patch("os._exit", ending.exit),
         ):
             train_cli_main()
 
+        # The exit skips all exit hooks, so the run has to stop reading before it
+        assert ending.mock_calls == [call.stop_reading_events(), call.exit(0)]
         cfg = captured["config"]
         assert cfg.num_players == 4
         assert cfg.epochs_per_iter >= 1
