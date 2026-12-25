@@ -508,6 +508,21 @@ def test_files_of_one_name_in_two_folders_do_not_stop_each_other(daemon, tmp_pat
     assert _all_files(node_dir) == {name}
 
 
+def test_a_link_that_arrives_is_not_followed(daemon, tmp_path, games, make_db):
+    canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
+    own = make_db(tmp_path / "own.db", {"own": 8})
+    before = own.read_bytes()
+
+    def download(path):
+        path.symlink_to(own)
+        return path
+
+    assert _pull(daemon, tmp_path, download) == 0
+    assert own.read_bytes() == before
+    assert _move_counts(canonical) == {"old": 8}
+    assert _all_files(games / "pulled") == set()
+
+
 def test_copy_of_a_sender_is_merged_later_even_if_the_node_is_gone(daemon, tmp_path, games, make_db):
     canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
     make_db(games / "pulled" / "node-a" / "synced" / "rented-1" / DB, {"new": 8})
