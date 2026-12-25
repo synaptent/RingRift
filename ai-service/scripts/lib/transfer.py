@@ -77,6 +77,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from app.utils.remote_database import (
+    REPLACEMENT_REFUSED_PREFIX,
     has_side_files,
     install_command,
     is_staged_path,
@@ -295,6 +296,8 @@ def _install(host: str, port: int, target: str, digest: str, config: TransferCon
         success, error = _run_on_node(host, port, install_command(target, digest), config)
         if success:
             return True, ""
+        if REPLACEMENT_REFUSED_PREFIX in error:
+            break
     return False, f"The database was copied but could not be put in place: {error}"
 
 

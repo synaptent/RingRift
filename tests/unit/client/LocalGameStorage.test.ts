@@ -8,7 +8,10 @@
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
-import { useSandboxPersistence } from '../../../src/client/hooks/useSandboxPersistence';
+import {
+  continueRecording,
+  useSandboxPersistence,
+} from '../../../src/client/hooks/useSandboxPersistence';
 import { GameSyncService } from '../../../src/client/services/GameSyncService';
 import { createTestGameState, createTestMove } from '../../utils/fixtures';
 import type { LocalGameRecord } from '../../../src/client/services/LocalGameStorage';
@@ -1380,6 +1383,146 @@ describe('account recording recovery', () => {
     v.rerender(owner);
     await waitFor(() => expect(storeData.size).toBe(0));
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  describe('guest writes across a change of board', () => {
+    function game(id: string) {
+      const opening = createTestGameState({ id });
+      let finished = false;
+      const engine = {
+        getGameState: () =>
+          finished
+            ? { ...opening, gameStatus: 'completed', winner: 1, moveHistory: [createTestMove(1)] }
+            : opening,
+        getVictoryResult: () => (finished ? { winner: 1, reason: 'timeout' } : null),
+      } as unknown as ClientSandboxEngine;
+      return {
+        engine,
+        win: () => {
+          finished = true;
+        },
+      };
+    }
+
+    function guest(engine: ClientSandboxEngine) {
+      return renderHook(
+        (active: ClientSandboxEngine | null) =>
+          useSandboxPersistence({
+            engine: active,
+            playerTypes: ['human', 'human'],
+            numPlayers: 2,
+            serverPersistenceEnabled: false,
+          }),
+        { initialProps: engine as ClientSandboxEngine | null }
+      );
+    }
+
+    async function delayWrite(view: ReturnType<typeof guest>, pending: ReturnType<typeof game>) {
+      let finish!: () => void;
+      holdNextAdd = (complete) => {
+        finish = complete;
+      };
+      pending.win();
+      view.rerender(pending.engine);
+      await waitFor(() => expect(finish).toBeDefined());
+      return finish;
+    }
+
+    it.each(['reset', 'undo', 'remount'])(
+      'cancels the old guest save after %s, and a fresh opt-in saves only the new game',
+      async (change) => {
+        const old = game('older');
+        const next = game('newer');
+        let view = guest(old.engine);
+        const finish = await delayWrite(view, old);
+        if (change === 'undo') continueRecording(old.engine, next.engine, 'newer');
+        if (change === 'remount') {
+          view.unmount();
+          view = guest(next.engine);
+        } else {
+          if (change === 'reset') view.rerender(null);
+          view.rerender(next.engine);
+        }
+        act(() => view.result.current.setAutoSaveGames(false));
+        act(() => view.result.current.setAutoSaveGames(true));
+        await act(async () => finish());
+        next.win();
+        view.rerender(next.engine);
+        await waitFor(() => expect(view.result.current.gameSaveStatus).toBe('saved-local'));
+        expect([...storeData.values()].map((row) => row.finalState.id)).toEqual(['newer']);
+        expect(deleteAttempts).toBe(0);
+        expect(send).not.toHaveBeenCalled();
+      }
+    );
+
+    it('cancels every outstanding guest transaction without deleting earlier saves', async () => {
+      const saved = await play('');
+      await waitFor(() => expect(saved.result.current.gameSaveStatus).toBe('saved-local'));
+      const [savedId] = storeData.keys();
+      saved.unmount();
+      const first = game('first');
+      const second = game('second');
+      const view = guest(first.engine);
+      const finishFirst = await delayWrite(view, first);
+      view.rerender(second.engine);
+      const finishSecond = await delayWrite(view, second);
+      view.rerender(game('playing').engine);
+      act(() => view.result.current.setAutoSaveGames(false));
+      await act(async () => {
+        finishSecond();
+        finishFirst();
+      });
+      await act(async () => {
+        await getPendingCount();
+      });
+      expect([...storeData.keys()]).toEqual([savedId]);
+      expect(view.result.current.gameSaveStatus).toBe('idle');
+      expect(deleteAttempts).toBe(0);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('cancels a guest write while the previous board is being replaced', async () => {
+      const old = game('old-board');
+      const view = guest(old.engine);
+      old.win();
+      view.rerender(old.engine);
+      expect(view.result.current.gameSaveStatus).toBe('saving');
+      view.rerender(null);
+      act(() => view.result.current.setAutoSaveGames(false));
+      await act(async () => {
+        await getPendingCount();
+      });
+      expect(storeData.size).toBe(0);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('does not abort a separate account write when a guest opts out', async () => {
+      let finish!: () => void;
+      holdNextAdd = (complete) => {
+        finish = complete;
+      };
+      send.mockResolvedValue(response());
+      const account = await play();
+      await waitFor(() => expect(finish).toBeDefined());
+      const view = guest(game('guest').engine);
+      act(() => view.result.current.setAutoSaveGames(false));
+      await act(async () => finish());
+      await waitFor(() => expect(account.result.current.gameSaveStatus).toBe('saved'));
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(storeData.size).toBe(0);
+    });
+
+    it('allows a pending guest write to finish on reset when saving stays on', async () => {
+      const old = game('older');
+      const view = guest(old.engine);
+      const finish = await delayWrite(view, old);
+      view.rerender(game('newer').engine);
+      await act(async () => finish());
+      expect([...storeData.values()].map((row) => row.finalState.id)).toEqual(['older']);
+      expect(view.result.current.gameSaveStatus).toBe('idle');
+      expect(view.result.current.gameSavedRef.current).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+    });
   });
 
   it('honors a guest opt-out before the database opens and permits a later explicit save', async () => {

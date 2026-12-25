@@ -140,8 +140,25 @@ setup_ringrift() {
         git fetch origin
         git reset --hard origin/main
     else
+        if [ -e "$RINGRIFT_DIR" ] || [ -L "$RINGRIFT_DIR" ]; then
+            if [ -d "$RINGRIFT_DIR" ] && [ ! -L "$RINGRIFT_DIR" ] && [ -z "$(ls -A "$RINGRIFT_DIR")" ]; then
+                echo "[$(date)] Existing empty directory at $RINGRIFT_DIR; cloning into it..."
+            else
+                BACKUP_STAMP="$(date -u +%Y%m%d_%H%M%S)"
+                BACKUP_DIR="${RINGRIFT_DIR}.backup_${BACKUP_STAMP}"
+                BACKUP_COUNTER=1
+                while [ -e "$BACKUP_DIR" ] || [ -L "$BACKUP_DIR" ]; do
+                    BACKUP_DIR="${RINGRIFT_DIR}.backup_${BACKUP_STAMP}_${BACKUP_COUNTER}"
+                    BACKUP_COUNTER=$((BACKUP_COUNTER + 1))
+                done
+                echo "[$(date)] Existing non-git path at $RINGRIFT_DIR is not empty; renaming to $BACKUP_DIR..."
+                if ! mv -n -- "$RINGRIFT_DIR" "$BACKUP_DIR" || [ -e "$RINGRIFT_DIR" ] || [ -L "$RINGRIFT_DIR" ]; then
+                    echo "[$(date)] ERROR: Failed to rename $RINGRIFT_DIR to $BACKUP_DIR; stopping without cloning" >&2
+                    return 1
+                fi
+            fi
+        fi
         echo "[$(date)] Cloning repository..."
-        rm -rf "$RINGRIFT_DIR"
         git clone --depth 1 https://github.com/an0mium/RingRift.git "$RINGRIFT_DIR"
     fi
 

@@ -440,7 +440,7 @@ class AutoSyncDaemon(
 
     # =========================================================================
     # December 2025: WAL and pending writes methods moved to SyncEphemeralMixin
-    # Methods: _init_ephemeral_wal, _load_ephemeral_wal, _append_to_wal, _clear_wal,
+    # Methods: _init_ephemeral_wal, _load_ephemeral_wal, _append_to_wal, _rewrite_wal,
     #          _init_pending_writes_file, _persist_failed_write, _push_with_retry,
     #          _process_pending_writes
     # =========================================================================
@@ -1920,6 +1920,7 @@ class AutoSyncDaemon(
                 "games_extracted": self._sync_stats.games_quality_extracted,
                 "games_prioritized": self._sync_stats.games_added_to_priority,
             },
+            "stopped_pulls": self.stopped_pulls(),
             "gossip": gossip_status,
             "manifest": manifest_status,
         }
@@ -2096,6 +2097,13 @@ class AutoSyncDaemon(
                 healthy=True,
                 status=CoordinatorStatus.STOPPED,
                 message="Daemon disabled by configuration",
+            )
+
+        # Games of these databases stay outside until somebody acts
+        if stopped := self.stopped_pulls():
+            return HealthCheckResult.degraded(
+                f"{len(stopped)} databases aren't pulled any more: {', '.join(sorted(stopped))}",
+                stopped_pulls=stopped,
             )
 
         # Check sync health

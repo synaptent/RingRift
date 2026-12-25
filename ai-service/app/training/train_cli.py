@@ -724,7 +724,8 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
     # Curriculum training mode (2025-12)
     parser.add_argument(
         '--curriculum', action='store_true',
-        help='Run curriculum training (iterative self-play with promotion)'
+        help='Curriculum training (iterative self-play with promotion). Refused for now: '
+             'its training and evaluation steps are not written yet.'
     )
     parser.add_argument(
         '--curriculum-generations', type=int, default=10,
@@ -755,17 +756,17 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         help='Number of players for curriculum games'
     )
     parser.add_argument(
-        '--curriculum-engine', type=str, default='descent',
-        choices=['descent', 'mcts', 'heuristic', 'neural', 'mix'],
-        help='Engine type for self-play generation'
+        '--curriculum-engine', type=str, default='heuristic',
+        choices=['heuristic', 'random'],
+        help='What the GPU simulator plays for the curriculum (it has no search and no network player)'
     )
     parser.add_argument(
         '--curriculum-engine-mix', type=str, default=None,
-        help='Comma-separated engine:weight pairs for mix mode (e.g., "descent:0.5,mcts:0.3,heuristic:0.2")'
+        help='Refused: the GPU simulator cannot mix engines'
     )
     parser.add_argument(
         '--curriculum-engine-ratio', type=float, default=0.8,
-        help='Ratio of games using primary engine (rest use random opponent)'
+        help='Without effect: only for a mix of engines, which is refused'
     )
     parser.add_argument(
         '--curriculum-output-dir', type=str, default='curriculum_runs',
@@ -880,7 +881,7 @@ def main() -> None:
 
     # Curriculum training mode: iterative self-play with model promotion
     if getattr(args, "curriculum", False):
-        from app.training.curriculum import CurriculumConfig, CurriculumTrainer
+        from app.training.curriculum import CurriculumConfig, CurriculumNotReadyError, CurriculumTrainer
 
         # Map board type string to enum
         board_type_map = {
@@ -915,7 +916,10 @@ def main() -> None:
         )
 
         trainer = CurriculumTrainer(config, args.curriculum_base_model)
-        results = trainer.run()
+        try:
+            results = trainer.run()
+        except CurriculumNotReadyError as e:
+            raise SystemExit(f"--curriculum: {e}") from e
 
         # Print summary
         print("\n" + "=" * 60)

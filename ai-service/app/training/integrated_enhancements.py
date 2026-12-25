@@ -569,7 +569,10 @@ class IntegratedTrainingManager:
                 capture_q_values=self.config.reanalysis_capture_q_values,
                 capture_uncertainty=self.config.reanalysis_capture_uncertainty,
             )
-            self._reanalysis_engine = ReanalysisEngine(self.model, reanalysis_config)
+            # The trainer uses this same network. Without a device, the engine would move it to its own choice.
+            weight = next(self.model.parameters(), None)
+            self._reanalysis_engine = ReanalysisEngine(
+                self.model, reanalysis_config, device=None if weight is None else weight.device)
             mode = "MCTS" if self.config.reanalysis_use_mcts else "inference"
             logger.info(f"[IntegratedEnhancements] Reanalysis engine initialized ({mode} mode)")
         except Exception as e:
@@ -879,7 +882,8 @@ class IntegratedTrainingManager:
         """Get current Elo estimate from background evaluator.
 
         Returns:
-            Current Elo rating, or None if background evaluator is not available.
+            Current Elo rating, or None if background evaluator is not available
+            or its latest check gave no rating.
         """
         if self._background_evaluator is not None:
             return self._background_evaluator.get_current_elo()
@@ -933,6 +937,8 @@ class IntegratedTrainingManager:
 
         # Check Elo improvement threshold (use config's threshold if set)
         current_elo = self.get_current_elo()
+        if current_elo is None and self._background_evaluator is not None:
+            return False  # The latest check gave no rating, so nothing shows an improvement
         if current_elo is not None:
             if not math.isfinite(current_elo):
                 return False

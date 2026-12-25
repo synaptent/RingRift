@@ -82,7 +82,7 @@ from app.ai.serving_checkpoint import checkpoint_digest
 from app.ai.game_state_utils import (
     infer_num_players,
     infer_rings_per_player,
-    select_threat_opponent,
+    select_threat_opponent_half_board_goal,
 )
 from .model_cache import (
     clear_model_cache,
@@ -5048,6 +5048,11 @@ class NeuralNetAI(BaseAI):
         checkpoints to disk. Architecture parameters are inferred from tensor
         shapes in the state_dict.
 
+        Weights don't say which feature version they were trained with, so the
+        caller passes it in ``config.feature_version``. On hex boards the inputs
+        depend on it; without it the network is refused. Square boards get the
+        same inputs in versions 1 to 3 and don't need it.
+
         Args:
             state_dict: PyTorch state_dict (parameter name -> tensor)
             board_type: Board type for the model
@@ -5152,6 +5157,14 @@ class NeuralNetAI(BaseAI):
         is_hex_model = any(k in state_dict for k in hex_model_keys)
         has_hex_v3_spatial = any(k in state_dict for k in hex_v3_keys)
 
+        unsupported = None
+        if any(str(k).startswith("heuristic_encoder.") for k in state_dict):
+            unsupported = "v5-heavy"
+        elif is_hex_model and "value_fc3.weight" in state_dict:
+            unsupported = "v4 hex"
+        if unsupported:
+            raise ValueError(f"A {unsupported} network can't be loaded from memory. Save it and load the file.")
+
         # V3 flat detection: hex model with flat policy heads (policy_fc*) and 64 input channels
         # V3 encoder produces 64 channels (16 base × 4 frames), V2 produces 40 channels (10 base × 4 frames)
         conv1_weight = state_dict.get("conv1.weight")
@@ -5242,8 +5255,11 @@ class NeuralNetAI(BaseAI):
                 "num_filters": num_filters,
                 "num_players": num_players_override,
             }
-            # V3/V4 models have hex_radius and max_distance parameters
-            if "v3" in model_class_name.lower() or "v4" in model_class_name.lower():
+            if policy_size_override is not None:
+                # Flat policy heads differ in size between hex8 and hexagonal
+                model_kwargs["policy_size"] = policy_size_override
+            elif "v3" in model_class_name.lower() or "v4" in model_class_name.lower():
+                # V3/V4 models with spatial heads have hex_radius and max_distance parameters
                 model_kwargs["hex_radius"] = hex_radius
                 model_kwargs["max_distance"] = effective_board_size - 1
             self.model = cls(**model_kwargs)
@@ -5267,6 +5283,9 @@ class NeuralNetAI(BaseAI):
         self.model.load_state_dict(state_dict)
         self.model.eval()
 
+        if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
+            self._hex_encoder = self._hex_encoder_for_weights(conv1_weight, board_type)
+
         self._initialized_board_type = board_type
         self.loaded_checkpoint_path = "<in-memory>"
         logger.info(
@@ -5276,6 +5295,21 @@ class NeuralNetAI(BaseAI):
             num_res_blocks,
             num_players_override,
         )
+
+    def _hex_encoder_for_weights(self, conv1_weight: Any, board_type: BoardType) -> Any:
+        """The encoder a hex network from memory was trained with. Never guesses."""
+        from app.training.encoding import get_encoder_for_board_type
+
+        if getattr(self.config, "feature_version", None) is None:
+            raise ValueError(
+                f"A {board_type.value} network from memory needs its feature version (AIConfig.feature_version): "
+                "the weights don't record which inputs they were trained with."
+            )
+        channels = int(conv1_weight.shape[1])
+        encoder = {40: "v2", 64: "v3"}.get(channels)
+        if encoder is None:
+            raise ValueError(f"No hex encoder makes the {channels} input channels of this network")
+        return get_encoder_for_board_type(board_type, encoder, self.feature_version)
 
     def _maybe_rebuild_model_to_match_checkpoint(
         self,
@@ -5452,12 +5486,12 @@ class NeuralNetAI(BaseAI):
         Uses the model versioning system when available, falls back to
         direct state_dict loading for legacy checkpoints with explicit
         error handling.
+
+        Raises whenever the file isn't used, also with allow_fresh_weights: only the
+        caller may go on with fresh weights, and it then doesn't record or cache them
+        as this checkpoint.
         """
         import os
-
-        allow_fresh = bool(getattr(self.config, "allow_fresh_weights", False))
-        if os.environ.get("RINGRIFT_REQUIRE_NEURAL_NET", "").lower() in {"1", "true", "yes"}:
-            allow_fresh = False
 
         try:
             # Try to use versioned loading first
@@ -5525,9 +5559,6 @@ class NeuralNetAI(BaseAI):
                             "Model checkpoint incompatible with current global_features "
                             f"(checkpoint={meta_globals}, expected={expected_globals})"
                         )
-                        if allow_fresh:
-                            logger.warning("%s; using fresh weights (allow_fresh_weights=True).", msg)
-                            return
                         raise RuntimeError(msg)
 
                 # Guard: reject checkpoints whose value_fc1 weight shape does not
@@ -5541,9 +5572,6 @@ class NeuralNetAI(BaseAI):
                             "Model checkpoint incompatible with current feature shape "
                             f"(value_fc1 in_features: checkpoint={actual_in}, expected={expected_in})"
                         )
-                        if allow_fresh:
-                            logger.warning("%s; using fresh weights (allow_fresh_weights=True).", msg)
-                            return
                         raise RuntimeError(msg)
 
                 # Guard: reject checkpoints whose value head output shape does not
@@ -5557,9 +5585,6 @@ class NeuralNetAI(BaseAI):
                             "Model checkpoint incompatible with current num_players "
                             f"(value_fc2 out_features: checkpoint={actual_out}, expected={expected_out})"
                         )
-                        if allow_fresh:
-                            logger.warning("%s; using fresh weights (allow_fresh_weights=True).", msg)
-                            return
                         raise RuntimeError(msg)
 
                 # Guard: V3.1 rank distribution head depends on num_players^2.
@@ -5572,9 +5597,6 @@ class NeuralNetAI(BaseAI):
                             "Model checkpoint incompatible with current num_players "
                             f"(rank_dist_fc2 out_features: checkpoint={actual_rd_out}, expected={expected_rd_out})"
                         )
-                        if allow_fresh:
-                            logger.warning("%s; using fresh weights (allow_fresh_weights=True).", msg)
-                            return
                         raise RuntimeError(msg)
 
                 # Guard: Encoder/model channel match (Jan 2026 fix)
@@ -5592,9 +5614,6 @@ class NeuralNetAI(BaseAI):
                             f"This indicates encoder/model version mismatch. "
                             f"Checkpoint may be V2 (40ch), V3 (64ch), or V5-heavy (56ch)."
                         )
-                        if allow_fresh:
-                            logger.warning("%s; using fresh weights (allow_fresh_weights=True).", msg)
-                            return
                         raise RuntimeError(msg)
 
                 self.model.load_state_dict(state_dict)
@@ -6994,7 +7013,7 @@ class NeuralNetAI(BaseAI):
                 None,
             )
         else:
-            threat_pid = select_threat_opponent(
+            threat_pid = select_threat_opponent_half_board_goal(
                 game_state, game_state.current_player
             )
             if threat_pid is not None:

@@ -352,6 +352,7 @@ class TestMixedOpponentSelfplayParity:
             patch("app.ai.factory.create_mcts") as mock_create_mcts,
             patch.object(runner, "_get_model_path", return_value=None),
         ):
+            mock_create_mcts.return_value.neural_net.model.num_players = 2
             runner.setup()
 
         assert mock_create_mcts.call_count == 2

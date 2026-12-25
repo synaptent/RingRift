@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 os.chdir(str(Path(__file__).parent.parent))
 Path("logs").mkdir(exist_ok=True)
 
+from app.utils.candidate_names import has_default_version, newest_candidates
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -50,7 +52,9 @@ CONFIGS = [
     ("hexagonal", 2), ("hexagonal", 3), ("hexagonal", 4),
 ]
 
-# Track what we've already evaluated (by SHA256 checksum)
+# The candidate that was fetched last for each config, and the one evaluated last: its name,
+# or for older files, which have one name for all trainings, SHA256 checksum or size
+pulled: dict[str, str] = {}
 evaluated: dict[str, str] = {}
 running = True
 
@@ -77,9 +81,14 @@ def _is_missing_object_error(stderr_text: str) -> bool:
 
 
 def pull_candidate(config_key: str) -> Path | None:
-    """Pull candidate from S3 if newer than local."""
-    s3_path = f"s3://{S3_BUCKET}/{S3_PREFIX}/candidate_{config_key}.pth"
-    local_path = MODELS_DIR / f"candidate_{config_key}.pth"
+    """Pull the newest candidate from S3 unless it was evaluated already.
+
+    Every training has a file of its own, and the result names the one that was evaluated.
+    """
+    s3_prefix = f"s3://{S3_BUCKET}/{S3_PREFIX}/candidate_{config_key}"
+    fixed_name = f"candidate_{config_key}.pth"
+    s3_path = f"s3://{S3_BUCKET}/{S3_PREFIX}/{fixed_name}"
+    local_path = MODELS_DIR / fixed_name
     sidecar = local_path.with_suffix(local_path.suffix + ".sha256")
 
     def cleanup_local_candidate() -> None:
@@ -88,7 +97,7 @@ def pull_candidate(config_key: str) -> Path | None:
 
     try:
         result = subprocess.run(
-            ["aws", "s3", "ls", s3_path],
+            ["aws", "s3", "ls", s3_prefix],
             capture_output=True, text=True, timeout=30,
         )
         if result.returncode != 0:
@@ -99,20 +108,24 @@ def pull_candidate(config_key: str) -> Path | None:
                     f"exit={result.returncode}, error={err_text}"
                 )
             return None
-        parts = result.stdout.strip().split()
-        if len(parts) < 3:
-            logger.warning(
-                f"Unexpected `aws s3 ls` output for {config_key}: {result.stdout.strip()!r}"
-            )
+        # As before, only candidates without a version in their name
+        lines = [line for line in result.stdout.splitlines() if has_default_version((line.split() or [""])[-1])]
+        candidates = newest_candidates("\n".join(lines), per_config=1)
+        if not candidates:
             return None
-        try:
-            s3_size = int(parts[2])
-        except ValueError:
-            logger.warning(
-                f"Could not parse candidate size from `aws s3 ls` for {config_key}: "
-                f"{result.stdout.strip()!r}"
-            )
+        filename, s3_size = candidates[0]
+        s3_path = f"s3://{S3_BUCKET}/{S3_PREFIX}/{filename}"
+        local_path = MODELS_DIR / filename
+        sidecar = local_path.with_suffix(local_path.suffix + ".sha256")
+
+        # A file with a name of its own never changes. If the training ran on this computer, it
+        # is here already.
+        own_name = filename != fixed_name
+        if own_name and evaluated.get(config_key) == filename:
             return None
+        if own_name and local_path.exists() and local_path.stat().st_size == s3_size:
+            pulled[config_key] = filename
+            return local_path
 
         # Try to fetch SHA256 sidecar from S3 for precise change detection
         s3_sha = None
@@ -131,7 +144,7 @@ def pull_candidate(config_key: str) -> Path | None:
                 )
 
         # Skip if already evaluated this exact version (SHA256 or size fallback)
-        check_val = s3_sha or str(s3_size)
+        check_val = filename if own_name else (s3_sha or str(s3_size))
         if evaluated.get(config_key) == check_val:
             return None
 
@@ -169,6 +182,7 @@ def pull_candidate(config_key: str) -> Path | None:
         except Exception as e:
             logger.warning(f"Could not verify {config_key} integrity: {e}")
 
+        pulled[config_key] = check_val
         return local_path
     except Exception as e:
         logger.warning(f"Failed to pull {config_key}: {e}")
@@ -208,6 +222,9 @@ def run_gauntlet(board_type: str, num_players: int, model_path: Path) -> dict | 
             pass  # Other load errors handled by gauntlet itself
 
         from app.training.game_gauntlet import run_baseline_gauntlet, BaselineOpponent
+        from app.utils.torch_utils import compute_model_checksum
+
+        model_sha256 = compute_model_checksum(model_path)
 
         import torch
         has_cuda = torch.cuda.is_available()
@@ -267,6 +284,7 @@ def run_gauntlet(board_type: str, num_players: int, model_path: Path) -> dict | 
             "board_type": board_type,
             "num_players": num_players,
             "model_path": str(model_path),
+            "model_sha256": model_sha256,
             "estimated_elo": elo,
             "win_rate": win_rate,
             "passed": passed,
@@ -322,12 +340,7 @@ def main():
             result = run_gauntlet(board_type, num_players, model_path)
             if result:
                 push_result(config_key, result)
-                # Track by SHA256 for precise change detection
-                try:
-                    from app.utils.torch_utils import compute_model_checksum
-                    evaluated[config_key] = compute_model_checksum(str(model_path))
-                except Exception:
-                    evaluated[config_key] = str(model_path.stat().st_size)
+                evaluated[config_key] = pulled[config_key]
 
         if running:
             _write_status("", "polling", next_poll_in=POLL_INTERVAL,

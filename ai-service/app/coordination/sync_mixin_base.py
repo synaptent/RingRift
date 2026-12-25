@@ -22,12 +22,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from app.coordination.canonical_schema import import_version
+
 if TYPE_CHECKING:
     from app.coordination.sync_strategies import AutoSyncConfig, SyncStats
     from app.distributed.circuit_breaker import CircuitBreaker
     from app.distributed.cluster_manifest import ClusterManifest
 
 logger = logging.getLogger(__name__)
+
+REFUSED_PUSH_PAUSE = 3600
 
 
 @runtime_checkable
@@ -49,7 +53,7 @@ class AutoSyncDaemonProtocol(Protocol):
     _is_broadcast: bool
 
     # Statistics
-    _stats: SyncStats
+    _sync_stats: SyncStats  # HandlerBase has its own _stats
     _events_processed: int
     _errors_count: int
     _last_error: str
@@ -155,7 +159,7 @@ class SyncMixinBase(ABC):
     # Type hints for attributes from main class - subclasses can reference these
     config: AutoSyncConfig
     node_id: str
-    _stats: SyncStats
+    _sync_stats: SyncStats  # HandlerBase has its own _stats
     _running: bool
     _events_processed: int
     _errors_count: int
@@ -316,6 +320,21 @@ class SyncMixinBase(ABC):
 
         return last_result or {"success": False, "error": "No result"}
 
+    def _push_was_refused(self, source: Path, target_id: str) -> bool:
+        """Say if the node refused the same content within the last hour.
+
+        Not for longer, as the games there may have been collected, or it was only locked.
+        """
+        refused = vars(self).get("_refused_pushes", {}).get((source, target_id))
+        if refused is None:
+            return False
+        version, refused_at = refused
+        return version == import_version(source) and time.monotonic() - refused_at < REFUSED_PUSH_PAUSE
+
+    def _remember_refused_push(self, source: Path, target_id: str, version: tuple[int, ...] | None) -> None:
+        """Remember what was refused. version is from before the push, as a game may be new since."""
+        vars(self).setdefault("_refused_pushes", {})[source, target_id] = version, time.monotonic()
+
     # Abstract methods - centralized declarations for all mixins
     @abstractmethod
     async def _emit_sync_failure(self, target_node: str, db_path: str, error: str) -> None:
@@ -364,7 +383,7 @@ def validate_sync_daemon_protocol(obj: Any) -> bool:
         "config",
         "node_id",
         "_running",
-        "_stats",
+        "_sync_stats",
         "_events_processed",
         "_errors_count",
     ]

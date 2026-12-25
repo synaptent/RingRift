@@ -643,22 +643,32 @@ class SyncMutex:
             self._local.conn_thread_id = None
 
     def close_all(self) -> int:
-        """Close all tracked database connections (Dec 2025).
+        """Close all tracked database connections that no other thread can be using.
 
-        Call this on process exit to ensure no connections are leaked.
-        Returns the number of connections closed.
+        Closes the connections of this thread and of threads that have ended.
+        Closing the connection of a running thread can crash the whole process
+        while that thread is inside SQLite, so its connection stays open and
+        tracked. Returns the number of connections closed.
         """
-        closed = 0
         with self._connections_lock:
-            for conn in list(self._all_connections):
-                try:
-                    conn.close()
-                    closed += 1
-                except (sqlite3.Error, sqlite3.ProgrammingError):
-                    # Connection may already be closed
-                    pass
-            self._all_connections.clear()
-            self._connections_by_thread.clear()
+            others = {thread.ident for thread in threading.enumerate()} - {threading.get_ident()}
+            in_use = {
+                thread_id: conn
+                for thread_id, conn in self._connections_by_thread.items()
+                if thread_id in others
+            }
+            unused = self._all_connections - set(in_use.values())
+            self._all_connections = set(in_use.values())
+            self._connections_by_thread = in_use
+
+        closed = 0
+        for conn in unused:
+            try:
+                conn.close()
+                closed += 1
+            except sqlite3.Error:
+                # Connection may already be closed
+                pass
         # Also clear thread-local reference if present
         if hasattr(self._local, "conn"):
             self._local.conn = None
@@ -672,13 +682,14 @@ class SyncMutex:
         worker threads. Without this pruning, the process can retain SQLite
         handles for threads that no longer exist until full process shutdown.
         """
-        if active_thread_ids is None:
-            active_thread_ids = {
-                thread.ident for thread in threading.enumerate() if thread.ident
-            }
-
         stale: list[tuple[int, sqlite3.Connection]] = []
         with self._connections_lock:
+            # Look inside the lock, or a thread that starts now counts as ended.
+            if active_thread_ids is None:
+                active_thread_ids = {
+                    thread.ident for thread in threading.enumerate() if thread.ident
+                }
+
             for thread_id, conn in list(self._connections_by_thread.items()):
                 if thread_id not in active_thread_ids:
                     stale.append((thread_id, conn))
@@ -736,7 +747,7 @@ def reset_sync_mutex() -> None:
     global _sync_mutex
     with _mutex_lock:
         if _sync_mutex is not None:
-            _sync_mutex.close_all()  # Close ALL connections, not just current thread
+            _sync_mutex.close_all()  # Also those of threads that have ended
         _sync_mutex = None
 
 

@@ -49,6 +49,7 @@ def test_has_anomalies_false_for_normal_terminations() -> None:
     "step_exception:ValueError",
     "error_reset",
     "error_reset_unexpected_state",
+    "reset_exception:ValueError",
   ],
 )
 def test_has_anomalies_true_for_invariant_and_engine_errors(reason: str) -> None:

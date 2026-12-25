@@ -18,7 +18,8 @@ Usage:
 
 Environment variables:
     LAMBDA_API_KEY: Lambda Cloud API key for instance management
-    RINGRIFT_NODE_RECOVERY_ENABLED: Enable/disable recovery (default: 1)
+    RINGRIFT_NODE_RECOVERY_ENABLED: Enable recovery (default: off, because it restarts
+        rented computers, which can cost money)
     RINGRIFT_NODE_RECOVERY_INTERVAL: Check interval in seconds (default: 300)
 
 Dec 2025: Refactored to use BaseDaemon base class (~100 LOC reduction).
@@ -38,6 +39,7 @@ from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.protocols import CoordinatorStatus
 # December 2025: Use consolidated daemon stats base class
 from app.coordination.daemon_stats import JobDaemonStats
+from app.utils.env_config import get_bool
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +94,7 @@ class NodeRecoveryConfig:
 
     # Daemon control
     check_interval_seconds: int = 300  # 5 minutes
-    enabled: bool = True
+    enabled: bool = False  # Restarting rented computers can cost money: somebody has to ask for it
 
     # Provider-specific settings
     lambda_api_key: str = ""
@@ -128,7 +130,7 @@ class NodeRecoveryConfig:
     def from_env(cls, prefix: str = "RINGRIFT_NODE_RECOVERY") -> "NodeRecoveryConfig":
         """Load configuration from environment variables."""
         config = cls()
-        config.enabled = os.environ.get(f"{prefix}_ENABLED", "1") == "1"
+        config.enabled = get_bool(f"{prefix}_ENABLED", default=False)
         if os.environ.get(f"{prefix}_INTERVAL"):
             config.check_interval_seconds = int(os.environ.get(f"{prefix}_INTERVAL", "300"))
         config.lambda_api_key = os.environ.get("LAMBDA_API_KEY", "")
@@ -234,6 +236,11 @@ class NodeRecoveryDaemon(HandlerBase):
             f"interval={self._daemon_config.check_interval_seconds}s, "
             f"lambda_api={'set' if self._daemon_config.lambda_api_key else 'not set'}"
         )
+        if not self._daemon_config.enabled:
+            logger.info(
+                f"[{self.name}] Off: no computer is checked or restarted. "
+                "Set RINGRIFT_NODE_RECOVERY_ENABLED=true to switch it on."
+            )
 
     @property
     def config(self) -> NodeRecoveryConfig:
@@ -396,6 +403,8 @@ class NodeRecoveryDaemon(HandlerBase):
 
         Called by HandlerBase's main loop.
         """
+        if not self.config.enabled:
+            return
         await self._check_nodes()
         self._recovery_stats.record_check()  # Updates jobs_processed and last_job_time
 

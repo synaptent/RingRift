@@ -304,9 +304,10 @@ class TestIntegratedEnhancementsRegressions:
         mgr._reanalysis_engine = SimpleNamespace(
             config=SimpleNamespace(min_model_elo_delta=50.0, reanalysis_interval_hours=0.0)
         )
-        mgr._background_evaluator = SimpleNamespace(get_current_elo=lambda: float("nan"))
-        mgr._step = 1000
-        assert mgr.should_reanalyze() is False
+        for rating in (float("nan"), None):  # None: the latest check gave no rating
+            mgr._background_evaluator = SimpleNamespace(get_current_elo=lambda rating=rating: rating)
+            mgr._step = 1000
+            assert mgr.should_reanalyze() is False
 
     def test_get_best_checkpoints_returns_empty_when_num_teachers_non_positive(self, tmp_path):
         for elo in (1500, 1600, 1700):
@@ -362,3 +363,13 @@ class TestIntegratedEnhancementsRegressions:
             mgr.__exit__(None, None, None)
 
         mgr.save_checkpoints.assert_called_once()
+
+    def test_reanalysis_leaves_the_network_on_the_trainers_device(self, monkeypatch, tmp_path):
+        # The trainer and get_device() can choose differently, e.g. with RINGRIFT_FORCE_CPU on a Mac.
+        monkeypatch.chdir(tmp_path)  # The engine makes its cache folder here
+        monkeypatch.setattr("app.training.reanalysis.get_device", lambda **_kwargs: torch.device("meta"))
+        model = nn.Linear(2, 2)
+        manager = IntegratedTrainingManager(IntegratedEnhancementsConfig(), model=model)
+        manager._init_reanalysis()
+        assert manager._reanalysis_engine.device == torch.device("cpu")
+        assert model.weight.device == torch.device("cpu")

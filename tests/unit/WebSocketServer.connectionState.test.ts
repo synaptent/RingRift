@@ -32,6 +32,7 @@ jest.mock('../../src/server/game/GameSessionManager', () => {
   return {
     GameSessionManager: jest.fn().mockImplementation(() => ({
       getOrCreateSession: mockGetOrCreateSession,
+      wasInterrupted: () => false,
       getSession: mockGetSession,
       // For tests, run the operation immediately without a distributed lock.
       withGameLock: async (_gameId: string, operation: () => Promise<unknown>) => operation(),
@@ -47,6 +48,7 @@ jest.mock('../../src/server/services/MetricsService', () => {
     incWebSocketConnections: jest.fn(),
     decWebSocketConnections: jest.fn(),
     recordWebsocketReconnection: jest.fn(),
+    recordLockAcquisition: jest.fn(),
     recordMoveRejected: jest.fn(),
   };
 
@@ -303,6 +305,117 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       await jest.advanceTimersByTimeAsync(1);
       expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledTimes(1);
       expect(mockSession.getInteractionHandler().cancelAllChoicesForPlayer).toHaveBeenCalledWith(3);
+    });
+
+    it.each(['released', 'still busy'])(
+      'retires an expired grace timer after the lock wait fails and the holder is %s',
+      async (outcome) => {
+        const peer = await join(1);
+        await join(2);
+        const third = await join(3);
+        const key = gameId + ':user-3';
+        // Exercise the actual queue and timeout with no Redis, AI or network.
+        jest.doMock('../../src/server/cache/redis', () => ({ getCacheService: () => null }));
+        jest.doMock('../../src/server/game/GameSession', () => ({}));
+        jest.doMock('../../src/server/game/ai/AIEngine', () => ({}));
+        jest.doMock('../../src/server/services/PythonRulesClient', () => ({
+          PythonRulesClient: jest.fn(),
+        }));
+        const { GameSessionManager } = jest.requireActual<
+          typeof import('../../src/server/game/GameSessionManager')
+        >('../../src/server/game/GameSessionManager');
+        const queue = new GameSessionManager(wsServer['io'], new Map());
+        queue.stopCleanupInterval();
+        queue.lockMaxWaitMs = 50;
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const holder = queue.withGameLock(gameId, () => held);
+        const acquire = jest.spyOn(queue, 'withGameLock');
+        wsServer['sessionManager'].withGameLock = queue.withGameLock.bind(queue);
+        const cancel = mockSession.getInteractionHandler().cancelAllChoicesForPlayer;
+        const abandon = mockSession.handleAbandonmentForDisconnectedPlayer;
+        try {
+          drop(third);
+          await jest.advanceTimersByTimeAsync(grace + queue.lockMaxWaitMs);
+          expect(wsServer['playerConnectionStates'].get(key)?.kind).toBe('disconnected_expired');
+          expect(cancel).not.toHaveBeenCalled();
+          expect(abandon).not.toHaveBeenCalled();
+          if (outcome === 'still busy') await jest.advanceTimersByTimeAsync(200);
+        } finally {
+          release();
+          await holder;
+        }
+        await jest.advanceTimersByTimeAsync(0);
+        const attempts = acquire.mock.calls.length;
+        const hadPending = wsServer['pendingReconnections'].has(key);
+        await join(3, 'after');
+        expect({
+          attempts,
+          hadPending,
+          cancelled: cancel.mock.calls,
+          abandoned: abandon.mock.calls,
+          timely: notices(peer, 'player_reconnected'),
+        }).toEqual({
+          attempts: 2,
+          hadPending: false,
+          cancelled: outcome === 'released' ? [[3]] : [],
+          abandoned: outcome === 'released' ? [[3, true]] : [],
+          timely: [],
+        });
+        expect(getMetricsService().recordWebsocketReconnection).not.toHaveBeenCalledWith('success');
+      }
+    );
+
+    it.each(['shutdown', 'new occupant', 'live tab', 'new window'])(
+      'rechecks ownership after an expiry misses the lock (%s)',
+      async (change) => {
+        await join(1);
+        drop(await join(3));
+        const key = gameId + ':user-3';
+        let retry!: () => Promise<unknown>;
+        const acquire = jest
+          .spyOn(wsServer['sessionManager'], 'withGameLock')
+          .mockRejectedValueOnce(new Error('Game is busy, please try again'))
+          .mockImplementationOnce(async (_id, run) => {
+            retry = run;
+          });
+        await jest.advanceTimersByTimeAsync(grace);
+        expect(acquire).toHaveBeenCalledTimes(2);
+        if (change === 'shutdown') wsServer['draining'] = true;
+        if (change === 'new occupant') mockSession.getGameState().players[2].id = 'replacement';
+        if (change === 'live tab') {
+          room.add('third-tab');
+          host().io.sockets.sockets.set('third-tab', { userId: 'user-3', connected: true });
+        }
+        if (change === 'new window') drop(await join(3, 'return'));
+        const replacement = wsServer['pendingReconnections'].get(key);
+        await retry();
+        if (change === 'new window') {
+          expect(replacement).toBeDefined();
+          expect(wsServer['pendingReconnections'].get(key)).toBe(replacement);
+        }
+        if (change === 'live tab')
+          expect(wsServer['playerConnectionStates'].get(key)?.kind).toBe('connected');
+        expect(
+          mockSession.getInteractionHandler().cancelAllChoicesForPlayer
+        ).not.toHaveBeenCalled();
+        expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
+      }
+    );
+
+    it('never repeats an expiry if processing already started under the lock', async () => {
+      await join(1);
+      drop(await join(3));
+      const acquire = jest.spyOn(wsServer['sessionManager'], 'withGameLock');
+      mockSession.handleAbandonmentForDisconnectedPlayer.mockRejectedValueOnce(
+        new Error('Game is busy, please try again')
+      );
+      await jest.advanceTimersByTimeAsync(grace + 500);
+      expect(acquire).toHaveBeenCalledTimes(1);
+      expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledTimes(1);
+      expect(wsServer['pendingReconnections'].size).toBe(0);
     });
 
     it('reports both absent seats to a viewer in seat order with separate remaining times', async () => {

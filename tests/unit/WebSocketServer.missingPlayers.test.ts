@@ -7,6 +7,7 @@ import type { Move as Row } from '@prisma/client';
 import { config } from '../../src/server/config';
 import { getDatabaseClient } from '../../src/server/database/connection';
 import { GameSession } from '../../src/server/game/GameSession';
+import { WebSocketInteractionHandler } from '../../src/server/game/WebSocketInteractionHandler';
 import { GamePersistenceService } from '../../src/server/services/GamePersistenceService';
 import { rememberDeletedUser } from '../../src/server/utils/deletedUsers';
 import { WebSocketServer } from '../../src/server/websocket/server';
@@ -122,6 +123,7 @@ function setUp(options: { seats: number; ai?: number; rated?: boolean; oldRules?
     }),
     winnerId: null,
     createdAt: new Date(0),
+    startedAt: new Date(),
     updatedAt: new Date(),
     rngSeed: 1234,
     ratingJob: null,
@@ -197,11 +199,11 @@ function setUp(options: { seats: number; ai?: number; rated?: boolean; oldRules?
   const wait = (ms: number) => jest.advanceTimersByTimeAsync(ms);
   const present = new Map<number, any>();
   let asked = false;
-  const join = async (n: number) => {
+  const arrive = (n: number) => {
     const { io } = server;
     const room: Set<string> = io.sockets.adapter.rooms.get(GAME);
     const id = `socket-${++sockets}`;
-    const peer = {
+    const peer: any = {
       id,
       userId: `user-${n}`,
       username: `P${n}`,
@@ -216,7 +218,10 @@ function setUp(options: { seats: number; ai?: number; rated?: boolean; oldRules?
       }),
     };
     io.sockets.sockets.set(id, peer);
-    const joining = server.handleJoinGame(peer, GAME);
+    return { peer, joining: server.handleJoinGame(peer, GAME) as Promise<void> };
+  };
+  const join = async (n: number) => {
+    const { peer, joining } = arrive(n);
     await wait(50);
     // While a question is open, a join shows the board first and finishes later.
     if (!asked) await joining;
@@ -232,12 +237,29 @@ function setUp(options: { seats: number; ai?: number; rated?: boolean; oldRules?
     joinAll: async () => {
       for (let n = 1; n <= people; n++) await join(n);
     },
-    drop: (n: number) => {
-      const peer = present.get(n);
-      present.delete(n);
+    /** Ask for the game without waiting for an answer: it may be busy. */
+    knock: (n: number) => {
+      const { peer, joining } = arrive(n);
+      present.set(n, peer);
+      const visit = { peer, answer: 'none yet' };
+      joining.then(
+        () => (visit.answer = 'let in'),
+        (error: Error) => (visit.answer = error.message)
+      );
+      return visit;
+    },
+    drop: (n: number, peer = present.get(n)) => {
+      if (present.get(n) === peer) present.delete(n);
+      Object.assign(peer, { connected: false, disconnected: true });
       server.io.sockets.adapter.rooms.get(GAME).delete(peer.id);
       server.io.sockets.sockets.delete(peer.id);
       server.handleDisconnect(peer);
+    },
+    /** Leave the game's page without closing the connection. */
+    leave: async (n: number) => {
+      const peer = present.get(n);
+      present.delete(n);
+      await server.leaveGame(peer, GAME);
     },
     /** Notices of a missing player that this browser received. */
     notices: (peer: any): string[] =>
@@ -290,8 +312,11 @@ function setUp(options: { seats: number; ai?: number; rated?: boolean; oldRules?
         await wait(100);
         await stopping;
       } else {
-        // The process is gone: none of its timers may act any more.
+        // The process is gone: none of its timers may act any more. Clearing
+        // them also sets the clock back to the start of the test.
+        const now = Date.now();
         jest.clearAllTimers();
+        jest.setSystemTime(now);
       }
       present.clear();
       start();
@@ -385,6 +410,121 @@ describe('players who lose their connection for good', () => {
       t.drop(1);
       await t.wait(GRACE + 100);
       expect(t.outcome()).toEqual({ ...OPEN, status: 'completed', reason: 'abandonment' });
+    });
+  });
+
+  describe('while the game is too busy to let anyone in', () => {
+    const LOST = {
+      status: 'completed',
+      winner: 2,
+      savedWinner: 'user-2',
+      reason: 'abandonment',
+    };
+    let other: any;
+    beforeEach(async () => {
+      t = setUp({ seats: 2, rated: true });
+      await t.join(1);
+      other = await t.join(2);
+      t.drop(1);
+      await t.wait(GRACE - 10_000);
+    });
+
+    // A request waits for two minutes: the player's until 10 seconds before the
+    // end of the server's own first wait, which began when their time was up.
+    it.each([
+      ['just after refusing them', 125_000],
+      ['during the second wait', 140_000],
+    ])('a player who came back in time does not lose (free %s)', async (_name, busy) => {
+      t.busy(busy);
+      const visit = t.knock(1);
+      await t.wait(busy + 1000);
+      expect(visit.answer).toBe('Game is busy, please try again');
+      expect(t.outcome()).toEqual(OPEN);
+      // Nor while their page is still open and offers to try again.
+      await t.wait(GRACE * 2);
+      expect(t.outcome()).toEqual(OPEN);
+
+      await t.join(1);
+      expect(other.emit).toHaveBeenCalledWith('player_reconnected', expect.anything());
+      await t.wait(GRACE + 1000);
+      expect(t.outcome()).toEqual(OPEN);
+    });
+
+    it('a request that waits behind the end of their time still lets them in', async () => {
+      const cancel = jest.spyOn(WebSocketInteractionHandler.prototype, 'cancelAllChoicesForPlayer');
+      t.busy(20_000);
+      t.knock(1);
+      await t.wait(12_000);
+      // The page closes the old connection when it tries again.
+      t.drop(1);
+      const again = t.knock(1);
+      await t.wait(10_000);
+      expect(t.outcome()).toEqual(OPEN);
+      expect(again.answer).toBe('let in');
+      expect(cancel).not.toHaveBeenCalled();
+      // That ended the new window too.
+      await t.wait(GRACE + 1000);
+      expect(t.outcome()).toEqual(OPEN);
+    });
+
+    it('a player who was refused and then goes away loses once', async () => {
+      const abandon = jest.spyOn(GameSession.prototype, 'handleAbandonmentForDisconnectedPlayer');
+      t.busy(125_000);
+      t.knock(1);
+      await t.wait(127_000);
+      expect(t.outcome()).toEqual(OPEN);
+      t.drop(1);
+      await t.wait(GRACE + 1000);
+      expect(t.outcome()).toEqual(LOST);
+      await t.wait(GRACE * 2);
+      expect(abandon).toHaveBeenCalledTimes(1);
+      expect(t.ratingChanges).toEqual(['user-1', 'user-2']);
+    });
+
+    it('with two connections, only the end of both counts as going away', async () => {
+      t.busy(125_000);
+      const first = t.knock(1);
+      await t.wait(1000);
+      const second = t.knock(1);
+      await t.wait(126_000);
+      expect(second.answer).toBe('Game is busy, please try again');
+      expect(t.outcome()).toEqual(OPEN);
+      t.drop(1, first.peer);
+      await t.wait(GRACE + 1000);
+      expect(t.outcome()).toEqual(OPEN);
+      t.drop(1, second.peer);
+      await t.wait(GRACE + 1000);
+      expect(t.outcome()).toEqual(LOST);
+    });
+
+    it('a waiting request from somebody else does not protect them', async () => {
+      t.busy(20_000);
+      t.knock(2);
+      await t.wait(21_000);
+      expect(t.outcome()).toEqual(LOST);
+    });
+
+    it('a player who came back in time but went away again loses', async () => {
+      t.busy(20_000);
+      t.knock(1);
+      await t.wait(1000);
+      t.drop(1);
+      await t.wait(20_000);
+      expect(t.outcome()).toEqual(LOST);
+    });
+
+    it('a player who comes back too late loses', async () => {
+      t.busy(20_000);
+      await t.wait(11_000);
+      t.knock(1);
+      await t.wait(10_000);
+      expect(t.outcome()).toEqual(LOST);
+    });
+
+    it('a player who never comes back loses, also after a second wait', async () => {
+      t.busy(140_000);
+      await t.wait(141_000);
+      expect(t.outcome()).toEqual(LOST);
     });
   });
 
@@ -585,6 +725,74 @@ describe('players who lose their connection for good', () => {
     });
   });
 
+  describe('when a player leaves the game but stays connected', () => {
+    it('they are missing like anyone else', async () => {
+      t = setUp({ seats: 2, rated: true });
+      await t.join(1);
+      const stays = await t.join(2);
+      await t.leave(1);
+      expect(t.notices(stays)).toEqual(['user-1']);
+      await t.wait(GRACE - 100);
+      expect(t.outcome()).toEqual(OPEN);
+      await t.wait(200);
+      expect(t.outcome()).toMatchObject({ winner: 2, reason: 'abandonment' });
+    });
+
+    it('returning gives the other missing player a full new chance', async () => {
+      t = setUp({ seats: 2, rated: true });
+      await t.joinAll();
+      t.drop(1);
+      await t.leave(2);
+      await t.wait(GRACE - 100);
+      const back = await t.join(2);
+      expect(t.notices(back)).toEqual(['user-1']);
+      await t.wait(GRACE - 1000);
+      expect(t.outcome()).toEqual(OPEN);
+      await t.wait(2000);
+      expect(t.outcome()).toMatchObject({ winner: 2, reason: 'abandonment' });
+    });
+
+    it('nothing happens if they return in time', async () => {
+      t = setUp({ seats: 2 });
+      await t.joinAll();
+      await t.leave(1);
+      await t.wait(GRACE - 1000);
+      await t.join(1);
+      await t.wait(GRACE * 2);
+      expect(t.outcome()).toEqual(OPEN);
+    });
+
+    it('nothing happens if the game is still open in another tab', async () => {
+      t = setUp({ seats: 2 });
+      const stays = await t.join(2);
+      await t.join(1);
+      await t.join(1);
+      await t.leave(1);
+      await t.wait(GRACE * 2);
+      expect(t.notices(stays)).toEqual([]);
+      expect(t.outcome()).toEqual(OPEN);
+    });
+
+    it('nobody waits for a spectator', async () => {
+      t = setUp({ seats: 2 });
+      await t.joinAll();
+      const stays = await t.join(2);
+      await t.join(4);
+      await t.leave(4);
+      await t.wait(GRACE * 2);
+      expect(t.notices(stays)).toEqual([]);
+      expect(t.outcome()).toEqual(OPEN);
+    });
+  });
+
+  it('nobody waits for an opponent who has yet to arrive in a new game', async () => {
+    t = setUp({ seats: 2, rated: true });
+    const first = await t.join(2);
+    await t.wait(GRACE * 3);
+    expect(t.notices(first)).toEqual([]);
+    expect(t.outcome()).toEqual(OPEN);
+  });
+
   describe('after a server restart', () => {
     it.each(['cleanly', 'after a crash'] as const)(
       'a game nobody opens again finishes by its clock (stopped %s)',
@@ -623,16 +831,94 @@ describe('players who lose their connection for good', () => {
       expect(t.outcome()).toMatchObject({ status: 'completed', winner: 3 });
     });
 
-    it('a player who has not reconnected since can only lose on time', async () => {
+    it.each([
+      ['at once', 'cleanly', 100],
+      ['at once', 'after a crash', 100],
+      ['later, when the clocks already run', 'cleanly', GRACE * 2],
+    ] as const)(
+      'once a player is back %s, the missing one gets the usual time (stopped %s)',
+      async (_name, how, away) => {
+        t = setUp({ seats: 2, rated: true });
+        await t.joinAll();
+        await t.restart(how);
+        await t.wait(away);
+        const back = await t.join(2);
+        expect(t.notices(back)).toEqual(['user-1']);
+        await t.wait(GRACE - 1000);
+        expect(t.outcome()).toEqual(OPEN);
+        await t.wait(2000);
+        expect(t.outcome()).toMatchObject({ winner: 2, reason: 'abandonment' });
+        expect(t.ratingChanges).toEqual(['user-1', 'user-2']);
+      }
+    );
+
+    it('nobody loses if both return in time', async () => {
       t = setUp({ seats: 2, rated: true });
       await t.joinAll();
       await t.restart('cleanly');
       await t.join(2);
+      await t.wait(GRACE - 1000);
+      await t.join(1);
+      await t.wait(GRACE * 3);
+      expect(t.outcome()).toEqual(OPEN);
+    });
+
+    it('three players: the one still missing leaves and the others play on', async () => {
+      t = setUp({ seats: 3 });
+      await t.joinAll();
+      await t.restart('cleanly');
+      expect(t.notices(await t.join(2))).toEqual(['user-1', 'user-3']);
+      await t.wait(10_000);
+      expect(t.notices(await t.join(3))).toEqual(['user-1']);
+      await t.wait(GRACE);
+      expect(t.departures()).toEqual(['user-1 resign']);
+      expect(t.outcome()).toEqual(OPEN);
+    });
+
+    it('nobody wins a game by opening it long after it was given up', async () => {
+      t = setUp({ seats: 2, rated: true });
+      await t.joinAll();
+      await t.restart('cleanly');
+      t.saved.updatedAt = new Date(Date.now() - 49 * 60 * 60 * 1000);
+      expect(t.notices(await t.join(2))).toEqual([]);
       await t.wait(GRACE * 3);
       expect(t.outcome()).toEqual(OPEN);
       await t.wait(CLOCK);
       expect(t.outcome()).toMatchObject({ winner: 2, reason: 'timeout' });
-      expect(t.ratingChanges).toEqual(['user-1', 'user-2']);
+    });
+
+    it('nor because the server stopped while they had it open', async () => {
+      t = setUp({ seats: 2, rated: true });
+      t.saved.updatedAt = new Date(Date.now() - 49 * 60 * 60 * 1000);
+      await t.join(1);
+      await t.wait(60_000);
+      await t.restart('cleanly');
+      expect(t.notices(await t.join(1))).toEqual([]);
+      await t.wait(GRACE * 3);
+      expect(t.outcome()).toEqual(OPEN);
+      // The minute already used still counts.
+      await t.wait(CLOCK - 60_000);
+      expect(t.outcome()).toMatchObject({ winner: 2, reason: 'timeout' });
+    });
+
+    it('a new game started after the restart does not count', async () => {
+      t = setUp({ seats: 2, rated: true });
+      await t.restart('cleanly');
+      await t.wait(1000);
+      t.saved.startedAt = new Date();
+      expect(t.notices(await t.join(2))).toEqual([]);
+      await t.wait(GRACE * 3);
+      expect(t.outcome()).toEqual(OPEN);
+    });
+
+    it('with several servers, a player may be connected to another one', async () => {
+      jest.replaceProperty(config.app, 'topology', 'multi-sticky');
+      t = setUp({ seats: 2, rated: true });
+      await t.joinAll();
+      await t.restart('cleanly');
+      expect(t.notices(await t.join(2))).toEqual([]);
+      await t.wait(GRACE * 3);
+      expect(t.outcome()).toEqual(OPEN);
     });
 
     it('tries again when a game cannot be loaded yet', async () => {

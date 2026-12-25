@@ -22,11 +22,11 @@ from datetime import datetime, timezone
 from numbers import Real
 from pathlib import Path
 from collections.abc import Coroutine
-from typing import Any, TypedDict, TypeVar
+from typing import Annotated, Any, TypedDict, TypeVar
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_validator
 
 try:
     from typing import Self  # Python 3.11+
@@ -69,14 +69,14 @@ except ImportError:  # pragma: no cover
     HAS_MODEL_CACHE = False
     _clear_model_cache = None  # type: ignore[assignment]
 
-from .ai import turn_guard
+from .ai import fast_turn_search, turn_guard
 from .ai.descent_ai import DescentAI
 from .ai.factory import neural_demo_enabled
 from .ai.finished_trees import release_player
 from .ai.inference_evidence import SearchEvidence, observe_search
 from .ai.move_capacity import MoveBusy, MoveCapacity, MoveSlot
 from .ai.turn_budget import selection_deadline
-from .ai.turn_clock import TurnClock
+from .ai.turn_clock import TurnClock, readable_steps
 from .ai.heuristic_ai import HeuristicAI
 from .ai.heuristic_weights import HEURISTIC_WEIGHT_PROFILES, load_trained_profiles_if_available
 from .ai.random_ai import RandomAI
@@ -307,6 +307,11 @@ async def lifespan(app: FastAPI):
 
         except Exception as e:
             logger.warning(f"Could not initialize daemon manager: {e}")
+
+    search = fast_turn_search.status()
+    if not search["in_use"]:
+        logger.warning("[Startup] Compiled turn search not in use: %s. With two players on square8 and hex8, "
+                       "levels 2 to 10 play weaker, without their check for wins and losses.", search["reason"])
 
     pruning = asyncio.create_task(_prune_idle_ais(AI_CACHE_PRUNE_SECONDS))
     logger.info("RingRift AI Service started")
@@ -573,6 +578,11 @@ class MoveRequest(BaseModel):
         ),
     )
 
+    turn_steps_ms: Annotated[dict[int, int] | None, BeforeValidator(readable_steps)] = Field(
+        None,
+        description="turn_steps_ms of the last answer for this game and player, unchanged (app/ai/turn_clock.py)",
+    )
+
     @model_validator(mode="after")
     def validate_player_number(self) -> Self:
         """Ensure player_number is valid for the given game_state."""
@@ -735,6 +745,8 @@ class MoveResponse(BaseModel):
     # could not use. The move is still this level's own; null when it was loaded
     # or not wanted.
     optional_network_missing: str | None = None
+    # At a level with a limit for the whole turn: what its steps have used. Send it with the next request.
+    turn_steps_ms: dict[int, int] | None = None
     # C2: echoes the persona that actually served this move, or null when
     # no persona was requested / the personas feature flag is off.
     persona_id: str | None = None
@@ -1062,12 +1074,13 @@ async def root():
 async def health_check():
     """Health check with component status for container orchestration.
 
-    Returns 200 if healthy, 503 if degraded/unhealthy.
+    Returns 200 if healthy, 503 if degraded/unhealthy. Without the compiled turn
+    search the service still plays, so that is reported but doesn't change the status.
     """
     from fastapi.responses import JSONResponse
     from app.distributed.health_registry import health_endpoint_handler
 
-    result = health_endpoint_handler()
+    result = {**health_endpoint_handler(), "compiled_turn_search": fast_turn_search.status()}
     status_code = 200 if result["status"] == "healthy" else 503
     return JSONResponse(content=result, status_code=status_code)
 
@@ -1466,6 +1479,7 @@ async def admin_velocity_dashboard(
 
 _move_capacity = MoveCapacity(int(os.getenv("AI_MAX_CONCURRENT_REQUESTS", "16")))
 _turn_clock = TurnClock()
+WHOLE_TURN = "whole_turn"  # the name in replies and metrics; not an AIType, so no request can ask for it
 
 
 def _selection_timeout(think_time_ms: int) -> float:
@@ -1623,6 +1637,52 @@ async def _prepare_vote(
     return []
 
 
+async def _whole_turn_move(
+    request: MoveRequest, response: Response, slot: MoveSlot, think_ms: int, seed: int,
+) -> MoveResponse | None:
+    """The whole-turn player's next step, or None: then the level plays as it does without that player.
+
+    It thinks once a turn and keeps its plan for the later steps in the AI cache.
+    """
+    from .ai.turn_race import TurnRaceAI
+
+    state, player, level = request.game_state, request.player_number, request.difficulty
+    if state.game_status != GameStatus.ACTIVE or state.current_player != player:
+        return None
+    started = time.time()
+    # Without the seed: a step finds its turn's plan by the position, whatever seed it comes with.
+    key = f"{state.id}|{state.board_type.value}|{player}|{level}|whole_turn|{think_ms}"
+    ai = _get_cached_ai(key) if AI_INSTANCE_CACHE_ENABLED and state.id else None
+    if ai is None:
+        ai = TurnRaceAI(player, AIConfig(difficulty=level, think_time=think_ms, randomness=0.0, num_players=2))
+        if AI_INSTANCE_CACHE_ENABLED and state.id:
+            _put_cached_ai(key, ai, (state.id, player))
+    slot.cache_keys.add(key)
+    ai.rng.seed(_per_move_seed(seed, state, player))
+    try:
+        with selection_deadline(think_ms):
+            move = await asyncio.wait_for(slot.run(ai.covered_move, state), timeout=_selection_timeout(think_ms))
+        if move is None or not await slot.run(_valid_ai_move, state, player, move):
+            logger.warning("Level %d plays without the whole-turn player in game %s", level, state.id)
+            return None
+        evaluation = await slot.run(ai.evaluate_position, state)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="whole-turn move selection timed out") from exc
+    except Exception:
+        logger.exception("The whole-turn player failed; level %d plays without it", level)
+        return None
+
+    seconds = time.time() - started
+    AI_MOVE_REQUESTS.labels(WHOLE_TURN, str(level), "success").inc()
+    AI_MOVE_LATENCY.labels(WHOLE_TURN, str(level)).observe(seconds)
+    response.headers["X-RingRift-Model-Version"] = "none"
+    logger.info("AI move: type=%s, difficulty=%d, time=%dms, eval=%s", WHOLE_TURN, level, seconds * 1000, evaluation)
+    return MoveResponse(
+        move=move, evaluation=evaluation, thinking_time_ms=int(seconds * 1000), ai_type=WHOLE_TURN,
+        difficulty=level, use_neural_net=False,
+    )
+
+
 def _valid_ai_move(state: GameState, player: int, move: Move | None) -> bool:
     """Use the same complete decision identity for serving and opening probes."""
     from .ai.mcts_tree import _move_key
@@ -1701,11 +1761,16 @@ async def _get_ai_move(
     # all-random). Mix the move number and player in for those AIs; cached
     # search AIs keep the game seed in their cache key and mix the ply
     # and seat into the decision stream in _move_ai on hits and misses.
+    game_seed = effective_seed
     if not _should_cache_ai(ai_type, request.game_state):
         effective_seed = _per_move_seed(effective_seed, request.game_state, request.player_number)
 
-
     try:
+        if ladder_config is not None and ladder_config.whole_turn_ms and request.ai_type is None:
+            reply = await _whole_turn_move(request, response, slot, ladder_config.whole_turn_ms, game_seed)
+            if reply is not None:
+                return reply
+
         use_neural_net = (
             ladder_config.use_neural_net
             if ladder_config is not None
@@ -1877,9 +1942,10 @@ async def _get_ai_move(
             step, most_ms = nullcontext(), think_time_ms
             if ladder_config is not None and ladder_config.turn_limit:
                 seat = (request.game_state, request.player_number)
-                step_ms = _turn_clock.allowance(*seat, think_time_ms, ladder_config.turn_limit)
+                sent = request.turn_steps_ms
+                step_ms = _turn_clock.allowance(*seat, think_time_ms, ladder_config.turn_limit, sent)
                 choose = partial(turn_guard.select_move, ai, step_ms=step_ms)
-                step, most_ms = _turn_clock.step(*seat), turn_guard.most_ms(step_ms, think_time_ms)
+                step, most_ms = _turn_clock.step(*seat, sent), turn_guard.most_ms(step_ms, think_time_ms)
             try:
                 # Give the search a chance to finish its best complete round
                 # before the hard HTTP timeout cancels the native worker.
@@ -2099,6 +2165,11 @@ async def _get_ai_move(
             use_neural_net=effective_use_neural_net,
             fallback_reason=fallback_reason,
             optional_network_missing=getattr(ai, "optional_network_missing", None),
+            turn_steps_ms=(
+                _turn_clock.used(request.game_state, request.player_number)
+                if ladder_config is not None and ladder_config.turn_limit
+                else None
+            ),
             nn_model_id=model_id,
             nn_checkpoint=nn_checkpoint if effective_use_neural_net else None,
             nnue_checkpoint=nnue_checkpoint if effective_use_neural_net else None,

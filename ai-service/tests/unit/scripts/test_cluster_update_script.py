@@ -58,13 +58,16 @@ def test_cluster_update_rsync_never_deletes_and_excludes_game_files() -> None:
     combined = " ".join(rsync_cmds)
     for required_exclude in (
         "--exclude='*.db'",
+        "--exclude='*.db.*'",
         "--exclude='*.db-wal'",
         "--exclude='*.db-shm'",
         "--exclude='*.db-journal'",
         "--exclude='*.sqlite*'",
         "--exclude='*.jsonl'",
+        "--exclude='*.jsonl.*'",
         "--exclude='*.jsonl.gz'",
         "--exclude='*.bak'",
+        "--exclude='*.bak.*'",
         "--exclude='data/games/'",
         "--exclude='data/selfplay/'",
         "--exclude='*quarantine*/'",  # folders only: some program files have the word in their name
@@ -83,7 +86,9 @@ def test_no_top_level_script_has_deleting_rsync() -> None:
 
 
 def test_scripts_readme_documents_non_deleting_cluster_update() -> None:
-    """scripts/README.md must describe cluster-update.sh as non-deleting."""
+    """scripts/README.md must describe cluster-update.sh as non-deleting and note leftover scripts."""
     readme = SCRIPTS_README.read_text(encoding="utf-8")
     assert "cluster-update.sh" in readme
     assert "without `--delete`" in readme
+    assert "removed from the repository stay on those computers" in readme
+    assert "old scripts that delete games" in readme

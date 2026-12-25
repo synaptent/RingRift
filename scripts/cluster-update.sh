@@ -159,13 +159,16 @@ sync_host() {
         --exclude='.git' \
         --exclude='venv' \
         --exclude='*.db' \
+        --exclude='*.db.*' \
         --exclude='*.db-wal' \
         --exclude='*.db-shm' \
         --exclude='*.db-journal' \
         --exclude='*.sqlite*' \
         --exclude='*.jsonl' \
+        --exclude='*.jsonl.*' \
         --exclude='*.jsonl.gz' \
         --exclude='*.bak' \
+        --exclude='*.bak.*' \
         --exclude='*.bak-wal' \
         --exclude='*.bak-shm' \
         --exclude='*.npz' \

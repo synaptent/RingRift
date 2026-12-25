@@ -11,7 +11,7 @@ import json
 import logging
 import sqlite3
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -19,7 +19,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.config.thresholds import SQLITE_TIMEOUT
-from app.db.game_replay import SCHEMA_VERSION
+from app.db.game_replay import SCHEMA_SQL, SCHEMA_VERSION
 from app.db.replay_serialization import _decompress_json, _deserialize_move
 from app.models import Move
 from app.utils.sqlite_utils import connect_safe
@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 _GAME_TABLES = ("game_moves", "game_initial_state", "game_state_snapshots", "game_players")
 # Tables of GameReplayDB that aren't copied, but can hold rows of a game
 _OTHER_GAME_TABLES = ("game_choices", "game_history_entries", "game_nnue_features")
+
+# What the comparison with the TypeScript rules, or somebody by hand, noted in parity_status.
+# A game marked like this doesn't get into a canonical database.
+REFUSED_MARKS = ("failed", "non_canonical_history")
 
 # The trigger wants moves before their game, and the foreign key wants the game first.
 # So a merge drops it and puts it back, all in one transaction.
@@ -46,8 +50,8 @@ END
 """
 
 
-# Canonical databases that passed the complete check, with their version at that time
-_undamaged: dict[Path, tuple[int, ...]] = {}
+# What the complete check found in a file: its version at that time, and the damage or None
+_checked_files: dict[Path, tuple[tuple[int, ...], str | None]] = {}
 
 
 class LostMovesError(RuntimeError):
@@ -58,17 +62,49 @@ class LongerGameLeftError(sqlite3.IntegrityError):
     """Rows left under a game's id, without the game itself, hold more moves than its new copy."""
 
 
+def _connect_read_only(db_path: Path) -> sqlite3.Connection:
+    # Not mode=ro: with macOS's own SQLite it can't open a WAL database that was closed
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=rw", uri=True, timeout=SQLITE_TIMEOUT)
+    conn.execute("PRAGMA query_only=ON")
+    return conn
+
+
 @contextmanager
 def _open_read_only(db_path: Path) -> Iterator[sqlite3.Connection]:
-    # Not mode=ro: with macOS's own SQLite it can't open a WAL database that was closed
-    uri = f"{db_path.resolve().as_uri()}?mode=rw"
-    with closing(sqlite3.connect(uri, uri=True, timeout=SQLITE_TIMEOUT)) as conn:
-        conn.execute("PRAGMA query_only=ON")
+    with closing(_connect_read_only(db_path)) as conn:
         yield conn
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _stored_columns() -> list[tuple[str, str]]:
+    """Return each table and column that GameReplayDB stores a game in, so that a merge drops none."""
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript(SCHEMA_SQL)
+        return [
+            (table, f"{name} {kind}" if default is None else f"{name} {kind} DEFAULT {default}")
+            for table in ("games", *_GAME_TABLES)
+            for _, name, kind, _, default, _ in conn.execute(f"PRAGMA table_info({table})")
+        ]
+
+
+def find_columns_left_out(source: sqlite3.Connection, canonical: sqlite3.Connection) -> list[str]:
+    """Return the columns of a source that a merge doesn't copy, as canonical doesn't have them."""
+    return [
+        f"{table}.{column}"
+        for table in ("games", *_GAME_TABLES)
+        for column in sorted(_columns(source, table) - _columns(canonical, table))
+    ]
+
+
+def refused_mark(conn: sqlite3.Connection, game_id: str) -> str | None:
+    """Return the mark that keeps a game out of canonical databases, or None."""
+    if "parity_status" not in _columns(conn, "games"):
+        return None
+    row = conn.execute("SELECT parity_status FROM games WHERE game_id = ?", (game_id,)).fetchone()
+    return row[0] if row and row[0] in REFUSED_MARKS else None
 
 
 def _refuse_lost_moves(db_path: Path) -> None:
@@ -98,13 +134,8 @@ def ensure_canonical_schema(db_path: Path) -> None:
     if the database is damaged, as new games could then overwrite old ones that are still
     readable, and LostMovesError if games in it have lost their moves.
     """
-    if not db_path.exists() or not db_path.stat().st_size:
-        for suffix in ("-wal", "-journal"):
-            side_file = db_path.with_name(db_path.name + suffix)
-            if side_file.exists() and side_file.stat().st_size:  # SQLite would delete it
-                raise sqlite3.DatabaseError(f"{db_path} has no games, but {side_file.name} may hold them")
-    else:
-        _refuse_damaged_canonical(db_path)
+    refuse_damaged_target(db_path)
+    if db_path.exists() and db_path.stat().st_size:
         _refuse_lost_moves(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -189,16 +220,28 @@ def ensure_canonical_schema(db_path: Path) -> None:
             )
         """)
 
-        # Add columns that databases made by earlier versions don't have. Without
-        # move_json, merged games lose where each move was played.
+        # What the replay check found for games that aren't in this database, by canonical_replay_check.py.
+        # problem is NULL for a game that passed and wasn't copied yet.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS replay_checks (
+                game_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                replay_filter_version INTEGER NOT NULL,
+                problem TEXT,
+                source_db TEXT,
+                checked_at REAL,
+                PRIMARY KEY (game_id, fingerprint)
+            )
+        """)
+
+        # Add the columns that the tables above, or databases made by earlier versions, don't have.
+        # A merge copies only what canonical has a column for.
         for table, column in (
+            *_stored_columns(),
             ("games", "consolidated_at REAL"),
-            ("game_moves", "turn_number INTEGER"),
-            ("game_moves", "phase TEXT"),
-            ("game_moves", "move_json TEXT"),
-            ("game_moves", "timestamp TEXT"),
-            ("game_moves", "think_time_ms INTEGER"),
-            ("game_state_snapshots", "compressed INTEGER DEFAULT 0"),
+            ("games", "excluded_from_training INTEGER DEFAULT 0"),
+            # The version of the replay check that a game passed. Empty for games from before it
+            ("games", "replay_filter_version INTEGER"),
         ):
             with suppress(sqlite3.OperationalError):  # Column already exists
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
@@ -239,17 +282,45 @@ def refuse_damaged(source: sqlite3.Connection, source_db: Path) -> None:
         raise sqlite3.DatabaseError(f"{source_db} is damaged: {damage}")
 
 
-def _refuse_damaged_canonical(db_path: Path) -> None:
-    """Do the same for a canonical database, but not again until it has changed.
+def refuse_damaged_file(db_path: Path) -> None:
+    """Do the same for a file, but not again until it has changed.
 
     The check reads the whole file, and the daemons come back every few minutes.
     """
     version = import_version(db_path)
-    if _undamaged.get(db_path.resolve()) == version:
+    checked_version, damage = _checked_files.get(db_path.resolve(), (None, None))
+    if checked_version == version:
+        if damage:
+            raise sqlite3.DatabaseError(damage)
         return
-    with _open_read_only(db_path) as conn:
-        refuse_damaged(conn, db_path)
-    _undamaged[db_path.resolve()] = version
+    try:
+        with _open_read_only(db_path) as conn:
+            refuse_damaged(conn, db_path)
+    except sqlite3.DatabaseError as e:
+        if type(e) is sqlite3.DatabaseError:  # Not one that may pass, such as a lock
+            _checked_files[db_path.resolve()] = (version, str(e))
+        raise
+    _checked_files[db_path.resolve()] = (version, None)
+
+
+def refuse_damaged_target(db_path: Path) -> None:
+    """Raise sqlite3.DatabaseError if nothing may be written into a database.
+
+    One that is missing or empty can be made new, but not beside a side file with content, as
+    SQLite would delete that.
+    """
+    if db_path.exists() and db_path.stat().st_size:
+        refuse_damaged_file(db_path)
+        return
+    for suffix in ("-wal", "-journal"):
+        side_file = db_path.with_name(db_path.name + suffix)
+        if side_file.exists() and side_file.stat().st_size:
+            raise sqlite3.DatabaseError(f"{db_path} has no games, but {side_file.name} may hold them")
+
+
+def mark_undamaged(db_path: Path) -> None:
+    """Don't check a database again because of what this process has just written into it."""
+    _checked_files[db_path.resolve()] = (import_version(db_path), None)
 
 
 def _refuse_missing_moves(source: sqlite3.Connection, game_id: str) -> None:
@@ -407,6 +478,13 @@ def _has_metadata_of(source: sqlite3.Connection, canonical: sqlite3.Connection, 
     return keys <= json.loads(canonical_metadata or "{}").keys()
 
 
+def _is_excluded(conn: sqlite3.Connection, game_id: str) -> bool:
+    """Tell whether a game is marked as unfit for training."""
+    if "excluded_from_training" not in _columns(conn, "games"):
+        return False
+    return bool(conn.execute("SELECT excluded_from_training FROM games WHERE game_id = ?", (game_id,)).fetchone()[0])
+
+
 def _is_same_game(source: sqlite3.Connection, canonical: sqlite3.Connection, game_id: str) -> bool:
     """Tell whether canonical has all of a game that find_game_not_in_canonical compares."""
     try:
@@ -418,12 +496,17 @@ def _is_same_game(source: sqlite3.Connection, canonical: sqlite3.Connection, gam
         query = f"SELECT {result} FROM games WHERE game_id = ?"
         if source.execute(query, (game_id,)).fetchall() != canonical.execute(query, (game_id,)).fetchall():
             return False
+        if _is_excluded(source, game_id) and not _is_excluded(canonical, game_id):
+            return False
+        if refused_mark(source, game_id) and not refused_mark(canonical, game_id):
+            return False
         if not _read_unknown_fields(source, game_id) <= _read_unknown_fields(canonical, game_id):
             return False
         if not _has_metadata_of(source, canonical, game_id):
             return False
         for table, *columns in (
             ("game_moves", "move_number", "move_probs"),
+            ("game_moves", "move_number", "search_stats_json"),
             ("game_players", "player_number"),
             ("game_choices", "move_number", "choice_type", "options_json", "selected_option_json"),
         ):
@@ -444,19 +527,41 @@ def import_version(import_db: Path) -> tuple[int, ...]:
     return tuple(value for stat in stats if stat.st_size for value in (stat.st_mtime_ns, stat.st_size))
 
 
-def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, int], Path]) -> str | None:
+def cannot_be_read(db_path: Path) -> bool:
+    """Tell whether a file may hold games that can't be read, so that it isn't just one without games."""
+    try:
+        with _open_read_only(db_path) as conn:
+            if {"board_type", "num_players"} <= _columns(conn, "games"):
+                conn.execute("SELECT COUNT(*) FROM games WHERE board_type IS NULL").fetchone()
+    except (sqlite3.Error, OSError):
+        return db_path.exists()
+    return False
+
+
+def find_game_not_in_canonical(
+    import_db: Path, canonical_path: Callable[[str, int], Path], except_for: Collection[str] = ()
+) -> str | None:
     """Return the first game of an import that its canonical database doesn't hold as it is.
 
+    Doesn't look for the games in except_for.
+
     Each game is read back from both. Canonical must have the same moves and result. It
-    must also have these, if the import has them: the starting position, move_probs, rng_seed,
-    player rows, choices, each key of the metadata, and move fields that Move doesn't know.
+    must also have these, if the import has them: the starting position, move_probs,
+    search_stats_json, rng_seed, the mark excluded_from_training, a mark in parity_status that
+    keeps games out (REFUSED_MARKS), player rows, choices, each key of the metadata, and move
+    fields that Move doesn't know.
+
+    Earlier merges left out search_stats_json and parity_status. An import whose games came in
+    that way is kept if it has search statistics or such a mark, until somebody looks at it.
 
     Not compared:
     - History entries and features. Nearly every database of GameReplayDB has them, and the
       daemons don't copy them, so an import would never go. Their number is logged.
-    - Intermediate positions, search statistics, and what the player rows and metadata say.
-    - ai_reasoning of a choice, unknown fields inside a move's from or to, and columns of games
-      such as parity_status, engine_mode and opponent.
+    - Intermediate positions, and what the player rows and metadata say.
+    - ai_reasoning of a choice, and unknown fields inside a move's from or to.
+    - Other columns of games. GameReplayDB also writes engine_mode and the opponent into the
+      metadata. Any other parity_status, such as "passed", can be lost with its time, but that
+      comparison can be repeated.
 
     Only if there is none (None) is it safe to delete the import. Raises sqlite3.Error if
     the import is damaged, as games or moves could then be missing without a sign, or if
@@ -486,20 +591,20 @@ def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, i
                 return game_ids[0]
             with _open_read_only(canonical_path(*config)) as canonical:
                 known = {row[0] for row in canonical.execute("SELECT game_id FROM games")}
-            missing = next((game_id for game_id in game_ids if game_id not in known), None)
+            missing = next((game_id for game_id in game_ids if game_id not in known and game_id not in except_for), None)
             if missing is not None:
                 return missing
         for config, game_ids in games.items():
             with _open_read_only(canonical_path(*config)) as canonical:
                 for game_id in game_ids:
-                    if not _is_same_game(source, canonical, game_id):
+                    if game_id not in except_for and not _is_same_game(source, canonical, game_id):
                         return game_id
 
         # Last, as it reads the whole files. A damaged canonical may lose games later, even
         # if it still has all of them now.
         refuse_damaged(source, import_db)
         for config in games:
-            _refuse_damaged_canonical(canonical_path(*config))
+            refuse_damaged_file(canonical_path(*config))
         not_copied = {
             table: source.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             for table in ("game_history_entries", "game_nnue_features")
