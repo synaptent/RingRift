@@ -208,10 +208,19 @@ export class GameSession {
   // AI request state machine for current/last AI turn
   private persistedMoveCount = 0;
   private restartClock: RestartClock | undefined;
+  /** What the saved game said about its age when this session loaded it. */
+  private savedAt?: { startedAt: Date | null; updatedAt: Date; loadedAt: number };
   private finalResult?: GameResult;
 
   public getFinalResult(): GameResult | undefined {
     return this.finalResult;
+  }
+
+  /** Started before `time`, and changed no longer than `maxAgeMs` before it was loaded. */
+  public wasUnderWay(time: number, maxAgeMs: number): boolean {
+    const { startedAt, updatedAt, loadedAt } = this.savedAt ?? {};
+    if (!startedAt || !updatedAt || loadedAt === undefined) return false;
+    return startedAt.getTime() < time && loadedAt - updatedAt.getTime() <= maxAgeMs;
   }
 
   private persistenceFailed = false;
@@ -325,6 +334,9 @@ export class GameSession {
     if (!game) {
       throw new Error('Game not found');
     }
+    // Read before this session changes the saved game itself.
+    const { startedAt, updatedAt } = game;
+    this.savedAt = { startedAt, updatedAt, loadedAt: Date.now() };
 
     // Optional AI opponents and per-game rules configuration (e.g., swap rule).
     // The gameState field is stored as JSON in Prisma and deserialized here.
@@ -423,17 +435,6 @@ export class GameSession {
           aiDifficulty: difficulty,
           aiProfile,
         });
-
-        try {
-          globalAIEngine.createAIFromProfile(playerNumber, aiProfile, this.gameId);
-        } catch (err) {
-          logger.error('Failed to configure AI player', {
-            gameId: this.gameId,
-            playerNumber,
-            difficulty,
-            error: (err as Error).message,
-          });
-        }
       }
     }
 
@@ -629,9 +630,6 @@ export class GameSession {
       this.localOpponents.add(id);
       this.gameEngine.setLocalOpponent(id);
     }
-    if (game.moves.length || gameStateSnapshot._localOpponents?.length) {
-      this.refreshAISeats(this.gameEngine.getGameState());
-    }
     if (game.status === 'active' && gameStateSnapshot._pendingAI !== undefined) {
       const pending = gameStateSnapshot._pendingAI;
       const offer = pending?.offer;
@@ -704,6 +702,26 @@ export class GameSession {
     }
 
     this.rulesFacade = new RulesBackendFacade(this.gameEngine, this.pythonRulesClient);
+
+    // Seat configuration is shared across sessions. A rejected restore must not
+    // replace another session's settings or leave seats behind for a retry.
+    if (game.moves.length || gameStateSnapshot._localOpponents?.length) {
+      this.refreshAISeats(this.gameEngine.getGameState());
+    } else {
+      for (const { type, playerNumber, aiProfile } of players) {
+        if (type !== 'ai' || !aiProfile) continue;
+        try {
+          globalAIEngine.createAIFromProfile(playerNumber, aiProfile, this.gameId);
+        } catch (err) {
+          logger.error('Failed to configure AI player', {
+            gameId: this.gameId,
+            playerNumber,
+            difficulty: aiProfile.difficulty,
+            error: (err as Error).message,
+          });
+        }
+      }
+    }
 
     // Auto-start logic - handle both waiting games AND active AI games that need initialization
     // AI games are created with status 'active' (see game.ts), but still need startGame() and AI turn

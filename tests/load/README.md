@@ -283,7 +283,7 @@ For full WebSocket real-time move testing today, supplement with Playwright E2E 
 This scenario connects to the same Socket.IO endpoint used by the frontend client, including:
 
 - Path: `/socket.io/` with `EIO=4&transport=websocket`
-- JWT access token provided in the `token` query parameter
+- JWT access token provided in the Socket.IO CONNECT message (the server refuses a token in the address)
 
 so that `WebSocketServer` authentication and connection metrics are exercised under realistic, production-like handshake conditions.
 
@@ -291,13 +291,13 @@ so that `WebSocketServer` authentication and connection metrics are exercised un
 
 Unlike basic k6 WebSocket scenarios that send raw JSON payloads, this scenario fully implements the Socket.IO v4 / Engine.IO v4 wire protocol:
 
-| Stage                 | k6 Action                                                           | Server Response                                          |
-| :-------------------- | :------------------------------------------------------------------ | :------------------------------------------------------- |
-| 1. Transport          | Open WebSocket to `/socket.io/?EIO=4&transport=websocket&token=...` | HTTP 101 Upgrade                                         |
-| 2. Engine.IO OPEN     | Wait for `0{...}` (open packet with sid/pingInterval)               | Server sends `0{"sid":"...", "pingInterval":25000, ...}` |
-| 3. Socket.IO CONNECT  | Send `40{}` (connect to default namespace)                          | Server sends `40{"sid":"..."}` (connect ACK)             |
-| 4. Application Events | Send `42["lobby:subscribe", {...}]`                                 | Server sends `42["lobby:game_created", ...]` etc.        |
-| 5. Keepalive          | Respond to `2` (ping) with `3` (pong)                               | Connection maintained                                    |
+| Stage                 | k6 Action                                                 | Server Response                                          |
+| :-------------------- | :-------------------------------------------------------- | :------------------------------------------------------- |
+| 1. Transport          | Open WebSocket to `/socket.io/?EIO=4&transport=websocket` | HTTP 101 Upgrade                                         |
+| 2. Engine.IO OPEN     | Wait for `0{...}` (open packet with sid/pingInterval)     | Server sends `0{"sid":"...", "pingInterval":25000, ...}` |
+| 3. Socket.IO CONNECT  | Send `40{"token":"..."}` (connect to default namespace)   | Server sends `40{"sid":"..."}` (connect ACK)             |
+| 4. Application Events | Send `42["lobby:subscribe", {...}]`                       | Server sends `42["lobby:game_created", ...]` etc.        |
+| 5. Keepalive          | Respond to `2` (ping) with `3` (pong)                     | Connection maintained                                    |
 
 This protocol-correct implementation eliminates the "message parse error" failures that occurred with earlier versions of this scenario.
 
@@ -355,6 +355,7 @@ k6 run \
   - `ws_moves_attempted_total`
   - `ws_move_success_rate`
   - `ws_move_stalled_total`
+  - `ws_server_silent_total` (games given up after 10 seconds without any message; two of them fail the run)
   - `ws_connection_success_rate`
   - `ws_handshake_success_rate`
   - `ws_reconnect_attempts_total`

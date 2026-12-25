@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.contracts import CoordinatorStatus
+from app.utils.provider_actions import log_provider_actions_off, provider_actions_enabled
 
 if TYPE_CHECKING:
     from app.coordination.providers.base import GPUType, Instance
@@ -57,6 +58,8 @@ class ProvisionerConfig:
     December 2025: Simplified - no longer inherits from DaemonConfig.
     HandlerBase uses cycle_interval directly.
     """
+    # Off unless RINGRIFT_PROVIDER_ACTIONS_ENABLED is on: new computers cost money
+    enabled: bool = field(default_factory=provider_actions_enabled)
     check_interval_seconds: int = 300  # 5 minutes
     min_gpu_capacity: int = 4  # Minimum active GPU nodes
     target_gpu_capacity: int = 10  # Target GPU nodes
@@ -111,6 +114,8 @@ class Provisioner(HandlerBase):
 
         self._provision_history: list[ProvisionResult] = []
         self._pending_provisions: int = 0
+        if not self._daemon_config.enabled:
+            log_provider_actions_off(logger, "Provisioner", "no computer is rented")
 
     @property
     def config(self) -> ProvisionerConfig:
@@ -140,6 +145,9 @@ class Provisioner(HandlerBase):
 
     async def _run_cycle(self) -> None:
         """Run one provisioning cycle."""
+        if not self.config.enabled:
+            return
+
         # Get current capacity
         capacity = await self._get_cluster_capacity()
 

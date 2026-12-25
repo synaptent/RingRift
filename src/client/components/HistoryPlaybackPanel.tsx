@@ -11,12 +11,14 @@ import {
   useEffect,
   useEffectEvent,
   useImperativeHandle,
+  useRef,
   useState,
   type ChangeEvent,
   type Ref,
 } from 'react';
 import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import { Button } from './ui/Button';
+import { isInTopDialog } from './ui/Dialog';
 
 export interface HistoryPlaybackPanelProps {
   /** Total number of moves in the history */
@@ -63,6 +65,7 @@ export function HistoryPlaybackPanel({
   shortcutScope = reviewOnly ? 'review' : 'sidebar',
   pauseRef,
 }: HistoryPlaybackPanelProps) {
+  const panelRef = useRef<HTMLDivElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
   useImperativeHandle(pauseRef, () => () => setIsPlaying(false), []);
@@ -180,6 +183,9 @@ export function HistoryPlaybackPanel({
     if (!visible || !hasSnapshots || totalMoves === 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Board controls can open over a finished review. The timeline keeps its keys
+      // when a click beside the buttons has moved the focus to the page.
+      if (shortcutScope === 'review' && !isInTopDialog(panelRef.current)) return;
       if (!shouldHandlePlaybackKey(e, shortcutScope)) return;
 
       switch (e.key) {
@@ -237,7 +243,7 @@ export function HistoryPlaybackPanel({
   const shownMove = isViewingHistory ? currentMoveIndex : totalMoves;
 
   return (
-    <div className="grid gap-3">
+    <div ref={panelRef} className="grid gap-3">
       {shortcutScope === 'sidebar' && (
         <div className="flex min-h-9 items-center justify-between gap-2">
           <h2 className="text-xl">Look back</h2>

@@ -226,7 +226,8 @@ def import_game(
             f"status:completed:{victory_type}" if "termination_reason" in game_record else victory_type
         )
 
-    # The versions that made the game, not the ones that import it. Older files don't have them.
+    # The versions that made the game, not the ones that import it, and how its moves were chosen.
+    # Older files don't have them.
     recorded = game_record.get("metadata")
     recorded = recorded if isinstance(recorded, dict) else {}
 
@@ -243,6 +244,8 @@ def import_game(
         "canonical_move_count": len(canonical_moves),
         "git_commit": recorded.get("git_commit", UNKNOWN),
         "rules_version": recorded.get("rules_version", UNKNOWN),
+        "move_selection": recorded.get("move_selection", UNKNOWN),
+        "selection_settings": recorded.get("selection_settings"),
     }
 
     # CRITICAL: Apply winner from JSONL to final_state before storing

@@ -459,29 +459,38 @@ class Core:
 
 
 _core: Core | None = None
+_why_not: str | None = None
 _tried = False
 _lock = threading.Lock()
 
 
 def get_core() -> Core | None:
     """The library, loaded once, or None when it cannot be used."""
-    global _core, _tried
+    global _core, _tried, _why_not
     if os.getenv("RINGRIFT_FAST_TURN_SEARCH", "1").lower() in {"0", "false", "no", "off"}:
         return None
     if not _tried:
         with _lock:
             if not _tried:
                 try:
-                    _core = Core()
+                    _core = Core(LIBRARY)
                 except (OSError, AttributeError) as error:
+                    _why_not = str(error) if LIBRARY.exists() else "not built (app/ai/native/build.py)"
                     logger.info("Compiled turn search not used: %s", error)
                 _tried = True
     return _core
 
 
+def status() -> dict[str, bool | str]:
+    """Whether the library is in use and, if not, why (for the health answer)."""
+    if get_core() is not None:
+        return {"in_use": True}
+    return {"in_use": False, "reason": _why_not or "switched off by RINGRIFT_FAST_TURN_SEARCH"}
+
+
 def _switch_off(reason: str) -> None:
-    global _core
-    _core = None
+    global _core, _why_not
+    _core, _why_not = None, "switched off after a difference from GameEngine, see the log"
     logger.error("Compiled turn search switched off, using the Python search: %s", reason)
 
 

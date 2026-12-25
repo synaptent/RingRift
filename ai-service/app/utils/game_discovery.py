@@ -44,11 +44,13 @@ import os
 import sqlite3
 import subprocess
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
 from app.utils.parallel_defaults import maybe_parallel_map
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -682,7 +684,7 @@ class GameDiscovery:
         placeholders = ",".join("?" * len(aliases))
 
         try:
-            with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0) as conn:
+            with closing(open_readonly_sqlite(db_path, timeout=5.0)) as conn:
                 # Phase 5.3: Validate schema before querying
                 if not self._validate_schema(conn):
                     logger.debug(f"Schema validation failed for {db_path}")
@@ -704,7 +706,7 @@ class GameDiscovery:
             return 0
 
         try:
-            with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0) as conn:
+            with closing(open_readonly_sqlite(db_path, timeout=5.0)) as conn:
                 # Phase 5.3: Validate schema before querying
                 if not self._validate_schema(conn):
                     logger.debug(f"Schema validation failed for {db_path}")
@@ -743,7 +745,7 @@ class GameDiscovery:
 
         _query_timeout = 10.0
         try:
-            with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0) as conn:
+            with closing(open_readonly_sqlite(db_path, timeout=5.0)) as conn:
                 # Phase 5.3: Validate schema before querying
                 if not self._validate_schema(conn):
                     logger.debug(f"Schema validation failed for {db_path}")
@@ -1316,7 +1318,7 @@ def run_diagnostics(discovery: GameDiscovery) -> None:
                 if not found:
                     # Check if it has games
                     try:
-                        with sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=2.0) as conn:
+                        with closing(open_readonly_sqlite(db_file, timeout=2.0)) as conn:
                             cursor = conn.execute("SELECT COUNT(*) FROM games")
                             game_count = cursor.fetchone()[0]
                             if game_count > 0:

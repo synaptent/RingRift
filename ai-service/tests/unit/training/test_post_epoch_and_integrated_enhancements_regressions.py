@@ -362,3 +362,13 @@ class TestIntegratedEnhancementsRegressions:
             mgr.__exit__(None, None, None)
 
         mgr.save_checkpoints.assert_called_once()
+
+    def test_reanalysis_leaves_the_network_on_the_trainers_device(self, monkeypatch, tmp_path):
+        # The trainer and get_device() can choose differently, e.g. with RINGRIFT_FORCE_CPU on a Mac.
+        monkeypatch.chdir(tmp_path)  # The engine makes its cache folder here
+        monkeypatch.setattr("app.training.reanalysis.get_device", lambda **_kwargs: torch.device("meta"))
+        model = nn.Linear(2, 2)
+        manager = IntegratedTrainingManager(IntegratedEnhancementsConfig(), model=model)
+        manager._init_reanalysis()
+        assert manager._reanalysis_engine.device == torch.device("cpu")
+        assert model.weight.device == torch.device("cpu")

@@ -7,7 +7,8 @@ import {
   formatPosition as formatBoardPosition,
   type MoveNotationOptions,
 } from '../../../shared/engine/notation';
-import type { MoveType, Position } from '../../../shared/types/game';
+import { hasBoardCoordinates, isValidPosition } from '../../../shared/engine/validators/utils';
+import { BOARD_CONFIGS, type MoveType, type Position } from '../../../shared/types/game';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../../utils/moveTypeLabels';
 
 export interface MoveInfoProps {
@@ -17,8 +18,33 @@ export interface MoveInfoProps {
   className?: string;
 }
 
-function formatMoveType(moveType: string): string {
+function formatMoveType({ moveType, move }: ReplayMoveRecord): string {
+  const count = move?.placementCount;
+  if (moveType === 'place_ring' && (count === 2 || count === 3)) return `Place ${count} rings`;
   return formatMoveTypeLabel(moveType as MoveType);
+}
+
+function jumpTarget(move: ReplayMoveRecord, options?: MoveNotationOptions): Position | undefined {
+  if (move.moveType !== 'overtaking_capture' && move.moveType !== 'continue_capture_segment') {
+    return undefined;
+  }
+
+  // The history payload may omit the target. The endpoints alone cannot identify it.
+  const target = move.move?.captureTarget as Position | undefined;
+  if (!target) return undefined;
+  if (!options) {
+    return Number.isInteger(target.x) &&
+      Number.isInteger(target.y) &&
+      (target.z == null || Number.isInteger(target.z))
+      ? target
+      : undefined;
+  }
+  const board = options.boardType ?? 'square8';
+  if (!BOARD_CONFIGS[board]) return undefined;
+  const size = options.boardSizeOverride ?? BOARD_CONFIGS[board].size;
+  return hasBoardCoordinates(target, board) && isValidPosition(target, board, size)
+    ? target
+    : undefined;
 }
 
 function formatPosition(pos: Position, options?: MoveNotationOptions): string {
@@ -51,6 +77,7 @@ export function MoveInfo({ move, moveNumber, notationOptions, className = '' }: 
   const action = positionlessMoveLabel(move.moveType as MoveType);
   const fromPos = move.move?.from as Position | undefined;
   const toPos = move.move?.to as Position | undefined;
+  const target = fromPos && toPos && jumpTarget(move, notationOptions);
 
   return (
     <div className={`space-y-1 ${className}`}>
@@ -61,7 +88,7 @@ export function MoveInfo({ move, moveNumber, notationOptions, className = '' }: 
             Move {moveNumber}
           </span>
           <span className="text-xs text-slate-200">
-            P{move.player}: {action ?? formatMoveType(move.moveType)}
+            P{move.player}: {action ?? formatMoveType(move)}
           </span>
         </div>
         {typeof move.thinkTimeMs === 'number' &&
@@ -75,6 +102,7 @@ export function MoveInfo({ move, moveNumber, notationOptions, className = '' }: 
       {!action && (fromPos || toPos) && (
         <div className="text-[10px] text-slate-400">
           {fromPos && <span>{formatPosition(fromPos, notationOptions)}</span>}
+          {target && <span> over {formatPosition(target, notationOptions)}</span>}
           {fromPos && toPos && <span className="mx-1">→</span>}
           {toPos && <span>{formatPosition(toPos, notationOptions)}</span>}
         </div>

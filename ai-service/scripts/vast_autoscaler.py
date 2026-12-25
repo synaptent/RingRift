@@ -16,7 +16,8 @@ Usage:
     python scripts/vast_autoscaler.py --create-group    # Create autoscaler group
     python scripts/vast_autoscaler.py --list-groups     # List autoscaler groups
 
-Designed to run via cron every 10-15 minutes.
+Designed to run via cron every 10-15 minutes, with --auto. That does nothing
+unless RINGRIFT_PROVIDER_ACTIONS_ENABLED=true, because new computers cost money.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ STATE_FILE = AI_SERVICE_ROOT / "data" / "autoscaler_state.json"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
+from app.utils.provider_actions import log_provider_actions_off, provider_actions_enabled
 from scripts.lib.logging_config import setup_script_logging
 from scripts.lib.state_manager import StateManager
 
@@ -727,7 +729,10 @@ def cmd_scale(config: ScalingConfig, dry_run: bool = False):
 
 
 def cmd_auto(config: ScalingConfig):
-    """Full auto-scaling cycle."""
+    """Full auto-scaling cycle, as a cron line runs it."""
+    if not provider_actions_enabled():
+        log_provider_actions_off(logger, "VastAutoscaler", "--auto rents and ends no computer")
+        return
     logger.info(f"Auto-scaling cycle at {datetime.now().isoformat()}")
     cmd_scale(config, dry_run=False)
 
@@ -736,7 +741,7 @@ def main():
     parser = argparse.ArgumentParser(description="Vast.ai Demand-Based Autoscaler")
     parser.add_argument("--status", action="store_true", help="Show scaling status")
     parser.add_argument("--scale", action="store_true", help="Execute scaling decisions")
-    parser.add_argument("--auto", action="store_true", help="Full auto-scaling cycle")
+    parser.add_argument("--auto", action="store_true", help="Full auto-scaling cycle (needs RINGRIFT_PROVIDER_ACTIONS_ENABLED=true)")
     parser.add_argument("--dry-run", action="store_true", help="Preview without changes")
 
     # Autoscaler groups

@@ -1,6 +1,8 @@
 import React from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
+import { Dialog } from '../../../src/client/components/ui/Dialog';
 import { HistoryPlaybackPanel } from '../../../src/client/components/HistoryPlaybackPanel';
 
 describe('HistoryPlaybackPanel', () => {
@@ -500,6 +502,80 @@ describe('HistoryPlaybackPanel', () => {
       );
       expect(fireEvent.keyDown(window, { key: 'Escape' })).toBe(true);
       expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+    });
+
+    it.each(['ArrowLeft', 'ArrowRight', 'Home', 'End'])(
+      'leaves %s with the board controls opened over a review',
+      (key) => {
+        const review = (
+          <Dialog isOpen onClose={jest.fn()} ariaLabel="Game review">
+            <button>Back to result</button>
+            <HistoryPlaybackPanel {...defaultProps} reviewOnly />
+          </Dialog>
+        );
+        const view = (help: boolean) => (
+          <>
+            {review}
+            {help && <BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />}
+          </>
+        );
+        const { rerender } = render(view(false));
+        const back = screen.getByText('Back to result');
+        expect(back).toHaveFocus();
+        rerender(view(true));
+        const close = screen.getByRole('button', { name: 'Close board controls' });
+        expect(close).toHaveFocus();
+        expect(fireEvent.keyDown(close, { key })).toBe(true);
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+
+        rerender(view(false));
+        expect(back).toHaveFocus();
+        expect(fireEvent.keyDown(back, { key })).toBe(false);
+        expect(defaultProps.onMoveIndexChange).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('keeps the arrow keys after a click beside the buttons, but not under the controls', () => {
+      const view = (help: boolean) => (
+        <>
+          <Dialog isOpen onClose={jest.fn()} ariaLabel="Game review">
+            <button>Back to result</button>
+            <HistoryPlaybackPanel {...defaultProps} reviewOnly />
+          </Dialog>
+          {help && <BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />}
+        </>
+      );
+      const { rerender } = render(view(false));
+      // The board and the text take no focus, so a click there moves it to the page.
+      screen.getByText('Back to result').blur();
+      expect(document.body).toHaveFocus();
+      expect(fireEvent.keyDown(document.body, { key: 'ArrowLeft' })).toBe(false);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledTimes(1);
+
+      rerender(view(true));
+      screen.getByRole('button', { name: 'Close board controls' }).blur();
+      expect(fireEvent.keyDown(document.body, { key: 'ArrowLeft' })).toBe(true);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([' ', 'Escape'])('does not play or exit through an inner dialog on %p', (key) => {
+      const exit = jest.fn();
+      const view = (choice: boolean) => (
+        <Dialog isOpen onClose={exit} ariaLabel="Review">
+          <HistoryPlaybackPanel {...defaultProps} reviewOnly />
+          <Dialog isOpen={choice} onClose={jest.fn()} ariaLabel="Choice" closeOnEscape={false}>
+            <h2 tabIndex={-1}>Choose a line</h2>
+          </Dialog>
+        </Dialog>
+      );
+      const { rerender } = render(view(false));
+      rerender(view(true));
+      const heading = screen.getByText('Choose a line');
+      heading.focus();
+      expect(fireEvent.keyDown(heading, { key })).toBe(true);
+      expect(exit).not.toHaveBeenCalled();
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('Play')).toBeEnabled();
     });
 
     it('retains timeline shortcuts inside a review dialog, outside the focused controls', () => {
