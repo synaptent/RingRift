@@ -102,7 +102,7 @@ async def list_remote_databases(ssh: list[str], remote_path: str) -> dict[str, s
         "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null | while IFS= read -r db; do "
         # The version. An empty -wal has no games
         "printf '%s\\t' \"$db\"; for file in \"$db\" \"$db-wal\"; do "
-        "if [ -s \"$file\" ]; then stat -c '%s %.Y' \"$file\" || stat -f '%z %Fm' \"$file\"; else echo 0 0; fi "
+        "if [ -s \"$file\" ]; then stat -L -c '%s %.Y' \"$file\" || stat -L -f '%z %Fm' \"$file\"; else echo 0 0; fi "
         "2>/dev/null; done | paste -sd ' ' -; done",
     ], 30.0)
     databases: dict[str, str | None] = {}
@@ -421,6 +421,12 @@ class SyncPullMixin(SyncMixinBase):
                     source_node=source_node,
                 )
 
+                # A link would lead to a file of this computer, which then gets merged and changed
+                if local_path and local_path.is_symlink():
+                    logger.warning(f"[AutoSyncDaemon] Skipping {remote_path} from {source_node}: a link arrived")
+                    local_path.unlink()
+                    continue
+
                 if not local_path or not local_path.exists():
                     # This pull started without a file here, so what is left is part of a download
                     delete_pulled(incoming_dir / remote_db)
@@ -623,7 +629,7 @@ class SyncPullMixin(SyncMixinBase):
                 quoted_remote = quote_remote_path(f"{remote_path}/{db_name}")
                 size_cmd.extend([
                     f"{ssh_user}@{ssh_host}",
-                    f"stat -c%s {quoted_remote} 2>/dev/null || stat -f%z {quoted_remote} 2>/dev/null || echo 0",
+                    f"stat -L -c%s {quoted_remote} 2>/dev/null || stat -L -f%z {quoted_remote} 2>/dev/null || echo 0",
                 ])
                 _, stdout, _ = await _run_command(size_cmd, 15.0)
                 remote_size = int(stdout.decode().strip() or "0")
@@ -679,6 +685,7 @@ class SyncPullMixin(SyncMixinBase):
         cmd = [
             "rsync",
             "-az",
+            "--copy-links",
             "--timeout=60",
             "-e", ssh_options,
             remote_full,

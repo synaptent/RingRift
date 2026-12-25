@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from app.coordination import owc_push_daemon, owc_sync_manager
+from app.coordination import backup_databases, owc_push_daemon, owc_sync_manager
 from app.coordination.backup_databases import SECOND_FOLDER, DatabaseBackups
 from app.coordination.owc_push_daemon import OWCPushConfig, OWCPushDaemon
 from app.coordination.owc_sync_manager import OWCSyncConfig, OWCSyncManager
+from app.utils.remote_database import push_database
 
 # Runs the command here, with its last argument as the shell would see it
 FAKE_SSH = """#!/bin/sh
@@ -186,6 +187,57 @@ def test_pull_refuses_an_index_with_wrong_content(tmp_path, ssh):
     assert games(folder / "a.db") == {"one"}
     assert not (folder / SECOND_FOLDER).exists()
     assert not leftovers(folder)
+
+
+def test_pull_of_a_linked_database_leaves_the_file_behind_the_link_alone(tmp_path, ssh):
+    """The same path often exists on both computers. Here it is the same file."""
+    node, folder, backups = tmp_path / "games", tmp_path / "drive" / "node", DatabaseBackups()
+    own = tmp_path / "own" / "a.db"
+    make(own, "one")
+    node.mkdir()
+    (node / "a.db").symlink_to(own)
+    with closing(make(own, "two", keep_open=True)) as running:
+        before = {path.name: path.read_bytes() for path in own.parent.glob("a.db*") if path.suffix != ".db-shm"}
+        assert pull(backups, node, folder, ssh) == (1, 0)
+        assert not (folder / "a.db").is_symlink()
+        assert games(folder / "a.db") == {"one"}  # SQLite's -wal file isn't beside the link
+        assert {name: (own.parent / name).read_bytes() for name in before} == before
+        running.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    assert pull(backups, node, folder, ssh) == (1, 0)  # The link itself hasn't changed
+    assert games(folder / "a.db") == {"one", "two"}
+    assert pull(backups, node, folder, ssh) == (0, 0)
+
+
+@pytest.mark.parametrize("suffix", ["", "-wal"])
+def test_pull_refuses_a_link(tmp_path, ssh, monkeypatch, suffix):
+    node, folder, own = tmp_path / "games", tmp_path / "drive" / "node", tmp_path / "own.db"
+    make(node / "a.db", "one")
+    make(own, "two")
+    before = own.read_bytes()
+
+    async def fake_rsync(command, _timeout):
+        incoming = Path(command[-1])
+        make(incoming / "a.db", "one")
+        (incoming / f"a.db{suffix}").unlink(missing_ok=True)
+        (incoming / f"a.db{suffix}").symlink_to(own)
+        return 0, b"", b""
+
+    monkeypatch.setattr(backup_databases, "_run_command", fake_rsync)
+    assert pull(DatabaseBackups(), node, folder, ssh) == (0, 1)
+    assert own.read_bytes() == before
+    assert not (folder / "a.db").exists()
+    assert not leftovers(folder)
+
+
+def test_a_linked_database_is_sent_as_a_file(tmp_path, ssh):
+    own, link, target = tmp_path / "own" / "a.db", tmp_path / "a.db", tmp_path / "node" / "a.db"
+    make(own, "one")
+    with closing(sqlite3.connect(own)) as conn:
+        conn.execute("PRAGMA journal_mode=DELETE")  # As before every transfer
+    link.symlink_to(own)
+    assert asyncio.run(push_database(link, "node", str(target), ssh, ["-az"], 60))[0] == 0
+    assert not target.is_symlink()
+    assert games(target) == {"one"}
 
 
 def test_pull_reports_a_node_that_is_not_there(tmp_path, ssh):

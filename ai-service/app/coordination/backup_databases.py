@@ -153,7 +153,9 @@ class DatabaseBackups:
         source = quote_remote_path(f"{games_dir.rstrip('/')}/{path}".removesuffix(name))
         backup.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=backup.parent, prefix=f".{name}.") as temporary:
-            command = ["rsync", "-az", f"--timeout={timeout}", f"--include=/{name}", f"--include=/{name}-wal", "--exclude=*"]
+            # --copy-links, as a link would lead to a file of this computer
+            command = ["rsync", "-az", "--copy-links", f"--timeout={timeout}"]
+            command += [f"--include=/{name}", f"--include=/{name}-wal", "--exclude=*"]
             if bandwidth_kbps > 0:
                 command.append(f"--bwlimit={bandwidth_kbps}")
             # No limit for the whole transfer, as rsync stops by itself if nothing arrives any more
@@ -161,5 +163,7 @@ class DatabaseBackups:
             if returncode:
                 raise OSError(error.decode("utf-8", errors="replace").strip()[:200] or f"exit code {returncode}")
             copy = Path(temporary, name)
+            if any(path.is_symlink() or not path.is_file() for path in Path(temporary).iterdir()):
+                raise OSError("what arrived isn't a file")
             await asyncio.to_thread(_complete_fetched, copy)
             await _install(copy, backup)

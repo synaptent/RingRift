@@ -431,6 +431,7 @@ async def push_database(
     cmd = [
         "rsync",
         *rsync_args,
+        "--copy-links",  # A link would lead to a file of the node
         "-e",
         ssh_opts,
         str(source),
