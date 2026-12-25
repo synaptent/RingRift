@@ -615,6 +615,83 @@ while len(received.read_text().split()) < wanted and time.monotonic() < deadline
             assert (len(numbers) == 40) == (wanted == 40)
 
 
+class TestEventsAtProgramStart:
+    """The poller starts with the router, before any receiver is registered."""
+
+    @pytest.fixture
+    def start_router(self, tmp_path, monkeypatch):
+        from app.coordination import cross_process_events as events
+
+        events.reset_event_queue()
+        monkeypatch.setattr(events, "DEFAULT_EVENT_DB", tmp_path / "events.db")
+        routers = []
+
+        def start():
+            routers.append(UnifiedEventRouter(poll_interval=0.01))
+            return routers[-1]
+
+        yield start
+        for router in routers:
+            router.stop()
+        events.reset_event_queue()
+
+    @staticmethod
+    def _wait_for(condition):
+        deadline = time.monotonic() + 10
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert condition()
+
+    @staticmethod
+    def _unacked(router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        return get_event_queue().get_pending_count(router._cp_poller._subscriber_id)
+
+    def test_events_wait_for_a_receiver_that_comes_later(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        for number in range(120):  # More than two polls
+            get_event_queue().publish("EVENT", {"number": number})
+        get_event_queue().publish("OTHER", {})
+        router = start_router()
+        others, received = [], []
+        router.subscribe("OTHER", others.append)
+        self._wait_for(lambda: len(others) == 1)
+        assert self._unacked(router) == 120
+
+        router.subscribe("EVENT", lambda event: received.append(event.payload["number"]))
+        self._wait_for(lambda: len(received) == 120)
+        self._wait_for(lambda: self._unacked(router) == 0)
+        assert received == list(range(120))
+        assert len(others) == 1
+
+    def test_an_event_without_a_receiver_waits_for_the_next_start(self, start_router):
+        """Also if a later event has been acked."""
+        from app.coordination.cross_process_events import get_event_queue
+
+        get_event_queue().publish("EVENT", {})
+        get_event_queue().publish("OTHER", {})
+        first = start_router()
+        first.subscribe("OTHER", lambda event: None)
+        self._wait_for(lambda: self._unacked(first) == 1)
+        first.stop()
+
+        received = []
+        start_router().subscribe("EVENT", received.append)
+        self._wait_for(lambda: len(received) == 1)
+
+    def test_an_unwanted_event_is_acked_once_all_receivers_are_ready(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        get_event_queue().publish("EVENT", {})
+        router = start_router()
+        time.sleep(0.1)
+        assert self._unacked(router) == 1
+        router.receivers_ready()
+        self._wait_for(lambda: self._unacked(router) == 0)
+
+
 class TestHandlerTimeout:
     """Test handler timeout protection (Dec 29, 2025)."""
 

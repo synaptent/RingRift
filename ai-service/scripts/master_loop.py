@@ -1334,6 +1334,14 @@ class MasterLoopController:
         # Initialize state from current data
         await self._initialize_state()
 
+        # Without its daemons this program lacks their receivers: their events stay in the queue
+        if not self.dry_run and not self.skip_daemons:
+            try:
+                from app.coordination.event_router import get_router
+                get_router().receivers_ready()
+            except (ImportError, RuntimeError) as e:
+                logger.warning(f"[MasterLoop] Could not tell the event router that all receivers are ready: {e}")
+
         logger.info("[MasterLoop] Started successfully")
 
     async def stop(self) -> None:

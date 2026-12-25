@@ -485,6 +485,7 @@ class UnifiedEventRouter:
 
         # Cross-process polling
         self._cp_poller: CrossProcessEventPoller | None = None
+        self._receivers_ready = False
         self._enable_cp_polling = enable_cross_process_polling
         self._poll_interval = poll_interval
 
@@ -527,9 +528,32 @@ class UnifiedEventRouter:
                 event_types=None,  # All events
                 poll_interval=self._poll_interval,
                 stable=True,  # Persist acks across restarts to reduce duplicates
+                may_handle=self._may_take,
             )
             self._cp_poller.register_handler(None, self._on_cross_process_event)
             self._cp_poller.start()
+
+    def _may_take(self, event: CrossProcessEvent) -> bool:
+        """Whether an event from the queue may be handed out and acked now.
+
+        The poller starts before the program has registered its receivers. Until
+        receivers_ready(), an event without a receiver stays in the queue.
+        """
+        return (
+            self._receivers_ready
+            or bool(self._global_subscribers)
+            or bool(self._subscribers.get(normalize_event_type(event.event_type)))
+        )
+
+    def receivers_ready(self) -> None:
+        """Say that this program has registered all its receivers.
+
+        From now on, events from the queue that have no receiver here are acked too.
+        A program that doesn't call this leaves them unacked until they expire.
+        """
+        self._receivers_ready = True
+        if self._cp_poller:
+            self._cp_poller.look_again()
 
     async def start(self) -> None:
         """Start the event router.
@@ -1345,6 +1369,9 @@ class UnifiedEventRouter:
             # P0 Dec 2025: Persist subscription for restart recovery
             if persist and subscriber_name:
                 self._persist_subscription(subscriber_name, event_type_str, callback)
+
+        if self._cp_poller and not self._receivers_ready:
+            self._cp_poller.look_again()  # Events may be waiting for this receiver
 
     def _persist_subscription(
         self,

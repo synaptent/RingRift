@@ -493,6 +493,13 @@ class DaemonManagerLifecycleMixin:
             # Phase 5: Verify critical subscriptions are active
             await self._verify_subscriptions()
 
+            # Events from the queue that nobody here wants may be acked from now on
+            try:
+                from app.coordination.event_router import get_router
+                get_router().receivers_ready()
+            except (ImportError, RuntimeError) as e:
+                logger.warning(f"[DaemonManager] Could not tell the event router that all receivers are ready: {e}")
+
             # Phase 12 (Dec 2025): Emit readiness signal after critical daemons initialized
             # This closes the startup race condition where events were lost before handlers ready
             await self._emit_daemons_ready()

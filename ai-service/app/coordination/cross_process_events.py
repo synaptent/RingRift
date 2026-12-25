@@ -981,6 +981,7 @@ class CrossProcessEventPoller:
         poll_interval: float = 1.0,
         db_path: Path | None = None,
         stable: bool = False,
+        may_handle: Callable[[CrossProcessEvent], bool] | None = None,
     ):
         """Initialize the poller.
 
@@ -991,6 +992,9 @@ class CrossProcessEventPoller:
             db_path: Optional custom database path
             stable: If True, use stable subscriber ID that persists across restarts.
                     This allows resuming from the last acked event after restart.
+            may_handle: Says whether there is a receiver for an event yet. If not, the
+                    event is passed over without an ack, and later ones go on. It is
+                    offered again after look_again() or at the next start.
         """
         self.process_name = process_name
         self.event_types = event_types
@@ -999,6 +1003,8 @@ class CrossProcessEventPoller:
         self.stable = stable
         self._handlers: dict[str, list[Callable[[CrossProcessEvent], None]]] = {}
         self._global_handlers: list[Callable[[CrossProcessEvent], None]] = []
+        self._may_handle = may_handle
+        self._look_again = threading.Event()
         self._running = False
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -1022,6 +1028,10 @@ class CrossProcessEventPoller:
                 self._handlers[event_type] = []
             self._handlers[event_type].append(handler)
 
+    def look_again(self) -> None:
+        """Offer the events again that were passed over, e.g. for a new receiver."""
+        self._look_again.set()
+
     def start(self) -> None:
         """Start the polling thread."""
         if self._running:
@@ -1034,7 +1044,10 @@ class CrossProcessEventPoller:
         )
 
         # Get the last acked event ID to resume from (for stable subscribers)
-        self._last_acked_event_id = queue.get_last_acked_event_id(self._subscriber_id)
+        # With may_handle, earlier events may still be waiting: look at all unacked ones.
+        self._last_acked_event_id = (
+            0 if self._may_handle else queue.get_last_acked_event_id(self._subscriber_id)
+        )
         if self._last_acked_event_id > 0:
             logger.info(
                 f"[CrossProcessEventPoller] Resuming from event_id {self._last_acked_event_id}"
@@ -1106,6 +1119,11 @@ class CrossProcessEventPoller:
         last_event_id = getattr(self, '_last_acked_event_id', 0)
 
         while self._running:
+            if self._look_again.is_set():
+                self._look_again.clear()
+                last_event_id = 0  # poll() leaves out what is acked
+            passed_over = 0
+            events = []
             try:
                 events = queue.poll(
                     self._subscriber_id,
@@ -1120,6 +1138,11 @@ class CrossProcessEventPoller:
                         # acked comes again when this subscriber next starts.
                         break
                     try:
+                        if self._may_handle and not self._may_handle(event):
+                            last_event_id = max(last_event_id, event.event_id)
+                            passed_over += 1
+                            continue
+
                         # Call type-specific handlers
                         if event.event_type in self._handlers:
                             for handler in self._handlers[event.event_type]:
@@ -1154,6 +1177,8 @@ class CrossProcessEventPoller:
                     exc_info=True,
                 )
 
+            if events and passed_over == len(events):
+                continue  # Events that wait for a receiver don't hold up the later ones
             self._stop_event.wait(self.poll_interval)
 
 
