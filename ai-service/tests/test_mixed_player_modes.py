@@ -1,6 +1,6 @@
-"""The modes ``diverse`` and ``diverse-cpu``: who plays, repeatable draws, Descent's network.
+"""The modes ``diverse`` and ``diverse-cpu``: who plays, repeatable draws, missing or failing networks.
 
-No game is played here.
+No game is played here, only single moves.
 """
 
 from __future__ import annotations
@@ -11,10 +11,12 @@ from types import SimpleNamespace
 import pytest
 
 from app import main
+from app.ai.inference_evidence import record_fallback
 from app.ai.neural_net import NeuralNetAI
 from app.errors import NetworkRequiredError
 from app.models import AIType, BoardType
 from app.training import diverse_ai_config as mixes
+from app.training.initial_state import create_initial_state
 from scripts import run_self_play_soak as soak
 
 MODES = {"diverse": "GPU_OPTIMIZED_WEIGHTS", "diverse-cpu": "CPU_OPTIMIZED_WEIGHTS"}
@@ -53,7 +55,8 @@ def built(monkeypatch):
         return SimpleNamespace()
 
     monkeypatch.setattr(soak, "_create_ai_instance", create)
-    monkeypatch.setattr(soak, "_require_descent_network", lambda *args: None)
+    for check in ("_require_descent_network", "_require_minimax_network", "_stop_when_the_network_fails"):
+        monkeypatch.setattr(soak, check, lambda *args: None)
     return calls
 
 
@@ -96,11 +99,21 @@ def test_players_are_told_the_board_and_the_number_of_seats(built, seats):
 
 
 @pytest.fixture
-def only_descent(monkeypatch):
-    for name in MODES.values():
-        monkeypatch.setattr(mixes, name, {"descent": 1.0})
+def only(monkeypatch):
+    """Let the mix hold one player."""
     monkeypatch.delenv("RINGRIFT_DISABLE_NEURAL_NET", raising=False)
     monkeypatch.delenv("RINGRIFT_REQUIRE_NEURAL_NET", raising=False)
+
+    def choose(name):
+        for mix in MODES.values():
+            monkeypatch.setattr(mixes, mix, {name: 1.0})
+
+    return choose
+
+
+@pytest.fixture
+def only_descent(only):
+    only("descent")
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -130,3 +143,81 @@ def test_descent_with_its_network_may_not_drop_it_later(monkeypatch, only_descen
     pool, _ = soak._build_mixed_ai_pool(0, [1, 2, 3], "diverse", 1, BoardType.HEX8)
     assert loaded == [(BoardType.HEX8, 3)] * 3
     assert all(ai.require_neural_net for ai in pool.values())
+
+
+def _first_player(mode="diverse-cpu"):
+    pool, _ = soak._build_mixed_ai_pool(0, [1, 2], mode, 1, BoardType.SQUARE8)
+    return pool[1]
+
+
+@pytest.fixture
+def small_network(monkeypatch):
+    """Stands in for Minimax's network file. ``answer`` may be an exception."""
+    network = SimpleNamespace(answer=0.1, asked=0)
+
+    def forward_single(features):
+        network.asked += 1
+        if isinstance(network.answer, Exception):
+            raise network.answer
+        return network.answer
+
+    network.forward_single = forward_single
+
+    def load(*args, allow_fresh=True, **kwargs):
+        assert allow_fresh is False, "an untrained network must not stand in"
+        return network if network.answer is not None else None
+
+    monkeypatch.setattr("app.ai.nnue.load_nnue_model", load)
+    return network
+
+
+@pytest.mark.parametrize("switched_off", [False, True])
+def test_minimax_stops_before_the_game_without_its_network(monkeypatch, only, small_network, switched_off):
+    only("minimax")
+    if switched_off:
+        monkeypatch.setenv("RINGRIFT_DISABLE_NEURAL_NET", "1")
+    else:
+        small_network.answer = None
+    with pytest.raises(NetworkRequiredError, match="minimax"):
+        _first_player()
+
+
+@pytest.mark.parametrize("name", ["minimax", "gpu_minimax"])
+def test_minimax_plays_with_its_network_and_stops_when_it_fails(monkeypatch, only, small_network, name):
+    monkeypatch.setenv("RINGRIFT_GPU_MINIMAX_DISABLE", "1")
+    only(name)
+    state = create_initial_state(BoardType.SQUARE8, 2)
+    ai = _first_player()
+    assert ai.select_move(state) is not None
+    assert small_network.asked and ai.use_nnue
+    small_network.answer = RuntimeError("broken")
+    with pytest.raises(NetworkRequiredError, match=f"{name} cannot go on"):
+        ai.select_move(state)
+
+
+def test_gumbel_stops_when_its_network_fails(monkeypatch, only):
+    def evaluate_batch(states, **kwargs):
+        raise RuntimeError("broken")
+
+    network = SimpleNamespace(evaluate_batch=evaluate_batch)
+    monkeypatch.setattr("app.ai.gumbel_mcts_ai.NeuralNetAI", lambda *args, **kwargs: network)
+    only("gumbel_mcts")
+    with pytest.raises(NetworkRequiredError, match="gumbel_mcts cannot go on"):
+        _first_player().select_move(create_initial_state(BoardType.SQUARE8, 2))
+
+
+def test_running_out_of_time_does_not_stop_the_run():
+    def select_move(state):
+        record_fallback("search_incomplete")
+        return "move"
+
+    ai = SimpleNamespace(select_move=select_move)
+    soak._stop_when_the_network_fails(ai, "minimax")
+    assert ai.select_move("state") == "move"
+
+
+def test_other_modes_keep_their_players_as_they_are(monkeypatch, small_network):
+    small_network.answer = None
+    ai = _first_player("minimax-only")
+    assert "select_move" not in vars(ai)
+    assert ai.nnue_evaluator is None
