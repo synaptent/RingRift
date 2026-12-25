@@ -16,7 +16,7 @@ import zlib
 import threading
 import time
 from functools import partial
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from numbers import Real
@@ -76,6 +76,7 @@ from .ai.finished_trees import release_player
 from .ai.inference_evidence import SearchEvidence, observe_search
 from .ai.move_capacity import MoveBusy, MoveCapacity, MoveSlot
 from .ai.turn_budget import selection_deadline
+from .ai.turn_clock import TurnClock
 from .ai.heuristic_ai import HeuristicAI
 from .ai.heuristic_weights import HEURISTIC_WEIGHT_PROFILES, load_trained_profiles_if_available
 from .ai.random_ai import RandomAI
@@ -1464,6 +1465,7 @@ async def admin_velocity_dashboard(
 
 
 _move_capacity = MoveCapacity(int(os.getenv("AI_MAX_CONCURRENT_REQUESTS", "16")))
+_turn_clock = TurnClock()
 
 
 def _selection_timeout(think_time_ms: int) -> float:
@@ -1872,10 +1874,16 @@ async def _get_ai_move(
         else:
             ai = await _move_ai(request, slot, ai_type, config, digest)
             choose = partial(turn_guard.select_move, ai) if config.turn_guard else ai.select_move
+            step, most_ms = nullcontext(), think_time_ms
+            if ladder_config is not None and ladder_config.turn_limit:
+                seat = (request.game_state, request.player_number)
+                step_ms = _turn_clock.allowance(*seat, think_time_ms, ladder_config.turn_limit)
+                choose = partial(turn_guard.select_move, ai, step_ms=step_ms)
+                step, most_ms = _turn_clock.step(*seat), turn_guard.most_ms(step_ms, think_time_ms)
             try:
                 # Give the search a chance to finish its best complete round
                 # before the hard HTTP timeout cancels the native worker.
-                with selection_deadline(think_time_ms):
+                with step, selection_deadline(most_ms):
                     move = await asyncio.wait_for(
                         slot.run(choose, request.game_state),
                         timeout=selection_timeout,
