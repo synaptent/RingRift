@@ -34,6 +34,7 @@ from app.coordination.auto_sync_daemon import (
     reset_auto_sync_daemon,
 )
 from app.coordination.protocols import CoordinatorStatus, HealthCheckResult
+from app.coordination.sync_integrity import ChecksumVerificationResult
 
 
 class _FakeAsyncProcess:
@@ -1407,7 +1408,7 @@ class TestReverseSyncPullStrategy:
         # Mock successful SSH command
         mock_proc = _FakeAsyncProcess(
             communicate_result=(
-                b"/data/games/selfplay_hex8_2p.db\n/data/games/selfplay_square8_2p.db\n",
+                b"./selfplay_hex8_2p.db\n./selfplay_square8_2p.db\n",
                 b"",
             ),
         )
@@ -1447,7 +1448,7 @@ class TestReverseSyncPullStrategy:
             with patch(
                 "app.coordination.sync_integrity.verify_sync_checksum",
                 new_callable=AsyncMock,
-                return_value=(True, None),
+                return_value=ChecksumVerificationResult(True, ""),
             ):
                 # Create the file to simulate rsync success
                 local_path.touch()

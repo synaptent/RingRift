@@ -25,20 +25,15 @@ class QueuePopulationWorkMixin:
     """Extracted queue population behavior."""
 
     # Jan 1, 2026: Engine modes for diversity in selfplay
+    # Only names that the job manager starts (app.config.queue_engine_modes)
     # Format: (engine_mode, requires_model, player_restriction, requires_nnue)
     _ENGINE_MODES_2P = [
         ("gumbel", True, None, False),
         ("heuristic-only", False, None, False),
-        ("minimax", False, 2, True),
-        ("policy-only", True, None, False),
-        ("descent", True, None, False),
     ]
     _ENGINE_MODES_MP = [
         ("gumbel", True, None, False),
         ("heuristic-only", False, None, False),
-        ("maxn", False, (3, 4), True),
-        ("brs", False, (3, 4), True),
-        ("policy-only", True, None, False),
     ]
     _engine_mode_counter = 0
     _nnue_cache: dict[str, bool] = {}
@@ -253,9 +248,6 @@ class QueuePopulationWorkMixin:
         # This allows Hetzner CPU nodes to contribute to P2P quorum + evaluation
         requires_gpu = True
         if engine_mode == "heuristic-only":
-            requires_gpu = False
-        elif engine_mode in ("nnue-guided", "policy-only") and board_type in ("hex8", "square8"):
-            # NNUE and policy-only are CPU-friendly for small boards
             requires_gpu = False
 
         config = {

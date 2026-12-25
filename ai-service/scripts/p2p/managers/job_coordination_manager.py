@@ -853,13 +853,8 @@ class JobCoordinationManager:
         is_apple_gpu = "MPS" in gpu_name or "APPLE" in gpu_name
 
         if has_gpu and is_high_end_gpu and not is_apple_gpu:
-            # High-end GPUs: 50% GUMBEL (quality) / 50% GPU_SELFPLAY (volume)
-            if random.random() < 0.5:
-                job_type = "gumbel_selfplay"
-                engine_mode = "gumbel-mcts"
-            else:
-                job_type = "gpu_selfplay"
-                engine_mode = "gpu"
+            job_type = "gumbel_selfplay"
+            engine_mode = "gumbel-mcts"
         else:
             # Mid-tier or no GPU: HYBRID mode for rule fidelity
             job_type = "hybrid_selfplay"

@@ -413,8 +413,10 @@ def test_copies_with_failing_games_do_not_stop_the_pull(tmp_path, game, monkeypa
     kept = games_dir / "pulled" / "node-a" / "selfplay_hex8_2p.db"
     pulled_databases.check_kept(kept)
     disk.free = 5
-    with pytest.raises(pulled_databases.PulledDatabaseError, match="5 older copies"):
+    with pytest.raises(pulled_databases.PulledDatabaseError, match="5 older copies") as error:
         pulled_databases.check_kept(kept)
+    assert "The disk is 95% full" in str(error.value)
+    assert "and 2 more" in str(error.value)
     disk.free = 50
 
     # A copy that lacks more than failing games counts as before
@@ -442,12 +444,18 @@ def test_a_pull_that_kept_copies_have_stopped_is_reported(tmp_path, game, monkey
     for number in range(4):
         assert pull(number) == 1
         assert not daemon.stopped_pulls()
+    copies = sorted((tmp_path / "data" / "games" / "pulled" / "node-a").glob("older-*/*.db"))
+    copies[0].write_bytes(b"not a database" * 1000)
     assert pull(4) == 0
     [(name, reason)] = daemon.stopped_pulls().items()
     assert name == "node-a/selfplay_hex8_2p.db"
     assert "3 older copies" in reason
+    assert f"{copies[0].parent.name}: " in reason
+    assert "not a database" in reason
+    assert reason.count("isn't finished") == 2
+    assert "disk" not in reason
 
-    for copy in (tmp_path / "data" / "games" / "pulled" / "node-a").glob("older-*/*.db"):
+    for copy in copies:
         copy.unlink()
     assert pull(4) == 1
     assert not daemon.stopped_pulls()

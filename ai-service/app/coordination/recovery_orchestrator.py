@@ -57,6 +57,7 @@ from app.coordination.health_check_orchestrator import (
     NodeHealthState,
     get_health_orchestrator,
 )
+from app.utils.provider_actions import log_provider_actions_off, provider_actions_enabled
 from app.utils.retry import RetryConfig
 
 logger = logging.getLogger(__name__)
@@ -190,6 +191,14 @@ class RecoveryOrchestrator(HandlerBase):
         RecoveryAction.ALERT_HUMAN,
     ]
 
+    # These act on a rented computer itself: they can cost money or delete its disk.
+    # The orchestrator chooses them only if RINGRIFT_PROVIDER_ACTIONS_ENABLED is on.
+    PROVIDER_ACTIONS = frozenset({
+        RecoveryAction.SOFT_REBOOT,
+        RecoveryAction.HARD_REBOOT,
+        RecoveryAction.REPROVISION,
+    })
+
     # Cycle interval: 5 minutes between recovery cycles
     RECOVERY_CYCLE_INTERVAL = 300.0
 
@@ -222,6 +231,12 @@ class RecoveryOrchestrator(HandlerBase):
 
         # Recovery state per node
         self.node_states: dict[str, NodeRecoveryState] = {}
+
+        self.provider_actions_enabled = provider_actions_enabled()
+        if not self.provider_actions_enabled:
+            log_provider_actions_off(
+                logger, "RecoveryOrchestrator", "no rented computer is rebooted or replaced"
+            )
 
         # Alerting
         self.slack_webhook_url = slack_webhook_url
@@ -357,6 +372,9 @@ class RecoveryOrchestrator(HandlerBase):
 
         # Find first action not on cooldown
         for action in self.ESCALATION_ORDER:
+            if action in self.PROVIDER_ACTIONS and not self.provider_actions_enabled:
+                continue
+
             # Skip reprovision for non-Vast nodes
             if action == RecoveryAction.REPROVISION:
                 if health.provider != Provider.VAST:

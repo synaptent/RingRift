@@ -16,6 +16,13 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# What the GPU simulator can play, by the name it is asked for. Without
+# --use-heuristic it prefers moves near the centre and evaluates nothing.
+SIMULATOR_OPTIONS = {
+    "heuristic": ["--engine-mode", "heuristic-only", "--use-heuristic"],
+    "random": ["--engine-mode", "random"],
+}
+
 
 @dataclass
 class CurriculumStage:
@@ -222,9 +229,9 @@ class CurriculumConfig:
     output_dir: str = "curriculum_runs"
 
     # Engine configuration
-    engine: str = "descent"  # descent, mcts
-    engine_mix: str = "single"  # single, per_game, per_player
-    engine_ratio: float = 0.5  # MCTS ratio when mixing
+    engine: str = "heuristic"  # heuristic, random (see SIMULATOR_OPTIONS)
+    engine_mix: str | None = "single"  # The simulator can't mix engines: anything else is refused
+    engine_ratio: float = 0.5  # Only for a mix, so without effect
 
 
 @dataclass
@@ -250,6 +257,18 @@ class CurriculumTrainer:
     """
 
     def __init__(self, config: CurriculumConfig, base_model: str | None = None):
+        """Prepare a run.
+
+        Raises:
+            ValueError: The simulator would play something else than the config asks for.
+        """
+        if config.engine not in SIMULATOR_OPTIONS:
+            raise ValueError(
+                f"The curriculum's games come from the GPU simulator, which can't play {config.engine!r}. "
+                f"Choose one of: {', '.join(SIMULATOR_OPTIONS)}"
+            )
+        if config.engine_mix not in (None, "", "single"):
+            raise ValueError(f"The GPU simulator can't mix engines, so engine_mix={config.engine_mix!r} is refused")
         self.config = config
         self.base_model = base_model
         self.run_dir = Path(config.output_dir) / f"run_{int(time.time())}"
@@ -310,12 +329,13 @@ class CurriculumTrainer:
         # Use subprocess to run selfplay generation
         import subprocess
         cmd = [
-            "python", "scripts/run_gpu_selfplay.py",
+            # Stores the games in games.db. The simulator alone ignores --record-db.
+            "python", "scripts/store_run_gpu_selfplay.py",
             "--board", str(self.config.board_type.value) if self.config.board_type else "square8",
             "--num-players", str(self.config.num_players),
             "--num-games", str(self.config.games_per_generation),
-            "--engine-mode", self.config.engine,
-            "--record-db", str(games_path),
+            *SIMULATOR_OPTIONS[self.config.engine],
+            "--output-dir", str(gen_dir),
             "--skip-resource-check",
         ]
 

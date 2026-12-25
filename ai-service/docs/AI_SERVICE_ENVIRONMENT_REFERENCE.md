@@ -982,9 +982,32 @@ Interval for stale resource cleanup in seconds.
 
 | Property | Default   | Description |
 | -------- | --------- | ----------- |
-| Type     | `boolean` | `1`         |
+| Type     | `boolean` | off         |
 
-Enable automatic node recovery.
+Lets the node recovery daemon check the cluster's computers and restart them. It is off by default, because it restarts
+rented computers through the provider, which can cost money. While it is off, the daemon only counts failures.
+
+### `RINGRIFT_PROVIDER_ACTIONS_ENABLED`
+
+| Property | Default   | Description |
+| -------- | --------- | ----------- |
+| Type     | `boolean` | off         |
+
+Lets programs rent, restart or replace computers at a cloud provider by themselves. It is off by default, because this
+can cost money or delete a computer's disk. Each program says in its log when it starts that this is off.
+
+| Program                                                        | What it leaves out while the setting is off |
+| -------------------------------------------------------------- | ------------------------------------------- |
+| Availability provisioner                                       | Everything: it rents no computer            |
+| Recovery engine                                                | Rebooting and replacing a computer          |
+| Recovery orchestrator, also in the unified node health service | Rebooting and replacing a computer          |
+| `vast_autoscaler.py --auto`                                    | Everything: it rents and ends no computer   |
+
+The two recovery programs still restart the P2P program and Tailscale, and the orchestrator still sends its alert.
+
+Not covered: the node recovery daemon (`RINGRIFT_NODE_RECOVERY_ENABLED`), the P2P program's autoscaling
+(`RINGRIFT_AUTOSCALING_ENABLED`, also off by default), and commands that somebody runs by hand, such as
+`vast_autoscaler.py --scale` or `lambda_cli.py`.
 
 ### `RINGRIFT_NODE_RECOVERY_INTERVAL`
 
@@ -1265,8 +1288,8 @@ Watchdog daemons use environment variable prefixes for configuration:
 RINGRIFT_WATCHDOG_CHECK_INTERVAL=60
 RINGRIFT_WATCHDOG_TIMEOUT=300
 
-# Node recovery
-RINGRIFT_NODE_RECOVERY_ENABLED=1
+# Node recovery (off by default: it restarts rented computers)
+RINGRIFT_NODE_RECOVERY_ENABLED=0
 RINGRIFT_NODE_RECOVERY_INTERVAL=300
 ```
 

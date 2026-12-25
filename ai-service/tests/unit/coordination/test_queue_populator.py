@@ -754,8 +754,7 @@ class TestQueuePopulatorWorkItems:
 
         item = populator._create_selfplay_item("hex8", 2)
 
-        # With model and no NNUE: valid modes are gumbel, heuristic-only, policy-only, descent
-        assert item.config["engine_mode"] in ("gumbel", "heuristic-only", "policy-only", "descent")
+        assert item.config["engine_mode"] in ("gumbel", "heuristic-only")
         assert item.config.get("model_id") == "model_123"
 
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._find_canonical_model", new=lambda self, board_type, num_players: "canonical_model")
