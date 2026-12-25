@@ -487,9 +487,8 @@ def test_files_of_one_name_in_two_folders_do_not_stop_each_other(daemon, tmp_pat
     pull()
     assert pulled == [own_folder]
     assert set(daemon.stopped_pulls()) == {f"node-a/sent/{name}"}
-    for path in older:
-        path.unlink()
-        path.parent.rmdir()
+    for path in older:  # Somebody has looked at them
+        path.parent.rename(tmp_path / path.parent.name)
     pull()
     assert daemon.stopped_pulls() == {}
 
