@@ -463,9 +463,10 @@ class TestEloScanSqlAndS3Safety:
 
     @pytest.mark.asyncio
     async def test_s3_fetch_rejects_path_traversal_and_preserves_local_file_on_failed_download(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """S3 fetch must ignore traversal filenames and never corrupt local file on failed cp."""
+        monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
         models_dir = tmp_path / "models"
         models_dir.mkdir()
         existing_local = models_dir / "candidate_hex8_2p.pth"
@@ -496,6 +497,19 @@ class TestEloScanSqlAndS3Safety:
         assert "escape.pth" not in " ".join(cp_calls[0])
         # Existing valid local file must remain completely intact (atomic temp file!)
         assert existing_local.read_bytes() == b"ORIGINAL_VALID_WEIGHTS"
+
+    @pytest.mark.asyncio
+    async def test_without_the_switch_nothing_is_fetched(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The log says so once, not in every round."""
+        monkeypatch.delenv("RINGRIFT_S3_ENABLED", raising=False)
+        daemon = AutoPromotionDaemon()
+        with patch("subprocess.run") as aws, caplog.at_level("INFO"):
+            for _ in range(2):
+                assert await daemon._fetch_candidates_from_s3(tmp_path) == 0
+        aws.assert_not_called()
+        assert caplog.text.count("RINGRIFT_S3_ENABLED is off") == 1
 
 
 class TestSeveralCandidatesPerConfig:

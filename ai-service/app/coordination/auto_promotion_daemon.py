@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config.coordination_defaults import PromotionGameDefaults
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.event_utils import parse_config_key
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
@@ -195,6 +196,7 @@ class AutoPromotionDaemon(HandlerBase):
         )
         self._candidates: dict[str, PromotionCandidate] = {}
         self._promotion_history: list[dict[str, Any]] = []
+        self._s3_skip_logged = False
         # Background subscription retry task (for resilience when router starts late)
         self._subscription_retry_task: asyncio.Task | None = None
 
@@ -461,6 +463,11 @@ class AutoPromotionDaemon(HandlerBase):
         Every training has a file of its own, so only the newest ones of each config are fetched:
         as many as the disk space manager keeps.
         """
+        if not s3_enabled():
+            if not self._s3_skip_logged:
+                logger.info(f"[AutoPromotion] No candidates are fetched from S3: {S3_SWITCH} is off")
+                self._s3_skip_logged = True
+            return 0
         bucket = os.environ.get("RINGRIFT_S3_BUCKET", "ringrift-models-20251214")
         region = os.environ.get("AWS_REGION", "us-east-1")
         s3_prefix = f"s3://{bucket}/consolidated/models/"

@@ -13,6 +13,12 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:$PATH"
 
+source "$(dirname "${BASH_SOURCE[0]}")/lib/s3_switch.sh"
+if ! s3_enabled; then
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) Nothing to do, as RINGRIFT_S3_ENABLED is off"
+    exit 0
+fi
+
 S3_BUCKET="${RINGRIFT_S3_BUCKET:-ringrift-models-20251214}"
 S3_PREFIX="consolidated/models"
 MODELS_DIR="${RINGRIFT_AI_PATH:-$HOME/Development/RingRift/ai-service}/models"

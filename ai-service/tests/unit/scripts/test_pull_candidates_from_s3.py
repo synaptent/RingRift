@@ -1,8 +1,11 @@
 """The script fetches the newest candidate of each config. A stand-in answers for the aws command."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).parents[3] / "scripts" / "pull_candidates_from_s3.sh"
 LISTING = """\
@@ -23,7 +26,9 @@ fi
 """
 
 
-def test_the_newest_candidate_of_each_config_is_fetched_once(tmp_path):
+@pytest.fixture
+def pull(tmp_path):
+    """Runs a copy of the script with this value of the switch and returns its output."""
     (tmp_path / "models").mkdir()
     (tmp_path / "listing").write_text(LISTING)
     (tmp_path / "bin").mkdir()
@@ -37,6 +42,7 @@ def test_the_newest_candidate_of_each_config_is_fetched_once(tmp_path):
         .replace("/opt/homebrew/bin", str(tmp_path / "bin"))
         .replace("/tmp/ringrift-s3-pull.lock", str(tmp_path / "lock"))
     )
+    shutil.copytree(SCRIPT.parent / "lib", tmp_path / "lib", ignore=shutil.ignore_patterns("*.py", "__pycache__"))
     environment = {
         **os.environ,
         "RINGRIFT_AI_PATH": str(tmp_path),
@@ -44,9 +50,26 @@ def test_the_newest_candidate_of_each_config_is_fetched_once(tmp_path):
         "FETCHED": str(tmp_path / "fetched"),
     }
 
+    def run(switch):
+        return subprocess.run(
+            ["bash", str(script)], env={**environment, "RINGRIFT_S3_ENABLED": switch},
+            check=True, timeout=60, capture_output=True, text=True,
+        ).stdout
+
+    return run
+
+
+def test_the_newest_candidate_of_each_config_is_fetched_once(pull, tmp_path):
     for _ in range(2):
-        subprocess.run(["bash", str(script)], env=environment, check=True, timeout=60)
+        pull("1")
 
     names = ["candidate_square8_2p_job-7-1a2b3c4d.pth", "candidate_square8_4p.pth"]
     assert (tmp_path / "fetched").read_text().split() == names
     assert sorted(path.name for path in (tmp_path / "models").iterdir()) == names
+
+
+@pytest.mark.parametrize("switch", ["", "0", "off"])
+def test_without_the_switch_nothing_is_fetched(pull, tmp_path, switch):
+    assert "RINGRIFT_S3_ENABLED is off" in pull(switch)
+    assert not (tmp_path / "fetched").exists()
+    assert list((tmp_path / "models").iterdir()) == []
