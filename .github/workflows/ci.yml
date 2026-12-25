@@ -626,10 +626,10 @@ jobs:
           python -m pytest tests/integration/test_small_trial.py -rA
 
       # The same few games through every program between the player and the network. It takes
-      # minutes too, so it runs only when one of those programs changed.
+      # about a minute, so it runs only when one of those programs changed.
       - name: Follow a few games into a network
         working-directory: ai-service
-        timeout-minutes: 8
+        timeout-minutes: 5
         env:
           PYTHONPATH: .
           RINGRIFT_FOLLOW_GAMES: '1'

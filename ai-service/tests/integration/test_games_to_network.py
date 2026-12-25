@@ -6,7 +6,7 @@ number of games, the winners, who played, where each move came from and the vers
 inputs. One game is damaged on the way, and must not reach the network.
 
 The networks are tiny and see one pass over some hundred positions, so nothing here says anything about
-strength. It takes minutes, so it runs only where RINGRIFT_FOLLOW_GAMES is set (python-core in ci.yml).
+strength. It takes a minute, so it runs only where RINGRIFT_FOLLOW_GAMES is set (python-core in ci.yml).
 """
 
 from __future__ import annotations
@@ -44,10 +44,7 @@ pytestmark = [
 AI_SERVICE = Path(__file__).resolve().parents[2]
 CHANNELS = {"square8": 56, "hex8": 40}  # What the v2 networks of these boards read: 4 positions of 14 or 10 layers
 GUMBEL_GAMES = 3  # One of them is damaged
-MOST_SECONDS = 300  # For one program
-# Known, and wrong: canonical databases have no columns for these, so a merge leaves them out. The first is
-# also in metadata_json. A comparison with the TypeScript rules that failed counts as not made yet afterwards.
-LOST_IN_MERGE = {"engine_mode", "parity_status"}
+MOST_SECONDS = 100  # For one program
 
 
 def _run(folder: Path, *command: str | Path) -> str:
@@ -215,7 +212,7 @@ def test_games_reach_a_network_unchanged(board, tmp_path, monkeypatch):
     # The replay check: the damaged game stays where it is, and the program says so
     assert consolidate_selfplay.main(tmp_path / "nodes", tmp_path / "canonical") == 1
     canonical = tmp_path / "canonical" / f"canonical_{board}_2p.db"
-    assert _differences(good, _games(canonical)) == LOST_IN_MERGE
+    assert _differences(good, _games(canonical)) == set()
     for path in sources:
         assert _differences(before[path], _games(path)) == set()
     with closing(sqlite3.connect(canonical)) as db:
