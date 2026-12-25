@@ -162,6 +162,7 @@ export function GameReviewDialog({
     return nameOf(step - 1 <= swapIndex ? 3 - seat : seat);
   }
   const decisionHighlights = markStep(last);
+  const clock = review && step === review.moves.length ? review.clockEnding : undefined;
   const issue =
     error || (review && !board ? 'There is no picture of the board for this move.' : '');
   const exportedNotation = useMemo(() => {
@@ -291,9 +292,10 @@ export function GameReviewDialog({
               data-testid="review-step"
               className="min-h-12 text-center text-base wrap-anywhere"
             >
-              {last
-                ? describeStep(last, board.type, nameAtStep)
-                : 'The board before the first move.'}
+              {last && describeStep(last, board.type, nameAtStep)}
+              {clock
+                ? `${last ? ' ' : ''}Player ${clock.expiredSeat} ran out of time${last ? '' : ' before the first move'}. Player ${clock.winner} won.`
+                : !last && 'The board before the first move.'}
             </p>
             <HistoryPlaybackPanel
               reviewOnly
