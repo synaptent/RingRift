@@ -33,7 +33,7 @@ def program(tmp_path):
 
 
 def test_a_backup_model_is_listed_with_its_size(tmp_path, monkeypatch):
-    (tmp_path / "model_hex8_2p.pth").write_bytes(b"12345")
+    (tmp_path / "it's model_hex8_2p.pth").write_bytes(b"12345")
     monkeypatch.setattr(recover_backup_models.subprocess, "run", run_here)
     assert [m.size_bytes for m in recover_backup_models.scan_backup_location("host", str(tmp_path))] == [5]
 

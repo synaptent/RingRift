@@ -26,6 +26,7 @@ import argparse
 import logging
 import os
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -164,7 +165,8 @@ def scan_backup_location(
             filename = Path(remote_path).name
 
             # Get file size. On Linux "stat -f" prints text about the file system, so "-c" comes first.
-            stat_cmd = f"stat -c '%s' '{remote_path}' 2>/dev/null || stat -f '%z' '{remote_path}' 2>/dev/null"
+            quoted = shlex.quote(remote_path)
+            stat_cmd = f"stat -c %s {quoted} 2>/dev/null || stat -f %z {quoted} 2>/dev/null"
             stat_result = subprocess.run(
                 ["ssh", *ssh_opts, host, stat_cmd],
                 capture_output=True,
