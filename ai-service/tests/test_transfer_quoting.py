@@ -1760,6 +1760,7 @@ def _write_replay_db(path: Path, sample_played_game, games: dict[str, str]) -> P
             final_state=states[-1],
             moves=moves,
             metadata={"source": "test"},
+            store_history_entries=False,  # 20 MB for each game, and large files are pulled in another way
         )
     db.close()
     with closing(sqlite3.connect(path)) as conn, conn:

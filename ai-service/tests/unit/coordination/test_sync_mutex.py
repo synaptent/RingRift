@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -511,6 +513,67 @@ class TestSyncMutexThreadSafety:
         assert closed >= 1
         assert after["tracked_threads"] == 1
         mutex.close_all()
+
+    def test_close_all_leaves_a_running_thread_its_connection(self, temp_db):
+        """Closing it could crash the program while the thread is inside SQLite."""
+        mutex = SyncMutex(db_path=temp_db)
+        ready, go_on = threading.Event(), threading.Event()
+        released = []
+
+        def worker():
+            mutex.acquire("worker-host", "rsync", wait=False)
+            ready.set()
+            go_on.wait(10)
+            released.append(mutex.release("worker-host"))
+
+        ended = threading.Thread(target=mutex.is_locked, args=("other-host",))
+        ended.start()
+        ended.join()
+        thread = threading.Thread(target=worker)
+        thread.start()
+        assert ready.wait(10)
+
+        mutex.close_all()
+        assert mutex.connection_stats()["tracked_connections"] == 1
+        go_on.set()
+        thread.join()
+        assert released == [True]
+
+        assert mutex.close_all() == 1
+        assert mutex.connection_stats()["tracked_connections"] == 0
+
+    def test_a_program_can_end_while_its_threads_use_the_mutex(self, temp_db):
+        """Exit used to close the database under the running threads (exit code -11)."""
+        program = """
+import sys, threading, time
+from pathlib import Path
+from app.coordination.sync_mutex import get_sync_mutex
+
+mutex = get_sync_mutex(Path(sys.argv[1]))
+begun = threading.Barrier(3)
+
+def work(host):
+    mutex.get_stats()
+    begun.wait()
+    while True:
+        mutex.acquire(host, "test")
+        mutex.get_stats()
+        mutex.release(host)
+
+for host in ("a", "b"):
+    threading.Thread(target=work, args=(host,), daemon=True).start()
+begun.wait()
+time.sleep(0.05)
+"""
+        for run in range(8):
+            done = subprocess.run(
+                [sys.executable, "-W", "ignore", "-c", program, str(temp_db.with_name(f"{run}.db"))],
+                cwd=Path(__file__).parents[3],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert done.returncode == 0, done.stderr
 
     def test_global_connection_stats_do_not_create_singleton(self):
         """Module-level diagnostics should be safe before first use."""
