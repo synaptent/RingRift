@@ -1,25 +1,27 @@
 """An automatic rollback needs a recent event that names the version in production."""
 
 import asyncio
+import inspect
 import logging
 import sqlite3
 import threading
 import time
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.training import rollback_manager
+from app.training import post_epoch_handler, rollback_manager
 from app.training.model_registry import ModelMetrics, ModelRegistry, ModelStage
-from app.training.regression_detector import RegressionEvent, RegressionSeverity
+from app.training.regression_detector import RegressionDetector, RegressionEvent, RegressionSeverity
 from app.training.rollback_manager import (
     AutoRollbackHandler,
     QualityRollbackWatcher,
     RollbackManager,
     event_details,
 )
+from app.training.training_epoch_reporting import handle_epoch_reporting_and_feedback
 from app.training.unified_orchestrator import UnifiedTrainingOrchestrator
 
 MODEL = "hex8_2p"
@@ -382,9 +384,64 @@ def test_an_unreadable_registry_keeps_the_proposal(registry, program, propose, m
 
     assert "database is locked" in caplog.text
     assert first.get_pending_rollbacks()[MODEL]["version"] == 3
-    assert second.get_pending_rollbacks()[MODEL]["version"] is None
-    assert "unknown version" in second.approve_pending_rollback(MODEL)["error"]
+    waiting = second.get_pending_rollbacks()[MODEL]
+    assert waiting["version"] is None
+    assert "database is locked" in waiting["version_unknown_because"]
+    answer = second.approve_pending_rollback(MODEL)["error"]
+    assert "unknown version" in answer and "database is locked" in answer
+    assert _in_production(registry) == [3]
     assert first.approve_pending_rollback(MODEL)["success"]
+
+
+def _report_from_the_epoch_report(detector, monkeypatch):
+    """The end of an epoch in train.py. Returns whether training got the regression back."""
+    given = dict.fromkeys(inspect.signature(handle_epoch_reporting_and_feedback).parameters)
+    given.update(
+        epoch=60,
+        avg_train_loss=1.0,
+        avg_val_loss=1.06,
+        avg_policy_accuracy=0.5,
+        best_val_loss=1.0,
+        optimizer=SimpleNamespace(param_groups=[{"lr": 0.001}]),
+        config=SimpleNamespace(board_type=SimpleNamespace(value="hex8")),
+        num_players=2,
+        is_main=True,
+        epoch_losses=[],
+        loss_monitor=MagicMock(),
+        has_regression_detector=True,
+        get_regression_detector=lambda **_: detector,
+        regression_severity=RegressionSeverity,
+    )
+    return handle_epoch_reporting_and_feedback(**given).skip_checkpoint_on_regression
+
+
+def _report_from_the_epoch_handler(detector, monkeypatch):
+    """The end of an epoch in the training loop with PostEpochHandler."""
+    monkeypatch.setattr(post_epoch_handler, "HAS_REGRESSION_DETECTOR", True)
+    monkeypatch.setattr(post_epoch_handler, "get_regression_detector", lambda **_: detector)
+    context = SimpleNamespace(
+        is_main_process=True,
+        config=SimpleNamespace(board_type=SimpleNamespace(value="hex8")),
+        resolved=SimpleNamespace(num_players=2),
+    )
+    metrics = SimpleNamespace(epoch=60, avg_val_loss=1.06)
+    return post_epoch_handler.PostEpochHandler()._check_regression(context, metrics)
+
+
+@pytest.mark.parametrize("report", [_report_from_the_epoch_report, _report_from_the_epoch_handler])
+def test_training_goes_on_if_the_registry_cannot_be_read(registry, program, monkeypatch, report):
+    handler = AutoRollbackHandler(program())
+    detector = RegressionDetector()
+    detector.set_baseline(model_id=MODEL, elo=-1000.0)
+    detector.add_listener(handler)
+    locked = sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(registry, "list_models", MagicMock(side_effect=locked))
+
+    assert report(detector, monkeypatch)  # No exception, and training still learns of the regression
+
+    waiting = handler.get_pending_rollbacks()[MODEL]
+    assert waiting["event"]["severity"] == "severe"
+    assert "database is locked" in waiting["version_unknown_because"]
 
 
 def test_an_approval_keeps_a_newer_proposal(registry, program, monkeypatch):
