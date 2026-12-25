@@ -646,6 +646,8 @@ def _provenance(result: GameResult, config: GumbelSelfplayConfig | None) -> dict
     return {
         "source": "gumbel_selfplay",
         "engine_mode": "gumbel-mcts",
+        # Which player this is. "move_origins" says for each move whether the search really chose it.
+        "move_selection": "gumbel-search",
         # model_ref is what was asked for, empty for the default. Another file may be loaded for it.
         "model_ref": str(getattr(config, "nn_model_id", "") or "").strip(),
         "model_path": result.model_path or "",
