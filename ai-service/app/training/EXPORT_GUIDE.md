@@ -100,9 +100,10 @@ may add it by itself. For HDF5, convert the new `.npz` file with
 and join them again.
 
 - A file joined from several gets the mark only if all of them have it. The files say in
-  `game_keys` which games they have. A game that an earlier file has is left out as a whole, and
-  the log says how many and from which file. If a file doesn't say which games it has, or the same
-  game is there under another id, the joined file gets no mark, and the log says why. The search
+  `game_keys` which games they have. A game that an earlier file has is left out as a whole, also
+  if it has another id there, and the log says how many and from which file. If a file doesn't say
+  which games it has, or a new game in it has the same id as one that is left out, the joined file
+  gets no mark, and the log says why. The search
   for files to join (`discover_and_combine_for_config`) leaves out those without the mark.
 - If the parts were made with different `--learn-from` or policy target rules, the joined file says
   `mixed` and the log warns.

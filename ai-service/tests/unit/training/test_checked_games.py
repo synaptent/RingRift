@@ -141,8 +141,9 @@ def test_training_picks_the_newest_file_it_accepts(tmp_path, monkeypatch):
     assert pick("square8", 2, "none.npz").endswith("newest.npz")
 
 
-def _marked(*keys, **more):
-    return {**CHECKED, "game_keys": np.asarray(json.dumps(keys)), **{key: np.asarray(text) for key, text in more.items()}}
+def _marked(ids, **more):
+    """The marks of a file, with the key of each game and its id."""
+    return {**CHECKED, "game_keys": np.asarray(json.dumps(ids)), **{key: np.asarray(text) for key, text in more.items()}}
 
 
 def _join(*files):
@@ -155,44 +156,56 @@ def _join(*files):
     return rows, {name: value.item() for name, value in joined.marks().items()}
 
 
-def test_a_joined_file_has_each_game_once(caplog):
+@pytest.mark.parametrize("again", ["2", "9", "1"])
+def test_a_joined_file_has_each_game_once(caplog, again):
+    """Also if the game has another id, even that of another game."""
     caplog.set_level("INFO")
-    first, second = (_marked("a", "b"), ["1", "1", "2"]), (_marked("b", "c"), ["3", "2", "2"])
+    first = _marked({"a": "1", "b": "2"}), ["1", "1", "2"]
+    second = _marked({"b": again, "c": "3"}), ["3", again, again]
     rows, marks = _join(first, second)
     assert rows == [[True] * 3, [True, False, False]]
-    assert json.loads(marks["game_keys"]) == ["a", "b", "c"] and marks[VERSION] == REPLAY_FILTER_VERSION
+    assert json.loads(marks["game_keys"]) == {"a": "1", "b": "2", "c": "3"} and marks[VERSION] == REPLAY_FILTER_VERSION
     assert json.loads(marks["games_left_out"]) == {"illegal_move": 4}
     assert json.loads(marks["copies_left_out"]) == {"same_id": 2}
     assert "Left out 1 of 2 games of 1.npz" in caplog.text
 
 
 @pytest.mark.parametrize(("second", "why"), [
-    ((_marked("b", "c"), ["9", "3"]), "1 games of 1.npz are in an earlier file too, some under another id"),
+    ((_marked({"b": "3", "c": "3"}), ["3", "3"]), "1.npz has a game that an earlier file has, and a new one with"),
     ((CHECKED, ["3", "3"]), "1.npz doesn't name its games"),
+    ((_marked({"c": "3"}), ["3", "4"]), "1.npz doesn't name its games"),
+    ((_marked(["c"]), ["3", "3"]), "1.npz doesn't name its games"),
 ])
 def test_no_mark_if_nobody_can_tell(caplog, second, why):
-    rows, marks = _join((_marked("a", "b"), ["1", "2"]), second)
+    rows, marks = _join((_marked({"a": "1", "b": "2"}), ["1", "2"]), second)
     assert rows == [[True, True]] * 2 and marks == {}
     assert why in caplog.text
 
 
 def test_different_games_with_the_same_id_are_both_used():
-    rows, marks = _join((_marked("a"), ["1"]), (_marked("b"), ["1"]))
-    assert rows == [[True], [True]] and json.loads(marks["game_keys"]) == ["a", "b"]
+    """The second file has the first one's game again under another id, whose old id a new game has."""
+    rows, marks = _join((_marked({"a": "1"}), ["1"]), (_marked({"a": "9", "b": "1"}), ["9", "1"]))
+    assert rows == [[True], [False, True]] and json.loads(marks["game_keys"]) == {"a": "1", "b": "1"}
+
+
+def test_a_file_that_does_not_name_its_games_does_not_do_so_after_a_copy():
+    """Otherwise its games could be joined a second time."""
+    rows, marks = _join((CHECKED, ["1", "2"]))
+    assert rows == [[True, True]] and marks[VERSION] == REPLAY_FILTER_VERSION and "game_keys" not in marks
 
 
 def test_joined_files_of_other_versions():
-    checked = (_marked("a"), ["1"])
+    checked = (_marked({"a": "1"}), ["1"])
     for other in ({}, OLDER):
         assert _join(checked, (other, ["2"]))[1] == _join((other, ["2"]), checked)[1] == {}
 
 
 def test_joined_files_with_different_moves_say_so(caplog):
     measured = {"learn_from": "measured", "learn_from_left_out": '{"not_listed": 3}'}
-    same = _join((_marked("a", **measured), ["1"]), (_marked("b", **measured), ["2"]))[1]
+    same = _join((_marked({"a": "1"}, **measured), ["1"]), (_marked({"b": "2"}, **measured), ["2"]))[1]
     assert same["learn_from"] == "measured" and json.loads(same["learn_from_left_out"]) == {"not_listed": 6}
     assert not caplog.records
-    mixed = _join((_marked("a", **measured), ["1"]), (_marked("b"), ["2"]))[1]
+    mixed = _join((_marked({"a": "1"}, **measured), ["1"]), (_marked({"b": "2"}), ["2"]))[1]
     assert mixed["learn_from"] == 'mixed: ["all", "measured"]'
     assert json.loads(mixed["learn_from_left_out"]) == {"not_listed": 3}
     assert "don't have the same moves of a game (learn_from)" in caplog.text
@@ -233,7 +246,7 @@ WAYS = {
 
 def _named(path, *games, checked=True):
     """A file with two rows for each game."""
-    marks = _marked(*games) if checked else {}
+    marks = _marked({game: game for game in games}) if checked else {}
     return _file(path, {**marks, "game_ids": np.repeat(np.array(games), 2)}, 2 * len(games))
 
 
@@ -257,7 +270,7 @@ def test_every_way_to_join_leaves_out_games_that_are_there(tmp_path, way):
     with np.load(output, allow_pickle=True) as joined:
         assert joined["game_ids"].tolist() == ["a", "a", "b", "b", "c", "c"]
         assert len(joined["features"]) == len(joined["policy_values"]) == 6
-        assert json.loads(joined["game_keys"].item()) == ["a", "b", "c"]
+        assert json.loads(joined["game_keys"].item()) == {"a": "a", "b": "b", "c": "c"}
     assert file_problem(output) is None
 
 

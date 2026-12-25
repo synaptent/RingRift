@@ -265,16 +265,18 @@ def parallel(publication, monkeypatch):
     """Run just the save path, with no real encoder, DB, cache or worker."""
     import __future__
 
+    import itertools
+    import json
     import time
     from unittest.mock import MagicMock, Mock
 
     import numpy as np
 
-    from app.training.equal_games import Tally, keys_of_rows
+    from app.training.equal_games import Tally
     from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks, left_out_report
 
     # The games here are plain objects, each another one
-    monkeypatch.setattr("app.training.equal_games.game_key", lambda *_: object())
+    monkeypatch.setattr("app.training.equal_games.game_key", lambda *_, number=itertools.count(): f"game {next(number)}")
     monkeypatch.setattr("app.training.replay_filter.with_right_board_size", lambda state: state)
     source = (ROOT / "scripts/export_replay_dataset_parallel.py").read_text()
     (function,) = [node for node in ast.parse(source).body if getattr(node, "name", "") == "export_parallel"]
@@ -291,9 +293,10 @@ def parallel(publication, monkeypatch):
     cache = Mock()
     cache.needs_export.return_value = True
     load = Mock(return_value=[
-        {"key": f"key of {name}", "copies": [SimpleNamespace(game_id=name)]} for name in ("one", "without_rows")
+        {"key": "key of one", "used_id": "one"}, {"key": "cut off", "used_id": "two"}, {"key": "failed"},
     ])
     scope = {
+        "json": json,
         "os": os,
         "np": np,
         "time": time,
@@ -303,7 +306,6 @@ def parallel(publication, monkeypatch):
         "get_export_cache": lambda: cache,
         "REPLAY_FILTER_VERSION": REPLAY_FILTER_VERSION,
         "Tally": Tally,
-        "keys_of_rows": keys_of_rows,
         "filter_marks": filter_marks,
         "left_out_report": left_out_report,
     }
@@ -334,7 +336,7 @@ def test_parallel_published_before_cache(parallel, tmp_path, name, actual):
             assert data["board_type"].item() == "square8"
             assert data["in_channels"].item() == 3
             assert data["export_version"].item() == "2.1"
-            assert data["game_keys"].item() == '["key of one"]'
+            assert data["game_keys"].item() == '{"key of one": "one"}'
             assert data["board_size"].item() == 4
 
     parallel.cache.record_export.side_effect = inspect
@@ -1301,7 +1303,7 @@ def test_parallel_append_late_file(dispatch, parallel, publication, tmp_path, al
     def load(*args, **kwargs):
         if compete:
             receipts.append(_other_writer(publication, live))
-        return [object()]
+        return [{}]
 
     parallel.load.side_effect = load
     dispatch.exporter.side_effect = parallel.call

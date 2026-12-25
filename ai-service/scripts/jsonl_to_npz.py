@@ -1315,7 +1315,7 @@ class ConversionStats:
     # Reason -> count, as in the files of export_replay_dataset.py
     games_left_out: dict[str, int] = field(default_factory=dict)
     copies_left_out: dict[str, int] = field(default_factory=dict)
-    game_keys: list[str] = field(default_factory=list)  # Of the games that are used
+    game_keys: dict[str, str] = field(default_factory=dict)  # The key of each game that is used to its id
 
     def leave_out(self, reason: str, *, copy: bool) -> None:
         counts = self.copies_left_out if copy else self.games_left_out
@@ -1942,7 +1942,7 @@ def process_jsonl_file(
                     if row_game_ids is not None:
                         row_game_ids.extend([_game_id(record)] * extracted)
                     if selection:
-                        stats.game_keys.append(selection.keys[here])
+                        stats.game_keys[selection.keys[here]] = _game_id(record)
                     stats.positions_extracted += extracted
                     games_in_file += 1
                     stats.games_processed += 1
@@ -2073,7 +2073,7 @@ def process_jsonl_file(
                 if row_game_ids is not None:
                     row_game_ids.extend([_game_id(record)] * (stats.positions_extracted - previous_count))
                 if selection:
-                    stats.game_keys.append(selection.keys[here])
+                    stats.game_keys[selection.keys[here]] = _game_id(record)
                 games_in_file += 1
                 stats.games_processed += 1
 
@@ -2256,7 +2256,7 @@ def convert_jsonl_to_npz(
         total_stats.positions_extracted += stats.positions_extracted
         total_stats.games_left_out = dict(Counter(total_stats.games_left_out) + Counter(stats.games_left_out))
         total_stats.copies_left_out = dict(Counter(total_stats.copies_left_out) + Counter(stats.copies_left_out))
-        total_stats.game_keys += stats.game_keys
+        total_stats.game_keys |= stats.game_keys
 
         lost = stats.games_skipped_error + stats.games_skipped_no_data
         if lost:
@@ -2313,7 +2313,7 @@ def convert_jsonl_to_npz(
 
     logger.info(total_stats.left_out_report())
     marks = filter_marks(total_stats.games_left_out, total_stats.copies_left_out)
-    marks["game_keys"] = np.asarray(json.dumps(sorted(total_stats.game_keys)))
+    marks["game_keys"] = np.asarray(json.dumps(total_stats.game_keys, sort_keys=True))
 
     # Merge chunks or save directly
     if checkpoint_mgr.enabled and checkpoint_mgr.chunk_count > 0:

@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 OPTION = "--allow-unchecked-games"
 VERSION = "replay_filter_version"
 COUNTS = ("games_left_out", "copies_left_out", "learn_from_left_out")
-KEYS = "game_keys"  # Which games the file has, see equal_games.py
+KEYS = "game_keys"  # Which games the file has (see equal_games.py), and the id of each
 RULES = ("learn_from", "policy_target_rule")  # Which moves it has. Without it, all of them
 MARKS = (VERSION, *COUNTS, KEYS, *RULES)
 
@@ -114,15 +114,14 @@ def copied_marks(arrays: Mapping[str, Any]) -> dict[str, Any]:
 class JoinedGames:
     """Finds games that are in more than one of the files that are joined, and makes the marks of the result.
 
-    Files say in game_keys which games they have, and in game_ids which one each row is from.
+    Files say in game_keys which games they have and the id of each, and in game_ids the id of each row.
     A game that an earlier file has is left out as a whole.
     """
 
     def __init__(self) -> None:
         self.parts: list[dict[str, Any]] = []
         self.problems: list[str] = []  # Why nobody can tell whether each game is there once
-        self._ids: set[str] = set()
-        self._keys: set[str] = set()
+        self._games: dict[str, str] = {}  # The key of each game to its id
 
     def add(self, name: str, arrays: Mapping[str, Any], rows: int) -> np.ndarray:
         """Take the next file. Return which of its rows to use."""
@@ -130,18 +129,20 @@ class JoinedGames:
         self.parts.append(marks)
         use = np.ones(rows, dtype=bool)
         row_ids = np.asarray(arrays["game_ids"]).astype(str) if "game_ids" in arrays else np.empty(0)
-        if KEYS not in marks or len(row_ids) != rows:
+        games = json.loads(marks.get(KEYS, "null"))
+        if not isinstance(games, dict) or len(row_ids) != rows or not set(row_ids.tolist()) <= set(games.values()):
             self.problems.append(f"{name} doesn't name its games")
             return use
-        keys, ids = set(json.loads(marks[KEYS])), set(row_ids.tolist())
-        again, same_ids = keys & self._keys, ids & self._ids
-        if again and len(again) == len(same_ids):
-            use = ~np.isin(row_ids, sorted(same_ids))
-            logger.info(f"Left out {len(again)} of {len(keys)} games of {name}, as an earlier file has them")
-        elif again:
-            self.problems.append(f"{len(again)} games of {name} are in an earlier file too, some under another id")
-        self._keys |= keys
-        self._ids |= ids
+        again = {game_id for key, game_id in games.items() if key in self._games}
+        new = {key: game_id for key, game_id in games.items() if key not in self._games}
+        if again.isdisjoint(new.values()):
+            use = ~np.isin(row_ids, sorted(again))
+            if again:
+                count = len(games) - len(new)
+                logger.info(f"Left out {count} of {len(games)} games of {name}, as an earlier file has them")
+        else:
+            self.problems.append(f"{name} has a game that an earlier file has, and a new one with the same id")
+        self._games |= new
         return use
 
     def marks(self) -> dict[str, Any]:
@@ -166,7 +167,9 @@ class JoinedGames:
             counts = [part[name] for part in self.parts if name in part]
             if counts:
                 marks[name] = np.asarray(functools.reduce(add_left_out, counts, "{}"))
-        return {VERSION: np.asarray(versions.pop()), KEYS: np.asarray(json.dumps(sorted(self._keys))), **marks}
+        if not self.problems:  # A file that is copied alone can have the mark without naming its games
+            marks[KEYS] = np.asarray(json.dumps(self._games, sort_keys=True))
+        return {VERSION: np.asarray(versions.pop()), **marks}
 
 
 def game_problem(conn: sqlite3.Connection, game_id: str) -> str | None:

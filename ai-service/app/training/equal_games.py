@@ -64,12 +64,6 @@ def _move_text(move: Move) -> str:
     return f"{move.player}:{name}{policy_move_key(move)[len(recorded):]}"
 
 
-def keys_of_rows(games: Iterable[Mapping[str, Any]], row_ids: Iterable[str]) -> str:
-    """The text for game_keys: which of these games, each with its key and copies, have rows in a file."""
-    row_ids = set(row_ids)
-    return json.dumps(sorted(game["key"] for game in games if any(c.game_id in row_ids for c in game["copies"])))
-
-
 def game_key(initial_state: GameState, moves: list[Move]) -> str:
     """The same text for two records of the same game, and only for them.
 

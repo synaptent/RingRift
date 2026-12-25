@@ -997,7 +997,7 @@ def export_replay_dataset_multi(
             keys_in_file = set(json.loads(previous["game_keys"].item()))
         if not kept_out.isdisjoint(keys_in_file):
             raise ValueError("Append would retain games now excluded from training")
-    keys_used: list[str] = []
+    keys_used: dict[str, str] = {}  # The key of each game to its id
     games_processed = 0
     games_skipped = 0
     games_skipped_recovery = 0
@@ -1738,7 +1738,7 @@ def export_replay_dataset_multi(
 
             samples_added = len(features_list) - samples_before
             if samples_added > 0:
-                keys_used.append(key)
+                keys_used[key] = str(game_id)
                 db_games += 1
                 db_samples += samples_added
 
@@ -1975,7 +1975,7 @@ def export_replay_dataset_multi(
         "sample_count": len(features_arr),
     })
     save_kwargs.update(filter_marks(games_left_out, copies_left_out))
-    save_kwargs["game_keys"] = np.asarray(json.dumps(sorted(keys_used)))
+    save_kwargs["game_keys"] = np.asarray(json.dumps(keys_used, sort_keys=True))
     if policy_targets != POLICY_TARGETS_ALL:
         # Not "policy_targets": other programs expect the moves themselves in a column of that name
         save_kwargs["policy_target_rule"] = np.asarray(policy_targets)

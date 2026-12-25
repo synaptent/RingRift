@@ -33,6 +33,7 @@ Direct usage (still supported):
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -56,7 +57,7 @@ logger = setup_script_logging("export_replay_dataset_parallel")
 
 from app.db import GameReplayDB
 from app.models import BoardType
-from app.training.equal_games import Tally, keys_of_rows
+from app.training.equal_games import Tally
 from app.training.export_cache import get_export_cache
 from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks, left_out_report
 from scripts.lib.cli import BOARD_TYPE_MAP
@@ -417,7 +418,9 @@ def export_parallel(
     arrays["in_channels"] = np.asarray(int(arrays["features"].shape[1]))
     arrays["export_version"] = np.asarray("2.1")
     arrays.update(filter_marks(games_left_out, copies_left_out))
-    arrays["game_keys"] = np.asarray(keys_of_rows(games, arrays["game_ids"]))
+    row_ids = set(arrays["game_ids"].tolist())
+    keys = {game["key"]: game["used_id"] for game in games if game.get("used_id") in row_ids}
+    arrays["game_keys"] = np.asarray(json.dumps(keys, sort_keys=True))
 
     # Heuristic metadata (Dec 2025 - v5_heavy training)
     if include_heuristics and "heuristics" in arrays:
