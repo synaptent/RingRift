@@ -16,6 +16,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
+from app.ai.feature_versions import refuse_if_version_gets_lost
 from app.training.checked_games import add_option, refuse_unchecked_files
 from app.utils.numpy_utils import safe_load_npz
 
@@ -132,6 +133,7 @@ class PolicyDataset(Dataset):
     """Dataset for policy training."""
 
     def __init__(self, npz_path: str, action_space_size: int = 8192):
+        refuse_if_version_gets_lost(npz_path)
         data = safe_load_npz(npz_path)
 
         self.features = torch.from_numpy(data["features"]).float()

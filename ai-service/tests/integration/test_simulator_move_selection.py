@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -61,10 +62,9 @@ def _names(records):
 
 
 @pytest.mark.parametrize(("settings", "expected"), [
-    ({}, "center-random"),
-    ({"engine_mode": "nnue-guided"}, "center-random"),
+    ({"engine_mode": "random-only"}, "center-random"),
     # It says so in the log, but recording the policy doesn't switch the weights on.
-    ({"record_policy": True}, "center-random"),
+    ({"engine_mode": "random-only", "record_policy": True}, "center-random"),
     ({"use_heuristic_selection": True}, "heuristic-weights"),
     ({"use_heuristic_selection": True, "engine_mode": "random-only"}, "heuristic-weights"),
 ])
@@ -110,14 +110,47 @@ def run(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("options", "expected"), [
-    (["--engine-mode", "policy-only"], "center-random"),  # It doesn't switch the network on
-    (["--engine-mode", "gumbel-mcts"], "policy-network"),  # Nor does this one search
+    (["--engine-mode", "random"], "center-random"),
+    (["--engine-mode", "policy-only", "--use-policy"], "policy-network"),
+    (["--engine-mode", "gumbel-mcts"], "policy-network"),  # It doesn't search
     (["--persona", "aggressive"], "heuristic-weights"),
 ])
 def test_the_command_line_gives_true_names_too(run, policy, options, expected):
     games, stats = run(*options)
     assert _names(games) == [expected]
     assert stats["games_by_move_selection"] == {expected: 1}
+
+
+def test_only_random_games_are_called_random(run):
+    games, _ = run("--engine-mode", "random")
+    assert [game["engine_mode"] for game in games] == ["random-only"]
+
+
+@pytest.mark.parametrize(("options", "missing"), [
+    ([], "--use-heuristic"),
+    (["--engine-mode", "heuristic-only"], "--use-heuristic"),
+    (["--engine-mode", "maxn"], "--use-heuristic"),  # The simulator has no such player
+    (["--engine-mode", "nnue-guided"], "--use-heuristic"),  # It never asks its network
+    (["--engine-mode", "nnue-guided", "--use-heuristic"], "nnue_square8_2p.pt"),
+    (["--engine-mode", "policy-only"], "--use-policy"),
+    (["--engine-mode", "policy-only", "--use-heuristic"], "--use-policy"),
+    (["--engine-mode", "policy-only", "--use-policy"], "nnue_policy_square8_2p.pt"),
+    (["--engine-mode", "gumbel-mcts", "--policy-model", "other.pt"], "other.pt"),
+])
+def test_a_mode_without_its_player_plays_nothing(run, tmp_path, monkeypatch, options, missing):
+    monkeypatch.setattr(script, "BatchNNUEEvaluator", lambda **_: SimpleNamespace(available=False))
+    monkeypatch.setattr(ParallelGameRunner, "load_policy_model", lambda runner, model_path=None: False)
+    with pytest.raises(SystemExit) as stopped:
+        run(*options)
+    assert missing in stopped.value.code
+    assert "\n" not in stopped.value.code
+    assert not list(tmp_path.iterdir())
+
+
+def test_the_nnue_mode_says_that_the_weights_chose_its_moves(monkeypatch):
+    monkeypatch.setattr(script, "BatchNNUEEvaluator", lambda **_: SimpleNamespace(available=True))
+    generator = _generator(engine_mode="nnue-guided", use_heuristic_selection=True)
+    assert _names(generator.generate_games(1)) == ["heuristic-weights"]
 
 
 @pytest.mark.parametrize(("name", "stored"), [
@@ -208,7 +241,7 @@ def test_noise_that_was_not_used_is_not_stored(settings, used, monkeypatch):
 
 
 def test_a_game_stores_the_temperature_of_its_own_batch():
-    generator = _generator(temperature_mix="uniform")
+    generator = _generator(temperature_mix="uniform", engine_mode="random-only")
     records = generator.generate_games(3)
     temperatures = [record["metadata"]["selection_settings"]["temperature"] for record in records]
     assert temperatures == generator.mix_temperatures[:3]

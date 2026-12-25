@@ -19,6 +19,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, WeightedRandomSampler, random_split
 
+from app.ai.feature_versions import refuse_mixed_files
 from app.training.checked_games import refuse_unchecked_files
 from app.training.data_loader import (
     StreamingDataLoader,
@@ -413,6 +414,7 @@ def prepare_training_data_pipeline(
         if checks_files:
             validate_data_checksums(data_paths, fail_on_mismatch=not allow_checksum_mismatch)
 
+        refuse_mixed_files(data_paths, config_feature_version)
         first_path = data_paths[0]
         dataset_history_length: int | None = None
         policy_encoding: str | None = None

@@ -423,6 +423,8 @@ def merge_npz_files(npz_files: list[str], output_path: str) -> int:
     """
     import numpy as np
 
+    from app.ai.feature_versions import refuse_if_version_gets_lost
+
     logger.info(f"Merging {len(npz_files)} NPZ files...")
 
     merged = {}
@@ -431,6 +433,7 @@ def merge_npz_files(npz_files: list[str], output_path: str) -> int:
     for npz_path in npz_files:
         if not Path(npz_path).exists():
             continue
+        refuse_if_version_gets_lost(npz_path)
 
         try:
             data = dict(np.load(npz_path, allow_pickle=True))

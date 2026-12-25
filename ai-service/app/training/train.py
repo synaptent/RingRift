@@ -638,7 +638,7 @@ def train_model(
     from app.training.checked_games import refuse_unchecked_files
     from app.training.training_exclusions import check_trainer_inputs
 
-    check_trainer_inputs(data_path)
+    check_trainer_inputs(data_path, int(getattr(config, "feature_version", 1) or 1))
     refuse_unchecked_files(
         [path for path in (data_path if isinstance(data_path, list) else [data_path]) if path], allow_unchecked_games
     )
@@ -2541,9 +2541,9 @@ def train_model(
 
             if early_stopper is not None:
                 # Get current Elo from enhancements manager if available
-                current_elo = None
+                current_elo = rated_weights = None
                 if enhancements_manager is not None:
-                    current_elo = enhancements_manager.get_current_elo()
+                    current_elo, rated_weights = enhancements_manager.get_rating()
 
                 # Use should_stop() with Elo support instead of __call__
                 should_stop = early_stopper.should_stop(
@@ -2551,6 +2551,7 @@ def train_model(
                     current_elo=current_elo,
                     model=model_to_save,
                     epoch=epoch,
+                    rated_weights=rated_weights,
                 )
                 # December 2025: Enforce minimum training epochs before early stopping
                 # This prevents stopping at 3-5 epochs when 15-20+ are needed for 2000+ Elo

@@ -36,7 +36,8 @@ def same_second(monkeypatch):
 
 def _run(folder: Path, seed: int) -> None:
     script.run_gpu_selfplay(
-        "square8", 2, 2, str(folder), batch_size=2, max_moves=400, seed=seed, canonical_export=True
+        "square8", 2, 2, str(folder), batch_size=2, max_moves=400, seed=seed, canonical_export=True,
+        engine_mode="random-only",
     )
 
 
@@ -90,7 +91,7 @@ def test_a_file_that_exists_is_refused_and_unchanged(tmp_path):
     file.write_text("finished games\n")
     generator = script.GPUSelfPlayGenerator(
         board_size=8, board_type="square8", num_players=2, batch_size=1, max_moves=400,
-        device=torch.device("cpu"), canonical_export=True,
+        device=torch.device("cpu"), canonical_export=True, engine_mode="random-only",
     )
     with pytest.raises(FileExistsError):
         generator.generate_games(1, output_file=str(file))
@@ -101,7 +102,7 @@ def test_a_file_that_exists_is_refused_and_unchanged(tmp_path):
 def test_a_failed_run_leaves_its_finished_games_but_no_empty_file(tmp_path, monkeypatch, finished):
     generator = script.GPUSelfPlayGenerator(
         board_size=8, board_type="square8", num_players=2, batch_size=1, max_moves=400,
-        device=torch.device("cpu"), canonical_export=True,
+        device=torch.device("cpu"), canonical_export=True, engine_mode="random-only",
     )
     play = generator.generate_batch
     batches = iter(range(2))

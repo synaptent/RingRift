@@ -196,6 +196,7 @@ python scripts/run_gpu_selfplay.py \
   --board square8 \
   --num-players 2 \
   --num-games 1000 \
+  --use-heuristic \
   --batch-size 64
 ```
 
