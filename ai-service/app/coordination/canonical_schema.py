@@ -546,15 +546,22 @@ def find_game_not_in_canonical(
     Doesn't look for the games in except_for.
 
     Each game is read back from both. Canonical must have the same moves and result. It
-    must also have these, if the import has them: the starting position, move_probs, rng_seed,
-    the mark excluded_from_training, player rows, choices, each key of the metadata, and move fields that Move doesn't know.
+    must also have these, if the import has them: the starting position, move_probs,
+    search_stats_json, rng_seed, the mark excluded_from_training, a mark in parity_status that
+    keeps games out (REFUSED_MARKS), player rows, choices, each key of the metadata, and move
+    fields that Move doesn't know.
+
+    Earlier merges left out search_stats_json and parity_status. An import whose games came in
+    that way is kept if it has search statistics or such a mark, until somebody looks at it.
 
     Not compared:
     - History entries and features. Nearly every database of GameReplayDB has them, and the
       daemons don't copy them, so an import would never go. Their number is logged.
-    - Intermediate positions, search statistics, and what the player rows and metadata say.
-    - ai_reasoning of a choice, unknown fields inside a move's from or to, and columns of games
-      such as parity_status, engine_mode and opponent.
+    - Intermediate positions, and what the player rows and metadata say.
+    - ai_reasoning of a choice, and unknown fields inside a move's from or to.
+    - Other columns of games. GameReplayDB also writes engine_mode and the opponent into the
+      metadata. Any other parity_status, such as "passed", can be lost with its time, but that
+      comparison can be repeated.
 
     Only if there is none (None) is it safe to delete the import. Raises sqlite3.Error if
     the import is damaged, as games or moves could then be missing without a sign, or if
