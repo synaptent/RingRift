@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -22,6 +23,7 @@ from app.coordination.sync_push_daemon import SyncPushDaemon
 from app.distributed import cluster_manifest
 from scripts.p2p.handlers import sync
 from scripts.p2p.handlers.sync import SyncHandlersMixin
+from scripts.p2p.managers.sync_planner import SyncPlanner
 
 
 class Receiver(SyncHandlersMixin):
@@ -99,15 +101,29 @@ def test_a_worse_database_changes_nothing(receiver, tmp_path, content):
     assert [path.name for path in target.parent.iterdir() if not path.name.endswith("-lock")] == ["a.db"]
 
 
+RESERVED = [
+    "data/games/a.db-wal",
+    "data/games/a.db-wal/",
+    "data/games/a.db-WAL",
+    "data/games/a.DB",
+    "data/games/a.Db/",
+    "data/games/a.db-journal",
+    "data/games/.a.db-checked",
+    "data/games/.a.DB-Checked",
+    "data/games/.a.db-lock",
+    "data/games/.a.db.0123456789ab.push",
+    "data/games/.a.db.xxxxxxxxxxxx.push.own",
+    "data/games/.a.db-lock/x.json",
+    "data/games/a.db-wal/x.json",
+    "data/games/.a.db-checked/x.json",
+    "data/games/a.db/x.json",
+]
+
+
 @pytest.mark.parametrize(
     "name",
     [
-        "data/games/a.db-wal",
-        "data/games/a.db-wal/",
-        "data/games/a.db-WAL",
-        "data/games/a.DB",
-        "data/games/a.Db/",
-        "data/games/a.db-journal",
+        *RESERVED,
         "data/../../outside.db",
         "/x/data/../y.db",
     ],
@@ -119,6 +135,25 @@ def test_side_files_and_other_folders_are_refused(receiver, tmp_path, name):
     assert not (tmp_path.parent / "outside.db").exists()
 
 
+@pytest.mark.parametrize("name", RESERVED)
+def test_a_pull_makes_no_file_or_folder_with_such_a_name(tmp_path, name):
+    planner = SyncPlanner("node", tmp_path / "data", dict, MagicMock(), threading.Lock(), lambda: False)
+    # Without an address, so nothing can be fetched
+    result = asyncio.run(planner.handle_sync_pull_request(
+        "", 0, "other", [name.removeprefix("data/")], data_dir=tmp_path / "data", auth_headers_fn=lambda _url: {}
+    ))
+    assert result["error"].startswith("invalid_path:")
+    assert not list((tmp_path / "data").iterdir())
+
+
+def test_unfinished_copies_are_not_offered_to_other_nodes(tmp_path):
+    for name in ("games/a.db", "games/.a.db.x1y2/a.db", "selfplay/b/b.db", "selfplay/b/.b.db.x1y2/b.db"):
+        make(tmp_path / name, "one")
+    planner = SyncPlanner("node", tmp_path, dict, MagicMock(), threading.Lock(), lambda: False)
+    manifest = planner.collect_local_manifest(use_cache=False)
+    assert sorted(file.path for file in manifest.files) == ["games/a.db", "selfplay/b/b.db"]
+
+
 def test_database_with_a_slash_at_its_end_is_compared_too(receiver, tmp_path):
     target, source = tmp_path / "data" / "games" / "a.db", tmp_path / "source.db"
     make(target, "one", "two")
@@ -127,9 +162,10 @@ def test_database_with_a_slash_at_its_end_is_compared_too(receiver, tmp_path):
     assert games(target) == {"one", "two"}
 
 
-def test_other_files_are_stored_as_before(receiver, tmp_path):
-    assert send(receiver, b"new", "data/training/a.npz")[0] == 200
-    assert (tmp_path / "data" / "training" / "a.npz").read_bytes() == b"new"
+@pytest.mark.parametrize("name", ["data/training/a.npz", "data/games/a.db.json", "data/games/.a.json"])
+def test_other_files_are_stored_as_before(receiver, tmp_path, name):
+    assert send(receiver, b"new", name)[0] == 200
+    assert (tmp_path / name).read_bytes() == b"new"
 
 
 def test_a_large_file_is_confirmed_only_if_it_is_here(receiver, tmp_path):
