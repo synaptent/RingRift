@@ -65,6 +65,7 @@ Analysis of the training pipeline identified 5 critical bottlenecks affecting da
      --num-games 1000 \
      --board hex8 \
      --num-players 2 \
+     --use-heuristic \
      --output-dir data/selfplay/gpu_hex8_2p
    ```
 
@@ -143,7 +144,7 @@ PYTHONPATH=. python scripts/master_loop.py --status
 
 # Start GPU selfplay on a GPU node (replace gpu-node with your hostname)
 ssh gpu-node "cd ~/ringrift/ai-service && source venv/bin/activate && \
-  PYTHONPATH=. nohup python scripts/run_gpu_selfplay.py --board hex8 --num-games 1000 --num-players 2 \
+  PYTHONPATH=. nohup python scripts/run_gpu_selfplay.py --board hex8 --num-games 1000 --num-players 2 --use-heuristic \
   --output-dir data/selfplay/gpu_hex8_2p > logs/gpu_hex8_2p.log 2>&1 &"
 
 # Start distributed selfplay with neural batching

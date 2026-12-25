@@ -20,7 +20,7 @@ python scripts/run_gpu_selfplay.py \
   --board square8 \
   --num-players 2 \
   --num-games 1000 \
-  --engine-mode nnue-guided \
+  --engine-mode heuristic-only --use-heuristic \
   --output-dir data/selfplay/example_run
 ```
 
@@ -131,7 +131,7 @@ The model will now be used automatically by the AI service.
 
 | Task              | Command                                                                               |
 | ----------------- | ------------------------------------------------------------------------------------- |
-| Generate data     | `python scripts/run_gpu_selfplay.py --board square8 --num-games 1000`                 |
+| Generate data     | `python scripts/run_gpu_selfplay.py --board square8 --num-games 1000 --use-heuristic` |
 | Train model       | `python scripts/train_nnue_policy.py --board-type square8 --epochs 50`                |
 | Evaluate          | `python scripts/run_model_elo_tournament.py --board square8`                          |
 | Transfer learning | `python scripts/train_nnue_policy.py --pretrained models/nnue/base.pt --freeze-value` |

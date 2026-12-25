@@ -544,6 +544,8 @@ class DataEvent:
     payload: dict[str, Any] = field(default_factory=dict)
     timestamp: float = field(default_factory=time.time)
     source: str = ""  # Component that generated the event
+    # Its number in the queue between programs, once this program has put it there
+    queue_event_id: int | None = field(default=None, init=False, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
