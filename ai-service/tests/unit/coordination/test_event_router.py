@@ -9,7 +9,11 @@ Tests the unified event routing layer that consolidates:
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -538,6 +542,77 @@ class TestLifecycle:
         router = get_router()
         assert hasattr(router, "stop")
         assert callable(router.stop)
+
+
+class TestEventsAtProgramExit:
+    """An event from the queue that no receiver can take any more must come again."""
+
+    @pytest.mark.parametrize("pool", ["shut", "gone"])
+    def test_an_event_without_a_receiver_is_not_delivered(self, pool):
+        from app.coordination.cross_process_events import EventNotDeliveredError
+
+        async def receiver(_event):
+            pass
+
+        router = UnifiedEventRouter(enable_cross_process_polling=False)
+        router.subscribe("EVENT", receiver)
+        if pool == "shut":
+            router._thread_pool.shutdown()
+        else:
+            router.stop()
+        event = MagicMock(event_type="EVENT", payload={"number": 1}, created_at=time.time(), source="test")
+
+        with (
+            patch("app.coordination.event_router.get_dead_letter_queue") as dead_letters,
+            pytest.raises(EventNotDeliveredError),
+        ):
+            router._on_cross_process_event(event)
+        dead_letters.assert_not_called()
+
+    def test_each_event_arrives_once_although_the_program_ends(self, tmp_path):
+        """Python shuts the thread pool before the poller stops; the events after that were lost."""
+        program = """
+import sys, time
+from pathlib import Path
+from app.coordination.cross_process_events import CrossProcessEventPoller, get_event_queue
+from app.coordination.event_router import UnifiedEventRouter
+
+received, wanted = Path(sys.argv[1]), int(sys.argv[2])
+queue = get_event_queue()
+if not received.exists():
+    received.touch()
+    for number in range(40):
+        queue.publish("EVENT", {"number": number})
+
+async def receiver(event):
+    with received.open("a") as file:
+        file.write(f"{event.payload['number']}\\n")
+
+# The router's own poller could start before the receivers are there.
+router = UnifiedEventRouter(enable_cross_process_polling=False)
+router.subscribe("EVENT", lambda event: time.sleep(0.02))
+router.subscribe("EVENT", receiver)
+poller = CrossProcessEventPoller("event_router", poll_interval=0.05, stable=True)
+poller.register_handler(None, router._on_cross_process_event)
+poller.start()
+deadline = time.monotonic() + 30
+while len(received.read_text().split()) < wanted and time.monotonic() < deadline:
+    time.sleep(0.01)
+"""
+        received = tmp_path / "received.txt"
+        for wanted in (3, 40):
+            done = subprocess.run(
+                [sys.executable, "-W", "ignore", "-c", program, str(received), str(wanted)],
+                cwd=Path(__file__).parents[3],
+                env={**os.environ, "RINGRIFT_COORDINATION_DIR": str(tmp_path)},
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            assert done.returncode == 0, done.stderr
+            numbers = sorted(int(number) for number in received.read_text().split())
+            assert numbers == list(range(len(numbers)))
+            assert (len(numbers) == 40) == (wanted == 40)
 
 
 class TestHandlerTimeout:

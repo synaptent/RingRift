@@ -30,6 +30,7 @@ from typing import Optional
 
 from scripts.lib.logging_config import setup_script_logging
 from scripts.lib.paths import AI_SERVICE_ROOT, LOGS_DIR
+from app.config.selfplay_autostart import may_autostart_selfplay
 from app.core.ssh import run_vast_ssh_command as _run_vast_ssh
 
 
@@ -409,7 +410,7 @@ def run_auto_cycle():
         if health["status"] != "running":
             continue
 
-        if health["reachable"] and not health["selfplay_running"]:
+        if health["reachable"] and not health["selfplay_running"] and may_autostart_selfplay("The Vast keepalive"):
             # Sync code and restart workers
             inst = next((i for i in get_all_instances() if str(i.get("id")) == health["id"]), None)
             if inst:

@@ -41,10 +41,27 @@ MAX_SET_ASIDE = 3
 
 # Copies that are only kept for games that failed the replay check, with their version
 _only_failing_games: dict[Path, tuple[int, ...]] = {}
+# Why a copy is still there, as the last attempt to merge it said
+_why_kept: dict[Path, str] = {}
 
 
 class PulledDatabaseError(RuntimeError):
     """A pulled database can't be merged or moved. Every file is still where it was."""
+
+
+def note_problem(db_path: Path, problem: str | None) -> None:
+    """Remember why a copy is still there, for the message of check_kept."""
+    if problem:
+        _why_kept[db_path.resolve()] = problem
+    else:
+        _why_kept.pop(db_path.resolve(), None)
+
+
+def _move(db_path: Path, new_path: Path) -> Path:
+    old_path = db_path.resolve()
+    db_path.rename(new_path)
+    note_problem(new_path, _why_kept.pop(old_path, None))
+    return new_path
 
 
 def _sidecars(db_path: Path) -> list[Path]:
@@ -81,6 +98,12 @@ def _count_finished_games(db_path: Path) -> int:
     with _open_read_only(db_path) as conn:
         refuse_damaged(conn, db_path)
         return conn.execute(f"SELECT COUNT(*) FROM games WHERE game_status IN ({marks})", FINISHED_STATUSES).fetchone()[0]
+
+
+def _is_finished(db_path: Path, game_id: str) -> bool:
+    with _open_read_only(db_path) as conn:
+        row = conn.execute("SELECT game_status FROM games WHERE game_id = ?", (game_id,)).fetchone()
+    return row is None or row[0] in FINISHED_STATUSES
 
 
 def read_game_ids(db_path: Path) -> frozenset[str]:
@@ -176,6 +199,12 @@ def merge_pulled(pulled: Path, canonical: Path, replay: ReplayRound | None = Non
     A game that fails the replay check doesn't get in, so its file is always kept. Pass the
     same replay for all files of a round, as they share its time.
     """
+    merged, problem = _merge_pulled(pulled, canonical, replay)
+    note_problem(pulled, problem)
+    return merged, problem
+
+
+def _merge_pulled(pulled: Path, canonical: Path, replay: ReplayRound | None) -> tuple[int, str | None]:
     merged = 0
     try:
         if not _count_finished_games(pulled):
@@ -190,10 +219,13 @@ def merge_pulled(pulled: Path, canonical: Path, replay: ReplayRound | None = Non
         missing = find_game_not_in_canonical(pulled, lambda _board, _players: canonical, except_for=checked.failed)
         if problem and missing is None:
             _only_failing_games[pulled.resolve()] = version
+        unfinished = missing is not None and not _is_finished(pulled, missing)
     except (PulledDatabaseError, LostMovesError, sqlite3.Error, OSError) as e:
         return merged, str(e)
     if missing is not None:
         other = f"{canonical.name} doesn't have game {missing} as it is in the pulled copy"
+        if unfinished:
+            other = f"its game {missing} isn't finished"
         return merged, f"{problem}, and {other}" if problem else other
     return merged, problem or None
 
@@ -258,11 +290,11 @@ def set_aside(db_path: Path, node_dir: Path) -> Path:
     moved = []
     try:
         for path in (*_sidecars(db_path), db_path):
-            path.rename(folder / path.name)
+            _move(path, folder / path.name)
             moved.append(path)
     except OSError:
         for path in moved:
-            (folder / path.name).rename(path)
+            _move(folder / path.name, path)
         folder.rmdir()
         raise
     return folder / db_path.name
@@ -277,15 +309,23 @@ def check_kept(kept: Path) -> None:
     come of it, and the node's next games may be good. warn_about_failing_files reports them.
     On a nearly full disk they count too, as nothing else limits them.
     """
-    older = list(kept.parent.glob(f"older-*/{kept.name}"))
+    older = sorted(kept.parent.glob(f"older-*/{kept.name}"))
+    full = ""
     if len(older) >= MAX_SET_ASIDE:
         disk = shutil.disk_usage(kept.parent)
-        if 100 * (disk.total - disk.free) < DISK_PRODUCTION_HALT_PERCENT * disk.total:
-            older = [path for path in older if _only_failing_games.get(path.resolve()) != import_version(path)]
+        used = 100 * (disk.total - disk.free) / disk.total
+        others = [path for path in older if _only_failing_games.get(path.resolve()) != import_version(path)]
+        if used < DISK_PRODUCTION_HALT_PERCENT:
+            older = others
+        elif len(others) < MAX_SET_ASIDE:
+            full = f". The disk is {used:.0f}% full, so copies count too that only lack games which failed the check"
     if len(older) >= MAX_SET_ASIDE:
+        reasons = [f"{path.parent.name}: {_why_kept.get(path.resolve(), 'not looked at yet')}" for path in older]
+        if more := len(reasons) - MAX_SET_ASIDE:
+            reasons[MAX_SET_ASIDE:] = [f"and {more} more"]
         raise PulledDatabaseError(
             f"{len(older)} older copies of {kept.name} are in {kept.parent}. It isn't pulled again before "
-            "their games are merged or somebody has looked at them"
+            f"their games are merged or somebody has looked at them ({'; '.join(reasons)}){full}"
         )
     if kept.exists():
         fold_wal_in(kept)
@@ -305,7 +345,7 @@ def keep_pulled(fresh: Path, node_dir: Path) -> Path:
     check_kept(kept)
     if kept.exists() and not _has_all_games_of(fresh, kept):
         set_aside(kept, node_dir)
-    return fresh.replace(kept)
+    return _move(fresh, kept)
 
 
 def kept_databases(node_dir: Path) -> list[Path]:

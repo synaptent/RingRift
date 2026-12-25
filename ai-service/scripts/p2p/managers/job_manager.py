@@ -89,7 +89,7 @@ except ImportError:
 # Import mixin for consolidated event handling (Dec 28, 2025)
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 from app.config.cluster_auth import cluster_auth_headers
-from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal
+from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal, missing_network
 from scripts.p2p.selfplay_pauses import pause_key, selfplay_pauses
 
 if TYPE_CHECKING:
@@ -623,15 +623,9 @@ class JobManager(EventSubscriptionMixin):
                 board_type, num_players, effective_version
             )
 
-            # Sprint 17.9: Handle model not found - fallback to heuristic selfplay
-            # Feb 2026: Instead of aborting, allow fresh weights so configs can bootstrap
-            allow_fresh = False
+            # The worker checks for itself: it may have a network that this node lacks
             if model_path is None:
-                config_key = f"{board_type}_{num_players}p"
-                logger.warning(
-                    f"[JobManager] No model for {config_key}, falling back to heuristic selfplay"
-                )
-                allow_fresh = True
+                logger.warning(f"[JobManager] No model for {board_type}_{num_players}p on this node")
 
             # Jan 12, 2026: Default to "mixed" for harness diversity across cluster
             # Jan 18, 2026: Route weak GPUs to heuristic selfplay instead of Gumbel
@@ -2322,6 +2316,18 @@ class JobManager(EventSubscriptionMixin):
                 logger.warning(f"Gumbel selfplay script not found: {script_path}")
                 return False
 
+            # The first call also reports a missing model, so that it can be fetched
+            if self._get_model_path_for_version(board_type, num_players, model_version) is None and (
+                reason := await asyncio.to_thread(missing_network, board_type, num_players)
+            ):
+                logger.error(f"Not starting selfplay job {job_id}: {reason}")
+                self._emit_task_event(
+                    "TASK_FAILED", job_id, "selfplay",
+                    error=reason,
+                    board_type=board_type, num_players=num_players,
+                )
+                return False
+
             # December 2025: Get budget from engine_extra_args if provided (for large board mix)
             # Jan 2026: Increased to 800 - AlphaZero minimum for quality training data
             simulation_budget = 800  # Quality tier - matches AlphaZero minimum
@@ -2349,11 +2355,6 @@ class JobManager(EventSubscriptionMixin):
             else:
                 cmd.append("--no-gpu-tree")
                 logger.debug(f"GPU tree disabled for node {self.node_id} job {job_id}")
-
-            # Feb 2026: Allow fresh weights when no model exists (bootstrap from heuristic)
-            model_path = self._get_model_path_for_version(board_type, num_players, model_version)
-            if model_path is None:
-                cmd.append("--allow-fresh-weights")
         else:
             # The heuristic modes: run_gpu_selfplay.py, which stores its games in output_dir/games.db
             script_path = self._get_script_path("store_run_gpu_selfplay.py")
