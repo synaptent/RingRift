@@ -177,7 +177,7 @@ class TestSelfplayJobExecution:
             # Create mock script
             ai_service = Path(tmpdir) / "ai-service" / "scripts"
             ai_service.mkdir(parents=True)
-            (ai_service / "run_gpu_selfplay.py").write_text("# mock")
+            (ai_service / "store_run_gpu_selfplay.py").write_text("# mock")
             (ai_service / "generate_gumbel_selfplay.py").write_text("# mock")
 
             # Run and check output dir uses normalized name

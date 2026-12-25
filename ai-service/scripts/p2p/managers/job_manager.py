@@ -2396,8 +2396,8 @@ class JobManager(EventSubscriptionMixin):
             if model_path is None:
                 cmd.append("--allow-fresh-weights")
         else:
-            # Use run_gpu_selfplay.py for GPU-optimized modes
-            script_path = self._get_script_path("run_gpu_selfplay.py")
+            # Use run_gpu_selfplay.py for GPU-optimized modes, and store its games in output_dir/games.db
+            script_path = self._get_script_path("store_run_gpu_selfplay.py")
             if not os.path.exists(script_path):
                 logger.warning(f"GPU selfplay script not found: {script_path}")
                 return False
@@ -2435,7 +2435,6 @@ class JobManager(EventSubscriptionMixin):
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
                 "--output-dir", str(output_dir),
-                "--output-db", str(output_dir / "games.db"),
                 "--engine-mode", gpu_engine_mode,
                 "--seed", str(int(time.time() * 1000) % 2**31),
                 "--batch-size", str(optimal_batch),  # Dec 31, 2025: Pass batch size for GPU utilization

@@ -616,11 +616,15 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         elif board_arg == "hexagonal":
             num_games = 100
 
+        # A folder of this job alone, for its games.db
         output_dir = Path(
             getattr(self._p2p, "ringrift_path", "."),
             "ai-service",
             "data",
-            "games",
+            "selfplay",
+            "p2p_gpu",
+            f"{board_arg}_{num_players}p",
+            job_id,
         )
 
         venv_python = Path(self._get_ai_service_path(), "venv", "bin", "python")
@@ -628,7 +632,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
         cmd = [
             python_exec,
-            self._get_script_path("run_gpu_selfplay.py"),
+            self._get_script_path("store_run_gpu_selfplay.py"),
             "--board", board_arg,
             "--num-players", str(num_players),
             "--num-games", str(num_games),
