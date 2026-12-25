@@ -178,7 +178,7 @@ def send_only() -> None:
     Some modules register receivers that only make sense in a long-running program.
     In a short one they would take events away from the master loop.
     """
-    from app.coordination import event_router
+    import app.coordination.event_router as event_router
 
     with event_router._router_lock:
         QueueReadingMixin.program_only_sends = True
