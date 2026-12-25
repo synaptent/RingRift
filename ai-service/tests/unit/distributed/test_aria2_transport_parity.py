@@ -77,6 +77,7 @@ async def test_download_batch_kills_and_reaps_subprocess_on_timeout(tmp_path) ->
 
     with (
         patch.object(transport, "is_available", return_value=True),
+        patch("app.distributed.aria2_transport.STOP_GRACE", 0),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         result = await transport.download_batch(
@@ -128,6 +129,7 @@ async def test_download_batch_formats_mirrors_tab_separated_and_blocks_injection
             },
             output_dir=tmp_path,
             category=None,
+            expected_sizes={"good.db": 2},
         )
 
     assert len(captured_input_contents) == 1
@@ -164,6 +166,7 @@ async def test_download_batch_rejects_incomplete_aria2_control_file(tmp_path) ->
             file_sources={"partial.db": ["http://node1:8766/games/partial.db"]},
             output_dir=tmp_path,
             category=None,
+            expected_sizes={"partial.db": len(b"partial")},
         )
 
     assert result.success is False
@@ -328,6 +331,8 @@ async def test_sync_games_and_models_pass_expected_checksums_and_keep_our_model(
     models_call = mock_batch.await_args_list[1]
     assert games_call.kwargs.get("expected_checksums") == {"g1.db": "deadbeef" * 8}
     assert models_call.kwargs.get("expected_checksums") == {"new.pth": "0badf00d" * 8}
+    assert games_call.kwargs.get("expected_sizes") == {"g1.db": 100}
+    assert models_call.kwargs.get("expected_sizes") == {"new.pth": 5}
     assert local_model.read_bytes() == b"short"
     assert models.success
     assert ["best.pth" in error for error in models.errors] == [True]
@@ -433,7 +438,7 @@ async def test_smart_resume_removes_oversized_corrupt_file_before_range_resume(t
     """If existing file is >= expected_size but fails checksum, download_with_smart_resume must
     unlink it and perform a clean download instead of issuing an invalid Range past EOF.
     """
-    transport = Aria2Transport()
+    transport = Aria2Transport(Aria2Config(enabled=True))
     out_path = tmp_path / "model.pth"
     out_path.write_bytes(b"oversized-corrupted-data")
     expected_bytes = b"valid-data"
@@ -443,6 +448,7 @@ async def test_smart_resume_removes_oversized_corrupt_file_before_range_resume(t
     mock_download = AsyncMock(return_value=(True, len(expected_bytes), ""))
 
     with (
+        patch.object(transport, "is_available", return_value=True),
         patch.object(transport, "check_range_support", new=AsyncMock(return_value=True)),
         patch.object(transport, "download_with_range", mock_range),
         patch.object(transport, "download_file", mock_download),
