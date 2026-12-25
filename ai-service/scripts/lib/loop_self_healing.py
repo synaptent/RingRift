@@ -32,6 +32,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Optional
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
+
 logger = logging.getLogger("loop_self_healing")
 
 
@@ -248,6 +250,9 @@ def _download_canonical_from_s3(config_key: str, dest_path: str) -> bool:
     Returns True if download succeeded, False otherwise.
     Never raises -- S3 failures are non-fatal.
     """
+    if not s3_enabled():
+        logger.warning("SELF-HEAL: not downloading from S3, as %s is off", S3_SWITCH)
+        return False
     s3_path = f"{S3_MODELS_PREFIX}/canonical_{config_key}.pth"
     try:
         result = subprocess.run(

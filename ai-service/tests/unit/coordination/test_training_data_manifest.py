@@ -26,6 +26,11 @@ from app.coordination.training_data_manifest import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _s3_on(monkeypatch):
+    monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
+
+
 # ==============================================================================
 # DataSource Enum Tests
 # ==============================================================================

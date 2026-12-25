@@ -1,4 +1,8 @@
-"""The one switch for everything that uses Amazon S3."""
+"""The one switch for every program that can use Amazon S3 by itself.
+
+Tools for S3 that only a person starts, such as ``scripts/configure_s3_lifecycle.py`` and
+``scripts/dynamic_space_manager.py --pull-s3``, don't ask it.
+"""
 
 import os
 
