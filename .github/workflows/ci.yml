@@ -636,17 +636,13 @@ jobs:
         run: |
           if git diff --quiet HEAD^1 -- \
             ../.github/workflows/ci.yml \
-            app/ai/_neural_net_legacy.py app/ai/gumbel_mcts_ai.py app/ai/neural_net \
+            app/_game_engine_legacy.py app/ai app/board_manager.py app/db app/game_engine \
+            app/models app/rules app/training archive/deprecated_ai/_neural_net_legacy.py \
             app/coordination/canonical_replay_check.py app/coordination/canonical_schema.py \
-            app/coordination/pulled_databases.py app/db archive/deprecated_ai/_neural_net_legacy.py \
-            app/training/canonical_sources.py app/training/checkpoint_manager.py \
-            app/training/data_pipeline.py app/training/datasets.py app/training/encoding.py \
-            app/training/export_core.py app/training/export_source_policy.py \
-            app/training/model_factory.py app/training/model_versioning.py \
-            app/training/quality_weighted_loss.py app/training/replay_filter.py \
-            app/training/train.py app/training/train_cli.py app/training/training_exclusions.py \
+            app/coordination/npz_validation.py app/coordination/pulled_databases.py \
+            app/utils/npz_publication.py app/utils/numpy_utils.py app/utils/victory_type.py \
             scripts/consolidate_selfplay.py scripts/export_replay_dataset.py \
-            scripts/generate_gumbel_selfplay.py scripts/run_whole_turn_selfplay.py \
+            scripts/generate_gumbel_selfplay.py scripts/lib/cli.py scripts/run_whole_turn_selfplay.py \
             tests/integration/test_games_to_network.py tests/integration/test_small_trial.py
           then
             echo "None of the programs on the way changed."

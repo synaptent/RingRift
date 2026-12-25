@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import subprocess
@@ -24,14 +25,18 @@ import numpy as np
 import pytest
 
 from app.ai import fast_turn_search as fts
+from app.ai.canonical_move_encoding import encode_move_for_board
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
+from app.ai.inference_evidence import observe_search
 from app.ai.native import build
+from app.db.replay_serialization import _deserialize_move
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType
 from app.training.canonical_sources import stable_database_digest
 from app.training.initial_state import create_initial_state
 from app.training.model_versioning import ModelVersionManager
 from app.training.replay_filter import INCOMPLETE, REPLAY_FILTER_VERSION
+from app.training.search_policy import search_key
 from scripts import consolidate_selfplay, run_whole_turn_selfplay
 from tests.integration.test_small_trial import _network
 
@@ -45,6 +50,11 @@ AI_SERVICE = Path(__file__).resolve().parents[2]
 CHANNELS = {"square8": 56, "hex8": 40}  # What the v2 networks of these boards read: 4 positions of 14 or 10 layers
 GUMBEL_GAMES = 3  # One of them is damaged
 MOST_SECONDS = 100  # For one program
+# The tables with the parts of a game, and what puts their rows in order
+PARTS = {
+    "game_moves": "move_number", "game_players": "player_number", "game_initial_state": "game_id",
+    "game_state_snapshots": "move_number",
+}
 
 
 def _run(folder: Path, *command: str | Path) -> str:
@@ -72,20 +82,29 @@ def _games(path: Path) -> dict[str, dict]:
                 game.pop(name, None)
             game.setdefault("excluded_from_training", 0)  # What a missing column means
             game["metadata_json"] = json.loads(game["metadata_json"])
-            game["moves"] = [
-                (row["move_number"], row["player"], row["move_json"], row["move_probs"])
-                for row in db.execute("SELECT * FROM game_moves WHERE game_id = ? ORDER BY move_number", (game_id,))
-            ]
+            for table, order in PARTS.items():
+                rows = db.execute(f"SELECT * FROM {table} WHERE game_id = ? ORDER BY {order}", (game_id,))
+                game[table] = [dict(row) for row in rows]
     return games
 
 
 def _differences(expected: dict[str, dict], found: dict[str, dict]) -> set[str]:
     """The names of everything that isn't the same in the same games. The games themselves would fill the log."""
     assert found.keys() == expected.keys()
-    return {
-        name for game_id, game in expected.items() for name in game | found[game_id]
-        if game.get(name) != found[game_id].get(name)
-    }
+
+    def names(one: dict, other: dict) -> set[str]:
+        return {name for name in one | other if name not in PARTS and one.get(name) != other.get(name)}
+
+    different = set()
+    for game_id, game in expected.items():
+        different |= names(game, found[game_id])
+        for table in PARTS:
+            rows, found_rows = game[table], found[game_id][table]
+            if len(rows) != len(found_rows):
+                different.add(table)
+            for row, found_row in zip(rows, found_rows, strict=False):
+                different |= {f"{table}.{name}" for name in names(row, found_row)}
+    return different
 
 
 def _play(board: str, network: Path, folder: Path) -> tuple[Path, Path]:
@@ -107,11 +126,13 @@ def _play(board: str, network: Path, folder: Path) -> tuple[Path, Path]:
     for line in lines:
         game, about = stored[line["game_id"]], line["provenance"]
         assert game["winner"] == line["winner"] in (1, 2)
-        assert len(game["moves"]) == game["total_moves"] == line["num_moves"] == len(about["move_origins"])
+        assert len(game["game_moves"]) == game["total_moves"] == line["num_moves"] == len(about["move_origins"])
         assert (about["source"], about["engine_mode"], about["model_sha"]) == ("gumbel_selfplay", "gumbel-mcts", network_sha)
         assert "search" in about["move_origins"] and "fallback" not in about["move_origins"]
         for name in ("source", "engine_mode", "model_sha", "simulation_budget", "seed", "move_origins"):
             assert game["metadata_json"][name] == about[name], name
+        for row, origin in zip(game["game_moves"], about["move_origins"], strict=True):
+            assert row["move_probs"] or origin != "search", "A search without its weights"
 
     counts = run_whole_turn_selfplay.run(BoardType(board), 1, 200, 122502, whole_turn, think_ms=50)
     assert (counts["started"], counts["saved"], counts["discarded"]) == (1, 1, {})
@@ -122,7 +143,7 @@ def _play(board: str, network: Path, folder: Path) -> tuple[Path, Path]:
     )
     assert game["winner"] in (1, 2)
     assert {"random", "search"} <= set(about["move_origins"]) <= {"random", "search", "forced"}
-    assert len(about["move_origins"]) == len(game["moves"]) == game["total_moves"]
+    assert len(about["move_origins"]) == len(game["game_moves"]) == game["total_moves"]
     return gumbel, whole_turn
 
 
@@ -171,7 +192,31 @@ def _export(board: str, network: Path, folder: Path, output: Path, databases: li
         return {name: data[name] for name in data.files}
 
 
-def _compare_with_games(data: dict, games: dict[str, dict], board: str) -> None:
+def _lessons(game: dict, board: str) -> list[tuple[str, dict[int, float]]]:
+    """Play a stored game again. Return the phase before each move, and what a network should learn there.
+
+    That is the weight that the search gave to each place in the network's output, or else the move that was played.
+    """
+    lessons = []
+    state = create_initial_state(BoardType(board), 2)
+    for row in game["game_moves"]:
+        played = _deserialize_move(row["move_json"])
+        if row["move_probs"]:
+            weights = json.loads(row["move_probs"])
+            total, places = math.fsum(weights.values()), {}
+            for move in GameEngine.get_valid_moves(state, state.current_player) or [played]:  # Or an automatic step
+                if weight := weights.pop(search_key(move), 0):
+                    place = encode_move_for_board(move, state.board)
+                    places[place] = places.get(place, 0) + weight / total
+            assert not weights, "The search gave weight to moves that aren't legal here"
+        else:
+            places = {encode_move_for_board(played, state.board): 1.0}
+        lessons.append((state.current_phase.value, places))
+        state = GameEngine.apply_move(state, played, trace_mode=True, recorded_replay=True)
+    return lessons
+
+
+def _compare_with_games(data: dict, games: dict[str, dict], lessons: dict[str, list], board: str) -> None:
     """Every game is there with its winner, its player and all moves of the search, and nothing else is."""
     assert set(data["game_ids"]) == set(games)
     for game_id, game in games.items():
@@ -182,15 +227,18 @@ def _compare_with_games(data: dict, games: dict[str, dict], board: str) -> None:
         assert {number for number, origin in enumerate(origins) if origin == "search"} <= set(numbers)
         assert set(data["total_game_moves"][rows]) == {game["total_moves"]}
 
-        won = [1.0 if game["moves"][number][1] == game["winner"] else -1.0 for number in numbers]
+        won = [1.0 if game["game_moves"][number]["player"] == game["winner"] else -1.0 for number in numbers]
         assert data["values"][rows].tolist() == won
         assert (data["values_mp"][rows, game["winner"] - 1] == 1).all()
         assert (data["values_mp"][rows, 2 - game["winner"]] == -1).all()
         # The export has no name for the whole-turn player
         name = "gumbel_mcts" if game["metadata_json"]["source"] == "gumbel_selfplay" else "unknown"
         assert set(data["engine_modes"][rows]) == set(data["opponent_types"][rows]) == {name}
-    for target in data["policy_values"]:
-        assert sum(target) == pytest.approx(1, abs=1e-4)
+        for row, number in zip(rows, numbers, strict=True):
+            phase, places = lessons[game_id][number]
+            assert data["phases"][row] == phase
+            taught = dict(zip(data["policy_indices"][row].tolist(), data["policy_values"][row].tolist(), strict=True))
+            assert taught == pytest.approx(places, abs=1e-5), (game_id, number)
 
     assert int(data["in_channels"]) == data["features"].shape[1] == CHANNELS[board]
     assert (str(data["encoder_version"]), int(data["feature_version"])) == ("v2", 2)
@@ -208,6 +256,8 @@ def test_games_reach_a_network_unchanged(board, tmp_path, monkeypatch):
     before = {path: _games(path) for path in sources}
     good = {game_id: game for games in before.values() for game_id, game in games.items() if game_id != damaged}
     assert len(good) == GUMBEL_GAMES
+    lessons = {game_id: _lessons(game, board) for game_id, game in good.items()}
+    assert any(len(places) > 1 for game in lessons.values() for _, places in game)
 
     # The replay check: the damaged game stays where it is, and the program says so
     assert consolidate_selfplay.main(tmp_path / "nodes", tmp_path / "canonical") == 1
@@ -223,15 +273,18 @@ def test_games_reach_a_network_unchanged(board, tmp_path, monkeypatch):
     direct = _export(
         board, network, tmp_path, tmp_path / "experimental_direct.npz", list(sources), "--allow-noncanonical",
     )
-    _compare_with_games(direct, good, board)
+    _compare_with_games(direct, good, lessons, board)
     assert json.loads(str(direct["games_left_out"])) == {INCOMPLETE: 1}
     output = tmp_path / f"canonical_{board}_2p.npz"
     data = _export(
         board, network, tmp_path, output, [canonical], "--registry", _registry(canonical, board, len(good)),
     )
-    _compare_with_games(data, good, board)
+    _compare_with_games(data, good, lessons, board)
     assert json.loads(str(data["games_left_out"])) == {}
     assert "analysis_only" in direct and "analysis_only" not in data
+    order, direct_order = (np.lexsort((made["move_numbers"], made["game_ids"])) for made in (data, direct))
+    for name in ("game_ids", "move_numbers", "features", "globals"):
+        assert np.array_equal(data[name][order], direct[name][direct_order]), name
 
     # One pass over the positions, into a new network of the same size
     learned = tmp_path / "learned.pth"
@@ -242,7 +295,9 @@ def test_games_reach_a_network_unchanged(board, tmp_path, monkeypatch):
         "--no-auto-tune-batch-size",
         "--skip-freshness-check",  # It looks for games of this computer, not for those of the file
     )
-    assert f"samples={len(data['values'])} " in printed.split("TRAINING_SUMMARY:")[1]
+    summary = dict(part.split("=") for part in printed.split("TRAINING_SUMMARY:")[1].splitlines()[0].split())
+    assert int(summary["samples"]) == len(data["values"])
+    assert math.isfinite(float(summary["loss"]))
     about = ModelVersionManager().get_metadata(str(learned))
     assert about.config["feature_version"] == int(data["feature_version"])
     assert about.training_info["epoch"] == 1
@@ -257,7 +312,9 @@ def test_games_reach_a_network_unchanged(board, tmp_path, monkeypatch):
         ),
         BoardType(board),
     )
-    move = player.select_move(position)
+    with observe_search() as evidence:
+        move = player.select_move(position)
+    assert (evidence.failure, evidence.no_search) == (None, None)  # Without the network it would still find a move
     used = player.neural_net
     assert used.loaded_checkpoint_sha256 == hashlib.sha256(learned.read_bytes()).hexdigest()
     assert used.model.conv1.weight.shape[1] == CHANNELS[board]
