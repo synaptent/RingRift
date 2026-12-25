@@ -154,6 +154,7 @@ try:
         CrossProcessEvent,
         CrossProcessEventPoller,
         CrossProcessEventQueue,
+        EventNotDeliveredError,
         ack_event,
         ack_events,
         bridge_to_cross_process,
@@ -1199,6 +1200,8 @@ class UnifiedEventRouter:
                     callback_name = getattr(callback, "__name__", str(callback))
                     if self._thread_pool is None:
                         result.close()
+                        if event.cross_process_event is not None:
+                            raise EventNotDeliveredError("router stopped")
                         logger.debug(
                             f"[EventRouter] Skipping async callback {callback_name} "
                             f"for {event.event_type}: router stopped"
@@ -1215,13 +1218,25 @@ class UnifiedEventRouter:
                                 logger.error(f"[EventRouter] Async callback failed: {e}")
 
                         # Use thread pool (initialized in __init__)
-                        self._thread_pool.submit(run_async_in_thread, result)
+                        try:
+                            self._thread_pool.submit(run_async_in_thread, result)
+                        except RuntimeError as e:
+                            # Python shuts every thread pool at exit, before the poller is
+                            # stopped. An event from the queue can come again; others can't.
+                            # (Any other RuntimeError, such as no more threads, isn't final.)
+                            if event.cross_process_event is None or "cannot schedule new futures" not in str(e):
+                                raise
+                            result.close()
+                            raise EventNotDeliveredError("thread pool shut") from e
                         logger.debug(
                             f"[EventRouter] Dispatched async callback {callback_name} "
                             f"for {event.event_type} to thread pool"
                         )
             except (SystemExit, KeyboardInterrupt):
                 # Signal exceptions must propagate for graceful shutdown (Dec 2025)
+                raise
+            except EventNotDeliveredError:
+                # For the poller: the event stays unacked and isn't a dead letter
                 raise
             except RecursionError as e:
                 # Recursion in event handlers indicates infinite loop

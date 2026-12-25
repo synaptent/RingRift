@@ -31,6 +31,7 @@ from .base import BaseLoop
 
 # January 2026: Centralized work queue cleanup thresholds
 from app.config.coordination_defaults import WorkQueueCleanupDefaults
+from app.config.selfplay_autostart import may_autostart_selfplay
 
 # Lazy import for event emission (avoid circular imports)
 _emit_event = None
@@ -476,6 +477,9 @@ class IdleDetectionLoop(BaseLoop):
                                 f"[IdleDetection] Skipping {node_id}: dispatch cooldown ({remaining:.0f}s remaining)"
                             )
                             del self._idle_since[node_id]
+                            continue
+
+                        if not may_autostart_selfplay("Idle node detection"):
                             continue
 
                         peer = metrics["peer"]
