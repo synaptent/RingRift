@@ -118,3 +118,34 @@ def test_direct_p2p_spawn_forces_supervisor(monkeypatch, tmp_path) -> None:
     assert resilience.start_p2p_orchestrator() is False
     assert commands
     assert "--force-supervisor" in commands[0]
+
+
+def _start_on_a_card(tmp_path, monkeypatch, script: str, *, exists: bool) -> list[list[str]]:
+    """The commands that a node with one graphics card would start. Nothing is started."""
+    commands: list[list[str]] = []
+    config = _cfg(tmp_path)
+    config.num_gpus = 1
+    config.selfplay_script = script
+    if exists:
+        (tmp_path / "ai-service" / script).write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        node_resilience.subprocess, "Popen", lambda cmd, **_: commands.append(cmd) or SimpleNamespace(pid=1)
+    )
+    service = SimpleNamespace(config=config, local_selfplay_pids=[])
+    node_resilience.NodeResilience._start_gpu_fallback_selfplay(service, 20)
+    return commands
+
+
+def test_the_simulator_plays_the_heuristic_player_under_its_own_name(monkeypatch, tmp_path) -> None:
+    commands = _start_on_a_card(tmp_path, monkeypatch, "scripts/run_gpu_selfplay.py", exists=True)
+    assert len(commands) == 20
+    for command in commands:
+        assert "--use-heuristic" in command
+        assert command[command.index("--engine-mode") + 1] == "heuristic-only"
+        assert "/heuristic-only_" in command[command.index("--output-dir") + 1]
+
+
+def test_a_missing_program_starts_nothing(monkeypatch, tmp_path, caplog) -> None:
+    default = node_resilience.NodeConfig.selfplay_script
+    assert _start_on_a_card(tmp_path, monkeypatch, default, exists=False) == []
+    assert "does not exist" in caplog.text

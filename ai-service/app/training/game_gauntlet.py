@@ -30,13 +30,14 @@ import math
 import random
 import sqlite3
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.errors import InvalidGameError
 from app.rules.core import effective_move_cap
 from app.training.env import get_theoretical_max_moves
 from app.utils.parallel_defaults import get_parallel_games_default
@@ -1452,6 +1453,39 @@ def create_neural_ai(
         raise ValueError("Must provide either model_path or model_getter")
 
 
+# The kind of player (AIType) that each class is. The settings of a player don't keep it.
+_KINDS = {
+    "RandomAI": "random",
+    "HeuristicAI": "heuristic",
+    "MinimaxAI": "minimax",
+    "MCTSAI": "mcts",
+    "DescentAI": "descent",
+    "PolicyOnlyAI": "policy_only",
+    "GumbelMCTSAI": "gumbel_mcts",
+    "NNUEGumbelAI": "nnue_gumbel",
+    "NNUEMaxNAI": "nnue_maxn",
+    "NNUEBRSAI": "nnue_brs",
+    "GNNAI": "gnn",
+}
+
+
+def _who_sat_where(player_ais: dict[int, Any], names: dict[int, str], stood_in: Iterable[int] = ()) -> dict[str, str]:
+    """Kind and name of the player in each seat, under the keys that the game database reads.
+
+    A class without a kind gives its own name. In the seats of stood_in, not every move is the player's own.
+    """
+    seats = {}
+    for seat, ai in player_ais.items():
+        program = type(ai).__name__
+        if isinstance(ai, _HarnessToAIWrapper):
+            seats[f"player_{seat}_ai_type"] = ai.harness.config.harness_type.value
+        else:
+            seats[f"player_{seat}_ai_type"] = _KINDS.get(program, program)
+        if names.get(seat):
+            seats[f"player_{seat}_profile_id"] = f"{names[seat]}-with-fallback" if seat in stood_in else names[seat]
+    return seats
+
+
 def play_single_game(
     candidate_ai: Any,
     opponent_ai: Any,
@@ -1463,6 +1497,7 @@ def play_single_game(
     opponent_ais: dict[int, Any] | None = None,
     recording_config: Any | None = None,
     network_must_answer: bool = False,
+    player_names: dict[int, str] | None = None,
 ) -> GameResult:
     """Play a single game between candidate and opponent(s).
 
@@ -1480,10 +1515,13 @@ def play_single_game(
                          When provided, games are recorded to canonical databases.
         network_must_answer: Raise NetworkCouldNotAnswerError, and record no game, when
                          the candidate chooses a move without its network.
+        player_names: Name per seat for the recorded game: the network or built-in player.
+                      The candidate's name is otherwise recording_config.model_id.
 
     Returns:
         GameResult with game outcome
     """
+    from app.ai.inference_evidence import observe_search
     _ensure_game_modules()
 
     engine = DefaultRulesEngine()
@@ -1527,6 +1565,7 @@ def play_single_game(
     observers = [ai for ai in player_ais.values() if hasattr(ai, "observe_position")]
 
     move_count = 0
+    stood_in: set[int] = set()  # Seats in which a player's fallback chose a move
     max_moves = effective_move_cap(max_moves, state)
     recorder_closed = False
     try:
@@ -1542,8 +1581,13 @@ def play_single_game(
             for observer in observers:
                 observer.observe_position(state)
 
-            with _network_must_answer(network_must_answer and ai is candidate_ai, "choosing a move"):
+            with observe_search() as evidence, _network_must_answer(
+                network_must_answer and ai is candidate_ai, "choosing a move"
+            ):
                 move = ai.select_move(state)
+            # The players with small networks only set this flag if their network is missing
+            if evidence.failure is not None or getattr(ai, "using_heuristic_fallback", False) is True:
+                stood_in.add(current_player)
 
             if move:
                 # Extract visit distribution from AI if available (Dec 2025 - Phase 1)
@@ -1609,7 +1653,13 @@ def play_single_game(
                     "candidate_player": candidate_player,
                     "candidate_won": candidate_won,
                     "victory_reason": str(victory_reason) if victory_reason else "max_moves",
+                    **_who_sat_where(
+                        player_ais,
+                        {candidate_player: getattr(recording_config, "model_id", None), **(player_names or {})},
+                        stood_in),
                 })
+            except InvalidGameError as e:
+                logger.warning(f"[gauntlet] The result counts, but the game isn't stored: {e}")
             except (RuntimeError, sqlite3.Error, OSError, ValueError):
                 pass
             finally:
@@ -1765,6 +1815,7 @@ def _play_single_gauntlet_game(
             max_moves=get_theoretical_max_moves(board_type, num_players),
             recording_config=recording_config,  # Jan 2026: Pass through for game recording
             network_must_answer=network_must_answer,
+            player_names=dict.fromkeys(opponent_ais, baseline.value),
         )
 
         return {
@@ -2042,6 +2093,7 @@ def _evaluate_single_opponent(
                 recording_config=recording_config,
                 max_moves=get_theoretical_max_moves(board_type, num_players),
                 network_must_answer=network_must_answer,
+                player_names=dict.fromkeys(opponent_ais, baseline.value),
             )
 
             result["games"] += 1
@@ -2236,6 +2288,7 @@ def run_baseline_gauntlet(
     use_search: bool = True,  # Jan 2026: Use MCTS search for candidate model
     model_version: str | None = None,  # Jan 2026: Support non-v2 architectures (v4, v5-heavy, etc.)
     network_must_answer: bool = False,
+    network_name: str | None = None,
 ) -> GauntletResult:
     """Run a gauntlet evaluation against baseline opponents.
 
@@ -2281,6 +2334,8 @@ def run_baseline_gauntlet(
             produces weaker models. Takes precedence over elo_adaptive_thresholds.
         network_must_answer: Raise NetworkCouldNotAnswerError as soon as the network can't be
             loaded or chooses a move without its scores, instead of rating the player's fallback.
+        network_name: Name of the network in the recorded games, instead of the model id.
+            A model_id in recording_config goes before both.
 
     Returns:
         GauntletResult with aggregated statistics and harness metadata
@@ -2382,6 +2437,10 @@ def run_baseline_gauntlet(
     effective_model_id = model_id
     if effective_model_id is None and model_path is not None:
         effective_model_id = Path(model_path).stem
+
+    # The recorded games name the network. Changed in a copy: the caller may use its settings again.
+    if getattr(recording_config, "model_id", "") is None and (network_name or effective_model_id):
+        recording_config = replace(recording_config, model_id=network_name or effective_model_id)
 
     # Apply confidence-weighted games allocation (December 2025)
     effective_games_per_opponent = games_per_opponent
@@ -2850,6 +2909,11 @@ async def run_baseline_calibration(
                 candidate_player=player_a,
                 opponent_ais={p: ai for p, ai in player_ais.items() if p != player_a},
                 recording_config=recording_config,
+                player_names={
+                    **dict.fromkeys(player_ais, BaselineOpponent.RANDOM.value),
+                    player_a: baseline_a.value,
+                    player_b: baseline_b.value,
+                },
             )
 
             # Track result

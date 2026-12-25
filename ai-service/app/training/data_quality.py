@@ -112,8 +112,10 @@ def compute_array_checksum(arr: np.ndarray) -> str:
     if arr.dtype == np.object_:
         # Serialize each element
         for item in arr.flat:
-            if isinstance(item, np.ndarray):
+            if isinstance(item, np.ndarray) and item.dtype != np.object_:
                 hasher.update(item.tobytes())
+            elif isinstance(item, np.ndarray):  # Its bytes are memory addresses, other ones in every run
+                hasher.update(str(item.tolist()).encode())
             else:
                 hasher.update(str(item).encode())
     else:
