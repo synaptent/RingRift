@@ -134,7 +134,7 @@ describe('runDbBackupRestoreDrill (orchestration)', () => {
   ])('puts only the database name in the report when %s', async (_case, error) => {
     answerWith(same, error);
     const restoreDatabaseUrl = 'postgresql://alice:pw-in-url@db:5432/scratch?password=pw-in-query';
-    const smokeTestFn = jest.fn(async (_url?: string) => ({ ok: true }));
+    const smokeTestFn = jest.fn(async (..._args: unknown[]) => ({ ok: true }));
 
     const { report } = await DrillHarness.runDbBackupRestoreDrill({
       env: 'ci',
@@ -146,8 +146,11 @@ describe('runDbBackupRestoreDrill (orchestration)', () => {
     expect(report.overallPass).toBe(!error);
     expect(report.targetDatabase).toBe('scratch');
     expect(String(writeFileMock.mock.calls[0][1])).not.toMatch(/alice|pw-|5432/);
-    // The check itself still needs the whole address.
-    expect(smokeTestFn.mock.calls).toEqual(error ? [] : [[restoreDatabaseUrl]]);
+    // The check needs the whole address: first for the original, then for the scratch database.
+    expect(smokeTestFn.mock.calls).toEqual([
+      [restoreDatabaseUrl.replace('/scratch', '/ringrift'), 'ringrift'],
+      ...(error ? [] : [[restoreDatabaseUrl, 'scratch']]),
+    ]);
   });
 
   it.each([
@@ -181,6 +184,18 @@ describe('runDbBackupRestoreDrill (orchestration)', () => {
 
     await expect(drill).rejects.toThrow(message);
     await expect(drill).rejects.not.toThrow(/alice|pw/);
+    expect(execFileMock).not.toHaveBeenCalled();
+    expect(writeFileMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses an address on another server before it does anything', async () => {
+    const drill = DrillHarness.runDbBackupRestoreDrill({
+      env: 'ci',
+      restoreDatabaseUrl: 'postgresql://alice:pw@elsewhere:5432/scratch',
+      smokeTestFn: async () => ({ ok: false, error: 'it leads to a different server' }),
+    } as any);
+
+    await expect(drill).rejects.toThrow('Refusing this restore address: it leads to a different');
     expect(execFileMock).not.toHaveBeenCalled();
     expect(writeFileMock).not.toHaveBeenCalled();
   });

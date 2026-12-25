@@ -246,7 +246,7 @@ jobs:
       - name: Run the drill
         run: TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/run-db-backup-restore-drill.ts --env ci
 
-      - name: Check that a used or the original database is refused
+      - name: Check that a used, the original or another server's database is refused
         run: |
           set -o pipefail
           drill() {
@@ -258,6 +258,11 @@ jobs:
           grep 'ringrift_restore_drill.* already exists' results/ops/db_backup_restore.second.*.json
           drill --env original --restoreDatabaseUrl "$DATABASE_URL"
           grep 'Refusing to restore into ringrift' refused.txt
+          docker run -d --name elsewhere -p 5433:5432 -e POSTGRES_USER=ringrift -e POSTGRES_PASSWORD=password postgres:15-alpine
+          timeout 60 bash -c 'until docker exec elsewhere pg_isready -h localhost -U ringrift; do sleep 1; done'
+          drill --env elsewhere --restoreDatabaseUrl "${DATABASE_URL_RESTORE/5432/5433}"
+          grep 'Refusing this restore address: it leads to a different server' refused.txt
+          if ls backups/original_drill_* backups/elsewhere_drill_* 2>/dev/null; then exit 1; fi
 
       - name: Check that damaged copies fail
         run: |

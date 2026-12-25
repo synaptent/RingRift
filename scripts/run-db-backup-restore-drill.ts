@@ -279,13 +279,20 @@ export async function compareWithSource(restoreDbName: string): Promise<{
   };
 }
 
+/** Tells a running server and database from every other one, copies included. */
+const SERVER_ID_SQL = `SELECT concat_ws(' ', system_identifier,
+  (extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint, current_database()) AS id
+  FROM pg_control_system()`;
+
 /**
- * Minimal Prisma-based smoke test against the restored DB.
+ * Minimal Prisma-based smoke test against the restored DB. It passes only if the
+ * address leads to that database on the server that the drill's commands use.
  *
  * This is exported so Jest tests can mock it instead of touching a real DB.
  */
 export async function runRestoreSmokeTest(
-  restoreDatabaseUrl?: string
+  restoreDatabaseUrl: string | undefined,
+  dbName: string
 ): Promise<{ ok: boolean; error?: string }> {
   if (!restoreDatabaseUrl) {
     return {
@@ -303,11 +310,15 @@ export async function runRestoreSmokeTest(
     });
 
     await prisma.$connect();
-    // Lightweight health query; aligns with checkDatabaseHealth in connection.ts.
+    const [found] = await prisma.$queryRawUnsafe<{ id: string }[]>(SERVER_ID_SQL);
+    const expected = await runShellScript(
+      `${COMPOSE_PREAMBLE}\${COMPOSE_CMD} exec -T postgres ${PSQL} -d "${dbName}" -At -c "${SERVER_ID_SQL}"`,
+      { ...process.env }
+    );
 
-    await prisma.$queryRaw`SELECT 1`;
-
-    return { ok: true };
+    return found.id === expected.stdout.trim()
+      ? { ok: true }
+      : { ok: false, error: 'it leads to a different server or database' };
   } catch (err) {
     // The report gets only the kind of error; the full message goes to the console.
     console.error('Smoke test failed:', err instanceof Error ? err.message : err);
@@ -411,6 +422,20 @@ export async function runDbBackupRestoreDrill(
     throw new Error(`Refusing to restore into ${SOURCE_DB}, the database being backed up`);
   }
 
+  // Allow tests (and potential callers) to inject a custom smoke test
+  // implementation so we do not need to mock Prisma directly.
+  const smokeTestFn = (options as any).smokeTestFn ?? runRestoreSmokeTest;
+
+  // The scratch database does not exist yet, so look for the original at the same address.
+  if (effectiveRestoreUrl) {
+    const originalUrl = new URL(effectiveRestoreUrl);
+    originalUrl.pathname = `/${SOURCE_DB}`;
+    const sameServer = await smokeTestFn(originalUrl.toString(), SOURCE_DB);
+    if (!sameServer.ok) {
+      throw new Error(`Refusing this restore address: ${sameServer.error}`);
+    }
+  }
+
   const checks: DrillCheck[] = [];
 
   // Step 1: backup creation
@@ -476,12 +501,8 @@ export async function runDbBackupRestoreDrill(
   }
 
   // Step 4: smoke test
-  // Allow tests (and potential callers) to inject a custom smoke test
-  // implementation so we do not need to mock Prisma directly.
-  const smokeTestFn = (options as any).smokeTestFn ?? runRestoreSmokeTest;
-
   if (restoreStatus === 'pass') {
-    const smokeResult = await smokeTestFn(effectiveRestoreUrl);
+    const smokeResult = await smokeTestFn(effectiveRestoreUrl, restoreDbName);
     checks.push({
       name: 'db_restore_smoke_test',
       status: smokeResult.ok ? 'pass' : 'fail',
