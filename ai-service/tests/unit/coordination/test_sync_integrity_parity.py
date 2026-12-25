@@ -20,7 +20,6 @@ from app.coordination.sync_integrity import (
     compute_file_checksum,
     compute_remote_checksum,
     prepare_database_for_transfer,
-    quarantine_corrupted_db,
     verify_and_retry_sync,
     verify_checksum,
     verify_sync_checksum,
@@ -314,25 +313,6 @@ async def test_verify_and_retry_sync_honors_max_retries_and_quotes_remote_rm() -
     assert sync_calls == 2
     assert len(rm_cmds) == 2
     assert f"rm -f '{dest}'" not in rm_cmds[0][-1]
-
-
-def test_quarantine_corrupted_db_avoids_same_second_collision_and_rejects_dir(tmp_path) -> None:
-    """quarantine_corrupted_db must not overwrite an existing quarantined file within the same
-    second, and must return None when given a directory.
-    """
-    assert quarantine_corrupted_db(tmp_path) is None
-
-    db1 = tmp_path / "corrupt.db"
-    db1.write_bytes(b"first-corrupt")
-    with patch("app.coordination.sync_integrity.time.time", return_value=1700000000.0):
-        q1 = quarantine_corrupted_db(db1)
-        db1.write_bytes(b"second-corrupt")
-        q2 = quarantine_corrupted_db(db1)
-
-    assert q1 is not None and q2 is not None
-    assert q1 != q2
-    assert q1.read_bytes() == b"first-corrupt"
-    assert q2.read_bytes() == b"second-corrupt"
 
 
 def test_atomic_file_write_uses_unique_temp_path_and_decodes_bytes_stderr(tmp_path) -> None:

@@ -33,6 +33,7 @@ class TestParallelEvalCorrectness:
         arrays = BoardArrays(board_size=board_size, board_type=board_type)
         arrays.stack_owner[0] = 1
         arrays.stack_height[0] = 2
+        arrays.stack_next_owner[0] = 2
         arrays.player_rings_in_hand[1] = 16
 
         data = serialize_state_for_parallel(arrays)
@@ -43,6 +44,7 @@ class TestParallelEvalCorrectness:
         assert rebuilt.num_positions == arrays.num_positions
         assert np.array_equal(rebuilt.stack_owner, arrays.stack_owner)
         assert np.array_equal(rebuilt.stack_height, arrays.stack_height)
+        assert np.array_equal(rebuilt.stack_next_owner, arrays.stack_next_owner)
         assert np.array_equal(rebuilt.neighbor_indices, arrays.neighbor_indices)
         assert np.array_equal(rebuilt.player_rings_in_hand, arrays.player_rings_in_hand)
 

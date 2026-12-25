@@ -47,10 +47,16 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 from types import SimpleNamespace
+from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None  # type: ignore[assignment]
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 # Ensure `app.*` imports resolve when invoked from repo root.
@@ -646,12 +652,210 @@ def _run_canonical_config_check(
     }
 
 
+def _has_open_handles_in_process(paths: list[Path]) -> tuple[bool, str]:
+    """Return (True, reason) if any open fd in this process references ``paths``."""
+    target_inodes: set[tuple[int, int]] = set()
+    for path in paths:
+        try:
+            st = path.stat()
+        except OSError as e:
+            return True, f"cannot stat {path}: {e}"
+        target_inodes.add((st.st_dev, st.st_ino))
+
+    max_fd = 4096
+    try:
+        import resource
+
+        soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft_limit > 0:
+            max_fd = min(soft_limit, 4096)
+    except (ImportError, OSError, ValueError):
+        pass
+
+    for fd in range(3, max_fd):
+        try:
+            fd_st = os.fstat(fd)
+        except OSError:
+            continue
+        if (fd_st.st_dev, fd_st.st_ino) in target_inodes:
+            return True, f"open in current process (fd {fd})"
+    return False, ""
+
+
+def _acquire_exclusive_archive_locks(paths: list[Path]) -> list[int]:
+    """Acquire non-blocking exclusive POSIX lockf (plus flock on Linux) on ``paths``."""
+    if fcntl is None:
+        raise RuntimeError("Cannot verify exclusive database lock: fcntl unavailable")
+
+    fds: list[int] = []
+    try:
+        for path in paths:
+            fd = os.open(str(path), os.O_RDWR)
+            fds.append(fd)
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if sys.platform.startswith("linux"):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fst = os.fstat(fd)
+            pst = path.stat()
+            if (fst.st_dev, fst.st_ino) != (pst.st_dev, pst.st_ino):
+                raise RuntimeError(f"Database file changed while locking: {path}")
+        return fds
+    except (OSError, RuntimeError) as e:
+        for fd in fds:
+            with suppress(OSError):
+                os.close(fd)
+        raise RuntimeError(
+            f"Cannot archive database while another program has it open or locked: {e}"
+        ) from e
+
+
 def archive_db_in_place(db_path: Path) -> Path:
-    """Archive *db_path* in-place and return the archived path."""
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    archived = db_path.with_suffix(db_path.suffix + f".archived_{ts}")
-    db_path.replace(archived)
-    return archived
+    """Checkpoint any WAL into *db_path* and archive it to a new unused name.
+
+    Stops with an error and moves nothing if:
+    - another program has the database or its sidecars open or locked,
+    - a ``.writing`` lock or ``-journal`` file is present,
+    - ``PRAGMA wal_checkpoint(TRUNCATE)`` fails, reports ``busy != 0``, or leaves
+      uncheckpointed frames or remaining ``-wal``/``-shm`` sidecars behind, or
+    - the chosen destination path already exists.
+    """
+    if not db_path.exists():
+        raise FileNotFoundError(f"Database to archive does not exist: {db_path}")
+    if not db_path.is_file():
+        raise ValueError(f"Path to archive is not a file: {db_path}")
+
+    write_lock_path = db_path.parent / f"{db_path.name}.writing"
+    wal_path = db_path.parent / f"{db_path.name}-wal"
+    shm_path = db_path.parent / f"{db_path.name}-shm"
+    journal_path = db_path.parent / f"{db_path.name}-journal"
+
+    if write_lock_path.exists():
+        raise RuntimeError(
+            f"Refusing to archive {db_path}: active write lock {write_lock_path} exists"
+        )
+    if journal_path.exists():
+        raise RuntimeError(
+            f"Refusing to archive {db_path}: rollback journal {journal_path} exists"
+        )
+
+    existing_group = [p for p in (db_path, wal_path, shm_path) if p.exists()]
+    is_open, open_reason = _has_open_handles_in_process(existing_group)
+    if is_open:
+        raise RuntimeError(
+            f"Refusing to archive {db_path}: database is open ({open_reason})"
+        )
+
+    # Probe cross-process locks before opening SQLite, then release immediately
+    # so SQLite itself can checkpoint cleanly.
+    probe_fds = _acquire_exclusive_archive_locks(existing_group)
+    for fd in probe_fds:
+        with suppress(OSError):
+            os.close(fd)
+
+    # If a -wal file exists next to a non-WAL database, refuse BEFORE opening
+    # read-write (SQLite deletes a stray -wal on read-write open/checkpoint).
+    # In the SQLite format 3 header, bytes 18..19 are (2, 2) iff WAL mode is active.
+    if wal_path.exists():
+        try:
+            with open(db_path, "rb") as f:
+                header = f.read(20)
+        except OSError as e:
+            raise RuntimeError(f"Cannot read database header before archiving {db_path}: {e}") from e
+        if len(header) < 20 or header[:16] != b"SQLite format 3\x00" or header[18:20] != b"\x02\x02":
+            raise RuntimeError(
+                f"Refusing to archive {db_path}: stray WAL sidecar {wal_path} exists "
+                "next to non-WAL database"
+            )
+
+    # Bring all -wal frames into .db and verify the checkpoint answer.
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=0.0, isolation_level=None)
+        row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if not row or len(row) != 3:
+            raise RuntimeError(
+                f"WAL checkpoint returned unexpected result {row!r} for {db_path}"
+            )
+        busy, log_frames, checkpointed = row
+        if busy != 0 or checkpointed != log_frames:
+            raise RuntimeError(
+                f"WAL checkpoint incomplete for {db_path} "
+                f"(busy={busy}, log={log_frames}, checkpointed={checkpointed}); "
+                "another program may have the database open"
+            )
+        if wal_path.exists() and wal_path.stat().st_size > 0:
+            raise RuntimeError(
+                f"WAL file {wal_path} still has uncheckpointed bytes after TRUNCATE checkpoint"
+            )
+        if wal_path.exists() or shm_path.exists():
+            # Switching an idle WAL DB to DELETE mode requires an exclusive SQLite
+            # lock (fails if another connection is open) and cleanly removes -wal/-shm.
+            mode_row = conn.execute("PRAGMA journal_mode = DELETE").fetchone()
+            if not mode_row or str(mode_row[0]).lower() != "delete":
+                raise RuntimeError(
+                    f"Could not switch {db_path} out of WAL mode before archiving "
+                    f"(journal_mode={mode_row!r})"
+                )
+    except sqlite3.Error as e:
+        raise RuntimeError(f"WAL checkpoint failed for {db_path}: {e}") from e
+    finally:
+        if conn is not None:
+            with suppress(sqlite3.Error, OSError):
+                conn.close()
+
+    # After a clean TRUNCATE checkpoint and switch to DELETE mode, -wal and
+    # -journal must be gone. If either remains, another program still has the
+    # DB open or a stray -wal sits next to a non-WAL DB: move nothing.
+    if wal_path.exists() or journal_path.exists():
+        remaining = [str(p) for p in (wal_path, journal_path) if p.exists()]
+        raise RuntimeError(
+            f"Refusing to archive {db_path}: sidecar file(s) still present after "
+            f"WAL checkpoint ({', '.join(remaining)}); another program may have the database open"
+        )
+    if write_lock_path.exists():
+        raise RuntimeError(
+            f"Refusing to archive {db_path}: write lock {write_lock_path} appeared"
+        )
+
+    # Hold exclusive lock across the non-overwriting rename (and any leftover
+    # -shm index file left after DELETE-mode switch) so nobody opens or writes
+    # while we archive.
+    lock_targets = [db_path, shm_path] if shm_path.exists() else [db_path]
+    is_open_post, open_reason_post = _has_open_handles_in_process(lock_targets)
+    if is_open_post:
+        raise RuntimeError(
+            f"Refusing to archive {db_path}: database became open ({open_reason_post})"
+        )
+    lock_fds = _acquire_exclusive_archive_locks(lock_targets)
+    try:
+        if wal_path.exists() or journal_path.exists() or write_lock_path.exists():
+            raise RuntimeError(
+                f"Refusing to archive {db_path}: writer sidecar appeared while locking"
+            )
+
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        archived = db_path.with_suffix(db_path.suffix + f".archived_{ts}")
+        counter = 1
+        while archived.exists():
+            archived = db_path.with_suffix(db_path.suffix + f".archived_{ts}_{counter}")
+            counter += 1
+
+        # Non-overwriting atomic move: os.link refuses if archived was created
+        # concurrently, unlike Path.replace() which silently overwrites.
+        os.link(str(db_path), str(archived))
+        try:
+            db_path.unlink()
+        except OSError:
+            with suppress(OSError):
+                archived.unlink(missing_ok=True)
+            raise
+        if shm_path.exists():
+            shm_path.unlink(missing_ok=True)
+        return archived
+    finally:
+        for fd in lock_fds:
+            with suppress(OSError):
+                os.close(fd)
 
 
 def run_fe_territory_fixtures(board_type: str) -> bool:

@@ -16,18 +16,29 @@ import asyncio
 import logging
 import re
 import socket
-import sqlite3
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.coordination.canonical_schema import import_version
+from app.coordination.pulled_databases import (
+    check_kept,
+    delete_pulled,
+    keep_pulled,
+    kept_databases,
+    merge_pulled,
+    set_aside,
+)
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.config.coordination_defaults import build_ssh_options, build_ssh_options_list
-from app.utils.file_names import SAFE_FILE_NAME
+from app.utils.file_names import PULLED_FOLDER, SAFE_FILE_NAME
 
 # Threshold for using ResilientTransfer vs simple rsync
 LARGE_FILE_THRESHOLD_BYTES = 50_000_000  # 50MB
+# How often to try again to merge a kept copy that hasn't changed, before a restart
+MAX_KEPT_MERGE_ATTEMPTS = 3
+KEPT_CHECK_TIMEOUT_SECONDS = 600.0
 
 if TYPE_CHECKING:
     from app.coordination.sync_strategies import SyncStats
@@ -137,16 +148,74 @@ class SyncPullMixin(SyncMixinBase):
 
         return total_pulled
 
-    async def _pull_from_node(self, source_node: str) -> int:
+    def _find_problem_in_kept(self, kept: Path) -> str | None:
+        """Check a kept copy as a fresh pull is checked, but always completely, as it may have no checksum."""
+        from app.coordination.sync_integrity import check_sqlite_integrity
+
+        # First, as it doesn't open an empty database, which would delete its -wal file
+        is_intact, errors = check_sqlite_integrity(kept, timeout_seconds=KEPT_CHECK_TIMEOUT_SECONDS)
+        if not is_intact:
+            return "; ".join(errors)
+        is_valid, message = self._validate_database_completeness(kept)
+        return None if is_valid else message
+
+    async def _merge_kept_databases(self, source_node: str, node_dir: Path, games_dir: Path) -> int:
+        """Try again to merge the copies of a node's databases that were kept earlier."""
+        attempts: dict[Path, tuple[tuple[int, ...], int]] = self.__dict__.setdefault("_kept_merge_attempts", {})
+        merged_games = 0
+        for kept in kept_databases(node_dir):
+            version = import_version(kept)
+            tried_version, tries = attempts.get(kept, (version, 0))
+            if tried_version != version:
+                tries = 0
+            if tries >= MAX_KEPT_MERGE_ATTEMPTS:
+                continue
+            # An interrupted download is among them, and no pull has checked that one
+            problem = await asyncio.to_thread(self._find_problem_in_kept, kept)
+            if problem:
+                logger.warning(f"[AutoSyncDaemon] Not merging {kept}: {problem}")
+                complete = False
+            else:
+                merged, complete = await self._merge_into_canonical(kept, source_node, games_dir=games_dir)
+                merged_games += merged
+            if complete:
+                delete_pulled(kept)
+                attempts.pop(kept, None)
+            else:
+                attempts[kept] = (version, tries + 1)
+                logger.warning(
+                    f"[AutoSyncDaemon] {kept} still has games that aren't merged "
+                    f"(attempt {tries + 1} of {MAX_KEPT_MERGE_ATTEMPTS}). It stays there"
+                )
+        return merged_games
+
+    async def _pull_from_node(
+        self, source_node: str, base_dir: Path | None = None
+    ) -> int:
         """Pull game databases from a specific cluster node.
 
         Args:
             source_node: Node ID to pull from
+            base_dir: Optional repository ai-service root override (for tests)
 
         Returns:
-            Number of games successfully pulled and validated.
+            Number of games that canonical DBs didn't have before.
         """
-        from app.coordination.sync_integrity import check_sqlite_integrity
+        from app.coordination.sync_integrity import IntegrityStatus, check_sqlite_integrity
+
+        # Its name becomes a folder below
+        if not SAFE_FILE_NAME.fullmatch(source_node):
+            logger.warning(f"[AutoSyncDaemon] Not pulling from node with unsafe name: {source_node!r}")
+            return 0
+
+        # Each node has its own folder, as many nodes use the same database names
+        resolved_base = base_dir if base_dir is not None else Path(__file__).resolve().parent.parent.parent
+        games_dir = resolved_base / "data" / "games"
+        node_dir = games_dir / PULLED_FOLDER / source_node
+        incoming_dir = node_dir / "incoming"
+
+        # First, as the node may be gone by now
+        games_pulled = await self._merge_kept_databases(source_node, node_dir, games_dir)
 
         # Get node SSH config
         try:
@@ -156,7 +225,7 @@ class SyncPullMixin(SyncMixinBase):
             node = nodes.get(source_node)
             if not node:
                 logger.warning(f"[AutoSyncDaemon] Node {source_node} not found in config")
-                return 0
+                return games_pulled
 
             # Get SSH connection info
             ssh_host = node.best_ip
@@ -165,11 +234,11 @@ class SyncPullMixin(SyncMixinBase):
 
             if not ssh_host:
                 logger.warning(f"[AutoSyncDaemon] No SSH host for {source_node}")
-                return 0
+                return games_pulled
 
         except ImportError as e:
             logger.warning(f"[AutoSyncDaemon] cluster_config import failed: {e}")
-            return 0
+            return games_pulled
 
         import os
         ssh_key = os.path.expanduser(ssh_key)
@@ -182,28 +251,40 @@ class SyncPullMixin(SyncMixinBase):
 
         if not remote_dbs:
             logger.debug(f"[AutoSyncDaemon] No databases found on {source_node}")
-            return 0
+            return games_pulled
 
         logger.debug(
             f"[AutoSyncDaemon] Found {len(remote_dbs)} databases on {source_node}"
         )
 
-        # Prepare local temp directory for pulled databases
-        base_dir = Path(__file__).resolve().parent.parent.parent
-        pull_dir = base_dir / "data" / "games" / "pulled"
-        pull_dir.mkdir(parents=True, exist_ok=True)
+        incoming_dir.mkdir(parents=True, exist_ok=True)
 
-        games_pulled = 0
         for remote_db in remote_dbs:
             try:
+                if not SAFE_FILE_NAME.fullmatch(remote_db):
+                    logger.warning(
+                        f"[AutoSyncDaemon] Skipping unsafe remote database name from {source_node}: {remote_db!r}"
+                    )
+                    continue
+
+                # If this name can't be kept now, each round would only add a copy
+                await asyncio.to_thread(check_kept, node_dir / remote_db)
+
+                # Left by a pull that was interrupted. The next one would replace it
+                if (incoming_dir / remote_db).exists():
+                    aside = await asyncio.to_thread(set_aside, incoming_dir / remote_db, node_dir)
+                    logger.warning(f"[AutoSyncDaemon] An earlier pull was interrupted. Its file is now {aside}")
+
                 # Pull database (December 2025: pass source_node for ResilientTransfer)
                 local_path = await self._rsync_pull(
                     ssh_host, ssh_user, ssh_key,
-                    remote_games_path, remote_db, pull_dir,
+                    remote_games_path, remote_db, incoming_dir,
                     source_node=source_node,
                 )
 
                 if not local_path or not local_path.exists():
+                    # This pull started without a file here, so what is left is part of a download
+                    delete_pulled(incoming_dir / remote_db)
                     continue
 
                 # Validate completeness
@@ -212,44 +293,40 @@ class SyncPullMixin(SyncMixinBase):
                     logger.warning(
                         f"[AutoSyncDaemon] Skipping {remote_db} from {source_node}: {msg}"
                     )
-                    local_path.unlink(missing_ok=True)
+                    delete_pulled(local_path)
                     continue
 
                 # Check integrity with adaptive timeout for large databases
                 # Dec 29, 2025: Use fast check for DBs >100MB to prevent timeouts
                 db_size_mb = local_path.stat().st_size / (1024 * 1024)
                 use_fast = db_size_mb > 100  # Fast check for DBs > 100MB
-                is_intact, errors = check_sqlite_integrity(
+                integrity = check_sqlite_integrity(
                     local_path,
                     use_fast_check=use_fast,
                     timeout_seconds=15.0 if use_fast else 30.0,
                 )
-                if not is_intact:
+                if integrity.status == IntegrityStatus.NOT_CHECKED:
+                    kept = await asyncio.to_thread(keep_pulled, local_path, node_dir)
                     logger.warning(
-                        f"[AutoSyncDaemon] {remote_db} from {source_node} failed integrity: {errors}"
+                        f"[AutoSyncDaemon] {remote_db} from {source_node} couldn't be checked, "
+                        f"so it isn't merged yet: {integrity[1]}. It is kept as {kept}"
                     )
-                    local_path.unlink(missing_ok=True)
+                    continue
+                if not integrity[0]:
+                    logger.warning(
+                        f"[AutoSyncDaemon] {remote_db} from {source_node} failed integrity: {integrity[1]}"
+                    )
+                    delete_pulled(local_path)
                     continue
 
-                # Count games for stats (Dec 27, 2025: Use context manager to prevent leaks)
-                # Dec 30, 2025: Wrap SQLite in asyncio.to_thread() to avoid blocking event loop
-                def _count_games_sync(db_path: Path) -> int:
-                    try:
-                        with sqlite3.connect(str(db_path), timeout=10.0) as conn:
-                            cursor = conn.cursor()
-                            cursor.execute("SELECT COUNT(*) FROM games")
-                            return cursor.fetchone()[0]
-                    except sqlite3.Error:
-                        return 0
-
-                game_count = await asyncio.to_thread(_count_games_sync, local_path)
-                games_pulled += game_count
-
-                # Merge into canonical database
-                await self._merge_into_canonical(local_path, source_node)
-
-                # Clean up pulled file after merge
-                local_path.unlink(missing_ok=True)
+                # Delete the pulled copy only if canonical has every game of it
+                merged, complete = await self._merge_into_canonical(local_path, source_node, games_dir=games_dir)
+                games_pulled += merged
+                if complete:
+                    delete_pulled(local_path)
+                else:
+                    kept = await asyncio.to_thread(keep_pulled, local_path, node_dir)
+                    logger.warning(f"[AutoSyncDaemon] Kept the copy of {remote_db} from {source_node}: {kept}")
 
             except Exception as e:
                 logger.warning(
@@ -655,121 +732,34 @@ class SyncPullMixin(SyncMixinBase):
             logger.warning(f"[AutoSyncDaemon] Fallback pull error for {db_name}: {e}")
             return None
 
-    async def _merge_into_canonical(self, pulled_db: Path, source_node: str) -> None:
+    async def _merge_into_canonical(
+        self,
+        pulled_db: Path,
+        source_node: str,
+        games_dir: Path | None = None,
+    ) -> tuple[int, bool]:
         """Merge a pulled database into the appropriate canonical database.
-
-        Uses ATTACH DATABASE to copy games that don't already exist locally.
 
         Args:
             pulled_db: Path to the pulled database file
             source_node: Source node for logging
+            games_dir: Optional data/games directory override (for tests)
+
+        Returns:
+            The number of new games, and whether canonical now has every game of the pulled database.
         """
         # Determine canonical database from pulled db name
         # e.g., "selfplay_hex8_2p.db" -> "canonical_hex8_2p.db"
-        db_name = pulled_db.name
-        canonical_name = self._get_canonical_name(db_name)
+        canonical_name = self._get_canonical_name(pulled_db.name)
+        if games_dir is None:
+            games_dir = Path(__file__).resolve().parent.parent.parent / "data" / "games"
 
-        base_dir = Path(__file__).resolve().parent.parent.parent
-        canonical_path = base_dir / "data" / "games" / canonical_name
-
-        # If no canonical exists, just rename the pulled file
-        if not canonical_path.exists():
-            pulled_db.rename(canonical_path)
-            logger.info(
-                f"[AutoSyncDaemon] Created canonical {canonical_name} from {source_node}"
-            )
-            return
-
-        # Merge games from pulled into canonical (Dec 28, 2025: Context manager pattern)
-        # Dec 30, 2025: Wrap blocking SQLite merge in asyncio.to_thread()
-        def _merge_databases_sync(
-            canonical: Path, pulled: Path
-        ) -> tuple[int, str | None]:
-            """Sync helper to merge databases without blocking event loop.
-
-            CRITICAL: Only copies games that have move data to prevent orphan games.
-
-            Returns:
-                Tuple of (new_games_count, error_message_or_none)
-            """
-            from app.db.move_data_validator import MIN_MOVES_REQUIRED
-
-            try:
-                with sqlite3.connect(str(canonical), timeout=30.0) as conn:
-                    cursor = conn.cursor()
-
-                    # Attach pulled database
-                    cursor.execute("ATTACH DATABASE ? AS pulled", (str(pulled),))
-
-                    try:
-                        # Check if pulled database has game_moves table
-                        cursor.execute(
-                            "SELECT name FROM pulled.sqlite_master "
-                            "WHERE type='table' AND name='game_moves'"
-                        )
-                        has_game_moves = cursor.fetchone() is not None
-
-                        if not has_game_moves:
-                            logger.warning(
-                                f"[AutoSyncDaemon] Pulled database has no game_moves table, "
-                                f"skipping merge to prevent orphan games"
-                            )
-                            return 0, None
-
-                        # Get count before merge
-                        cursor.execute("SELECT COUNT(*) FROM games")
-                        before_count = cursor.fetchone()[0]
-
-                        # CRITICAL: Only copy games that have sufficient moves
-                        # This prevents orphan games (metadata without moves)
-                        cursor.execute(f"""
-                            INSERT OR IGNORE INTO games
-                            SELECT g.* FROM pulled.games g
-                            INNER JOIN (
-                                SELECT game_id, COUNT(*) as move_count
-                                FROM pulled.game_moves
-                                GROUP BY game_id
-                                HAVING move_count >= {MIN_MOVES_REQUIRED}
-                            ) gm ON g.game_id = gm.game_id
-                            WHERE g.game_id NOT IN (SELECT game_id FROM games)
-                        """)
-
-                        # Copy moves for new games (only for games we just inserted)
-                        cursor.execute("""
-                            INSERT OR IGNORE INTO game_moves
-                            SELECT * FROM pulled.game_moves
-                            WHERE game_id IN (SELECT game_id FROM games)
-                              AND game_id NOT IN (SELECT DISTINCT game_id FROM game_moves)
-                        """)
-
-                        conn.commit()
-
-                        # Get count after merge
-                        cursor.execute("SELECT COUNT(*) FROM games")
-                        after_count = cursor.fetchone()[0]
-
-                        return after_count - before_count, None
-                    finally:
-                        # Always detach pulled database
-                        try:
-                            cursor.execute("DETACH DATABASE pulled")
-                        except sqlite3.Error:
-                            pass  # May already be detached
-
-            except sqlite3.Error as e:
-                return 0, str(e)
-
-        new_games, error = await asyncio.to_thread(
-            _merge_databases_sync, canonical_path, pulled_db
-        )
-
-        if error:
-            logger.warning(f"[AutoSyncDaemon] Merge failed for {db_name}: {error}")
-        elif new_games > 0:
-            logger.info(
-                f"[AutoSyncDaemon] Merged {new_games} games from {source_node} "
-                f"into {canonical_name}"
-            )
+        merged, problem = await asyncio.to_thread(merge_pulled, pulled_db, games_dir / canonical_name)
+        if merged:
+            logger.info(f"[AutoSyncDaemon] Merged {merged} games from {source_node} into {canonical_name}")
+        if problem:
+            logger.warning(f"[AutoSyncDaemon] {pulled_db} isn't completely merged: {problem}")
+        return merged, problem is None
 
     def _get_canonical_name(self, db_name: str) -> str:
         """Convert a database name to its canonical form.

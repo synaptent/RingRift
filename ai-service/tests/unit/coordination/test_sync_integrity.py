@@ -354,7 +354,7 @@ class TestCheckSqliteIntegrity:
         assert len(errors) > 0
 
     def test_empty_database(self, temp_dir):
-        """Test integrity check of empty database."""
+        """An empty file isn't opened, as that would delete a -wal file beside it."""
         db_path = temp_dir / "empty.db"
         # Create empty database
         conn = sqlite3.connect(str(db_path))
@@ -362,8 +362,8 @@ class TestCheckSqliteIntegrity:
 
         is_valid, errors = check_sqlite_integrity(db_path)
 
-        assert is_valid is True
-        assert errors == []
+        assert is_valid is False
+        assert "empty" in errors[0]
 
     def test_database_with_indices(self, temp_dir):
         """Test integrity check of database with indices."""

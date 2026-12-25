@@ -487,7 +487,7 @@ class UnifiedScheduler:
 
         if job.job_type == JobType.GPU_SELFPLAY:
             return (
-                f"python3 scripts/run_gpu_selfplay.py "
+                f"python3 scripts/store_run_gpu_selfplay.py "
                 f"--board-type {cfg.get('board_type', 'square8')} "
                 f"--num-players {cfg.get('num_players', 2)} "
                 f"--num-games {cfg.get('num_games', 2000)} "

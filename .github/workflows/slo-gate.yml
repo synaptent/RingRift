@@ -151,12 +151,10 @@ jobs:
           run-prisma-generate: 'true'
 
       - name: Install k6
-        run: |
-          sudo gpg -k
-          sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
-          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
-          sudo apt-get update
-          sudo apt-get install k6
+        # The same pinned setup as the k6 syntax check in ci.yml.
+        uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1
+        with:
+          k6-version: '2.4.0'
 
       - name: Determine configuration
         id: config
@@ -196,6 +194,8 @@ jobs:
         run: npm run load:seed-users
         env:
           DATABASE_URL: postgresql://ringrift:ringrift@localhost:5432/ringrift_test
+          # The preflight check and the k6 scenarios sign in with this default.
+          LOADTEST_USER_PASSWORD: LoadTestK6Pass123
 
       - name: Start application server
         if: steps.config.outputs.load_test_scenario != 'skip' && steps.config.outputs.target_url == ''
@@ -218,6 +218,8 @@ jobs:
         env:
           BASE_URL: ${{ steps.config.outputs.target_url || 'http://localhost:3000' }}
 
+      # This job starts no AI service. Without one a game waits for the player to
+      # accept the local opponent, so the load tests ask for that opponent at once.
       - name: Run load test (baseline)
         if: steps.config.outputs.load_test_scenario == 'baseline'
         id: load-test-baseline
@@ -225,15 +227,17 @@ jobs:
           TIMESTAMP=$(date +%Y%m%d_%H%M%S)
           RESULTS_FILE="tests/load/results/slo_gate_baseline_${TIMESTAMP}.json"
           mkdir -p tests/load/results
+          # Before the run: k6 fails this step when a limit is missed, and the
+          # gate check below must still report the measured numbers.
+          echo "results_file=${RESULTS_FILE}" >> $GITHUB_OUTPUT
 
           k6 run \
             --out json=${RESULTS_FILE} \
             --env BASE_URL=${{ steps.config.outputs.target_url || 'http://localhost:3000' }} \
-            --env WS_URL=${{ steps.config.outputs.target_url && format('ws://{0}', steps.config.outputs.target_url) || 'ws://localhost:3000' }} \
             --env THRESHOLD_ENV=${{ steps.config.outputs.environment }} \
+            --env K6_SUMMARY_DIR=tests/load/results \
+            --env LOADTEST_AI_MODE=${{ steps.config.outputs.target_url && 'service' || 'local_heuristic' }} \
             tests/load/scenarios/websocket-gameplay.js
-
-          echo "results_file=${RESULTS_FILE}" >> $GITHUB_OUTPUT
 
       - name: Run load test (target-scale)
         if: steps.config.outputs.load_test_scenario == 'target-scale'
@@ -242,15 +246,17 @@ jobs:
           TIMESTAMP=$(date +%Y%m%d_%H%M%S)
           RESULTS_FILE="tests/load/results/slo_gate_target_scale_${TIMESTAMP}.json"
           mkdir -p tests/load/results
+          # Before the run: k6 fails this step when a limit is missed, and the
+          # gate check below must still report the measured numbers.
+          echo "results_file=${RESULTS_FILE}" >> $GITHUB_OUTPUT
 
           ENABLE_WS_GAMEPLAY_THROUGHPUT=true k6 run \
             --out json=${RESULTS_FILE} \
             --env BASE_URL=${{ steps.config.outputs.target_url || 'http://localhost:3000' }} \
-            --env WS_URL=${{ steps.config.outputs.target_url && format('ws://{0}', steps.config.outputs.target_url) || 'ws://localhost:3000' }} \
             --env THRESHOLD_ENV=${{ steps.config.outputs.environment }} \
+            --env K6_SUMMARY_DIR=tests/load/results \
+            --env LOADTEST_AI_MODE=${{ steps.config.outputs.target_url && 'service' || 'local_heuristic' }} \
             tests/load/scenarios/websocket-gameplay.js
-
-          echo "results_file=${RESULTS_FILE}" >> $GITHUB_OUTPUT
 
       - name: Run load test (websocket-gameplay)
         if: steps.config.outputs.load_test_scenario == 'websocket-gameplay'
@@ -259,18 +265,21 @@ jobs:
           TIMESTAMP=$(date +%Y%m%d_%H%M%S)
           RESULTS_FILE="tests/load/results/slo_gate_ws_gameplay_${TIMESTAMP}.json"
           mkdir -p tests/load/results
+          # Before the run: k6 fails this step when a limit is missed, and the
+          # gate check below must still report the measured numbers.
+          echo "results_file=${RESULTS_FILE}" >> $GITHUB_OUTPUT
 
           k6 run \
             --out json=${RESULTS_FILE} \
             --env BASE_URL=${{ steps.config.outputs.target_url || 'http://localhost:3000' }} \
-            --env WS_URL=${{ steps.config.outputs.target_url && format('ws://{0}', steps.config.outputs.target_url) || 'ws://localhost:3000' }} \
             --env THRESHOLD_ENV=${{ steps.config.outputs.environment }} \
+            --env K6_SUMMARY_DIR=tests/load/results \
+            --env LOADTEST_AI_MODE=${{ steps.config.outputs.target_url && 'service' || 'local_heuristic' }} \
             tests/load/scenarios/websocket-gameplay.js
-
-          echo "results_file=${RESULTS_FILE}" >> $GITHUB_OUTPUT
 
       - name: Determine results file
         id: results
+        if: ${{ !cancelled() }}
         run: |
           if [ -n "${{ steps.config.outputs.results_file }}" ]; then
             echo "file=${{ steps.config.outputs.results_file }}" >> $GITHUB_OUTPUT
@@ -287,6 +296,7 @@ jobs:
 
       - name: Run SLO Gate Check
         id: slo-check
+        if: ${{ !cancelled() && steps.results.outcome == 'success' }}
         run: |
           TIMESTAMP=$(date +%Y%m%d_%H%M%S)
           REPORT_FILE="tests/load/results/slo_gate_report_${TIMESTAMP}.json"

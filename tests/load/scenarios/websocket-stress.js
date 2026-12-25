@@ -271,7 +271,7 @@ function buildSocketIOEvent(eventName, data) {
  */
 function buildSocketIOConnect(auth) {
   if (auth) {
-    return EIO_MESSAGE + SIO_CONNECT + JSON.stringify({ auth });
+    return EIO_MESSAGE + SIO_CONNECT + JSON.stringify(auth);
   }
   return EIO_MESSAGE + SIO_CONNECT;
 }
@@ -293,13 +293,15 @@ function buildEnginePong(probe) {
  *   - Path: /socket.io/
  *   - Query params:
  *       EIO=4&transport=websocket
- *       token=<JWT> (for auth middleware)
  *       vu=<VU id> (diagnostic only)
+ *
+ * The JWT goes in the Socket.IO CONNECT message, because the server refuses
+ * connections with a token in the address.
  *
  * The server expects proper Engine.IO/Socket.IO framed messages after
  * the WebSocket handshake completes.
  */
-function buildSocketIoEndpoint(wsBase, token, vu) {
+function buildSocketIoEndpoint(wsBase, vu) {
   let origin = wsBase || '';
   if (origin.startsWith('http://') || origin.startsWith('https://')) {
     origin = origin.replace(/^http/, 'ws');
@@ -310,12 +312,6 @@ function buildSocketIoEndpoint(wsBase, token, vu) {
   const params = [];
   // Socket.IO v4 engine and transport selector
   params.push('EIO=4', 'transport=websocket', `vu=${vu}`);
-  // WebSocketServer authentication middleware accepts the JWT via
-  // either handshake.auth.token (used by the browser client) or
-  // handshake.query.token. We use the query-string form here.
-  if (token) {
-    params.push(`token=${encodeURIComponent(token)}`);
-  }
 
   const query = params.join('&');
   return `${origin}${path}?${query}`;
@@ -371,7 +367,7 @@ export default function(data) {
   let nextDiagnosticSequence = 0;
 
   // WebSocket connection using proper Socket.IO/Engine.IO protocol
-  const wsEndpoint = buildSocketIoEndpoint(wsBase, token, __VU);
+  const wsEndpoint = buildSocketIoEndpoint(wsBase, __VU);
 
   const res = ws.connect(
     wsEndpoint,
