@@ -136,65 +136,21 @@ class EngineSelectionMixin:
         "tournament-varied", "heuristic-vs-mcts", "cross-ai",
     }
 
-    # December 2025: Large board engine mix for square19 and hexagonal
-    # Uses a weighted mix of engines optimized for large board selfplay:
-    # - heuristic: Fast bootstrap, lowest quality but very fast
-    # - brs: Best Reply Search, good for 3-4 player
-    # - maxn: MaxN search, highest heuristic quality
-    # - policy-only: Neural-guided, needs model - GPU required
-    # - gumbel-mcts: Balanced neural search with budget 64 - GPU required
-    # Dec 31, 2025: Minimum 15% Gumbel MCTS for quality training data (48h autonomous operation)
-    # Dec 31, 2025: Added MINIMAX (paranoid) to all engine mixes
-    # Paranoid minimax assumes all opponents ally against current player - works for 2-4 players
+    # The mixes for queued jobs: only names that the job manager starts (app.config.queue_engine_modes)
+    # (engine_mode, weight, gpu_required, extra_args)
     LARGE_BOARD_ENGINE_MIX = [
-        # (engine_mode, weight, gpu_required, extra_args)
-        # Jan 2026: GPU Gumbel MCTS prioritized for high-quality training data
-        ("random", 3, False, None),  # 3% - baseline diversity (vs pure random)
-        ("heuristic", 10, False, None),  # 10% - fast bootstrap (reduced)
-        ("minimax", 5, False, {"depth": 3}),  # 5% - paranoid search (works for 2-4p)
-        ("brs", 7, False, None),  # 7% - good for multiplayer
-        ("maxn", 5, False, None),  # 5% - highest heuristic quality
-        ("nn-descent", 5, True, None),  # 5% - exploration via neural descent (GPU)
-        ("policy-only", 15, True, None),  # 15% - neural guided (GPU)
-        ("gumbel-mcts", 50, True, {"budget": 128}),  # 50% - neural MCTS (GPU). Mar 29: reduced 800→128 for throughput. At 800 sims with GPU contention, games took 10+ hours and never completed. At 128, games complete in ~30 min. AlphaZero used 64 for throughput mode.
+        ("heuristic", 17, False, None),
+        ("gumbel-mcts", 83, True, {"budget": 128}),  # At 800, games took 10+ hours on a shared GPU
     ]
-
-    # CPU-only variant for nodes without GPU
     LARGE_BOARD_ENGINE_MIX_CPU = [
-        # (engine_mode, weight, gpu_required, extra_args)
-        # Jan 2026: Full harness diversity for comprehensive training data
-        ("random", 5, False, None),  # 5% - baseline diversity (vs pure random)
-        ("heuristic", 35, False, None),  # 35% - fast bootstrap
-        ("minimax", 15, False, {"depth": 3}),  # 15% - paranoid search (2-4p)
-        ("brs", 25, False, None),  # 25% - good for multiplayer
-        ("maxn", 20, False, None),  # 20% - highest heuristic quality
+        ("heuristic", 100, False, None),
     ]
-
-    # December 2025: Standard board engine mix for smaller boards (hex8, square8)
-    # Higher neural network weight since games are faster on smaller boards
-    # Jan 2026: GPU Gumbel MCTS heavily prioritized for high-quality training data
     STANDARD_BOARD_ENGINE_MIX = [
-        # (engine_mode, weight, gpu_required, extra_args)
-        # Jan 2026: GPU Gumbel MCTS prioritized for high-quality training data
-        ("random", 2, False, None),  # 2% - baseline diversity (vs pure random)
-        ("heuristic", 8, False, None),  # 8% - fast bootstrap (reduced)
-        ("minimax", 5, False, {"depth": 4}),  # 5% - paranoid search (2-4p, deeper on small boards)
-        ("brs", 5, False, None),  # 5% - good for multiplayer diversity
-        ("maxn", 5, False, None),  # 5% - highest heuristic quality
-        ("nn-descent", 5, True, None),  # 5% - exploration via neural descent (GPU)
-        ("policy-only", 10, True, None),  # 10% - neural guided (GPU)
-        ("gumbel-mcts", 60, True, {"budget": 128}),  # 60% - HIGH QUALITY neural (GPU) - primary mode
+        ("heuristic", 12, False, None),
+        ("gumbel-mcts", 88, True, {"budget": 128}),
     ]
-
-    # CPU-only variant for standard boards
     STANDARD_BOARD_ENGINE_MIX_CPU = [
-        # (engine_mode, weight, gpu_required, extra_args)
-        # Jan 2026: Full harness diversity for comprehensive training data
-        ("random", 5, False, None),  # 5% - baseline diversity (vs pure random)
-        ("heuristic", 25, False, None),  # 25% - fast bootstrap
-        ("minimax", 25, False, {"depth": 4}),  # 25% - paranoid search (2-4p)
-        ("brs", 25, False, None),  # 25% - good for multiplayer
-        ("maxn", 20, False, None),  # 20% - highest heuristic quality
+        ("heuristic", 100, False, None),
     ]
 
     # Large board types that should use the large board engine mix
