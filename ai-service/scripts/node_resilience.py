@@ -86,6 +86,7 @@ DIVERSE_ENGINE_PROFILES = [
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.config.cluster_auth import cluster_auth_headers
+from app.config.selfplay_autostart import may_autostart_selfplay
 from scripts.lib.logging_config import setup_script_logging
 
 _log_file = (os.environ.get("RINGRIFT_NODE_RESILIENCE_LOG_FILE") or "").strip() or None
@@ -1060,6 +1061,8 @@ class NodeResilience:
 
     def start_local_fallback_work(self) -> None:
         """Start local fallback work when P2P is unavailable."""
+        if not may_autostart_selfplay("Node resilience"):
+            return
         # Avoid spawning new work when disk is under pressure.
         if not self.check_and_cleanup_disk():
             logger.warning("Skipping fallback work due to disk pressure")

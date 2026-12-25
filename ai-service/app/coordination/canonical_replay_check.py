@@ -149,7 +149,8 @@ class ReplayRound:
     def __init__(self, canonical_db: Path, seconds: float | None = None):
         """Take a canonical database that has its tables.
 
-        seconds is the limit for everything the check does. The game it is at is finished.
+        seconds is the limit for reading and replaying the games. The game it is at is finished.
+        Looking for damage doesn't count, as it reads a whole file, but only once until that changes.
         """
         self.canonical_db = canonical_db
         self.seconds_left = SECONDS_PER_ROUND if seconds is None else seconds
@@ -227,14 +228,20 @@ class ReplayRound:
             try:
                 try:
                     key = (game_id, _fingerprint(source, game_id))
-                except (sqlite3.Error, ValueError):
+                except (sqlite3.Error, ValueError) as e:
                     key = None
+                    # An OperationalError may pass, such as one of the disk
+                    unreadable = CHECK_FAILED if isinstance(e, sqlite3.OperationalError) else UNREADABLE_MOVES
                 if not looked_for_damage and not known.get(key):
                     # Only now, as it reads the whole file. Damage could hide moves.
-                    refuse_damaged_file(source_db)
+                    before = time.monotonic()
+                    try:
+                        refuse_damaged_file(source_db)
+                    finally:
+                        started += time.monotonic() - before
                     looked_for_damage = True
                 if key is None:
-                    problem = UNREADABLE_MOVES
+                    problem = unreadable
                 elif key in known:
                     problem = known[key]
                 else:

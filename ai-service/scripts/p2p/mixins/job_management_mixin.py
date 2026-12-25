@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from app.config.selfplay_autostart import may_autostart_selfplay
 from app.core.async_context import fire_and_forget as _default_fire_and_forget
 from scripts.p2p.constants import (
     HTTP_TOTAL_TIMEOUT,
@@ -358,6 +359,8 @@ class JobManagementMixin(P2PMixinBase):
                 setattr(self, idle_key, 0)
 
         # Start GPU selfplay on underutilized nodes
+        if underutilized_gpu_nodes and not may_autostart_selfplay("The leader's GPU scaling"):
+            return 0
         for node_info in underutilized_gpu_nodes[:3]:  # Max 3 nodes per cycle
             node_id = node_info["node_id"]
             new_jobs = node_info["new_jobs"]
