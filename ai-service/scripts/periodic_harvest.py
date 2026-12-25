@@ -12,6 +12,8 @@ Usage:
     # Via CLI
     python scripts/cli.py periodic --task harvest
 
+It harvests only, and trains only with RINGRIFT_TRAINING_AUTOSTART=true.
+
 Cron example (every 6 hours):
     0 */6 * * * cd ~/ringrift/ai-service && PYTHONPATH=. python scripts/periodic_harvest.py
 """
@@ -36,6 +38,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.config.training_autostart import may_autostart_training
 from scripts.lib.logging_config import (
     get_logger,
     get_metrics_logger,
@@ -168,12 +171,13 @@ class PeriodicHarvester:
         training_triggered = False
 
         if trigger_training and new_unique >= self.config.min_new_games_for_training:
-            logger.info(
-                f"Sufficient new games ({new_unique:,} >= "
-                f"{self.config.min_new_games_for_training:,}), triggering training"
-            )
-            training_pid = self._trigger_training()
-            training_triggered = training_pid is not None
+            if may_autostart_training("The periodic harvest"):
+                logger.info(
+                    f"Sufficient new games ({new_unique:,} >= "
+                    f"{self.config.min_new_games_for_training:,}), triggering training"
+                )
+                training_pid = self._trigger_training()
+                training_triggered = training_pid is not None
         else:
             logger.info(
                 f"Not enough new games for training "

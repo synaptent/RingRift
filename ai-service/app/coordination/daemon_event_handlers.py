@@ -29,6 +29,7 @@ import logging
 import socket
 from typing import TYPE_CHECKING, Any
 
+from app.config.training_autostart import without_training_programs
 from app.coordination.event_handler_utils import extract_config_key
 
 if TYPE_CHECKING:
@@ -464,7 +465,7 @@ class DaemonEventHandlers:
 
             if is_self:
                 # We became the leader - start leader-only daemons
-                for daemon_type in leader_only_daemons:
+                for daemon_type in without_training_programs(leader_only_daemons, "A new cluster leader"):
                     if daemon_type in self._manager._daemons:
                         info = self._manager._daemons[daemon_type]
                         if info.state != DaemonState.RUNNING:

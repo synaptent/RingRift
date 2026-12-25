@@ -7,6 +7,7 @@ from typing import Iterable
 import pytest
 
 from app.config.env import env
+from app.config.training_autostart import TRAINING_PROGRAMS
 from app.coordination.daemon_registry import DAEMON_REGISTRY, get_deprecated_types
 from app.coordination.daemon_types import DaemonType
 from scripts.master_loop import MasterLoopController
@@ -82,6 +83,25 @@ class TestLeanProfileContracts:
                     assert positions[dependency] < positions[daemon], (
                         f"{dependency.name} must start before {daemon.name}"
                     )
+
+
+class TestTrainingSwitch:
+    """No profile trains or evaluates by itself unless somebody switched that on."""
+
+    @pytest.mark.parametrize("profile", ["minimal", "lean", "standard", "full"])
+    def test_training_programs_need_the_setting(self, profile, monkeypatch: pytest.MonkeyPatch) -> None:
+        controller = _profile_controller(profile, monkeypatch)
+        monkeypatch.setenv("RINGRIFT_TRAINING_AUTOSTART", "true")
+        everything = controller._get_daemons_for_profile()
+        monkeypatch.delenv("RINGRIFT_TRAINING_AUTOSTART")
+        rest = controller._get_daemons_for_profile()
+
+        assert set(rest) == {daemon for daemon in everything if daemon.name not in TRAINING_PROGRAMS}
+        assert (DaemonType.EVALUATION in everything) is (profile != "minimal")
+        assert DaemonType.REANALYSIS not in rest
+        # What is left can start without the programs that are missing
+        for daemon in rest:
+            assert not {needed.name for needed in DAEMON_REGISTRY[daemon].depends_on} & TRAINING_PROGRAMS
 
 
 class TestStartupOrdering:

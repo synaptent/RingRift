@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Coroutine
 
+from app.config.training_autostart import may_autostart_training
+
 from .base import BaseLoop
 
 logger = logging.getLogger(__name__)
@@ -642,6 +644,9 @@ class DataManagementLoop(BaseLoop):
             return
 
         if self._has_training_jobs():
+            return
+
+        if not may_autostart_training("The P2P data loop"):
             return
 
         if not training_dir.exists():

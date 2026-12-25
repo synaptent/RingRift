@@ -73,6 +73,7 @@ from app.config.nnue_cluster_training import (
     NNUE_CLUSTER_TRAINING_BLOCKED,
     report_nnue_training_blocked,
 )
+from app.config.training_autostart import may_autostart_training
 from scripts.p2p.p2p_mixin_base import P2PMixinBase
 
 if TYPE_CHECKING:
@@ -217,6 +218,9 @@ class TrainingPipelineMixin(P2PMixinBase):
         if self.role != NodeRole.LEADER:
             return
 
+        if not may_autostart_training("The P2P leader"):
+            return
+
         # Phase 2.4 (Dec 29, 2025): Skip training dispatch in partition readonly mode
         if self.is_partition_readonly():
             logger.debug("[P2P] Skipping training check: partition readonly mode")
@@ -269,6 +273,9 @@ class TrainingPipelineMixin(P2PMixinBase):
         # This fallback only starts small (NNUE) networks
         if NNUE_CLUSTER_TRAINING_BLOCKED:
             report_nnue_training_blocked(logger, "Leaderless training fallback")
+            return
+
+        if not may_autostart_training("The P2P leaderless fallback"):
             return
 
         current_time = time.time()
@@ -405,8 +412,12 @@ class TrainingPipelineMixin(P2PMixinBase):
 
         self.last_improvement_cycle_check = current_time
 
+        may_start = may_autostart_training("The P2P improvement cycles")
+
         # Check which cycles are ready for training (they train small NNUE networks)
-        if NNUE_CLUSTER_TRAINING_BLOCKED:
+        if not may_start:
+            training_ready = []
+        elif NNUE_CLUSTER_TRAINING_BLOCKED:
             report_nnue_training_blocked(logger, "Improvement cycles")
             training_ready = []
         else:
@@ -427,7 +438,7 @@ class TrainingPipelineMixin(P2PMixinBase):
                 })
 
         # Also check for CMA-ES optimization opportunities
-        cmaes_ready = self.improvement_cycle_manager.check_cmaes_needed()
+        cmaes_ready = self.improvement_cycle_manager.check_cmaes_needed() if may_start else []
         for board_type, num_players in cmaes_ready:
             # Trigger distributed CMA-ES (Jan 2026: uses cmaes_coordinator directly)
             logger.info(f"CMA-ES optimization ready for {board_type}_{num_players}p")
