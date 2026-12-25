@@ -414,10 +414,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             engine_mode = "heuristic-only"
 
         board_type = {"hex": "hexagonal"}.get(board_type, board_type)
-        if engine_mode in GUMBEL_MODES and (
-            reason := await asyncio.to_thread(missing_network, board_type, num_players)
-        ):
-            self._log_error(f"Not starting selfplay job {job_id}: {reason}")
+        if engine_mode in GUMBEL_MODES and not await self._has_network(job_id, board_type, num_players):
             return None
 
         folder = "gumbel" if engine_mode in GUMBEL_MODES else "p2p_gpu"
@@ -495,6 +492,24 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         ), name=f"spawner-monitor-{job_type_val}-{job_id[:8]}")
 
         return job
+
+    async def _has_network(self, job_id: str, board_type: str, num_players: int) -> bool:
+        """Whether this node can play a Gumbel job. If not, ask for the network and look again after a pause."""
+        key = pause_key(board_type, num_players, "gumbel-mcts")
+        if (wait := selfplay_pauses.remaining(key)) > 0:
+            self._log_info(f"Not starting self-play {key}: paused for {wait:.0f} more seconds")
+            return False
+        reason = await asyncio.to_thread(missing_network, board_type, num_players)
+        if reason is None:
+            return True
+
+        self._log_error(f"Not starting selfplay job {job_id}: {reason}")
+        selfplay_pauses.record(key, selfplay_pauses.now(), succeeded=False)
+        name = f"canonical_{board_type}_{num_players}p.pth"
+        self._p2p.job_manager._emit_model_not_found(
+            board_type, num_players, "v2", os.path.join(self._get_ai_service_path(), "models", name)
+        )
+        return False
 
     def _node_has_gpu(self) -> bool:
         """Whether this node has a graphics card, found at runtime or named in the cluster's settings."""

@@ -17,7 +17,15 @@ from scripts.p2p.managers.job_manager import JobManager
 from scripts.p2p.models import ClusterJob
 from scripts.p2p.network import JobSnapshot
 from scripts.p2p.orchestrators.process_spawner_orchestrator import ProcessSpawnerOrchestrator
+from scripts.p2p.selfplay_pauses import FAILURES_BEFORE_PAUSE, selfplay_pauses
 from scripts.p2p.types import JobType
+
+
+@pytest.fixture(autouse=True)
+def no_pauses():
+    selfplay_pauses.clear()
+    yield
+    selfplay_pauses.clear()
 
 
 @pytest.fixture
@@ -139,7 +147,22 @@ async def test_a_gumbel_job_without_a_network_starts_nothing(spawner, tmp_path, 
         start.assert_not_called()
         assert not list(tmp_path.iterdir())
         assert "no network here" in caplog.text
+        # The job manager's event asks other nodes for the network
+        [asked] = spawner._p2p.job_manager._emit_model_not_found.call_args_list
+        assert asked.args[:2] == ("hexagonal", 2)
         assert await spawner.start_local_job("selfplay", board_type="hex", engine_mode="heuristic")
+
+
+@pytest.mark.asyncio
+async def test_a_missing_network_is_not_searched_in_every_round(spawner):
+    search = MagicMock(return_value="no network here")
+    with patch("scripts.p2p.orchestrators.process_spawner_orchestrator.missing_network", search), _started(spawner) as start:
+        for _ in range(10):
+            assert await spawner.start_local_job("selfplay", board_type="hex8", engine_mode="gumbel-mcts") is None
+        assert search.call_count == FAILURES_BEFORE_PAUSE
+        search.return_value = None
+        assert await spawner.start_local_job("selfplay", board_type="square8", engine_mode="gumbel-mcts")
+    assert start.call_count == 1
 
 
 @pytest.mark.asyncio
