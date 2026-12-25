@@ -1247,7 +1247,7 @@ class MasterLoopController:
             try:
                 from app.coordination.event_router import get_router
                 get_router().hold_events()
-            except (ImportError, RuntimeError) as e:
+            except (ImportError, RuntimeError, sqlite3.Error) as e:
                 logger.warning(f"[MasterLoop] Could not hold the events that wait in the queue: {e}")
 
         # Bootstrap coordination system - wires event subscriptions for feedback loops

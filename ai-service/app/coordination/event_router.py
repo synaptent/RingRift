@@ -486,6 +486,9 @@ class UnifiedEventRouter:
         # Cross-process polling
         self._cp_poller: CrossProcessEventPoller | None = None
         self._receivers_ready = False
+        # Events in the queue that this program's receivers got at once when it sent them
+        self._delivered_in_queue: set[int] = set()
+        self._delivered_in_queue_lock = threading.Lock()
         self._enable_cp_polling = enable_cross_process_polling
         self._poll_interval = poll_interval
 
@@ -539,11 +542,28 @@ class UnifiedEventRouter:
         The poller starts before the program has registered its receivers. Until
         receivers_ready(), an event without a receiver stays in the queue.
         """
-        return (
-            self._receivers_ready
-            or bool(self._global_subscribers)
-            or bool(self._subscribers.get(normalize_event_type(event.event_type)))
-        )
+        return self._receivers_ready or self._has_receiver(normalize_event_type(event.event_type))
+
+    def _has_receiver(self, event_type: str) -> bool:
+        return bool(self._global_subscribers) or bool(self._subscribers.get(event_type))
+
+    def _note_delivered(self, queue_event_id: int) -> None:
+        """Remember an event in the queue that the receivers here have got already.
+
+        The poller may read it much later, when dedup has forgotten it. It isn't acked
+        here, because another program can read the queue under the same name.
+        """
+        if self._cp_poller and queue_event_id > 0:
+            with self._delivered_in_queue_lock:
+                self._delivered_in_queue.add(queue_event_id)
+
+    def _already_delivered(self, queue_event_id: int) -> bool:
+        with self._delivered_in_queue_lock:
+            if queue_event_id not in self._delivered_in_queue:
+                return False
+            # The poller goes through the queue in order, so it is past all earlier ones
+            self._delivered_in_queue = {i for i in self._delivered_in_queue if i > queue_event_id}
+            return True
 
     def hold_events(self) -> None:
         """Hold all events from the queue until receivers_ready().
@@ -601,6 +621,9 @@ class UnifiedEventRouter:
         emit_data_sync_completed(), etc. to the UnifiedEventRouter so coordinators
         subscribing via get_router().subscribe() receive them.
         """
+        queue_event_id = getattr(event, "queue_event_id", None)
+        if queue_event_id and self._has_receiver(normalize_event_type(event.event_type.value)):
+            self._note_delivered(queue_event_id)
         router_event = RouterEvent(
             event_type=normalize_event_type(event.event_type.value),
             payload=event.payload,
@@ -613,6 +636,9 @@ class UnifiedEventRouter:
 
     def _on_cross_process_event(self, event: CrossProcessEvent) -> None:
         """Handle events from CrossProcessEventQueue."""
+        if self._already_delivered(event.event_id):
+            self._duplicates_prevented += 1
+            return
         router_event = RouterEvent(
             event_type=normalize_event_type(event.event_type),
             payload=event.payload,
@@ -823,6 +849,7 @@ class UnifiedEventRouter:
 
         # Dispatch to router subscribers before forwarding to bridged buses. This
         # allows later Stage/Data bus echoes to be suppressed by content-hash dedup.
+        delivered_here = self._has_receiver(event_type_str)
         await self._dispatch(router_event, exclude_origin=False)
 
         # Route to EventBus (data_events.py) after direct dispatch. Don't bridge to
@@ -843,6 +870,8 @@ class UnifiedEventRouter:
         if route_to_cross_process and HAS_CROSS_PROCESS:
             try:
                 event_id = cp_publish(event_type_str, payload, source)
+                if delivered_here:
+                    self._note_delivered(event_id)
                 # Dec 29, 2025: Track degradation when cross-process queue returns -1 (readonly)
                 if event_id == -1:
                     self._cross_process_failures += 1
