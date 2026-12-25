@@ -423,6 +423,9 @@ def main() -> int:
     )
 
     args = parser.parse_args()
+    from app.coordination.event_router import send_only
+
+    send_only()  # The cluster manifest listens to new games, which is for the master loop
 
     try:
         from app.distributed.data_catalog import get_data_registry

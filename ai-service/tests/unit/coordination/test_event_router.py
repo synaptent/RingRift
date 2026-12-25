@@ -702,6 +702,12 @@ class TestEventsAtProgramStart:
         assert router._cp_poller._running
         assert router.get_stats()["cross_process_polling"] is True
 
+    def test_the_coordinator_runs_also_without_receivers(self):
+        from app.coordination.event_router import get_coordinator_stats
+
+        reset_router()
+        assert get_coordinator_stats().is_running is True
+
     def test_send_only_leaves_events_to_others_despite_a_receiver(self, start_router):
         from app.coordination.cross_process_events import get_event_queue
 

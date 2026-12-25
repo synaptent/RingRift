@@ -465,6 +465,9 @@ def main():
         help="Minimal output",
     )
     args = parser.parse_args()
+    from app.coordination.event_router import send_only
+
+    send_only()  # The manifest and the sync daemon have receivers, which are for the master loop
 
     if args.quiet:
         logging.getLogger().setLevel(logging.WARNING)

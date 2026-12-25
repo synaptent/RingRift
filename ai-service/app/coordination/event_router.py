@@ -2539,7 +2539,7 @@ def get_coordinator_stats() -> CoordinatorStats:
         last_bridge_time=None,
         errors=[],
         start_time=None,
-        is_running=stats.get("cross_process_polling", False),
+        is_running=router.is_running,
     )
 
 
