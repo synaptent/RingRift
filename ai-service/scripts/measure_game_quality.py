@@ -16,8 +16,8 @@ Two players, square8 and hex8. Needs the compiled turn search (app/ai/native/bui
 
 Turns with a move drawn at random on purpose (opening, exploration) say nothing about the player and
 aren't counted. A game that doesn't say how its moves were chosen is a problem and isn't measured.
-A turn that the judge can't settle in time is "unknown" and counts as a failure in the share that has
-to reach the mark.
+A turn that the judge can't settle in time is "unknown". It never helps to reach a mark: if only unknown
+turns keep a player below it, the mark is "undecided".
 
 "positions" lets a player play one turn from each position of a file, with the same two questions.
 The file has a JSON object in each line: "board", "kind" ("win", or "pre" for danger), "player", "state".
@@ -114,7 +114,7 @@ class Speed:
         found = self.report()
         for name, unit, most in (("cpu", "CPU-seconds", self.most_cpu), ("clock", "seconds by the clock", self.most_clock)):
             if most is not None and found[f"{name}_per_decision"] > most:
-                raise TooSlow(f"Too slow: a decision takes {found[f'{name}_per_decision']} {unit}, but only {most} fit")
+                raise TooSlow(f"Too slow after {self.decisions} timed decisions: one takes {found[f'{name}_per_decision']} {unit}, but only {most} fit")
 
     def report(self) -> dict[str, float | int | None]:
         count = self.decisions
@@ -254,7 +254,9 @@ class Cases:
         return self.right + self.wrong + self.unknown
 
     def mark(self, least: float) -> str:
-        return _mark(self.total >= LEAST_CASES, self.right >= least * self.total)
+        passed = self.right >= least * self.total
+        only_unknown = not passed and self.right >= least * (self.right + self.wrong)
+        return _mark(self.total >= LEAST_CASES and not only_unknown, passed)
 
     def report(self) -> dict[str, Any]:
         return {
@@ -338,6 +340,7 @@ class GamesReport:
         self.endings: Counter[str] = Counter()
         self.steps: Counter[str] = Counter()
         self.origins: Counter[str] = Counter()
+        self.searches: Counter[str] = Counter()
         self.lengths: list[int] = []
         self.decided_early = 0
         self.judged_turns: list[Turn] = []
@@ -401,6 +404,13 @@ class GamesReport:
         self.endings[derive_victory_type(last)[0]] += 1
         self.lengths.append(len(turns))
         self.origins.update(origins or ["not stored"] * len(moves))
+        # What is found holds for players that search as much as this one
+        for name, size in (
+            ("simulation_budget", about.get("simulation_budget")),
+            ("think_time_ms", (about.get("player_settings") or {}).get("think_time_ms")),
+        ):
+            if size is not None:
+                self.searches[f"{name} {size}"] += 1
         for move in moves:
             kind = move.type.value
             self.steps["captures"] += kind in CAPTURES
@@ -456,6 +466,7 @@ class GamesReport:
             } if games else None,
             "steps": dict(self.steps),
             "move_origins": dict(self.origins.most_common()),
+            "search_size": dict(self.searches),
             "decided_after_the_opening": self.decided_early,
             "marks": {
                 "takes wins": self.wins.mark(LEAST_WINS_TAKEN),
@@ -521,7 +532,7 @@ def measure_games(
         "games_usable": usable, "problems": dict(problems), **measured.report(),
         "rechecked_by_the_rules_engine": rechecked,
     }
-    report["marks"]["all games usable"] = _mark(stopped is None or bool(problems), usable == started)
+    report["marks"]["all games usable"] = _mark(stopped is None or bool(problems) or usable == started, usable == started)
     asked = [answers for answers in (rechecked or {}).values() if sum(answers.values())]
     different = any(answers["different"] for answers in asked)
     # A question that never got an answer from the rules engine leaves the mark undecided

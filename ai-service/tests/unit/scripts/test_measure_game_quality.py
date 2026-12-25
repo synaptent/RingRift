@@ -79,6 +79,7 @@ def test_whole_games_are_measured(board, tmp_path):
     assert report["marks"]["takes wins"] == "undecided"  # Too few cases
     assert sum(report["wins_by_seat"].values()) == sum(report["endings"].values()) == 3
     assert report["move_origins"] == {"search": sum(len(moves) for _, moves, _ in games)}
+    assert report["search_size"] == {}
     rechecked = report["rechecked_by_the_rules_engine"]
     assert set(rechecked) == {"win in this turn", "safe moves", "losing moves"}
     assert all(answers["different"] == 0 for answers in rechecked.values())
@@ -210,6 +211,19 @@ def test_repeated_and_missing_games(tmp_path):
         _measure(tmp_path / "games.db", "square8", 1)
 
 
+def test_games_that_were_all_measured_are_usable_also_if_the_recheck_runs_out_of_time(tmp_path, monkeypatch):
+    def out_of_time(*_):
+        raise script.OutOfTime
+
+    monkeypatch.setattr(script.GamesReport, "recheck", out_of_time)
+    path = _save(tmp_path / "games.db", [_game("square8", 1)])
+    report = _measure(path, "square8", 1, recheck=1)
+    assert (report["stopped"], report["games_usable"]) == ("CPU limit", 1)
+    assert report["marks"]["all games usable"] == "passed"
+    assert report["marks"]["judge agrees with the rules engine"] == "undecided"
+    assert _measure(path, "square8", 2, recheck=1)["marks"]["all games usable"] == "undecided"
+
+
 def test_a_damaged_game_is_a_problem_and_not_measured(tmp_path):
     path = _save(tmp_path / "games.db", [_game("square8", 1), _game("square8", 2)])
     with sqlite3.connect(path) as connection:
@@ -257,7 +271,9 @@ def test_turned_and_mirrored_positions_are_the_same():
 @pytest.mark.parametrize(("cases", "mark"), [
     (script.Cases(right=38, wrong=2), "passed"),
     (script.Cases(right=37, wrong=3), "failed"),
-    (script.Cases(right=38, unknown=3), "failed"),  # Unknown counts as wrong
+    (script.Cases(right=38, unknown=3), "undecided"),  # Only the unknown ones keep it below the mark
+    (script.Cases(right=37, wrong=3, unknown=1), "failed"),
+    (script.Cases(right=39, unknown=1), "passed"),
     (script.Cases(right=39), "undecided"),
 ])
 def test_marks(cases, mark):
@@ -324,7 +340,7 @@ def test_a_player_is_too_slow_after_a_few_decisions_or_never(limit, stops):
     for _ in range(script.DECISIONS_TIMED - 1):
         speed.add(1, 3, 5)
     if stops:
-        with pytest.raises(script.TooSlow, match="Too slow: a decision takes"):
+        with pytest.raises(script.TooSlow, match="Too slow after 10 timed decisions: one takes"):
             speed.add(2, 3, 5)
     else:
         speed.add(2, 3, 5)
@@ -339,7 +355,7 @@ def test_a_run_with_a_slow_player_leaves_no_result(positions, tmp_path, capsys, 
     arguments = ["positions", "--file", positions, "--board", "square8", "--player", "whole-turn",
                  "--most-clock-per-decision", 1e-9, "--think-ms", 100, "--cpu-seconds", 300, "--output", output]
     assert script.main([str(argument) for argument in arguments]) == 1
-    assert "Stopped: Too slow: a decision takes" in capsys.readouterr().err
+    assert "Stopped: Too slow after 2 timed decisions: one takes" in capsys.readouterr().err
     assert not output.exists()
 
 

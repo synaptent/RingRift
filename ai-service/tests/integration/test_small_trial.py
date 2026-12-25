@@ -271,13 +271,13 @@ def test_the_whole_trial(trial):
         trial.step(7),
     )
     wanted = ("STEP", "STOP", "Stopped", "Gumbel", "No finished", "stopped")
-    seen = [re.sub(r"takes [\d.]+", "takes N", line) for line in printed if line.startswith(wanted)]
+    seen = [re.sub(r"takes [\d.e-]+", "takes N", line) for line in printed if line.startswith(wanted)]
     assert seen == [
         "STEP 2 DONE", "STEP 3 DONE", "STEP 4 DONE",
         "Gumbel reached its limit on hex8", "STEP 5 DONE",
         "No finished Gumbel game on hex8", "STEP 6 DONE",
         "STOP at step 5",
-        "Stopped: Too slow: a decision takes N seconds by the clock, but only 1e-06 fit", "STOP at step 4",
+        "Stopped: Too slow after 10 timed decisions: one takes N seconds by the clock, but only 1e-06 fit", "STOP at step 4",
         "STOP at step 5",
         "STEP 7 DONE",
     ]
@@ -296,6 +296,8 @@ def test_the_whole_trial(trial):
         assert (name, report["games_started"], report["games_usable"], report["problems"]) == (name, 1, 1, {})
         assert report["marks"]["judge agrees with the rules engine"] != "failed", name
         assert (trial.folder / "export" / f"experimental_{name}.npz").stat().st_size > 0
+    assert trial.result("games-gumbel-square8")["search_size"] == {"simulation_budget 8": 1}
+    assert trial.result("games-whole-turn-hex8")["search_size"] == {"think_time_ms 1000": 1}
     origins = trial.result("games-gumbel-square8")["move_origins"]
     assert origins["search"] > 0 and not origins.get("fallback")
 
