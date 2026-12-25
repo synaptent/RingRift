@@ -594,6 +594,34 @@ def test_other_linked_folders_are_refused(linked: tuple[Path, Path, Path], tmp_p
     assert not (drive / "missing").exists()
 
 
+def test_a_link_that_leads_somewhere_else_now_replaces_nothing_there(linked: tuple[Path, Path, Path]) -> None:
+    ram, disk, drive = linked
+    link = disk / "games"
+    link.symlink_to(drive / "stored")
+    (ram / "games" / "result.json").write_text("first")
+    syncer = RamdriveSyncer(source_dir=ram, target_dir=disk, patterns=["*.json"])
+    assert syncer.sync_now() is True
+
+    (drive / "other").mkdir()
+    (drive / "other" / "result.json").write_text("not ours")
+    link.unlink()
+    link.symlink_to(drive / "other")
+    (ram / "games" / "result.json").write_text("second")
+    assert syncer.sync_now() is True
+    assert (drive / "stored" / "result.json").read_text() == "first"
+    assert sorted(path.read_text() for path in (drive / "other").iterdir()) == ["not ours", "second"]
+
+
+def test_ram_disk_further_down_in_a_linked_folder_is_refused(linked: tuple[Path, Path, Path]) -> None:
+    _, disk, drive = linked
+    ram = drive / "stored" / "ram"
+    (ram / "games" / "ram" / "new").mkdir(parents=True)
+    _make_games(ram / "games" / "ram" / "new" / "x.db", 1)
+    (disk / "games").symlink_to(drive / "stored")
+    assert RamdriveSyncer(source_dir=ram, target_dir=disk, patterns=["*.db"]).sync_now() is False
+    assert not (ram / "new").exists()
+
+
 def test_ram_disk_on_the_storage_drive_is_refused(
     linked: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
