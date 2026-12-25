@@ -1,30 +1,34 @@
 import { useRef, useState, type FormEvent } from 'react';
+import toast from 'react-hot-toast';
 import { authApi } from '../services/api';
-import { extractErrorMessage, isUnconfirmed } from '../utils/errorReporting';
+import { extractErrorCode, extractErrorMessage, isUnconfirmed } from '../utils/errorReporting';
 import { readWithDeadline } from '../utils/replayRead';
+import { storedAccount } from '../utils/tokenAccount';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { InlineAlert } from './ui/InlineAlert';
 import { Input } from './ui/Input';
 
-const wasRefused = (error: unknown) =>
-  (error as { response?: { status?: unknown } } | null)?.response?.status === 401;
+/** Other refusals of a sign-in, such as an expired one, say nothing about the account. */
+const isGone = (error: unknown) => extractErrorCode(error) === 'AUTH_ACCOUNT_DEACTIVATED';
 
 /** Resolves once the account is gone. Otherwise the error says what is known. */
 async function deleteAccount(): Promise<void> {
   try {
     await authApi.deleteAccount();
   } catch (error) {
+    // An earlier attempt whose answer got lost may have worked after all.
+    if (isGone(error)) return;
     if (!isUnconfirmed(error)) throw error;
-    // The server may have deleted the account before the connection failed. It
-    // refuses the sign-in of a deleted account, so look instead of asking again.
+    // The server may have deleted the account before the connection failed.
+    // Look instead of asking again.
     const stillThere = await readWithDeadline(
       new AbortController(),
       'Profile request timed out.',
       (signal) => authApi.getProfile(signal)
     ).then(
       () => true,
-      (readError: unknown) => (wasRefused(readError) ? false : undefined)
+      (readError: unknown) => (isGone(readError) ? false : undefined)
     );
     if (stillThere === false) return;
     throw new Error(
@@ -35,14 +39,22 @@ async function deleteAccount(): Promise<void> {
   }
 }
 
+const busyClasses = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-55';
+
 interface DeleteAccountDialogProps {
+  userId: string;
   username: string;
   onClose: () => void;
   onDeleted: () => void;
 }
 
 /** Says what deleting the account does, and asks for the username as a second confirmation. */
-export function DeleteAccountDialog({ username, onClose, onDeleted }: DeleteAccountDialogProps) {
+export function DeleteAccountDialog({
+  userId,
+  username,
+  onClose,
+  onDeleted,
+}: DeleteAccountDialogProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const deletingRef = useRef(false);
@@ -60,13 +72,27 @@ export function DeleteAccountDialog({ username, onClose, onDeleted }: DeleteAcco
       inputRef.current?.focus();
       return;
     }
+    // The request goes out for whoever is signed in now. A page restored by the
+    // Back button can have missed that this is another account.
+    if (storedAccount() !== userId) {
+      setError('You are no longer signed in to this account here. Reload the page.');
+      return;
+    }
     deletingRef.current = true;
     setIsDeleting(true);
     try {
       await deleteAccount();
       onDeleted();
     } catch (failure: unknown) {
-      setError(extractErrorMessage(failure, 'Could not delete the account. Please try again.'));
+      if (storedAccount() === userId) {
+        setError(extractErrorMessage(failure, 'Could not delete the account. Please try again.'));
+      } else {
+        // The sign-in ended meanwhile, and this dialog goes away with the page.
+        toast.error(
+          'You were signed out, and we could not confirm the deletion. Sign in to see if your account still exists.',
+          { duration: 15_000 }
+        );
+      }
     } finally {
       deletingRef.current = false;
       setIsDeleting(false);
@@ -107,7 +133,7 @@ export function DeleteAccountDialog({ username, onClose, onDeleted }: DeleteAcco
               Finished games stay for your opponents. They show “Deleted Player” instead of your
               name.
             </li>
-            <li>Unfinished games go on without you, and you can lose them.</li>
+            <li>Unfinished games against other people go on without you, and you can lose them.</li>
             <li>
               After 30 days, the rest of your account is removed for good, with your chat messages
               and rating history.
@@ -144,10 +170,15 @@ export function DeleteAccountDialog({ username, onClose, onDeleted }: DeleteAcco
         )}
         {error && <InlineAlert>{error}</InlineAlert>}
         <div className="flex flex-wrap justify-end gap-3">
-          <Button variant="secondary" onClick={close} aria-disabled={isDeleting}>
+          <Button
+            variant="secondary"
+            onClick={close}
+            aria-disabled={isDeleting}
+            className={busyClasses}
+          >
             Keep my account
           </Button>
-          <Button type="submit" variant="danger" aria-disabled={isDeleting}>
+          <Button type="submit" variant="danger" aria-disabled={isDeleting} className={busyClasses}>
             {isDeleting ? 'Deleting…' : 'Delete my account'}
           </Button>
         </div>

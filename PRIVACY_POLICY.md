@@ -237,7 +237,7 @@ We believe in transparency and welcome security researchers to review our code.
 | --------------------- | ----------------------------- |
 | Do you sell my data?  | **No**                        |
 | What do you collect?  | Email, username, game history |
-| Can I delete my data? | **Yes**, anytime in Settings  |
+| Can I delete my data? | **Yes**, on your profile page |
 | Can I export my data? | **Yes**, anytime in Settings  |
 | Do you use tracking?  | **No** third-party tracking   |
 | Is my password safe?  | **Yes**, hashed with bcrypt   |

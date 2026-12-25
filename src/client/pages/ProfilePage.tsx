@@ -635,6 +635,7 @@ function AccountProfile({
       </section>
       {isDeleteOpen && (
         <DeleteAccountDialog
+          userId={userId}
           username={profile.username}
           onClose={() => setIsDeleteOpen(false)}
           onDeleted={onAccountDeleted}
