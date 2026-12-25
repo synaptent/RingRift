@@ -131,7 +131,7 @@ def pull(backups: DatabaseBackups, node: Path, folder: Path, ssh: str) -> tuple[
 
 
 def test_pull_takes_whole_databases_and_skips_unchanged_ones(tmp_path, ssh):
-    node, folder, backups = tmp_path / "node games", tmp_path / "drive" / "node", DatabaseBackups()
+    node, folder, backups = tmp_path / "games", tmp_path / "drive" / "node", DatabaseBackups()
     make(node / "synced" / "rented" / "b.db", "sent")
     (node / "empty.db").touch()
     (node / "bad name.db").write_bytes(b"x")
@@ -148,6 +148,15 @@ def test_pull_takes_whole_databases_and_skips_unchanged_ones(tmp_path, ssh):
     assert games(folder / "a.db") == {"one", "two"}
     assert not (folder / "empty.db").exists()
     assert not leftovers(folder)
+
+
+def test_pull_refuses_a_folder_that_needs_quotes(tmp_path, ssh, caplog):
+    """Newer versions of rsync quote it themselves, older ones don't."""
+    node, folder = tmp_path / "node games", tmp_path / "drive" / "node"
+    make(node / "a.db", "one")
+    assert pull(DatabaseBackups(), node, folder, ssh) == (0, 1)
+    assert "can't be given to every rsync" in caplog.text
+    assert not list(folder.rglob("*"))
 
 
 def test_pull_keeps_both_if_a_node_starts_anew(tmp_path, ssh):
