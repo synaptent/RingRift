@@ -1977,7 +1977,8 @@ def export_replay_dataset_multi(
     save_kwargs.update(filter_marks(games_left_out, copies_left_out))
     save_kwargs["game_keys"] = np.asarray(json.dumps(sorted(keys_used)))
     if policy_targets != POLICY_TARGETS_ALL:
-        save_kwargs["policy_targets"] = np.asarray(policy_targets)
+        # Not "policy_targets": other programs expect the moves themselves in a column of that name
+        save_kwargs["policy_target_rule"] = np.asarray(policy_targets)
     if learn_from == LEARN_FROM_MEASURED:
         save_kwargs["learn_from"] = np.asarray(learn_from_spec())
         save_kwargs["learn_from_left_out"] = np.asarray(json.dumps(dict(sorted(learn_from_left_out.items()))))

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from app.coordination.pipeline_triggers import PipelineTrigger, TriggerConfig
 from app.db.game_replay import GameReplayDB
 from app.game_engine import GameEngine
 from app.models import BoardType, GameStatus
@@ -278,6 +279,26 @@ def test_marked_and_unmarked_copies_go_in_once_in_either_db_order(tmp_path, game
             assert json.loads(data["learn_from_left_out"].item()) == {}
 
 
+async def test_a_file_with_both_options_passes_the_check_before_training(tmp_path, games, monkeypatch) -> None:
+    """That check compares a column named policy_targets with numbers, so the rule needs another name."""
+    monkeypatch.setattr(
+        learnable_games, "MEASURED_PLAYERS", (MeasuredPlayer("whole-turn-search", "hex8", 2, 500, "wt-report"),)
+    )
+    db = _store(tmp_path / "games.db", games[0], "g0", extra_metadata=_wt_meta(len(games[0][1])))
+    folder = tmp_path / "data" / "training"
+    folder.mkdir(parents=True)
+    options = ("--single-threaded", "--policy-targets", "search", "--learn-from", "measured")
+    assert _export([db], tmp_path / "experimental_out.npz", *options) == 0
+    (tmp_path / "experimental_out.npz").rename(folder / "hex8_2p.npz")
+    with safe_load_npz(folder / "hex8_2p.npz") as data:
+        assert data["policy_target_rule"].item() == "search"
+        assert json.loads(data["learn_from"].item())["mode"] == "measured"
+
+    config = TriggerConfig(ai_service_root=tmp_path, min_samples_for_training=1, min_npz_size_bytes=0)
+    result = await PipelineTrigger(config).check_npz_exists("hex8", 2)
+    assert result.passed, result.message
+
+
 def test_whole_turn_and_gumbel_writers_round_trip_and_equal_weights(tmp_path, games, monkeypatch) -> None:
     from scripts import (
         generate_gumbel_selfplay as ggs,
@@ -313,15 +334,6 @@ def test_whole_turn_and_gumbel_writers_round_trip_and_equal_weights(tmp_path, ga
     assert counts["saved"] == 1
 
     # 2. Real generate_gumbel_selfplay.py writer (save_game_to_db + _provenance)
-    orig_provenance = ggs._provenance
-
-    def _provenance_with_selection(result, config):
-        prov = orig_provenance(result, config)
-        prov.setdefault("move_selection", "gumbel-search")
-        return prov
-
-    monkeypatch.setattr(ggs, "_provenance", _provenance_with_selection)
-
     start, moves, final = games[0]
     gumbel_result = ggs.GameResult(
         game_id="gumbel_written_1",
