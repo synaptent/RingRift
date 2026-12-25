@@ -90,7 +90,7 @@ except ImportError:
 # Import mixin for consolidated event handling (Dec 28, 2025)
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 from app.config.cluster_auth import cluster_auth_headers
-from app.config.queue_engine_modes import GUMBEL_MODES, HEURISTIC_MODES, MIXED_MODES, engine_mode_refusal, missing_network
+from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal, missing_network
 from scripts.p2p.selfplay_pauses import pause_key, selfplay_pauses
 
 if TYPE_CHECKING:
@@ -100,16 +100,11 @@ logger = logging.getLogger(__name__)
 
 # Disk space of one stored game in MB, its file included. Rounded up from 12 recorded games with 2 to 4 players.
 _MB_PER_GAME = {"square8": 2, "hex8": 2, "square19": 12, "hexagonal": 40}
-# Gumbel and mixed games also store the full position before and after every move
-_TIMES_LARGER_WITH_POSITIONS = 40
 
 
-def _games_gb(board_type: str, num_games: int, engine_mode: str) -> float:
+def _games_gb(board_type: str, num_games: int) -> float:
     """Disk space in GB that a self-play job's games can take. An unknown board counts as the largest."""
-    megabytes = num_games * _MB_PER_GAME.get(board_type, max(_MB_PER_GAME.values()))
-    if engine_mode not in HEURISTIC_MODES:
-        megabytes *= _TIMES_LARGER_WITH_POSITIONS
-    return megabytes / 1024
+    return num_games * _MB_PER_GAME.get(board_type, max(_MB_PER_GAME.values())) / 1024
 
 
 @dataclass
@@ -2320,7 +2315,7 @@ class JobManager(EventSubscriptionMixin):
 
         # December 2025: Check disk space before spawning job to avoid silent failures
         has_space, space_reason = self._check_disk_space(
-            job_folders, games_gb=_games_gb(board_type, num_games, effective_mode)
+            job_folders, games_gb=_games_gb(board_type, num_games)
         )
         if not has_space:
             logger.warning(
@@ -2350,6 +2345,7 @@ class JobManager(EventSubscriptionMixin):
                 "--num-games", str(num_games),
                 "--engine-mode", "mixed",  # Use MixedOpponentSelfplayRunner
                 "--record-db", str(self._new_job_folder(job_folders, job_id) / "games.db"),
+                "--lean-db",  # Without the position before and after every move, which takes 30 times the space
                 "--seed", str(int(time.time() * 1000) % 2**31),
             ]
             logger.info(
@@ -3070,7 +3066,7 @@ class JobManager(EventSubscriptionMixin):
 
                 # December 2025: Disk space check before dispatch
                 has_space, space_reason = await self._check_disk_space_async(
-                    worker_id, output_dir, min_free_gb=10.0 + _games_gb(board_type, games, effective_engine_mode)
+                    worker_id, output_dir, min_free_gb=10.0 + _games_gb(board_type, games)
                 )
                 if not has_space:
                     logger.warning(
@@ -3207,7 +3203,7 @@ class JobManager(EventSubscriptionMixin):
 
         # December 2025: Check disk space before spawning local selfplay
         has_space, space_reason = self._check_disk_space(
-            output_dir, games_gb=_games_gb(board_type, num_games, "gumbel-mcts" if yaml_has_gpu else "heuristic")
+            output_dir, games_gb=_games_gb(board_type, num_games)
         )
         if not has_space:
             logger.warning(

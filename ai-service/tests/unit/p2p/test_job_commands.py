@@ -85,6 +85,7 @@ async def test_the_script_accepts_a_mixed_job_and_stores_its_games(manager, star
     assert config.engine_mode is EngineMode.MIXED
     assert (config.board_type, config.num_players, config.num_games) == ("hex8", 3, 5)
     assert Path(config.record_db).parts[-3:] == ("hex8_3p", "job", "games.db")
+    assert not config.store_history_entries
 
 
 @pytest.mark.asyncio
@@ -162,7 +163,7 @@ async def test_a_job_that_is_not_started_leaves_no_folder(manager, start, tmp_pa
     ("hexagonal", 500, "heuristic", False),
     ("no-such-board", 500, "heuristic", False),
     ("square8", 10, "mixed", True),
-    ("hexagonal", 50, "mixed", False),  # Stores the positions before and after every move as well
+    ("hexagonal", 50, "mixed", True),
 ])
 async def test_a_job_starts_only_if_its_games_fit_on_the_disk(
     manager, start, monkeypatch, board, games, mode, started,
