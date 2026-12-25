@@ -93,9 +93,9 @@ from app.models.core import BoardType
 from app.training.initial_state import create_initial_state
 from app.training.selfplay_config import SelfplayConfig, create_argument_parser, _get_batch_size
 from app.training.temperature_scheduling import (
-    TemperatureSchedule,
+    CosineAnnealingSchedule,
     LinearDecaySchedule,
-    create_scheduler,
+    TemperatureSchedule,
 )
 from app.utils.program_version import program_version
 from app.utils.ramdrive import RamdriveSyncer, get_config_from_args, get_games_directory
@@ -120,6 +120,13 @@ TaskType = get_task_types()
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("run_gpu_selfplay")
+
+# What --temperature-schedule offers. The other schedules need numbers that the simulator doesn't
+# have: how hard a position is, the rating of a network, or how far its training has come.
+TEMPERATURE_SCHEDULES: dict[str, TemperatureSchedule] = {
+    "linear": LinearDecaySchedule(initial_temp=1.0, final_temp=0.3, decay_start=15, decay_end=60),
+    "cosine": CosineAnnealingSchedule(initial_temp=1.2, final_temp=0.1, period_moves=60),
+}
 
 
 # =============================================================================
@@ -643,6 +650,11 @@ class GPUSelfPlayGenerator:
         temperature_schedule: TemperatureSchedule | None = None,
         seed: int | None = None,
     ):
+        if temperature_schedule is not None:
+            if temperature_mix:
+                raise ValueError("Give a temperature schedule or a temperature mix, not both")
+            # The runner asks for the next temperature after each step, so the first one is set here
+            temperature = temperature_schedule.get_temperature(0)
         self.seed = fresh_seed() if seed is None else seed
         self._program_version = program_version()  # When the run starts, not when a game ends
         self._batches_seeded = 0  # Counts on if generate_games() is called again
@@ -726,11 +738,14 @@ class GPUSelfPlayGenerator:
         )
 
         # How random the choice of moves was, stored with every game. The temperature is the
-        # batch's own when they are mixed, and the one before the first step under a schedule.
+        # batch's own when they are mixed, and the first one under a schedule. A schedule counts
+        # recorded moves, on average over the games of the batch that are still running.
         self._selection_settings: dict[str, Any] = {
             "temperature": temperature,
             "temperature_mix": temperature_mix,
-            "temperature_schedule": type(temperature_schedule).__name__ if temperature_schedule else None,
+            "temperature_schedule": {
+                "name": type(temperature_schedule).__name__, **vars(temperature_schedule),
+            } if temperature_schedule else None,
             "weight_noise": 0.0,  # What a batch really used. noise_scale isn't here: nothing reads it
             "random_opening_moves": random_opening_moves,
         }
@@ -2025,13 +2040,11 @@ def main():
         "--temperature-schedule",
         type=str,
         default=None,
-        choices=["linear", "adaptive", "elo_adaptive", "cosine", "curriculum"],
-        help="Per-move temperature schedule (decays temperature during game). "
-             "linear: 1.0->0.3 over moves 15-60. "
-             "adaptive: Based on position complexity. "
-             "elo_adaptive: Based on model Elo rating. "
-             "cosine: Cosine annealing. "
-             "curriculum: Based on training progress.",
+        choices=list(TEMPERATURE_SCHEDULES),
+        help="Lower the temperature during the game, in place of --temperature. "
+             "linear: 1.0 up to move 15, then down to 0.3 at move 60. "
+             "cosine: from 1.2 down to 0.1 in 60 moves, then again from 1.2. "
+             "Counts recorded moves, on average over the running games of a batch.",
     )
     # Additional ramdrive args beyond base parser
     parser.add_argument("--ram-storage", action="store_true", help="Use ramdrive storage")
@@ -2077,6 +2090,10 @@ def main():
     parsed = parser.parse_args()
     if parsed.seed is not None and not 0 <= parsed.seed < 2**63:
         parser.error("--seed must be from 0 to 2**63 - 1")
+    if parsed.temperature_schedule and parsed.temperature_mix:
+        parser.error("give --temperature-schedule or --temperature-mix, not both")
+    if parsed.temperature_schedule and parsed.quality_tier in ("hybrid", "maxn"):
+        parser.error(f"--quality-tier {parsed.quality_tier} doesn't use --temperature-schedule")
     engine_mode = parsed.engine_mode
 
     # Jan 2026: GPU-accelerated modes that use neural network policy guidance
@@ -2137,6 +2154,7 @@ def main():
             "policy_model": parsed.policy_model,
             "noise_scale": parsed.noise_scale,
             "temperature_mix": parsed.temperature_mix,
+            "temperature_schedule": parsed.temperature_schedule,
             "engine_mode": engine_mode,
             "ram_storage": getattr(parsed, "ram_storage", False),
             "sync_target": getattr(parsed, "sync_target", None),
@@ -2183,6 +2201,7 @@ def main():
         "policy_model": selfplay_config.extra_options["policy_model"],
         "noise_scale": selfplay_config.extra_options["noise_scale"],
         "temperature_mix": selfplay_config.extra_options["temperature_mix"],
+        "temperature_schedule": selfplay_config.extra_options["temperature_schedule"],
         "engine_mode": selfplay_config.extra_options["engine_mode"],
         "ram_storage": selfplay_config.extra_options["ram_storage"],
         "sync_target": selfplay_config.extra_options["sync_target"],
@@ -2376,23 +2395,6 @@ def main():
         # Check for quality tier mode
         quality_tier = args.quality_tier
 
-        # January 27, 2026 (Phase 2.2): Create temperature scheduler from CLI arg
-        temperature_schedule = None
-        if hasattr(args, 'temperature_schedule') and args.temperature_schedule:
-            schedule_type = args.temperature_schedule
-            if schedule_type == "linear":
-                # Default linear decay: 1.0 -> 0.3 over moves 15-60
-                temperature_schedule = LinearDecaySchedule(
-                    initial_temp=1.0,
-                    final_temp=0.3,
-                    decay_start=15,
-                    decay_end=60,
-                )
-            else:
-                # Use create_scheduler for other schedule types
-                temperature_schedule = create_scheduler(schedule_type)
-            logger.info(f"Using temperature schedule: {schedule_type}")
-
         while True:
             iteration += 1
             current_seed = seed_for_iteration(args.seed, iteration)
@@ -2450,7 +2452,7 @@ def main():
                     record_policy=args.record_policy,
                     persona_pool=persona_pool,
                     per_player_personas=per_player_personas_list,
-                    temperature_schedule=temperature_schedule,
+                    temperature_schedule=TEMPERATURE_SCHEDULES.get(args.temperature_schedule),
                 )
 
             if not continuous:
