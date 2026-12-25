@@ -6,6 +6,7 @@ model of the first. Older files have no attempt in their name and were reused.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from collections import Counter
@@ -16,8 +17,11 @@ _VERSION = re.compile(r"_v\d")
 
 
 def _job_part(work_id: str) -> str:
-    job = re.sub(r"[^A-Za-z0-9]+", "-", work_id).strip("-")[:40]
-    return f"job-{job}" if job else "job"
+    """The job in a file name. An id that can't be used as it is gets a checksum, so that no two are alike."""
+    if work_id and not re.fullmatch(r"[A-Za-z0-9-]{1,60}", work_id):
+        readable = re.sub(r"[^A-Za-z0-9]+", "-", work_id).strip("-")[:60]
+        work_id = f"{readable}-{hashlib.sha256(work_id.encode()).hexdigest()[:8]}"
+    return f"job-{work_id}" if work_id else "job"
 
 
 def new_candidate_name(config_key: str, model_version: str = "", work_id: str = "") -> str:
@@ -37,8 +41,10 @@ def candidate_config(name: str | Path) -> str | None:
 
 def is_attempt_path(path: object, config_key: str, work_id: str) -> bool:
     """Whether path is models/<name>, with a name that new_candidate_name gave an attempt at this job."""
+    if not work_id or not isinstance(path, str):
+        return False
     name = rf"candidate_{re.escape(config_key)}(_[A-Za-z0-9._-]+)?_{re.escape(_job_part(work_id))}-[0-9a-f]{{8}}\.pth"
-    return isinstance(path, str) and re.fullmatch(f"models/{name}", path) is not None
+    return re.fullmatch(f"models/{name}", path) is not None
 
 
 def has_default_version(name: str | Path) -> bool:

@@ -21,7 +21,7 @@ def test_a_new_name_says_what_the_model_is_for(config_key, version, default, wor
     assert "/" not in name and " " not in name and name.count(".") == 1
     assert candidate_config(name) == candidate_config(f"models/{name}") == config_key
     assert has_default_version(name) is default
-    assert is_attempt_path(f"models/{name}", config_key, work_id)
+    assert is_attempt_path(f"models/{name}", config_key, work_id) is bool(work_id)
     assert not is_attempt_path(f"models/{name}", config_key, f"{work_id}8")
 
 
@@ -52,6 +52,8 @@ def test_older_names_are_understood_too(name, config_key):
     "models/candidate_hex8_2p_job-7-1a2b3c4d.sh",
     "models/candidate_hex8_2p_job-7.pth",
     "models/candidate_hex8_2p_job-8-1a2b3c4d.pth",
+    "models/candidate_hex8_2p_job-7-1-1a2b3c4d.pth",
+    "models/candidate_hex8_2p_job-1a2b3c4d.pth",
     "models/candidate_hex8_3p_job-7-1a2b3c4d.pth",
     "models/candidate_hex8_2p.pth",
     "models/canonical_hex8_2p.pth",
@@ -59,6 +61,25 @@ def test_older_names_are_understood_too(name, config_key):
 def test_only_attempts_at_the_job_have_its_name(path):
     assert is_attempt_path("models/candidate_hex8_2p_job-7-1a2b3c4d.pth", "hex8_2p", "7")
     assert not is_attempt_path(path, "hex8_2p", "7")
+
+
+@pytest.mark.parametrize("one, other", [
+    ("7", "7-1"),
+    ("training_hexagonal_2p_1766650000000", "training_hexagonal_2p_1766650000001"),
+    ("x" * 60 + "1", "x" * 60 + "2"),
+    ("a_b", "a-b"),
+    ("a/b", "a b"),
+])
+def test_two_jobs_never_have_the_same_name(one, other):
+    for job, another in ((one, other), (other, one)):
+        path = f"models/{new_candidate_name('hex8_2p', 'v5-heavy', job)}"
+        assert is_attempt_path(path, "hex8_2p", job)
+        assert not is_attempt_path(path, "hex8_2p", another)
+
+
+def test_a_result_without_a_job_is_refused():
+    for path in (f"models/{new_candidate_name('hex8_2p')}", "models/candidate_hex8_2p_job-7-1a2b3c4d.pth"):
+        assert not is_attempt_path(path, "hex8_2p", "")
 
 
 def test_the_newest_candidates_of_a_listing():
