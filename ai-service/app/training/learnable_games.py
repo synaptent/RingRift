@@ -59,6 +59,17 @@ class MeasuredPlayer:
     report: str
     search_size_field: str | None = None
 
+    def __post_init__(self) -> None:
+        selection = self.move_selection.strip() if isinstance(self.move_selection, str) else ""
+        if not selection or selection.lower() in {
+            "unknown",
+            "center-random",
+            "policy-network+center-random",
+        }:
+            raise ValueError(
+                f"MeasuredPlayer requires a real named player in move_selection, got {self.move_selection!r}"
+            )
+
 
 # Intentionally empty until each player passes its measurement report.
 MEASURED_PLAYERS: tuple[MeasuredPlayer, ...] = ()
@@ -95,15 +106,18 @@ def learnable_game_reason(
 
     raw_selection = meta.get("move_selection")
     selection = raw_selection.strip() if isinstance(raw_selection, str) else ""
+    selection_lower = selection.lower()
 
-    if (origins is not None and "fallback" in origins) or selection == "policy-network+center-random":
+    if (origins is not None and "fallback" in origins) or selection_lower == "policy-network+center-random":
         return STAND_IN
 
     # Near-random games are permanently excluded even if a list entry names center-random.
-    if selection == "center-random":
+    if selection_lower == "center-random":
         return NEAR_RANDOM
 
-    if not selection or selection == "unknown":
+    # Rating games (gauntlet, baseline_calibration, etc.) carry only a source and name no player.
+    # A missing or unknown move_selection is never accepted, even if a list entry has an empty name.
+    if not selection or selection_lower == "unknown":
         return NOT_STATED
 
     board = board_type.value if hasattr(board_type, "value") else str(board_type)
@@ -111,7 +125,9 @@ def learnable_game_reason(
     matches = [
         entry
         for entry in accepted
-        if entry.move_selection == selection
+        if isinstance(entry.move_selection, str)
+        and entry.move_selection.strip()
+        and entry.move_selection == selection
         and entry.board_type == board
         and int(entry.num_players) == int(num_players)
     ]

@@ -372,6 +372,27 @@ def test_streaming_reads_the_same_games_without_checking_again(tmp_path, game, r
     assert replays.count("good") == 2  # By the streaming one when it was made, and by the other
 
 
+@pytest.mark.parametrize("allow", [False, True])
+def test_rating_games_are_left_out_whether_unchecked_games_are_allowed_or_not(tmp_path, game, replays, allow):
+    """Their records are in order here, so only the source tells. Another database can name it too."""
+    path = _ready(_make(tmp_path / "games.db", game, "good", "other_winner", "rating", "rated_elsewhere"))
+    _sql(path, "UPDATE games SET source = 'gauntlet' WHERE game_id = 'rating'")
+    other = _ready(_make(tmp_path / "other.db", game, "rated_elsewhere"))
+    _sql(other, "UPDATE games SET source = 'baseline_calibration'")
+    paths, config = [path, other], _config(allow_unchecked_games=allow)
+    expected = ["good", "other_winner"] if allow else ["good"]
+
+    assert list_training_games(paths, config) == expected
+    loaded = NNUESQLiteDataset(paths, config)
+    assert {sample.game_id for sample in loaded.samples} == set(expected)
+    streaming = NNUEStreamingDataset(paths, config)
+    assert [game_id for games in streaming._games.values() for game_id, *_ in games] == expected
+    assert len(list(streaming)) == len(loaded)
+    positions = len(range(0, len(game[1]), 10))
+    assert count_available_samples(paths, config)["total"] == positions * len(expected)
+    assert not {"rating", "rated_elsewhere"} & set(replays)  # No time is spent on replaying them
+
+
 def test_distillation_leaves_out_failing_games(tmp_path, game, replays, monkeypatch):
     path = _ready(_make(tmp_path / "games.db", game, "good", "other_winner"))
     config = distill_to_nnue.DistillationConfig(board_type=BoardType.HEX8)
