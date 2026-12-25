@@ -22,6 +22,8 @@ import pytest
 
 from app.coordination.event_queue_reading import hold_waiting_events
 from app.coordination.event_router import (
+    SELFPLAY_EVENTS,
+    TRAINING_EVENTS,
     DataEventType,
     EventSource,
     RouterEvent,
@@ -29,7 +31,10 @@ from app.coordination.event_router import (
     _compute_content_hash,
     _generate_event_id,
     get_router,
+    listen_as,
+    normalize_event_type,
     reset_router,
+    send_only,
 )
 
 
@@ -618,8 +623,8 @@ while len(received.read_text().split()) < wanted and time.monotonic() < deadline
             assert (len(numbers) == 40) == (wanted == 40)
 
 
-class TestEventsAtProgramStart:
-    """The poller starts with the router, before any receiver is registered."""
+class QueueTests:
+    """Routers with an event queue in a temporary folder."""
 
     @pytest.fixture
     def start_router(self, tmp_path, monkeypatch):
@@ -650,6 +655,10 @@ class TestEventsAtProgramStart:
         from app.coordination.cross_process_events import get_event_queue
 
         return get_event_queue().get_pending_count(router._cp_poller._subscriber_id)
+
+
+class TestEventsAtProgramStart(QueueTests):
+    """The poller starts with the router, before any receiver is registered."""
 
     def test_events_wait_for_a_receiver_that_comes_later(self, start_router):
         from app.coordination.cross_process_events import get_event_queue
@@ -689,10 +698,38 @@ class TestEventsAtProgramStart:
 
         get_event_queue().publish("EVENT", {})
         router = start_router()
+        router.subscribe("OTHER", lambda event: None)
         time.sleep(0.1)
         assert self._unacked(router) == 1
         router.receivers_ready()
         self._wait_for(lambda: self._unacked(router) == 0)
+
+    def test_a_program_without_receivers_only_sends(self, start_router):
+        router = start_router()
+        assert not router._cp_poller._running
+        assert router.get_stats()["cross_process_polling"] is False
+        router.subscribe("EVENT", lambda event: None)
+        assert router._cp_poller._running
+        assert router.get_stats()["cross_process_polling"] is True
+
+    def test_the_coordinator_runs_also_without_receivers(self):
+        from app.coordination.event_router import get_coordinator_stats
+
+        reset_router()
+        assert get_coordinator_stats().is_running is True
+
+    def test_send_only_leaves_events_to_others_despite_a_receiver(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        get_event_queue().publish("EVENT", {})
+        short, received = start_router(), []
+        short.send_only()
+        short.subscribe("EVENT", received.append)
+        time.sleep(0.1)
+        assert not received
+
+        start_router().subscribe("EVENT", received.append)
+        self._wait_for(lambda: len(received) == 1)
 
     def test_held_events_reach_all_receivers_in_order(self, start_router):
         from app.coordination.cross_process_events import get_event_queue
@@ -795,6 +832,23 @@ class TestEventsAtProgramStart:
         self._wait_for(lambda: received == [0, 1, 2])
         self._wait_for(lambda: self._unacked(router) == 1)  # MISSING waits on
 
+    def test_a_program_can_say_send_only_before_its_router_exists(self, monkeypatch):
+        monkeypatch.delenv("PYTEST_CURRENT_TEST")
+        reset_router()
+        try:
+            send_only()
+            assert get_router()._cp_poller is None
+        finally:
+            reset_router()
+
+    def test_a_queue_that_cannot_be_opened_does_not_stop_the_program(self, start_router):
+        router = start_router()
+        with patch.object(router._cp_poller, "start", side_effect=sqlite3.OperationalError("locked")):
+            router.subscribe("EVENT", lambda event: None)
+        assert not router._reads_queue
+        router.subscribe("OTHER", lambda event: None)
+        assert router._cp_poller._running
+
     @pytest.mark.parametrize("on_the_data_bus", [False, True])
     def test_a_program_gets_its_own_events_only_once_after_a_hold(self, start_router, on_the_data_bus):
         from app.coordination.cross_process_events import get_event_queue
@@ -846,6 +900,133 @@ class TestEventsAtProgramStart:
         router.receivers_ready()
         router.hold_events()
         get_event_queue().publish("EVENT", {})
+        self._wait_for(lambda: len(received) == 1)
+
+
+class TestRunsWithTheirOwnName(QueueTests):
+    """Self-play and training read the queue under a name of their own per run."""
+
+    # Receivers of these start work somewhere else
+    STARTS_WORK = {
+        "TRAINING_THRESHOLD_REACHED", "TRAINING_COMPLETED", "NPZ_EXPORT_COMPLETE",
+        "NPZ_COMBINATION_COMPLETE", "DATA_SYNC_COMPLETED", "SELFPLAY_COMPLETE",
+        "ORPHAN_GAMES_DETECTED", "EVALUATION_REQUESTED", "EVALUATION_COMPLETED",
+        "MODEL_PROMOTED", "PROMOTION_FAILED", "PROMOTION_CANDIDATE", "PROMOTION_ROLLED_BACK",
+        "REGRESSION_DETECTED", "REGRESSION_CRITICAL", "IDLE_RESOURCE_DETECTED",
+        "SELFPLAY_TARGET_UPDATED", "TRAINING_BLOCKED_BY_QUALITY",
+    }  # fmt: skip
+
+    @staticmethod
+    def _names():
+        from app.coordination.cross_process_events import get_event_queue
+
+        rows = get_event_queue()._get_connection().execute("SELECT process_name FROM subscribers")
+        return sorted(row[0] for row in rows)
+
+    def test_a_quality_warning_does_not_pause_every_run(self):
+        assert not {"LOW_QUALITY_DATA_WARNING", "QUALITY_SCORE_UPDATED"} & set(SELFPLAY_EVENTS)
+
+    @pytest.mark.parametrize("wanted", [SELFPLAY_EVENTS, TRAINING_EVENTS])
+    def test_only_the_short_list_is_delivered(self, start_router, wanted):
+        from app.coordination.cross_process_events import get_event_queue
+
+        assert not self.STARTS_WORK & set(wanted)
+        every_type = {normalize_event_type(t) for t in DataEventType} | self.STARTS_WORK
+        steering = {t for t in every_type if t.upper() in wanted}  # Some names are sent in lower case
+        assert len(steering) == len(wanted)
+
+        run, received = start_router(), []
+        run.listen_as("run", wanted)
+        for event_type in every_type:
+            run.subscribe(event_type, lambda event: received.append(event.event_type))
+        run.receivers_ready()
+        for event_type in every_type - steering:
+            get_event_queue().publish(event_type, {})
+        for event_type in steering:  # Last, so all others have been looked at before
+            get_event_queue().publish(event_type, {})
+        self._wait_for(lambda: len(received) >= len(steering))
+        assert sorted(received) == sorted(steering)
+
+    def test_the_master_loop_gets_every_event_also_if_a_run_reads_first(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        run, master = start_router(), start_router()
+        by_run, by_master = [], []
+        run.listen_as("selfplay", SELFPLAY_EVENTS)
+        run.subscribe("EXPLORATION_BOOST", lambda event: by_run.append(event.payload["number"]))
+        for number in range(60):
+            get_event_queue().publish("EXPLORATION_BOOST", {"number": number})
+        self._wait_for(lambda: len(by_run) == 60)
+        master.subscribe("EXPLORATION_BOOST", lambda event: by_master.append(event.payload["number"]))
+        self._wait_for(lambda: len(by_master) == 60)
+        assert by_run == by_master == list(range(60))
+
+    def test_a_run_starts_at_the_newest_event(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        get_event_queue().publish("EXPLORATION_BOOST", {"number": 1})
+        run, received = start_router(), []
+        run.listen_as("selfplay", SELFPLAY_EVENTS)
+        run.subscribe("EXPLORATION_BOOST", lambda event: received.append(event.payload["number"]))
+        get_event_queue().publish("EXPLORATION_BOOST", {"number": 2})
+        self._wait_for(lambda: bool(received))
+        run.subscribe("CURRICULUM_ADVANCED", lambda event: None)  # Looks at the queue again
+        time.sleep(0.1)
+        assert received == [2]
+
+    def test_the_name_goes_away_with_the_run(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        run, received = start_router(), []
+        run.listen_as("selfplay", SELFPLAY_EVENTS)
+        run.subscribe("EXPLORATION_BOOST", received.append)
+        get_event_queue().publish("EXPLORATION_BOOST", {})
+        self._wait_for(lambda: len(received) == 1)
+        assert self._names() == ["selfplay"]
+        run.stop()
+        assert self._names() == []
+        acks = get_event_queue()._get_connection().execute("SELECT COUNT(*) FROM acks")
+        assert acks.fetchone()[0] == 0
+
+    def test_the_name_of_a_crashed_run_expires(self, start_router):
+        from app.coordination.cross_process_events import SUBSCRIBER_TIMEOUT_SECONDS, get_event_queue
+
+        run = start_router()
+        run.listen_as("selfplay", SELFPLAY_EVENTS)
+        run.subscribe("EXPLORATION_BOOST", lambda event: None)
+        run._cp_poller._one_run = False  # A crash skips the tidying up
+        run.stop()
+        assert self._names() == ["selfplay"]
+        queue = get_event_queue()
+        old = time.time() - queue.retention_hours * 3600 - 1
+        queue.publish("EXPLORATION_BOOST", {})
+        connection = queue._get_connection()
+        connection.execute("UPDATE events SET created_at = ?", (old,))
+        connection.execute(
+            "UPDATE subscribers SET last_poll_at = ?", (time.time() - SUBSCRIBER_TIMEOUT_SECONDS - 1,)
+        )
+        queue.cleanup()
+        assert self._names() == []
+        assert queue.newest_event_id() == 0  # The unread event isn't held back
+
+    def test_a_run_can_say_its_name_before_its_router_exists(self, monkeypatch):
+        monkeypatch.delenv("PYTEST_CURRENT_TEST")
+        reset_router()
+        try:
+            listen_as("selfplay", SELFPLAY_EVENTS)
+            router = get_router()
+            assert router._cp_poller.process_name == "selfplay"
+            assert not router._cp_poller._running
+        finally:
+            reset_router()
+
+    def test_receivers_registered_before_the_name_stay(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        run, received = start_router(), []
+        run.subscribe("EXPLORATION_BOOST", received.append)
+        run.listen_as("selfplay", SELFPLAY_EVENTS)
+        get_event_queue().publish("EXPLORATION_BOOST", {})
         self._wait_for(lambda: len(received) == 1)
 
 
