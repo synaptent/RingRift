@@ -135,12 +135,9 @@ python scripts/auto_promote.py --gauntlet \
   --model models/my_model.pth \
   --board-type hex8 --num-players 2 \
   --games 50 --dry-run
-
-# Force promotion (skip gauntlet)
-python scripts/auto_promote.py --force \
-  --model models/my_model.pth \
-  --board-type hex8 --num-players 2
 ```
+
+`auto_promote.py` has no option that skips the evaluation of a named model.
 
 Manual promotion bypasses AutoPromotionDaemon gates; run parity/quality checks
 explicitly when promoting this way.
