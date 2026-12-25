@@ -827,6 +827,16 @@ Maximum concurrent syncs across cluster.
 
 Sync lock timeout in seconds.
 
+### `RINGRIFT_ARIA2_DOWNLOADS_ENABLED`
+
+| Property | Default | Description                      |
+| -------- | ------- | -------------------------------- |
+| Type     | `bool`  | Off (`1`, `true`, `yes` or `on`) |
+
+Lets programs that sync by themselves fetch files with aria2. While it is off, their log says so, and most
+try their next way, such as ssh. `scripts/aria2_data_sync.py` doesn't need it, as a person starts it.
+BitTorrent stays off either way.
+
 ### `RINGRIFT_S3_ENABLED`
 
 | Property | Default | Description                      |

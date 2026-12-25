@@ -15,11 +15,17 @@ from app.distributed.aria2_transport import (
     Aria2Transport,
     FileInfo,
     NodeInventory,
+    SyncResult,
 )
 
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _directory(cmd: tuple[str, ...]) -> Path:
+    """Where this aria2c command stores its downloads."""
+    return Path(next(part for part in cmd if part.startswith("--dir=")).removeprefix("--dir="))
 
 
 def _make_hanging_process() -> MagicMock:
@@ -43,7 +49,7 @@ def _make_hanging_process() -> MagicMock:
 @pytest.mark.asyncio
 async def test_download_file_kills_and_reaps_subprocess_on_timeout(tmp_path) -> None:
     """download_file must kill and reap aria2c subprocess on timeout to avoid zombie leaks."""
-    transport = Aria2Transport(Aria2Config(timeout=0.02))  # type: ignore[arg-type]
+    transport = Aria2Transport(Aria2Config(enabled=True, timeout=0.02))  # type: ignore[arg-type]
     proc = _make_hanging_process()
 
     with (
@@ -66,7 +72,7 @@ async def test_download_file_kills_and_reaps_subprocess_on_timeout(tmp_path) -> 
 @pytest.mark.asyncio
 async def test_download_batch_kills_and_reaps_subprocess_on_timeout(tmp_path) -> None:
     """download_batch must kill and reap aria2c subprocess on timeout."""
-    transport = Aria2Transport(Aria2Config(timeout=0.02))  # type: ignore[arg-type]
+    transport = Aria2Transport(Aria2Config(enabled=True, timeout=0.02))  # type: ignore[arg-type]
     proc = _make_hanging_process()
 
     with (
@@ -90,13 +96,13 @@ async def test_download_batch_formats_mirrors_tab_separated_and_blocks_injection
     """aria2c --input-file requires tab-separated mirror URLs on one line, and must reject
     path traversal filenames and newline/control-char URL injection.
     """
-    transport = Aria2Transport(Aria2Config(timeout=10))
+    transport = Aria2Transport(Aria2Config(enabled=True, timeout=10))
     captured_input_contents: list[str] = []
 
     async def fake_exec(*cmd, **kwargs):
         assert "--input-file=-" in cmd
         # Write the legitimate file so batch reports success for it
-        (tmp_path / "good.db").write_bytes(b"ok")
+        (_directory(cmd) / "good.db").write_bytes(b"ok")
         proc = MagicMock()
         proc.returncode = 0
 
@@ -140,11 +146,11 @@ async def test_download_batch_rejects_incomplete_aria2_control_file(tmp_path) ->
     """A file accompanied by a .aria2 control file is an incomplete partial download and must
     NOT be counted as synced.
     """
-    transport = Aria2Transport(Aria2Config(timeout=10))
+    transport = Aria2Transport(Aria2Config(enabled=True, timeout=10))
 
     async def fake_exec(*cmd, **kwargs):
-        (tmp_path / "partial.db").write_bytes(b"partial")
-        (tmp_path / "partial.db.aria2").write_bytes(b"control")
+        (_directory(cmd) / "partial.db").write_bytes(b"partial")
+        (_directory(cmd) / "partial.db.aria2").write_bytes(b"control")
         proc = MagicMock()
         proc.returncode = 1
         proc.communicate = AsyncMock(return_value=(b"", b"incomplete"))
@@ -168,7 +174,7 @@ async def test_download_batch_rejects_incomplete_aria2_control_file(tmp_path) ->
 @pytest.mark.asyncio
 async def test_download_file_extracts_name_without_query_string_and_blocks_traversal(tmp_path) -> None:
     """download_file must strip URL query strings when inferring filename and reject traversal filenames."""
-    transport = Aria2Transport(Aria2Config(timeout=10))
+    transport = Aria2Transport(Aria2Config(enabled=True, timeout=10))
 
     with patch.object(transport, "is_available", return_value=True):
         ok, _, err = await transport.download_file(
@@ -180,7 +186,7 @@ async def test_download_file_extracts_name_without_query_string_and_blocks_trave
     assert "invalid" in err.lower() or "traversal" in err.lower()
 
     async def fake_exec(*cmd, **kwargs):
-        (tmp_path / "model.pth").write_bytes(b"weights")
+        (_directory(cmd) / "model.pth").write_bytes(b"weights")
         proc = MagicMock()
         proc.returncode = 0
         proc.communicate = AsyncMock(return_value=(b"", b""))
@@ -202,7 +208,7 @@ async def test_download_file_extracts_name_without_query_string_and_blocks_trave
 @pytest.mark.asyncio
 async def test_download_file_decodes_non_utf8_stderr_safely(tmp_path) -> None:
     """download_file must decode arbitrary non-UTF-8 bytes in aria2c stderr without crashing."""
-    transport = Aria2Transport(Aria2Config(timeout=10))
+    transport = Aria2Transport(Aria2Config(enabled=True, timeout=10))
     proc = MagicMock()
     proc.returncode = 1
     proc.communicate = AsyncMock(return_value=(b"", b"\xff\xfe bad bytes"))
@@ -227,7 +233,7 @@ async def test_download_with_range_respects_resume_false_and_deletes_corrupt_fil
     1) Pass --continue=false and --allow-overwrite=true when resume=False
     2) Delete the corrupted file on checksum mismatch so subsequent runs don't reuse it.
     """
-    transport = Aria2Transport(Aria2Config(timeout=10))
+    transport = Aria2Transport(Aria2Config(enabled=True, timeout=10))
     out_path = tmp_path / "model.pth"
     out_path.write_bytes(b"stale-partial")
     captured_cmds: list[tuple[str, ...]] = []
@@ -261,14 +267,14 @@ async def test_download_with_range_respects_resume_false_and_deletes_corrupt_fil
 
 
 @pytest.mark.asyncio
-async def test_sync_games_and_models_pass_expected_checksums_and_check_model_size(tmp_path) -> None:
+async def test_sync_games_and_models_pass_expected_checksums_and_keep_our_model(tmp_path) -> None:
     """sync_games/sync_models must forward inventory checksums to download_batch, and sync_models
-    must re-sync when local model size differs from remote size even if mtime is newer.
+    must keep a model of ours that differs from the source, and say so.
     """
-    transport = Aria2Transport()
+    transport = Aria2Transport(Aria2Config(enabled=True))
     now = time.time()
 
-    # Pre-create a local model with newer mtime but wrong (truncated) size
+    # Pre-create a local model that differs from the source's
     models_dir = tmp_path / "models"
     models_dir.mkdir(parents=True)
     local_model = models_dir / "best.pth"
@@ -296,22 +302,35 @@ async def test_sync_games_and_models_pass_expected_checksums_and_check_model_siz
                 checksum="cafebabe" * 8,
                 sources=["http://node1:8766/models/best.pth"],
             ),
+            "models/new.pth": FileInfo(
+                name="new.pth",
+                path="models/new.pth",
+                size_bytes=5,
+                mtime=now,
+                category="models",
+                checksum="0badf00d" * 8,
+                sources=["http://node1:8766/models/new.pth"],
+            ),
         },
     )
 
-    mock_batch = AsyncMock(return_value=MagicMock(success=True))
+    mock_batch = AsyncMock(side_effect=lambda *_a, **_k: SyncResult(success=True))
     with (
+        patch.object(transport, "is_available", return_value=True),
         patch.object(transport, "discover_sources", new=AsyncMock(return_value=([inv], {}))),
         patch.object(transport, "download_batch", mock_batch),
     ):
         await transport.sync_games(["http://node1:8766"], tmp_path)
-        await transport.sync_models(["http://node1:8766"], tmp_path)
+        models = await transport.sync_models(["http://node1:8766"], tmp_path)
 
     assert mock_batch.await_count == 2
     games_call = mock_batch.await_args_list[0]
     models_call = mock_batch.await_args_list[1]
     assert games_call.kwargs.get("expected_checksums") == {"g1.db": "deadbeef" * 8}
-    assert models_call.kwargs.get("expected_checksums") == {"best.pth": "cafebabe" * 8}
+    assert models_call.kwargs.get("expected_checksums") == {"new.pth": "0badf00d" * 8}
+    assert local_model.read_bytes() == b"short"
+    assert models.success
+    assert ["best.pth" in error for error in models.errors] == [True]
 
 
 def test_parse_inventory_rejects_traversal_and_malformed_entries() -> None:
