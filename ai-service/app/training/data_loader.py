@@ -1912,7 +1912,9 @@ def get_game_count(data_paths: list[str]) -> int | None:
         if ids is None or len(ids) != get_sample_count(path):
             logger.info("The number of games is unknown: %s doesn't name the game of each sample", path)
             return None
-        names = {str(game_id) for game_id in np.unique(ids)}
+        # np.unique can't sort objects if one of them is None
+        rows = ids if ids.dtype == object else np.unique(ids)
+        names = {'' if game_id is None else str(game_id) for game_id in rows}
         if '' in names:
             logger.info("The number of games is unknown: %s has samples without the name of their game", path)
             return None

@@ -628,7 +628,9 @@ class TestGetGameCount:
             f.create_dataset("game_ids", data=["g1", "g2", "g2"], dtype=h5py.string_dtype(encoding="utf-8"))
         assert get_game_count([str(path)]) == 2
 
-    @pytest.mark.parametrize("game_ids, samples", [(None, 3), (["g1", "", "g2"], 3), (["g1", "g2"], 3)])
+    @pytest.mark.parametrize("game_ids, samples", [
+        (None, 3), (["g1", "", "g2"], 3), (np.array(["g1", None, "g2"], dtype=object), 3), (["g1", "g2"], 3),
+    ])
     def test_unknown_if_one_file_does_not_name_the_game_of_each_sample(self, tmp_path, game_ids, samples):
         named = self._file(tmp_path / "named.npz", ["g1", "g2"])
         unnamed = self._file(tmp_path / "unnamed.npz", game_ids, samples)
