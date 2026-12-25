@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import shutil
 
+import aiohttp
+
 from app.config.coordination_defaults import (
     DaemonHealthDefaults,
     JobDefaults,

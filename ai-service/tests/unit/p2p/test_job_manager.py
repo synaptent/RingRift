@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 
 from scripts.p2p.managers.job_manager import JobManager
@@ -339,6 +340,31 @@ class TestTournamentMethods:
 
         # Status should be updated
         assert tournament_state["tourney1"].status == "completed"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error, status", [
+        (aiohttp.ClientError("made up"), "error: ClientError"),
+        (RuntimeError("made up"), "running"),
+    ])
+    async def test_a_tournament_reports_the_error_that_stopped_it(self, error, status):
+        """The name aiohttp was missing, so every such error became a NameError."""
+        state = MagicMock(agent_ids=["a", "b"], games_per_pairing=1, status="pending")
+        mgr = JobManager(
+            ringrift_path="/tmp",
+            node_id="node1",
+            peers={},
+            peers_lock=threading.Lock(),
+            active_jobs={},
+            jobs_lock=threading.Lock(),
+            distributed_tournament_state={"tourney1": state},
+        )
+        mgr._emit_task_event = MagicMock()
+        mgr._run_tournament_matches_locally = AsyncMock(side_effect=error)
+
+        with pytest.raises(type(error), match="made up"):
+            await mgr.run_distributed_tournament("tourney1")
+
+        assert state.status == status
 
 
 class TestValidationMethods:
