@@ -534,6 +534,14 @@ class DataPipelineManager:
         games_added = 0
         converted = []
 
+        from app.coordination.canonical_schema import refuse_damaged_target
+
+        try:
+            refuse_damaged_target(db_path)
+        except (sqlite3.Error, OSError) as e:
+            logger.error(f"{board_key} not converted, as {db_path} must be looked at: {e}")
+            return 0, []
+
         try:
           with p2p_db_connection(db_path, timeout=30.0) as conn:
             conn.execute(

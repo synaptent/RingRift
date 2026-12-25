@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 
+from app.config.selfplay_autostart import may_autostart_selfplay
 from app.coordination.event_utils import parse_config_key
 from app.coordination.idle_resource_shared import (
     ClusterNode,
@@ -75,7 +76,7 @@ class IdleResourceSpawnMixin:
                 if self._should_spawn(node, queue_depth)
             ]
 
-            if not spawn_candidates:
+            if not spawn_candidates or not may_autostart_selfplay("The idle resource daemon"):
                 return
 
             # Emit IDLE_RESOURCE_DETECTED events for each candidate (Dec 2025 Phase 2)
