@@ -612,6 +612,27 @@ def test_a_link_that_leads_somewhere_else_now_replaces_nothing_there(linked: tup
     assert sorted(path.read_text() for path in (drive / "other").iterdir()) == ["not ours", "second"]
 
 
+@pytest.mark.parametrize("name", ["x.json", "x.jsonl", "x.db"])
+def test_two_links_to_one_folder_keep_both_files(linked: tuple[Path, Path, Path], name: str) -> None:
+    ram, disk, drive = linked
+    for number, folder in enumerate(("a", "b"), start=1):
+        (ram / folder).mkdir()
+        (disk / folder).symlink_to(drive / "stored")
+        if name.endswith(".db"):
+            _make_games(ram / folder / name, number)
+        else:
+            (ram / folder / name).write_text(f'{{"game_id": "{folder}"}}\n')
+    syncer = RamdriveSyncer(source_dir=ram, target_dir=disk, patterns=[f"[ab]/{name}"])
+    kept = []
+    for _ in range(3):
+        for folder in ("a", "b"):
+            os.utime(ram / folder / name)  # Or an unchanged file would be skipped
+        assert syncer.sync_now() is True
+        kept.append({path.name: path.read_bytes() for path in (drive / "stored").iterdir()})
+    assert len(set(kept[0].values())) == 2
+    assert kept[0] == kept[1] == kept[2]
+
+
 def test_ram_disk_further_down_in_a_linked_folder_is_refused(linked: tuple[Path, Path, Path]) -> None:
     _, disk, drive = linked
     ram = drive / "stored" / "ram"

@@ -820,9 +820,10 @@ class RamdriveSyncer:
         replaced = False
         try:
             sig = _file_signature(src_file, is_db=is_db)
-            # A linked folder may lead somewhere else next time, where a file of this name isn't ours
+            # A linked folder may lead somewhere else next time, where a file of this name isn't ours.
+            # And two of them may lead to the same place, where each file needs a name of its own
             real_parent = Path(os.path.realpath(self.target_dir / rel_path.parent))
-            map_key = rel_posix if real_parent == dst_root / rel_path.parent else str(real_parent / rel_path.name)
+            map_key = rel_posix if real_parent == dst_root / rel_path.parent else f"{rel_posix} -> {real_parent}"
             mapped_name = target_map.get(map_key)
             if mapped_name is not None and rel_posix in self._synced_signatures:
                 known_copy = self.target_dir / rel_path.parent / mapped_name
