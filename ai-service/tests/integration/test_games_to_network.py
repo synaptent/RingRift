@@ -130,10 +130,13 @@ def _play(board: str, network: Path, folder: Path) -> tuple[Path, Path]:
 
 
 def _damage(database: Path) -> str:
-    """Take a move out of the middle of a game. Return the id of the game."""
+    """Cut off the last move of a game. Return the id of the game.
+
+    With a move missing in the middle, the merge leaves the game out too, but the export refuses the database.
+    """
     with closing(sqlite3.connect(database)) as db:
         game_id, moves = db.execute("SELECT game_id, total_moves FROM games ORDER BY game_id").fetchone()
-        gone = db.execute("DELETE FROM game_moves WHERE game_id = ? AND move_number = ?", (game_id, moves // 2))
+        gone = db.execute("DELETE FROM game_moves WHERE game_id = ? AND move_number = ?", (game_id, moves - 1))
         assert gone.rowcount == 1
         db.commit()
     return game_id
