@@ -118,7 +118,7 @@ class SyncPushConfig:
     check_interval_seconds: int = 300
 
     # Daemon control
-    enabled: bool = True
+    enabled: bool = False
 
     # Disk thresholds (in percent)
     push_threshold_percent: float = 50.0
@@ -144,7 +144,7 @@ class SyncPushConfig:
     def from_env(cls, prefix: str = ENV_PREFIX) -> "SyncPushConfig":
         """Load configuration from environment variables."""
         config = cls()
-        config.enabled = os.environ.get(f"{prefix}_ENABLED", "1") == "1"
+        config.enabled = os.environ.get(f"{prefix}_ENABLED", "0") == "1"
 
         # Thresholds
         if os.environ.get(f"{prefix}_THRESHOLD"):
@@ -320,6 +320,9 @@ class SyncPushDaemon(HandlerBase):
         3. If above push threshold, push pending files
         4. Update coordinator discovery if stale
         """
+        if not self.config.enabled:
+            return
+
         if not self._manifest:
             self._manifest = get_cluster_manifest()
 

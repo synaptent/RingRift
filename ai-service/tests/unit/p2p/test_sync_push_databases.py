@@ -96,12 +96,31 @@ def test_a_worse_database_changes_nothing(receiver, tmp_path, content):
     assert [path.name for path in target.parent.iterdir() if not path.name.endswith("-lock")] == ["a.db"]
 
 
-@pytest.mark.parametrize("name", ["data/games/a.db-wal", "data/games/a.db-journal", "data/../../outside.db", "/x/data/../y.db"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "data/games/a.db-wal",
+        "data/games/a.db-wal/",
+        "data/games/a.db-WAL",
+        "data/games/a.db-journal",
+        "data/../../outside.db",
+        "/x/data/../y.db",
+    ],
+)
 def test_side_files_and_other_folders_are_refused(receiver, tmp_path, name):
     status, _ = send(receiver, b"x", name)
     assert status == 400
     assert not list((tmp_path / "data" / "games").iterdir())
     assert not (tmp_path.parent / "outside.db").exists()
+
+
+@pytest.mark.parametrize("name", ["data/games/a.DB", "data/games/a.db/"])
+def test_other_spellings_of_a_database_are_compared_too(receiver, tmp_path, name):
+    target, source = tmp_path / "data" / "games" / Path(name).name, tmp_path / "source.db"
+    make(target, "one", "two")
+    make(source, "one")
+    assert send(receiver, source.read_bytes(), name)[0] == 409
+    assert games(target) == {"one", "two"}
 
 
 def test_other_files_are_stored_as_before(receiver, tmp_path):

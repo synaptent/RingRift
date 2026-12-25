@@ -2307,6 +2307,23 @@ def test_copy_of_a_switch_that_stopped_halfway_is_named_if_there_is_a_new_databa
     assert not checked.exists()
 
 
+def test_refusal_is_not_hidden_by_an_error_of_the_clean_up(tmp_path, monkeypatch):
+    source = _make_games_db(tmp_path / "x.db", {"a": 10})
+    refusal = f"{remote_database.REPLACEMENT_REFUSED_PREFIX} 1 target games missing or shorter in staged copy"
+    answers = [(0, b""), (0, b""), (3, refusal.encode())]  # Preparation, copy, installation
+
+    async def start(*_command, **_kwargs):
+        if not answers:
+            raise OSError("the node doesn't answer any more")
+        returncode, stderr = answers.pop(0)
+        return MagicMock(returncode=returncode, communicate=AsyncMock(return_value=(b"", stderr)))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    with pytest.raises(DatabaseReplacementRefusedError, match="1 target games missing"):
+        asyncio.run(push_database(source, "user@node", "~/x.db", "ssh", ["-a"], 60))
+    assert not answers
+
+
 def test_older_clean_up_does_not_take_the_copy_that_is_being_checked(pushed):
     """Senders with older code still delete copies whose mtime is more than an hour ago."""
     target, staged, digest = pushed

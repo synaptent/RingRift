@@ -316,8 +316,11 @@ class SyncHandlersMixin(BaseP2PHandler):
             else:
                 rel_path = file_path
 
+            # The name as it will be stored, without a "/" at its end. Some disks ignore upper and lower case
+            stored_name = Path(rel_path).name.lower()
+            is_database = stored_name.endswith(".db")
             # A side file would be applied to whatever database is here
-            if ".." in Path(rel_path).parts or rel_path.endswith(tuple(f".db{suffix}" for suffix in SIDE_FILES)):
+            if ".." in Path(rel_path).parts or stored_name.endswith(tuple(f".db{suffix}" for suffix in SIDE_FILES)):
                 return self.error_response("This file can't be stored here", status=400)
 
             # Resolve to actual storage path based on tier
@@ -376,7 +379,7 @@ class SyncHandlersMixin(BaseP2PHandler):
                         import boto3
                         s3_client = boto3.client('s3')
                         s3_key = f"{S3_PREFIX}/{rel_path}"
-                        if local_path.suffix == ".db":  # Two versions can't be compared there, so keep both
+                        if is_database:  # Two versions can't be compared there, so keep both
                             s3_key = f"{s3_key}.{expected_checksum[:12]}.db"
                         s3_client.put_object(
                             Bucket=S3_BUCKET,
@@ -402,7 +405,7 @@ class SyncHandlersMixin(BaseP2PHandler):
                         }, status=500)
                 else:
                     # Write to local/OWC storage
-                    if local_path.suffix == ".db":
+                    if is_database:
                         try:
                             await self._store_pushed_database(content, local_path)
                         except DatabaseReplacementRefusedError as e:
@@ -793,7 +796,7 @@ class SyncHandlersMixin(BaseP2PHandler):
     async def _store_pushed_database(content: bytes, target: Path) -> None:
         """Store a database, unless the one that is there has games or moves that it lacks."""
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as temporary:
-            copy = Path(temporary, target.name)
+            copy = Path(temporary, f"{target.name}.part")  # No program that looks for *.db may read it yet
             await asyncio.to_thread(copy.write_bytes, content)
             await replace_database_in_thread(copy, target)
 

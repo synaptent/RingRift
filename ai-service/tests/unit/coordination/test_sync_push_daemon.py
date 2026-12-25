@@ -66,6 +66,7 @@ def daemon(mock_manifest, temp_data_dir):
 
     with patch("app.coordination.sync_push_daemon.get_cluster_manifest", return_value=mock_manifest):
         config = SyncPushConfig(
+            enabled=True,
             push_threshold_percent=50.0,
             urgent_threshold_percent=70.0,
             cleanup_threshold_percent=75.0,
@@ -95,6 +96,7 @@ class TestSyncPushConfig:
 
         config = SyncPushConfig()
 
+        assert config.enabled is False
         assert config.push_threshold_percent == 50.0
         assert config.urgent_threshold_percent == 70.0
         assert config.cleanup_threshold_percent == 75.0
@@ -518,6 +520,14 @@ class TestSafeCleanup:
 
 class TestRunCycle:
     """Tests for run cycle at various disk thresholds."""
+
+    @pytest.mark.asyncio
+    async def test_run_cycle_does_nothing_unless_switched_on(self, daemon):
+        """The program is off by default."""
+        daemon.config.enabled = False
+        with patch.object(daemon, "_get_disk_usage", return_value=90.0) as disk_usage:
+            await daemon._run_cycle()
+        disk_usage.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_run_cycle_below_threshold(self, daemon, mock_manifest):
