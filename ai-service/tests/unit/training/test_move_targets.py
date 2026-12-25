@@ -228,8 +228,8 @@ def test_default_and_all_produce_identical_arrays_and_columns(tmp_path, game_a) 
     assert _export([db], out_all, "--single-threaded", "--policy-targets", "all") == 0
 
     with safe_load_npz(out_default) as d_default, safe_load_npz(out_all) as d_all:
-        assert "policy_targets" not in d_default.files
-        assert "policy_targets" not in d_all.files
+        assert "policy_target_rule" not in d_default.files
+        assert "policy_target_rule" not in d_all.files
     _assert_arrays_equal(out_default, out_all, exclude={"metadata", "data_checksums"})
 
 
@@ -246,10 +246,12 @@ def test_search_keeps_all_non_policy_arrays_identical_to_all(tmp_path, game_a) -
     _assert_arrays_equal(
         out_all,
         out_search,
-        exclude={"policy_indices", "policy_values", "max_policy_index", "policy_targets", "metadata", "data_checksums"},
+        exclude={
+            "policy_indices", "policy_values", "max_policy_index", "policy_target_rule", "metadata", "data_checksums",
+        },
     )
     with safe_load_npz(out_search) as data:
-        assert data["policy_targets"].item() == "search"
+        assert data["policy_target_rule"].item() == "search"
         assert len(data["values"]) == n_moves
         for i in range(n_moves):
             if i % 2 == 0:
@@ -464,7 +466,7 @@ def test_append_refuses_mismatched_policy_targets_and_allows_matching(tmp_path, 
     assert _export([db2], out_search, "--single-threaded", "--append", "--policy-targets", "search") == 0
     with safe_load_npz(out_search) as data:
         assert set(map(str, data["game_ids"])) == {"g1", "g2"}
-        assert data["policy_targets"].item() == "search"
+        assert data["policy_target_rule"].item() == "search"
 
 
 def test_cache_key_separates_all_and_search(tmp_path, game_a, monkeypatch, capsys) -> None:
@@ -485,7 +487,7 @@ def test_cache_key_separates_all_and_search(tmp_path, game_a, monkeypatch, capsy
     assert _export([db], out, "--single-threaded", "--use-cache", "--policy-targets", "search") == 0
     assert "[CACHE MISS]" in capsys.readouterr().out
     with safe_load_npz(out) as data:
-        assert data["policy_targets"].item() == "search"
+        assert data["policy_target_rule"].item() == "search"
         assert any(len(p) == 0 for p in data["policy_indices"])
 
     # Repeating search hits the cache.
@@ -496,7 +498,7 @@ def test_cache_key_separates_all_and_search(tmp_path, game_a, monkeypatch, capsy
     assert _export([db], out, "--single-threaded", "--use-cache", "--policy-targets", "all") == 0
     assert "[CACHE MISS]" in capsys.readouterr().out
     with safe_load_npz(out) as data:
-        assert "policy_targets" not in data.files
+        assert "policy_target_rule" not in data.files
 
 
 def test_zero_move_targets_stops_with_clear_message_and_preserves_existing(tmp_path, game_a, capsys) -> None:

@@ -88,17 +88,6 @@ This automatically:
 - ✅ Fails if data is older than 1 hour
 - ✅ Shows options to get fresh data
 
-### Curriculum Training (Check Enabled)
-
-```bash
-python -m app.training.train \
-  --curriculum \
-  --board-type square8 \
-  --num-players 4
-```
-
-Freshness check applies to curriculum training too.
-
 ### Background Training with Stale Data Allowed
 
 ```bash
