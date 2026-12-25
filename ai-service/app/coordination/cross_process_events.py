@@ -52,6 +52,7 @@ import socket
 import sqlite3
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 import logging
@@ -765,38 +766,28 @@ class CrossProcessEventQueue:
             self._local.conn_thread_id = None
 
     def close_all(self) -> int:
-        """Close all tracked database connections.
+        """Close all tracked database connections that no other thread can be using.
 
-        This is primarily for long-running coordinator shutdown and tests. The
-        queue uses thread-local SQLite connections, so a process-level close must
-        account for connections opened by worker threads.
+        This is primarily for long-running coordinator shutdown and tests. It
+        closes the connections of this thread and of threads that have ended.
+        Closing the connection of a running thread can crash the whole process
+        while that thread is inside SQLite, so stop such a thread first (see
+        CrossProcessEventPoller.stop). Its connection stays tracked until then.
         """
-        closed = 0
-        with self._connections_lock:
-            connections = list(self._connections_by_thread.values())
-            self._connections_by_thread.clear()
-
-        for conn in connections:
-            try:
-                conn.close()
-                closed += 1
-            except (sqlite3.Error, sqlite3.ProgrammingError):
-                pass
-
-        if hasattr(self._local, "conn"):
-            self._local.conn = None
-            self._local.conn_thread_id = None
-        return closed
+        own = int(getattr(self._local, "conn", None) is not None)
+        self.close()
+        return own + self.prune_stale_connections()
 
     def prune_stale_connections(self, active_thread_ids: set[int] | None = None) -> int:
         """Close tracked connections whose owning thread has exited."""
-        if active_thread_ids is None:
-            active_thread_ids = {
-                thread.ident for thread in threading.enumerate() if thread.ident
-            }
-
         stale: list[tuple[int, sqlite3.Connection]] = []
         with self._connections_lock:
+            # Look inside the lock, or a thread that starts now counts as ended.
+            if active_thread_ids is None:
+                active_thread_ids = {
+                    thread.ident for thread in threading.enumerate() if thread.ident
+                }
+
             for thread_id, conn in list(self._connections_by_thread.items()):
                 if thread_id not in active_thread_ids:
                     stale.append((thread_id, conn))
@@ -837,6 +828,9 @@ class CrossProcessEventQueue:
 # Global singleton instance
 _event_queue: CrossProcessEventQueue | None = None
 _queue_lock = threading.RLock()
+
+# Pollers whose thread may be running, so that process exit can stop them first
+_started_pollers: weakref.WeakSet[CrossProcessEventPoller] = weakref.WeakSet()
 
 
 def get_event_queue(db_path: Path | None = None) -> CrossProcessEventQueue:
@@ -883,8 +877,9 @@ def event_queue_connection_stats() -> dict[str, int]:
 
 
 def _cleanup_on_exit() -> None:
-    """Cleanup handler for process exit."""
-    global _event_queue
+    """Stop the pollers, then close the connections, at process exit."""
+    for poller in list(_started_pollers):
+        poller.stop()
     if _event_queue is not None:
         closed = _event_queue.close_all()
         if closed > 0:
@@ -997,6 +992,7 @@ class CrossProcessEventPoller:
         self._handlers: dict[str, list[Callable[[CrossProcessEvent], None]]] = {}
         self._global_handlers: list[Callable[[CrossProcessEvent], None]] = []
         self._running = False
+        self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._subscriber_id: str | None = None
 
@@ -1036,12 +1032,15 @@ class CrossProcessEventPoller:
                 f"[CrossProcessEventPoller] Resuming from event_id {self._last_acked_event_id}"
             )
 
+        self._stop_event.clear()
         self._thread = threading.Thread(target=self._poll_loop, daemon=True)
+        _started_pollers.add(self)
         self._thread.start()
 
     def stop(self, timeout: float = 5.0) -> None:
         """Stop the polling thread."""
         self._running = False
+        self._stop_event.set()
         if self._thread:
             self._thread.join(timeout=timeout)
             self._thread = None
@@ -1136,7 +1135,7 @@ class CrossProcessEventPoller:
                     exc_info=True,
                 )
 
-            time.sleep(self.poll_interval)
+            self._stop_event.wait(self.poll_interval)
 
 
 # Command-line interface for debugging and management
