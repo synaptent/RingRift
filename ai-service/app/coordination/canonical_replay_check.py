@@ -24,7 +24,7 @@ from typing import Any
 
 from app.config.coordination_defaults import _env_float
 from app.config.thresholds import SQLITE_TIMEOUT
-from app.coordination.canonical_schema import _columns, _open_read_only, refuse_damaged
+from app.coordination.canonical_schema import _columns, _open_read_only, import_version, refuse_damaged_file
 from app.db.replay_serialization import _decompress_json, _deserialize_move, _deserialize_state
 from app.utils.sqlite_utils import connect_safe
 
@@ -43,8 +43,10 @@ CHECK_FAILED = "check_error"  # The check itself broke off. Not remembered
 
 _READ_ERRORS = (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error)
 
-# What the last look at each file found, for each canonical database it has games for
-_files_with_failing_games: dict[tuple[Path, Path], int] = {}
+# What the last look at each file found, for each canonical database it has games for: the
+# version of the file and of the check, and the reason for each game that failed. As long as
+# the version is the same, these games aren't even read again.
+_files_with_failing_games: dict[tuple[Path, Path], tuple[tuple[int, ...], dict[str, str]]] = {}
 _files_with_waiting_games: dict[tuple[Path, Path], int] = {}
 
 
@@ -116,7 +118,7 @@ def find_problem(conn: sqlite3.Connection, game_id: str) -> str | None:
     return game_problem(conn, game_id, start, moves)
 
 
-def _describe(failed: Counter[str], waiting: int) -> str:
+def _describe(failed: Counter[str], waiting: int, files_with_errors: int = 0) -> str:
     """Say how many games didn't get in, or return an empty text."""
     parts = []
     if failed:
@@ -124,6 +126,8 @@ def _describe(failed: Counter[str], waiting: int) -> str:
         parts.append(f"{sum(failed.values())} games fail the replay check ({reasons})")
     if waiting:
         parts.append(f"{waiting} games are waiting for the replay check")
+    if files_with_errors:
+        parts.append(f"{files_with_errors} files couldn't be read or merged")
     return ", ".join(parts)
 
 
@@ -143,11 +147,16 @@ class ReplayRound:
     """The check of all games that one round wants to bring into one canonical database."""
 
     def __init__(self, canonical_db: Path, seconds: float | None = None):
-        """Take a canonical database that has its tables. seconds is the limit for replaying."""
+        """Take a canonical database that has its tables.
+
+        seconds is the limit for everything the check does. The game it is at is finished.
+        """
         self.canonical_db = canonical_db
         self.seconds_left = SECONDS_PER_ROUND if seconds is None else seconds
         self.failed: Counter[str] = Counter()  # Games left out, by reason
         self.waiting = 0
+        # Files that an error kept from being looked at or merged. The caller adds those of its own errors
+        self.files_with_errors: set[Path] = set()
         self._results: dict[tuple[str, str], str | None] | None = None
 
     def check(self, source_db: Path, game_ids: list[str]) -> CheckedGames:
@@ -156,22 +165,38 @@ class ReplayRound:
         Only reads the file, and locks the canonical database just for noting the results.
         Raises sqlite3.Error if the file is damaged.
         """
+        from app.training.replay_filter import REPLAY_FILTER_VERSION
+
         found = CheckedGames()
+        where = (self.canonical_db.resolve(), source_db.resolve())
+        version: tuple[int, ...] = ()
         if game_ids:
             news: dict[tuple[str, str], str | None] = {}
-            with _open_read_only(source_db) as source:
-                try:
-                    self._check_games(source, source_db, game_ids, found, news)
-                finally:
-                    self._save(source_db, news)
+            try:
+                # Before the look, so that a change during it isn't missed next time
+                version = (REPLAY_FILTER_VERSION, *import_version(source_db))
+                last_version, last_failed = _files_with_failing_games.get(where, ((), {}))
+                # New games first, or those that failed could use up the time of every round
+                game_ids = sorted(game_ids, key=last_failed.__contains__)
+                unchanged = last_failed if last_version == version else {}
+                with _open_read_only(source_db) as source:
+                    try:
+                        self._check_games(source, source_db, game_ids, unchanged, found, news)
+                    finally:
+                        self._save(source_db, news)
+            except Exception:
+                self.files_with_errors.add(source_db)
+                raise
         self.failed.update(found.failed.values())
         self.waiting += found.waiting
-        where = (self.canonical_db.resolve(), source_db.resolve())
-        for files, count in ((_files_with_failing_games, len(found.failed)), (_files_with_waiting_games, found.waiting)):
-            if count:
-                files[where] = count
-            else:
-                files.pop(where, None)
+        if found.failed:
+            _files_with_failing_games[where] = (version, found.failed)
+        else:
+            _files_with_failing_games.pop(where, None)
+        if found.waiting:
+            _files_with_waiting_games[where] = found.waiting
+        else:
+            _files_with_waiting_games.pop(where, None)
         if text := found.describe():
             logger.warning(f"Not in {self.canonical_db.name} from {source_db}: {text}. They stay in that file")
         return found
@@ -181,6 +206,7 @@ class ReplayRound:
         source: sqlite3.Connection,
         source_db: Path,
         game_ids: list[str],
+        unchanged: dict[str, str],
         found: CheckedGames,
         news: dict[tuple[str, str], str | None],
     ) -> None:
@@ -190,35 +216,38 @@ class ReplayRound:
         saved_at = time.monotonic()
         looked_for_damage = False
         for game_id in game_ids:
+            if unchanged.get(game_id, CHECK_FAILED) != CHECK_FAILED:
+                found.failed[game_id] = unchanged[game_id]
+                continue
+            if self.seconds_left <= 0:
+                found.waiting += 1
+                continue
+            started = time.monotonic()
             source.execute("BEGIN")  # So that all of a game is read from one state of the file
             try:
                 try:
                     key = (game_id, _fingerprint(source, game_id))
                 except (sqlite3.Error, ValueError):
                     key = None
-                if key not in known and self.seconds_left <= 0:
-                    found.waiting += 1
-                    continue
                 if not looked_for_damage and not known.get(key):
                     # Only now, as it reads the whole file. Damage could hide moves.
-                    refuse_damaged(source, source_db)
+                    refuse_damaged_file(source_db)
                     looked_for_damage = True
                 if key is None:
                     problem = UNREADABLE_MOVES
                 elif key in known:
                     problem = known[key]
                 else:
-                    started = time.monotonic()
                     try:
                         problem = known[key] = news[key] = find_problem(source, game_id)
                     except Exception as e:  # noqa: BLE001 - one game must not keep out all others of the file
                         logger.warning(f"Replay check of {game_id} of {source_db} broke off: {e!r}")
                         problem = CHECK_FAILED
-                    self.seconds_left -= time.monotonic() - started
                     if problem is not None:
                         logger.info(f"Replay check: {game_id} of {source_db} fails: {problem}")
             finally:
                 source.rollback()
+                self.seconds_left -= time.monotonic() - started
             if problem is None:
                 found.passed[game_id] = key[1]
             else:
@@ -267,11 +296,11 @@ class ReplayRound:
     @property
     def complete(self) -> bool:
         """Tell whether every game was looked at. Some may have failed."""
-        return not self.waiting
+        return not self.waiting and not self.files_with_errors
 
     def describe(self) -> str:
         """Say how many games didn't get in, or return an empty text."""
-        return _describe(self.failed, self.waiting)
+        return _describe(self.failed, self.waiting, len(self.files_with_errors))
 
 
 def accept_copy(target: sqlite3.Connection, game_id: str, fingerprint: str) -> None:

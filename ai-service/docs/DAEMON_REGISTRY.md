@@ -146,7 +146,7 @@ Fixes critical training pipeline gap where selfplay games remain scattered acros
   - `RINGRIFT_CONSOLIDATION_INTERVAL` - Seconds between consolidation cycles (default: 300)
   - `RINGRIFT_CONSOLIDATION_MIN_GAMES` - Minimum games to trigger consolidation (default: 50)
   - `RINGRIFT_CONSOLIDATION_BATCH_SIZE` - Games to process per batch (default: 100)
-  - `RINGRIFT_CONSOLIDATION_REPLAY_SECONDS` - Seconds of replaying new games per round and config (default: 60). The rest waits for the next round
+  - `RINGRIFT_CONSOLIDATION_REPLAY_SECONDS` - Seconds for the replay check of new games per round and config, with reading them (default: 60). The rest waits for the next round
   - `RINGRIFT_FAILING_GAMES_WARN_GB` - Warn if files with games that fail the replay check are larger than this in total (default: 20)
 - **Replay check:** A new game gets in only if it replays completely under today's rules and ends as recorded. A game that fails stays in its file, and that file isn't deleted. `scripts/report_canonical_replay.py` tells what was checked and names the games left out
 

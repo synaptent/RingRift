@@ -357,7 +357,8 @@ def consolidate_config(config_key: str, source_dbs: list[Path]) -> Consolidation
             logger.info(
                 f"  {config_key}: +{result.games_added} games "
                 f"({result.games_before} -> {result.games_after}), "
-                f"left out by the replay check: {stats.games_left_out or 'none'}"
+                f"left out by the replay check: {stats.games_left_out or 'none'}, "
+                f"files that couldn't be read or merged: {stats.files_with_errors}"
             )
 
         finally:

@@ -26,6 +26,7 @@ from app.coordination.canonical_schema import (
     copy_game_data,
     ensure_canonical_schema,
     find_game_not_in_canonical,
+    import_version,
     read_moves,
     read_start,
     refuse_damaged,
@@ -36,6 +37,9 @@ from app.utils.sqlite_utils import connect_safe
 SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 FINISHED_STATUSES = ("completed", "finished", "complete", "victory")
 MAX_SET_ASIDE = 3
+
+# Copies that are only kept for games that failed the replay check, with their version
+_only_failing_games: dict[Path, tuple[int, ...]] = {}
 
 
 class PulledDatabaseError(RuntimeError):
@@ -169,14 +173,19 @@ def merge_pulled(pulled: Path, canonical: Path, replay: ReplayRound | None = Non
         ensure_canonical_schema(canonical)
         checked = (replay or ReplayRound(canonical)).check(pulled, _find_new_games(pulled, canonical))
         merged = _copy_new_games(pulled, canonical, checked.passed)
-        if problem := checked.describe():
+        problem = checked.describe()
+        if checked.waiting:
             return merged, problem
-        missing = find_game_not_in_canonical(pulled, lambda _board, _players: canonical)
+        version = import_version(pulled)
+        missing = find_game_not_in_canonical(pulled, lambda _board, _players: canonical, except_for=checked.failed)
+        if problem and missing is None:
+            _only_failing_games[pulled.resolve()] = version
     except (PulledDatabaseError, LostMovesError, sqlite3.Error, OSError) as e:
         return merged, str(e)
     if missing is not None:
-        return merged, f"{canonical.name} doesn't have game {missing} as it is in the pulled copy"
-    return merged, None
+        other = f"{canonical.name} doesn't have game {missing} as it is in the pulled copy"
+        return merged, f"{problem}, and {other}" if problem else other
+    return merged, problem or None
 
 
 def _has_same_rows(old: sqlite3.Connection, new: sqlite3.Connection, game_id: str) -> bool:
@@ -253,9 +262,15 @@ def check_kept(kept: Path) -> None:
     """Raise if the next pull couldn't take the place of a kept copy, or stand beside it.
 
     Called before a download, as its file would otherwise be set aside at every round. The
-    limit covers every other reason for that, such as a damaged database.
+    limit covers every other reason for that, such as a damaged database. It doesn't count a
+    copy of which only games that failed the replay check are missing, as nothing more can
+    come of it, and the node's next games may be good. warn_about_failing_files reports them.
     """
-    older = list(kept.parent.glob(f"older-*/{kept.name}"))
+    older = [
+        path
+        for path in kept.parent.glob(f"older-*/{kept.name}")
+        if _only_failing_games.get(path.resolve()) != import_version(path)
+    ]
     if len(older) >= MAX_SET_ASIDE:
         raise PulledDatabaseError(
             f"{len(older)} older copies of {kept.name} are in {kept.parent}. It isn't pulled again before "

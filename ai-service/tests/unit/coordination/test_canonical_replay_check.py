@@ -15,7 +15,11 @@ import pytest
 from app.coordination import canonical_replay_check, pulled_databases
 from app.coordination.canonical_replay_check import ReplayRound, failing_files, warn_about_failing_files
 from app.coordination.canonical_schema import ensure_canonical_schema
-from app.coordination.cluster_consolidation_daemon import ClusterConsolidationConfig, ClusterConsolidationDaemon
+from app.coordination.cluster_consolidation_daemon import (
+    ClusterConsolidationConfig,
+    ClusterConsolidationDaemon,
+    SyncStats,
+)
 from app.coordination.comprehensive_consolidation_daemon import (
     ComprehensiveConsolidationConfig,
     ComprehensiveConsolidationDaemon,
@@ -29,8 +33,9 @@ from app.training import replay_filter
 from app.training.initial_state import create_initial_state
 from app.training.replay_filter import REPLAY_FILTER_VERSION, stored_game_problem
 from app.training.search_policy import policy_moves
+from app.utils.game_discovery import GameDiscovery
 from scripts import report_canonical_replay
-from tests.unit.coordination.test_sync_pull_mixin_safety import _Daemon
+from tests.unit.coordination.test_sync_pull_mixin_safety import _Daemon, _pull
 
 WAYS = ["data", "cluster", "comprehensive", "pulled"]
 CANONICAL = "canonical_hex8_2p.db"
@@ -148,7 +153,7 @@ def _merge(way: str, canonical: Path, *sources: Path, seconds: float = 60.0) -> 
         with patch.object(daemon, "_find_all_sources", return_value=found):
             stats = asyncio.run(daemon._consolidate_config_comprehensive("hex8", 2))
     assert stats.success
-    assert stats.complete == (not stats.games_waiting)
+    assert stats.complete == (not stats.games_waiting and not stats.files_with_errors)
     return {
         "merged": stats.games_merged, "left_out": sum(stats.games_left_out.values()), "waiting": stats.games_waiting,
     }
@@ -383,6 +388,116 @@ def test_waiting_games_of_a_kept_copy_are_tried_again_without_end(tmp_path, game
     monkeypatch.setattr(canonical_replay_check, "SECONDS_PER_ROUND", 60)
     assert merge() == 1
     assert not kept.exists()
+
+
+def test_copies_with_failing_games_do_not_stop_the_pull(tmp_path, game):
+    """A node that starts a new file each time. Each file has one good and one failing game."""
+    daemon = _Daemon()
+    games_dir = tmp_path / "data" / "games"
+    for number in range(6):
+        def download(path, number=number):
+            _make(path, game, f"good{number}", "other_winner")
+            _sql(path, *(f"UPDATE {table} SET game_id = 'bad{number}' WHERE game_id = 'other_winner'"
+                         for (table,) in _sql(path, "SELECT name FROM sqlite_master WHERE type = 'table'")
+                         if "game_id" in {row[1] for row in _sql(path, f"PRAGMA table_info({table})")}))
+            return path
+
+        assert _pull(daemon, tmp_path, download) == 1, number
+    assert sorted(_marks(games_dir / CANONICAL)) == [f"good{number}" for number in range(6)]
+    assert len(list(games_dir.glob("pulled/**/*.db"))) == 6  # Each still holds its failing game
+
+    # A copy that lacks more than failing games counts as before
+    kept = games_dir / "pulled" / "node-a" / "selfplay_hex8_2p.db"
+    for copy in kept.parent.glob("older-*/*.db"):
+        _sql(copy, "INSERT INTO game_moves (game_id, move_number, turn_number, player, phase, move_type, move_json) "
+                   "VALUES ('lost', 1, 1, 1, 'x', 'x', '{}')")
+        assert "lost" in pulled_databases.merge_pulled(copy, games_dir / CANONICAL)[1]
+    with pytest.raises(pulled_databases.PulledDatabaseError, match="5 older copies"):
+        pulled_databases.check_kept(kept)
+
+
+@pytest.mark.parametrize("way", ["data", "cluster", "comprehensive"])
+@pytest.mark.parametrize("damage", ["not a database", "damaged"])
+def test_a_round_with_a_file_that_cannot_be_read_is_not_complete(tmp_path, game, way, damage):
+    folder = tmp_path / "data" / "games"
+    source = _make(folder / "in" / "selfplay_hex8_2p.db", game, "a")
+    if damage == "damaged":  # Its games can be read, but not their moves
+        [(root,)] = _sql(source, "SELECT rootpage FROM sqlite_master WHERE name = 'game_moves'")
+        [(size,)] = _sql(source, "PRAGMA page_size")
+        content = bytearray(source.read_bytes())
+        content[(root - 1) * size : root * size] = b"x" * size
+        source.write_bytes(content)
+    else:
+        source.write_bytes(b"not a database" * 100)
+    good = _make(folder / "in" / "selfplay_hex8_2p_2.db", game, "b")
+    other = folder / "in" / "ratings.db"
+    _sql(other, "CREATE TABLE ratings (player TEXT)")  # Isn't an error, as it has no games
+
+    def run():
+        """Return the statistics of a round that finds the files itself."""
+        if way == "data":
+            daemon = DataConsolidationDaemon(ConsolidationConfig(data_dir=folder, canonical_dir=folder))
+            return asyncio.run(daemon._consolidate_config("hex8", 2))
+        if way == "cluster":
+            daemon = ClusterConsolidationDaemon(
+                ClusterConsolidationConfig(canonical_dir=folder, synced_dir=folder / "in")
+            )
+            merged = asyncio.run(daemon._merge_all_configs())
+            return SyncStats(
+                games_merged=merged["merged"], files_with_errors=len(merged["files_with_errors"]),
+                errors=merged["errors"],
+            )
+        daemon = ComprehensiveConsolidationDaemon(
+            ComprehensiveConsolidationConfig(
+                data_dir=folder, canonical_dir=folder, tracking_db_path=tmp_path / "tracking.db"
+            )
+        )
+        daemon._discovery = GameDiscovery(tmp_path)
+        daemon._discovery.DB_PATTERNS = [("data/games/in/*.db", False)]
+        return asyncio.run(daemon._consolidate_config_comprehensive("hex8", 2))
+
+    stats = run()
+    assert (stats.games_merged, stats.files_with_errors, stats.complete) == (1, 1, False)
+    source.unlink()
+    stats = run()
+    assert (stats.files_with_errors, stats.complete) == (0, True)
+    assert good.exists()
+
+
+def test_a_round_does_not_read_on_when_its_time_is_up(tmp_path, canonical, game, monkeypatch):
+    """Reading the games takes time as well, not only replaying them."""
+    clock = [0.0]
+    read = []
+    real = canonical_replay_check._fingerprint
+
+    def fingerprint(conn, game_id):
+        clock[0] += 1
+        read.append(game_id)
+        return real(conn, game_id)
+
+    monkeypatch.setattr(canonical_replay_check, "_fingerprint", fingerprint)
+    monkeypatch.setattr(canonical_replay_check.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(canonical_replay_check, "find_problem", lambda conn, game_id: "bad")
+    ensure_canonical_schema(canonical)
+    ids = [f"g{number}" for number in range(5)]
+    source = _make(tmp_path / "in" / "a.db", game, *ids)
+
+    def check():
+        read.clear()
+        found = ReplayRound(canonical, 2).check(source, ids)
+        return list(read), sorted(found.failed), found.waiting
+
+    # Each round goes on where the last one stopped, although every game fails
+    assert check() == (ids[:2], ids[:2], 3)
+    assert check() == (ids[2:4], ids[:4], 1)
+    assert check() == (ids[4:], ids, 0)
+    assert check() == ([], ids, 0)
+
+    # In a file that changes, too. The games that failed are read again last
+    _sql(source, "UPDATE games SET winner = NULL WHERE game_id = 'g0'")
+    ids.append("new")
+    _make(source, game, "new")
+    assert check()[0] == ["new", "g0"]
 
 
 def test_the_report_counts_and_names_but_writes_nothing(tmp_path, canonical, game, capsys):
