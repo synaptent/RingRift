@@ -85,6 +85,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
+from app.ai.feature_versions import version_record
 from app.training.model_versioning import (
     ArchitectureMismatchError,
     LegacyCheckpointError,
@@ -283,6 +284,7 @@ def save_checkpoint(
             'optimizer_state_dict': optimizer.state_dict(),
             'loss': loss,
             RNG_STATE_KEY: capture_rng_state(),
+            **version_record(model),
         }
         if scheduler is not None:
             checkpoint['scheduler_state_dict'] = scheduler.state_dict()
@@ -441,6 +443,7 @@ class AsyncCheckpointer:
             early_stopping_state,
             use_versioning,
             rng_state,
+            version_record(model),
         )
         self._pending.append((path, future))
         logger.debug(f"Queued async checkpoint save: {path}")
@@ -456,6 +459,7 @@ class AsyncCheckpointer:
         early_stopping_state: dict | None,
         use_versioning: bool,
         rng_state: dict[str, Any] | None = None,
+        feature_version: dict[str, int] | None = None,
     ) -> None:
         """Background worker that performs the actual save."""
         dir_path = os.path.dirname(path) if os.path.dirname(path) else '.'
@@ -467,6 +471,7 @@ class AsyncCheckpointer:
             'model_state_dict': model_state,
             'optimizer_state_dict': optimizer_state,
             'loss': loss,
+            **(feature_version or {}),
         }
         if rng_state is not None:
             checkpoint[RNG_STATE_KEY] = rng_state

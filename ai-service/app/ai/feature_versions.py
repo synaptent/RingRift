@@ -44,6 +44,19 @@ def refuse_feature_version_mix(first: int | None, second: int | None, what: str)
         )
 
 
+def version_record(network: Any) -> dict[str, int]:
+    """What a checkpoint without ``_versioning_metadata`` records: version 4 or later, else nothing."""
+    version = getattr(getattr(network, "module", network), "feature_version", None)
+    return {"feature_version": int(version)} if uses_corrected_threat(version) else {}
+
+
+def network_feature_version(checkpoint: Any, config: Any) -> int | None:
+    """The version in a checkpoint's metadata ``config``, else the one from ``version_record``, else None."""
+    version = config.get("feature_version") if isinstance(config, dict) else None
+    recorded = checkpoint.get("feature_version") if isinstance(checkpoint, dict) else None
+    return int(recorded) if version is None and uses_corrected_threat(recorded) else version
+
+
 def file_feature_version(path: str | Path) -> int | None:
     """The version recorded in a training file, or None."""
     if Path(path).suffix in (".h5", ".hdf5"):

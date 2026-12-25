@@ -31,6 +31,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from app.ai.feature_versions import network_feature_version
 from app.models import BoardType
 
 logger = logging.getLogger(__name__)
@@ -749,6 +750,8 @@ class UnifiedModelLoader:
 
         # Infer configuration
         config = infer_config_from_checkpoint(state_dict, architecture, metadata)
+        recorded = network_feature_version(checkpoint, metadata.get("config") if isinstance(metadata, dict) else None)
+        config.feature_version = int(recorded or config.feature_version)
 
         # Override with provided values if available
         if board_type is not None:

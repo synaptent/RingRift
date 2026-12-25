@@ -79,7 +79,11 @@ from app.utils.torch_utils import safe_load_checkpoint
 from app.ai.base import BaseAI
 from app.ai.inference_evidence import record_cnn_forward
 from app.ai.serving_checkpoint import checkpoint_digest
-from app.ai.feature_versions import refuse_feature_version_mix, uses_corrected_threat
+from app.ai.feature_versions import (
+    network_feature_version,
+    refuse_feature_version_mix,
+    uses_corrected_threat,
+)
 from app.ai.game_state_utils import (
     infer_num_players,
     infer_rings_per_player,
@@ -211,6 +215,10 @@ def _inspect_runtime_checkpoint_contract(model_path: str | os.PathLike[str]) -> 
                 contract[key] = int(config[key])
             except (TypeError, ValueError):
                 pass
+
+    recorded = network_feature_version(checkpoint, config)
+    if recorded is not None:
+        contract.setdefault("feature_version", int(recorded))
 
     state_dict_obj = (
         checkpoint.get("model_state_dict")
@@ -4230,6 +4238,9 @@ class NeuralNetAI(BaseAI):
                     e,
                 )
 
+        if feature_version_override is None and chosen_path is not None:
+            recorded = _inspect_runtime_checkpoint_contract(chosen_path).get("feature_version")
+            feature_version_override = recorded if uses_corrected_threat(recorded) else None
         if feature_version_override is not None:
             self.feature_version = feature_version_override
 

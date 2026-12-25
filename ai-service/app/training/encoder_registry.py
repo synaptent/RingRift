@@ -25,6 +25,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.ai.feature_versions import network_feature_version
+
 if TYPE_CHECKING:
     from app.models import BoardType
 
@@ -573,7 +575,7 @@ def get_encoder_for_model(
 
     # Determine encoder version from channel count
     in_channels = config.get("in_channels") or config.get("total_in_channels")
-    feature_version = config.get("feature_version", 1)
+    feature_version = network_feature_version(checkpoint, config) or 1
     has_heuristic_metadata = bool(
         config.get("requires_heuristics")
         or config.get("num_heuristic_features")

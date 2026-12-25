@@ -16,10 +16,13 @@ import app.ai.neural_net.hex_architectures as hex_architectures
 import scripts.minimal_alphazero_loop as loop
 from app.ai.feature_versions import refuse_feature_version_mix, refuse_mixed_files
 from app.ai.neural_net import NeuralNetAI, RingRiftCNN_v2
+from app.ai.unified_loader import UnifiedModelLoader
 from app.models import AIConfig, BoardType
 from app.training import generate_data
+from app.training.checkpointing import AsyncCheckpointer, save_checkpoint
 from app.training.config import TrainConfig
 from app.training.data_loader import StreamingDataLoader, merge_data_files
+from app.training.encoder_registry import get_encoder_for_model
 from app.training.export_cache import merge_npz_files
 from app.training.initial_state import create_initial_state
 from app.training.model_factory import _refuse_weights_of_other_version
@@ -173,6 +176,46 @@ def square_networks(tmp_path_factory):
     return paths
 
 
+@pytest.fixture(scope="module")
+def epoch_networks(tmp_path_factory):
+    """Networks saved the way training saves each epoch: in the background, without the full record."""
+    folder, saver = tmp_path_factory.mktemp("epochs"), AsyncCheckpointer()
+    network = RingRiftCNN_v2(
+        board_size=8, in_channels=14, global_features=20, history_length=3, num_players=3,
+        num_res_blocks=1, num_filters=8)
+    paths = {}
+    for version in (2, 4):
+        network.feature_version = version
+        paths[version] = folder / f"epoch_{version}.pth"
+        saver.save_async(network, torch.optim.SGD(network.parameters(), lr=0.1), 1, 0.5, str(paths[version]))
+    saver.shutdown()
+    return paths
+
+
+@pytest.mark.parametrize("version", [2, 4])
+def test_saving_without_the_full_record_keeps_version_4(tmp_path, version):
+    network = torch.nn.Linear(2, 2)
+    network.feature_version = version
+    path = tmp_path / "network.pth"
+    save_checkpoint(
+        network, torch.optim.SGD(network.parameters(), lr=0.1), 1, 0.5, str(path), use_versioning=False)
+    assert torch.load(path, weights_only=False).get("feature_version") == (4 if version == 4 else None)
+
+
+def test_networks_saved_each_epoch_record_version_4(monkeypatch, epoch_networks):
+    monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
+    assert "feature_version" not in torch.load(epoch_networks[2], weights_only=False)  # As before
+    _refuse_weights_of_other_version(str(epoch_networks[4]), 4)  # Training can go on from it
+    with pytest.raises(ValueError, match=MIX):
+        _refuse_weights_of_other_version(str(epoch_networks[4]), 2)
+    assert get_encoder_for_model(epoch_networks[4], BoardType.SQUARE8).feature_version == 4
+    loaded = UnifiedModelLoader().load(epoch_networks[4], BoardType.SQUARE8, 3)
+    assert loaded.config.feature_version == 4
+    ai = load(epoch_networks[4])
+    ai._ensure_model_initialized(BoardType.SQUARE8, 3)
+    assert ai.inputs_feature_version == 4
+
+
 def load(path, **config):
     legacy_nn.clear_model_cache()
     return NeuralNetAI(1, AIConfig(difficulty=5, nn_model_id=str(path), **config), board_type=BoardType.SQUARE8)
@@ -267,12 +310,12 @@ def test_training_does_not_load_weights_of_the_other_kind(monkeypatch, tmp_path,
 
 @pytest.mark.parametrize("trained, used", [(None, 2), (2, 2), (4, 4)])
 def test_encoders_chosen_from_a_loaded_network(trained, used):
-    from app.ai.neural_net.architecture_registry import get_encoder_for_model
+    from app.ai.neural_net import architecture_registry
 
     network = RingRiftCNN_v2(board_size=8, in_channels=14, history_length=3, num_res_blocks=1, num_filters=8)
     if trained:
         network.feature_version = trained
-    assert get_encoder_for_model(network).feature_version == used
+    assert architecture_registry.get_encoder_for_model(network).feature_version == used
 
 
 def test_parallel_generation_refuses_version_4(monkeypatch):
