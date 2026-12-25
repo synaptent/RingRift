@@ -472,11 +472,29 @@ Enable selfplay on this node.
 
 ### `RINGRIFT_SELFPLAY_AUTOSTART`
 
-| Property | Default   | Description                      |
-| -------- | --------- | -------------------------------- |
-| Type     | `boolean` | `false`: a node starts none alone |
+| Property | Default   | Description |
+| -------- | --------- | ----------- |
+| Type     | `boolean` | `false`     |
 
-Let a P2P node start self-play for itself when no leader gives it work.
+Let self-play start by itself. While it is off, no loop, daemon or queue worker starts
+self-play: not the P2P program (leader or worker), the master loop, the idle resource
+daemon, the cluster watchdog, the utilization optimizer, the node resilience service or
+`vast_keepalive.py --auto`. Set it on every computer that runs one of them. For a job that
+the leader sends to a node, the leader's setting decides, even if the node's own is off.
+
+Workers don't claim queued self-play while the setting is off. The queue removes a job that
+nobody claimed after `RINGRIFT_QUEUE_MAX_PENDING_AGE_HOURS` (1.5 hours), and self-play older
+than that is never handed out. So switching the setting on doesn't start old jobs.
+
+These don't ask for the setting, because somebody starts or installs them to make games:
+
+- requests by hand: `POST /selfplay/start`, `POST /start_job` and an improvement loop
+- services that start again at boot once they are installed:
+  `config/systemd/ringrift-selfplay@.service`, `ringrift-selfplay-worker.service` and
+  `ringrift-training.service`, and `cloud/aws/user-data.sh` on a new AWS computer
+- scripts that go on until they are stopped, such as `auto_start_idle_selfplay.py --daemon`,
+  `ops/maintain_selfplay_load.sh`, `overnight_orchestrator.sh`, `cluster_activator.py --watch`,
+  `run_continuous_training.py` and `minimal_alphazero_loop.py`
 
 ### `RINGRIFT_RECORD_SELFPLAY_GAMES`
 
