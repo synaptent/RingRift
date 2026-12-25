@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from ..db.write_lock import DatabaseWriteLock
 from ..errors import InvalidGameError, NetworkRequiredError
 from ..rules.core import host_move_cap
+from ..utils.program_version import program_version
 from .selfplay_config import SelfplayConfig, EngineMode, ENGINE_MODE_ALIASES, parse_selfplay_args
 from .elo_recording import record_selfplay_match, EloRecordResult
 from .search_policy import visit_policy
@@ -127,6 +128,7 @@ class SelfplayRunner(ABC):
         self._callbacks: list[Callable[[GameResult], None]] = []
         self._signal_received = False
         self._db = None  # Database connection for record_db
+        self._program_version = program_version()  # When the run starts, not when a game ends
 
         # Phase 3 Feedback Loop: Quality-based throttling (December 2025)
         self._quality_throttle_factor = 1.0  # 1.0 = full speed, 0.0 = paused
@@ -148,6 +150,9 @@ class SelfplayRunner(ABC):
         # PFSP opponent selection (December 2025)
         self._pfsp_enabled = False
         self._pfsp_selector = None
+        # Opponent networks that are loaded. Whatever loads one adds its name here, but only
+        # if that network also plays the other seats in every game of this run.
+        self._loaded_opponents: set[str] = set()
 
         # Temperature scheduler with exploration boost (December 2025)
         self._temperature_scheduler = None  # Initialized in setup()
@@ -1144,7 +1149,13 @@ class SelfplayRunner(ABC):
             bootstrap_pfsp_opponents()  # Pre-populate with existing canonical models
             self._pfsp_enabled = True
 
-            logger.info("[PFSP] Initialized opponent selector (enabled by default)")
+            if self._loaded_opponents:
+                logger.info("[PFSP] Initialized opponent selector (enabled by default)")
+            else:
+                logger.info(
+                    "[PFSP] No opponent network is loaded: games name none, "
+                    "and no result is counted against one"
+                )
 
         except ImportError as e:
             logger.debug(f"[PFSP] Module not available: {e}")
@@ -1234,7 +1245,9 @@ class SelfplayRunner(ABC):
         """Get PFSP context for a game: current model ID and selected opponent.
 
         Returns:
-            Tuple of (current_model_id, selected_opponent_id or None if PFSP disabled)
+            Tuple of (current_model_id, selected_opponent_id). The opponent is None if
+            PFSP is disabled or no opponent network is loaded: a game may only name, and
+            count a result against, a network that really plays in it.
         """
         config_key = f"{self.config.board_type}_{self.config.num_players}p"
 
@@ -1249,10 +1262,13 @@ class SelfplayRunner(ABC):
             return current_model, None
 
         # Get available opponents and select one
-        available = self._pfsp_selector.get_available_opponents(config_key)
+        available = [
+            opponent
+            for opponent in self._pfsp_selector.get_available_opponents(config_key)
+            if opponent in self._loaded_opponents
+        ]
         if not available:
-            # No opponents registered yet - use current model as opponent (self-play)
-            return current_model, current_model
+            return current_model, None
 
         opponent = self.get_pfsp_opponent(current_model, available)
         return current_model, opponent
@@ -1300,6 +1316,7 @@ class SelfplayRunner(ABC):
         if db_path is None:
             return
 
+        result.metadata = {**(result.metadata or {}), **self._program_version}
         try:
             # Acquire write lock to prevent sync during database write
             with DatabaseWriteLock(db_path):
