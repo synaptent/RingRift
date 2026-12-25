@@ -80,7 +80,7 @@ describe('offline actions', () => {
     expect(mockSocket.emit).toHaveBeenCalledWith('chat_message', { gameId: 'room', text: 'hello' });
   });
 
-  it.each([
+  const actions = [
     {
       label: 'rematch request',
       send: () => connection.requestRematch(),
@@ -123,7 +123,15 @@ describe('offline actions', () => {
       event: 'player_choice_response',
       expected: { choiceId: 'order', selectedOption: { moveId: 'line' } },
     },
-  ])('sends $label only over a connected socket', ({ send, event, expected }) => {
+    {
+      label: 'AI fallback',
+      send: () => connection.respondToAIFallback('offer', 'local'),
+      event: 'ai_fallback_response',
+      expected: { gameId: 'room', offerId: 'offer', action: 'local' },
+    },
+  ];
+
+  it.each(actions)('sends $label only over a connected socket', ({ send, event, expected }) => {
     const sendOnline = () => {
       send();
       expect(mockSocket.emit).toHaveBeenCalledTimes(1);
@@ -141,5 +149,63 @@ describe('offline actions', () => {
     expect(mockSocket.emit).not.toHaveBeenCalled();
     join();
     sendOnline();
+  });
+
+  describe('when waking after the ping deadline', () => {
+    // Exercise the installed Socket.IO emit path, without opening any transport.
+    const { Manager } = jest.requireActual<typeof import('socket.io-client')>('socket.io-client');
+
+    function wakingSocket(writable = true) {
+      const manager = new Manager({ autoConnect: false });
+      const socket = manager.socket('/');
+      const packet = jest.spyOn(manager, '_packet').mockImplementation(() => undefined);
+      const expired = jest.fn(() => true);
+      Object.assign(manager, { engine: { _hasPingExpired: expired, transport: { writable } } });
+      socket.emit('join_game', { gameId: 'room' });
+      const pendingJoin = socket.sendBuffer[0];
+      expect(pendingJoin).toBeDefined();
+      socket.connected = true;
+      Object.assign(mockSocket, { sendBuffer: socket.sendBuffer });
+      mockSocket.emit.mockImplementation(socket.emit.bind(socket));
+      return { socket, expired, pendingJoin, packet };
+    }
+
+    afterEach(() => {
+      mockSocket.emit.mockReset();
+      Reflect.deleteProperty(mockSocket, 'sendBuffer');
+    });
+
+    it.each(actions)('does not replay a stale $label on the next connection', ({ send, event }) => {
+      const { socket, expired, pendingJoin, packet } = wakingSocket();
+      send();
+      expect(expired).toHaveBeenCalled();
+      expect(packet).not.toHaveBeenCalled();
+      expect(socket.sendBuffer).toEqual([pendingJoin]);
+
+      expired.mockReturnValue(false);
+      send();
+      expect(packet).toHaveBeenCalledTimes(1);
+      expect(packet).toHaveBeenCalledWith(
+        expect.objectContaining({ data: [event, expect.any(Object)] })
+      );
+      expect(socket.sendBuffer).toEqual([pendingJoin]);
+    });
+
+    it('still sends on a healthy but busy transport', () => {
+      const { socket, expired, pendingJoin, packet } = wakingSocket(false);
+      expired.mockReturnValue(false);
+      connection.submitMove(move);
+      expect(packet).toHaveBeenCalledTimes(1);
+      expect(socket.sendBuffer).toEqual([pendingJoin]);
+    });
+
+    it('leaves an expired chat unsent for explicit retry', () => {
+      const { socket, expired, pendingJoin, packet } = wakingSocket();
+      expect(connection.sendChatMessage('my draft')).toBe(false);
+      expect(socket.sendBuffer).toEqual([pendingJoin]);
+      expired.mockReturnValue(false);
+      expect(connection.sendChatMessage('my draft')).toBe(true);
+      expect(packet).toHaveBeenCalledTimes(1);
+    });
   });
 });

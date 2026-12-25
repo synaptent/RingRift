@@ -82,6 +82,20 @@ class TestHandleSelfplayStart:
         assert "selfplay disallowed by node role policy" in data["error"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handle", ["handle_selfplay_start", "handle_dispatch_selfplay"])
+async def test_a_name_without_a_starter_is_refused(handle) -> None:
+    """The caller learns it at once, not only from the failed job."""
+    request = MagicMock()
+    request.json = AsyncMock(return_value={"board_type": "hex8", "num_players": 2, "engine_mode": "maxn"})
+
+    with patch("app.config.node_roles.policy_allows_work_type", return_value=True):
+        response = await getattr(_TestSelfplayHandler(), handle)(request)
+
+    assert response.status == 400
+    assert "'maxn' is refused" in json.loads(response.body)["error"]
+
+
 class TestHandleDispatchSelfplay:
     """Tests for POST /dispatch_selfplay."""
 

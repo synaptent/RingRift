@@ -124,8 +124,10 @@ async def _spawner(root: Path, board: str) -> list[str]:
         patch.object(spawner, "_get_script_path", side_effect=lambda name: str(SCRIPT.with_name(name))),
         patch.object(spawner, "_spawn_and_track_job", return_value=(SimpleNamespace(), MagicMock())) as start,
         patch.object(spawner, "_watch_selfplay_start", AsyncMock()),
+        patch.object(spawner, "_monitor_selfplay_process", AsyncMock()),
+        patch.object(spawner, "_auto_select_gpu", return_value="0"),
     ):
-        assert await spawner._start_gpu_selfplay_job("job", "gpu_selfplay", board, 3, "0")
+        assert await spawner._start_selfplay_job("job", "gpu_selfplay", board, 3, "heuristic")
     options = start.call_args.kwargs
     assert str(options["output_dir"]) in options["cmd"]
     return options["cmd"]

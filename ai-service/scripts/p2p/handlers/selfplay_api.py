@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from app.config.queue_engine_modes import engine_mode_refusal
 from app.core.async_context import safe_create_task
 
 # Jan 2026: Allow selfplay in degraded mode (quorum loss doesn't block local GPU work)
@@ -236,6 +237,9 @@ class SelfplayHandlersMixin:
 
             num_games = data.get("num_games", 500)
             engine_mode = data.get("engine_mode", "gumbel-mcts")  # GPU-accelerated MCTS
+            refusal = engine_mode_refusal(engine_mode)
+            if refusal:
+                return web.json_response({"success": False, "error": refusal}, status=400)
             engine_extra_args = data.get("engine_extra_args")  # December 2025: for budget override
             # Jan 21, 2026: Default to v2 (most canonical models are v2)
             model_version = data.get("model_version", "v2")
@@ -351,6 +355,9 @@ class SelfplayHandlersMixin:
         num_players = data.get("num_players", 2)
         num_games = data.get("num_games", 200)
         engine_mode = data.get("engine_mode", "gumbel-mcts")
+        refusal = engine_mode_refusal(engine_mode)
+        if refusal:
+            return web.json_response({"success": False, "error": refusal}, status=400)
         # Jan 4, 2026: Convert priority from string or int to int
         priority_raw = data.get("priority", 50)
         if isinstance(priority_raw, str):

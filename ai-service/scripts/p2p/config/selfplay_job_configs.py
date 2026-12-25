@@ -357,7 +357,7 @@ def coerce_config_to_profile(
 
 DIVERSE_PROFILES: list[dict[str, Any]] = [
     # ========================================================================
-    # GUMBEL MCTS - 70% of all selfplay (~6% per config)
+    # GUMBEL MCTS - 0.70 of 0.80, so 7 of 8 jobs
     # Feb 2026: Previously only 12% was Gumbel (2 profiles). Without MCTS
     # visit distributions as policy targets, training data is noise and the
     # AlphaZero loop cannot improve models. All 12 configs now have Gumbel.
@@ -378,28 +378,18 @@ DIVERSE_PROFILES: list[dict[str, Any]] = [
     {"engine_mode": "gumbel-mcts", "board_type": "hexagonal", "num_players": 2, "profile": "balanced", "weight": 0.06, "description": "Gumbel hexagonal_2p"},
     {"engine_mode": "gumbel-mcts", "board_type": "hexagonal", "num_players": 3, "profile": "balanced", "weight": 0.06, "description": "Gumbel hexagonal_3p"},
     {"engine_mode": "gumbel-mcts", "board_type": "hexagonal", "num_players": 4, "profile": "balanced", "weight": 0.08, "description": "Gumbel hexagonal_4p"},
-    # Gumbel total: 0.70 (70%)
+    # Gumbel total: 0.70
 
     # ========================================================================
-    # DIVERSITY PROFILES - 30% (search diversity for robustness)
+    # DIVERSITY PROFILES - only names that the job manager starts (app.config.queue_engine_modes)
     # ========================================================================
-    # MaxN/BRS for multiplayer configs (better than heuristic for 3p/4p)
-    {"engine_mode": "maxn", "board_type": "hex8", "num_players": 3, "profile": "balanced", "weight": 0.03, "description": "MaxN hex8_3p"},
-    {"engine_mode": "maxn", "board_type": "square8", "num_players": 4, "profile": "balanced", "weight": 0.03, "description": "MaxN square8_4p"},
-    {"engine_mode": "brs", "board_type": "hex8", "num_players": 4, "profile": "balanced", "weight": 0.02, "description": "BRS hex8_4p"},
-    {"engine_mode": "brs", "board_type": "square19", "num_players": 3, "profile": "balanced", "weight": 0.02, "description": "BRS square19_3p"},
-    {"engine_mode": "maxn", "board_type": "hexagonal", "num_players": 4, "profile": "balanced", "weight": 0.02, "description": "MaxN hexagonal_4p"},
-    # NNUE-guided and NN-minimax for tactical diversity
-    {"engine_mode": "nnue-guided", "board_type": "square8", "num_players": 2, "profile": "aggressive", "weight": 0.03, "description": "NNUE square8_2p"},
-    {"engine_mode": "nnue-guided", "board_type": "hex8", "num_players": 2, "profile": "balanced", "weight": 0.02, "description": "NNUE hex8_2p"},
-    {"engine_mode": "nn-minimax", "board_type": "square8", "num_players": 2, "profile": "balanced", "weight": 0.02, "description": "NN-Minimax square8_2p"},
     # Mixed mode for exploration
     {"engine_mode": "mixed", "board_type": "square19", "num_players": 2, "profile": "balanced", "weight": 0.03, "description": "Mixed square19_2p"},
     {"engine_mode": "mixed", "board_type": "hexagonal", "num_players": 2, "profile": "balanced", "weight": 0.03, "description": "Mixed hexagonal_2p"},
     # Heuristic-only - minimal, just for bootstrap diversity
     {"engine_mode": "heuristic-only", "board_type": "hex8", "num_players": 2, "profile": "balanced", "weight": 0.02, "description": "Heuristic hex8_2p"},
     {"engine_mode": "heuristic-only", "board_type": "square19", "num_players": 4, "profile": "balanced", "weight": 0.02, "description": "Heuristic square19_4p"},
-    # Diversity total: 0.30 (30%)
+    # Diversity total: 0.10. random.choices() needs no total of 1
 ]
 
 
