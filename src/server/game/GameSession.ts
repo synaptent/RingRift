@@ -5,7 +5,7 @@ import {
 } from './decisionTimeoutPolicy';
 import { notifyPersonalLobbies } from '../websocket/personalLobby';
 import { verifyHostedHistory } from '../services/hostedHistory';
-import { matchesFinalScore } from '../../shared/engine/finalScore';
+import { matchesFinalScore, scorePosition } from '../../shared/engine/finalScore';
 import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 import { asOlderLastPlayerWin } from '../../shared/engine/turnStartLps';
 import { isBeatenSeat } from './seatStatus';
@@ -655,7 +655,12 @@ export class GameSession {
       }
       this.pendingAI = pending;
     }
-    const result = gameStateSnapshot.result ?? replayedResult;
+    // Nobody could finish a game that was closed without a result: see openGames.ts.
+    const closed: GameResult | undefined =
+      game.status === 'abandoned' && !game.outcome && !game.winnerId
+        ? { reason: 'abandonment', finalScore: scorePosition(recovered) }
+        : undefined;
+    const result = gameStateSnapshot.result ?? replayedResult ?? closed;
     if (result) {
       if (!['completed', 'abandoned', 'finished'].includes(game.status))
         throw new Error('Terminal result in a live game');

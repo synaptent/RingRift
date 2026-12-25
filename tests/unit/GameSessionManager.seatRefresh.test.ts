@@ -126,7 +126,7 @@ const createMockIo = (): jest.Mocked<SocketIOServer> =>
     },
   }) as unknown as jest.Mocked<SocketIOServer>;
 
-function gameRow(withPlayer2: boolean, status: 'waiting' | 'active') {
+function gameRow(withPlayer2: boolean, status: 'waiting' | 'active' | 'abandoned') {
   return {
     id: 'hvh-game',
     boardType: 'square8',
@@ -217,6 +217,24 @@ describe('human-vs-human seat refresh', () => {
     const again = await manager.refreshSeatsAfterJoin('hvh-game');
     expect(again).toBe(session);
     session.terminate();
+  });
+
+  it('drops a started game that was closed, and shows it as ended from then on', async () => {
+    const manager = new GameSessionManager(createMockIo() as any, new Map());
+    const row = { ...gameRow(false, 'active'), gameState: { aiOpponents: { count: 1 } } };
+    mockGameFindUnique.mockResolvedValue(row);
+    const session = await manager.getOrCreateSession('hvh-game');
+    expect(session.getGameState().gameStatus).toBe('active');
+
+    expect(await manager.refreshSeatsAfterJoin('hvh-game', true)).toBeUndefined();
+    expect(manager.getSession('hvh-game')).toBeUndefined();
+
+    mockGameFindUnique.mockResolvedValue({ ...row, status: 'abandoned', winnerId: null });
+    const reopened = await manager.getOrCreateSession('hvh-game');
+    expect(reopened.getGameState().gameStatus).toBe('abandoned');
+    expect(reopened.getFinalResult()).toMatchObject({ reason: 'abandonment' });
+    expect(reopened.getFinalResult()).not.toHaveProperty('winner');
+    manager.stopCleanupInterval();
   });
 
   it('does nothing when no session is open', async () => {
