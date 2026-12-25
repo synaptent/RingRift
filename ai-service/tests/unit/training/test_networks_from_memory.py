@@ -10,6 +10,7 @@ import pytest
 
 import app.ai.policy_only_ai as policy_only_ai
 import app.training.background_eval as background_eval
+import app.training.game_gauntlet as game_gauntlet
 from app.ai.inference_evidence import record_fallback
 from app.ai.neural_net import (
     HexNeuralNet_v2,
@@ -171,7 +172,8 @@ def test_no_game_counts_when_the_network_fails(broken_network, players, games_at
 
 def play_four_moves(network, board, opponent, **options):
     candidate = create_neural_ai(1, board, model_getter=lambda: network, num_players=2)
-    return play_single_game(candidate, opponent, board, max_moves=4, **options)
+    with patch.object(game_gauntlet, "effective_move_cap", return_value=4):  # It never cuts a game short
+        return play_single_game(candidate, opponent, board, **options)
 
 
 def test_elsewhere_the_player_still_falls_back(broken_network):
