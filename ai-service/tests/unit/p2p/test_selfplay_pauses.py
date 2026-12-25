@@ -165,6 +165,7 @@ async def test_a_late_failure_does_not_pause(manager, clock):
 @pytest.mark.parametrize("result", ["fails", "raises", "ends well", "keeps running", "paused"])
 async def test_the_queue_learns_of_a_failure_at_the_start(result, clock, monkeypatch):
     """Every job used to be reported as completed when it had only been started."""
+    monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", "true")
     never = asyncio.Event()
 
     async def job(**_):
