@@ -7,6 +7,10 @@ no program plays what it promises.
 
 from __future__ import annotations
 
+from pathlib import Path
+
+_MODELS_DIR = Path(__file__).resolve().parents[2] / "models"
+
 # generate_gumbel_selfplay.py
 GUMBEL_MODES = frozenset({"gumbel-mcts", "gumbel-mcts-only", "gumbel", "gpu-gumbel"})
 # selfplay.py --engine-mode mixed
@@ -47,3 +51,24 @@ def engine_mode_refusal(engine_mode: str) -> str | None:
         return None
     reason = _REASONS.get(engine_mode, "unknown name")
     return f"engine mode '{engine_mode}' is refused: {reason}"
+
+
+def missing_network(board_type: str, num_players: int) -> str | None:
+    """Why a Gumbel job is not started on this computer, or None if it has a network file.
+
+    A quick look at file names: no registry is opened and no other computer is asked.
+    The program itself decides which file it uses, and whether that file fits.
+    """
+    board = {"hex": "hexagonal"}.get(board_type, board_type)
+    short = {"square8": "sq8", "square19": "sq19"}.get(board, board)
+    for name in {board, short}:
+        if any(path.is_file() for path in _MODELS_DIR.glob(f"*{name}_{num_players}p*.pth")):
+            return None
+
+    # Imported here because it loads PyTorch. It looks for the checkpoints of training runs
+    from app.training.selfplay_model_selector import SelfplayModelSelector
+
+    selector = SelfplayModelSelector(board, num_players, search_cluster=False)
+    if selector._get_canonical_model() or selector._get_latest_checkpoint():
+        return None
+    return f"no network for {board}_{num_players}p on this computer, and Gumbel search needs one"

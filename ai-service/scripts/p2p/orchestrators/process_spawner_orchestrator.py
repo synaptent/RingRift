@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal
+from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal, missing_network
 from app.config.selfplay_autostart import may_autostart_selfplay
 from app.core.async_context import safe_create_task
 from scripts.p2p.config.selfplay_job_configs import (
@@ -408,6 +408,12 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             engine_mode = "heuristic-only"
 
         board_type = {"hex": "hexagonal"}.get(board_type, board_type)
+        if engine_mode in GUMBEL_MODES and (
+            reason := await asyncio.to_thread(missing_network, board_type, num_players)
+        ):
+            self._log_error(f"Not starting selfplay job {job_id}: {reason}")
+            return None
+
         folder = "gumbel" if engine_mode in GUMBEL_MODES else "p2p_gpu"
         output_dir = Path(
             getattr(self._p2p, "ringrift_path", "."),
@@ -534,7 +540,6 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             "--simulation-budget", str(budget),
             "--output-dir", str(output_dir),
             "--db", str(output_dir / "games.db"),
-            "--allow-fresh-weights",
         ]
         # Check if GPU tree is disabled for this node
         node_config = self._load_distributed_hosts().get("hosts", {}).get(self.node_id, {})

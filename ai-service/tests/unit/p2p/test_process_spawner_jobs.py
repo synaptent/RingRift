@@ -30,6 +30,7 @@ def spawner(tmp_path):
         patch.object(spawner, "_load_distributed_hosts", return_value={}),
         patch.object(spawner, "_monitor_selfplay_process", AsyncMock()),
         patch("scripts.p2p.orchestrators.process_spawner_orchestrator.HAS_SAFEGUARDS", False),
+        patch("scripts.p2p.orchestrators.process_spawner_orchestrator.missing_network", return_value=None),
     ):
         p2p.selfplay_scheduler.get_config_elo.return_value = 1200.0
         yield spawner
@@ -103,6 +104,19 @@ async def test_a_gumbel_job_without_a_graphics_card_becomes_a_heuristic_one(
         await spawner.start_local_job(job_type, board_type="hex8", engine_mode="gumbel-mcts")
     assert start.call_args.kwargs["engine_mode"] == label
     assert start.call_args.kwargs["cuda_visible_devices"] == devices
+
+
+@pytest.mark.asyncio
+async def test_a_gumbel_job_without_a_network_starts_nothing(spawner, tmp_path, caplog):
+    with (
+        patch("scripts.p2p.orchestrators.process_spawner_orchestrator.missing_network", return_value="no network here"),
+        _started(spawner) as start,
+    ):
+        assert await spawner.start_local_job("selfplay", board_type="hex", engine_mode="gumbel-mcts") is None
+        start.assert_not_called()
+        assert not list(tmp_path.iterdir())
+        assert "no network here" in caplog.text
+        assert await spawner.start_local_job("selfplay", board_type="hex", engine_mode="heuristic")
 
 
 @pytest.mark.asyncio
