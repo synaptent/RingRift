@@ -63,10 +63,13 @@ class UnusableFeatureVersion(ValueError):
 
 
 def _is_hdf5(path: Path) -> bool:
-    if path.suffix.lower() in (".h5", ".hdf5"):
-        return True
+    """By content: some programs read a file whatever its name ends with."""
     with open(path, "rb") as stream:
-        return stream.read(8) == b"\x89HDF\r\n\x1a\n"
+        start = stream.read(8)
+    if start == b"\x89HDF\r\n\x1a\n":
+        return True
+    # An HDF5 file may begin with a block of other data. Then only the name tells.
+    return not start.startswith((b"PK", b"\x93NUMPY")) and path.suffix.lower() in (".h5", ".hdf5")
 
 
 def _whole_number(path: Path, read: Callable[[], Any]) -> int:

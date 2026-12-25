@@ -19,7 +19,7 @@ from app.ai.feature_versions import refuse_feature_version_mix, refuse_mixed_fil
 from app.ai.neural_net import NeuralNetAI, RingRiftCNN_v2
 from app.ai.unified_loader import UnifiedModelLoader
 from app.models import AIConfig, BoardType
-from app.training import generate_data
+from app.training import checkpointing, generate_data
 from app.training.checkpointing import AsyncCheckpointer, save_checkpoint
 from app.training.config import TrainConfig
 from app.training.data_loader import StreamingDataLoader, merge_data_files
@@ -194,7 +194,8 @@ def epoch_networks(tmp_path_factory):
 
 
 @pytest.mark.parametrize("version", [2, 4])
-def test_saving_without_the_full_record_keeps_version_4(tmp_path, version):
+def test_saving_without_the_full_record_keeps_version_4(monkeypatch, tmp_path, version):
+    monkeypatch.setattr(checkpointing, "check_disk_space", lambda **_kwargs: True)  # Not what is tested here
     network = torch.nn.Linear(2, 2)
     network.feature_version = version
     path = tmp_path / "network.pth"
@@ -388,6 +389,22 @@ def test_a_single_array_counts_as_older(tmp_path):
     refuse_mixed_files([tmp_path / "rows.npy"], 2)
     with pytest.raises(ValueError, match=MIX):
         refuse_mixed_files([tmp_path / "rows.npy"], 4)
+
+
+@pytest.mark.parametrize("name", ["four.h5", "four.HDF5", "four.data"])
+@pytest.mark.parametrize("version_4_first", [True, False])
+def test_the_merge_program_looks_at_the_content_not_the_name(tmp_path, name, version_4_first):
+    from scripts.merge_training_datasets import merge_datasets
+
+    paths = [tmp_path / name, tmp_path / "two.npz"]
+    for path, version in zip(paths, (4, 2), strict=True):
+        with open(path, "wb") as stream:  # savez would add .npz to a name
+            np.savez(stream, features=np.zeros((1, 2)), feature_version=version)
+    if not version_4_first:
+        paths.reverse()
+    with pytest.raises(ValueError, match=MIX):
+        merge_datasets(paths, tmp_path / "out.npz")
+    assert not (tmp_path / "out.npz").exists()
 
 
 def test_the_merge_program_refuses_an_unusable_version(tmp_path):
