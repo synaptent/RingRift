@@ -76,11 +76,15 @@ def test_a_network_from_memory_is_named_by_its_training(tmp_path, monkeypatch):
     assert ("random", seen["network_name"]) in seats(tmp_path / "games.db")[0]
 
 
-def test_a_stand_in_doesnt_play_under_the_bare_name(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reports", [True, False])
+def test_a_stand_in_doesnt_play_under_the_bare_name(tmp_path, monkeypatch, reports):
     def fails_at_first(self, state):
         if not getattr(self, "failed", False):
             self.failed = True
-            record_fallback()
+            if reports:
+                record_fallback()
+            else:  # Like a player whose small network is missing
+                self.using_heuristic_fallback = True
         return choose(self, state)
 
     choose = RandomAI.select_move

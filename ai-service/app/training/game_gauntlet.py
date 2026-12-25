@@ -1584,7 +1584,8 @@ def play_single_game(
                 network_must_answer and ai is candidate_ai, "choosing a move"
             ):
                 move = ai.select_move(state)
-            if evidence.failure is not None:
+            # The players with small networks only set this flag if their network is missing
+            if evidence.failure is not None or getattr(ai, "using_heuristic_fallback", False) is True:
                 stood_in.add(current_player)
 
             if move:
