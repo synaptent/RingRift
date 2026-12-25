@@ -59,6 +59,7 @@ from app.config.nnue_cluster_training import (
     nnue_training_refusal,
     report_nnue_training_blocked,
 )
+from app.config.queue_engine_modes import engine_mode_refusal
 from app.core.async_context import safe_create_task
 from app.utils.game_files import may_hold_games
 from scripts.p2p.network import NonBlockingAsyncLockWrapper
@@ -279,6 +280,8 @@ class JobsApiHandlersMixin(BaseP2PHandler):
                 num_players = int(data.get("num_players", 2))
                 # Jan 2026: Default to gumbel-mcts for high-quality training data
                 engine_mode = data.get("engine_mode", "gumbel-mcts")
+                if refusal := engine_mode_refusal(engine_mode):
+                    return web.json_response({"success": False, "error": refusal}, status=400)
 
                 # Map job type string to enum - import lazily
                 jt = self._get_job_type_enum(job_type)
@@ -582,6 +585,8 @@ class JobsApiHandlersMixin(BaseP2PHandler):
             board_type = data.get("board_type", "square8")
             num_players = data.get("num_players", 2)
             engine_mode = data.get("engine_mode", "gumbel-mcts")
+            if "selfplay" in job_type_enum.value and (refusal := engine_mode_refusal(engine_mode)):
+                return web.json_response({"success": False, "error": refusal}, status=400)
             job_id = data.get("job_id")
             cuda_visible_devices = data.get("cuda_visible_devices")
 

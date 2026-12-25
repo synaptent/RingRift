@@ -50,6 +50,108 @@ describe('completed game browser', () => {
     list.mockReset().mockResolvedValue(rows('first', 'second'));
   });
 
+  describe('leaving a selected game while it loads', () => {
+    async function selectPending() {
+      const page = rows(...Array.from({ length: 11 }, (_, i) => 'game-' + i));
+      for (const game of page.games) game.moveCount = 0;
+      page.games[10].boardType = 'square8';
+      list.mockResolvedValueOnce(page);
+      const history = jest.mocked(gameApi.getGameHistory);
+      const details = jest.mocked(gameApi.getGameDetails);
+      const first = page.games[0];
+      let finish!: () => void;
+      let fail!: () => void;
+      history.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          finish = () =>
+            resolve({
+              gameId: first.id,
+              moves: [],
+              totalMoves: 0,
+              result: { reason: 'abandonment' },
+            });
+          fail = () => reject(new Error('Read failed for game-0'));
+        })
+      );
+      details.mockResolvedValueOnce({
+        id: first.id,
+        status: 'completed',
+        boardType: first.boardType,
+        maxPlayers: 2,
+        isRated: false,
+        allowSpectators: false,
+        players: [
+          { id: 'player', username: 'First', rating: 1200 },
+          { id: 'other', username: 'Second', rating: 1200 },
+        ],
+        createdAt: first.createdAt,
+        updatedAt: first.createdAt,
+        moveCount: 0,
+      });
+      render(panel());
+      fireEvent.click(await screen.findByText(first.id));
+      expect(screen.getByText(/Preparing replay/)).toBeVisible();
+      props.onReplayModeChange.mockClear();
+      props.onStateChange.mockClear();
+      return { finish, fail, signal: history.mock.calls[0][1], sibling: details.mock.calls[0][1] };
+    }
+
+    const boardFilter = (value: string) =>
+      fireEvent.change(screen.getByLabelText('Filter by board type'), { target: { value } });
+
+    it.each(['filter', 'page'])(
+      'ignores a late valid response when a %s change hides the game',
+      async (change) => {
+        const request = await selectPending();
+        if (change === 'filter') boardFilter('square8');
+        else fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+        expect(screen.getByText('game-10')).toBeVisible();
+        expect(screen.queryByText('game-0')).toBeNull();
+        await act(async () => request.finish());
+        expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+        expect(props.onStateChange).not.toHaveBeenCalled();
+        expect(screen.getByText('game-10')).toBeVisible();
+        expect(screen.queryByText(/Preparing replay/)).toBeNull();
+        expect(request.signal?.aborted).toBe(true);
+        expect(request.sibling).toBe(request.signal);
+        expect(list).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('aborts both reads immediately and drops a late error even after navigating back', async () => {
+      const request = await selectPending();
+      boardFilter('square8');
+      expect(request.signal?.aborted).toBe(true);
+      expect(request.sibling?.aborted).toBe(true);
+      boardFilter('');
+      await act(async () => request.fail());
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByText('game-0')).toBeVisible();
+      expect(props.onStateChange).not.toHaveBeenCalled();
+    });
+
+    it('drops a displayed load error when leaving the failed row behind', async () => {
+      const request = await selectPending();
+      await act(async () => request.fail());
+      expect(screen.getByRole('alert')).toHaveTextContent('Read failed for game-0');
+      boardFilter('square8');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByText('game-10')).toBeVisible();
+    });
+
+    it('still opens the selected replay when the filter keeps it in view', async () => {
+      const request = await selectPending();
+      boardFilter('hex8');
+      expect(request.signal?.aborted).toBe(false);
+      await act(async () => request.finish());
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(props.onReplayModeChange).toHaveBeenCalledWith(true);
+      expect(props.onStateChange).toHaveBeenCalledWith(
+        expect.objectContaining({ boardType: 'hex8' })
+      );
+    });
+  });
+
   describe('older game access', () => {
     const older = () => screen.getByRole('button', { name: 'Load older games' });
     const loadMore = async () => {

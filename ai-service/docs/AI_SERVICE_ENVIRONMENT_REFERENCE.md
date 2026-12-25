@@ -470,6 +470,14 @@ Enable training on this node.
 
 Enable selfplay on this node.
 
+### `RINGRIFT_SELFPLAY_AUTOSTART`
+
+| Property | Default   | Description                      |
+| -------- | --------- | -------------------------------- |
+| Type     | `boolean` | `false`: a node starts none alone |
+
+Let a P2P node start self-play for itself when no leader gives it work.
+
 ### `RINGRIFT_RECORD_SELFPLAY_GAMES`
 
 | Property | Default   | Description |

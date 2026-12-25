@@ -712,6 +712,10 @@ jobs:
     # Runs 3 configs (2p, 3p, 4p) × 5 games each; parity replay adds overhead.
     timeout-minutes: 45
 
+    env:
+      # If a program crashes in native code, print where each thread was.
+      PYTHONFAULTHANDLER: '1'
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
