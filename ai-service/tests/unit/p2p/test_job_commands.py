@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -152,6 +153,29 @@ async def test_a_job_that_is_running_here_is_not_started_again(manager, start):
 async def test_a_job_that_is_not_started_leaves_no_folder(manager, start, tmp_path):
     assert not await manager.run_gpu_selfplay_job(job_id="job", engine_mode="no-such-player", **JOB)
     assert not [path for path in tmp_path.rglob("job*")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("board, games, mode, started", [
+    ("square8", 500, "heuristic", True),
+    ("hexagonal", 50, "heuristic", True),
+    ("hexagonal", 500, "heuristic", False),
+    ("no-such-board", 500, "heuristic", False),
+    ("square8", 10, "mixed", True),
+    ("hexagonal", 50, "mixed", False),  # Stores the positions before and after every move as well
+])
+async def test_a_job_starts_only_if_its_games_fit_on_the_disk(
+    manager, start, monkeypatch, board, games, mode, started,
+):
+    """12 GB are free, and 10 of them must stay free."""
+    monkeypatch.delenv("RINGRIFT_MIN_DISK_FREE_GB", raising=False)
+    manager._check_disk_space.side_effect = partial(JobManager._check_disk_space, manager)
+    monkeypatch.setattr("shutil.disk_usage", lambda _path: SimpleNamespace(free=12 * 1024**3))
+    monkeypatch.setattr("scripts.p2p.managers.job_manager.get_optimal_batch_size", lambda **_: 10)
+    done = await manager.run_gpu_selfplay_job(
+        job_id="job", board_type=board, num_players=3, num_games=games, engine_mode=mode
+    )
+    assert done is start.called is started
 
 
 @pytest.mark.asyncio

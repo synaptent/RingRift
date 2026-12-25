@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from ..db.write_lock import DatabaseWriteLock
 from ..errors import InvalidGameError, NetworkRequiredError
 from ..rules.core import host_move_cap
+from ..utils.program_version import program_version
 from .selfplay_config import SelfplayConfig, EngineMode, ENGINE_MODE_ALIASES, parse_selfplay_args
 from .elo_recording import record_selfplay_match, EloRecordResult
 from .search_policy import visit_policy
@@ -127,6 +128,7 @@ class SelfplayRunner(ABC):
         self._callbacks: list[Callable[[GameResult], None]] = []
         self._signal_received = False
         self._db = None  # Database connection for record_db
+        self._program_version = program_version()  # When the run starts, not when a game ends
 
         # Phase 3 Feedback Loop: Quality-based throttling (December 2025)
         self._quality_throttle_factor = 1.0  # 1.0 = full speed, 0.0 = paused
@@ -1300,6 +1302,7 @@ class SelfplayRunner(ABC):
         if db_path is None:
             return
 
+        result.metadata = {**(result.metadata or {}), **self._program_version}
         try:
             # Acquire write lock to prevent sync during database write
             with DatabaseWriteLock(db_path):
