@@ -49,7 +49,7 @@ class AutoSyncDaemonProtocol(Protocol):
     _is_broadcast: bool
 
     # Statistics
-    _stats: SyncStats
+    _sync_stats: SyncStats  # HandlerBase has its own _stats
     _events_processed: int
     _errors_count: int
     _last_error: str
@@ -155,7 +155,7 @@ class SyncMixinBase(ABC):
     # Type hints for attributes from main class - subclasses can reference these
     config: AutoSyncConfig
     node_id: str
-    _stats: SyncStats
+    _sync_stats: SyncStats  # HandlerBase has its own _stats
     _running: bool
     _events_processed: int
     _errors_count: int
@@ -364,7 +364,7 @@ def validate_sync_daemon_protocol(obj: Any) -> bool:
         "config",
         "node_id",
         "_running",
-        "_stats",
+        "_sync_stats",
         "_events_processed",
         "_errors_count",
     ]

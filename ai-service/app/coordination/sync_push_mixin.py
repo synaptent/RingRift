@@ -287,6 +287,8 @@ class SyncPushMixin(SyncMixinBase):
             source,
             target,
             max_retries=max_retries,
+            # A push replaces the copy, and one that differs may have new games (verify_pushed_copy)
+            non_retryable_errors=("Connection refused", "No route to host", "Checksum verification failed"),
             operation_name=f"Sync to {target_id}",
         )
 
@@ -475,10 +477,26 @@ class SyncPushMixin(SyncMixinBase):
                 logger.warning(
                     f"[AutoSyncDaemon] Failed to prepare {source} for broadcast: {prep_msg}"
                 )
+                return {
+                    "source": str(source),
+                    "target": target["node_id"],
+                    "success": False,
+                    "bytes_transferred": 0,
+                    "duration_seconds": time.time() - start_time,
+                    "error": f"Failed to prepare database for transfer: {prep_msg}",
+                }
         except ImportError:
             pass  # sync_integrity not available
         except (OSError, sqlite3.Error) as e:
             logger.warning(f"[AutoSyncDaemon] Error preparing database for broadcast: {e}")
+            return {
+                "source": str(source),
+                "target": target["node_id"],
+                "success": False,
+                "bytes_transferred": 0,
+                "duration_seconds": time.time() - start_time,
+                "error": f"Error preparing database for transfer: {e}",
+            }
 
         # Get provider-specific bandwidth limit
         bandwidth_kbps = self.get_bandwidth_for_node(
@@ -615,37 +633,41 @@ class SyncPushMixin(SyncMixinBase):
                 verify_checksum = target.get("verify_checksum", True)
                 if verify_checksum and node_config:
                     try:
-                        from app.coordination.sync_integrity import verify_and_retry_sync
+                        from app.coordination.sync_integrity import verify_pushed_copy
 
-                        async def retry_broadcast():
-                            retry_returncode, _ = await push()
-                            return retry_returncode == 0
-
-                        checksum_ok, error = await verify_and_retry_sync(
+                        checksum_result = await verify_pushed_copy(
                             source_path=str(source),
                             dest_path=remote_dest,
                             ssh_host=target["host"],
                             ssh_user=ssh_user,
                             ssh_key="~/.ssh/id_cluster",
-                            sync_func=retry_broadcast,
-                            max_retries=1,
                         )
+                        checksum_ok, error = checksum_result
 
                         if not checksum_ok:
-                            logger.error(
-                                f"[AutoSyncDaemon] Checksum verification failed for broadcast "
-                                f"{source.name} -> {target['node_id']}: {error}"
-                            )
-                            self._stats.databases_verification_failed += 1
+                            if checksum_result.is_not_checked:
+                                logger.warning(
+                                    f"[AutoSyncDaemon] Checksum could not be verified for broadcast "
+                                    f"{source.name} -> {target['node_id']}: {error}"
+                                )
+                                self._sync_stats.databases_verification_not_checked += 1
+                                error_label = f"Checksum could not be verified: {error}"
+                            else:
+                                logger.error(
+                                    f"[AutoSyncDaemon] Checksum verification failed for broadcast "
+                                    f"{source.name} -> {target['node_id']}: {error}"
+                                )
+                                self._sync_stats.databases_verification_failed += 1
+                                error_label = f"Checksum verification failed: {error}"
                             return {
                                 "source": str(source),
                                 "target": target["node_id"],
                                 "success": False,
                                 "duration_seconds": duration,
-                                "error": f"Checksum verification failed: {error}",
+                                "error": error_label,
                             }
                         else:
-                            self._stats.databases_verified += 1
+                            self._sync_stats.databases_verified += 1
                             logger.debug(
                                 f"[AutoSyncDaemon] Broadcast checksum verified: "
                                 f"{source.name} -> {target['node_id']}"
@@ -655,8 +677,14 @@ class SyncPushMixin(SyncMixinBase):
                         logger.debug("[AutoSyncDaemon] sync_integrity not available, skipping verification")
                     except Exception as e:
                         logger.warning(f"[AutoSyncDaemon] Broadcast checksum verification error: {e}")
-                        # Don't fail the sync if verification fails - just log it
-                        self._stats.databases_verification_failed += 1
+                        self._sync_stats.databases_verification_not_checked += 1
+                        return {
+                            "source": str(source),
+                            "target": target["node_id"],
+                            "success": False,
+                            "duration_seconds": duration,
+                            "error": f"Checksum could not be verified: {e}",
+                        }
 
                 logger.info(
                     f"[AutoSyncDaemon] Synced {source.name} to {target['node_id']} in {duration:.1f}s"
