@@ -33,6 +33,7 @@ from app.coordination.sync_push_mixin import SyncPushMixin
 from app.coordination.sync_strategies import AutoSyncConfig, SyncStats
 from app.db import GameReplayDB
 from app.utils.remote_database import push_database
+from scripts.p2p.managers.sync_planner import SyncPlanner  # Here, as torch writes cache files at its first import
 from tests.fixtures.only_inside import only_inside
 from tests.unit.coordination.test_sync_pull_mixin_safety import played
 
@@ -110,8 +111,6 @@ def _verification_counts(daemon: AutoSyncDaemon) -> dict[str, int]:
 
 def _make_planner(data_dir: Path, contents: list[bytes]):
     """Return a SyncPlanner, and a session whose requests get these files one after another."""
-    from scripts.p2p.managers.sync_planner import SyncPlanner
-
     def respond(content: bytes) -> AsyncMock:
         async def iter_chunked(_size: int):
             yield content[:100]
