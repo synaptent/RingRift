@@ -55,6 +55,7 @@ from typing import Optional
 # Add project root for scripts.lib imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from scripts.lib import transfer
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("cluster_file_sync")
@@ -469,6 +470,8 @@ def rsync_transfer(
         "--compress-level=9",
         "--partial",
         "--progress",
+        # Nothing compares the databases in a folder. They are pushed one by one
+        "--exclude=*.db", "--exclude=*.db-wal", "--exclude=*.db-shm", "--exclude=*.db-journal",
         "-e", ssh_cmd,
         str(local_path),
         f"root@{host}:{remote_path}",
@@ -565,6 +568,17 @@ def _get_remote_checksum(host: str, port: int, remote_path: str, ssh_key: str) -
         return None
 
 
+def _database_config(config: TransferConfig) -> transfer.TransferConfig:
+    return transfer.TransferConfig(ssh_key=config.ssh_key, transfer_timeout=3600)
+
+
+def pull_file(host: str, port: int, remote_path: str, local_path: Path, config: TransferConfig):
+    """Pull a file. A local database stays if the new one lacks games."""
+    if remote_path.endswith(".db") or local_path.name.endswith(".db"):
+        return transfer.robust_pull(host, port, remote_path, local_path, _database_config(config))
+    return scp_transfer(local_path, host, port, remote_path, config, direction="pull")
+
+
 def smart_push(
     local_path: Path,
     instance_id: str,
@@ -580,6 +594,10 @@ def smart_push(
             success=False,
             error=f"Could not get SSH info for instance {instance_id}",
         )
+
+    if local_path.name.endswith(".db") or remote_path.endswith(".db"):
+        # The node keeps its database if this one lacks games
+        return transfer.robust_push(local_path, host, port, remote_path, _database_config(config))
 
     file_size = local_path.stat().st_size
     size_mb = file_size / (1024 * 1024)
@@ -680,6 +698,13 @@ def aria2_download(
         )
 
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    if (filename or url.partition("?")[0]).endswith(".db"):
+        return TransferResult(
+            success=False,
+            method="aria2",
+            error="Databases are only copied by programs that compare them. Use scripts/http_pull.py instead",
+        )
 
     cmd = [
         "aria2c",
@@ -960,7 +985,7 @@ def main():
             sys.exit(1)
 
         config = TransferConfig(ssh_key=args.ssh_key)
-        result = scp_transfer(local_path, host, port, remote_path, config, direction="pull")
+        result = pull_file(host, port, remote_path, local_path, config)
 
         if result.success:
             logger.info(f"Successfully pulled to {local_path}")
@@ -984,7 +1009,8 @@ def main():
         result = rsync_transfer(local_dir, host, port, remote_path, config)
 
         if result.success:
-            logger.info("Successfully synced directory")
+            left_out = sum(1 for _ in local_dir.rglob("*.db"))
+            logger.info("Successfully synced directory" + (f", without its {left_out} databases" if left_out else ""))
         else:
             logger.error(f"Sync failed: {result.error}")
             sys.exit(1)

@@ -24,9 +24,12 @@ Usage:
 """
 
 import argparse
+import asyncio
 import hashlib
+import json
 import logging
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -38,6 +41,8 @@ import yaml
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from app.coordination.database_downloads import FETCH_ERRORS, fetch_database, folder_below
 
 logging.basicConfig(
     level=logging.INFO,
@@ -144,6 +149,14 @@ def test_ssh_connectivity(node: NodeInfo, timeout: int = 5) -> bool:
         return False
 
 
+# Prints size and time of each database and of its -wal file, then a tab and the path
+LIST_VERSIONS = (
+    'while IFS= read -r db; do version=$(for file in "$db" "$db-wal"; do if [ -s "$file" ]; then '
+    "stat -L -c '%s %.Y' \"$file\" || stat -L -f '%z %Fm' \"$file\"; else echo 0 0; fi 2>/dev/null; done | tr '\\n' ' '); "
+    "printf '%s\\t%s\\n' \"$version\" \"$db\"; done"
+)
+
+
 def get_remote_databases(node: NodeInfo) -> list[dict]:
     """Get list of databases on a remote node."""
     try:
@@ -153,25 +166,24 @@ def get_remote_databases(node: NodeInfo) -> list[dict]:
             "-o", "StrictHostKeyChecking=no",
             "-p", str(node.ssh_port),
             f"{node.ssh_user}@{node.ssh_host}",
-            f"find {node.ringrift_path}/data/games -name '*.db' -exec ls -l {{}} \\; 2>/dev/null"
+            f"find {node.ringrift_path}/data/games -name '*.db' ! -type d 2>/dev/null | {LIST_VERSIONS}",
         ]
         result = subprocess.run(cmd, capture_output=True, timeout=30, text=True)
 
         databases = []
-        for line in result.stdout.strip().split("\n"):
-            if not line or ".db" not in line:
+        for line in result.stdout.splitlines():
+            version, _, path = line.partition("\t")
+            if len(version.split()) != 4:
+                logger.warning(f"Can't read the size of {node.name}:{path or line}")
                 continue
-            parts = line.split()
-            if len(parts) >= 9:
-                size = int(parts[4])
-                path = parts[-1]
-                name = os.path.basename(path)
-                databases.append({
-                    "name": name,
-                    "path": path,
-                    "size": size,
-                    "size_mb": size / (1024 * 1024),
-                })
+            size = int(version.split()[0]) + int(version.split()[2])  # New games may only be in the -wal file
+            databases.append({
+                "name": os.path.basename(path),
+                "path": path,
+                "size": size,
+                "size_mb": size / (1024 * 1024),
+                "version": version,
+            })
         return databases
     except Exception as e:
         logger.debug(f"Failed to get databases from {node.name}: {e}")
@@ -185,27 +197,52 @@ def sync_database(node: NodeInfo, remote_path: str, local_path: str, dry_run: bo
         return True
 
     try:
-        cmd = [
-            "scp", "-i", node.ssh_key,
-            "-o", "StrictHostKeyChecking=no",
-            "-P", str(node.ssh_port),
-            f"{node.ssh_user}@{node.ssh_host}:{remote_path}",
-            local_path
-        ]
+        ssh = f"ssh -i {shlex.quote(node.ssh_key)} -o StrictHostKeyChecking=no -o BatchMode=yes -p {node.ssh_port}"
         logger.info(f"Syncing: {node.name}:{os.path.basename(remote_path)} -> {local_path}")
-        result = subprocess.run(cmd, capture_output=True, timeout=3600)  # 1 hour timeout for large files
-        return result.returncode == 0
-    except Exception as e:
+        asyncio.run(fetch_database(f"{node.ssh_user}@{node.ssh_host}", remote_path, Path(local_path), ssh, 60))
+        return True
+    except FETCH_ERRORS as e:
         logger.error(f"Sync failed for {remote_path}: {e}")
         return False
 
 
-def get_local_databases(data_dir: Path) -> dict[str, int]:
-    """Get local databases with their sizes."""
-    databases = {}
-    for db_path in data_dir.glob("*.db"):
-        databases[db_path.name] = db_path.stat().st_size
-    return databases
+def sync_changed(node: NodeInfo, databases: list[dict], folder: Path, min_size_mb: float, dry_run: bool) -> tuple[int, int]:
+    """Fetch the databases that changed since they were last fetched. Returns how many, and how many are unchanged.
+
+    Their size alone doesn't tell: a node that starts anew has a smaller database with new games.
+    """
+    synced = skipped = 0
+    list_file = folder / ".fetched.json"
+    try:
+        fetched = json.loads(list_file.read_text())
+    except (OSError, ValueError):
+        fetched = {}
+
+    for db in databases:
+        name, remote_path = db["name"], db["path"]
+        if db["size_mb"] < min_size_mb:
+            logger.info(f"  Skipping {name} (too small: {db['size'] / 1024:.1f} KB)")
+            continue
+
+        try:
+            local_path = folder / folder_below(remote_path, "data/games") / name
+        except OSError as e:
+            logger.error(f"  Skipping {name}: {e}")
+            continue
+
+        if local_path.exists() and fetched.get(remote_path) == db["version"]:
+            logger.debug(f"  Skipping {name} (unchanged)")
+            skipped += 1
+            continue
+
+        if sync_database(node, remote_path, str(local_path), dry_run=dry_run):
+            synced += 1
+            if not dry_run:
+                fetched[remote_path] = db["version"]
+                new_list = list_file.with_suffix(".new")
+                new_list.write_text(json.dumps(fetched, indent=1))
+                new_list.replace(list_file)
+    return synced, skipped
 
 
 def main():
@@ -213,7 +250,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Show what would be synced")
     parser.add_argument("--provider", choices=["vast", "lambda", "hetzner"], help="Only sync from specific provider")
     parser.add_argument("--push-models", action="store_true", help="Push models to nodes instead of pulling data")
-    parser.add_argument("--min-size-mb", type=float, default=1.0, help="Minimum file size to sync (MB)")
+    parser.add_argument("--min-size-mb", type=float, default=0.01, help="Minimum file size to sync (MB)")
     parser.add_argument("-v", "--verbose", action="store_true", help="Verbose output")
     args = parser.parse_args()
 
@@ -243,10 +280,8 @@ def main():
         logger.warning("No reachable nodes found")
         return
 
-    # Get local databases for comparison
-    local_data_dir = Path(__file__).parent.parent / "data" / "games"
-    local_dbs = get_local_databases(local_data_dir)
-    logger.info(f"Local databases: {len(local_dbs)}")
+    # One folder for each node, as files with the same name are different databases there
+    local_data_dir = Path(__file__).parent.parent / "data" / "games" / "synced"
 
     # Query remote databases
     synced = 0
@@ -257,32 +292,15 @@ def main():
         node.databases = get_remote_databases(node)
         logger.info(f"  Found {len(node.databases)} databases")
 
-        for db in node.databases:
-            name = db["name"]
-            size_mb = db["size_mb"]
-            remote_path = db["path"]
-
-            # Skip if too small
-            if size_mb < args.min_size_mb:
-                logger.debug(f"  Skipping {name} (too small: {size_mb:.1f}MB)")
-                continue
-
-            # Check if we have it locally (with same or larger size)
-            local_name = f"{node.name}_{name}" if name in local_dbs else name
-            local_path = local_data_dir / local_name
-
-            if local_path.exists() and local_path.stat().st_size >= db["size"]:
-                logger.debug(f"  Skipping {name} (already have it)")
-                skipped += 1
-                continue
-
-            # Sync the file
-            if sync_database(node, remote_path, str(local_path), dry_run=args.dry_run):
-                synced += 1
+        fetched, unchanged = sync_changed(
+            node, node.databases, local_data_dir / node.name, args.min_size_mb, args.dry_run
+        )
+        synced += fetched
+        skipped += unchanged
 
     logger.info(f"\n=== Sync Summary ===")
     logger.info(f"Synced: {synced} files")
-    logger.info(f"Skipped: {skipped} files (already local)")
+    logger.info(f"Skipped: {skipped} files (unchanged)")
 
 
 if __name__ == "__main__":

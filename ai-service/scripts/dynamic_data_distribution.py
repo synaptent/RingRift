@@ -45,6 +45,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import signal
 import sys
 import time
@@ -58,6 +59,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from app.utils.file_names import SAFE_FILE_NAME
+from app.utils.remote_database import quote_remote_path
 
 # Configuration from environment
 DATA_SOURCE_URL = os.getenv("DATA_SOURCE_URL", "http://100.107.168.125:8780")
@@ -344,6 +348,9 @@ class DataDistributionDaemon:
 
             for match in re.finditer(pattern, html):
                 filename = match.group(1)
+                if not SAFE_FILE_NAME.fullmatch(filename):  # It becomes part of commands on the nodes
+                    logger.warning(f"Skipping {filename!r} in {source_key}: its name isn't safe")
+                    continue
                 files.append({
                     "name": filename,
                     "url": url + filename,
@@ -375,8 +382,19 @@ class DataDistributionDaemon:
         if file_size_mb > LARGE_FILE_THRESHOLD_MB:
             return await self._download_large_file_rsync(node, file_info, stats)
 
+        folder, name, part, url = (
+            quote_remote_path(dest_path), *map(shlex.quote, (filename, f".{filename}.part", file_info["url"]))
+        )
+
+        def download(tool: str) -> str:
+            """Download beside the file and give the copy its name only if that is still free."""
+            return (
+                f"mkdir -p {folder} && cd {folder} && {{ [ -e {name} ] || {{ {tool} {part} {url} "
+                f"&& ln {part} {name}; status=$?; rm -f {part}; [ $status = 0 ]; }}; }}"
+            )
+
         # Standard wget for smaller files
-        cmd = f"mkdir -p {dest_path} && wget -q -O {dest_path}{filename} '{file_info['url']}'"
+        cmd = download("wget -q -O")
         timeout = min(600, max(120, int(file_size_mb * 3)))  # Scale timeout with size
         code, _, stderr = await self._run_ssh_command(node, cmd, timeout=timeout)
 
@@ -387,7 +405,7 @@ class DataDistributionDaemon:
 
         # Fallback 1: Try aria2 if available (supports resume, chunked downloads)
         logger.warning(f"  wget failed for {filename}, trying aria2...")
-        aria2_cmd = f"which aria2c && mkdir -p {dest_path} && aria2c -q -d {dest_path} -o {filename} '{file_info['url']}'"
+        aria2_cmd = "which aria2c && " + download("aria2c -q --allow-overwrite=true -o")
         code, _, stderr = await self._run_ssh_command(node, aria2_cmd, timeout=timeout * 2)
 
         if code == 0:
@@ -397,7 +415,7 @@ class DataDistributionDaemon:
 
         # Fallback 2: Try curl WITHOUT resume (HTTP server may not support byte ranges)
         logger.warning(f"  aria2 failed for {filename}, trying curl (no resume)...")
-        curl_cmd = f"mkdir -p {dest_path} && curl -sS -o {dest_path}{filename} '{file_info['url']}'"
+        curl_cmd = download("curl -sSf -o")
         code, _, stderr = await self._run_ssh_command(node, curl_cmd, timeout=timeout * 2)
 
         if code == 0:
@@ -442,7 +460,7 @@ class DataDistributionDaemon:
 
             # Rsync from mac-studio to target node
             rsync_cmd = [
-                "rsync", "-avz", "--progress",
+                "rsync", "-avz", "--progress", "--ignore-existing",
                 "--bwlimit=50m",  # 50 MB/s limit
                 f"{MAC_STUDIO_HOST}:{source_path}",
                 f"{node.ssh_target}:{dest_path}",

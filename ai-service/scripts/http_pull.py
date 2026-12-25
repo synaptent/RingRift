@@ -43,6 +43,7 @@ from urllib.parse import urljoin
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+from scripts.lib.transfer import RECEIVE_ERRORS, received_database
 
 logging.basicConfig(
     level=logging.INFO,
@@ -195,7 +196,21 @@ async def download_file_aiohttp(url: str, dest_path: Path, verify_sha256: Option
 
 
 def download_file(url: str, dest_path: Path, verify_sha256: Optional[str] = None) -> bool:
-    """Download file using best available method."""
+    """Download file using best available method. A database stays if the new one lacks games."""
+    if dest_path.name.endswith(".db") and dest_path.is_file():
+        try:
+            with received_database(dest_path) as copy:
+                if not _download(url, copy, verify_sha256):
+                    copy.unlink(missing_ok=True)  # It may be incomplete
+                    return False
+        except RECEIVE_ERRORS as e:
+            logger.error(f"Kept {dest_path}, as the download may not replace it: {e}")
+            return False
+        return True
+    return _download(url, dest_path, verify_sha256)
+
+
+def _download(url: str, dest_path: Path, verify_sha256: str | None = None) -> bool:
     if HAS_AIOHTTP:
         return asyncio.run(download_file_aiohttp(url, dest_path, verify_sha256))
     else:
