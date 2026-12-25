@@ -1433,7 +1433,7 @@ export class WebSocketServer {
       return false;
     this.startReconnectionWindow(gameId, player, this.io.to(gameId));
     const renewed = this.pendingReconnections.get(`${gameId}:${userId}`);
-    if (renewed) renewed.returning = returning;
+    if (renewed && returning) renewed.returning = returning;
     return true;
   }
 
