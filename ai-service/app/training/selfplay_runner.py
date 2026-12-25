@@ -39,8 +39,8 @@ from typing import TYPE_CHECKING, Any, Callable
 from ..db.write_lock import DatabaseWriteLock
 from ..errors import InvalidGameError, NetworkRequiredError
 from ..rules.core import host_move_cap
+from ..utils.program_version import program_version
 from .selfplay_config import SelfplayConfig, EngineMode, ENGINE_MODE_ALIASES, parse_selfplay_args
-from .elo_recording import record_selfplay_match, EloRecordResult
 from .search_policy import visit_policy
 
 if TYPE_CHECKING:
@@ -127,6 +127,7 @@ class SelfplayRunner(ABC):
         self._callbacks: list[Callable[[GameResult], None]] = []
         self._signal_received = False
         self._db = None  # Database connection for record_db
+        self._program_version = program_version()  # When the run starts, not when a game ends
 
         # Phase 3 Feedback Loop: Quality-based throttling (December 2025)
         self._quality_throttle_factor = 1.0  # 1.0 = full speed, 0.0 = paused
@@ -148,6 +149,9 @@ class SelfplayRunner(ABC):
         # PFSP opponent selection (December 2025)
         self._pfsp_enabled = False
         self._pfsp_selector = None
+        # Opponent networks that are loaded. Whatever loads one adds its name here, but only
+        # if that network also plays the other seats in every game of this run.
+        self._loaded_opponents: set[str] = set()
 
         # Temperature scheduler with exploration boost (December 2025)
         self._temperature_scheduler = None  # Initialized in setup()
@@ -1144,7 +1148,13 @@ class SelfplayRunner(ABC):
             bootstrap_pfsp_opponents()  # Pre-populate with existing canonical models
             self._pfsp_enabled = True
 
-            logger.info("[PFSP] Initialized opponent selector (enabled by default)")
+            if self._loaded_opponents:
+                logger.info("[PFSP] Initialized opponent selector (enabled by default)")
+            else:
+                logger.info(
+                    "[PFSP] No opponent network is loaded: games name none, "
+                    "and no result is counted against one"
+                )
 
         except ImportError as e:
             logger.debug(f"[PFSP] Module not available: {e}")
@@ -1234,7 +1244,9 @@ class SelfplayRunner(ABC):
         """Get PFSP context for a game: current model ID and selected opponent.
 
         Returns:
-            Tuple of (current_model_id, selected_opponent_id or None if PFSP disabled)
+            Tuple of (current_model_id, selected_opponent_id). The opponent is None if
+            PFSP is disabled or no opponent network is loaded: a game may only name, and
+            count a result against, a network that really plays in it.
         """
         config_key = f"{self.config.board_type}_{self.config.num_players}p"
 
@@ -1249,10 +1261,13 @@ class SelfplayRunner(ABC):
             return current_model, None
 
         # Get available opponents and select one
-        available = self._pfsp_selector.get_available_opponents(config_key)
+        available = [
+            opponent
+            for opponent in self._pfsp_selector.get_available_opponents(config_key)
+            if opponent in self._loaded_opponents
+        ]
         if not available:
-            # No opponents registered yet - use current model as opponent (self-play)
-            return current_model, current_model
+            return current_model, None
 
         opponent = self.get_pfsp_opponent(current_model, available)
         return current_model, opponent
@@ -1300,6 +1315,7 @@ class SelfplayRunner(ABC):
         if db_path is None:
             return
 
+        result.metadata = {**(result.metadata or {}), **self._program_version}
         try:
             # Acquire write lock to prevent sync during database write
             with DatabaseWriteLock(db_path):
@@ -1522,69 +1538,6 @@ class SelfplayRunner(ABC):
         except (AttributeError, RuntimeError, asyncio.TimeoutError, OSError) as e:
             logger.debug(f"[Ephemeral] Could not notify sync daemon: {e}")
 
-    def _record_match_elo(self, result: GameResult) -> EloRecordResult | None:
-        """Record match result to Elo tracking system.
-
-        Jan 14, 2026: CRITICAL FIX - This enables Elo tracking for selfplay games.
-        Previously, record_selfplay_match() was never called, so selfplay Elo
-        was not tracked, breaking the feedback loop that adjusts training based
-        on model strength.
-
-        Args:
-            result: Game result from run_game()
-
-        Returns:
-            EloRecordResult if successful, None if failed
-        """
-        try:
-            from ..ai.harness.harness_registry import HarnessType
-
-            # Map engine mode to harness type
-            engine_mode = self.config.engine_mode
-            if engine_mode == EngineMode.MIXED:
-                harness_type = HarnessType.MIXED
-            elif engine_mode == EngineMode.GUMBEL_MCTS:
-                harness_type = HarnessType.GUMBEL_MCTS
-            elif engine_mode == EngineMode.HEURISTIC:
-                harness_type = HarnessType.HEURISTIC
-            elif engine_mode == EngineMode.MCTS:
-                harness_type = HarnessType.MCTS
-            elif engine_mode == EngineMode.POLICY_ONLY:
-                harness_type = HarnessType.POLICY_ONLY
-            else:
-                # Default to GUMBEL_MCTS for other modes
-                harness_type = HarnessType.GUMBEL_MCTS
-
-            # Get model ID from config or use default
-            model_id = getattr(self.config, 'nn_model_id', None)
-            if not model_id:
-                # Use canonical model naming
-                model_id = f"canonical_{self.config.board_type}_{self.config.num_players}p"
-
-            # Record the match result
-            elo_result = record_selfplay_match(
-                model_id=model_id,
-                board_type=self.config.board_type,
-                num_players=self.config.num_players,
-                harness_type=harness_type,
-                # GameState.winner is 1-based; record_selfplay_match takes a 0-based index
-                winner_player=(result.winner - 1) if result.winner else None,
-                game_length=result.num_moves,
-                duration_sec=result.duration_ms / 1000.0,
-            )
-
-            if not elo_result.success:
-                logger.debug(f"[Elo] Failed to record match: {elo_result.error}")
-
-            return elo_result
-
-        except ImportError as e:
-            logger.debug(f"[Elo] Harness registry not available: {e}")
-            return None
-        except (ValueError, TypeError, AttributeError, RuntimeError) as e:
-            logger.debug(f"[Elo] Error recording match: {e}")
-            return None
-
     def _emit_orchestrator_event(self) -> None:
         """Emit SELFPLAY_COMPLETE event to trigger downstream pipeline stages.
 
@@ -1718,7 +1671,7 @@ class SelfplayRunner(ABC):
                     self.stats.record_game(result)
                     self._save_game_to_db(result)
                     self._emit_game_complete(result)
-                    self._record_match_elo(result)  # Jan 14, 2026: Track Elo for selfplay
+                    # No rating: a player's games against itself say nothing about its strength
 
                     # Progress logging
                     log_interval = getattr(self.config, 'log_interval', 10)

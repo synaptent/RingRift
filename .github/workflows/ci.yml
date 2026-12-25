@@ -625,6 +625,31 @@ jobs:
           timeout 30 sh -c 'until systemctl --user show-environment >/dev/null 2>&1; do sleep 1; done'
           python -m pytest tests/integration/test_small_trial.py -rA
 
+      # The same few games through every program between the player and the network. It takes
+      # about a minute, so it runs only when one of those programs changed.
+      - name: Follow a few games into a network
+        working-directory: ai-service
+        timeout-minutes: 5
+        env:
+          PYTHONPATH: .
+          RINGRIFT_FOLLOW_GAMES: '1'
+        run: |
+          if git diff --quiet HEAD^1 -- \
+            ../.github/workflows/ci.yml \
+            app/_game_engine_legacy.py app/ai app/board_manager.py app/db app/game_engine \
+            app/models app/rules app/training archive/deprecated_ai/_neural_net_legacy.py \
+            app/coordination/canonical_replay_check.py app/coordination/canonical_schema.py \
+            app/coordination/npz_validation.py app/coordination/pulled_databases.py \
+            app/utils/npz_publication.py app/utils/numpy_utils.py app/utils/victory_type.py \
+            scripts/consolidate_selfplay.py scripts/export_replay_dataset.py \
+            scripts/generate_gumbel_selfplay.py scripts/lib/cli.py scripts/run_whole_turn_selfplay.py \
+            tests/integration/test_games_to_network.py tests/integration/test_small_trial.py
+          then
+            echo "None of the programs on the way changed."
+            exit 0
+          fi
+          python -m pytest tests/integration/test_games_to_network.py -rA --durations=0
+
       - name: Run bounded Python core suite
         working-directory: ai-service
         env:

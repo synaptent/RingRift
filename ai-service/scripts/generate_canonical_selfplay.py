@@ -63,6 +63,8 @@ AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.coordination.canonical_replay_check import NO_LIMIT, ReplayRound
+from app.coordination.pulled_databases import merge_pulled
 from app.db.game_replay import GameReplayDB
 from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
@@ -441,6 +443,9 @@ def merge_distributed_dbs(
 
     When reset_db is True and dest_db exists, we archive the existing DB
     alongside it before merging, rather than deleting it silently.
+
+    Only games that pass the replay check get in. The return code is 1 if a source has a
+    game that isn't in *dest_db* in full, with the reasons under "problems".
     """
     if not source_dbs:
         return {"error": "no_source_dbs", "returncode": 1}
@@ -452,24 +457,20 @@ def merge_distributed_dbs(
         dest_db.replace(archived)
         archived_path = str(archived)
 
-    cmd = [
-        sys.executable,
-        "scripts/merge_game_dbs.py",
-        "--output",
-        str(dest_db),
-        "--on-conflict",
-        "skip",
-        "--dedupe-by-game-id",
-    ]
-    for src in source_dbs:
-        cmd += ["--db", str(src)]
-
-    proc = _run_cmd(cmd, cwd=AI_SERVICE_ROOT)
+    replay = ReplayRound(dest_db, NO_LIMIT)
+    merged = 0
+    problems: dict[str, str] = {}
+    for source in source_dbs:
+        count, problem = merge_pulled(source, dest_db, replay)
+        merged += count
+        if problem:
+            problems[str(source)] = problem
+            print(f"[generate_canonical_selfplay] Not everything of {source} was merged: {problem}", file=sys.stderr)
 
     return {
-        "returncode": proc.returncode,
-        "stdout": proc.stdout,
-        "stderr": proc.stderr,
+        "returncode": int(bool(problems)),
+        "games_merged": merged,
+        "problems": problems,
         "sources": [str(p) for p in source_dbs],
         "dest_db": str(dest_db),
         "archived_previous_db": archived_path,

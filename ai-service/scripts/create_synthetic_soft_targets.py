@@ -7,8 +7,14 @@ might look like.
 """
 
 import argparse
-import numpy as np
+import sys
 from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums  # noqa: E402
 
 
 def convert_hard_to_soft(
@@ -28,7 +34,9 @@ def convert_hard_to_soft(
         num_neighbors: Number of additional actions to add probability to
     """
     print(f"Loading {input_path}...")
-    data = np.load(input_path, allow_pickle=True)
+    with np.load(input_path, allow_pickle=True) as loaded:
+        data = {key: loaded[key] for key in loaded.files}
+    has_checksums = take_checksums(data, input_path)
 
     # Get policy data
     policy_indices = data["policy_indices"]
@@ -45,7 +53,7 @@ def convert_hard_to_soft(
     if avg_actions > 1.5:
         print(f"  Already soft (avg={avg_actions:.1f} actions/sample)")
         # Just copy
-        np.savez_compressed(output_path, **{k: data[k] for k in data.files})
+        np.savez_compressed(output_path, **(embed_checksums_in_save_kwargs(data) if has_checksums else data))
         return
 
     print(f"  Converting hard targets to soft (noise_alpha={noise_alpha})...")
@@ -114,7 +122,7 @@ def convert_hard_to_soft(
 
     # Save with same metadata but updated policies
     save_dict = {}
-    for key in data.files:
+    for key in data:
         if key == "policy_indices":
             save_dict[key] = padded_indices
         elif key == "policy_values":
@@ -124,6 +132,8 @@ def convert_hard_to_soft(
         else:
             save_dict[key] = data[key]
 
+    if has_checksums:
+        save_dict = embed_checksums_in_save_kwargs(save_dict)
     np.savez_compressed(output_path, **save_dict)
 
     # Stats

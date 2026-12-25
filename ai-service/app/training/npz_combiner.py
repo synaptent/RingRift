@@ -34,6 +34,7 @@ import logging
 import math
 import os
 import tempfile
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -41,6 +42,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums
 
 # Session 17.24: Default parallelism for NPZ loading
 NPZ_LOAD_PARALLELISM = 4
@@ -132,6 +135,7 @@ class LoadedNPZData:
     n_samples: int
     weight: float
     error: str | None = None
+    has_checksums: bool = False
 
 
 def _load_single_npz(
@@ -156,6 +160,7 @@ def _load_single_npz(
         with np.load(path, allow_pickle=True) as data:
             # Extract all arrays into memory
             arrays = {key: data[key].copy() for key in data.files}
+            has_checksums = take_checksums(arrays, path)
 
             # Get quality scores if available
             quality_scores = arrays.get("quality_score")
@@ -179,8 +184,9 @@ def _load_single_npz(
                 game_ids=game_ids,
                 n_samples=n_samples,
                 weight=weight,
+                has_checksums=has_checksums,
             )
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, zipfile.BadZipFile) as e:
         logger.warning(f"Failed to load {path}: {e}")
         return LoadedNPZData(
             path=path,
@@ -422,6 +428,7 @@ def combine_npz_files(
 
     # Extract metadata from all files
     metadata_list = []
+    left_out: dict[str, str] = {}  # Path of each source that can't be used, and why
     for path in input_paths:
         try:
             meta = extract_npz_metadata(Path(path))
@@ -431,13 +438,15 @@ def combine_npz_files(
                 f"(age: {meta.age_hours:.1f}h)" if meta.age_hours else
                 f"Found {meta.sample_count} samples in {meta.path.name}"
             )
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, zipfile.BadZipFile) as e:
             logger.warning(f"Failed to read {path}: {e}")
+            left_out[str(path)] = str(e)
 
     if not metadata_list:
         return CombineResult(
             success=False,
             error="No valid NPZ files found",
+            metadata={"sources_left_out": left_out},
         )
 
     # Validate compatibility
@@ -485,18 +494,24 @@ def combine_npz_files(
                 result = future.result()
                 if result.error is None:
                     loaded_data.append(result)
+                else:
+                    left_out[str(result.path)] = result.error
     else:
         # Single file or no parallelism - load directly
         for path, weight, need_ids in load_tasks:
             result = _load_single_npz(path, weight, need_ids)
             if result.error is None:
                 loaded_data.append(result)
+            else:
+                left_out[str(result.path)] = result.error
 
     if not loaded_data:
         return CombineResult(
             success=False,
-            error="Failed to load any NPZ files",
+            error="Failed to load any NPZ files: " + "; ".join(left_out.values()),
+            metadata={"sources_left_out": left_out},
         )
+    metadata_list = [meta for meta in metadata_list if str(meta.path) not in left_out]
 
     # Sort loaded files for deterministic deduplication.
     # When prefer_fresh_duplicates is enabled, process fresher files first so their
@@ -631,11 +646,15 @@ def combine_npz_files(
         "game_count": None,  # Unknown after combination
         "sample_count": total_samples,
         "source_files": [str(m.path) for m in metadata_list],
+        "sources_left_out": left_out,
         "combination_config": {
             "freshness_weight": config.freshness_weight,
             "min_quality_score": config.min_quality_score,
         },
     })
+
+    if any(item.has_checksums for item in loaded_data):
+        save_kwargs = embed_checksums_in_save_kwargs(save_kwargs)
 
     # Ensure output directory exists and write atomically via sibling temp .npz file
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -655,6 +674,7 @@ def combine_npz_files(
 
     logger.info(
         f"Combined {total_samples} samples from {len(metadata_list)} files → {output_path}"
+        + (f" ({len(left_out)} left out)" if left_out else "")
     )
 
     return CombineResult(
@@ -667,6 +687,7 @@ def combine_npz_files(
             "config_key": first_meta.config_key,
             "encoder_version": first_meta.encoder_version,
             "source_count": len(metadata_list),
+            "sources_left_out": left_out,
         },
     )
 
