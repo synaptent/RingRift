@@ -150,8 +150,6 @@ class GameDiscovery:
         ("data/selfplay/p2p_gpu/{board_type}_{num_players}p*/*/games.db", False),
         ("data/selfplay/p2p_gpu/*/{board_type}_{num_players}p/games.db", False),
         ("data/selfplay/p2p_gpu/*/{board_type}_{num_players}p*/games.db", False),
-        # The job manager's folder for hexagonal. Not hex8: the board is read from each database.
-        ("data/selfplay/p2p_gpu/hex_*p/*/games.db", True),
         # Gumbel MCTS selfplay
         ("data/selfplay/gumbel/{board_type}_{num_players}p/*/games.db", False),
         ("data/selfplay/gumbel/{board_type}_{num_players}/*/games.db", False),
