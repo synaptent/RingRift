@@ -866,10 +866,12 @@ class NNUESQLiteDataset(Dataset):
 
     def _extract_from_db(self, db_path: str) -> list[NNUESample]:
         """Extract samples from a single SQLite database."""
-        # Try cached features first (instant extraction)
-        cached_samples = self._extract_from_cached_features(db_path)
-        if cached_samples is not None:
-            return cached_samples
+        # Stored features are instant, but don't say which record of the game they were made from,
+        # so the replay check can't tell anything about them
+        if self.config.allow_unchecked_games:
+            cached_samples = self._extract_from_cached_features(db_path)
+            if cached_samples is not None:
+                return cached_samples
 
         # Fall back to playing the games again
         samples: list[NNUESample] = []

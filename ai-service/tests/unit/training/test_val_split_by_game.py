@@ -21,6 +21,7 @@ import torch
 
 from app.models import BoardType
 from app.training.data_pipeline import prepare_training_data_pipeline
+from app.training.replay_filter import REPLAY_FILTER_VERSION
 
 GAME_SLOT = 19  # globals column used to tag each row with its game number
 
@@ -51,6 +52,7 @@ def _write_npz(path, n_games: int = 40, seed: int = 0) -> np.ndarray:
         move_numbers=np.concatenate([np.arange(k) for k in lengths]).astype(np.int32),
         feature_version=np.array(2),
         history_length=np.array(3),
+        replay_filter_version=np.array(REPLAY_FILTER_VERSION),
     )
     return lengths
 

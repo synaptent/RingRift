@@ -130,6 +130,7 @@ class TestNNUEDatasetRegressions:
             min_game_length=1,
             sample_every_n_moves=1,
             require_canonical_schema=False,
+            allow_unchecked_games=True,  # It isn't a whole game
         )
 
         sqlite_ds = NNUESQLiteDataset(
