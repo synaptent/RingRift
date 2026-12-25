@@ -104,6 +104,7 @@ from app.config.unified_config import get_config
 # Import coordination bootstrap for event wiring (December 2025)
 # This is critical for feedback loops to function properly
 from app.coordination.coordination_bootstrap import bootstrap_coordination
+from app.coordination.event_queue_reading import hold_waiting_events, release_waiting_events
 from app.config.coordination_defaults import DataFreshnessDefaults
 from app.utils.sqlite_utils import connect_safe
 
@@ -1243,6 +1244,10 @@ class MasterLoopController:
             f"Profile: {self.daemon_profile}"
         )
 
+        # Until all receivers are ready (at the end of this start), nothing is handed out
+        if not self.dry_run and not self.skip_daemons:
+            hold_waiting_events("MasterLoop")
+
         # Bootstrap coordination system - wires event subscriptions for feedback loops
         # (December 2025: Critical for REGRESSION_DETECTED → rollback, PLATEAU_DETECTED → curriculum, etc.)
         try:
@@ -1335,6 +1340,10 @@ class MasterLoopController:
 
         # Initialize state from current data
         await self._initialize_state()
+
+        # Without its daemons this program lacks their receivers: their events stay in the queue
+        if not self.dry_run and not self.skip_daemons:
+            release_waiting_events("MasterLoop")
 
         logger.info("[MasterLoop] Started successfully")
 
