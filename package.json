@@ -155,7 +155,7 @@
   "author": "RingRift Team",
   "license": "MIT",
   "engines": {
-    "node": "^20.19.0 || ^22.12.0 || >=24.0.0",
+    "node": "^22.12.0 || >=24.0.0",
     "npm": ">=9.0.0"
   },
   "dependencies": {
@@ -169,7 +169,7 @@
     "@types/morgan": "^1.9.10",
     "axios": "^1.22.0",
     "bcryptjs": "^3.0.3",
-    "better-sqlite3": "~12.9.0",
+    "better-sqlite3": "^12.11.1",
     "clsx": "^2.1.1",
     "compression": "^1.8.2",
     "cors": "^2.8.6",
