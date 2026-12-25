@@ -774,7 +774,7 @@ class WorkQueueStorageMixin:
                     and item.created_at < pending_cutoff):
                     to_remove.append(work_id)
                     logger.warning(
-                        f"Removing stale PENDING item: {work_id} "
+                        f"Removing stale PENDING item: {work_id} ({item.work_type.value}) "
                         f"(age: {(now - item.created_at) / 3600:.1f}h)"
                     )
 
@@ -1235,6 +1235,7 @@ class WorkQueueStorageMixin:
 
             # Reset for retry
             item.status = WorkStatus.PENDING
+            item.last_try_ended_at = item.completed_at
             item.claimed_by = ""
             item.claimed_at = 0.0
             item.started_at = 0.0
