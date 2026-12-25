@@ -19,6 +19,7 @@ from app.training.rollback_manager import (
     RollbackManager,
     event_details,
 )
+from app.training.unified_orchestrator import UnifiedTrainingOrchestrator
 
 MODEL = "hex8_2p"
 
@@ -273,21 +274,96 @@ def test_a_later_event_about_the_restored_version_counts(registry, program):
     assert result["from_version"] == 2
 
 
-@pytest.mark.parametrize("triggered_by", ["manual", "auto_regression_approved"])
-def test_a_person_can_always_roll_back(registry, program, triggered_by):
-    assert program().rollback_model(MODEL, triggered_by=triggered_by)["success"]
+def test_a_person_can_always_roll_back(registry, program):
+    assert program().rollback_model(MODEL)["success"]
     assert _in_production(registry) == [2]
 
-    assert program().rollback_model(MODEL, to_version=1, triggered_by=triggered_by)["success"]
+    assert program().rollback_model(MODEL, to_version=1)["success"]
     assert _in_production(registry) == [1]
 
 
-def test_an_approved_rollback_is_carried_out(registry, program):
+# --- Rollbacks that wait for a person's approval ---
+
+
+def _propose_after_regression(handler, version=None):
+    handler.on_regression(
+        RegressionEvent(
+            model_id=MODEL,
+            severity=RegressionSeverity.SEVERE,
+            timestamp=time.time(),
+            current_elo=1400.0,
+            baseline_elo=1600.0,
+            elo_drop=200.0,
+            version=version,
+        )
+    )
+
+
+def _propose_after_elo_drop(handler):
+    handler._on_elo_significant_change(SimpleNamespace(payload={"model_id": MODEL, "elo_delta": -80.0}))
+
+
+@pytest.fixture(params=[_propose_after_regression, _propose_after_elo_drop])
+def propose(request):
+    return request.param
+
+
+def _approve_in_the_orchestrator(handler):
+    return UnifiedTrainingOrchestrator.approve_rollback(SimpleNamespace(_rollback_handler=handler), MODEL)
+
+
+@pytest.mark.parametrize(
+    "approve", [lambda handler: handler.approve_pending_rollback(MODEL), _approve_in_the_orchestrator]
+)
+def test_an_approved_rollback_is_carried_out(registry, program, propose, approve):
+    handler = AutoRollbackHandler(program())
+    propose(handler)
+    assert handler.get_pending_rollbacks()[MODEL]["version"] == 3
+    assert _in_production(registry) == [3]  # Nothing happens before the approval
+
+    assert approve(handler)["success"]
+    assert _in_production(registry) == [2]
+    assert handler.get_pending_rollbacks() == {}
+
+
+def test_an_approval_leaves_a_version_promoted_since(tmp_path, registry, program, propose, caplog):
+    handler = AutoRollbackHandler(program())
+    propose(handler)
+    new = _promote(registry, tmp_path, 1700.0)
+
+    result = handler.approve_pending_rollback(MODEL)
+
+    assert not result["success"]
+    assert "proposed for v3" in result["error"] and f"v{new} is in production" in result["error"]
+    assert result["error"] in caplog.text
+    assert _in_production(registry) == [new]
+    assert handler.get_pending_rollbacks() == {}
+
+
+def test_a_proposal_keeps_the_version_the_event_names(registry, program):
+    handler = AutoRollbackHandler(program())
+    _propose_after_regression(handler, version=2)
+
+    assert "proposed for v2" in handler.approve_pending_rollback(MODEL)["error"]
+    assert _in_production(registry) == [3]
+
+
+def test_an_approval_without_a_known_version_does_nothing(registry, program):
     handler = AutoRollbackHandler(program())
     handler._pending_rollbacks[MODEL] = {"reason": "made up"}
 
+    assert "unknown version" in handler.approve_pending_rollback(MODEL)["error"]
+    assert _in_production(registry) == [3]
+
+
+def test_a_proposal_for_an_older_version_makes_room(tmp_path, registry, program):
+    handler = AutoRollbackHandler(program())
+    _propose_after_elo_drop(handler)
+    new = _promote(registry, tmp_path, 1700.0)
+    _propose_after_elo_drop(handler)
+
+    assert handler.get_pending_rollbacks()[MODEL]["version"] == new
     assert handler.approve_pending_rollback(MODEL)["success"]
-    assert _in_production(registry) == [2]
 
 
 def test_failed_rollback_does_not_count(registry, program, monkeypatch):
