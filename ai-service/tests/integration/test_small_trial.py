@@ -339,14 +339,18 @@ def test_no_program_runs_without_the_watcher(trial):
     printed = trial.enter(
         trial.step(2),
         'mkdir -p "$A"',
+        'run 60 60 touch "$T/before"',
         "(sleep 3; systemctl --user stop rrtrial-watch.service) &",
         "SECONDS=0",
         f"run 60 60 {LOOP}",
         'echo "ended after $SECONDS"',
         trial.step(7),
+        'run 60 60 touch "$T/after"',
     )
     (seconds,) = [int(line.split()[-1]) for line in printed if line.startswith("ended after")]
     assert 1 < seconds < 30
+    assert "STEP 7 DONE" in printed
+    assert (trial.folder / "before").exists() and not (trial.folder / "after").exists()
 
 
 def test_the_trial_waits_until_the_computer_is_free(trial):
