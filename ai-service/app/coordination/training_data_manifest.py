@@ -54,6 +54,7 @@ try:
 except ImportError:
     NUMPY_AVAILABLE = False
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.coordination.event_utils import make_config_key
 
 # Dec 30, 2025: Centralized SSH configuration
@@ -223,8 +224,11 @@ class TrainingDataManifest:
         self.entries[entry.config_key].append(entry)
 
     def get_all_data(self, config_key: str) -> list[TrainingDataEntry]:
-        """Get all available data for a config, sorted by size (largest first)."""
-        entries = self.entries.get(config_key, [])
+        """Get all available data for a config, sorted by size (largest first).
+
+        A stored manifest can name S3 files from before RINGRIFT_S3_ENABLED was switched off.
+        """
+        entries = [e for e in self.entries.get(config_key, []) if e.source != DataSource.S3 or s3_enabled()]
         return sorted(entries, key=lambda e: e.size_bytes, reverse=True)
 
     def get_best_data(
@@ -358,6 +362,9 @@ class TrainingDataManifest:
 
         # S3 source - download using aws s3 cp
         if entry.source == DataSource.S3:
+            if not s3_enabled():
+                logger.warning(f"Not downloading {entry.path}, as {S3_SWITCH} is off")
+                return None
             try:
                 logger.info(f"Downloading from S3: {entry.path}")
                 cmd = ["aws", "s3", "cp", entry.path, str(local_path)]
@@ -603,6 +610,10 @@ class TrainingDataManifest:
 
     async def refresh_s3(self) -> int:
         """Refresh entries from S3 bucket."""
+        if not s3_enabled():
+            logger.debug(f"S3 isn't scanned, as {S3_SWITCH} is off")
+            return 0
+
         count = 0
 
         cmd = [

@@ -39,6 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.coordination.event_handler_utils import extract_config_key
 from app.coordination.event_utils import make_config_key
 from app.coordination.event_emission_helpers import safe_emit_event
@@ -295,6 +296,15 @@ async def sync_from_s3(
     """
     start_time = time.time()
     config_key = entry.config_key
+
+    if not s3_enabled():
+        return SyncResult(
+            config_key=config_key,
+            success=False,
+            source=DataSource.S3,
+            source_path=entry.path,
+            error=f"{S3_SWITCH} is off",
+        )
 
     try:
         # Ensure parent directory exists

@@ -234,6 +234,7 @@ def _open_db_with_retry(
     raise last_error
 
 from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.db import GameReplayDB
 from app.models import AIConfig, BoardState, BoardType, GameState, Move, Position
 from app.training.canonical_sources import enforce_canonical_sources
@@ -2211,6 +2212,10 @@ def _fetch_remote_databases(
     Returns:
         List of paths to fetched database files
     """
+    if include_s3 and not s3_enabled():
+        print(f"[REMOTE] Not fetching from S3, as {S3_SWITCH} is off")
+        include_s3 = False
+
     if not (include_remote or include_s3 or include_owc):
         return []
 
