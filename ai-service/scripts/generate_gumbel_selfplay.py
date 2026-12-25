@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import hashlib
 import json
 import logging
 import math
@@ -92,7 +91,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-_MODEL_SHA_CACHE: dict[str, str] = {}
 
 # All 12 board/player configurations
 ALL_CONFIGS = [
@@ -235,6 +233,8 @@ class GameResult:
     # How each of the moves was chosen: search, random, fallback or forced (no choice)
     move_origins: list[str] = field(default_factory=list)
     stopped: str | None = None  # Why the program ended the game before the rules did
+    model_path: str | None = None  # The network file that was really loaded
+    model_sha: str | None = None
 
 
 def parse_board_type(board_str: str) -> BoardType:
@@ -350,28 +350,6 @@ def serialize_move(
         move_data["policy_target"] = bool(policy_target)
 
     return move_data
-
-
-def _resolve_model_sha(model_ref: str) -> str:
-    model_path = str(model_ref or "").strip()
-    if not model_path:
-        return ""
-    cached = _MODEL_SHA_CACHE.get(model_path)
-    if cached is not None:
-        return cached
-
-    path = Path(model_path)
-    if not path.exists() or not path.is_file():
-        _MODEL_SHA_CACHE[model_path] = ""
-        return ""
-
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    sha = digest.hexdigest()
-    _MODEL_SHA_CACHE[model_path] = sha
-    return sha
 
 
 def _policy_entropy_bits(mcts_policy: dict[str, float]) -> float:
@@ -500,7 +478,7 @@ def generate_game(
                 logger.error(
                     f"Move timeout after {MOVE_TIMEOUT_SECONDS}s at move {move_count}"
                 )
-                stopped = "time_limit"
+                stopped = "search_time_limit"
                 break
 
             if selected_move is None:
@@ -641,6 +619,7 @@ def generate_game(
 
     duration_ms = (time.time() - start_time) * 1000
 
+    network = getattr(ai_players[1], "neural_net", None)  # All players are made with the same one
     return GameResult(
         game_id=game_id,
         board_type=config.board_type,
@@ -655,17 +634,20 @@ def generate_game(
         seed=game_seed,
         move_origins=move_origins,
         stopped=stopped,
+        model_path=getattr(network, "loaded_checkpoint_path", None),
+        model_sha=getattr(network, "loaded_checkpoint_sha256", None),
     )
 
 
 def _provenance(result: GameResult, config: GumbelSelfplayConfig | None) -> dict[str, Any]:
     """Who made the game and how. The same entries go to the game file and the database."""
-    model_ref = str(getattr(config, "nn_model_id", "") or "").strip()
     return {
         "source": "gumbel_selfplay",
         "engine_mode": "gumbel-mcts",
-        "model_ref": model_ref,
-        "model_sha": _resolve_model_sha(model_ref),
+        # model_ref is what was asked for, empty for the default. Another file may be loaded for it.
+        "model_ref": str(getattr(config, "nn_model_id", "") or "").strip(),
+        "model_path": result.model_path or "",
+        "model_sha": result.model_sha or "",
         "simulation_budget": int(getattr(config, "simulation_budget", 0) or 0),
         "seed": result.seed,
         "random_move_probability": EXPLORATION_NOISE_PROB,
@@ -825,12 +807,14 @@ def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
     ai_players = {}
     for player in range(1, config.num_players + 1):
         ai_players[player] = create_gumbel_ai(player, board_type_enum, config)
-        if getattr(ai_players[player], "neural_net", None) is None:
-            # With --allow-fresh-weights the search would go on with the hand-written score
-            # alone, and its games would still be stored as games of the network.
+        network = getattr(ai_players[player], "neural_net", None)
+        if getattr(network, "loaded_checkpoint_path", None) is None:
+            # With --allow-fresh-weights the search would go on with random weights, or with the
+            # hand-written score alone, and its games would be stored as games of the network.
             raise RuntimeError(
-                f"No network for player {player} (the reason is logged above). "
-                "No games are made without it."
+                f"No trained network for player {player} on {config.board_type} with "
+                f"{config.num_players} players (the reason is logged above). "
+                "No games are made without one, also with --allow-fresh-weights."
             )
     logger.info(f"Model loaded for {config.num_players} players, beginning game loop")
 
@@ -869,6 +853,11 @@ def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
                 save_game_to_db(result, db, config=config)
 
             results.append(result)
+
+            if result.stopped == "search_time_limit":
+                # That search still runs and would change the player during the next game
+                logger.error(f"Run ended after game {game_idx}, because a search didn't return")
+                break
 
             if (game_idx + 1) % 10 == 0:
                 logger.info(

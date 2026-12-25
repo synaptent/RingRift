@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import random
+import threading
 from collections import Counter
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ class PlayerByLot:
     """Stands in for GumbelMCTSAI. Reports two searched moves where there is a choice."""
 
     _last_root_value = 0.25
+    neural_net = SimpleNamespace(loaded_checkpoint_path="models/other.pth", loaded_checkpoint_sha256="abc")
 
     def reset_for_new_game(self, rng_seed: int) -> None:
         self.rng = random.Random(rng_seed)
@@ -66,6 +68,8 @@ def test_saved_game_passes_the_export_check(board, tmp_path, monkeypatch):
     metadata = json.loads(db.get_game_metadata(result.game_id)["metadata_json"])
     assert metadata["seed"] == result.seed
     assert (metadata["simulation_budget"], metadata["model_ref"]) == (64, "made-up")
+    # The file that was loaded, which can be another one than the one asked for
+    assert (metadata["model_path"], metadata["model_sha"]) == ("models/other.pth", "abc")
     assert metadata["stopped"] is None
     initial, moves = db.get_initial_state(result.game_id), db.get_moves(result.game_id)
     assert len(moves) == len(result.moves) == result.num_moves == len(metadata["move_origins"])
@@ -141,13 +145,37 @@ def test_an_illegal_choice_stops_the_game(monkeypatch):
     assert (result.moves, result.winner, result.stopped) == ([], None, "illegal_choice")
 
 
-def test_no_games_without_the_network(tmp_path, monkeypatch):
-    monkeypatch.setattr(program, "create_gumbel_ai", lambda *_: SimpleNamespace(neural_net=None))
+@pytest.mark.parametrize("network", [
+    None,
+    SimpleNamespace(loaded_checkpoint_path=None, loaded_checkpoint_sha256=None),  # Random weights
+])
+def test_no_games_without_a_trained_network(network, tmp_path, monkeypatch):
+    monkeypatch.setattr(program, "create_gumbel_ai", lambda *_: SimpleNamespace(neural_net=network))
     output = tmp_path / "games.jsonl"
     config = program.GumbelSelfplayConfig(num_games=1, output_path=str(output), allow_fresh_weights=True)
-    with pytest.raises(RuntimeError, match="No network"):
+    with pytest.raises(RuntimeError, match="No trained network"):
         program.run_selfplay(config)
     assert not output.exists()
+
+
+def test_the_run_ends_when_a_search_does_not_return(tmp_path, monkeypatch):
+    """The search goes on in its thread and would change the player during the next game."""
+    release = threading.Event()
+
+    def never_returns(self, state):
+        release.wait(60)
+
+    monkeypatch.setattr(PlayerByLot, "select_move", never_returns)
+    monkeypatch.setattr(program, "create_gumbel_ai", lambda *_: PlayerByLot())
+    monkeypatch.setattr(program, "_emit_gumbel_selfplay_complete", lambda **_: None)
+    monkeypatch.setattr(program, "EXPLORATION_NOISE_PROB", 0.0)
+    monkeypatch.setattr(program, "MOVE_TIMEOUT_SECONDS", 0.1)
+    config = program.GumbelSelfplayConfig(num_games=3, output_path=str(tmp_path / "games.jsonl"))
+    try:
+        results = program.run_selfplay(config)
+    finally:
+        release.set()
+    assert [(result.stopped, result.winner) for result in results] == [("search_time_limit", None)]
 
 
 def test_every_move_says_how_it_was_chosen(monkeypatch):
