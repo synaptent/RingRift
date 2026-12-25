@@ -442,7 +442,7 @@ def test_files_of_one_name_in_two_folders_do_not_stop_each_other(daemon, tmp_pat
     remote[own_folder] = {"own": 8, "later": 8}
     pull()
     assert _move_counts(canonical) == {"own": 8, "later": 8}
-    assert _all_files(node_dir) == {f"sent/{name}"}
+    assert _all_files(node_dir) == {name, f"sent/{name}"}  # The earlier copy stays until it is replaced
 
     # The other game is finished in the kept copy, but the node is gone
     (node_dir / "sent" / name).unlink()
@@ -450,7 +450,7 @@ def test_files_of_one_name_in_two_folders_do_not_stop_each_other(daemon, tmp_pat
     with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
         assert asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path)) == 1
     assert _move_counts(canonical) == {"own": 8, "later": 8, "sent": 8}
-    assert _all_files(node_dir) == set()
+    assert _all_files(node_dir) == {name}
 
 
 def test_copy_of_a_sender_is_merged_later_even_if_the_node_is_gone(daemon, tmp_path, games, make_db):
