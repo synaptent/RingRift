@@ -1241,6 +1241,14 @@ class MasterLoopController:
             f"Profile: {self.daemon_profile}"
         )
 
+        # Until all receivers are ready (at the end of this start), nothing is handed out
+        if not self.dry_run and not self.skip_daemons:
+            try:
+                from app.coordination.event_router import get_router
+                get_router().hold_events()
+            except (ImportError, RuntimeError) as e:
+                logger.warning(f"[MasterLoop] Could not hold the events that wait in the queue: {e}")
+
         # Bootstrap coordination system - wires event subscriptions for feedback loops
         # (December 2025: Critical for REGRESSION_DETECTED → rollback, PLATEAU_DETECTED → curriculum, etc.)
         try:
