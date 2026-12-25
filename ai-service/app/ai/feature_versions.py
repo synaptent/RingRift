@@ -80,9 +80,37 @@ def weights_feature_version(weights: Any) -> int | None:
 
 
 def load_network_weights(network: Any, weights: Any, **options: Any) -> Any:
-    """``network.load_state_dict`` for programs that play or rate a network: it takes over the version."""
+    """``network.load_state_dict`` for programs that play or rate a network.
+
+    It takes over the version, and sets weights that are too small to matter to zero.
+    """
     follow_weights_feature_version(network, weights)
-    return network.load_state_dict(weights, **options)
+    result = network.load_state_dict(weights, **options)
+    zero_subnormal_weights(network)
+    return result
+
+
+def zero_subnormal_weights(network: Any) -> int:
+    """Set weights smaller than the smallest normal number (1.2e-38 for float32) to zero. Returns how many.
+
+    Weight decay leaves such numbers behind in channels that a network no longer uses. They
+    don't change a move, but many processors compute with them many times slower: with 4 million
+    of them, the network for 3 players on the large hex board needed seconds for one position.
+    Only the network in memory changes, never the file.
+    """
+    import torch
+
+    count = 0
+    with torch.no_grad():
+        for weight in network.state_dict().values():
+            if not isinstance(weight, torch.Tensor) or not weight.is_floating_point():
+                continue
+            tiny = (weight != 0) & (weight.abs() < torch.finfo(weight.dtype).tiny)
+            found = int(tiny.sum())
+            if found:
+                weight.masked_fill_(tiny, 0.0)
+                count += found
+    return count
 
 
 def follow_weights_feature_version(network: Any, weights: Any) -> None:
