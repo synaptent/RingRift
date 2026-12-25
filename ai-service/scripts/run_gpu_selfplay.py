@@ -96,6 +96,7 @@ from app.training.temperature_scheduling import (
     LinearDecaySchedule,
     create_scheduler,
 )
+from app.utils.program_version import program_version
 from app.utils.ramdrive import RamdriveSyncer, get_config_from_args, get_games_directory
 
 # Curriculum feedback for adaptive training weights
@@ -642,6 +643,7 @@ class GPUSelfPlayGenerator:
         seed: int | None = None,
     ):
         self.seed = fresh_seed() if seed is None else seed
+        self._program_version = program_version()  # When the run starts, not when a game ends
         self._batches_seeded = 0  # Counts on if generate_games() is called again
         self.board_size = board_size
         self.num_players = num_players
@@ -1162,6 +1164,7 @@ class GPUSelfPlayGenerator:
                         "canonical_format": self.canonical_export,
                         # === Training metadata ===
                         "metadata": {
+                            **self._program_version,
                             "persona": self._current_batch_persona,
                             "persona_pool": list(self.persona_pool) if self.persona_pool else None,
                         },
@@ -1458,6 +1461,7 @@ def run_quality_tier_selfplay(
     engine = GameEngine()
 
     # Output files
+    version = program_version()
     run_id = new_run_id()
     games_file = os.path.join(output_dir, f"games_{quality_tier}_{board_type}_{num_players}p_{run_id}.jsonl")
     stats = {
@@ -1572,6 +1576,7 @@ def run_quality_tier_selfplay(
                 }
                 for m in moves_made
             ],
+            "metadata": dict(version),
         }
         game_records.append(record)
 

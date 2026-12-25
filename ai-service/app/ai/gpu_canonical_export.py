@@ -396,6 +396,8 @@ def export_game_to_canonical_dict(
     import secrets
     from datetime import datetime
 
+    from app.utils.program_version import program_version
+
     # Get canonical moves
     moves = convert_gpu_history_to_canonical(state, game_idx, board_type)
 
@@ -437,6 +439,7 @@ def export_game_to_canonical_dict(
         "timestamp": now_iso,
         "created_at": now_iso,
         "source": "gpu_canonical_export.py",
+        "metadata": program_version(),
     }
 
     return game_dict

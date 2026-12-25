@@ -125,3 +125,24 @@ def test_a_quality_tier_run_keeps_the_games_of_the_one_before(tmp_path):
     files = list(tmp_path.glob("games_maxn_square8_2p_*.jsonl"))
     assert len(files) == 2
     assert len({game["game_id"] for game in _games(files)}) == 2
+
+
+def test_a_game_keeps_the_versions_that_made_it(tmp_path, monkeypatch):
+    """Not the versions of the program that imports it, which may be newer."""
+    made_by = {"git_commit": "a" * 40, "rules_version": "1.0 (2026-01-01)"}
+    monkeypatch.setattr(script, "program_version", lambda: dict(made_by))
+    _run(tmp_path, seed=1)
+    (file,) = tmp_path.glob("*.jsonl")
+    new, old = _games([file])
+    assert made_by.items() <= new["metadata"].items()
+
+    del old["metadata"]  # As in files from before the versions were stored
+    database = GameReplayDB(str(tmp_path / "games.db"))
+    for game, expected in ((new, made_by), (old, dict.fromkeys(made_by, "unknown"))):
+        assert importer.import_game(database, game, file.stem)
+        stored = database.get_game_metadata(f"gpu_square8_{game['game_id']}")
+        assert expected.items() <= json.loads(stored["metadata_json"]).items()
+
+    script.run_quality_tier_selfplay("square8", 2, 1, str(tmp_path), "maxn", max_moves=1)
+    (game,) = _games(tmp_path.glob("games_maxn_*.jsonl"))
+    assert game["metadata"] == made_by
