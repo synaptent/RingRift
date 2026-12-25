@@ -30,12 +30,14 @@ def read_training_file_kind(path: Path) -> TrainingFileKind:
 
     Raises:
         ValueError: The file doesn't name one of them, mixes games with different numbers of
-            players, can't be read, or the training would refuse it. The text says which.
+            players, can't be read, may hold games that didn't pass the replay check, or the
+            training would refuse it for another reason. The text says which.
     """
     import numpy as np
 
     from app.models import BoardType
     from app.training.board_encoding_contract import get_expected_channels
+    from app.training.checked_games import file_problem
     from app.training.training_exclusions import TrainingExclusion, check_training_input
 
     try:
@@ -51,6 +53,8 @@ def read_training_file_kind(path: Path) -> TrainingFileKind:
         raise
     except (OSError, ValueError, TypeError, EOFError, KeyError, zipfile.BadZipFile, zlib.error) as e:
         raise ValueError(f"it can't be read ({e})") from e
+    if problem := file_problem(path):
+        raise ValueError(problem)
 
     for name, values in named.items():
         if len(values) != 1:

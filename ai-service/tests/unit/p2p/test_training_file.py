@@ -14,7 +14,9 @@ import numpy as np
 import pytest
 
 from app.training import training_exclusions
+from app.training.checked_games import VERSION
 from app.training.config import TrainConfig
+from app.training.replay_filter import REPLAY_FILTER_VERSION
 from scripts import run_nn_training_baseline
 from scripts.p2p import training_file
 from scripts.p2p.loops.data_loops import DataManagementConfig, DataManagementLoop
@@ -26,6 +28,7 @@ SQUARE8 = TrainingFileKind("square8", 2, "v3")
 def _write(path: Path, *, leave_out: str = "", padding: int = 0, **changes) -> Path:
     named = {
         "board_type": "square8", "num_players": [2, 2], "feature_version": 2, "in_channels": 56,
+        VERSION: REPLAY_FILTER_VERSION,
         "policy_indices": np.array([[1], [1, 2]], dtype=object),  # The real files hold such entries too
         "padding": np.zeros(padding, np.uint8), **changes,
     }
@@ -62,6 +65,8 @@ def test_a_file_trains_what_it_names(tmp_path, named, kind):
         ({"in_channels": 64}, "64 channels, which fits no network for square8"),
         ({"policy_encoding": "legacy_max_n"}, "legacy_max_n"),
         ({"analysis_only": True}, "Analysis-only"),
+        ({"leave_out": VERSION}, "doesn't say that its games passed the replay check"),
+        ({VERSION: REPLAY_FILTER_VERSION - 1}, "passed version .* of the replay check"),
     ],
 )
 def test_other_files_are_refused_with_the_reason(tmp_path, named, reason):
@@ -131,6 +136,7 @@ async def test_files_of_one_kind_count_together(tmp_path, loop):
 async def test_a_file_that_the_training_refuses_does_not_block_a_smaller_one(tmp_path, loop):
     _write(tmp_path / "old_moves.npz", padding=300_000, policy_encoding="legacy_max_n")
     _write(tmp_path / "analysis.npz", padding=300_000, analysis_only=True)
+    _write(tmp_path / "unchecked.npz", padding=300_000, leave_out=VERSION)
     usable = _write(tmp_path / "usable.npz", padding=120_000)
     await loop._check_and_trigger_training(tmp_path)
     loop._start_training.assert_awaited_once_with(usable, SQUARE8)
