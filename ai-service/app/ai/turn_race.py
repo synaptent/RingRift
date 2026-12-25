@@ -99,11 +99,13 @@ class TurnRaceAI(BaseAI):
         if not moves:
             return None
         check_search_cancelled()
-        swap = self.maybe_select_swap_move(game_state, moves)
-        if swap is not None:
-            return swap
         try:
-            return self._planned(game_state, moves)
+            encoded = _encode(game_state)
+            if fts.get_core() is None:
+                raise fts.Unsupported
+            # Only now: where the search does not cover the game, a swap is another player's choice too.
+            swap = self.maybe_select_swap_move(game_state, moves)
+            return self._planned(game_state, moves, encoded) if swap is None else swap
         except fts.Unsupported:
             self.plan = []
             return None
@@ -113,8 +115,7 @@ class TurnRaceAI(BaseAI):
         value = static_value(game_state, self.player_number, self.weights)
         return 0.0 if value is None else value
 
-    def _planned(self, state: GameState, moves: list[Move]) -> Move:
-        encoded = _encode(state)
+    def _planned(self, state: GameState, moves: list[Move], encoded: fts.RtState) -> Move:
         here = (state.id, state.board.type, position(encoded))
         while self.plan:
             before, key = self.plan.pop(0)

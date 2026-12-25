@@ -10,6 +10,7 @@ from app.ai import fast_turn_search as fts
 from app.ai.native import build
 from app.ai.turn_clock import TurnClock
 from app.ai.turn_race import TurnRaceAI
+from app.ai.turn_tactics import _moves_for
 from app.config.ladder_config import get_ladder_tier_config, list_ladder_tiers
 from app.game_engine import GameEngine
 from app.models import AIType, BoardType, GamePhase, GameStatus, Move
@@ -33,6 +34,14 @@ def core(built, monkeypatch):
     return built
 
 
+def as_the_site_sends(body):
+    """The site sends no last-player counts, and of a chain capture only where it stands."""
+    chain = body.pop("chainCaptureState")
+    if chain:
+        body["chainCapturePosition"] = chain["currentPosition"]
+    return {k: v for k, v in body.items() if not k.startswith("lps") or k == "lpsRoundsRequired"}
+
+
 @pytest.fixture
 def service(monkeypatch):
     """Level 10 played by the whole-turn player; its own method is the heuristic, which needs no network."""
@@ -44,15 +53,16 @@ def service(monkeypatch):
     client = TestClient(main.app)
 
     def ask(state, **extra):
+        body = state.model_dump(mode="json", by_alias=True)
         reply = client.post("/ai/move", json={
-            "game_state": state.model_dump(mode="json", by_alias=True),
+            "game_state": as_the_site_sends(body) if ask.like_the_site else body,
             "player_number": state.current_player, "difficulty": 10, "seed": 5, **extra,
         })
         assert reply.status_code == 200, reply.text
         assert reply.json()["fallback_reason"] is None
         return reply.json()
 
-    ask.changes = changes
+    ask.changes, ask.like_the_site = changes, False
     return ask
 
 
@@ -89,8 +99,10 @@ def test_a_level_without_it_never_builds_the_player(core, service, monkeypatch):
     assert service(start(BoardType.SQUARE8))["ai_type"] == "heuristic"
 
 
+@pytest.mark.parametrize("like_the_site", [False, True])
 @pytest.mark.parametrize("board", BOARDS)
-def test_it_searches_once_a_turn(service, searches, board):
+def test_it_searches_once_a_turn(service, searches, board, like_the_site):
+    service.like_the_site = like_the_site
     state, turns, steps, last = start(board), 0, 0, None
     while state.game_status == GameStatus.ACTIVE and turns < 14:
         if state.current_player != last:
@@ -156,6 +168,32 @@ def test_games_it_does_not_cover_are_played_as_before(core, service, board, play
     assert same(service(state), own_move(service, state))
 
 
+def offered_swap(board):
+    """Player 2 may take over a strong first turn of player 1."""
+    state = start(board)
+    state.rules_options = {"swapRuleEnabled": True}
+    middle = state.board.size // 2
+    while state.current_player == 1:
+        moves = _moves_for(state)
+        state = GameEngine.apply_move(state, next((m for m in moves if m.to and (m.to.x, m.to.y) == (middle, middle)), moves[0]))
+    return state
+
+
+@pytest.mark.parametrize("board, on", [(BoardType.SQUARE8, False), (BoardType.SQUARE19, True)])
+def test_a_swap_in_a_game_it_does_not_cover_is_answered_by_the_level(core, service, monkeypatch, board, on):
+    state = offered_swap(board)
+    own = own_move(service, state)
+    assert (own["ai_type"], own["move"]["type"]) == ("heuristic", "swap_sides")
+    if not on:
+        monkeypatch.setattr(fts, "_core", None)
+    assert same(service(state), own)
+
+
+def test_it_answers_a_swap_in_a_game_it_covers(core, service):
+    reply = service(offered_swap(BoardType.SQUARE8))
+    assert (reply["ai_type"], reply["move"]["type"]) == ("whole_turn", "swap_sides")
+
+
 @pytest.mark.parametrize("fault", ["raises", "no move", "illegal move"])
 def test_a_fault_leaves_the_move_to_the_level(core, service, monkeypatch, fault):
     state = start(BoardType.SQUARE8)
@@ -192,6 +230,7 @@ def test_a_request_that_names_a_method_gets_it(core, service):
 
 def test_a_finished_game_has_no_turn_to_limit():
     state = start(BoardType.SQUARE8)
+    state = GameEngine.apply_move(state, GameEngine.get_valid_moves(state, 1)[0])  # so that there is a turn
     state.current_phase = GamePhase.GAME_OVER
     assert TurnClock().allowance(state, 1, 8000, 1.5) == 8000
     assert get_ladder_tier_config(5, BoardType.SQUARE8, 2).turn_limit == 1.5
