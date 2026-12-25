@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -133,6 +135,23 @@ def test_a_game_that_cannot_be_stored_counts_and_leaves_nothing(tmp_path, monkey
     assert rows(tmp_path / "games.db") == [0, 0]
     assert [m for m in caplog.messages if "isn't stored" in m] == [
         f"[gauntlet] The result counts, but the game isn't stored: {type(error).__name__}: {error}"] * 2
+
+
+def test_games_that_start_together_find_all_tables(tmp_path, monkeypatch):
+    main, together, is_new = threading.current_thread(), threading.Barrier(2, timeout=60), []
+    create_tables = GameReplayDB._init_schema
+
+    def slowly(self):
+        if threading.current_thread() is not main:
+            together.wait()  # Both games open the database at the same moment
+        is_new.append(not self._db_path.exists())
+        time.sleep(0.2)
+        create_tables(self)
+
+    monkeypatch.setattr(GameReplayDB, "_init_schema", slowly)
+    rate(tmp_path / "games.db", 2, parallel_games=2, model_path="models/my_network.pth")
+    assert is_new == [True, False, False]
+    assert len(seats(tmp_path / "games.db")) == 2
 
 
 def test_an_unfinished_game_that_cannot_be_removed_is_reported(tmp_path, monkeypatch, caplog):

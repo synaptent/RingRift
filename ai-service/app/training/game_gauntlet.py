@@ -1486,6 +1486,19 @@ def _who_sat_where(player_ais: dict[int, Any], names: dict[int, str], stood_in: 
     return seats
 
 
+def _create_games_database(settings: Any | None) -> None:
+    """Create the database with all its tables, before games that start together open it.
+
+    Otherwise a game could find only some of the tables while another one still creates them.
+    """
+    with contextlib.suppress(Exception):  # Each game that can't be stored says so itself
+        from app.db.game_replay import GameReplayDB
+        from app.db.unified_recording import is_recording_enabled
+
+        if settings is not None and is_recording_enabled():
+            GameReplayDB(settings.get_db_path()).close()
+
+
 class _StoredGame:
     """Stores a rating game move by move, if there are settings for that.
 
@@ -2479,6 +2492,8 @@ def run_baseline_gauntlet(
                 f"[gauntlet] Using confidence-weighted games: {effective_games_per_opponent} "
                 f"(base: {games_per_opponent})"
             )
+
+    _create_games_database(recording_config)
 
     if parallel_opponents and len(opponents) > 1:
         # Parallel evaluation using ThreadPoolExecutor
