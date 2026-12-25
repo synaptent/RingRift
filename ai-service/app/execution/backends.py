@@ -53,8 +53,12 @@ from app.execution.executor import (
     LocalExecutor,
 )
 from app.config.cluster_auth import cluster_auth_headers
+from app.utils.file_names import PULLED_FOLDER, SAFE_FILE_NAME
 
 logger = logging.getLogger(__name__)
+
+# rsync gives up if nothing arrives for this long
+DATABASE_COPY_IDLE_SECONDS = 60
 
 
 class BackendType(str, Enum):
@@ -422,6 +426,7 @@ class SSHBackend(OrchestratorBackend):
     def __init__(self, hosts_config_path: str | None = None):
         self.pool = ExecutorPool()
         self._hosts: dict[str, dict] = {}
+        self._database_copies = None  # Remembers what is unchanged, see sync_data
         self._load_hosts(hosts_config_path)
 
     def _load_hosts(self, config_path: str | None) -> None:
@@ -902,9 +907,25 @@ class SSHBackend(OrchestratorBackend):
         source_workers: list[str] | None = None,
         target_path: str | None = None,
     ) -> dict[str, int]:
-        """Sync data from workers via rsync."""
+        """Copy the databases of the workers, each worker's into a folder of its own.
+
+        All workers use the same database names, so a copy never goes directly into target_path
+        or data/games. By default it goes where sync_pull_mixin merges the games of a worker into
+        canonical. If a newer copy lacks games of the earlier one, both stay.
+
+        Returns:
+            How many databases came from each worker. Unchanged ones aren't copied again.
+        """
+        # Here, as most users of this module don't need the coordination package
+        from app.config.coordination_defaults import build_ssh_options
+        from app.coordination.backup_databases import DatabaseBackups
+
         if target_path is None:
-            target_path = str(Path(__file__).parent.parent.parent / "data" / "games")
+            target = Path(__file__).resolve().parent.parent.parent / "data" / "games" / PULLED_FOLDER
+        else:
+            target = Path(target_path)
+        if self._database_copies is None:
+            self._database_copies = DatabaseBackups()
 
         workers = await self.get_available_workers()
         if source_workers:
@@ -912,29 +933,26 @@ class SSHBackend(OrchestratorBackend):
 
         results = {}
         for worker in workers:
+            results[worker.name] = 0
             if not worker.available:
-                results[worker.name] = 0
+                continue
+            if not SAFE_FILE_NAME.fullmatch(worker.name):
+                logger.warning(f"Not copying from worker with unsafe name: {worker.name!r}")
                 continue
 
             host_data = self._hosts.get(worker.name, {})
-            ssh_target = f"{host_data.get('ssh_user', 'ubuntu')}@{host_data.get('ssh_host')}"
+            ssh_host = host_data.get("ssh_host") or host_data.get("tailscale_ip")
             ringrift_path = host_data.get("ringrift_path", "~/ringrift/ai-service")
-
-            # Count files before
-            cmd = f"ls {target_path}/*.db 2>/dev/null | wc -l"
-            before = await self.pool._local.run(cmd, timeout=10)
-            before_count = int(before.stdout.strip()) if before.success else 0
-
-            # Sync
-            cmd = f"rsync -avz {ssh_target}:{ringrift_path}/data/games/*.db {target_path}/"
-            await self.pool._local.run(cmd, timeout=600)
-
-            # Count after
-            cmd = f"ls {target_path}/*.db 2>/dev/null | wc -l"
-            after = await self.pool._local.run(cmd, timeout=10)
-            after_count = int(after.stdout.strip()) if after.success else 0
-
-            results[worker.name] = after_count - before_count
+            results[worker.name], failed = await self._database_copies.pull(
+                f"{host_data.get('ssh_user', 'ubuntu')}@{ssh_host}",
+                f"{ringrift_path}/data/games",
+                target / worker.name,
+                build_ssh_options(key_path=host_data.get("ssh_key"), port=host_data.get("ssh_port")),
+                bandwidth_kbps=0,
+                timeout=DATABASE_COPY_IDLE_SECONDS,
+            )
+            if failed:
+                logger.warning(f"{failed} copies from {worker.name} failed, see the errors above")
 
         return results
 

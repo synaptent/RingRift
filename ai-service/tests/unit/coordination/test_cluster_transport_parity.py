@@ -296,7 +296,7 @@ async def test_corruption_tracking_records_returned_transport_failure_errors(
             return_value=TransportResult(success=True, bytes_transferred=10),
         ),
     ):
-        res = await transport.transfer_file(tmp_path / "f.db", "data/f.db", node, direction="push")
+        res = await transport.transfer_file(tmp_path / "f.npz", "data/f.npz", node, direction="push")
 
     assert res.success is True
     assert len(recorded) == 1
