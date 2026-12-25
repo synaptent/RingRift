@@ -134,6 +134,13 @@ def test_validation_holds_out_whole_games(tmp_path, use_streaming):
 
 
 @pytest.mark.parametrize("use_streaming", [False, True])
+def test_the_number_of_games_is_not_the_number_of_files(tmp_path, use_streaming):
+    path = tmp_path / "sq8.npz"
+    _write_npz(path, n_games=40)
+    assert _pipeline(path, use_streaming=use_streaming, config=_config()).num_games == 40
+
+
+@pytest.mark.parametrize("use_streaming", [False, True])
 def test_value_weights_give_each_game_equal_total_weight(tmp_path, use_streaming):
     path = tmp_path / "sq8.npz"
     lengths = _write_npz(path)

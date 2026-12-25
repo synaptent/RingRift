@@ -1888,6 +1888,38 @@ def get_sample_count(data_path: str) -> int:
     raise ValueError(f"Unsupported file format: {ext}")
 
 
+def get_game_count(data_paths: list[str]) -> int | None:
+    """
+    Get the number of different games in data files.
+
+    A game that is in several files counts once.
+
+    Args:
+        data_paths: Paths to .npz or .hdf5 data files
+
+    Returns:
+        Number of games, or None if a file with samples doesn't say which game each one is from
+    """
+    from app.training.game_split import load_game_ids
+
+    games: set[str] = set()
+    for path in data_paths:
+        if os.path.splitext(path)[1].lower() in ('.h5', '.hdf5'):
+            with _load_h5py().File(path, 'r') as f:
+                ids = f['game_ids'].asstr()[()] if 'game_ids' in f else None
+        else:
+            ids = load_game_ids(path)
+        if ids is None or len(ids) != get_sample_count(path):
+            logger.info("The number of games is unknown: %s doesn't name the game of each sample", path)
+            return None
+        names = {str(game_id) for game_id in np.unique(ids)}
+        if '' in names:
+            logger.info("The number of games is unknown: %s has samples without the name of their game", path)
+            return None
+        games |= names
+    return len(games)
+
+
 def merge_data_files(
     input_paths: list[str],
     output_path: str,

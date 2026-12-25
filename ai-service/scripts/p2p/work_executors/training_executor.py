@@ -1217,18 +1217,20 @@ async def execute_training_work(
             # train.py prints at completion. Fallback to regex for older versions.
             final_loss = 0.0
             training_samples = 0
-            training_games = 0
+            training_games: int | None = 0
 
             # First try: structured summary line (reliable)
             for line in reversed(output.splitlines()):
                 if line.startswith("TRAINING_SUMMARY:"):
                     summary_match = re.search(
-                        r'loss=([0-9.]+)\s+samples=(\d+)\s+games=(\d+)', line
+                        r'loss=([0-9.]+)\s+samples=(\d+)\s+games=(\d+|unknown)', line
                     )
                     if summary_match:
                         final_loss = float(summary_match.group(1))
                         training_samples = int(summary_match.group(2))
-                        training_games = int(summary_match.group(3))
+                        # None: the training files don't name their games. That isn't estimated below.
+                        games = summary_match.group(3)
+                        training_games = None if games == "unknown" else int(games)
                     break
 
             # Fallback: regex search (for older train.py versions)

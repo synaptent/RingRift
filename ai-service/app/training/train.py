@@ -1009,7 +1009,7 @@ def train_model(
     value_only_training = pipeline_context.value_only_training
     value_weights_in_batch = bool(getattr(pipeline_context, "value_weights_in_batch", False))
     prepared_total_samples = pipeline_context.total_samples
-    prepared_num_data_files = pipeline_context.num_data_files
+    _num_games = pipeline_context.num_games  # None: a training file doesn't name its games
 
     # Phase 6: Validate training compatibility before starting
     if full_dataset is not None and (not distributed or is_main_process()):
@@ -1107,7 +1107,6 @@ def train_model(
     _training_start_time = run_support.training_start_time
     _final_checkpoint_path = run_support.final_checkpoint_path
     _total_samples = prepared_total_samples if isinstance(prepared_total_samples, int) and prepared_total_samples > 0 else run_support.total_samples
-    _num_data_files = prepared_num_data_files if isinstance(prepared_num_data_files, int) and prepared_num_data_files > 0 else run_support.num_data_files
     config_label = run_support.config_label
     loss_monitor = run_support.loss_monitor
     training_breaker = run_support.training_breaker
@@ -2762,7 +2761,7 @@ def train_model(
                             "policy_accuracy": float(avg_policy_accuracy),
                             # Feb 2026: Include training data stats for generation tracking
                             "training_samples": _total_samples,
-                            "training_games": _num_data_files,
+                            "training_games": _num_games,
                         }
                         # Add reanalysis and distillation stats to event payload
                         if enhancements_manager is not None:
@@ -2828,7 +2827,7 @@ def train_model(
                 _summary_loss = best_val_loss if best_val_loss != float('inf') else avg_val_loss
                 print(
                     f"TRAINING_SUMMARY: loss={_summary_loss:.4f} "
-                    f"samples={_total_samples} games={_num_data_files} "
+                    f"samples={_total_samples} games={'unknown' if _num_games is None else _num_games} "
                     f"epochs={config.epochs_per_iter}"
                 )
 
@@ -2873,7 +2872,7 @@ def train_model(
                         "policy_accuracy": float(avg_policy_accuracy) if avg_policy_accuracy is not None else 0.0,
                         # Feb 2026: Include training data stats for generation tracking
                         "training_samples": _total_samples,
-                        "training_games": _num_data_files,
+                        "training_games": _num_games,
                     }
                     # Include checkpoint_path if available (for auto-evaluation)
                     if _final_checkpoint_path:
