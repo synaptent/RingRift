@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from app.coordination.sync_integrity import compute_file_checksum
-from app.utils.remote_database import DatabaseReplacementRefusedError, is_helper_name, replace_database_in_thread
+from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database_in_thread, uses_reserved_name
 from scripts.p2p.handlers.base import BaseP2PHandler
 from scripts.p2p.handlers.timeout_decorator import handler_timeout, HANDLER_TIMEOUT_DELIVERY
 
@@ -328,8 +328,7 @@ class SyncHandlersMixin(BaseP2PHandler):
             # The name as it will be stored, without a "/" at its end
             stored_name = Path(rel_path).name
             is_database = stored_name.endswith(".db")
-            # A helper file would be used together with whatever database is here
-            if ".." in Path(rel_path).parts or is_helper_name(stored_name):
+            if ".." in Path(rel_path).parts or uses_reserved_name(rel_path):
                 return self.error_response("This file can't be stored here", status=400)
 
             # Resolve to actual storage path based on tier

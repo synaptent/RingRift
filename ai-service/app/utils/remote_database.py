@@ -275,8 +275,17 @@ def quote_remote_path(path: str) -> str:
     return shlex.quote(path)
 
 
+def uses_reserved_name(path: str) -> bool:
+    """Check whether another node names a file or folder that only SQLite or a replacement here may make.
+
+    A folder can't have the name of a database either.
+    """
+    parts = Path(path).parts
+    return any(map(is_helper_name, parts)) or any(part.endswith(".db") for part in parts[:-1])
+
+
 def is_helper_name(name: str) -> bool:
-    """Check whether a file name belongs to SQLite or to a replacement here, so that no sender may choose it.
+    """Check whether a file name belongs to SQLite or to a replacement here.
 
     These are x.db-wal and the like, and .x.db-checked, .x.db-lock and .x.db.<digest>.push. Some disks ignore
     upper and lower case, so x.DB may be x.db there, but wouldn't be compared as a database.

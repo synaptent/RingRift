@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -22,6 +23,7 @@ from app.coordination.sync_push_daemon import SyncPushDaemon
 from app.distributed import cluster_manifest
 from scripts.p2p.handlers import sync
 from scripts.p2p.handlers.sync import SyncHandlersMixin
+from scripts.p2p.managers.sync_planner import SyncPlanner
 
 
 class Receiver(SyncHandlersMixin):
@@ -99,20 +101,29 @@ def test_a_worse_database_changes_nothing(receiver, tmp_path, content):
     assert [path.name for path in target.parent.iterdir() if not path.name.endswith("-lock")] == ["a.db"]
 
 
+RESERVED = [
+    "data/games/a.db-wal",
+    "data/games/a.db-wal/",
+    "data/games/a.db-WAL",
+    "data/games/a.DB",
+    "data/games/a.Db/",
+    "data/games/a.db-journal",
+    "data/games/.a.db-checked",
+    "data/games/.a.DB-Checked",
+    "data/games/.a.db-lock",
+    "data/games/.a.db.0123456789ab.push",
+    "data/games/.a.db.xxxxxxxxxxxx.push.own",
+    "data/games/.a.db-lock/x.json",
+    "data/games/a.db-wal/x.json",
+    "data/games/.a.db-checked/x.json",
+    "data/games/a.db/x.json",
+]
+
+
 @pytest.mark.parametrize(
     "name",
     [
-        "data/games/a.db-wal",
-        "data/games/a.db-wal/",
-        "data/games/a.db-WAL",
-        "data/games/a.DB",
-        "data/games/a.Db/",
-        "data/games/a.db-journal",
-        "data/games/.a.db-checked",
-        "data/games/.a.DB-Checked",
-        "data/games/.a.db-lock",
-        "data/games/.a.db.0123456789ab.push",
-        "data/games/.a.db.xxxxxxxxxxxx.push.own",
+        *RESERVED,
         "data/../../outside.db",
         "/x/data/../y.db",
     ],
@@ -122,6 +133,17 @@ def test_side_files_and_other_folders_are_refused(receiver, tmp_path, name):
     assert status == 400
     assert not list((tmp_path / "data" / "games").iterdir())
     assert not (tmp_path.parent / "outside.db").exists()
+
+
+@pytest.mark.parametrize("name", RESERVED)
+def test_a_pull_makes_no_file_or_folder_with_such_a_name(tmp_path, name):
+    planner = SyncPlanner("node", tmp_path / "data", dict, MagicMock(), threading.Lock(), lambda: False)
+    # Without an address, so nothing can be fetched
+    result = asyncio.run(planner.handle_sync_pull_request(
+        "", 0, "other", [name.removeprefix("data/")], data_dir=tmp_path / "data", auth_headers_fn=lambda _url: {}
+    ))
+    assert result["error"].startswith("invalid_path:")
+    assert not list((tmp_path / "data").iterdir())
 
 
 def test_database_with_a_slash_at_its_end_is_compared_too(receiver, tmp_path):
