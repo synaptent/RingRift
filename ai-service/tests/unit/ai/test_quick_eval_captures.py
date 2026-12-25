@@ -6,7 +6,12 @@ import random
 
 import pytest
 
-from app.ai.batch_eval import BoardArrays, batch_evaluate_positions, prepare_moves_for_batch
+from app.ai.batch_eval import (
+    BoardArrays,
+    batch_evaluate_positions,
+    get_or_update_board_arrays,
+    prepare_moves_for_batch,
+)
 from app.ai.heuristic_ai import HeuristicAI
 from app.ai.lightweight_eval import evaluate_position_light, evaluate_stack_control_light
 from app.ai.lightweight_state import LightweightStack, LightweightState
@@ -97,8 +102,9 @@ def test_the_batch_way_scores_a_capture_as_the_position_after_it(
     """Scoring a capture gives what doing nothing in the full rules' next position gives."""
     weights = {**ZERO, f"WEIGHT_{name}": 1.0}
     nothing = [("", "", 1, -1)]
+    arrays = None  # kept from one position to the next, as HeuristicAI does
     for state, move, after in _captures(board, players):
-        arrays = BoardArrays.from_lightweight_state(LightweightState.from_game_state(state))
+        arrays = get_or_update_board_arrays(LightweightState.from_game_state(state), arrays)
         then = BoardArrays.from_lightweight_state(LightweightState.from_game_state(after))
         prepared = prepare_moves_for_batch([move], arrays.position_to_idx)
         for me in range(1, players + 1):
