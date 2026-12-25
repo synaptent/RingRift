@@ -45,11 +45,11 @@ def scan(tmp_path, canonical, monkeypatch):
         scan_canonical_games, "fast_validate_game", lambda _db, game_id: ValidationResult(game_id, "candidate")
     )
 
-    def scan(**settings):
+    def scan(skip_ts_parity=True, **settings):
         return scan_canonical_games.run_scanner(
             ScanConfig(
                 source_dirs=[tmp_path / "in"], target_dir=canonical.parent, state_file=tmp_path / "state.json",
-                skip_ts_parity=True, **settings,
+                skip_ts_parity=skip_ts_parity, **settings,
             )
         )
 
@@ -137,6 +137,33 @@ def test_scanner_looks_again_at_a_game_that_an_error_kept_out(tmp_path, canonica
         summary = scan()
     assert (summary.games_migrated, summary.games_failed_replay + summary.errors) == (0, 1)
     assert scan().games_migrated == 1
+
+
+@pytest.mark.parametrize("step", ["inventory", "fast_validate_game", "full_validate_game"])
+def test_scanner_looks_again_after_an_error_before_the_check(tmp_path, canonical, game, scan, monkeypatch, step):
+    source = _make(tmp_path / "in" / "a.db", game, "good")
+    monkeypatch.setattr(
+        scan_canonical_games, "full_validate_game", lambda _db, game_id: ValidationResult(game_id, "canonical")
+    )
+    with monkeypatch.context() as patched:
+        if step == "inventory":  # Another program holds the file after it was found
+            found = scan_canonical_games.discover_source_databases([source.parent])
+            patched.setattr(scan_canonical_games, "discover_source_databases", lambda _dirs: found)
+            patched.setattr(scan_canonical_games.sqlite3, "connect", MagicMock(side_effect=sqlite3.OperationalError))
+        else:
+            patched.setattr(scan_canonical_games, step, lambda _db, game_id: ValidationResult(game_id, "error", "x"))
+        summary = scan(skip_ts_parity=False)
+    assert (summary.games_migrated, summary.errors + summary.candidates_ts_error) == (0, 1)
+    assert scan(skip_ts_parity=False).games_migrated == 1
+
+
+def test_scanner_finds_every_game_of_a_database_without_total_moves(tmp_path, game):
+    source = _make(tmp_path / "in" / "a.db", game, "a", "b", "c")
+    _sql(source, "CREATE TABLE plain AS SELECT game_id, board_type, num_players FROM games",
+         "DROP TABLE games", "ALTER TABLE plain RENAME TO games")
+    found = list(scan_canonical_games.inventory_games(source, scan_canonical_games.ScanState()))
+    assert {info.game_id for info in found} == {"a", "b", "c"}
+    assert all(info.total_moves > 5 for info in found)
 
 
 def test_games_of_other_hosts_are_checked(tmp_path, canonical, game):

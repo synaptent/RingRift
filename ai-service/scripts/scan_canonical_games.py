@@ -27,7 +27,8 @@ Usage:
 
 A game is migrated only if it also passes the replay check, with or without TS parity. 1,000
 games take from 1 minute (square8, 2 players) to about half an hour (hexagonal). A database
-that was scanned to its end isn't looked at again with the same state file.
+that was scanned to its end isn't looked at again with the same state file. After an error it
+is, but then only the games without a result are.
 
 December 28, 2025: Initial implementation for recovering canonical games.
 """
@@ -40,6 +41,7 @@ import logging
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
@@ -216,9 +218,8 @@ def has_games_tables(db_path: Path) -> bool:
 # =============================================================================
 
 def inventory_games(db_path: Path, state: ScanState) -> Iterator[GameInfo]:
-    """Get all games with basic metadata from a database."""
-    try:
-        conn = sqlite3.connect(db_path)
+    """Get all games with basic metadata from a database. Raises an error if it can't be read."""
+    with closing(sqlite3.connect(db_path)) as conn:
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
 
@@ -254,8 +255,9 @@ def inventory_games(db_path: Path, state: ScanState) -> Iterator[GameInfo]:
             if has_total_moves:
                 total_moves = row["total_moves"] or 0
             else:
-                cursor.execute("SELECT COUNT(*) FROM game_moves WHERE game_id = ?", (game_id,))
-                total_moves = cursor.fetchone()[0]
+                # Not with cursor, as that would end the loop
+                query = "SELECT COUNT(*) FROM game_moves WHERE game_id = ?"
+                total_moves = conn.execute(query, (game_id,)).fetchone()[0]
 
             yield GameInfo(
                 game_id=game_id,
@@ -266,11 +268,6 @@ def inventory_games(db_path: Path, state: ScanState) -> Iterator[GameInfo]:
                 parity_status=row["parity_status"] if has_parity else None,
                 source_db=db_path,
             )
-
-        conn.close()
-
-    except Exception as e:
-        logger.error(f"Error inventorying {db_path}: {e}")
 
 
 # =============================================================================
@@ -467,29 +464,34 @@ def run_scanner(config: ScanConfig) -> ScanSummary:
 
         # Collect games from this DB
         games_in_db = []
-        for game_info in inventory_games(db_path, state):
-            summary.total_games_inventoried += 1
+        failed_to_migrate = False
+        try:
+            for game_info in inventory_games(db_path, state):
+                summary.total_games_inventoried += 1
 
-            # Skip games without moves
-            if game_info.total_moves < 1:
-                continue
-            summary.games_with_moves += 1
+                # Skip games without moves
+                if game_info.total_moves < 1:
+                    continue
+                summary.games_with_moves += 1
 
-            # Skip already quarantined games
-            if game_info.parity_status == "non_canonical_history":
-                continue
+                # Skip already quarantined games
+                if game_info.parity_status == "non_canonical_history":
+                    continue
 
-            # Skip already passed games (they're canonical)
-            if game_info.parity_status == "passed":
-                summary.games_already_canonical += 1
-                continue
+                # Skip already passed games (they're canonical)
+                if game_info.parity_status == "passed":
+                    summary.games_already_canonical += 1
+                    continue
 
-            games_in_db.append(game_info)
+                games_in_db.append(game_info)
+        except sqlite3.Error as e:
+            logger.error(f"Error inventorying {db_path}: {e}")
+            summary.errors += 1
+            failed_to_migrate = True
 
         logger.info(f"  Found {len(games_in_db)} candidate games")
 
         # Process games in batches
-        failed_to_migrate = False
         for batch_start in range(0, len(games_in_db), config.batch_size):
             batch = games_in_db[batch_start:batch_start + config.batch_size]
 
@@ -511,8 +513,9 @@ def run_scanner(config: ScanConfig) -> ScanSummary:
                     continue
 
                 if result.status == "error":
+                    logger.error(f"Error validating game {game_info.game_id} from {db_path}: {result.reason}")
                     summary.errors += 1
-                    state.validated_games[game_info.game_id] = result.status
+                    failed_to_migrate = True
                     continue
 
                 summary.candidates_fast_validated += 1
@@ -522,8 +525,9 @@ def run_scanner(config: ScanConfig) -> ScanSummary:
                     result = full_validate_game(game_info.source_db, game_info.game_id)
 
                     if result.status == "error":
+                        logger.error(f"Error in the TS check of {game_info.game_id} from {db_path}: {result.reason}")
                         summary.candidates_ts_error += 1
-                        state.validated_games[game_info.game_id] = result.status
+                        failed_to_migrate = True
                         continue
 
                     if result.status == "parity_failed":
