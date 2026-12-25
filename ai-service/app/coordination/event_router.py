@@ -44,13 +44,12 @@ import json
 import logging
 import math
 import os
-import sqlite3
 import threading
 import time
 import uuid
 import warnings
 from collections import Counter, deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -61,6 +60,7 @@ from app.core.async_context import safe_create_task
 logger = logging.getLogger(__name__)
 
 # Import event normalization (December 2025)
+from app.coordination.event_queue_reading import SELFPLAY_EVENTS, TRAINING_EVENTS, QueueReadingMixin, listen_as, send_only
 from app.coordination.event_normalization import (
     UnknownEventTypeError,
     normalize_event_type,
@@ -416,7 +416,7 @@ class RouterEvent:
 EventCallback = Callable[[RouterEvent], Union[None, Any]]
 
 
-class UnifiedEventRouter:
+class UnifiedEventRouter(QueueReadingMixin):
     """Routes events between all event systems.
 
     Acts as a facade over the 3 event buses, providing:
@@ -485,10 +485,7 @@ class UnifiedEventRouter:
         self._last_cp_failure_time: float = 0.0
 
         # Cross-process polling
-        self._cp_poller: CrossProcessEventPoller | None = None
-        self._receivers_ready = False
-        self._reads_queue = False
-        self._own_event_types: frozenset[str] | None = None  # None = all types
+        self._init_queue_reading()
         self._enable_cp_polling = enable_cross_process_polling
         self._poll_interval = poll_interval
 
@@ -536,89 +533,6 @@ class UnifiedEventRouter:
             self._cp_poller.register_handler(None, self._on_cross_process_event)
             # subscribe() starts it: a program without receivers only sends
 
-    def _may_take(self, event: CrossProcessEvent) -> bool:
-        """Whether an event from the queue may be handed out and acked now.
-
-        The poller starts before the program has registered its receivers. Until
-        receivers_ready(), an event without a receiver stays in the queue.
-        """
-        event_type = normalize_event_type(event.event_type)
-        if self._own_event_types is not None and event_type.upper() not in self._own_event_types:
-            return False
-        return (
-            self._receivers_ready
-            or bool(self._global_subscribers)
-            or bool(self._subscribers.get(event_type))
-        )
-
-    def _start_reading(self) -> None:
-        """Read the queue between programs, from the first receiver on."""
-        poller = self._cp_poller
-        if not poller:
-            return
-        if not self._receivers_ready:
-            poller.look_again()  # Events may be waiting for this receiver
-        with self._sync_lock:
-            if self._reads_queue:
-                return
-            self._reads_queue = True
-        try:
-            poller.start()
-        except (OSError, RuntimeError, sqlite3.Error) as e:
-            poller.stop()
-            self._reads_queue = False  # The next receiver tries again
-            logger.error(f"[EventRouter] Cannot read the queue between programs: {e}")
-
-    def send_only(self) -> None:
-        """Never read the queue between programs, whatever receivers register.
-
-        For short programs that would take events away from a long-running one.
-        """
-        poller, self._cp_poller = self._cp_poller, None
-        if poller:
-            poller.stop()
-
-    def listen_as(self, name: str, event_types: Iterable[str]) -> None:
-        """Read the queue under a name of this run's own, and only these event types.
-
-        The run gets the events sent from now on. It takes none away from the programs
-        that share the usual name, and none of theirs is delivered to it.
-        """
-        self.send_only()
-        self._own_event_types = frozenset(normalize_event_type(t).upper() for t in event_types)
-        if not (HAS_CROSS_PROCESS and self._enable_cp_polling):
-            return
-        self._cp_poller = CrossProcessEventPoller(
-            process_name=name,
-            poll_interval=self._poll_interval,
-            may_handle=self._may_take,
-            one_run=True,
-        )
-        self._cp_poller.register_handler(None, self._on_cross_process_event)
-        if self._reads_queue:  # Receivers are registered already
-            self._reads_queue = False
-            self._start_reading()
-
-    def hold_events(self) -> None:
-        """Hold all events from the queue until receivers_ready().
-
-        For the very start of a program that is sure to call receivers_ready() at the
-        end of its start. All its receivers then get the waiting events in order. If the
-        start fails, receivers_ready() must not be called: the events stay in the queue.
-        """
-        if self._cp_poller and not self._receivers_ready:
-            self._cp_poller.hold()
-
-    def receivers_ready(self) -> None:
-        """Say that this program has registered all its receivers.
-
-        From now on, events from the queue that have no receiver here are acked too.
-        A program that doesn't call this leaves them unacked until they expire.
-        """
-        self._receivers_ready = True
-        if self._cp_poller:
-            self._cp_poller.resume()
-
     async def start(self) -> None:
         """Start the event router.
 
@@ -655,6 +569,9 @@ class UnifiedEventRouter:
         emit_data_sync_completed(), etc. to the UnifiedEventRouter so coordinators
         subscribing via get_router().subscribe() receive them.
         """
+        queue_event_id = getattr(event, "queue_event_id", None)
+        if queue_event_id and self._has_receiver(normalize_event_type(event.event_type.value)):
+            self._note_delivered(queue_event_id)
         router_event = RouterEvent(
             event_type=normalize_event_type(event.event_type.value),
             payload=event.payload,
@@ -667,6 +584,9 @@ class UnifiedEventRouter:
 
     def _on_cross_process_event(self, event: CrossProcessEvent) -> None:
         """Handle events from CrossProcessEventQueue."""
+        if self._already_delivered(event.event_id):
+            self._duplicates_prevented += 1
+            return
         router_event = RouterEvent(
             event_type=normalize_event_type(event.event_type),
             payload=event.payload,
@@ -877,6 +797,7 @@ class UnifiedEventRouter:
 
         # Dispatch to router subscribers before forwarding to bridged buses. This
         # allows later Stage/Data bus echoes to be suppressed by content-hash dedup.
+        delivered_here = self._has_receiver(event_type_str)
         await self._dispatch(router_event, exclude_origin=False)
 
         # Route to EventBus (data_events.py) after direct dispatch. Don't bridge to
@@ -897,6 +818,8 @@ class UnifiedEventRouter:
         if route_to_cross_process and HAS_CROSS_PROCESS:
             try:
                 event_id = cp_publish(event_type_str, payload, source)
+                if delivered_here:
+                    self._note_delivered(event_id)
                 # Dec 29, 2025: Track degradation when cross-process queue returns -1 (readonly)
                 if event_id == -1:
                     self._cross_process_failures += 1
@@ -2056,26 +1979,6 @@ class UnifiedEventRouter:
 _router: UnifiedEventRouter | None = None
 _router_lock = threading.Lock()
 _router_runtime_loop: asyncio.AbstractEventLoop | None = None
-_send_only = False
-_own_name: tuple[str, tuple[str, ...]] | None = None
-
-# What a run of self-play or training may receive from other programs under its own name:
-# only what steers the run itself. Events that start work somewhere (training, promotion,
-# rollback, export, copying, more games) stay with the programs that share the usual name.
-SELFPLAY_EVENTS = (
-    "LOW_QUALITY_DATA_WARNING",
-    "QUALITY_SCORE_UPDATED",
-    "QUALITY_PENALTY_APPLIED",
-    "CURRICULUM_ADVANCED",
-    "HYPERPARAMETER_UPDATED",
-    "ADAPTIVE_PARAMS_CHANGED",
-    "SELFPLAY_RATE_CHANGED",
-    "EXPLORATION_BOOST",
-)
-TRAINING_EVENTS = (
-    "HYPERPARAMETER_UPDATED",
-    "ADAPTIVE_PARAMS_CHANGED",
-)
 
 
 def _capture_running_router_loop() -> None:
@@ -2108,38 +2011,11 @@ def get_router() -> UnifiedEventRouter:
             # cross-process queue is backed by a persistent SQLite DB under /tmp,
             # and polling can replay historical events into otherwise isolated
             # unit tests.
-            enable_cp_polling = os.environ.get("PYTEST_CURRENT_TEST") is None and not _send_only
+            enable_cp_polling = os.environ.get("PYTEST_CURRENT_TEST") is None and not QueueReadingMixin.program_only_sends
             _router = UnifiedEventRouter(enable_cross_process_polling=enable_cp_polling)
-            if _own_name is not None:
-                _router.listen_as(*_own_name)
+            if QueueReadingMixin.program_name is not None:
+                _router.listen_as(*QueueReadingMixin.program_name)
         return _router
-
-
-def send_only() -> None:
-    """Say at the start of a short program that it sends events but reads none.
-
-    Some modules register receivers that only make sense in a long-running program.
-    In a short one they would take events away from the master loop.
-    """
-    global _send_only
-    with _router_lock:
-        _send_only = True
-        router = _router
-    if router is not None:
-        router.send_only()
-
-
-def listen_as(name: str, event_types: Iterable[str]) -> None:
-    """Say at the start of a run that it reads the queue under its own name.
-
-    See UnifiedEventRouter.listen_as() and the lists SELFPLAY_EVENTS and TRAINING_EVENTS.
-    """
-    global _own_name
-    with _router_lock:
-        _own_name = (name, tuple(event_types))
-        router = _router
-    if router is not None:
-        router.listen_as(*_own_name)
 
 
 def get_event_router() -> UnifiedEventRouter:
@@ -2149,13 +2025,12 @@ def get_event_router() -> UnifiedEventRouter:
 
 def reset_router() -> None:
     """Reset the global router (for testing)."""
-    global _own_name, _router, _router_runtime_loop, _send_only
+    global _router, _router_runtime_loop
     with _router_lock:
         if _router is not None:
             _router.stop()
             _router = None
-        _send_only = False
-        _own_name = None
+        QueueReadingMixin.forget_program()
         _router_runtime_loop = None
 
 

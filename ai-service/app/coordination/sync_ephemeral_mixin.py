@@ -27,10 +27,11 @@ from typing import TYPE_CHECKING, Any
 
 from app.core.async_context import fire_and_forget
 import app.coordination.sync_integrity as sync_integrity
+from app.coordination.canonical_schema import import_version
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
 from app.utils.file_names import SAFE_FILE_NAME
-from app.utils.remote_database import push_database
+from app.utils.remote_database import DatabaseReplacementRefusedError, push_database
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 if TYPE_CHECKING:
@@ -540,7 +541,7 @@ class SyncEphemeralMixin(SyncMixinBase):
             return None
         for target in targets:
             try:
-                if await self._send_prepared(db_path, target):
+                if await self._send_prepared(db_path, target, force=force):
                     return target
             except (RuntimeError, OSError, asyncio.TimeoutError) as e:
                 logger.debug(f"[AutoSyncDaemon] Push to {target} failed: {e}")
@@ -595,15 +596,18 @@ class SyncEphemeralMixin(SyncMixinBase):
         """Prepare a database and send it to a target node. Returns True if it arrived."""
         return self._prepare_for_push(db_path) and await self._send_prepared(db_path, target_node)
 
-    async def _send_prepared(self, db_path: str, target_node: str) -> bool:
-        """Send a prepared database to a target node. Returns True if the checksum there is right."""
+    async def _send_prepared(self, db_path: str, target_node: str, *, force: bool = False) -> bool:
+        """Send a prepared database to a target node. Returns True if the checksum there is right.
+
+        With force, also if the node has just refused it, as there may be no later chance.
+        """
         from app.config.cluster_config import get_cluster_nodes
         from app.coordination.sync_mutex import acquire_sync_lock, release_sync_lock
 
         source = Path(db_path)
 
         rel_name = self._ephemeral_remote_name(source)
-        if not rel_name:
+        if not rel_name or (not force and self._push_was_refused(source, target_node)):
             return False
 
         # Check circuit breaker before attempting sync (December 2025)
@@ -640,7 +644,13 @@ class SyncEphemeralMixin(SyncMixinBase):
 
         success = False
         try:
+            version = import_version(source)
             success = await self._direct_rsync(db_path, target_node, remote_path)
+        except DatabaseReplacementRefusedError as e:
+            # The node works, so this isn't a failure for the circuit breaker
+            logger.warning(f"[AutoSyncDaemon] {target_node} keeps its own copy of {db_path}: {e}")
+            self._remember_refused_push(source, target_node, version)
+            return False
         except (RuntimeError, OSError, asyncio.TimeoutError) as e:
             logger.debug(f"[AutoSyncDaemon] Rsync error: {e}")
             # Emit sync failure event (Dec 2025)

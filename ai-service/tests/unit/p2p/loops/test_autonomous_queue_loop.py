@@ -28,6 +28,12 @@ from scripts.p2p.loops.autonomous_queue_loop import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _autostart(monkeypatch):
+    """These tests are about how self-play starts by itself, which is off by default."""
+    monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", "true")
+
+
 # =============================================================================
 # Mock Orchestrator Factory
 # =============================================================================

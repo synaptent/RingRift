@@ -264,8 +264,8 @@ async def lifespan(app: FastAPI):
             # With a daemon profile (18.3), hand out waiting events only once all receivers are ready
             from app.coordination.daemon_manager import DAEMON_PROFILES
             if os.environ.get("RINGRIFT_NODE_ROLE", "") in DAEMON_PROFILES:
-                from app.coordination.event_router import get_router
-                get_router().hold_events()
+                from app.coordination.event_queue_reading import hold_waiting_events
+                hold_waiting_events("Startup")
 
             # 18.1: Always start EVENT_ROUTER - required for all event-driven daemons
             try:
