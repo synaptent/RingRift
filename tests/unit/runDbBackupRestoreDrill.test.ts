@@ -108,6 +108,30 @@ describe('runDbBackupRestoreDrill (orchestration)', () => {
     expect(smokeTestFn).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['backup and restore succeed', null],
+    ['the backup fails', Object.assign(new Error('failed'), { code: 1 })],
+  ])('names the database by host and name only when %s', async (_case, error) => {
+    execFileMock.mockImplementation((...args: any[]) => {
+      args[3](error, '__BACKUP_FILE__=backups/ci_drill.sql\n', '');
+      return {} as any;
+    });
+    const restoreDatabaseUrl = 'postgresql://alice:pw-in-url@db:5432/scratch?password=pw-in-query';
+    const smokeTestFn = jest.fn(async (_url?: string) => ({ ok: true }));
+
+    const { report } = await DrillHarness.runDbBackupRestoreDrill({
+      env: 'ci',
+      sourceDatabaseUrl: 'postgresql://alice:pw-of-source@db:5432/ringrift',
+      restoreDatabaseUrl,
+      smokeTestFn,
+    } as any);
+
+    expect(report.targetDatabase).toBe('db:5432/scratch');
+    expect(String(writeFileMock.mock.calls[0][1])).not.toMatch(/alice|pw-/);
+    // The check itself still needs the whole address.
+    expect(smokeTestFn.mock.calls).toEqual(error ? [] : [[restoreDatabaseUrl]]);
+  });
+
   it('marks overallPass=false when backup command fails', async () => {
     execFileMock.mockImplementation((...args: any[]) => {
       const callback = args[3] as (error: Error | null, stdout: string, stderr: string) => void;

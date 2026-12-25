@@ -249,6 +249,18 @@ jobs:
           grep -qx users source.txt
           diff source.txt restored.txt
 
+      - name: Check that a damaged copy fails
+        run: |
+          sed '0,/^CREATE TABLE/s//CREATE DAMAGED TABLE/' backups/ci_drill_*.sql > damaged.sql
+          grep -c '^CREATE DAMAGED TABLE' damaged.sql
+          TS_NODE_PROJECT=tsconfig.server.json npx ts-node -e "
+            import { runRestoreFromBackup } from './scripts/run-db-backup-restore-drill';
+            runRestoreFromBackup('ringrift_damaged_copy', 'damaged.sql').then((result) => {
+              console.log(result);
+              process.exit(result.exitCode !== 0 && result.stderr.includes('DAMAGED') ? 0 : 1);
+            });
+          "
+
       - name: Show the report
         if: always()
         run: cat results/ops/db_backup_restore.ci.*.json

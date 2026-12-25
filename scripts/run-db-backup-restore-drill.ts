@@ -118,6 +118,22 @@ function deriveRestoreDbName(restoreDatabaseUrl?: string): string {
 }
 
 /**
+ * Name a database by host and name only, for the report.
+ */
+function describeDatabase(databaseUrl: string | undefined): string | undefined {
+  if (!databaseUrl) {
+    return undefined;
+  }
+
+  try {
+    const url = new URL(databaseUrl);
+    return `${url.host}${url.pathname}`;
+  } catch {
+    return '(not a database URL)';
+  }
+}
+
+/**
  * Run a shell script via bash -lc, capturing stdout/stderr and an exit code.
  */
 async function runShellScript(script: string, env: NodeJS.ProcessEnv): Promise<ShellCheckResult> {
@@ -210,9 +226,10 @@ echo "__BACKUP_FILE__=${backupHostPath}"
 
 /**
  * Restore the given backup file into a scratch database using docker-compose
- * / docker compose and psql, following the runbook pattern.
+ * / docker compose and psql, following the runbook pattern. It stops at the
+ * first database error, so the scratch database must be new or empty.
  */
-async function runRestoreFromBackup(
+export async function runRestoreFromBackup(
   restoreDbName: string,
   backupHostPath: string
 ): Promise<ShellCheckResult> {
@@ -238,7 +255,7 @@ echo "[db-backup-restore] Creating restore database \${RESTORE_DB} (if needed)..
 
 echo "[db-backup-restore] Restoring from \${BACKUP_HOST_PATH} into \${RESTORE_DB}..."
 \${COMPOSE_CMD} exec -T postgres \\
-  psql -U ringrift -d "\${RESTORE_DB}" < "\${BACKUP_HOST_PATH}"
+  psql -v ON_ERROR_STOP=1 -U ringrift -d "\${RESTORE_DB}" < "\${BACKUP_HOST_PATH}"
 `;
 
   return await runShellScript(script, {
@@ -432,7 +449,7 @@ export async function runDbBackupRestoreDrill(
       name: 'db_restore_smoke_test',
       status: smokeResult.ok ? 'pass' : 'fail',
       details: {
-        restoreDatabaseUrl: effectiveRestoreUrl,
+        restoreDatabase: describeDatabase(effectiveRestoreUrl),
         error: smokeResult.error,
       },
     });
@@ -443,7 +460,7 @@ export async function runDbBackupRestoreDrill(
       details: {
         skipped: true,
         reason: 'restore_failed',
-        restoreDatabaseUrl: effectiveRestoreUrl,
+        restoreDatabase: describeDatabase(effectiveRestoreUrl),
       },
     });
   }
@@ -452,7 +469,7 @@ export async function runDbBackupRestoreDrill(
   const runTimestamp = now.toISOString();
   const overallPass = checks.every((check) => check.status === 'pass');
 
-  const targetDatabase = effectiveRestoreUrl ?? effectiveSourceUrl;
+  const targetDatabase = describeDatabase(effectiveRestoreUrl ?? effectiveSourceUrl);
 
   const report: DbBackupRestoreDrillReport = {
     drillType: 'db_backup_restore',
