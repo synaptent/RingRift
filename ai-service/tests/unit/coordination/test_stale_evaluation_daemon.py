@@ -15,10 +15,10 @@ from app.coordination.stale_evaluation_daemon import (
 def run_cycle(tmp_path):
     """Run one cycle with these names, oldest rating first, and return what was requested."""
 
-    async def run(names, *, without_file=(), refused=()):
+    async def run(names, *, without_file=(), refused=(), same_file=()):
         ratings = []
         for age, name in enumerate(reversed(names), start=2):
-            path = tmp_path / f"{name}.pth"
+            path = tmp_path / ("shared.pth" if name in same_file else f"{name}.pth")
             if name not in without_file:
                 path.touch()
             ratings.insert(0, StaleModelInfo(name, str(path), "hex8", 2, 1500.0, 50, 0.0, float(age)))
@@ -28,7 +28,7 @@ def run_cycle(tmp_path):
         daemon._emit_evaluation_requested = AsyncMock()
         daemon._eval_queue = MagicMock()
         daemon._eval_queue.add_request.side_effect = lambda model_path, **_: (
-            None if model_path in [str(tmp_path / f"{name}.pth") for name in refused] else "request"
+            None if model_path in [str(tmp_path / f"{name}.pth") for name in refused] else model_path
         )
         await daemon._run_cycle()
         requested = [call.args[0].participant_id for call in daemon._emit_evaluation_requested.await_args_list]
@@ -58,6 +58,12 @@ async def test_old_entries_of_games_against_itself_take_no_place(run_cycle):
 @pytest.mark.asyncio
 async def test_a_request_the_queue_refuses_takes_no_place(run_cycle):
     assert await run_cycle(["failed", "a", "b"], refused=["failed"]) == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_names_with_the_same_file_take_one_place(run_cycle):
+    names = ["shared:d2", "shared:d4", "shared:d6"]
+    assert await run_cycle([*names, "a", "b"], same_file=names) == ["shared:d2", "a"]
 
 
 @pytest.mark.asyncio

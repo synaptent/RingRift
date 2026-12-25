@@ -303,11 +303,12 @@ class StaleEvaluationDaemon(HandlerBase):
 
         # Queue up to max_models_per_cycle for re-evaluation. Only queued requests count:
         # the oldest ratings may belong to names that can't be evaluated, now or ever.
+        # Several names can share one file and so one request, which counts once.
         queue = self._get_eval_queue()
-        queued_count = 0
+        queued_ids: set[str] = set()
 
         for model in stale_models:
-            if queued_count >= self._daemon_config.max_models_per_cycle:
+            if len(queued_ids) >= self._daemon_config.max_models_per_cycle:
                 break
 
             # Skip old entries of a player's games against itself: no evaluation renews them
@@ -336,8 +337,8 @@ class StaleEvaluationDaemon(HandlerBase):
                 source="stale_re_evaluation",
             )
 
-            if request_id:
-                queued_count += 1
+            if request_id and request_id not in queued_ids:
+                queued_ids.add(request_id)
                 self._stats.models_queued += 1
                 await self._emit_evaluation_requested(model, priority, request_id)
 
@@ -345,9 +346,9 @@ class StaleEvaluationDaemon(HandlerBase):
         self._stats.last_cycle_time = time.time()
         self._stats.last_cycle_duration = cycle_duration
 
-        if queued_count > 0:
+        if queued_ids:
             logger.info(
-                f"[StaleEval] Queued {queued_count} stale models for re-evaluation "
+                f"[StaleEval] Queued {len(queued_ids)} stale models for re-evaluation "
                 f"in {cycle_duration:.1f}s"
             )
 
