@@ -288,7 +288,7 @@ class CurriculumTrainer:
         raise CurriculumNotReadyError(
             "The curriculum can't run yet. Two steps are missing: real training on the generated games, "
             "and a real win rate from games against the previous model. "
-            "Nothing was started and no model was promoted."
+            "No game was started and no model was promoted."
         )
 
     def run(self) -> list[GenerationResult]:
