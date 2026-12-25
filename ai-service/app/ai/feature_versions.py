@@ -120,12 +120,16 @@ class UnusableFeatureVersion(ValueError):
 
 def _is_hdf5(path: Path) -> bool:
     """By content: some programs read a file whatever its name ends with."""
-    with open(path, "rb") as stream:
-        start = stream.read(8)
-    if start == b"\x89HDF\r\n\x1a\n":
-        return True
-    # An HDF5 file may begin with a block of other data. Then only the name tells.
-    return not start.startswith((b"PK", b"\x93NUMPY")) and path.suffix.lower() in (".h5", ".hdf5")
+    # User blocks are arbitrary bytes, including valid-looking ZIP or NumPy headers.
+    try:
+        import h5py
+    except ImportError:
+        return False  # NumPy-only installations cannot consume HDF5.
+    if not h5py.is_hdf5(str(path)):
+        return False
+    if zipfile.is_zipfile(path):
+        raise UnusableFeatureVersion(f"{path}: ambiguous HDF5 and ZIP training file")
+    return True
 
 
 def _whole_number(path: Path, read: Callable[[], Any]) -> int:

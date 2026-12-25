@@ -51,6 +51,8 @@ from scripts.generate_blended_selfplay import merge_npz_files as merge_blended
 from scripts.merge_training_datasets import merge_datasets
 from scripts.migrate_checkpoints import migrate_checkpoint
 from scripts.p2p.work_executors.training_executor import _partial_architecture_transfer
+from scripts.td_error_prioritization import create_prioritized_dataset
+from scripts.transfer_learning import ConfigSpec, create_transfer_checkpoint, load_and_adapt_model
 
 MIX = "can't be mixed"
 
@@ -128,7 +130,8 @@ def test_the_combiner_reports_a_mix(tmp_path):
     lambda path: ReanalysisEngine.reanalyze_npz(SimpleNamespace(), path),
     lambda path: merge_blended([path], path + ".out.npz"),
     lambda path: merge_data_files([path], path + ".out.npz"),
-], ids=["cnn policy", "gnn policy", "hybrid", "reanalysis", "blended", "merge data files"])
+    lambda path: create_prioritized_dataset(path, np.ones(2), path + ".out.npz"),
+], ids=["cnn policy", "gnn policy", "hybrid", "reanalysis", "blended", "merge data files", "priorities"])
 def test_programs_that_lose_the_version_refuse_version_4(tmp_path, program):
     with pytest.raises(ValueError, match=MIX):
         program(str(training_file(tmp_path, 4)))
@@ -253,20 +256,24 @@ def test_a_program_that_does_not_know_the_version_cannot_load_the_weights():
     small_network().load_state_dict(network.state_dict())
 
 
-@pytest.mark.parametrize("version, used", [(None, 1), (2, 1), (4, 4)])  # Before version 4: 1, as before
+@pytest.mark.parametrize("version", [None, 2, 4])
 @pytest.mark.parametrize("form", [
     lambda network: network,
     lambda network: {"state_dict": network.state_dict()},
     lambda network: {"model_state_dict": network.state_dict()},
     lambda network: {f"module.{name}": value for name, value in network.state_dict().items()},
 ], ids=["network", "state_dict", "model_state_dict", "several cards"])
-def test_a_network_handed_over_in_memory_keeps_version_4(monkeypatch, form, version, used):
+def test_a_network_handed_over_in_memory_keeps_version_4(monkeypatch, form, version):
     """Training rates its network this way while it runs."""
     monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
     player = create_neural_ai(1, BoardType.SQUARE8, model_getter=lambda: form(small_network(version)), num_players=3)
     player.neural_net._ensure_model_initialized(BoardType.SQUARE8, 3)
-    assert player.neural_net.inputs_feature_version == used
-    player.neural_net._extract_features(create_initial_state(BoardType.SQUARE8, num_players=3))
+    assert (player.neural_net.inputs_feature_version == 4) == (version == 4)
+    state = create_initial_state(BoardType.SQUARE8, num_players=3)
+    player.neural_net._extract_features(state)
+    player.neural_net.feature_version = 2 if version == 4 else 4  # A program changes the version afterwards
+    with pytest.raises(ValueError, match=MIX):
+        player.neural_net._extract_features(state)
 
 
 def test_a_network_in_memory_is_refused_if_another_version_is_asked_for(monkeypatch):
@@ -322,7 +329,10 @@ def test_programs_that_rewrite_a_network_keep_version_4(monkeypatch, tmp_path, e
     migrated = migrate_checkpoint(
         source, tmp_path / "migrated.pth", "RingRiftCNN_v2", None, ModelVersionManager())
     assert migrated.success, migrated
-    for path in (tmp_path / "players.pth", architecture, tmp_path / "migrated.pth"):
+    three, two = ConfigSpec("square8", 3, 8, 7000), ConfigSpec("square8", 2, 8, 7000)
+    weights, info = load_and_adapt_model(source, three, two)
+    torch.save(create_transfer_checkpoint(weights, source, three, two, info), tmp_path / "learning.pth")
+    for path in (tmp_path / "players.pth", architecture, tmp_path / "migrated.pth", tmp_path / "learning.pth"):
         contract = legacy_nn._inspect_runtime_checkpoint_contract(path)
         assert contract.get("feature_version") == (4 if version == 4 else None), path
 

@@ -5310,7 +5310,7 @@ class NeuralNetAI(BaseAI):
             refuse_feature_version_mix(asked, version, "Network in memory")
         if version is not None:
             self.feature_version = version
-        self._network_feature_version = version
+        self._network_feature_version = version or asked or 1
         load_network_weights(self.model, state_dict)
         self.model.eval()
 
