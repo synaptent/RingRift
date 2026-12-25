@@ -462,3 +462,27 @@ def test_cnn_replaced_during_load_cannot_enter_cache(replaceable_model, monkeypa
     with pytest.raises(RuntimeError, match="changed during load"):
         load()
     assert not neural_net_mod._MODEL_CACHE
+
+
+@pytest.mark.parametrize("num_players, expected", [
+    (2, "canonical_square8_2p.pth"),
+    (3, "ringrift_best_square8_3p.pth"),
+])
+def test_the_default_network_is_the_one_for_the_number_of_players(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    num_players: int,
+    expected: str,
+) -> None:
+    monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
+    models_dir = tmp_path / "models"
+    _write_v3_versioned_checkpoint(models_dir, "canonical_square8_2p.pth", board_size=8, num_players=2)
+    _write_v3_versioned_checkpoint(models_dir, "ringrift_best_square8_3p.pth", board_size=8, num_players=3)
+
+    neural_net_mod._MODEL_CACHE.clear()
+    cfg = AIConfig(difficulty=9, rng_seed=1, use_neural_net=True, allow_fresh_weights=False, num_players=num_players)
+    nn = NeuralNetAI(player_number=1, config=cfg)
+    nn._base_dir = str(tmp_path)
+    nn._ensure_model_initialized(BoardType.SQUARE8, cfg.num_players)
+
+    assert Path(nn.loaded_checkpoint_path).name == expected
