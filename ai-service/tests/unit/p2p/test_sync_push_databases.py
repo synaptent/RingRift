@@ -102,6 +102,8 @@ def test_a_worse_database_changes_nothing(receiver, tmp_path, content):
         "data/games/a.db-wal",
         "data/games/a.db-wal/",
         "data/games/a.db-WAL",
+        "data/games/a.DB",
+        "data/games/a.Db/",
         "data/games/a.db-journal",
         "data/../../outside.db",
         "/x/data/../y.db",
@@ -114,12 +116,11 @@ def test_side_files_and_other_folders_are_refused(receiver, tmp_path, name):
     assert not (tmp_path.parent / "outside.db").exists()
 
 
-@pytest.mark.parametrize("name", ["data/games/a.DB", "data/games/a.db/"])
-def test_other_spellings_of_a_database_are_compared_too(receiver, tmp_path, name):
-    target, source = tmp_path / "data" / "games" / Path(name).name, tmp_path / "source.db"
+def test_database_with_a_slash_at_its_end_is_compared_too(receiver, tmp_path):
+    target, source = tmp_path / "data" / "games" / "a.db", tmp_path / "source.db"
     make(target, "one", "two")
     make(source, "one")
-    assert send(receiver, source.read_bytes(), name)[0] == 409
+    assert send(receiver, source.read_bytes(), "data/games/a.db/")[0] == 409
     assert games(target) == {"one", "two"}
 
 
