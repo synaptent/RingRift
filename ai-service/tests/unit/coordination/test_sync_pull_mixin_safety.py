@@ -126,7 +126,7 @@ def daemon():
     return _Daemon()
 
 
-def _pull(daemon, tmp_path, download, node="node-a", names=(DB,)):
+def _pull(daemon, tmp_path, download, node="node-a", names=(DB,), version=None):
     """One round of pulling. download(path) puts the remote file there."""
 
     async def fake_pull(host, user, key, remote_path, name, local_dir, source_node=None):
@@ -135,7 +135,7 @@ def _pull(daemon, tmp_path, download, node="node-a", names=(DB,)):
     config = MagicMock(best_ip="192.0.2.10", ssh_user="tester", ssh_key="/nonexistent/key")
     with (
         patch("app.config.cluster_config.get_cluster_nodes", return_value={node: config}),
-        patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=list(names))),
+        patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=dict.fromkeys(names, version))),
         patch.object(daemon, "_rsync_pull", new=fake_pull),
     ):
         return asyncio.run(daemon._pull_from_node(node, base_dir=tmp_path))
@@ -320,6 +320,30 @@ def test_stopped_pulls_are_named_by_sender(daemon, tmp_path, games, make_db):
     assert set(daemon.stopped_pulls()) == {f"node-a/{names[1]}"}
 
 
+def test_an_unchanged_file_is_not_named_as_stopped_for_longer_than_it_is(daemon, tmp_path, games, make_db):
+    node_dir = games / "pulled" / "node-a"
+    remote = make_db(tmp_path / "remote" / DB, {"a": 8}).read_bytes()
+    version = f"{len(remote)} 1 0 0"
+
+    def download(path):
+        path.write_bytes(remote)
+        return path
+
+    assert _pull(daemon, tmp_path, download, version=version) == 1
+    # An interrupted pull left the last copy that is allowed
+    for folder in ("older-1", "older-2", "incoming"):
+        make_db(node_dir / folder / DB, {"running": -6})
+    download_again = MagicMock()
+    _pull(daemon, tmp_path, download_again, version=version)
+    assert set(daemon.stopped_pulls()) == {f"node-a/{DB}"}
+
+    for folder in node_dir.glob("older-*"):  # Somebody has looked at them
+        folder.rename(tmp_path / folder.name)
+    _pull(daemon, tmp_path, download_again, version=version)
+    assert daemon.stopped_pulls() == {}
+    download_again.assert_not_called()
+
+
 @pytest.mark.parametrize("has_canonical", [True, False])
 @pytest.mark.parametrize("fault", ["damaged", "incomplete"])
 def test_interrupted_download_is_checked_before_it_is_merged(
@@ -375,7 +399,7 @@ def test_games_that_a_rented_node_sent_to_another_node_are_merged(daemon, tmp_pa
         with (
             patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-a": config}),
             patch.object(daemon, "_get_remote_games_path", return_value="/games"),
-            patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=list(remote))),
+            patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=dict.fromkeys(remote))),
             patch.object(daemon, "_rsync_pull", new=fake_pull),
         ):
             return asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path))

@@ -5,7 +5,7 @@ Central orchestration module that integrates ALL training components:
 - Hot data buffer (priority experience replay)
 - Integrated enhancements (auxiliary tasks, gradient surgery, etc.)
 - Checkpoint management (fault tolerance)
-- Background evaluation (continuous Elo tracking)
+- Background evaluation (no rating yet: it would need real games)
 - Adaptive controllers (learning rate, batch size)
 - Online learning (TD-energy + outcome-contrastive for EBMO)
 
@@ -230,7 +230,7 @@ class OrchestratorConfig:
     enable_reanalysis: bool = True  # Reanalyze historical games with current model (+20-40 Elo)
     reanalysis_blend_ratio: float = 0.7  # Blend: 0.7*new + 0.3*old values
 
-    # Background evaluation (enabled by default for continuous Elo tracking)
+    # Background evaluation: gives no rating yet, see BackgroundEvalWrapper
     enable_background_eval: bool = True
     eval_interval_steps: int = 1000
     eval_games_per_check: int = 20
@@ -681,32 +681,23 @@ class OnlineLearningWrapper:
 
 
 class BackgroundEvalWrapper:
-    """Wrapper for background evaluation."""
+    """No rating during training: the evaluator gives chance results unless it plays real games.
+
+    Real games are a load that nobody has switched on for this orchestrator. If an evaluator
+    is set here later, it must play them.
+    """
 
     def __init__(self, config: OrchestratorConfig):
         self.config = config
         self._evaluator = None
 
     def initialize(self, model_getter: Callable):
-        """Initialize background evaluator if enabled."""
-        if not self.config.enable_background_eval:
-            return
-
-        try:
-            from app.training.background_eval import (
-                BackgroundEvaluator,
-                EvalConfig,
+        """Say in the log that there will be no rating."""
+        if self.config.enable_background_eval:
+            logger.warning(
+                "[Orchestrator] Background evaluation: no real games were played, so there is no rating. "
+                "It neither stops the training nor chooses weights."
             )
-
-            eval_config = EvalConfig(
-                eval_interval_steps=self.config.eval_interval_steps,
-                games_per_eval=self.config.eval_games_per_check,
-            )
-
-            self._evaluator = BackgroundEvaluator(model_getter, eval_config)
-            logger.info("[Orchestrator] BackgroundEvaluator initialized")
-        except ImportError as e:
-            logger.warning(f"[Orchestrator] BackgroundEvaluator not available: {e}")
 
     def start(self):
         """Start background evaluation thread."""
@@ -724,12 +715,10 @@ class BackgroundEvalWrapper:
             self._evaluator.update_step(step)
 
     def get_current_elo(self) -> float | None:
-        """Get current Elo estimate, or None if the latest check gave no rating."""
+        """Get current Elo estimate, or None without a rating."""
         if self._evaluator is not None:
             return self._evaluator.get_current_elo()
-        # Use canonical INITIAL_ELO_RATING from app.config.thresholds
-        from app.config.thresholds import INITIAL_ELO_RATING
-        return INITIAL_ELO_RATING
+        return None
 
     def should_early_stop(self) -> bool:
         """Check if training should early stop."""

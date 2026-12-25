@@ -651,7 +651,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
             # Trigger rollback for severe/critical regressions
             if model_id:
-                self._trigger_model_rollback(config_key, model_id, elo_drop)
+                self._trigger_model_rollback(config_key, model_id, elo_drop, payload)
             else:
                 logger.warning(
                     f"[TrainingCoordinator] Cannot rollback {config_key}: no model_id in event"
@@ -701,7 +701,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
         # P1.3 (Dec 2025): Trigger actual model rollback via RollbackManager
         # This closes the loop: REGRESSION_CRITICAL → pause + rollback
         if model_id:
-            self._trigger_model_rollback(config_key, model_id, elo_drop)
+            self._trigger_model_rollback(config_key, model_id, elo_drop, payload)
         else:
             logger.warning(
                 f"[TrainingCoordinator] Cannot rollback {config_key}: no model_id in critical regression event"
@@ -750,14 +750,16 @@ class TrainingCoordinator(TrainingProtocolMixin):
             },
         )
 
-    def _trigger_model_rollback(self, config_key: str, model_id: str, elo_drop: float) -> None:
+    def _trigger_model_rollback(
+        self, config_key: str, model_id: str, elo_drop: float, payload: dict[str, Any]
+    ) -> None:
         """Trigger model rollback via RollbackManager (P1.3).
 
         Called when REGRESSION_CRITICAL is received to actually rollback
         the model to a previous known-good checkpoint.
         """
         try:
-            from app.training.rollback_manager import get_rollback_manager
+            from app.training.rollback_manager import event_details, get_rollback_manager
 
             manager = get_rollback_manager()
             if manager is None:
@@ -768,6 +770,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
             result = manager.rollback(
                 model_id=model_id,
                 reason=f"Critical regression: {config_key} dropped {elo_drop:.0f} Elo",
+                **event_details(payload),
             )
 
             if result and result.success:
@@ -816,7 +819,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
                 - model_id: Model to rollback
                 - config_key: Config identifier
                 - reason: Reason for rollback
-                - checkpoint_id: Optional specific checkpoint to rollback to
+                - version, timestamp: Needed for a rollback, see event_details()
         """
         payload = _extract_event_payload(event)
         if not payload:
@@ -826,7 +829,6 @@ class TrainingCoordinator(TrainingProtocolMixin):
         model_id = payload.get("model_id", "")
         config_key = extract_config_key(payload)
         reason = payload.get("reason", "unknown")
-        checkpoint_id = payload.get("checkpoint_id")
 
         if not model_id:
             logger.error("[TrainingCoordinator] TRAINING_ROLLBACK_NEEDED without model_id")
@@ -844,7 +846,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
         # Execute the rollback
         try:
-            from app.training.rollback_manager import get_rollback_manager
+            from app.training.rollback_manager import event_details, get_rollback_manager
 
             manager = get_rollback_manager()
             if manager is None:
@@ -854,7 +856,7 @@ class TrainingCoordinator(TrainingProtocolMixin):
             result = manager.rollback(
                 model_id=model_id,
                 reason=reason,
-                checkpoint_id=checkpoint_id,
+                **event_details(payload),
             )
 
             if result and result.success:

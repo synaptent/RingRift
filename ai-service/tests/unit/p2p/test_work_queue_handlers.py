@@ -506,6 +506,72 @@ class TestHandleWorkComplete:
             assert len(handler._queue_populator._games_increments) >= 1
 
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("result, fetched", [
+        ({"model_path": "models/candidate_hex8_2p_job-work-123-1a2b3c4d.pth"}, ["models/candidate_hex8_2p_job-work-123-1a2b3c4d.pth"]),
+        ({}, []),
+        ({"model_path": None}, []),
+        ({"model_path": "models/canonical_hex8_2p.pth"}, []),
+        ({"model_path": "models/candidate_hex8_2p.pth"}, []),
+        ({"model_path": "models/candidate_hex8_2p_job-work-124-1a2b3c4d.pth"}, []),
+        ({"model_path": "models/candidate_hex8_3p_job-work-123-1a2b3c4d.pth"}, []),
+        ({"model_path": "data/candidate_hex8_2p_job-work-123-1a2b3c4d.pth"}, []),
+    ])
+    async def test_only_a_model_of_this_job_is_fetched_and_announced(self, handler, mock_work_queue, result, fetched):
+        """Without a name the model of an earlier training was fetched and counted as the new one.
+
+        Another name than that of an attempt at this job could replace one of the leader's own models.
+        """
+        from app.coordination.work_queue import WorkType
+
+        mock_work_queue.items["work-123"] = MagicMock(
+            work_type=WorkType.TRAINING, config={"board_type": "hex8", "num_players": 2}, claimed_by="worker-1"
+        )
+        fetch = AsyncMock()
+        with (
+            patch("scripts.p2p.handlers.work_queue.get_work_queue", return_value=mock_work_queue),
+            patch.object(handler, "_write_training_marker", MagicMock()) as marker,
+            patch.object(handler, "_sync_then_emit_training_completed", fetch),
+            patch("scripts.p2p.handlers.work_queue._event_bridge", MagicMock(emit=AsyncMock())) as events,
+        ):
+            request = MagicMock()
+            request.json = AsyncMock(return_value={"work_id": "work-123", "result": result})
+            response = await handler.handle_work_complete(request)
+
+        assert response.status == 200
+        assert [call.kwargs["model_path"] for call in fetch.call_args_list] == fetched
+        assert marker.call_count == len(fetched)
+        assert [call.args[1]["result"]["model_path"] for call in events.emit.await_args_list] == fetched
+
+    @pytest.mark.asyncio
+    async def test_two_trainings_of_a_board_have_markers_of_their_own(self, handler, tmp_path, monkeypatch):
+        """The second marker replaced the first one, so a restart could lose one of the two models."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "models").mkdir()
+        paths = {job: f"models/candidate_hex8_2p_job-{job}.pth" for job in ("a", "../b")}
+        paths["../b"] = "models/candidate_hex8_2p_job-b.pth"
+        folder = handler._training_marker_dir()
+        for work_id, path in paths.items():
+            (tmp_path / path).write_bytes(b"model" * 1000)
+            payload = {"config_key": "hex8_2p", "model_path": path, "work_id": work_id}
+            handler._write_training_marker(folder, "hex8_2p", payload)
+        assert len(list(folder.iterdir())) == 2
+
+        with (
+            patch("scripts.p2p.handlers.work_queue._fetch_candidate_model_from_node", AsyncMock(return_value=True)),
+            patch("app.coordination.event_emission_helpers.safe_emit_event") as emit,
+        ):
+            await handler._sync_then_emit_training_completed(
+                node_id="worker-1", model_path=paths["a"], config_key="hex8_2p", board_type="hex8", num_players=2,
+                model_version="v2", final_loss=1.0, training_samples=1, training_games=1, work_id="a",
+            )
+            # After a restart only the other one is announced
+            assert await handler.replay_pending_training_markers() == 1
+
+        assert [call.args[1]["model_path"] for call in emit.call_args_list] == list(paths.values())
+        assert list(folder.iterdir()) == []
+
+
 class TestHandleWorkFail:
     """Tests for POST /work/fail handler."""
 
