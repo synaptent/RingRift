@@ -482,6 +482,7 @@ class BackgroundEvaluator:
 
         from app.training.game_gauntlet import (
             BaselineOpponent,
+            NetworkCouldNotAnswerError,
             run_baseline_gauntlet,
         )
 
@@ -540,6 +541,7 @@ class BackgroundEvaluator:
                 verbose=False,
                 model_getter=model_getter,
                 game_count=game_count,  # Dec 30: Graduated thresholds
+                network_must_answer=True,
             )
 
         try:
@@ -582,6 +584,11 @@ class BackgroundEvaluator:
                 self.last_eval_step = step
             return result
 
+        except NetworkCouldNotAnswerError as e:
+            # No rating is better than the rating of a player that moves at random
+            with self._lock:
+                self.last_eval_step = step  # Try again at the next evaluation, not in 5 seconds
+            raise RuntimeError(f"No rating at step {step}. {e}") from e
         except Exception as e:
             logger.error(f"[BackgroundEval] Real evaluation failed: {e}, using placeholder")
             return self._run_placeholder_evaluation(step)
