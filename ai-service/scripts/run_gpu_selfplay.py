@@ -206,6 +206,7 @@ def _emit_gpu_selfplay_complete(
                 "num_players": num_players,
                 "games_completed": games_completed,
                 "games_count": games_completed,
+                "games_generated": games_completed,  # The name that the pipeline counts by
                 "total_samples": total_samples,
                 "output_dir": output_dir,
                 "db_path": str(db_path) if db_path else None,
@@ -936,6 +937,7 @@ class GPUSelfPlayGenerator:
             snapshot_interval=self.snapshot_interval,
             snapshot_callback=snapshot_callback,
             temperature_callback=self._temperature_callback,
+            emit_events=False,  # Nothing is stored yet. run_gpu_selfplay announces the finished run
         )
         elapsed = time.time() - start
 
@@ -955,15 +957,6 @@ class GPUSelfPlayGenerator:
                 self.draws += 1
             else:
                 self.wins_by_player[winner] = self.wins_by_player.get(winner, 0) + 1
-
-        # Record results for curriculum feedback (adaptive training weights)
-        if HAS_CURRICULUM_FEEDBACK and self.board_type:
-            config_key = f"{self.board_type}_{self.num_players}p"
-            for winner in results["winners"]:
-                # For selfplay, winner=1 means model won, winner=0 means draw
-                # We record each game result for curriculum tracking
-                outcome = 1 if winner == 1 else (-1 if winner > 1 else 0)
-                record_selfplay_game(config_key, outcome)
 
         return results
 
@@ -1930,12 +1923,17 @@ def run_gpu_selfplay(
     logger.info(f"Games saved to: {games_file}")
     logger.info(f"Stats saved to: {stats_file}")
 
-    # Emit SELFPLAY_COMPLETE for pipeline automation (Phase 3A.2: Dec 2025)
+    # Only now, and only the stored games: a run that stopped half-way announces nothing
+    if HAS_CURRICULUM_FEEDBACK:
+        for record in records:
+            # As before, a win of player 1 counts as one of the model, and 0 is a draw
+            outcome = 1 if record["winner"] == 1 else (-1 if record["winner"] > 1 else 0)
+            record_selfplay_game(f"{board_type}_{num_players}p", outcome)
     _emit_gpu_selfplay_complete(
         board_type=board_type,
         num_players=num_players,
-        games_completed=stats["total_games"],
-        total_samples=stats["total_moves"],
+        games_completed=len(records),
+        total_samples=sum(record["move_count"] for record in records),
         output_dir=output_dir,
         db_path=output_db,
         duration_seconds=stats["total_time_seconds"],
