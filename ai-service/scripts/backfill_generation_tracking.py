@@ -7,11 +7,15 @@ a bug in training_executor.py that parsed validation log lines instead of actual
 totals (see MEMORY.md "Training Sample Count Mismatch" Feb 28, 2026).
 
 This script fixes those rows by:
-1. Finding all generations where training_samples=0 or training_games=0
+1. Finding all generations where training_samples is 0 or missing, or training_games=0
 2. Checking if a corresponding NPZ file exists at data/training/{config_key}.npz
-3. Reading the NPZ to get the actual sample count (len of 'policies' or 'boards' array)
+3. Reading the NPZ to get the actual sample count (len of 'policies' or 'boards' array),
+   unless the generation has a sample count of its own
 4. Estimating training_games from training_samples using average samples-per-game
 5. Updating the database row
+
+A missing training_games next to a sample count isn't touched: the training files didn't say
+which games they are from, so the number is unknown.
 
 Usage (from ai-service/):
     # Dry run (preview changes)
@@ -139,7 +143,6 @@ def main() -> None:
         FROM model_generations
         WHERE training_samples IS NULL
            OR training_samples = 0
-           OR training_games IS NULL
            OR training_games = 0
         ORDER BY generation_id
         """
@@ -187,7 +190,7 @@ def main() -> None:
                 if args.verbose:
                     print(f"    NPZ not found: {npz_path}")
 
-        sample_count = npz_cache[config_key]
+        sample_count = row["training_samples"] or npz_cache[config_key]
         if sample_count is None:
             skipped_count += 1
             if args.verbose:

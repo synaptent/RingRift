@@ -108,7 +108,7 @@ def _make_mock_pipeline(
     train_streaming_loader: object | None = None,
     val_streaming_loader: object | None = None,
     total_samples: int = 16,
-    num_data_files: int = 3,
+    num_games: int | None = 3,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         use_streaming=use_streaming,
@@ -124,7 +124,7 @@ def _make_mock_pipeline(
         value_only_training=False,
         value_weights_in_batch=False,
         total_samples=total_samples,
-        num_data_files=num_data_files,
+        num_games=num_games,
     )
 
 
@@ -149,7 +149,6 @@ def _make_run_support(
         training_start_time=0.0,
         final_checkpoint_path=None,
         total_samples=0,
-        num_data_files=0,
         config_label="square8_2p",
         loss_monitor=None,
         training_breaker=None,
@@ -552,15 +551,16 @@ class TestValidationPolicyAccuracyMasking:
 
 
 # =============================================================================
-# 6. TRAINING_SUMMARY reports prepared_total_samples / prepared_num_data_files
+# 6. TRAINING_SUMMARY and TRAINING_COMPLETED report the samples and the games
 # =============================================================================
 
 
 class TestTrainingSummarySampleCounts:
-    """TRAINING_SUMMARY must use pipeline_context.total_samples and num_data_files, not 0."""
+    """Both must use pipeline_context.total_samples and num_games, not 0 or the number of files."""
 
+    @pytest.mark.parametrize("num_games, printed", [(7, "7"), (None, "unknown")])
     def test_training_summary_prints_nonzero_samples_and_games(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], num_games: int | None, printed: str
     ) -> None:
         feats = torch.zeros(2, 4, 8, 8)
         globs = torch.zeros(2, 4)
@@ -570,6 +570,7 @@ class TestTrainingSummarySampleCounts:
         loader = DataLoader(TensorDataset(feats, globs, vals, pols), batch_size=2)
 
         config = TrainConfig(board_type=BoardType.SQUARE8, epochs_per_iter=1, batch_size=2)
+        router = MagicMock()
         _run_patched_train(
             tmp_path,
             config=config,
@@ -578,12 +579,22 @@ class TestTrainingSummarySampleCounts:
                 train_loader=loader,
                 val_loader=loader,
                 total_samples=1234,
-                num_data_files=7,
+                num_games=num_games,
             ),
+            extra_patches=[
+                patch.object(train_mod, "HAS_EVENT_BUS", True),
+                patch.object(train_mod, "get_router", return_value=router),
+            ],
         )
 
         captured = capsys.readouterr().out
-        assert "samples=1234 games=7" in captured
+        assert f"samples=1234 games={printed} " in captured
+
+        events = [call.args[0] for call in router.publish_sync.call_args_list]
+        completed = [e.payload for e in events if e.event_type == train_mod.DataEventType.TRAINING_COMPLETED]
+        assert completed
+        for payload in completed:
+            assert (payload["training_samples"], payload["training_games"]) == (1234, num_games)
 
 
 # =============================================================================

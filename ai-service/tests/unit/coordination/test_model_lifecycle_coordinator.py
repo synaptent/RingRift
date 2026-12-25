@@ -469,6 +469,28 @@ class TestTrainingCompleted:
         assert model.train_loss == 0.1
         assert model.val_loss == 0.2
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("games", [3, None])
+    async def test_the_generation_history_keeps_the_number_of_games_as_reported(
+        self, coordinator, mock_event, tmp_path, games
+    ):
+        """None means unknown: it stays empty, without an estimate from the samples."""
+        from app.coordination.generation_tracker import GenerationTracker
+
+        tracker = GenerationTracker(tmp_path / "generations.db")
+        event = mock_event(payload={
+            "model_id": "model-v1",
+            "config_key": "square8_2p",
+            "model_path": "models/candidate_square8_2p.pth",
+            "training_samples": 400,
+            "training_games": games,
+        })
+        with patch("app.coordination.model_lifecycle_coordinator.get_generation_tracker", return_value=tracker):
+            await coordinator._on_training_completed(event)
+
+        generation = tracker.get_latest_generation("square8", 2)
+        assert (generation.training_games, generation.training_samples) == (games, 400)
+
 
 # =============================================================================
 # ELO Updated Tests

@@ -24,6 +24,7 @@ from app.training.checked_games import refuse_unchecked_files
 from app.training.data_loader import (
     StreamingDataLoader,
     WeightedStreamingDataLoader,
+    get_game_count,
     get_sample_count,
 )
 from app.training.datasets import RingRiftDataset, WeightedRingRiftDataset
@@ -75,7 +76,8 @@ class TrainingDataPipelineContext:
     train_size: int
     val_size: int
     total_samples: int
-    num_data_files: int
+    # Different games in the training files; None if a file doesn't name its games
+    num_games: int | None
     value_only_training: bool
     # True when every batch carries a trailing per-sample value-loss weight
     # (per-game weighting, see app.training.game_split).
@@ -332,7 +334,7 @@ def prepare_training_data_pipeline(
     filter_empty_policies = not allow_empty_policies
     value_only_training = False
     total_samples = 0
-    num_data_files = 0
+    num_games: int | None = None
     # One process on each computer, as each has its own copy of the files
     checks_files = is_main or get_local_rank() == 0
 
@@ -647,8 +649,9 @@ def prepare_training_data_pipeline(
                     model_version,
                 )
 
-        total_samples = sum(get_sample_count(path) for path in data_paths if os.path.exists(path))
-        num_data_files = len(data_paths)
+        existing_paths = [path for path in data_paths if os.path.exists(path)]
+        total_samples = sum(get_sample_count(path) for path in existing_paths)
+        num_games = get_game_count(existing_paths) if is_main else None
         if total_samples == 0:
             if is_main:
                 logger.warning("No samples found in data files; skipping.")
@@ -777,7 +780,7 @@ def prepare_training_data_pipeline(
             train_size=train_samples,
             val_size=val_samples,
             total_samples=total_samples,
-            num_data_files=num_data_files,
+            num_games=num_games,
             value_only_training=value_only_training,
             value_weights_in_batch=per_game_vw,
         )
@@ -1137,7 +1140,7 @@ def prepare_training_data_pipeline(
         train_size=train_size,
         val_size=val_size,
         total_samples=len(full_dataset),
-        num_data_files=1 if data_path_str else 0,
+        num_games=get_game_count([data_path_str]) if is_main else None,
         value_only_training=value_only_training,
         value_weights_in_batch=value_weights_in_batch,
     )

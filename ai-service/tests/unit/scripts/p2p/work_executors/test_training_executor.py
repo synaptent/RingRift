@@ -262,7 +262,7 @@ async def test_execute_training_work_records_timeout_output(monkeypatch, tmp_pat
     assert "CUDA stacktrace line 1" in work_item["result"]["subprocess_output_tail"]
 
 
-async def _train_a_candidate(monkeypatch, tmp_path, push):
+async def _train_a_candidate(monkeypatch, tmp_path, push, games="16"):
     """The result of a made-up training that saves a candidate. push stands for the upload."""
     import app.coordination.npz_validation as npz_validation
     import app.coordination.event_emission_helpers as event_emission_helpers
@@ -280,10 +280,7 @@ async def _train_a_candidate(monkeypatch, tmp_path, push):
     npz_path = tmp_path / "data" / "training" / "hex8_2p.npz"
     _write_valid_npz(npz_path)
 
-    stdout = (
-        b"epoch 1\n"
-        b"TRAINING_SUMMARY: loss=0.1234 samples=640 games=16\n"
-    )
+    stdout = f"epoch 1\nTRAINING_SUMMARY: loss=0.1234 samples=640 games={games} epochs=1\n".encode()
 
     async def fake_s3_fetch(*args, **kwargs):
         return False
@@ -312,6 +309,16 @@ async def _train_a_candidate(monkeypatch, tmp_path, push):
     )
 
     return work_item["result"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("games, reported", [("16", 16), ("unknown", None)])
+async def test_the_number_of_games_is_passed_on_as_the_training_reports_it(monkeypatch, tmp_path, games, reported):
+    """If the training doesn't know it, nothing is estimated, and loss and samples are still read."""
+    result = await _train_a_candidate(monkeypatch, tmp_path, AsyncMock(return_value=True), games)
+
+    assert (result["final_loss"], result["training_samples"]) == (0.1234, 640)
+    assert result["training_games"] == reported
 
 
 @pytest.mark.asyncio

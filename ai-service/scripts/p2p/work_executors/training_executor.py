@@ -1211,18 +1211,20 @@ async def execute_training_work(
             # train.py prints at completion. Fallback to regex for older versions.
             final_loss = 0.0
             training_samples = 0
-            training_games = 0
+            training_games: int | None = 0
 
             # First try: structured summary line (reliable)
             for line in reversed(output.splitlines()):
                 if line.startswith("TRAINING_SUMMARY:"):
                     summary_match = re.search(
-                        r'loss=([0-9.]+)\s+samples=(\d+)\s+games=(\d+)', line
+                        r'loss=([0-9.]+)\s+samples=(\d+)\s+games=(\d+|unknown)', line
                     )
                     if summary_match:
                         final_loss = float(summary_match.group(1))
                         training_samples = int(summary_match.group(2))
-                        training_games = int(summary_match.group(3))
+                        # None: the training files don't name their games. That isn't estimated below.
+                        games = summary_match.group(3)
+                        training_games = None if games == "unknown" else int(games)
                     break
 
             # Fallback: regex search (for older train.py versions)
@@ -1270,12 +1272,14 @@ async def execute_training_work(
                 model_path=model_path,
                 final_loss=final_loss,
                 training_samples=training_samples,
-                training_games=training_games,
                 config_key=config_key,
                 model_version=model_version,
                 board_type=board_type,
                 num_players=num_players,
             )
+            # Set here because None is left out above. The readers take a missing number
+            # for 0, and one of them replaces 0 by an estimate.
+            work_item["result"]["training_games"] = training_games
             if candidate_path.exists():
                 work_item["result"]["candidate_model_path"] = str(candidate_path)
                 work_item["result"]["candidate_model_size"] = candidate_path.stat().st_size
