@@ -35,6 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 
+from app.ai.feature_versions import refuse_mixed_weights
+
 
 def load_model_weights(model_path: str) -> dict[str, torch.Tensor]:
     """Load model weights from a checkpoint file."""
@@ -106,6 +108,7 @@ def average_weights(
     # Add remaining models
     for i, model_path in enumerate(model_paths[1:], 1):
         state = load_model_weights(model_path)
+        refuse_mixed_weights([first_state, state])
         for key in ensemble_state:
             if key in state:
                 ensemble_state[key] += state[key].float() * weights[i]

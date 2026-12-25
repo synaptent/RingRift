@@ -20,28 +20,40 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.ai.feature_versions import refuse_mixed_files
+from app.training.checked_games import MARKS, JoinedGames
+from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums  # noqa: E402
+
 
 def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = True) -> int:
     """Merge multiple NPZ datasets preserving all arrays including object arrays.
 
     Returns number of samples in merged dataset.
     """
+    refuse_mixed_files(input_paths)
     if verbose:
         print(f"Merging {len(input_paths)} datasets...")
 
     # Collect all arrays by key
     arrays_by_key: dict[str, list] = {}
     metadata_keys = set()
+    has_checksums = False
     total_samples = 0
+    joined = JoinedGames()
 
     for path in input_paths:
         if verbose:
             print(f"\nLoading {path.name}...")
 
-        data = np.load(path, allow_pickle=True)
+        with np.load(path, allow_pickle=True) as loaded:
+            data = {key: loaded[key] for key in loaded.files}
+        has_checksums |= take_checksums(data, path)
         keys = list(data.keys())
         n_samples = len(data['features'])
-        total_samples += n_samples
+        use = joined.add(path.name, data, n_samples)
+        total_samples += int(use.sum())
 
         if verbose:
             print(f"  {n_samples} samples, keys: {keys}")
@@ -64,7 +76,7 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
             else:
                 if key not in arrays_by_key:
                     arrays_by_key[key] = []
-                arrays_by_key[key].append(arr)
+                arrays_by_key[key].append(arr[use])
 
     if verbose:
         print(f"\nMerging arrays...")
@@ -88,6 +100,10 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
                 if verbose:
                     print(f"  {key}: shape {merged[key].shape}")
 
+    for name in MARKS:  # So far those of the first file that has any
+        merged.pop(name, None)
+    merged.update(joined.marks())
+
     # Verify sample counts match
     n_merged = len(merged['features'])
     assert n_merged == total_samples, f"Sample count mismatch: {n_merged} vs {total_samples}"
@@ -97,6 +113,8 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
         print(f"\nSaving to {output_path}...")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    if has_checksums:
+        merged = embed_checksums_in_save_kwargs(merged)
     np.savez_compressed(output_path, **merged)
 
     file_size = output_path.stat().st_size / (1024 * 1024)

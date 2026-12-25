@@ -14,6 +14,7 @@ import zipfile
 from functools import lru_cache
 from pathlib import Path
 
+from app.ai.feature_versions import refuse_mixed_files
 from app.training.evaluation_ids import EVALUATION_IDS, UNVERIFIED_IDS
 
 # Size is only a fast negative filter. The SHA-256 identifies the archived bytes.
@@ -226,12 +227,13 @@ def _check_hdf5(path: Path) -> None:
                 _reject_id(value)
 
 
-def check_trainer_inputs(data_path: str | list[str]) -> None:
+def check_trainer_inputs(data_path: str | list[str], feature_version: int = 1) -> None:
     """Screen each input before any optional freshness and quality checks."""
     paths = data_path if isinstance(data_path, list) else [data_path]
     for path in paths:
         if path:
             check_training_input(path)
+    refuse_mixed_files(paths, feature_version)
 
 
 def check_training_input(path: str | Path, *, analysis_read: bool = False, hdf5: bool = False) -> None:

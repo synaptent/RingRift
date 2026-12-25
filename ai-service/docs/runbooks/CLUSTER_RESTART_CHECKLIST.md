@@ -64,6 +64,11 @@ Programs rent, restart or replace machines by themselves only if one of these se
 `RINGRIFT_AUTOSCALING_ENABLED`, `RINGRIFT_PROVIDER_ACTIONS_ENABLED` and `RINGRIFT_NODE_RECOVERY_ENABLED`.
 Leave all three unset.
 
+Two things have no setting. An AWS computer started with `cloud/aws/user-data.sh` stays on, and is billed, until you
+terminate it. The P2P program is started by its own services, the keepalive services, `deploy/vast/onstart.sh`, the
+cron line of `deploy/scripts/setup-cron-p2p.sh`, `vast_keepalive.py --auto` and `vast_orchestrator_cron.sh`: to keep
+it off, disable or remove each of them.
+
 ## 2. List only the machines you use
 
 **User**
@@ -366,8 +371,9 @@ not own, go back to step 5 and make a new one.
 - [ ] If Kubernetes checks port 8790 with `httpGet`, change that to an `exec` check. The port no
       longer listens on the pod's own address.
 
-Do not use `config/systemd/ringrift-p2p.service` for now. It pulls the newest code each time it
-starts, so one restart can leave machines on different versions.
+With `config/systemd/ringrift-p2p.service`, leave `RINGRIFT_P2P_AUTO_UPDATE` off. While it is on, the
+service pulls the newest code each time it starts, so one restart can leave machines on different
+versions. A copy that was installed earlier does so in any case, so install the service again first.
 
 ## 9. Rebuild the Aragora images
 

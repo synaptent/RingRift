@@ -358,6 +358,19 @@ class TestFileTransfer:
         assert "Circuit breaker" in result.error
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("direction", ["push", "pull"])
+    @pytest.mark.parametrize(("local", "remote"), [("a.db", "a.copy"), ("a.copy", "A.DB"), ("a.db-wal", "a.db-wal")])
+    async def test_transfer_refuses_databases(self, direction, local, remote):
+        """The transports would write over a database that may have other games."""
+        transport = ClusterTransport()
+        names = ("tailscale", "ssh", "base64", "http")
+        with patch.multiple(transport, **{f"_transfer_via_{name}": AsyncMock() for name in names}):
+            result = await transport.transfer_file(Path(local), remote, NodeConfig(hostname="node"), direction)
+            assert not any(getattr(transport, f"_transfer_via_{name}").called for name in names)
+        assert not result.success
+        assert "programs that compare them" in result.error
+
+    @pytest.mark.asyncio
     async def test_transfer_tries_tailscale_first(self):
         """transfer_file should try Tailscale before SSH."""
         transport = ClusterTransport()

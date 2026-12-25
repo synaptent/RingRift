@@ -370,6 +370,38 @@ class WorkerPullController:
     # Result reporting
     # ========================================================================
 
+    async def renew_work(self, work_id: str, started: bool) -> str | None:
+        """Tell the leader that this node starts, or still has, a job that it claimed.
+
+        Args:
+            work_id: ID of the job
+            started: False while the job still waits here
+
+        Returns:
+            The leader's answer ("held", "lost" or "unknown"), or None without one
+        """
+        import aiohttp
+        from scripts.p2p.connection_pool import get_client_session
+
+        leader_id = self._get_leader_id()
+        node_id = self._get_node_id()
+        leader_peer = self._get_leader_peer()
+        if not work_id or not leader_id or leader_id == node_id or not leader_peer:
+            return None
+
+        try:
+            timeout = aiohttp.ClientTimeout(total=self.config.report_timeout)
+            async with get_client_session(timeout) as session:
+                url = self._url_for_peer(leader_peer, "/work/renew")
+                payload = {"work_id": work_id, "node_id": node_id, "started": started}
+                async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
+                    if resp.status == 200:
+                        return (await resp.json()).get("status")
+                    logger.debug(f"Leader answered {resp.status} to the renewal of {work_id}")
+        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, OSError, TypeError, ValueError) as e:
+            logger.debug(f"Failed to renew work {work_id}: {e}")
+        return None
+
     async def report_work_result(
         self, work_item: dict[str, Any], success: bool
     ) -> bool:
@@ -421,7 +453,7 @@ class WorkerPullController:
                     # work_item["error"] may be "" (empty string from to_dict()),
                     # which .get() finds as a valid value, skipping the default.
                     error_msg = work_item.get("error") or "execution_failed"
-                    payload = {"work_id": work_id, "error": error_msg}
+                    payload = {"work_id": work_id, "error": error_msg, "node_id": node_id}
 
                 async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                     if resp.status == 200:
@@ -429,6 +461,12 @@ class WorkerPullController:
                             f"Reported work {work_id} result: {'success' if success else 'failed'}"
                         )
                         self._stats.results_reported += 1
+                        answer = (await resp.json()).get("status")
+                        if answer != ("completed" if success else "failed"):
+                            logger.warning(
+                                f"The leader didn't use the report on work {work_id} ({answer}): "
+                                "the job was given back, handed on or finished by another node"
+                            )
                         return True
         except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, OSError, TypeError, ValueError) as e:
             logger.debug(f"Failed to report work result: {e}")

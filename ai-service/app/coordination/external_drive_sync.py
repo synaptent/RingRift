@@ -41,6 +41,8 @@ from app.config.cluster_config import (
     ClusterNode,
 )
 from app.config.coordination_defaults import build_ssh_options
+from app.config.s3_switch import s3_enabled
+from app.coordination.backup_databases import DatabaseBackups
 from app.coordination.handler_base import HandlerBase
 from app.coordination.protocols import HealthCheckResult, CoordinatorStatus
 
@@ -133,6 +135,7 @@ class ExternalDriveSyncDaemon(HandlerBase):
         self._last_models_sync = 0.0
 
         # Sync stats
+        self._database_backups = DatabaseBackups()
         self._sync_stats = {
             "games_synced": 0,
             "npz_synced": 0,
@@ -295,57 +298,25 @@ class ExternalDriveSyncDaemon(HandlerBase):
             True if sync succeeded
         """
         try:
-            # Build source path
-            source_path = f"{node.ringrift_path}/data/games/"
-
-            # Build destination per-node subdirectory
-            node_dest = dest_base / node.name
-            node_dest.mkdir(parents=True, exist_ok=True)
-
-            # Build rsync command
-            ssh_cmd = self._build_ssh_command(node)
-            cmd = [
-                "rsync", "-avz", "--progress",
-                "--include=*.db",
-                "--include=*.db-wal",
-                "--include=*.db-shm",
-                "--exclude=*",
-                f"--timeout={self.config.rsync_timeout}",
-            ]
-
-            if self.config.bandwidth_limit_kbps > 0:
-                cmd.append(f"--bwlimit={self.config.bandwidth_limit_kbps}")
-
             if self.config.dry_run:
-                cmd.append("--dry-run")
-
-            cmd.extend([
-                "-e", ssh_cmd,
-                f"{node.ssh_user}@{node.best_ip}:{source_path}",
-                str(node_dest) + "/",
-            ])
-
-            logger.debug(f"[ExternalDriveSync] Running: {' '.join(cmd[:6])}...")
-
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await proc.communicate()
-
-            if proc.returncode == 0:
-                self._sync_stats["nodes_synced"] += 1
-                self._sync_stats["games_synced"] += 1
-                logger.info(f"[ExternalDriveSync] Synced games from {node.name}")
+                logger.info(f"[ExternalDriveSync] Dry run: games of {node.name} aren't synced")
                 return True
-            else:
+
+            synced, failed = await self._database_backups.pull(
+                f"{node.ssh_user}@{node.best_ip}",
+                f"{node.ringrift_path}/data/games",
+                dest_base / node.name,
+                self._build_ssh_command(node),
+                self.config.bandwidth_limit_kbps,
+                self.config.rsync_timeout,
+            )
+            if failed:
                 self._sync_stats["sync_errors"] += 1
-                logger.warning(
-                    f"[ExternalDriveSync] Failed to sync games from {node.name}: "
-                    f"{stderr.decode()[:200]}"
-                )
                 return False
+            self._sync_stats["nodes_synced"] += 1
+            self._sync_stats["games_synced"] += 1
+            logger.info(f"[ExternalDriveSync] Synced {synced} new or changed databases from {node.name}")
+            return True
 
         except Exception as e:
             self._sync_stats["sync_errors"] += 1
@@ -421,8 +392,8 @@ class ExternalDriveSyncDaemon(HandlerBase):
 
     async def _sync_npz_from_s3(self) -> None:
         """Sync consolidated NPZ training data from S3."""
-        if not self._has_aws_credentials():
-            logger.debug("[ExternalDriveSync] Skipping S3 NPZ sync - no AWS credentials")
+        if not (s3_enabled() and self._has_aws_credentials()):
+            logger.debug("[ExternalDriveSync] Skipping S3 NPZ sync - RINGRIFT_S3_ENABLED is off, or no AWS credentials")
             return
 
         logger.info("[ExternalDriveSync] Starting NPZ sync from S3")
@@ -463,8 +434,8 @@ class ExternalDriveSyncDaemon(HandlerBase):
 
     async def _sync_models_from_s3(self) -> None:
         """Sync canonical models from S3."""
-        if not self._has_aws_credentials():
-            logger.debug("[ExternalDriveSync] Skipping S3 models sync - no AWS credentials")
+        if not (s3_enabled() and self._has_aws_credentials()):
+            logger.debug("[ExternalDriveSync] Skipping S3 models sync - RINGRIFT_S3_ENABLED is off, or no AWS credentials")
             return
 
         logger.info("[ExternalDriveSync] Starting models sync from S3")

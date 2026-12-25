@@ -332,6 +332,9 @@ Examples:
     )
 
     args = parser.parse_args()
+    from app.coordination.event_router import send_only
+
+    send_only()  # The cluster manifest listens to new games, which is for the master loop
 
     # Configure logging
     log_level = logging.DEBUG if args.verbose else logging.WARNING

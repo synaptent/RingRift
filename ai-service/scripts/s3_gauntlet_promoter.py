@@ -254,6 +254,9 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Show what would be promoted")
     parser.add_argument("--interval", type=int, default=POLL_INTERVAL, help="Poll interval (s)")
     args = parser.parse_args()
+    from app.coordination.event_router import send_only
+
+    send_only()  # PromotionController listens to evaluations, which is for the master loop
 
     if not s3_enabled():
         logger.info(f"Nothing to do, as {S3_SWITCH} is off")

@@ -28,6 +28,7 @@ from typing import Any
 from app.config.cluster_auth import cluster_auth_headers, load_cluster_auth_token
 from app.config.ports import P2P_DEFAULT_PORT, get_local_p2p_url
 from app.config.selfplay_autostart import may_autostart_selfplay
+from app.config.training_autostart import may_autostart_training
 
 try:
     from aiohttp import ClientSession, ClientTimeout
@@ -1249,7 +1250,7 @@ def integrate_lifecycle_with_p2p(
             except Exception as e:
                 logger.error(f"[P2P Integration] Failed to sync model to cluster: {e}")
 
-        elif stage == "staging":
+        elif stage == "staging" and may_autostart_training("The P2P integration"):
             logger.info(f"[P2P Integration] Model {model_id}:v{version} promoted to staging, triggering evaluation")
             try:
                 # Automatically queue evaluation tournament for staging models
@@ -1266,6 +1267,8 @@ def integrate_lifecycle_with_p2p(
 
     # Trigger training via P2P when conditions are met
     async def on_training_triggered(**kwargs):
+        if not may_autostart_training("The P2P integration"):
+            return
         reason = kwargs.get('reason', 'unknown')
         board_type = kwargs.get('board_type')
         num_players = kwargs.get('num_players')

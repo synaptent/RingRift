@@ -815,13 +815,21 @@ class TestRecoveryOperations:
         stuck_item.work_id = "stuck-job"
         stuck_item.timeout_seconds = 100
         stuck_item.started_at = current_time - 200  # Running 200s, timeout 100s
+        stuck_item.claimed_at = current_time - 210
 
         ok_item = MagicMock()
         ok_item.work_id = "ok-job"
         ok_item.timeout_seconds = 100
         ok_item.started_at = current_time - 50  # Running 50s, timeout 100s
+        ok_item.claimed_at = current_time - 60
 
-        items = [stuck_item, ok_item]
+        renewed_item = MagicMock()
+        renewed_item.work_id = "renewed-job"
+        renewed_item.timeout_seconds = 100
+        renewed_item.started_at = current_time - 2000
+        renewed_item.claimed_at = current_time - 60  # Its worker renewed it 60s ago
+
+        items = [stuck_item, ok_item, renewed_item]
         stuck = manager.find_stuck_jobs(items)
 
         assert len(stuck) == 1

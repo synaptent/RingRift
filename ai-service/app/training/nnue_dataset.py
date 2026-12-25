@@ -24,6 +24,7 @@ import random
 import sqlite3
 from collections import Counter
 from collections.abc import Iterator, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +34,9 @@ from torch.utils.data import Dataset, IterableDataset, Sampler
 
 from app.db.replay_serialization import UnreadableMovesError, read_all_moves
 from app.game_engine import GameEngine
+from app.training.checked_games import VERSION, failing_games, file_problem
+from app.training.replay_filter import REPLAY_FILTER_VERSION
+from app.training.training_exclusions import TrainingExclusion
 from app.utils.numpy_utils import safe_load_npz
 
 from ..ai.nnue import (
@@ -490,6 +494,8 @@ class NNUEDatasetConfig:
     # RR-CANON compliance: only use games from canonical schema version (Dec 2025)
     require_canonical_schema: bool = True
     min_schema_version: int = CANONICAL_SCHEMA_VERSION  # Default: only canonical games
+    # Only a person should set this: also use games that don't pass the replay check
+    allow_unchecked_games: bool = False
 
 
 _OPTIONAL_SOURCE_COLUMNS = ("source", "metadata_json", "excluded_from_training", "parity_status")
@@ -536,7 +542,12 @@ def _training_games(
     *,
     reserved_ids: set[str] | None = None,
 ) -> list[Any]:
-    """The finished games of a database that the configuration allows for training."""
+    """The finished games of a database that the configuration allows for training.
+
+    Games from another source than self-play are left out, and so are those that don't pass the
+    replay check. Those that canonical doesn't have as checked are checked here, the first time
+    they are listed.
+    """
     _ensure_training_columns(conn)  # Migrate schema if needed
     optional_cols = _optional_source_columns_sql(conn)
     params: list[Any] = [config.board_type.value.lower(), config.num_players, config.min_game_length]
@@ -557,7 +568,7 @@ def _training_games(
           {schema_filter}
         ORDER BY game_id
     """, params).fetchall()
-    return [
+    games = [
         (game_id, winner, total_moves)
         for game_id, winner, total_moves, source, metadata_json, excluded, parity_status in rows
         if _game_is_eligible_training_source(
@@ -570,6 +581,10 @@ def _training_games(
             reserved_ids=reserved_ids,
         )
     ]
+    if config.allow_unchecked_games:
+        return games
+    failing = failing_games(conn, [game[0] for game in games])
+    return [game for game in games if game[0] not in failing]
 
 
 def _parse_state(raw: bytes | str, compressed: object) -> GameState | None:
@@ -944,10 +959,12 @@ class NNUESQLiteDataset(Dataset):
         reserved_ids: set[str] | None = None,
     ) -> list[NNUESample]:
         """Extract samples from a single SQLite database."""
-        # Try cached features first (instant extraction)
-        cached_samples = self._extract_from_cached_features(db_path, reserved_ids=reserved_ids)
-        if cached_samples is not None:
-            return cached_samples
+        # Stored features are instant, but don't say which record of the game they were made from,
+        # so the replay check can't tell anything about them
+        if self.config.allow_unchecked_games:
+            cached_samples = self._extract_from_cached_features(db_path, reserved_ids=reserved_ids)
+            if cached_samples is not None:
+                return cached_samples
 
         # Fall back to playing the games again
         samples: list[NNUESample] = []
@@ -1053,6 +1070,12 @@ class NNUESQLiteDataset(Dataset):
 
     def _load_from_cache(self, cache_path: str) -> None:
         """Load samples from NPZ cache file with memory-mapped loading for large files."""
+        problem = None if self.config.allow_unchecked_games else file_problem(cache_path)
+        if problem:
+            raise TrainingExclusion(
+                f"Not used for training. {cache_path}: {problem}. Name a new cache file, which is then made from the "
+                f"databases, or delete this one"
+            )
         logger.info(f"Loading NNUE dataset from cache: {cache_path}")
 
         # Use memory-mapped mode for large files (>100MB)
@@ -1131,6 +1154,8 @@ class NNUESQLiteDataset(Dataset):
         parent_dir = os.path.dirname(cache_path)
         if parent_dir:
             os.makedirs(parent_dir, exist_ok=True)
+        # Read with allow_unchecked_games, the games may have failed the check
+        marks = {} if self.config.allow_unchecked_games else {VERSION: REPLAY_FILTER_VERSION}
         np.savez_compressed(
             cache_path,
             features=features,
@@ -1141,6 +1166,7 @@ class NNUESQLiteDataset(Dataset):
             board_type=self.config.board_type.value,
             num_players=self.config.num_players,
             moves_replayed=True,
+            **marks,
         )
 
         logger.info(f"Saved {len(self.samples)} samples to {cache_path}")
@@ -1301,6 +1327,19 @@ class NNUEStreamingDataset(IterableDataset):
         self.unreadable_games: dict[str, str] = {}
         self.stored_positions_only: dict[str, str] = {}
         self.feature_dim = get_feature_dim(self.config.board_type)
+        # Listed once, before the workers start, as listing them checks them
+        from app.training.training_exclusions import reserved_in_sources
+
+        reserved = reserved_in_sources(db_paths)
+        self._games: dict[str, list[tuple]] = {}
+        for db_path in db_paths:
+            if not os.path.exists(db_path):
+                continue
+            try:
+                with closing(sqlite3.connect(db_path)) as conn:
+                    self._games[db_path] = _training_games(conn, self.config, reserved_ids=reserved)
+            except sqlite3.DatabaseError as e:
+                logger.error(f"Error listing games in {db_path}: {e}")
 
     def set_epoch(self, epoch: int) -> None:
         """Set current epoch for shuffling variance across epochs."""
@@ -1330,9 +1369,6 @@ class NNUEStreamingDataset(IterableDataset):
         self.stored_positions_only.clear()
 
         # Use buffer for shuffling samples within a window
-        from app.training.training_exclusions import reserved_in_sources
-
-        reserved = reserved_in_sources(self.db_paths)
         buffer: list[tuple[torch.Tensor, torch.Tensor]] = []
 
         for db_path in db_paths:
@@ -1340,7 +1376,7 @@ class NNUEStreamingDataset(IterableDataset):
                 continue
 
             try:
-                for sample in self._stream_from_db(db_path, reserved_ids=reserved):
+                for sample in self._stream_from_db(db_path):
                     buffer.append(sample)
 
                     # When buffer is full, shuffle and yield half
@@ -1361,16 +1397,11 @@ class NNUEStreamingDataset(IterableDataset):
             rng.shuffle(buffer)
             yield from buffer
 
-    def _stream_from_db(
-        self,
-        db_path: str,
-        *,
-        reserved_ids: set[str] | None = None,
-    ) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+    def _stream_from_db(self, db_path: str) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
         """Stream samples from a single database."""
         conn = sqlite3.connect(db_path)
         try:
-            for game_id, winner, total_moves in _training_games(conn, self.config, reserved_ids=reserved_ids):
+            for game_id, winner, total_moves in self._games.get(db_path, []):
                 if game_id in self.skip_games:
                     continue
                 positions, reason = _game_positions(conn, game_id, total_moves, self.config.sample_every_n_moves)

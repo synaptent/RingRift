@@ -29,6 +29,7 @@ from scripts.p2p.models import TrainingThresholds
 
 @pytest.fixture(autouse=True)
 def _fresh_reports(monkeypatch):
+    monkeypatch.setenv("RINGRIFT_TRAINING_AUTOSTART", "true")  # Even then the small networks aren't trained
     monkeypatch.setattr(nnue_cluster_training, "_reported_callers", set())
 
 

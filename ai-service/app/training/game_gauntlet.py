@@ -30,6 +30,7 @@ import math
 import random
 import sqlite3
 import sys
+import uuid
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
@@ -37,7 +38,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from app.errors import InvalidGameError
 from app.rules.core import effective_move_cap
 from app.training.env import get_theoretical_max_moves
 from app.utils.parallel_defaults import get_parallel_games_default
@@ -1486,6 +1486,68 @@ def _who_sat_where(player_ais: dict[int, Any], names: dict[int, str], stood_in: 
     return seats
 
 
+def _create_games_database(settings: Any | None) -> None:
+    """Create the database with all its tables, before games that start together open it.
+
+    Otherwise a game could find only some of the tables while another one still creates them.
+    """
+    with contextlib.suppress(Exception):  # Each game that can't be stored says so itself
+        from app.db.game_replay import GameReplayDB
+        from app.db.unified_recording import is_recording_enabled
+
+        if settings is not None and is_recording_enabled():
+            GameReplayDB(settings.get_db_path()).close()
+
+
+class _StoredGame:
+    """Stores a rating game move by move, if there are settings for that.
+
+    The game counts whether it can be stored or not. After the first error nothing more is stored, and
+    close() removes what was, so that no game stays in the database with a move missing.
+    """
+
+    def __init__(self, settings: Any | None, state: Any, game_id: str | None = None) -> None:
+        self._recorder = None
+        self._failed = False
+        if settings is None:
+            return
+        try:
+            from app.db.unified_recording import UnifiedGameRecorder, is_recording_enabled
+        except ImportError:
+            return
+        if is_recording_enabled():
+            self._recorder = UnifiedGameRecorder(settings, state, game_id=game_id or str(uuid.uuid4()))
+            self._store(self._recorder.__enter__)
+
+    def add_move(self, *args: Any, **details: Any) -> None:
+        if self._recorder is not None:
+            self._store(self._recorder.add_move, *args, **details)
+
+    def finalize(self, *args: Any, **details: Any) -> None:
+        if self._recorder is not None:
+            self._store(self._recorder.finalize, *args, **details)
+
+    def _store(self, step: Callable[..., Any], *args: Any, **details: Any) -> None:
+        if self._failed:
+            return
+        try:
+            step(*args, **details)
+        except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
+            self._failed = True
+            logger.warning(f"The result counts, but the game isn't stored: {type(e).__name__}: {e}")
+
+    def close(self) -> None:
+        """Remove the game unless it was stored to its end."""
+        recorder, self._recorder = self._recorder, None
+        if recorder is None:
+            return
+        try:
+            recorder.__exit__(None, None, None)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                f"Unfinished game {recorder.game_id} is still in the database: {type(e).__name__}: {e}")
+
+
 def play_single_game(
     candidate_ai: Any,
     opponent_ai: Any,
@@ -1527,17 +1589,7 @@ def play_single_game(
     engine = DefaultRulesEngine()
     state = create_initial_state(board_type, num_players)
 
-    # Initialize recorder if config provided (Dec 2025 - tournament game recording)
-    recorder = None
-    if recording_config is not None:
-        try:
-            from app.db.unified_recording import UnifiedGameRecorder, is_recording_enabled
-            if is_recording_enabled():
-                import uuid
-                recorder = UnifiedGameRecorder(recording_config, state, game_id=str(uuid.uuid4()))
-                recorder.__enter__()
-        except ImportError:
-            pass
+    stored_game = _StoredGame(recording_config, state)
 
     # Build player->AI mapping for multiplayer support
     # NOTE: Players are 1-indexed (1, 2, 3, ...) in the game engine!
@@ -1567,7 +1619,6 @@ def play_single_game(
     move_count = 0
     stood_in: set[int] = set()  # Seats in which a player's fallback chose a move
     max_moves = effective_move_cap(max_moves, state)
-    recorder_closed = False
     try:
         while state.game_status == GameStatus.ACTIVE and move_count < max_moves:
             current_player = state.current_player
@@ -1609,17 +1660,14 @@ def play_single_game(
                 state_before = state
                 state = engine.apply_move(state, move)
 
-                # Record move if recording enabled (Dec 2025)
-                if recorder is not None:
-                    with contextlib.suppress(RuntimeError, sqlite3.Error, OSError, ValueError):
-                        recorder.add_move(
-                            move,
-                            state_after=state,
-                            state_before=state_before,
-                            available_moves_count=0,  # Not tracking for gauntlet
-                            move_probs=move_probs,  # Dec 2025: Visit distribution
-                            search_stats=search_stats,  # Jan 2026: Rich search stats
-                        )
+                stored_game.add_move(
+                    move,
+                    state_after=state,
+                    state_before=state_before,
+                    available_moves_count=0,  # Not tracking for gauntlet
+                    move_probs=move_probs,  # Dec 2025: Visit distribution
+                    search_stats=search_stats,  # Jan 2026: Rich search stats
+                )
             else:
                 # No valid move available - this shouldn't happen in normal games
                 logger.warning(f"Player {current_player} returned no move at turn {move_count}")
@@ -1645,27 +1693,16 @@ def play_single_game(
         winner = state.winner
         candidate_won = winner == candidate_player if winner is not None else False
 
-        # Finalize recording if enabled (Dec 2025)
-        if recorder is not None:
-            try:
-                recorder.finalize(state, extra_metadata={
-                    "source": "gauntlet",
-                    "candidate_player": candidate_player,
-                    "candidate_won": candidate_won,
-                    "victory_reason": str(victory_reason) if victory_reason else "max_moves",
-                    **_who_sat_where(
-                        player_ais,
-                        {candidate_player: getattr(recording_config, "model_id", None), **(player_names or {})},
-                        stood_in),
-                })
-            except InvalidGameError as e:
-                logger.warning(f"[gauntlet] The result counts, but the game isn't stored: {e}")
-            except (RuntimeError, sqlite3.Error, OSError, ValueError):
-                pass
-            finally:
-                recorder_closed = True
-                with contextlib.suppress(RuntimeError, sqlite3.Error, OSError, ValueError):
-                    recorder.__exit__(None, None, None)
+        stored_game.finalize(state, extra_metadata={
+            "source": "gauntlet",
+            "candidate_player": candidate_player,
+            "candidate_won": candidate_won,
+            "victory_reason": str(victory_reason) if victory_reason else "max_moves",
+            **_who_sat_where(
+                player_ais,
+                {candidate_player: getattr(recording_config, "model_id", None), **(player_names or {})},
+                stood_in),
+        })
 
         return GameResult(
             winner=winner,
@@ -1675,9 +1712,7 @@ def play_single_game(
             candidate_won=candidate_won,
         )
     finally:
-        if recorder is not None and not recorder_closed:
-            with contextlib.suppress(RuntimeError, sqlite3.Error, OSError, ValueError):
-                recorder.__exit__(*sys.exc_info())
+        stored_game.close()
 
 
 def _emit_gauntlet_result_event(
@@ -2457,6 +2492,8 @@ def run_baseline_gauntlet(
                 f"[gauntlet] Using confidence-weighted games: {effective_games_per_opponent} "
                 f"(base: {games_per_opponent})"
             )
+
+    _create_games_database(recording_config)
 
     if parallel_opponents and len(opponents) > 1:
         # Parallel evaluation using ThreadPoolExecutor

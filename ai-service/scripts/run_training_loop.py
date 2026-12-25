@@ -426,6 +426,10 @@ def main() -> int:
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
 
+    # Whoever starts this script wants the training and evaluation that the pipeline does below
+    from app.config.training_autostart import allow_training_in_this_process
+    allow_training_in_this_process("run_training_loop.py")
+
     try:
         # Step 1: Bootstrap coordination
         bootstrap_pipeline(args)

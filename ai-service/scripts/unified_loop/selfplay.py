@@ -808,10 +808,11 @@ class LocalSelfplayGenerator:
         matchup: str | None = None,
         per_player_personas: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Generate selfplay games using GPU-accelerated parallel game runner.
+        """Play games with the GPU-accelerated parallel game runner, without storing them.
 
         This uses app/ai/gpu_parallel_games.py for maximum throughput on GPU.
-        Best for generating large volumes of games quickly.
+        As the games are not stored, they are not announced as new games either.
+        To store simulator games, use scripts/store_run_gpu_selfplay.py.
 
         Args:
             num_games: Number of games to generate
@@ -902,45 +903,34 @@ class LocalSelfplayGenerator:
                             logger.info(f"[GPUSelfplay] Auto-loaded NNUE model: {candidate}")
                             break
 
+            if runner.move_selection == "center-random":
+                raise RuntimeError(
+                    "Not started: this needs a policy network, a matchup or personas, "
+                    "or its moves would be nearly random"
+                )
+
             # Run games
             games_completed = 0
-            output_dir = AI_SERVICE_ROOT / "data" / "games" / "gpu_selfplay" / config_key
-            output_dir.mkdir(parents=True, exist_ok=True)
 
             # Run in batches
             while games_completed < num_games:
                 batch_count = min(batch_size, num_games - games_completed)
                 runner.batch_size = batch_count
-                runner.run_games()
+                runner.run_games(emit_events=False)  # Nothing is stored, so nothing is announced
                 games_completed += batch_count
+                if runner.policy_failure:
+                    raise RuntimeError(
+                        f"Stopped after {games_completed} of {num_games} games: the policy network failed, "
+                        f"and moves without it are nearly random ({runner.policy_failure})"
+                    )
 
             duration = time.time() - start_time
             games_per_sec = num_games / duration if duration > 0 else 0
 
             logger.info(
-                f"[GPUSelfplay] Generated {num_games} games on {device} "
-                f"in {duration:.1f}s ({games_per_sec:.1f} games/sec)"
+                f"[GPUSelfplay] Played {num_games} games on {device} "
+                f"in {duration:.1f}s ({games_per_sec:.1f} games/sec), none of them stored"
             )
-
-            # Emit NEW_GAMES_AVAILABLE event for data pipeline integration
-            if HAS_DATA_EVENTS and self.event_bus:
-                try:
-                    import socket
-                    host_name = socket.gethostname()
-                    await self.event_bus.publish(DataEvent(
-                        event_type=DataEventType.NEW_GAMES_AVAILABLE,
-                        payload={
-                            "host": host_name,
-                            "new_games": num_games,
-                            "config": config_key,
-                            "engine": "gpu_parallel",
-                            "device": str(device),
-                            "quality_estimate": 0.6,  # GPU games have decent quality
-                        },
-                        source="gpu_selfplay",
-                    ))
-                except Exception as e:
-                    logger.debug(f"Failed to emit NEW_GAMES_AVAILABLE event: {e}")
 
             return {
                 "success": True,

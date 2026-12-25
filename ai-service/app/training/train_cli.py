@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.models import BoardType
+from app.training.checked_games import OPTION, add_option, file_problem
 from app.training.config import TrainConfig, get_model_version_for_board
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,7 @@ def _discover_best_npz_for_config(
     board_type: str,
     num_players: int,
     fallback_path: str,
+    allow_unchecked_games: bool = False,
 ) -> str:
     """Discover the best NPZ training file for a given config.
 
@@ -34,6 +36,7 @@ def _discover_best_npz_for_config(
         board_type: Board type (e.g., 'hex8', 'square8')
         num_players: Number of players (2, 3, or 4)
         fallback_path: Path to use if no NPZ files found
+        allow_unchecked_games: Also take files whose games didn't all pass the replay check
 
     Returns:
         Path to the best NPZ file, or fallback_path if none found
@@ -47,6 +50,11 @@ def _discover_best_npz_for_config(
             num_players=num_players,
             prefer_recent=True,
         )
+
+        if best_npz is not None and not allow_unchecked_games and file_problem(best_npz.path):
+            # Take the newest one that training accepts. If there is none, training says why
+            files = catalog.discover_npz_files(board_type=board_type, num_players=num_players)
+            best_npz = next((npz for npz in files if not file_problem(npz.path)), best_npz)
 
         if best_npz is not None:
             logger.info(
@@ -637,6 +645,13 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         help='Allow training on stale data with warning instead of failing. '
              'Not recommended - may degrade model quality. Use only when fresh data is unavailable.'
     )
+    add_option(parser)
+
+    parser.add_argument(
+        '--allow-checksum-mismatch', action='store_true',
+        help='Train even if the data does not fit the checksums of its export. The data may be damaged. '
+             'For a person who has looked into it, not for scripts.'
+    )
 
     # Stale fallback for 48-hour autonomous operation (December 2025)
     parser.add_argument(
@@ -828,6 +843,8 @@ def main() -> None:
     # Initialize pipeline auto-trigger if requested (2025-12)
     # This wires up the coordination infrastructure for automatic stage progression
     if getattr(args, 'enable_pipeline_auto_trigger', False):
+        from app.config.training_autostart import allow_training_in_this_process
+        allow_training_in_this_process("--enable-pipeline-auto-trigger")
         try:
             from app.coordination.coordination_bootstrap import bootstrap_coordination
             bootstrap_result = bootstrap_coordination(pipeline_auto_trigger=True)
@@ -1004,6 +1021,7 @@ def main() -> None:
             board_type=args.board_type or 'hex8',
             num_players=args.num_players or 2,
             fallback_path=os.path.join(config.data_dir, "dataset.npz"),
+            allow_unchecked_games=getattr(args, "allow_unchecked_games", False),
         )
 
     # ==========================================================================
@@ -1275,6 +1293,8 @@ def main() -> None:
             "--batch-size", str(config.batch_size),
             "--lr", str(config.learning_rate),
         ]
+        if getattr(args, "allow_unchecked_games", False):
+            cmd.append(OPTION)
 
         logger.info(f"[TrainCLI] Executing: {' '.join(cmd)}")
         result = subprocess.run(cmd, check=False)
@@ -1401,6 +1421,8 @@ def main() -> None:
             skip_freshness_check=getattr(args, 'skip_freshness_check', False),
             max_data_age_hours=getattr(args, 'max_data_age_hours', 1.0),
             allow_stale_data=getattr(args, 'allow_stale_data', False) or getattr(args, 'autonomous', False),
+            allow_unchecked_games=getattr(args, 'allow_unchecked_games', False),
+            allow_checksum_mismatch=getattr(args, 'allow_checksum_mismatch', False),
             # Stale fallback for 48-hour autonomous operation (December 2025)
             disable_stale_fallback=getattr(args, 'disable_stale_fallback', False),
             max_sync_failures=getattr(args, 'max_sync_failures', 5),

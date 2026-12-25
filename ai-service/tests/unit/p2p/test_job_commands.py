@@ -5,6 +5,7 @@ Stand-ins only: no process, daemon or network is started, and no game is played.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from functools import partial
 from pathlib import Path
@@ -84,6 +85,75 @@ async def test_the_script_accepts_a_mixed_job_and_stores_its_games(manager, star
     assert config.engine_mode is EngineMode.MIXED
     assert (config.board_type, config.num_players, config.num_games) == ("hex8", 3, 5)
     assert Path(config.record_db).parts[-3:] == ("hex8_3p", "job", "games.db")
+    assert not config.store_history_entries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode, option", [("mixed", "--record-db"), ("heuristic", "--output-dir"), ("gumbel-mcts", "--db")])
+async def test_a_repeated_job_leaves_the_games_of_its_first_attempt_alone(manager, start, mode, option):
+    """The second attempt found the first one's database and stopped without playing."""
+    folders = []
+    with (
+        patch.object(manager, "_check_yaml_gpu_config", return_value=True),
+        patch("scripts.p2p.managers.job_manager.missing_network", return_value=None),
+    ):
+        for attempt in ("first", "second", "third"):
+            assert await manager.run_gpu_selfplay_job(job_id="job", engine_mode=mode, **JOB)
+            options = start.call_args.args
+            path = Path(options[options.index(option) + 1])
+            folder = path if option == "--output-dir" else path.parent
+            assert list(folder.iterdir()) == []
+            (folder / "games.db").write_text(attempt)
+            folders.append(folder)
+
+    assert [folder.name for folder in folders] == ["job", "job-2", "job-3"]
+    assert len({folder.parent for folder in folders}) == 1
+    assert [(folder / "games.db").read_text() for folder in folders] == ["first", "second", "third"]
+
+
+@pytest.mark.asyncio
+async def test_a_link_to_a_missing_drive_is_an_error_and_not_an_endless_search(manager, start, tmp_path):
+    """Making the folder then fails for every number."""
+    folders = Path(manager._get_data_path("selfplay", "p2p_gpu"))
+    folders.parent.mkdir(parents=True)
+    folders.symlink_to(tmp_path / "missing drive")
+    before = sorted(tmp_path.rglob("*"))
+    with (
+        patch("scripts.p2p.managers.job_manager.itertools.count", return_value=range(1, 10)),
+        pytest.raises(OSError, match="Not starting job job: .* a drive that isn't mounted"),
+    ):
+        await manager.run_gpu_selfplay_job(job_id="job", engine_mode="mixed", **JOB)
+    start.assert_not_called()
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_is_running_here_is_not_started_again(manager, start):
+    """The leader hands a job out again if it didn't hear that it was started."""
+    go_on = asyncio.Event()
+
+    async def play():
+        await go_on.wait()
+        return b"", b""
+
+    start.return_value.communicate = play
+    first = asyncio.create_task(manager.run_gpu_selfplay_job(job_id="job", engine_mode="mixed", **JOB))
+    while "job" not in manager.active_jobs.get("selfplay", {}):
+        await asyncio.sleep(0)
+    assert await manager.run_gpu_selfplay_job(job_id="job", engine_mode="mixed", **JOB)
+    assert start.call_count == 1
+
+    go_on.set()
+    assert await first
+    # A finished job may be repeated
+    assert await manager.run_gpu_selfplay_job(job_id="job", engine_mode="mixed", **JOB)
+    assert start.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_is_not_started_leaves_no_folder(manager, start, tmp_path):
+    assert not await manager.run_gpu_selfplay_job(job_id="job", engine_mode="no-such-player", **JOB)
+    assert not [path for path in tmp_path.rglob("job*")]
 
 
 @pytest.mark.asyncio
@@ -93,7 +163,7 @@ async def test_the_script_accepts_a_mixed_job_and_stores_its_games(manager, star
     ("hexagonal", 500, "heuristic", False),
     ("no-such-board", 500, "heuristic", False),
     ("square8", 10, "mixed", True),
-    ("hexagonal", 50, "mixed", False),  # Stores the positions before and after every move as well
+    ("hexagonal", 50, "mixed", True),
 ])
 async def test_a_job_starts_only_if_its_games_fit_on_the_disk(
     manager, start, monkeypatch, board, games, mode, started,

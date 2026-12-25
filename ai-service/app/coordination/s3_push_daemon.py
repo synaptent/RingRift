@@ -18,7 +18,8 @@ Environment Variables:
     RINGRIFT_S3_BUCKET: S3 bucket name (default: ringrift-models-20251214)
     RINGRIFT_S3_REGION: AWS region (default: us-east-1)
     RINGRIFT_S3_PUSH_INTERVAL: Push interval in seconds (default: 600)
-    RINGRIFT_S3_PUSH_ENABLED: Enable/disable daemon (default: true)
+    RINGRIFT_S3_ENABLED: The switch for all of S3 (default: off)
+    RINGRIFT_S3_PUSH_ENABLED: Also needed for this daemon (default: false)
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.config.s3_switch import s3_enabled
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.utils.retry import RetryConfig
 from app.utils.paths import AWS_CLI
@@ -66,8 +68,8 @@ class S3PushConfig:
         )
     )
     enabled: bool = field(
-        default_factory=lambda: os.environ.get("RINGRIFT_S3_PUSH_ENABLED", "true").lower()
-        == "true"
+        default_factory=lambda: s3_enabled()
+        and os.environ.get("RINGRIFT_S3_PUSH_ENABLED", "false").lower() == "true"
     )
 
     # Storage class for S3 uploads (STANDARD_IA is cost-effective for backups)
@@ -425,6 +427,8 @@ class S3PushDaemon(HandlerBase):
 
         Subscribes to data events to trigger immediate pushes.
         """
+        if not self.config.enabled:  # An event would start an upload otherwise
+            return {}
         return {
             "DATA_SYNC_COMPLETED": self._on_data_sync_completed,
             "TRAINING_COMPLETED": self._on_training_completed,

@@ -1402,8 +1402,8 @@ def _process_game_batch(
     """Worker function to process a batch of games in a separate process.
 
     Returns serialized sample dicts (not NNUEPolicySample objects) to avoid
-    pickling issues with numpy arrays, and the games left out as their moves
-    can't be read, with the reason.
+    pickling issues with numpy arrays, and the games left out, as they fail the
+    replay check or their moves can't be read, with the reason.
     """
     from ..models import BoardType, GameState
     from ..rules.default_engine import DefaultRulesEngine
@@ -1433,7 +1433,14 @@ def _process_game_batch(
     columns = {row['name'] for row in cursor.fetchall()}
     moves_col = 'total_moves' if 'total_moves' in columns else 'move_count'
 
+    from ..training.checked_games import failing_games
+
+    failing = {} if config_dict['allow_unchecked_games'] else failing_games(conn, game_ids)
+    unreadable_games.update(failing)
+
     for game_id in game_ids:
+        if game_id in failing:
+            continue
         try:
             # Get game info including move count for length weighting
             cursor.execute(
@@ -1691,6 +1698,10 @@ class NNUEPolicyDatasetConfig:
     min_move_number: int = 0       # Only include positions with move_number >= this
     max_move_number: int = 999999  # Only include positions with move_number <= this
 
+    # Only a person should set this: also use games that don't pass the replay check, and
+    # JSONL files, whose games can't be checked
+    allow_unchecked_games: bool = False
+
 
 class NNUEPolicyDataset(Dataset):
     """PyTorch Dataset for NNUE policy training.
@@ -1718,14 +1729,14 @@ class NNUEPolicyDataset(Dataset):
         self.board_size = get_board_size(self.config.board_type)
         self.feature_dim = get_feature_dim(self.config.board_type)
         self.samples: list[NNUEPolicySample] = []
-        # Games left out as their moves can't be read, with the reason
+        # Games left out as they fail the replay check or their moves can't be read, with the reason
         self.unreadable_games: dict[str, str] = {}
 
         self._extract_samples()
         if self.unreadable_games:
             game_id, reason = next(iter(self.unreadable_games.items()))
             logger.warning(
-                f"Left out {len(self.unreadable_games)} games whose moves can't be read, "
+                f"Left out {len(self.unreadable_games)} games that fail the replay check or can't be read, "
                 f"such as {game_id}: {reason}"
             )
 
@@ -1735,7 +1746,14 @@ class NNUEPolicyDataset(Dataset):
         Uses parallel processing when num_workers > 1 for significantly faster
         extraction from large databases.
         """
-        len(self.db_paths) + len(self.jsonl_paths)
+        from ..training.checked_games import OPTION
+        from ..training.training_exclusions import TrainingExclusion
+
+        if self.jsonl_paths and not self.config.allow_unchecked_games:
+            raise TrainingExclusion(
+                f"Not used for training: the games in JSONL files, such as {self.jsonl_paths[0]}, can't be put through "
+                f"the replay check. Bring them into a database, or add {OPTION} to train on them as they are"
+            )
         logger.info(f"Extracting policy samples from {len(self.db_paths)} databases + {len(self.jsonl_paths)} JSONL files (workers={self.num_workers})")
 
         # Process JSONL files first (they often have MCTS policy data)
@@ -2341,6 +2359,7 @@ class NNUEPolicyDataset(Dataset):
             'game_length_weight_cap': self.config.game_length_weight_cap,
             'min_move_number': self.config.min_move_number,
             'max_move_number': self.config.max_move_number,
+            'allow_unchecked_games': self.config.allow_unchecked_games,
         }
 
         # Process batches in parallel
@@ -2410,6 +2429,7 @@ class NNUEPolicyDataset(Dataset):
         from ..game_engine import GameEngine
         from ..models import GameState
         from ..rules.default_engine import DefaultRulesEngine
+        from ..training.checked_games import game_problem, marked_games
 
         def _advance_to_phase(state: GameState, target_phase_str: str, max_steps: int = 50) -> GameState:
             """Advance state through bookkeeping phases until target phase is reached.
@@ -2472,6 +2492,7 @@ class NNUEPolicyDataset(Dataset):
         total_games = len(games)
 
         engine = DefaultRulesEngine()
+        marked = marked_games(conn)
 
         # Progress tracking
         import time as _time
@@ -2485,6 +2506,11 @@ class NNUEPolicyDataset(Dataset):
                 eta = (total_games - game_idx) / rate if rate > 0 else 0
                 logger.info(f"  Extraction progress: {game_idx}/{total_games} games ({rate:.1f}/s, ETA: {eta:.0f}s, {len(samples)} samples)")
             game_id = game_row['game_id']
+            if not self.config.allow_unchecked_games and game_id not in marked and (
+                problem := game_problem(conn, game_id)
+            ):
+                self.unreadable_games[game_id] = problem
+                continue
             winner = game_row['winner']
             game_length = game_row['moves'] or 0
 

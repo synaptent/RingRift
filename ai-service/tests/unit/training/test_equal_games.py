@@ -204,8 +204,15 @@ def test_one_and_two_processes_agree(tmp_path, game, other_game) -> None:
     for option in (("--single-threaded",), ("--workers", "2")):
         out = tmp_path / f"experimental_{len(results)}.npz"
         assert _export([first, second], out, *option) == 0
-        results.append(_read(out))
+        results.append((*_read(out), _names(out)))
     assert results[0] == results[1]
+    assert results[0][-1] == {game_key(*game[:2]): "c", game_key(*other_game[:2]): "other"}
+
+
+def _names(path):
+    """The key of each game of the file, and its id."""
+    with safe_load_npz(path) as data:
+        return json.loads(data["game_keys"].item())
 
 
 @BOTH
@@ -217,6 +224,7 @@ def test_different_games_with_the_same_id_are_both_used(tmp_path, game, other_ga
     rows, games, copies = _read(out)
     assert len(rows["game_ids"]) == len(game[1]) + len(other_game[1])
     assert (games, copies) == ({}, {})
+    assert _names(out) == {game_key(*game[:2]): "g", game_key(*other_game[:2]): "g"}
 
 
 @BOTH

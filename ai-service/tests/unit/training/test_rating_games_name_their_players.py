@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +15,7 @@ from app.ai.factory import AIFactory
 from app.ai.harness import HarnessType
 from app.ai.inference_evidence import record_fallback
 from app.ai.random_ai import RandomAI
+from app.db.game_replay import GameReplayDB
 from app.db.move_data_validator import MIN_MOVES_REQUIRED
 from app.db.unified_recording import RecordingConfig
 from app.models import AIType, BoardType
@@ -102,6 +105,62 @@ def test_a_game_too_short_to_be_stored_still_counts(tmp_path, monkeypatch, games
     monkeypatch.setattr(game_gauntlet, "effective_move_cap", lambda *_: MIN_MOVES_REQUIRED - 1)
     rate(tmp_path / "games.db", 2, parallel_games=games_at_once, model_path="models/my_network.pth")
     assert seats(tmp_path / "games.db") == []
+
+
+def fail(monkeypatch, step, error, when=lambda **_: True):
+    """Let one step of the game database fail."""
+    work = getattr(GameReplayDB, step)
+
+    def attempt(self, *args, **details):
+        if when(**details):
+            raise error
+        return work(self, *args, **details)
+
+    monkeypatch.setattr(GameReplayDB, step, attempt)
+
+
+def rows(database):
+    with sqlite3.connect(database) as connection:
+        return [connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("games", "game_moves")]
+
+
+@pytest.mark.parametrize("games_at_once", [1, 2])
+@pytest.mark.parametrize("error", [sqlite3.OperationalError("disk I/O error"), TypeError("not JSON")])
+@pytest.mark.parametrize("step", ["__init__", "_store_initial_state", "_store_move", "_store_history_entry", "_finalize_game"])
+def test_a_game_that_cannot_be_stored_counts_and_leaves_nothing(tmp_path, monkeypatch, caplog, step, error, games_at_once):
+    GameReplayDB(str(tmp_path / "games.db"))
+    # Only the third move fails: the later ones could be stored again
+    fail(monkeypatch, step, error, when=lambda move_number=2, **_: move_number == 2)
+    rate(tmp_path / "games.db", 2, parallel_games=games_at_once, model_path="models/my_network.pth")
+    assert rows(tmp_path / "games.db") == [0, 0]
+    assert [m for m in caplog.messages if "isn't stored" in m] == [
+        f"The result counts, but the game isn't stored: {type(error).__name__}: {error}"] * 2
+
+
+def test_games_that_start_together_find_all_tables(tmp_path, monkeypatch):
+    main, together, is_new = threading.current_thread(), threading.Barrier(2, timeout=60), []
+    create_tables = GameReplayDB._init_schema
+
+    def slowly(self):
+        if threading.current_thread() is not main:
+            together.wait()  # Both games open the database at the same moment
+        is_new.append(not self._db_path.exists())
+        time.sleep(0.2)
+        create_tables(self)
+
+    monkeypatch.setattr(GameReplayDB, "_init_schema", slowly)
+    rate(tmp_path / "games.db", 2, parallel_games=2, model_path="models/my_network.pth")
+    assert is_new == [True, False, False]
+    assert len(seats(tmp_path / "games.db")) == 2
+
+
+def test_an_unfinished_game_that_cannot_be_removed_is_reported(tmp_path, monkeypatch, caplog):
+    fail(monkeypatch, "_store_move", sqlite3.OperationalError("disk I/O error"), when=lambda move_number, **_: move_number == 2)
+    fail(monkeypatch, "_delete_game", sqlite3.OperationalError("disk I/O error"))
+    rate(tmp_path / "games.db", 2, parallel_games=1, model_path="models/my_network.pth")
+    assert sum("is still in the database" in m for m in caplog.messages) == 2
+    with sqlite3.connect(tmp_path / "games.db") as connection:  # Not taken for finished games
+        assert connection.execute("SELECT game_status, total_moves FROM games").fetchall() == [("active", 0)] * 2
 
 
 @pytest.mark.parametrize(("program", "kind"), game_gauntlet._KINDS.items())

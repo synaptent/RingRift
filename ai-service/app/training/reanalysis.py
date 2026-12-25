@@ -44,6 +44,7 @@ from typing import Any
 
 import numpy as np
 
+from app.ai.feature_versions import refuse_if_version_gets_lost
 from app.utils.numpy_utils import safe_load_npz
 
 logger = logging.getLogger(__name__)
@@ -211,6 +212,7 @@ class ReanalysisEngine:
         """
         npz_path = Path(npz_path)
         logger.info(f"[Reanalysis] Loading {npz_path}")
+        refuse_if_version_gets_lost(npz_path)
 
         with safe_load_npz(npz_path) as data:
             features = data["features"]

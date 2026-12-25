@@ -23,6 +23,13 @@ from app.training.nnue_dataset import (
 )
 
 
+def _config() -> NNUEDatasetConfig:
+    """The made-up games here have no moves, so they can't pass the replay check. test_checked_games.py tests both."""
+    return NNUEDatasetConfig(
+        board_type=BoardType.SQUARE8, num_players=2, min_game_length=10, allow_unchecked_games=True
+    )
+
+
 def _create_nnue_db(
     path: Path,
     rows: list[tuple[str, str | None, str | None, int, str | None]],
@@ -140,7 +147,7 @@ def test_training_games_list_and_count_exclude_rating_and_reserved_sources(
     tmp_path: Path, reserved_game_id: str
 ) -> None:
     db = _create_nnue_db(tmp_path / "canonical.db", _mixed_rows(reserved_game_id))
-    cfg = NNUEDatasetConfig(board_type=BoardType.SQUARE8, num_players=2, min_game_length=10)
+    cfg = _config()
     expected = ["ok_gumbel", "ok_null_source", "ok_selfplay", "ok_whole_turn"]
 
     with sqlite3.connect(db) as conn:
@@ -159,7 +166,7 @@ def test_cached_nnue_features_query_excludes_rating_and_reserved_sources(
         _mixed_rows(reserved_game_id),
         with_cached_features=True,
     )
-    cfg = NNUEDatasetConfig(board_type=BoardType.SQUARE8, num_players=2, min_game_length=10)
+    cfg = _config()
     dataset = NNUESQLiteDataset([str(db)], config=cfg)
     assert sorted(dataset.get_game_ids()) == ["ok_gumbel", "ok_null_source", "ok_selfplay", "ok_whole_turn"]
 
@@ -184,7 +191,7 @@ def test_cross_db_reserved_game_id_is_excluded_in_either_order(
         ],
         with_cached_features=with_cached,
     )
-    cfg = NNUEDatasetConfig(board_type=BoardType.SQUARE8, num_players=2, min_game_length=10)
+    cfg = _config()
 
     for order in ([str(db_a), str(db_b)], [str(db_b), str(db_a)]):
         assert list_training_games(order, cfg) == ["clean_a", "clean_b"]
@@ -214,5 +221,5 @@ def test_minimal_games_schema_without_source_columns_still_works(tmp_path: Path)
             "INSERT INTO games VALUES ('legacy_ok', 'square8', 2, 'completed', 1, 20, 0, 14)"
         )
         conn.commit()
-    cfg = NNUEDatasetConfig(board_type=BoardType.SQUARE8, num_players=2, min_game_length=10)
+    cfg = _config()
     assert list_training_games([str(db)], cfg) == ["legacy_ok"]

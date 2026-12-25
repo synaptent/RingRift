@@ -319,9 +319,8 @@ def play_game(
                     model_player=model_player,
                     winner=winner,
                 )
-            except (OSError, IOError, PermissionError, sqlite3.Error):
-                # Don't fail the game if recording fails
-                pass
+            except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
+                print(f"The result counts, but the game isn't stored: {type(e).__name__}: {e}")
 
         return winner
 
@@ -355,22 +354,7 @@ def _record_game(
     """
     from app.db.game_replay import GameReplayDB
 
-    db = GameReplayDB(db_path, snapshot_interval=10)
     game_id = f"gauntlet_{model_name}_{opponent_type}_{uuid.uuid4().hex[:8]}"
-
-    writer = db.store_game_incremental(
-        game_id=game_id,
-        initial_state=initial_state,
-        all_snapshots=False,
-        store_history_entries=True,
-    )
-
-    for move, state_before, state_after in moves:
-        writer.add_move(
-            move=move,
-            state_after=state_after,
-            state_before=state_before,
-        )
 
     # Finalize with metadata
     metadata = {
@@ -384,7 +368,20 @@ def _record_game(
         "recorded_at": datetime.now().isoformat(),
     }
 
-    writer.finalize(final_state=final_state, metadata=metadata)
+    # After an error the writer removes the game, so that none stays with a move missing
+    with GameReplayDB(db_path, snapshot_interval=10) as db, db.store_game_incremental(
+        game_id=game_id,
+        initial_state=initial_state,
+        all_snapshots=False,
+        store_history_entries=True,
+    ) as writer:
+        for move, state_before, state_after in moves:
+            writer.add_move(
+                move=move,
+                state_after=state_after,
+                state_before=state_before,
+            )
+        writer.finalize(final_state=final_state, metadata=metadata)
 
 
 def run_stage1_for_model(

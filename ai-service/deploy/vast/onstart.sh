@@ -4,9 +4,11 @@
 #
 # This script:
 # 1. Installs Tailscale for mesh networking
-# 2. Clones/updates the RingRift repository
+# 2. Clones the RingRift repository (updates an existing one only with RINGRIFT_P2P_AUTO_UPDATE=1)
 # 3. Starts the universal keepalive daemon
 # 4. Starts the P2P orchestrator
+#
+# Note: steps 3 and 4 always start the P2P program. No setting keeps that off.
 #
 # Prerequisites:
 # - Set TAILSCALE_AUTH_KEY environment variable in Vast instance config
@@ -135,10 +137,20 @@ setup_ringrift() {
     RINGRIFT_DIR="$HOME/ringrift"
 
     if [ -d "$RINGRIFT_DIR/.git" ]; then
-        echo "[$(date)] Updating existing repo..."
-        cd "$RINGRIFT_DIR"
-        git fetch origin
-        git reset --hard origin/main
+        # New code is fetched only if the switch is on
+        shopt -s nocasematch
+        case "${RINGRIFT_P2P_AUTO_UPDATE:-}" in
+            1|true|yes|on)
+                echo "[$(date)] Updating existing repo..."
+                cd "$RINGRIFT_DIR"
+                git fetch origin
+                git reset --hard origin/main
+                ;;
+            *)
+                echo "[$(date)] No new code fetched: RINGRIFT_P2P_AUTO_UPDATE is not on"
+                ;;
+        esac
+        shopt -u nocasematch
     else
         if [ -e "$RINGRIFT_DIR" ] || [ -L "$RINGRIFT_DIR" ]; then
             if [ -d "$RINGRIFT_DIR" ] && [ ! -L "$RINGRIFT_DIR" ] && [ -z "$(ls -A "$RINGRIFT_DIR")" ]; then

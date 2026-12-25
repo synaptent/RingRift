@@ -1234,6 +1234,9 @@ Examples:
                         help="Max retry attempts for gauntlet evaluation (default: 3)")
 
     args = parser.parse_args()
+    from app.coordination.event_router import send_only
+
+    send_only()  # PromotionController listens to evaluations, which is for the master loop
 
     if args.model and not args.gauntlet:
         parser.error(

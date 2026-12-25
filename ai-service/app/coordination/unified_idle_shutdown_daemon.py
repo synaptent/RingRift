@@ -11,6 +11,7 @@ Key features:
 - Minimum node retention to maintain cluster capacity
 - Graceful shutdown with drain period
 - Cost tracking and reporting
+- Off unless RINGRIFT_PROVIDER_ACTIONS_ENABLED=true; a dry run works without it
 
 Usage:
     from app.coordination.unified_idle_shutdown_daemon import (
@@ -51,6 +52,7 @@ from app.coordination.providers.base import (
     InstanceStatus,
     ProviderType,
 )
+from app.utils.provider_actions import log_provider_actions_off, provider_actions_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -288,6 +290,10 @@ class UnifiedIdleShutdownDaemon(HandlerBase):
             "task_spawned": self._on_task_spawned,
         }
 
+    def _may_end_computers(self) -> bool:
+        """Whether idle computers may be ended. A dry run only logs, so it needs no switch."""
+        return self._daemon_config.dry_run or provider_actions_enabled()
+
     async def _on_start(self) -> None:
         """Initialize daemon on startup (HandlerBase lifecycle hook)."""
         if not self._daemon_config.enabled:
@@ -297,6 +303,13 @@ class UnifiedIdleShutdownDaemon(HandlerBase):
 
         if not self._provider.is_configured():
             logger.warning(f"[{self._daemon_name}] Provider not configured, daemon disabled")
+            self._running = False
+            return
+
+        if not self._may_end_computers():
+            log_provider_actions_off(
+                logger, self._daemon_name, "no idle computer is ended, and each is billed until somebody ends it"
+            )
             self._running = False
             return
 
@@ -420,6 +433,8 @@ class UnifiedIdleShutdownDaemon(HandlerBase):
         if not self._daemon_config.enabled:
             return
         if not self._provider.is_configured():
+            return
+        if not self._may_end_computers():
             return
 
         try:

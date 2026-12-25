@@ -104,6 +104,7 @@ from app.config.unified_config import get_config
 # Import coordination bootstrap for event wiring (December 2025)
 # This is critical for feedback loops to function properly
 from app.coordination.coordination_bootstrap import bootstrap_coordination
+from app.coordination.event_queue_reading import hold_waiting_events, release_waiting_events
 from app.config.coordination_defaults import DataFreshnessDefaults
 from app.utils.sqlite_utils import connect_safe
 
@@ -142,6 +143,7 @@ def validate_daemon_profile(daemon_profile: str) -> str:
 from app.config.env import env
 from app.config.ports import get_local_p2p_status_url
 from app.config.selfplay_autostart import may_autostart_selfplay
+from app.config.training_autostart import may_autostart_training, without_training_programs
 
 # December 29, 2025: Reactive dispatch mode (48-hour autonomous operation)
 # When enabled, selfplay is dispatched via events instead of polling
@@ -1242,6 +1244,10 @@ class MasterLoopController:
             f"Profile: {self.daemon_profile}"
         )
 
+        # Until all receivers are ready (at the end of this start), nothing is handed out
+        if not self.dry_run and not self.skip_daemons:
+            hold_waiting_events("MasterLoop")
+
         # Bootstrap coordination system - wires event subscriptions for feedback loops
         # (December 2025: Critical for REGRESSION_DETECTED → rollback, PLATEAU_DETECTED → curriculum, etc.)
         try:
@@ -1334,6 +1340,10 @@ class MasterLoopController:
 
         # Initialize state from current data
         await self._initialize_state()
+
+        # Without its daemons this program lacks their receivers: their events stay in the queue
+        if not self.dry_run and not self.skip_daemons:
+            release_waiting_events("MasterLoop")
 
         logger.info("[MasterLoop] Started successfully")
 
@@ -1742,6 +1752,8 @@ class MasterLoopController:
                     "[MasterLoop] Node has npx available: added PARITY_VALIDATION daemon"
                 )
 
+        daemons = without_training_programs(daemons, "The master loop")
+
         # De-dupe while preserving order
         seen: set[DaemonType] = set()
         ordered: list[DaemonType] = []
@@ -1930,7 +1942,7 @@ class MasterLoopController:
             if skipped_critical:
                 logger.info(
                     f"[MasterLoop] All expected critical daemons started. "
-                    f"(skipped on coordinator: {skipped_critical})"
+                    f"(not in this node's list: {skipped_critical})"
                 )
             else:
                 logger.info(
@@ -2713,6 +2725,8 @@ class MasterLoopController:
 
     async def _check_training_opportunities(self) -> None:
         """Check if any configs are ready for training."""
+        if not may_autostart_training("The master loop"):
+            return
         logger.debug("[MasterLoop] Checking training opportunities...")
 
         for config_key, state in self._states.items():

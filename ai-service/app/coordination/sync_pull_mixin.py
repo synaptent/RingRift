@@ -48,6 +48,8 @@ from app.utils.remote_database import quote_remote_path
 LARGE_FILE_THRESHOLD_BYTES = 50_000_000  # 50MB
 # How often to try again to merge a kept copy that hasn't changed, before a restart
 MAX_KEPT_MERGE_ATTEMPTS = 3
+# Inside a node's folder: what comes from the folder that other nodes send to, if it is another one than its own
+SENT_FOLDER = "sent"
 KEPT_CHECK_TIMEOUT_SECONDS = 600.0
 # After this time a merged file is fetched again, in case we noted something wrong about it
 MERGED_FILE_MAX_AGE_SECONDS = 86_400.0
@@ -61,7 +63,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-async def _run_command(cmd: list[str], timeout: float) -> tuple[int | None, bytes, bytes]:
+async def _run_command(cmd: list[str], timeout: float | None) -> tuple[int | None, bytes, bytes]:
     """Run a command, and stop it if it takes too long or this task is cancelled."""
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -82,6 +84,36 @@ async def _run_command(cmd: list[str], timeout: float) -> tuple[int | None, byte
                     proc.kill()
         raise
     return proc.returncode, stdout, stderr
+
+
+async def list_remote_databases(ssh: list[str], remote_path: str) -> dict[str, str | None]:
+    """List a node's own databases, and those that rented nodes sent there.
+
+    Args:
+        ssh: The ssh command, ending with the node
+
+    Returns:
+        Their paths below remote_path: x.db, or synced/<sender>/x.db. The values change
+        with the content, and are None if the node can't tell size and time.
+    """
+    returncode, stdout, stderr = await _run_command([
+        *ssh,
+        f"cd {quote_remote_path(remote_path)} && {{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
+        "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null | while IFS= read -r db; do "
+        # The version. An empty -wal has no games
+        "printf '%s\\t' \"$db\"; for file in \"$db\" \"$db-wal\"; do "
+        "if [ -s \"$file\" ]; then stat -L -c '%s %.Y' \"$file\" || stat -L -f '%z %Fm' \"$file\"; else echo 0 0; fi "
+        "2>/dev/null; done | paste -sd ' ' -; done",
+    ], 30.0)
+    databases: dict[str, str | None] = {}
+    for line in sorted(stdout.decode().strip().splitlines()):
+        path, _, version = line.partition("\t")
+        path = path.strip().replace("//", "/").removeprefix("./")
+        if path.endswith(".db") and not Path(path).name.startswith("."):
+            databases[path] = version if _REMOTE_VERSION.fullmatch(version) else None
+    if returncode and not databases:
+        raise OSError(stderr.decode("utf-8", errors="replace").strip()[:200] or f"exit code {returncode}")
+    return databases
 
 
 def _file_version(path: Path) -> tuple[int, ...] | None:
@@ -201,6 +233,8 @@ class SyncPullMixin(SyncMixinBase):
         """Check a kept copy as a fresh pull is checked, but always completely, as it may have no checksum."""
         from app.coordination.sync_integrity import check_sqlite_integrity
 
+        if kept.is_symlink():
+            return "it is a link, not a copy"
         # First, as it doesn't open an empty database, which would delete its -wal file
         is_intact, errors = check_sqlite_integrity(kept, timeout_seconds=KEPT_CHECK_TIMEOUT_SECONDS)
         if not is_intact:
@@ -280,7 +314,8 @@ class SyncPullMixin(SyncMixinBase):
 
         # First, as the node may be gone by now
         games_pulled = 0
-        for kept_dir in (node_dir, *sorted(node_dir.glob("synced/*"))):
+        sent_dir = node_dir / SENT_FOLDER
+        for kept_dir in (node_dir, *sorted(node_dir.glob("synced/*")), sent_dir, *sorted(sent_dir.glob("synced/*"))):
             games_pulled += await self._merge_kept_databases(source_node, kept_dir, games_dir)
 
         # Get node SSH config
@@ -309,11 +344,22 @@ class SyncPullMixin(SyncMixinBase):
         import os
         ssh_key = os.path.expanduser(ssh_key)
 
-        # List remote databases
-        remote_games_path = self._get_remote_games_path(source_node)
-        remote_dbs = await self._list_remote_databases(
-            ssh_host, ssh_user, ssh_key, remote_games_path
-        )
+        # List remote databases. Other nodes send theirs to the folder in the config, which may be another
+        # one than where this node saves its own games. Outside its code folder, on an external drive for
+        # example, may be old archives too, so only what was sent is taken from there
+        own_folder = self._get_remote_games_path(source_node)
+        sent_folder = node.get_storage_path("games").rstrip("/")
+        remote_dbs: list[tuple[str, str, str | None]] = []
+        for folder in dict.fromkeys((own_folder, sent_folder)):
+            found = await self._list_remote_databases(ssh_host, ssh_user, ssh_key, folder)
+            is_code_folder = folder == own_folder or folder.startswith(f"{node.ringrift_path}/")
+            listed = {(path, version) for _, path, version in remote_dbs if version}
+            remote_dbs += [
+                (folder, path, version)
+                for path, version in found.items()
+                if (is_code_folder or path.startswith("synced/"))
+                and (path, version) not in listed  # Both may be the same folder, such as ~/x and /root/x
+            ]
 
         if not remote_dbs:
             logger.debug(f"[AutoSyncDaemon] No databases found on {source_node}")
@@ -324,11 +370,13 @@ class SyncPullMixin(SyncMixinBase):
         )
 
         stopped = self.__dict__.setdefault("_stopped_pulls", {})
-        listed = {f"{source_node}/{remote_path}" for remote_path in remote_dbs}
+        prefixes = {folder: f"{source_node}/{SENT_FOLDER}" for folder, _, _ in remote_dbs} | {own_folder: source_node}
+        listed = {f"{prefixes[folder]}/{path}" for folder, path, _ in remote_dbs}
         for database in [name for name in stopped if name.startswith(f"{source_node}/") and name not in listed]:
             del stopped[database]  # The node doesn't have it any more
 
-        for remote_path, remote_version in remote_dbs.items():
+        for remote_games_path, remote_path, remote_version in remote_dbs:
+            kept_name = f"{prefixes[remote_games_path]}/{remote_path}"
             try:
                 *folders, remote_db = remote_path.split("/")
                 is_known = not folders or (len(folders) == 2 and folders[0] == "synced")
@@ -338,11 +386,13 @@ class SyncPullMixin(SyncMixinBase):
                     )
                     continue
 
-                # synced/<sender>/x.db stays in a folder of its own here too
-                local_dir = node_dir.joinpath(*folders)
+                # synced/<sender>/x.db stays in a folder of its own here too. So does a file of the other
+                # folder, as two different files of one name would set each other aside at every pull
+                local_dir = (node_dir if remote_games_path == own_folder else sent_dir).joinpath(*folders)
                 incoming_dir = local_dir / "incoming"
-
                 incoming_dir.mkdir(parents=True, exist_ok=True)
+                if (incoming_dir / remote_db).is_symlink():  # Left by a pull that was interrupted, see below
+                    (incoming_dir / remote_db).unlink()
                 was_interrupted = (incoming_dir / remote_db).exists()
 
                 # If this name can't be kept now, each round would only add a copy
@@ -354,11 +404,11 @@ class SyncPullMixin(SyncMixinBase):
                     logger.warning(f"[AutoSyncDaemon] An earlier pull was interrupted. Its file is now {aside}")
                     # That may have been the last one allowed, see above
                     await asyncio.to_thread(check_kept, local_dir / remote_db)
-                stopped.pop(f"{source_node}/{remote_path}", None)
+                stopped.pop(kept_name, None)
 
                 # After check_kept, so that stopped_pulls stays right
                 canonical = games_dir / self._get_canonical_name(remote_db)
-                remote_key = (source_node, remote_path)
+                remote_key = (source_node, f"{remote_games_path}/{remote_path}")
                 merged_version, merged_at = self._get_merged(canonical).get(remote_key, (None, 0.0))
                 if (
                     remote_version
@@ -374,6 +424,12 @@ class SyncPullMixin(SyncMixinBase):
                     "/".join((remote_games_path, *folders)), remote_db, incoming_dir,
                     source_node=source_node,
                 )
+
+                # A link would lead to a file of this computer, which then gets merged and changed
+                if local_path and local_path.is_symlink():
+                    logger.warning(f"[AutoSyncDaemon] Skipping {remote_path} from {source_node}: a link arrived")
+                    local_path.unlink()
+                    continue
 
                 if not local_path or not local_path.exists():
                     # This pull started without a file here, so what is left is part of a download
@@ -430,7 +486,7 @@ class SyncPullMixin(SyncMixinBase):
 
             except Exception as e:
                 if isinstance(e, PulledDatabaseError):  # From check_kept, or keep_pulled after the download
-                    stopped[f"{source_node}/{remote_path}"] = str(e)
+                    stopped[kept_name] = str(e)
                 logger.warning(
                     f"[AutoSyncDaemon] Error pulling {remote_path} from {source_node}: {e}"
                 )
@@ -444,41 +500,13 @@ class SyncPullMixin(SyncMixinBase):
         ssh_key: str,
         remote_path: str,
     ) -> dict[str, str | None]:
-        """List a node's own databases, and those that rented nodes sent there.
-
-        Returns:
-            Their paths below remote_path: x.db, or synced/<sender>/x.db. The values change
-            with the content, and are None if the node can't tell size and time.
-        """
-        # Dec 30, 2025: Use centralized SSH config for consistent timeouts
-        cmd = build_ssh_options_list(
+        """Do the same as list_remote_databases, but return nothing if that fails."""
+        ssh = build_ssh_options_list(
             key_path=ssh_key,
             include_keepalive=False,  # Quick listing, no keepalive needed
         )
-        cmd.extend([
-            f"{ssh_user}@{ssh_host}",
-            f"cd {quote_remote_path(remote_path)} && {{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
-            "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null | while IFS= read -r db; do "
-            # The version. An empty -wal has no games
-            "printf '%s\\t' \"$db\"; for file in \"$db\" \"$db-wal\"; do "
-            "if [ -s \"$file\" ]; then stat -c '%s %.Y' \"$file\" || stat -f '%z %Fm' \"$file\"; else echo 0 0; fi "
-            "2>/dev/null; done | paste -sd ' ' -; done",
-        ])
-
         try:
-            _, stdout, _ = await _run_command(cmd, 30.0)
-
-            output = stdout.decode().strip()
-            if not output:
-                return {}
-
-            databases: dict[str, str | None] = {}
-            for line in sorted(output.splitlines()):
-                path, _, version = line.partition("\t")
-                path = path.strip().replace("//", "/").removeprefix("./")
-                if path.endswith(".db") and not Path(path).name.startswith("."):
-                    databases[path] = version if _REMOTE_VERSION.fullmatch(version) else None
-            return databases
+            return await list_remote_databases([*ssh, f"{ssh_user}@{ssh_host}"], remote_path)
 
         except asyncio.TimeoutError:
             logger.warning(f"[AutoSyncDaemon] Timeout listing databases on {ssh_host}")
@@ -537,12 +565,13 @@ class SyncPullMixin(SyncMixinBase):
 
             result = await transfer.transfer(request)
 
-            if result.success and result.verification_passed:
+            if result.success:
                 logger.info(
                     f"[AutoSyncDaemon] Resilient pull succeeded: {db_name} via {result.transport_used} "
                     f"({result.bytes_transferred / 1024 / 1024:.1f}MB)"
                 )
-                self._sync_stats.databases_verified += 1
+                if result.verification_passed:
+                    self._sync_stats.databases_verified += 1
                 return local_path
             else:
                 logger.warning(
@@ -604,7 +633,7 @@ class SyncPullMixin(SyncMixinBase):
                 quoted_remote = quote_remote_path(f"{remote_path}/{db_name}")
                 size_cmd.extend([
                     f"{ssh_user}@{ssh_host}",
-                    f"stat -c%s {quoted_remote} 2>/dev/null || stat -f%z {quoted_remote} 2>/dev/null || echo 0",
+                    f"stat -L -c%s {quoted_remote} 2>/dev/null || stat -L -f%z {quoted_remote} 2>/dev/null || echo 0",
                 ])
                 _, stdout, _ = await _run_command(size_cmd, 15.0)
                 remote_size = int(stdout.decode().strip() or "0")
@@ -660,6 +689,7 @@ class SyncPullMixin(SyncMixinBase):
         cmd = [
             "rsync",
             "-az",
+            "--copy-links",
             "--timeout=60",
             "-e", ssh_options,
             remote_full,

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import sys
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -61,10 +63,9 @@ def _names(records):
 
 
 @pytest.mark.parametrize(("settings", "expected"), [
-    ({}, "center-random"),
-    ({"engine_mode": "nnue-guided"}, "center-random"),
+    ({"engine_mode": "random-only"}, "center-random"),
     # It says so in the log, but recording the policy doesn't switch the weights on.
-    ({"record_policy": True}, "center-random"),
+    ({"engine_mode": "random-only", "record_policy": True}, "center-random"),
     ({"use_heuristic_selection": True}, "heuristic-weights"),
     ({"use_heuristic_selection": True, "engine_mode": "random-only"}, "heuristic-weights"),
 ])
@@ -72,21 +73,28 @@ def test_the_name_says_what_ran_whatever_was_asked_for(settings, expected):
     assert _names(_generator(**settings).generate_games(1)) == [expected]
 
 
-def test_a_network_that_failed_is_named_for_that_batch_only(policy, monkeypatch):
+@pytest.fixture
+def fail_in_batch(policy, monkeypatch):
+    """Let the network fail in one batch, counted from 1, of all that follow."""
+    def start(number):
+        play, batches = script.GPUSelfPlayGenerator.generate_batch, itertools.count(1)
+
+        def generate(self, **kwargs):
+            policy.fails = next(batches) == number
+            return play(self, **kwargs)
+
+        monkeypatch.setattr(script.GPUSelfPlayGenerator, "generate_batch", generate)
+    return start
+
+
+def test_a_network_that_failed_is_named_for_that_batch_only(fail_in_batch):
     generator = _generator(use_policy=True)
-    play = generator.generate_batch
-    batches = iter(range(3))
-
-    def fail_in_the_second(**kwargs):
-        policy.fails = next(batches) == 1
-        return play(**kwargs)
-
-    monkeypatch.setattr(generator, "generate_batch", fail_in_the_second)
-    assert _names(generator.generate_games(3)) == [
-        "policy-network", "policy-network+center-random", "policy-network",
-    ]
+    fail_in_batch(1)
+    with pytest.raises(script.MissingPlayerError, match="after batch 1 of 1.*no memory"):
+        generator.generate_games(1)
+    assert _names(generator.generate_games(1)) == ["policy-network"]
     assert generator.get_statistics()["games_by_move_selection"] == {
-        "policy-network": 2, "policy-network+center-random": 1,
+        "policy-network+center-random": 1, "policy-network": 1,
     }
 
 
@@ -110,14 +118,58 @@ def run(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("options", "expected"), [
-    (["--engine-mode", "policy-only"], "center-random"),  # It doesn't switch the network on
-    (["--engine-mode", "gumbel-mcts"], "policy-network"),  # Nor does this one search
+    (["--engine-mode", "random"], "center-random"),
+    (["--engine-mode", "policy-only", "--use-policy"], "policy-network"),
+    (["--engine-mode", "gumbel-mcts"], "policy-network"),  # It doesn't search
     (["--persona", "aggressive"], "heuristic-weights"),
 ])
 def test_the_command_line_gives_true_names_too(run, policy, options, expected):
     games, stats = run(*options)
     assert _names(games) == [expected]
     assert stats["games_by_move_selection"] == {expected: 1}
+
+
+def test_only_random_games_are_called_random(run):
+    games, _ = run("--engine-mode", "random")
+    assert [game["engine_mode"] for game in games] == ["random-only"]
+
+
+@pytest.mark.parametrize(("options", "missing"), [
+    ([], "--use-heuristic"),
+    (["--engine-mode", "heuristic-only"], "--use-heuristic"),
+    (["--engine-mode", "maxn"], "--use-heuristic"),  # The simulator has no such player
+    (["--engine-mode", "nnue-guided"], "--use-heuristic"),  # It never asks its network
+    (["--engine-mode", "nnue-guided", "--use-heuristic"], "nnue_square8_2p.pt"),
+    (["--engine-mode", "policy-only"], "--use-policy"),
+    (["--engine-mode", "policy-only", "--use-heuristic"], "--use-policy"),
+    (["--engine-mode", "policy-only", "--use-policy"], "nnue_policy_square8_2p.pt"),
+    (["--engine-mode", "gumbel-mcts", "--policy-model", "other.pt"], "other.pt"),
+])
+def test_a_mode_without_its_player_plays_nothing(run, tmp_path, monkeypatch, options, missing):
+    monkeypatch.setattr(script, "BatchNNUEEvaluator", lambda **_: SimpleNamespace(available=False))
+    monkeypatch.setattr(ParallelGameRunner, "load_policy_model", lambda runner, model_path=None: False)
+    with pytest.raises(SystemExit) as stopped:
+        run(*options)
+    assert missing in stopped.value.code
+    assert "\n" not in stopped.value.code
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_run_ends_after_the_batch_in_which_its_network_failed(run, fail_in_batch, tmp_path):
+    fail_in_batch(2)
+    with pytest.raises(SystemExit) as stopped:
+        run("--engine-mode", "policy-only", "--use-policy", "--num-games", "3")
+    assert "after batch 2 of 3" in stopped.value.code
+    assert "no memory" in stopped.value.code
+    (file,) = tmp_path.iterdir()  # No stats.json, which stands for a finished run
+    games = [json.loads(line) for line in file.read_text().splitlines()]
+    assert _names(games) == ["policy-network", "policy-network+center-random"]
+
+
+def test_the_nnue_mode_says_that_the_weights_chose_its_moves(monkeypatch):
+    monkeypatch.setattr(script, "BatchNNUEEvaluator", lambda **_: SimpleNamespace(available=True))
+    generator = _generator(engine_mode="nnue-guided", use_heuristic_selection=True)
+    assert _names(generator.generate_games(1)) == ["heuristic-weights"]
 
 
 @pytest.mark.parametrize(("name", "stored"), [
@@ -208,7 +260,7 @@ def test_noise_that_was_not_used_is_not_stored(settings, used, monkeypatch):
 
 
 def test_a_game_stores_the_temperature_of_its_own_batch():
-    generator = _generator(temperature_mix="uniform")
+    generator = _generator(temperature_mix="uniform", engine_mode="random-only")
     records = generator.generate_games(3)
     temperatures = [record["metadata"]["selection_settings"]["temperature"] for record in records]
     assert temperatures == generator.mix_temperatures[:3]

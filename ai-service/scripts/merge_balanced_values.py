@@ -14,9 +14,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.training.checked_games import copied_marks
 
 logging.basicConfig(
     level=logging.INFO,
@@ -145,6 +150,7 @@ def main():
         history_length=data.get("history_length", np.asarray(3)),
         feature_version=data.get("feature_version", np.asarray(2)),
         policy_encoding=data.get("policy_encoding", np.asarray("soft_kl")),
+        **copied_marks(data),
     )
 
     logger.info(f"Saved balanced data to {args.output}")

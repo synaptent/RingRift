@@ -11,6 +11,8 @@ Usage:
     # Check once and run pending tournaments
     python scripts/training_completion_watcher.py --check-once
 
+    # Both play tournaments only with RINGRIFT_TRAINING_AUTOSTART=true. Until then they wait.
+
     # Add to cron (every 10 minutes):
     */10 * * * * cd ~/ringrift/ai-service && python scripts/training_completion_watcher.py --check-once >> logs/watcher.log 2>&1
 """
@@ -30,6 +32,7 @@ from typing import Optional
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.config.training_autostart import AUTOSTART_VARIABLE, may_autostart_training
 from scripts.lib.state_manager import load_json_state, save_json_state
 
 LOG_DIR = AI_SERVICE_ROOT / "logs"
@@ -196,7 +199,10 @@ def run_check(state: dict) -> dict:
     load = check_system_load()
     print(f"[Watcher] System load: {load:.1f}")
 
-    if load < 50:  # Only run if load is reasonable
+    if not may_autostart_training("The training completion watcher"):
+        # Printed too, because this script shows no log lines
+        print(f"[Watcher] Tournaments wait: {AUTOSTART_VARIABLE} is off. Set {AUTOSTART_VARIABLE}=true to switch it on")
+    elif load < 50:  # Only run if load is reasonable
         pending = state.get("pending_elo", [])
         still_pending = []
 

@@ -40,6 +40,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
+
 if TYPE_CHECKING:
     pass
 
@@ -371,6 +373,9 @@ class ImportDaemonMixin:
         Returns:
             True if download succeeded
         """
+        if not s3_enabled():
+            logger.warning(f"{self.IMPORT_LOG_PREFIX} Not downloading {s3_url}, as {S3_SWITCH} is off")
+            return False
         try:
             result = await asyncio.to_thread(
                 subprocess.run,

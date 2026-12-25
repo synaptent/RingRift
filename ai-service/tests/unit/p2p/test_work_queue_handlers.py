@@ -98,7 +98,7 @@ class MockWorkQueue:
     def complete_work(self, work_id, result):
         return self._complete_result
 
-    def fail_work(self, work_id, error):
+    def fail_work(self, work_id, error, node_id=""):
         return self._fail_result
 
     def cancel_work(self, work_id):

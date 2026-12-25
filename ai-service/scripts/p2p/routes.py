@@ -83,6 +83,7 @@ WORK_QUEUE_ROUTES = [
     Route("GET", "/work/claim_evaluation", "handle_work_claim_evaluation"),  # Jan 9, 2026: Pull-based evaluation claim
     Route("POST", "/work/peer_claim", "handle_work_peer_claim"),  # Session 17.43: Split-brain resilience - peer work claiming
     Route("POST", "/work/start", "handle_work_start"),
+    Route("POST", "/work/renew", "handle_work_renew"),
     Route("POST", "/work/complete", "handle_work_complete"),
     Route("POST", "/work/fail", "handle_work_fail"),
     Route("GET", "/work/status", "handle_work_status"),

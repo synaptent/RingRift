@@ -1606,7 +1606,9 @@ class PipelineStagesMixin:
             board_type: Board type for the stage
             num_players: Number of players
         """
-        # Call the appropriate trigger method based on stage
+        # None of the methods below exists on the pipeline, so a retry only logs an error and
+        # starts nothing. Don't add them just to repair that: a retry would then start training
+        # and evaluation by itself, and would have to ask may_autostart_training() first.
         if stage == PipelineStage.DATA_SYNC:
             await self._trigger_data_sync(board_type, num_players)
         elif stage == PipelineStage.NPZ_EXPORT:

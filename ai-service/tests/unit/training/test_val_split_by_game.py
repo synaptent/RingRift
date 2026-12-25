@@ -21,6 +21,7 @@ import torch
 
 from app.models import BoardType
 from app.training.data_pipeline import prepare_training_data_pipeline
+from app.training.replay_filter import REPLAY_FILTER_VERSION
 
 GAME_SLOT = 19  # globals column used to tag each row with its game number
 
@@ -51,6 +52,7 @@ def _write_npz(path, n_games: int = 40, seed: int = 0) -> np.ndarray:
         move_numbers=np.concatenate([np.arange(k) for k in lengths]).astype(np.int32),
         feature_version=np.array(2),
         history_length=np.array(3),
+        replay_filter_version=np.array(REPLAY_FILTER_VERSION),
     )
     return lengths
 
@@ -70,12 +72,12 @@ def _config(**overrides):
     return cfg
 
 
-def _pipeline(path, *, use_streaming: bool, config):
+def _pipeline(path, *, use_streaming: bool, config, data_dir=None, is_main=True, **options):
     return prepare_training_data_pipeline(
         config=config,
         data_path=str(path),
         data_path_str=str(path),
-        data_dir=None,
+        data_dir=data_dir,
         augment_hex_symmetry=False,
         use_streaming=use_streaming,
         sampling_weights="uniform",
@@ -84,7 +86,7 @@ def _pipeline(path, *, use_streaming: bool, config):
         min_quality_score=0.0,
         discover_synced_data=False,
         distributed=False,
-        is_main=True,
+        is_main=is_main,
         policy_size=100,
         use_hex_model=False,
         use_hex_v3=False,
@@ -93,6 +95,7 @@ def _pipeline(path, *, use_streaming: bool, config):
         auto_streaming_threshold_bytes=1 << 40,
         has_data_catalog=False,
         get_data_catalog=None,
+        **options,
     )
 
 
