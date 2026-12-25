@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.rollback_switch import ROLLBACK_SWITCH, may_roll_back_automatically
+from app.config.training_autostart import AUTOSTART_VARIABLE
 from app.integration.model_lifecycle import ModelLifecycleManager
 from app.training.promotion_controller import RollbackEvent, RollbackMonitor
 from scripts import model_promotion_manager, run_improvement_loop
@@ -112,7 +113,10 @@ def test_the_cluster_program(switch, cluster):
     assert cluster.execute_rollback.called is switch
 
 
-def test_the_improvement_cycles_of_the_cluster_program(switch, monkeypatch):
+@pytest.mark.parametrize("training", [False, True])
+def test_the_improvement_cycles_of_the_cluster_program(switch, training, monkeypatch):
+    """The switch for training starts and the one for rollbacks don't depend on each other."""
+    monkeypatch.setenv(AUTOSTART_VARIABLE, str(training))
     # The mixin loads this name from a module that imports the mixin itself, so it is missing here
     monkeypatch.setattr(training_pipeline_mixin, "NodeRole", NodeRole, raising=False)
     node = MagicMock(
@@ -134,6 +138,7 @@ def test_the_improvement_cycles_of_the_cluster_program(switch, monkeypatch):
 
     assert cycles.execute_rollback.called is switch
     assert node.diversity_metrics["rollbacks"] == int(switch)
+    assert cycles.check_cmaes_needed.called is training
 
 
 def test_a_request_needs_no_switch_and_leaves_it_alone(cluster, monkeypatch):
