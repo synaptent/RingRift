@@ -148,8 +148,8 @@ Default thresholds are per-config (board + players). See
 Models are synced across the cluster using rsync:
 
 ```bash
-# Sync promoted model to all nodes
-python scripts/auto_promote.py --sync-to-cluster \
+# Evaluate a model, promote it if it passes, and sync it to all nodes
+python scripts/auto_promote.py --gauntlet --sync-to-cluster \
     --model models/hex8_2p/best.pth \
     --board-type hex8 --num-players 2
 ```

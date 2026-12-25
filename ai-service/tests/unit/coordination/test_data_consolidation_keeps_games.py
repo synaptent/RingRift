@@ -18,9 +18,15 @@ from app.db.replay_serialization import _compress_json
 from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
+from tests.fixtures.replay_check import every_game_passes
 
 SQUARE8_2P = (BoardType.SQUARE8, 2)
 HEX8_3P = (BoardType.HEX8, 3)
+
+
+@pytest.fixture(autouse=True)
+def _every_game_passes(monkeypatch):
+    every_game_passes(monkeypatch)
 
 
 def _play(board_type, num_players, num_moves=8):

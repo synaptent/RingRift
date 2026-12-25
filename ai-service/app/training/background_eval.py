@@ -583,6 +583,7 @@ class BackgroundEvaluator:
                 model_getter=model_getter,
                 game_count=game_count,  # Dec 30: Graduated thresholds
                 network_must_answer=True,
+                network_name=None if model_path else f"{self.checkpoint_dir.name}, training step {step}",
             )
 
         try:

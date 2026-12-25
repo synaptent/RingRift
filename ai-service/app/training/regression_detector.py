@@ -195,6 +195,7 @@ class RegressionEvent:
     # Metadata
     reason: str = ""
     recommended_action: str = ""
+    version: int | None = None  # Without it, there is no automatic rollback
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -212,6 +213,7 @@ class RegressionEvent:
             "consecutive_count": self.consecutive_count,
             "reason": self.reason,
             "recommended_action": self.recommended_action,
+            "version": self.version,
         }
 
 
@@ -314,6 +316,7 @@ class RegressionDetector:
         baseline_win_rate: float | None = None,
         error_rate: float | None = None,
         games_played: int = 0,
+        version: int | None = None,
     ) -> RegressionEvent | None:
         """Check if a regression has occurred.
 
@@ -325,6 +328,7 @@ class RegressionDetector:
             baseline_win_rate: Baseline win rate (uses stored if not provided)
             error_rate: Current error rate (0-1)
             games_played: Games played since baseline
+            version: Version in the model registry that these figures belong to
 
         Returns:
             RegressionEvent if regression detected, None otherwise
@@ -420,6 +424,7 @@ class RegressionDetector:
             consecutive_count=consecutive,
             reason=self._build_reason(elo_drop, win_rate_drop, error_rate, consecutive),
             recommended_action=self._recommend_action(severity),
+            version=version,
         )
 
         # Record event

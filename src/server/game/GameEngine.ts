@@ -55,6 +55,7 @@ import type {
   PlayerChoiceResponseFor,
 } from '../../shared/types/game';
 import { chooseLineDecisionMove } from '../../shared/engine/lineDecisionChoices';
+import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
 import { getValidMoves as getSharedValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { BoardManager } from './BoardManager';
 import { RuleEngine } from './RuleEngine';
@@ -1360,6 +1361,19 @@ export class GameEngine {
             !(isDeparture(move.type) && playsOnAfterDeparture(this.gameState)))
         )
           throw new Error('Invalid replay sequence at move ' + (index + 1));
+        // A third square coordinate would collapse a different map key while
+        // still spending the saved recovery payment. Older rows may store null.
+        const { board } = this.gameState;
+        if (
+          move.type === 'recovery_slide' &&
+          (board.type === 'square8' || board.type === 'square19') &&
+          ![move.from, move.to].every(
+            (pos) =>
+              hasBoardCoordinates(pos, board.type) && isValidPosition(pos, board.type, board.size)
+          )
+        ) {
+          throw new Error('Invalid recovery coordinates at move ' + (index + 1));
+        }
         this.recordedMovesLeft = moves.length - index - 1;
         const result = await this.makeMove(move);
         if (!result.success || this.gameState.moveHistory.length !== index + 1) {

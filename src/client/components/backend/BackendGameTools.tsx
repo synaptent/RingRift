@@ -73,6 +73,7 @@ export function BackendGameTools({
         />
         <GameHistoryPanel
           gameId={gameId}
+          boardType={boardType}
           historyRevision={`${moveHistory.length}:${lastMove?.id ?? ''}:${gameStatus}:${isOver}`}
           defaultCollapsed
           onError={(error) => console.warn('Failed to load game history:', error.message)}

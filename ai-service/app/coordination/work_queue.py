@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any
 
 # December 2025: Import WorkStatus from canonical source
+from app.config.coordination_defaults import WorkQueueCleanupDefaults
 from app.coordination.types import WorkStatus  # noqa: E402
 from app.coordination.contracts import HealthCheckResult  # noqa: E402
 # Jan 6, 2026: Import node circuit breaker for claim filtering
@@ -633,6 +634,15 @@ class WorkQueue(WorkQueueStorageMixin):
         engine_mode = item.config.get("engine_mode", "mixed") or "gumbel-mcts"
         return f"{board_type}:{num_players}:{engine_mode}" in paused_selfplay
 
+    @staticmethod
+    def _waited_too_long(item: WorkItem) -> bool:
+        """Whether this item is too old to be handed out.
+
+        cleanup_stale_items() removes and logs such items. After a long stop, a node
+        could otherwise claim them before the first clean-up.
+        """
+        return item.waiting_hours() > WorkQueueCleanupDefaults.MAX_PENDING_AGE_HOURS
+
     def claim_work(
         self,
         node_id: str,
@@ -722,7 +732,7 @@ class WorkQueue(WorkQueueStorageMixin):
                     self._claim_rejection_stats.rejected_by_capability += 1
                     continue
 
-                if self._is_paused(item, paused_selfplay):
+                if self._is_paused(item, paused_selfplay) or self._waited_too_long(item):
                     continue
 
                 # Apr 2026: Manifest-backed workload-role gate for selfplay.
@@ -969,7 +979,7 @@ class WorkQueue(WorkQueueStorageMixin):
                 if capabilities and work_type not in capabilities:
                     continue
 
-                if self._is_paused(item, paused_selfplay):
+                if self._is_paused(item, paused_selfplay) or self._waited_too_long(item):
                     continue
 
                 if work_type == WorkType.SELFPLAY.value:
@@ -1205,6 +1215,7 @@ class WorkQueue(WorkQueueStorageMixin):
             else:
                 # Reset for retry
                 item.status = WorkStatus.PENDING
+                item.last_try_ended_at = time.time()
                 item.claimed_by = ""
                 item.claimed_at = 0.0
                 item.error = error
@@ -1252,6 +1263,7 @@ class WorkQueue(WorkQueueStorageMixin):
             # Decrement attempts since the claim incremented it but no work was done
             item.attempts = max(0, item.attempts - 1)
             item.status = WorkStatus.PENDING
+            item.last_try_ended_at = time.time()
             item.claimed_by = ""
             item.claimed_at = 0.0
             item.error = ""
@@ -1297,6 +1309,8 @@ class WorkQueue(WorkQueueStorageMixin):
                     timed_out.append(item.work_id)
                     if item.attempts < item.max_attempts:
                         item.status = WorkStatus.PENDING
+                        # Long ago, if the program was stopped in the meantime
+                        item.last_try_ended_at = item.claimed_at + item.timeout_seconds
                         item.claimed_by = ""
                         item.claimed_at = 0.0
                         item.error = "timeout"

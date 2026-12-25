@@ -149,27 +149,32 @@ def stored_game_problem(
     Reads the rest of the record (count, move numbers, winner and saved positions) from
     the database itself. A database that can't be read raises sqlite3.Error.
     """
-    from app.db.replay_serialization import _decompress_json, _deserialize_state
-
     # as_uri() quotes the path. mode=ro neither creates nor changes a file.
     conn = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True, timeout=30)
     try:
-        conn.row_factory = sqlite3.Row
-        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-
-        def rows(table: str, order: str) -> list[sqlite3.Row]:
-            if table not in tables:
-                return []
-            return conn.execute(f"SELECT * FROM {table} WHERE game_id = ? ORDER BY {order}", (game_id,)).fetchall()
-
-        game = conn.execute("SELECT total_moves, winner FROM games WHERE game_id = ?", (game_id,)).fetchone()
-        numbers = [row["move_number"] for row in rows("game_moves", "move_number")]
-        snapshots = rows("game_state_snapshots", "move_number")
+        return game_problem(conn, game_id, initial_state, moves)
     finally:
         conn.close()
 
+
+def game_problem(
+    conn: sqlite3.Connection, game_id: str, initial_state: GameState, moves: list[Move]
+) -> str | None:
+    """Do the same as stored_game_problem over an open connection, which is only read."""
+    from app.db.replay_serialization import _decompress_json, _deserialize_state
+
+    cursor = conn.cursor()
+    cursor.row_factory = sqlite3.Row
+    tables = {row[0] for row in cursor.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+    def rows(table: str) -> list[sqlite3.Row]:
+        if table not in tables:
+            return []
+        return cursor.execute(f"SELECT * FROM {table} WHERE game_id = ? ORDER BY move_number", (game_id,)).fetchall()
+
+    game = cursor.execute("SELECT total_moves, winner FROM games WHERE game_id = ?", (game_id,)).fetchone()
     # Games whose moves are in games.moves have no numbers
-    numbers = numbers or list(range(len(moves)))
+    numbers = [row["move_number"] for row in rows("game_moves")] or list(range(len(moves)))
     if not game or not moves or not game["total_moves"] == len(moves) == len(numbers):
         return INCOMPLETE
     if any(type(number) is not int for number in numbers) or numbers != list(
@@ -178,14 +183,17 @@ def stored_game_problem(
         return INCOMPLETE
 
     saved_positions = {}
-    for row in snapshots:
+    for row in rows("game_state_snapshots"):
         move_number = row["move_number"]
         if type(move_number) is not int:
             return UNREADABLE_POSITION
         index = move_number - numbers[0]
         try:
-            text = _decompress_json(row["state_json"]) if row["compressed"] else row["state_json"]
-            saved_positions[index] = _deserialize_state(text)
+            # Databases of earlier versions don't have the column compressed
+            compressed = "compressed" in row.keys() and row["compressed"]  # noqa: SIM118
+            saved_positions[index] = _deserialize_state(
+                _decompress_json(row["state_json"]) if compressed else row["state_json"]
+            )
         except (ValueError, OSError, EOFError, zlib.error, TypeError):
             return UNREADABLE_POSITION
     return replay_problem(initial_state, moves, game["winner"], saved_positions)
