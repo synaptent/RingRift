@@ -9,8 +9,12 @@ import pytest
 
 import app.training.background_eval as background_eval
 import app.training.game_gauntlet as game_gauntlet
+from app.ai.factory import AIFactory
+from app.ai.harness import HarnessType
+from app.ai.inference_evidence import record_fallback
+from app.ai.random_ai import RandomAI
 from app.db.unified_recording import RecordingConfig
-from app.models import BoardType
+from app.models import AIType, BoardType
 from app.training.game_gauntlet import BaselineOpponent, create_baseline_ai, run_baseline_gauntlet
 
 
@@ -66,18 +70,36 @@ def test_a_network_from_memory_is_named_by_its_training(tmp_path, monkeypatch):
     check = background_eval.BackgroundEvaluator(lambda: {"state_dict": {}}, config, BoardType.SQUARE8, use_real_games=True)
     with pytest.raises(RuntimeError, match="enough"):
         check._run_evaluation(1000)
-    assert seen["network_name"] == f"{tmp_path / 'run 7'}, training step 1000"
+    assert seen["network_name"] == "run 7, training step 1000"
 
     rate(tmp_path / "games.db", 2, parallel_games=1, model_getter=dict, network_name=seen["network_name"])
     assert ("random", seen["network_name"]) in seats(tmp_path / "games.db")[0]
 
 
-def test_the_kind_is_the_search_that_plays():
-    class NNUEMaxNAI:
-        config = SimpleNamespace(ai_type=SimpleNamespace(value="heuristic"))
+def test_a_stand_in_doesnt_play_under_the_bare_name(tmp_path, monkeypatch):
+    def fails_at_first(self, state):
+        if not getattr(self, "failed", False):
+            self.failed = True
+            record_fallback()
+        return choose(self, state)
 
-    class WithoutSettings:
+    choose = RandomAI.select_move
+    monkeypatch.setattr(RandomAI, "select_move", fails_at_first)
+    rate(tmp_path / "games.db", 2, parallel_games=1, model_path="models/my_network.pth")
+    network, built_in = ("random", "my_network-with-fallback"), ("heuristic", "heuristic")
+    assert seats(tmp_path / "games.db") == sorted([[network, built_in], [built_in, network]])
+
+
+@pytest.mark.parametrize(("program", "kind"), game_gauntlet._KINDS.items())
+def test_the_kinds_are_those_of_the_factory(program, kind):
+    assert AIFactory._get_ai_class(AIType(kind)).__name__ == program
+
+
+def test_players_that_the_factory_doesnt_know():
+    class NewAI:
         pass
 
-    assert game_gauntlet._who_sat_where({1: NNUEMaxNAI(), 2: WithoutSettings()}, {1: "nnue_maxn_d3"}) == {
-        "player_1_ai_type": "maxn", "player_1_profile_id": "nnue_maxn_d3", "player_2_ai_type": "WithoutSettings"}
+    harness = SimpleNamespace(config=SimpleNamespace(harness_type=HarnessType.GPU_GUMBEL))
+    players = {1: game_gauntlet._HarnessToAIWrapper(harness, 1), 2: NewAI()}
+    assert game_gauntlet._who_sat_where(players, {1: "gpu_gumbel"}) == {
+        "player_1_ai_type": "gpu_gumbel", "player_1_profile_id": "gpu_gumbel", "player_2_ai_type": "NewAI"}
