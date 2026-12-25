@@ -5,7 +5,9 @@ Stand-ins only: no process, daemon or network is started, and no game is played.
 
 from __future__ import annotations
 
+import subprocess
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -31,6 +33,9 @@ from scripts.p2p.orchestrators.process_spawner_orchestrator import ProcessSpawne
 from scripts.p2p.work_executors.selfplay_executor import execute_selfplay_work
 
 GAME = {"board_type": "hex8", "num_players": 2, "engine_mode": "gumbel-mcts"}
+
+
+AI_SERVICE = Path(__file__).resolve().parents[3]
 
 
 def _node(**changes):
@@ -243,15 +248,15 @@ def test_queued_self_play_stays_in_the_queue_while_the_setting_is_off(monkeypatc
 
 
 @pytest.mark.parametrize("batch", [False, True])
-def test_old_self_play_is_never_handed_out(tmp_path, batch):
+def test_an_old_job_is_never_handed_out(tmp_path, caplog, batch):
     """After a long stop a node may ask for work before the first clean-up."""
     queue = WorkQueue(db_path=tmp_path / "queue.db", use_raft=False)
     queue.policy_manager = None
     hour = 3600
     for name, age, work_type in (
-        ("old", 90 * 24 * hour, WorkType.SELFPLAY),
+        *((f"old {old_type.value}", 90 * 24 * hour, old_type) for old_type in WorkType),
         ("new", hour, WorkType.SELFPLAY),
-        ("other", 90 * 24 * hour, WorkType.TOURNAMENT),
+        ("other", hour, WorkType.TOURNAMENT),
     ):
         config = {"board_type": "hex8", "num_players": 2, "engine_mode": "heuristic"}
         queue.add_work(
@@ -264,5 +269,75 @@ def test_old_self_play_is_never_handed_out(tmp_path, batch):
         claimed = [item for _ in range(3) if (item := queue.claim_work("node"))]
     assert sorted(item.work_id for item in claimed) == ["new", "other"]
 
-    assert queue.cleanup_stale_items()["removed_stale_pending"] == 1
-    assert "old" not in queue.items
+    with caplog.at_level("WARNING"):
+        assert queue.cleanup_stale_items()["removed_stale_pending"] == len(WorkType)
+    assert set(queue.items) == {"new", "other"}
+    assert "old training (training)" in caplog.text
+
+
+@pytest.mark.parametrize("end", ["fails", "is released", "times out"])
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("cleanup", [None, "cleanup_stale_items", "_inline_cleanup"])
+def test_a_long_job_still_gets_its_next_try(tmp_path, end, stopped, cleanup):
+    """It waits since its last try ended, which a timeout may have done long ago."""
+    queue = WorkQueue(db_path=tmp_path / "queue.db", use_raft=False)
+    queue.policy_manager = None
+    queue.add_work(WorkItem(work_id="long", work_type=WorkType.TRAINING, timeout_seconds=5 * 3600), force=True)
+    item = queue.claim_work("node")
+    away = 24 * 3600 if stopped else 0
+    item.created_at -= 6 * 3600 + away
+    item.claimed_at -= 5.1 * 3600 + away
+
+    if end == "fails":
+        queue.fail_work("long", "error")
+    elif end == "is released":
+        queue.release_work("long")
+    else:
+        assert queue.check_timeouts() == ["long"]
+    # A worker that reports the end does so now
+    expired = stopped and end == "times out"
+    if cleanup:
+        getattr(queue, cleanup)()
+        assert ("long" in queue.items) is not expired
+    assert (queue.claim_work("node") is None) is expired
+    if cleanup and not expired:
+        getattr(queue, cleanup)()
+        assert "long" in queue.items  # The new try has only begun
+
+
+@pytest.mark.parametrize("setting, restarted", [(None, 0), ("false", 0), ("true", 1)])
+def test_stopped_rented_computers_need_a_setting_of_their_own(monkeypatch, setting, restarted):
+    monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", "true")  # Isn't enough
+    monkeypatch.delenv("RINGRIFT_VAST_RESTART_STOPPED", raising=False)
+    if setting:
+        monkeypatch.setenv("RINGRIFT_VAST_RESTART_STOPPED", setting)
+    with (
+        patch.object(keepalive, "run_keepalive_cycle"),
+        patch.object(keepalive, "run_status_check", return_value=[]),
+        patch.object(keepalive, "get_all_instances", return_value=[{"id": 77, "actual_status": "stopped"}]),
+        patch.object(keepalive, "start_instance", return_value=True) as start,
+        patch.object(keepalive.subprocess, "run"),
+        patch.object(keepalive.logger, "warning") as warning,
+    ):
+        keepalive.run_auto_cycle()
+    assert start.call_count == restarted
+    assert warning.call_count == 1 - restarted
+    if warning.called:
+        assert "(77)" in warning.call_args.args[0]
+
+
+def test_boot_files_ask_the_setting():
+    """The files are only read, except for the line of the AWS script that asks."""
+    for name in ("ringrift-selfplay@", "ringrift-selfplay-worker", "ringrift-training"):
+        lines = (AI_SERVICE / f"config/systemd/{name}.service").read_text().splitlines()
+        assert 'ExecCondition=/usr/bin/test "${RINGRIFT_SELFPLAY_AUTOSTART}" = true' in lines
+        assert {"EnvironmentFile=/etc/ringrift/node.conf", "EnvironmentFile=-/etc/ringrift/node.conf"} & set(lines)
+
+    script = (AI_SERVICE / "cloud/aws/user-data.sh").read_text().splitlines()
+    [guard] = [line for line in script if "RINGRIFT_SELFPLAY_AUTOSTART" in line]
+    assert script.index(guard) < next(i for i, line in enumerate(script) if "curl" in line)
+    for setting, goes_on in ((None, False), ("false", False), ("true", True)):
+        env = {} if setting is None else {"RINGRIFT_SELFPLAY_AUTOSTART": setting}
+        run = subprocess.run(["/bin/bash", "-c", guard + "\necho plays"], env=env, capture_output=True, text=True)
+        assert run.returncode == 0
+        assert ("plays" in run.stdout.splitlines()) is goes_on

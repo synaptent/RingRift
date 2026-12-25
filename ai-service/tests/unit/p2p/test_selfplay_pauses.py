@@ -107,6 +107,7 @@ def manager(tmp_path):
         patch.object(manager, "_engine_mode_requires_gpu", return_value=False),
         patch.object(manager, "_should_use_gpu_tree", return_value=False),
         patch.object(manager, "_emit_task_event"),
+        patch.object(manager, "_get_model_path_for_version", return_value="network.pth"),
     ):
         yield manager
 

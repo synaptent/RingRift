@@ -19,7 +19,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.config.thresholds import SQLITE_TIMEOUT
-from app.db.game_replay import SCHEMA_VERSION
+from app.db.game_replay import SCHEMA_SQL, SCHEMA_VERSION
 from app.db.replay_serialization import _decompress_json, _deserialize_move
 from app.models import Move
 from app.utils.sqlite_utils import connect_safe
@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 _GAME_TABLES = ("game_moves", "game_initial_state", "game_state_snapshots", "game_players")
 # Tables of GameReplayDB that aren't copied, but can hold rows of a game
 _OTHER_GAME_TABLES = ("game_choices", "game_history_entries", "game_nnue_features")
+
+# What the comparison with the TypeScript rules, or somebody by hand, noted in parity_status.
+# A game marked like this doesn't get into a canonical database.
+REFUSED_MARKS = ("failed", "non_canonical_history")
 
 # The trigger wants moves before their game, and the foreign key wants the game first.
 # So a merge drops it and puts it back, all in one transaction.
@@ -73,6 +77,34 @@ def _open_read_only(db_path: Path) -> Iterator[sqlite3.Connection]:
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _stored_columns() -> list[tuple[str, str]]:
+    """Return each table and column that GameReplayDB stores a game in, so that a merge drops none."""
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript(SCHEMA_SQL)
+        return [
+            (table, f"{name} {kind}" if default is None else f"{name} {kind} DEFAULT {default}")
+            for table in ("games", *_GAME_TABLES)
+            for _, name, kind, _, default, _ in conn.execute(f"PRAGMA table_info({table})")
+        ]
+
+
+def find_columns_left_out(source: sqlite3.Connection, canonical: sqlite3.Connection) -> list[str]:
+    """Return the columns of a source that a merge doesn't copy, as canonical doesn't have them."""
+    return [
+        f"{table}.{column}"
+        for table in ("games", *_GAME_TABLES)
+        for column in sorted(_columns(source, table) - _columns(canonical, table))
+    ]
+
+
+def refused_mark(conn: sqlite3.Connection, game_id: str) -> str | None:
+    """Return the mark that keeps a game out of canonical databases, or None."""
+    if "parity_status" not in _columns(conn, "games"):
+        return None
+    row = conn.execute("SELECT parity_status FROM games WHERE game_id = ?", (game_id,)).fetchone()
+    return row[0] if row and row[0] in REFUSED_MARKS else None
 
 
 def _refuse_lost_moves(db_path: Path) -> None:
@@ -202,19 +234,14 @@ def ensure_canonical_schema(db_path: Path) -> None:
             )
         """)
 
-        # Add columns that databases made by earlier versions don't have. Without
-        # move_json, merged games lose where each move was played.
+        # Add the columns that the tables above, or databases made by earlier versions, don't have.
+        # A merge copies only what canonical has a column for.
         for table, column in (
+            *_stored_columns(),
             ("games", "consolidated_at REAL"),
             ("games", "excluded_from_training INTEGER DEFAULT 0"),
             # The version of the replay check that a game passed. Empty for games from before it
             ("games", "replay_filter_version INTEGER"),
-            ("game_moves", "turn_number INTEGER"),
-            ("game_moves", "phase TEXT"),
-            ("game_moves", "move_json TEXT"),
-            ("game_moves", "timestamp TEXT"),
-            ("game_moves", "think_time_ms INTEGER"),
-            ("game_state_snapshots", "compressed INTEGER DEFAULT 0"),
         ):
             with suppress(sqlite3.OperationalError):  # Column already exists
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
@@ -471,12 +498,15 @@ def _is_same_game(source: sqlite3.Connection, canonical: sqlite3.Connection, gam
             return False
         if _is_excluded(source, game_id) and not _is_excluded(canonical, game_id):
             return False
+        if refused_mark(source, game_id) and not refused_mark(canonical, game_id):
+            return False
         if not _read_unknown_fields(source, game_id) <= _read_unknown_fields(canonical, game_id):
             return False
         if not _has_metadata_of(source, canonical, game_id):
             return False
         for table, *columns in (
             ("game_moves", "move_number", "move_probs"),
+            ("game_moves", "move_number", "search_stats_json"),
             ("game_players", "player_number"),
             ("game_choices", "move_number", "choice_type", "options_json", "selected_option_json"),
         ):
@@ -516,15 +546,22 @@ def find_game_not_in_canonical(
     Doesn't look for the games in except_for.
 
     Each game is read back from both. Canonical must have the same moves and result. It
-    must also have these, if the import has them: the starting position, move_probs, rng_seed,
-    the mark excluded_from_training, player rows, choices, each key of the metadata, and move fields that Move doesn't know.
+    must also have these, if the import has them: the starting position, move_probs,
+    search_stats_json, rng_seed, the mark excluded_from_training, a mark in parity_status that
+    keeps games out (REFUSED_MARKS), player rows, choices, each key of the metadata, and move
+    fields that Move doesn't know.
+
+    Earlier merges left out search_stats_json and parity_status. An import whose games came in
+    that way is kept if it has search statistics or such a mark, until somebody looks at it.
 
     Not compared:
     - History entries and features. Nearly every database of GameReplayDB has them, and the
       daemons don't copy them, so an import would never go. Their number is logged.
-    - Intermediate positions, search statistics, and what the player rows and metadata say.
-    - ai_reasoning of a choice, unknown fields inside a move's from or to, and columns of games
-      such as parity_status, engine_mode and opponent.
+    - Intermediate positions, and what the player rows and metadata say.
+    - ai_reasoning of a choice, and unknown fields inside a move's from or to.
+    - Other columns of games. GameReplayDB also writes engine_mode and the opponent into the
+      metadata. Any other parity_status, such as "passed", can be lost with its time, but that
+      comparison can be repeated.
 
     Only if there is none (None) is it safe to delete the import. Raises sqlite3.Error if
     the import is damaged, as games or moves could then be missing without a sign, or if

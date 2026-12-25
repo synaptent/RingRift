@@ -48,7 +48,7 @@ def make_db(path: Path, *game_ids: str, filler: int = 0) -> bytes:
 
 
 def contents(folder: Path) -> list[bytes]:
-    return [path.read_bytes() for path in folder.rglob("*") if path.is_file()]
+    return [path.read_bytes() for path in folder.rglob("*") if path.is_file() and not path.name.endswith("-lock")]
 
 
 async def receive(transport: str, sent: bytes, target: Path, expected: bytes | None = None):
@@ -98,7 +98,7 @@ async def receive(transport: str, sent: bytes, target: Path, expected: bytes | N
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", TRANSPORTS)
-async def test_wrong_copy_goes_to_quarantine_and_not_the_old_database(tmp_path, target, transport):
+async def test_wrong_copy_is_not_kept_and_the_old_database_stays(tmp_path, target, transport):
     before = make_db(target, "old")
     wrong = b"x" * MORE_THAN_ONE_CHUNK
 
@@ -106,7 +106,7 @@ async def test_wrong_copy_goes_to_quarantine_and_not_the_old_database(tmp_path, 
 
     assert not result.success
     assert contents(target.parent) == [before]
-    assert contents(tmp_path / "quarantine") == [wrong]
+    assert contents(tmp_path / "quarantine") == []
 
 
 @pytest.mark.asyncio
@@ -139,7 +139,7 @@ async def test_copy_with_fewer_games_is_refused(tmp_path, target):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_old", [True, False])
 @pytest.mark.parametrize("status", [IntegrityStatus.NOT_CHECKED, IntegrityStatus.DAMAGED])
-async def test_only_a_damaged_copy_goes_to_quarantine(tmp_path, target, status, has_old):
+async def test_only_a_copy_that_was_not_checked_is_kept(tmp_path, target, status, has_old):
     before = [make_db(target, "1")] if has_old else []
     sent = make_db(tmp_path / "source.db", "1", "2")
     not_checked = status == IntegrityStatus.NOT_CHECKED
@@ -156,4 +156,4 @@ async def test_only_a_damaged_copy_goes_to_quarantine(tmp_path, target, status, 
     assert "reason" in result.error
     # The checksum was right, so it is only not known if the database was good at its source
     assert contents(target.parent) == (before or ([sent] if not_checked else []))
-    assert contents(tmp_path / "quarantine") == ([] if not_checked else [sent])
+    assert contents(tmp_path / "quarantine") == []

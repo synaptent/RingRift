@@ -8,9 +8,15 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { BoardManager } from '../../src/server/game/BoardManager';
 import { GameEngine } from '../../src/server/game/GameEngine';
 import { deserializeGameState } from '../../src/shared/engine/contracts/serialization';
-import type { Move, Player, TimeControl } from '../../src/shared/types/game';
+import {
+  BOARD_CONFIGS,
+  type Move,
+  type Player,
+  type TimeControl,
+} from '../../src/shared/types/game';
 
 const timeControl: TimeControl = { initialTime: 600, increment: 0, type: 'blitz' };
 
@@ -28,17 +34,20 @@ function players(): Player[] {
   })) as Player[];
 }
 
-function engineAtRecoveryPosition(): GameEngine {
+function engineAtRecoveryPosition(boardType: 'square8' | 'square19' = 'square8'): GameEngine {
   const file = path.join(__dirname, '../fixtures/contract-vectors/v2/recovery_action.vectors.json');
   const bundle = JSON.parse(fs.readFileSync(file, 'utf8'));
   const vector = (bundle.vectors ?? bundle).find(
     (v: { id: string }) => v.id === 'recovery.overlength_option1'
   );
   const raw = JSON.parse(JSON.stringify(vector.input.state));
+  raw.boardType = boardType;
+  raw.board.type = boardType;
+  raw.board.size = BOARD_CONFIGS[boardType].size;
   raw.board.stacks['6,5'] = { ...raw.board.stacks['4,4'], position: { x: 6, y: 5 } };
   const loaded = deserializeGameState(raw);
 
-  const engine = new GameEngine('hosted-recovery', 'square8', players(), timeControl, false);
+  const engine = new GameEngine('hosted-recovery', boardType, players(), timeControl, false);
   engine.startGame();
   const engineAny = engine as unknown as { gameState: Record<string, unknown> };
   const live = engineAny.gameState as Record<string, any>;
@@ -67,5 +76,66 @@ describe('hosted game: human recovery move', () => {
     expect(after.board.stacks.get('6,5')?.stackHeight).toBe(2);
     expect(after.board.stacks.get('4,4')?.stackHeight).toBe(3);
     expect(after.players.find((p) => p.playerNumber === 1)?.territorySpaces).toBe(4);
+  });
+});
+
+describe.each(['square8', 'square19'] as const)('restoring a %s recovery slide', (boardType) => {
+  function replayFixture() {
+    const engine = engineAtRecoveryPosition(boardType);
+    engine.enableMoveDrivenDecisionPhases();
+    const choice = engine
+      .getValidMoves(1)
+      .find(
+        (m) =>
+          m.type === 'recovery_slide' &&
+          m.recoveryOption === 1 &&
+          m.extractionStacks?.includes('6,5')
+      );
+    if (!choice?.from) throw new Error('Expected a recovery slide paid from 6,5');
+    return { engine, move: { ...choice, id: '', moveNumber: 1, timestamp: new Date(1) } };
+  }
+
+  it.each([undefined, null])('restores a saved square slide with z = %s', async (z) => {
+    const { engine, move } = replayFixture();
+    const { x, y } = move.to;
+    if (z === null) {
+      // JSON from older square games can contain an explicit null.
+      Object.assign(move, { from: { ...move.from, z }, to: { ...move.to, z } });
+    }
+    try {
+      await engine.recoverMoves([move]);
+      const after = engine.getGameState();
+      expect(after.moveHistory).toHaveLength(1);
+      expect(after.moveHistory[0].id).toBe('');
+      expect(after.moveHistory[0].from?.z).toBe(z);
+      expect(after.moveHistory[0].to.z).toBe(z);
+      expect(new BoardManager(boardType).getCollapsedSpace({ x, y }, after.board)).toBe(1);
+      expect(after.players[0].territorySpaces).toBe(4);
+      expect(after.board.stacks.get('6,5')?.stackHeight).toBe(2);
+      expect(after.board.stacks.get('4,4')?.stackHeight).toBe(3);
+    } finally {
+      engine.stopClocks();
+    }
+  });
+
+  it.each<['from' | 'to', number | string]>([
+    ['to', 0],
+    ['to', 5],
+    ['to', 1.5],
+    ['from', 5],
+    ['from', '0'],
+  ])('rejects %s.z = %s before paying or collapsing', async (endpoint, z) => {
+    const { engine, move } = replayFixture();
+    const before = engine.getGameState();
+    Object.assign(move, { [endpoint]: { ...move[endpoint], z } });
+    try {
+      await expect(engine.recoverMoves([move])).rejects.toThrow(/move 1/);
+      const after = engine.getGameState();
+      expect(after.moveHistory).toEqual(before.moveHistory);
+      expect(after.board).toEqual(before.board);
+      expect(after.players).toEqual(before.players);
+    } finally {
+      engine.stopClocks();
+    }
   });
 });
