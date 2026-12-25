@@ -30,20 +30,25 @@ def read_training_file_kind(path: Path) -> TrainingFileKind:
 
     Raises:
         ValueError: The file doesn't name one of them, mixes games with different numbers of
-            players, can't be read, or nothing here can train on it. The text says which.
+            players, can't be read, or the training would refuse it. The text says which.
     """
     import numpy as np
 
     from app.models import BoardType
     from app.training.board_encoding_contract import get_expected_channels
+    from app.training.training_exclusions import TrainingExclusion, check_training_input
 
     try:
+        check_training_input(path)  # The training's own check: analysis-only files, evaluation games
         # Only these small entries are read, not the positions
         with np.load(path, allow_pickle=False) as data:
+            old_moves = "policy_encoding" in data.files and str(data["policy_encoding"]) == "legacy_max_n"
             named = {
                 name: np.unique(data[name]).tolist() if name in data.files else []
                 for name in ("board_type", "num_players", "feature_version", "in_channels")
             }
+    except TrainingExclusion:
+        raise
     except (OSError, ValueError, TypeError, EOFError, KeyError, zipfile.BadZipFile, zlib.error) as e:
         raise ValueError(f"it can't be read ({e})") from e
 
@@ -59,6 +64,8 @@ def read_training_file_kind(path: Path) -> TrainingFileKind:
         raise ValueError(
             f"it has input version {feature_version}, and the training script needs {TRAINABLE_FEATURE_VERSION}"
         )
+    if old_moves:
+        raise ValueError("it numbers the moves in the old way (legacy_max_n), which the training refuses")
     for model_version in TRAINABLE_MODEL_VERSIONS:
         if channels == get_expected_channels(BoardType(board), model_version):
             return TrainingFileKind(board, int(players), model_version)

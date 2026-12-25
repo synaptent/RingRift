@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import numpy as np
 import pytest
 
+from app.training import training_exclusions
 from app.training.config import TrainConfig
 from scripts import run_nn_training_baseline
 from scripts.p2p import training_file
@@ -38,6 +39,7 @@ def _write(path: Path, *, leave_out: str = "", padding: int = 0, **changes) -> P
     [
         ({}, SQUARE8),
         ({"board_type": "SQUARE8"}, SQUARE8),
+        ({"policy_encoding": "board_aware", "game_ids": ["a", "b"]}, SQUARE8),
         ({"board_type": "square19", "num_players": [4]}, TrainingFileKind("square19", 4, "v3")),
         ({"board_type": "hexagonal", "in_channels": 64}, TrainingFileKind("hexagonal", 2, "v3")),
         ({"board_type": "HEXAGONAL", "in_channels": 40}, TrainingFileKind("hexagonal", 2, "v2")),
@@ -58,11 +60,21 @@ def test_a_file_trains_what_it_names(tmp_path, named, kind):
         ({"board_type": "hex8", "in_channels": 64}, "can't train hex8"),
         ({"feature_version": 4}, "input version 4"),
         ({"in_channels": 64}, "64 channels, which fits no network for square8"),
+        ({"policy_encoding": "legacy_max_n"}, "legacy_max_n"),
+        ({"analysis_only": True}, "Analysis-only"),
     ],
 )
 def test_other_files_are_refused_with_the_reason(tmp_path, named, reason):
     with pytest.raises(ValueError, match=reason):
         read_training_file_kind(_write(tmp_path / "a.npz", **named))
+
+
+def test_a_file_that_the_training_excludes_is_refused(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="Analysis-only"):
+        read_training_file_kind(_write(tmp_path / "experimental_a.npz"))
+    monkeypatch.setattr(training_exclusions, "is_reserved_id", lambda name: name == "b")
+    with pytest.raises(ValueError, match="Reserved evaluation"):
+        read_training_file_kind(_write(tmp_path / "a.npz", game_ids=["a", "b"]))
 
 
 @pytest.mark.parametrize("content", [b"", b"made up", b"PK\x03\x04 cut off"])
@@ -113,6 +125,15 @@ async def test_files_of_one_kind_count_together(tmp_path, loop):
     _write(tmp_path / "other.npz", padding=90_000, num_players=[4])
     await loop._check_and_trigger_training(tmp_path)
     loop._start_training.assert_awaited_once_with(larger, SQUARE8)
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_the_training_refuses_does_not_block_a_smaller_one(tmp_path, loop):
+    _write(tmp_path / "old_moves.npz", padding=300_000, policy_encoding="legacy_max_n")
+    _write(tmp_path / "analysis.npz", padding=300_000, analysis_only=True)
+    usable = _write(tmp_path / "usable.npz", padding=120_000)
+    await loop._check_and_trigger_training(tmp_path)
+    loop._start_training.assert_awaited_once_with(usable, SQUARE8)
 
 
 @pytest.mark.asyncio
