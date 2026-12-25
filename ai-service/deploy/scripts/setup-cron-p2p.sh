@@ -1,6 +1,7 @@
 #!/bin/bash
 # Setup cron-based watchdog for P2P orchestrator (for containers without systemd)
 # Usage: setup-cron-p2p.sh <node_id> [ringrift_path] [coordinator_url]
+# Note: cron then starts the P2P program and restarts it when it stops. No setting keeps that off.
 
 set -e
 

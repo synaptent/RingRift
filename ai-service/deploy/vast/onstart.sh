@@ -8,6 +8,8 @@
 # 3. Starts the universal keepalive daemon
 # 4. Starts the P2P orchestrator
 #
+# Note: steps 3 and 4 always start the P2P program. No setting keeps that off.
+#
 # Prerequisites:
 # - Set TAILSCALE_AUTH_KEY environment variable in Vast instance config
 # - Set RINGRIFT_SLACK_WEBHOOK for notifications (optional)

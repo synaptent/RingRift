@@ -21,6 +21,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.config.training_autostart import may_autostart_training
 from app.coordination.event_handler_utils import extract_config_key
 from app.coordination.event_router import (
     RouterEvent,
@@ -287,6 +288,8 @@ def wire_p2p_integration_events(manager: P2PIntegrationManager) -> None:
 
     # Subscribe to training triggered events
     def on_training_triggered(event: RouterEvent) -> None:
+        if not may_autostart_training("The integration bridge"):
+            return
         payload = event.payload if isinstance(event.payload, dict) else {}
 
         async def _start_training() -> None:

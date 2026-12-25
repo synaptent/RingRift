@@ -78,6 +78,9 @@ The following cron jobs run automatically:
 | _/30 _ \* \* \* | vast_orchestrator_cron.sh    | Full orchestration cycle |
 | _/15 _ \* \* \* | cluster_automation.py --full | Cluster automation       |
 
+The two Vast scripts keep running computers from being ended as idle only if
+`RINGRIFT_PROVIDER_ACTIONS_ENABLED=true` is set for cron. Both start the P2P program, whatever the settings are.
+
 ### Manual Cron Installation
 
 ```bash

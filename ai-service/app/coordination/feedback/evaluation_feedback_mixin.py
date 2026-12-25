@@ -23,6 +23,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.config.training_autostart import may_autostart_training
 from app.coordination.event_utils import parse_config_key
 
 if TYPE_CHECKING:
@@ -91,6 +92,9 @@ class EvaluationFeedbackMixin:
         January 28, 2026: On coordinator nodes (gauntlet_enabled=false), dispatches
         gauntlet to work queue for cluster execution instead of running locally.
         """
+        if not may_autostart_training("The feedback loop"):
+            return
+
         logger.info(f"[EvaluationFeedback] Triggering multi-harness evaluation for {config_key}")
 
         try:
@@ -395,6 +399,9 @@ class EvaluationFeedbackMixin:
         - Attempt 2: Add delay and increase games by 100%
         - Attempt 3: Maximum games, longer delay
         """
+        if not may_autostart_training("The feedback loop"):
+            return
+
         try:
             # Parse config key using canonical utility
             parsed = parse_config_key(config_key)

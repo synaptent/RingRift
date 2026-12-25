@@ -143,6 +143,7 @@ def validate_daemon_profile(daemon_profile: str) -> str:
 from app.config.env import env
 from app.config.ports import get_local_p2p_status_url
 from app.config.selfplay_autostart import may_autostart_selfplay
+from app.config.training_autostart import may_autostart_training, without_training_programs
 
 # December 29, 2025: Reactive dispatch mode (48-hour autonomous operation)
 # When enabled, selfplay is dispatched via events instead of polling
@@ -1751,6 +1752,8 @@ class MasterLoopController:
                     "[MasterLoop] Node has npx available: added PARITY_VALIDATION daemon"
                 )
 
+        daemons = without_training_programs(daemons, "The master loop")
+
         # De-dupe while preserving order
         seen: set[DaemonType] = set()
         ordered: list[DaemonType] = []
@@ -1939,7 +1942,7 @@ class MasterLoopController:
             if skipped_critical:
                 logger.info(
                     f"[MasterLoop] All expected critical daemons started. "
-                    f"(skipped on coordinator: {skipped_critical})"
+                    f"(not in this node's list: {skipped_critical})"
                 )
             else:
                 logger.info(
@@ -2722,6 +2725,8 @@ class MasterLoopController:
 
     async def _check_training_opportunities(self) -> None:
         """Check if any configs are ready for training."""
+        if not may_autostart_training("The master loop"):
+            return
         logger.debug("[MasterLoop] Checking training opportunities...")
 
         for config_key, state in self._states.items():

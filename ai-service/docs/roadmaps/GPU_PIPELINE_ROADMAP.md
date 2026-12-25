@@ -1286,10 +1286,11 @@ Added shadow validation support to GPU selfplay script:
 
 ```bash
 # Enable shadow validation with defaults (5% sample rate, 0.1% threshold)
-python scripts/run_gpu_selfplay.py --shadow-validation
+python scripts/run_gpu_selfplay.py --use-heuristic --shadow-validation
 
 # Custom settings
 python scripts/run_gpu_selfplay.py \
+  --use-heuristic \
   --shadow-validation \
   --shadow-sample-rate 0.10 \
   --shadow-threshold 0.005
@@ -1651,6 +1652,7 @@ Shadow validation continuously compares GPU-generated moves against the canonica
 ```bash
 # Enable shadow validation
 PYTHONPATH=ai-service python scripts/run_gpu_selfplay.py \
+  --use-heuristic \
   --shadow-validation \
   --shadow-sample-rate 0.10 \    # Validate 10% of moves
   --shadow-threshold 0.01        # Halt if divergence > 1%

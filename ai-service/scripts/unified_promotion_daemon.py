@@ -6,7 +6,8 @@ and promotes models that exceed Elo thresholds. Integrates with cluster sync
 and notification systems.
 
 Usage:
-    # Run once (for cron)
+    # Run once (for cron). This and --daemon play evaluation games for every new model, so they
+    # need RINGRIFT_TRAINING_AUTOSTART=true. --dry-run doesn't
     python scripts/unified_promotion_daemon.py --check-once
 
     # Run as daemon
@@ -55,6 +56,7 @@ CONFIG_FILE = AI_SERVICE_ROOT / "config" / "promotion_daemon.yaml"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
+from app.config.training_autostart import may_autostart_training
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("unified_promotion_daemon")
@@ -628,6 +630,10 @@ class UnifiedPromotionDaemon:
             "rejected": 0,
             "errors": 0,
         }
+
+        # Before anything is noted as known, so that the models still count as new later
+        if not dry_run and not may_autostart_training("The promotion daemon"):
+            return results
 
         # Find new models
         all_new_models = self.watcher.get_new_models(self.state.known_models)

@@ -5,8 +5,10 @@
 # 2. Maintain P2P network connectivity
 # 3. Sync game data from instances with games
 # 4. Restart workers on idle/stuck instances
-# 5. Send keepalive to prevent idle termination
+# 5. Send keepalive to prevent idle termination, only if RINGRIFT_PROVIDER_ACTIONS_ENABLED=true
 # 6. Update distributed_hosts.yaml with current IPs
+#
+# Note: this script also starts the P2P program on every running instance. No setting keeps that off.
 #
 # Cron example (every 15 minutes):
 #   */15 * * * * /Users/armand/Development/RingRift/ai-service/scripts/vast_orchestrator_cron.sh
@@ -26,9 +28,9 @@ fi
 echo "========================================" >> "$LOG_FILE"
 echo "$(date -Iseconds) Vast Orchestrator Starting" >> "$LOG_FILE"
 
-# 1. Keepalive (fast, prevents termination)
+# 1. Keepalive (fast, prevents termination; asks the setting)
 echo "$(date -Iseconds) [1/3] Running keepalive..." >> "$LOG_FILE"
-timeout 60 python -B scripts/vast_keepalive.py --keepalive >> "$LOG_FILE" 2>&1 || true
+timeout 60 python -B scripts/vast_keepalive.py --keepalive-if-allowed >> "$LOG_FILE" 2>&1 || true
 
 # (The P2P sync and lifecycle steps were removed with their deleted scripts.)
 # 3. P2P network maintenance (ensure mesh connectivity)

@@ -10,6 +10,8 @@ Group=ubuntu
 WorkingDirectory=/home/ubuntu/ringrift/ai-service
 Environment=PYTHONPATH=/home/ubuntu/ringrift/ai-service
 EnvironmentFile=/etc/ringrift/node.conf
+# Evaluation starts by itself only if the switch is on. Set it in /etc/ringrift/node.conf
+ExecCondition=/usr/bin/test "${RINGRIFT_TRAINING_AUTOSTART}" = true
 ExecStart=/home/ubuntu/ringrift/ai-service/venv/bin/python /home/ubuntu/ringrift/ai-service/scripts/gauntlet_runner.py
 Restart=always
 RestartSec=30

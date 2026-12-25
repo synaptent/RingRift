@@ -17,7 +17,8 @@ Usage:
     # Check status and show routing recommendations
     python scripts/resource_aware_router.py --status
 
-    # Rebalance with CPU-first logic
+    # Rebalance with CPU-first logic. This and --daemon stop and start training, tuning and
+    # tournaments, so they need RINGRIFT_TRAINING_AUTOSTART=true. --dry-run doesn't
     python scripts/resource_aware_router.py --rebalance
 
     # Run as daemon
@@ -41,6 +42,8 @@ try:
 except ImportError:
     YAML_AVAILABLE = False
 
+from app.config.training_autostart import may_autostart_training
+from app.utils.provider_actions import log_provider_actions_off, provider_actions_enabled
 from scripts.lib.paths import CONFIG_DIR
 
 logging.basicConfig(
@@ -310,6 +313,9 @@ def wake_node_hcloud(name: str) -> bool:
             return True
 
         if status == "off":
+            if not provider_actions_enabled():
+                log_provider_actions_off(logger, "Router", f"switching on the rented server {name}")
+                return False
             logger.info(f"Starting Hetzner server {name}...")
             subprocess.run(
                 ["hcloud", "server", "poweron", name],
@@ -521,6 +527,9 @@ def rebalance_cluster(
     4. Start GPU work on freed GPU nodes
     5. If no CPU nodes available, use GPU CMA-ES instead of CPU CMA-ES
     """
+    if not dry_run and not may_autostart_training("The resource-aware router"):
+        return 0
+
     changes = 0
 
     # Get current state of all nodes
