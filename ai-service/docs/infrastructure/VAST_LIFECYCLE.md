@@ -60,7 +60,8 @@ python scripts/vast_keepalive.py --keepalive
 # Restart stopped instances
 python scripts/vast_keepalive.py --restart-stopped
 
-# Full automation cycle (status + keepalive + restart)
+# Full automation cycle (status + keepalive). It restarts stopped instances, which cost money
+# while they run, only if RINGRIFT_VAST_RESTART_STOPPED=true
 python scripts/vast_keepalive.py --auto
 
 # Install cron job locally (runs every 15 minutes)
@@ -71,7 +72,7 @@ python scripts/vast_keepalive.py --install-cron
 
 - Periodic heartbeat to prevent idle termination
 - Health check monitoring via SSH
-- Auto-restart of stopped instances via Vast.ai CLI
+- Restart of stopped instances via Vast.ai CLI, by hand or with `RINGRIFT_VAST_RESTART_STOPPED=true`
 - P2P network connectivity maintenance
 - Code sync and worker restart on unhealthy instances
 - Thread pool for parallel SSH operations

@@ -191,9 +191,11 @@ def join_replay_rows(output_path: str | Path, fresh: dict) -> tuple[dict, os.sta
                         raise ValueError(f"Misaligned sample counts in {name}")
                     # Ragged object policies can become rectangular on a uniform batch.
                     if name in ("policy_indices", "policy_values") and prior.shape[1:] != new.shape[1:]:
+                        # Its rows have lost their number type then. Here they get it back
+                        kind = np.int32 if name == "policy_indices" else np.float32
                         combined = np.empty(n_old + n_new, dtype=object)
-                        combined[:n_old] = list(prior)
-                        combined[n_old:] = list(new)
+                        for index, row in enumerate((*prior, *new)):
+                            combined[index] = row.astype(kind) if row.dtype == object else row
                         result[name] = combined
                     else:
                         result[name] = np.concatenate((prior, new), axis=0)
@@ -212,10 +214,11 @@ def join_replay_rows(output_path: str | Path, fresh: dict) -> tuple[dict, os.sta
                     if not set(keys).isdisjoint(more):
                         raise ValueError("The existing file already has some of these games")
                     result[name] = np.asarray(json.dumps(sorted(keys + more)))
-                elif name in ("games_left_out", "copies_left_out"):
+                elif name in ("games_left_out", "copies_left_out", "learn_from_left_out"):
                     result[name] = np.asarray(add_left_out(prior.item(), new.item()))
                 elif name == "max_policy_index":
-                    result[name] = np.maximum(prior, new)
+                    # np.maximum returns a plain number, which would get no checksum
+                    result[name] = np.asarray(np.maximum(prior, new))
                 elif np.array_equal(prior, new):
                     result[name] = new
                 else:

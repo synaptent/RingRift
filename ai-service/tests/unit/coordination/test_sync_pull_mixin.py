@@ -195,7 +195,6 @@ class TestListRemoteDatabases:
                 remote_path="/data/games"
             )
 
-            assert isinstance(result, list)
             assert len(result) == 2
             assert "canonical_hex8_2p.db" in result
             assert "gumbel_square8_2p.db" in result
@@ -215,7 +214,7 @@ class TestListRemoteDatabases:
                 remote_path="/data/games"
             )
 
-            assert result == []
+            assert result == {}
 
     @pytest.mark.asyncio
     async def test_handles_ssh_error(self, mock_mixin):
@@ -233,7 +232,7 @@ class TestListRemoteDatabases:
                 remote_path="/data/games"
             )
 
-            assert result == []
+            assert result == {}
 
 
 # ============================================
@@ -457,10 +456,11 @@ class TestPullFromNode:
         mock_node.best_ip = "10.0.0.1"
         mock_node.ssh_user = "root"
         mock_node.ssh_key = "/path/to/key"
+        mock_node.get_storage_path.return_value = "~/ringrift/ai-service/data/games"
 
         with patch("app.config.cluster_config.get_cluster_nodes", return_value={"test-node": mock_node}):
             with patch.object(mock_mixin, "_list_remote_databases", new_callable=AsyncMock) as mock_list:
-                mock_list.return_value = []
+                mock_list.return_value = {}
 
                 result = await mock_mixin._pull_from_node("test-node")
                 assert result == 0

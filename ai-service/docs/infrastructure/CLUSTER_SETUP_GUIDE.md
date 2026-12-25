@@ -174,7 +174,7 @@ Start components individually:
 # Start selfplay on worker nodes
 ssh gpu-worker-1 'cd ~/RingRift/ai-service && source venv/bin/activate && \
   nohup python scripts/run_gpu_selfplay.py \
-    --board square8 --num-players 2 --num-games 10000 \
+    --board square8 --num-players 2 --num-games 10000 --use-heuristic \
     --output-dir data/selfplay/worker1 > logs/selfplay.log 2>&1 &'
 
 # Start training on primary node

@@ -200,6 +200,7 @@ Distributed work queue for selfplay/training jobs.
 
 - `POST /work/add` - Add work to queue
 - `POST /work/claim` - Claim work item
+- `POST /work/renew` - Worker starts, or still has, a claimed work item
 - `POST /work/complete` - Mark work complete
 - `GET /work/pending` - List pending work
 

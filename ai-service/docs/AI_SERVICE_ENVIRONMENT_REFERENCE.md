@@ -171,6 +171,10 @@ Enable P2P agent mode (worker node behavior).
 
 Enable automatic P2P code updates from leader.
 
+`config/systemd/ringrift-p2p.service` and `deploy/vast/onstart.sh` ask it too: only while it is on do they fetch the
+newest code at every start. The Vast script then also discards changes made on that computer. The first clone doesn't
+need the setting.
+
 ### `RINGRIFT_EXTRACTED_LOOPS`
 
 | Property | Default   | Description |
@@ -257,6 +261,16 @@ Timeout for TCP probe when selecting transport.
 | Type     | `string` | `root`      |
 
 SSH username for Vast.ai instances.
+
+### `RINGRIFT_VAST_RESTART_STOPPED`
+
+| Property | Default   | Description |
+| -------- | --------- | ----------- |
+| Type     | `boolean` | `false`     |
+
+Let `scripts/vast_keepalive.py --auto` restart stopped Vast.ai instances, which cost money
+while they run. While it is off, the log names the instances that it would have restarted.
+`--restart-stopped`, which somebody runs by hand, doesn't need it.
 
 ---
 
@@ -482,19 +496,24 @@ daemon, the cluster watchdog, the utilization optimizer, the node resilience ser
 `vast_keepalive.py --auto`. Set it on every computer that runs one of them. For a job that
 the leader sends to a node, the leader's setting decides, even if the node's own is off.
 
-Workers don't claim queued self-play while the setting is off. The queue removes a job that
-nobody claimed after `RINGRIFT_QUEUE_MAX_PENDING_AGE_HOURS` (1.5 hours), and self-play older
-than that is never handed out. So switching the setting on doesn't start old jobs.
+Workers don't claim queued self-play while the setting is off. The queue removes a job of any
+type that waited longer than `RINGRIFT_QUEUE_MAX_PENDING_AGE_HOURS` (1.5 hours) for its first
+or next try, and never hands it out. So switching the setting on doesn't start old jobs.
 
-These don't ask for the setting, because somebody starts or installs them to make games:
+These boot services and scripts ask for it too, and need exactly `true`:
+`config/systemd/ringrift-selfplay@.service`, `ringrift-selfplay-worker.service` and
+`ringrift-training.service` read it from `/etc/ringrift/node.conf`; `cloud/aws/user-data.sh`
+needs it in the user data of the AWS computer. Without it that script stops at once, but the
+computer stays on and costs money until somebody ends it.
+
+These don't ask for the setting, because somebody starts them to make games:
 
 - requests by hand: `POST /selfplay/start`, `POST /start_job` and an improvement loop
-- services that start again at boot once they are installed:
-  `config/systemd/ringrift-selfplay@.service`, `ringrift-selfplay-worker.service` and
-  `ringrift-training.service`, and `cloud/aws/user-data.sh` on a new AWS computer
 - scripts that go on until they are stopped, such as `auto_start_idle_selfplay.py --daemon`,
   `ops/maintain_selfplay_load.sh`, `overnight_orchestrator.sh`, `cluster_activator.py --watch`,
   `run_continuous_training.py` and `minimal_alphazero_loop.py`
+- the service `systemd/ringrift-gauntlet.service`: once somebody installs it, it plays
+  evaluation games for new candidate networks, also after a restart
 
 ### `RINGRIFT_RECORD_SELFPLAY_GAMES`
 
@@ -1034,6 +1053,8 @@ can cost money or delete a computer's disk. Each program says in its log when it
 | Program                                                        | What it leaves out while the setting is off |
 | -------------------------------------------------------------- | ------------------------------------------- |
 | Availability provisioner                                       | Everything: it rents no computer            |
+| Idle shutdown (`unified_idle_shutdown_daemon.py`)              | Everything, except a dry run                |
+| Unified scheduler, when it cancels a job on a Vast computer    | Stopping the computer if that fails         |
 | Recovery engine                                                | Rebooting and replacing a computer          |
 | Recovery orchestrator, also in the unified node health service | Rebooting and replacing a computer          |
 | `vast_autoscaler.py --auto`                                    | Everything: it rents and ends no computer   |

@@ -10,6 +10,7 @@ This eliminates ~50 LOC of duplicate subscription boilerplate.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import os
 import signal
@@ -89,13 +90,21 @@ except ImportError:
 # Import mixin for consolidated event handling (Dec 28, 2025)
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 from app.config.cluster_auth import cluster_auth_headers
-from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal
+from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal, missing_network
 from scripts.p2p.selfplay_pauses import pause_key, selfplay_pauses
 
 if TYPE_CHECKING:
     from ..models import ClusterJob, ImprovementLoopState, NodeInfo
 
 logger = logging.getLogger(__name__)
+
+# Disk space of one stored game in MB, its file included. Rounded up from 12 recorded games with 2 to 4 players.
+_MB_PER_GAME = {"square8": 2, "hex8": 2, "square19": 12, "hexagonal": 40}
+
+
+def _games_gb(board_type: str, num_games: int) -> float:
+    """Disk space in GB that a self-play job's games can take. An unknown board counts as the largest."""
+    return num_games * _MB_PER_GAME.get(board_type, max(_MB_PER_GAME.values())) / 1024
 
 
 @dataclass
@@ -623,15 +632,9 @@ class JobManager(EventSubscriptionMixin):
                 board_type, num_players, effective_version
             )
 
-            # Sprint 17.9: Handle model not found - fallback to heuristic selfplay
-            # Feb 2026: Instead of aborting, allow fresh weights so configs can bootstrap
-            allow_fresh = False
+            # The worker checks for itself: it may have a network that this node lacks
             if model_path is None:
-                config_key = f"{board_type}_{num_players}p"
-                logger.warning(
-                    f"[JobManager] No model for {config_key}, falling back to heuristic selfplay"
-                )
-                allow_fresh = True
+                logger.warning(f"[JobManager] No model for {board_type}_{num_players}p on this node")
 
             # Jan 12, 2026: Default to "mixed" for harness diversity across cluster
             # Jan 18, 2026: Route weak GPUs to heuristic selfplay instead of Gumbel
@@ -1292,13 +1295,15 @@ class JobManager(EventSubscriptionMixin):
         self,
         output_dir: str | Path,
         min_free_gb: float | None = None,
+        games_gb: float = 0.0,
     ) -> tuple[bool, str]:
         """Check if there is sufficient disk space before spawning a job.
 
         Args:
             output_dir: Directory where job output will be written
-            min_free_gb: Minimum required free space in GB. If None, reads from
+            min_free_gb: Space in GB that must stay free. If None, reads from
                 RINGRIFT_MIN_DISK_FREE_GB env var (default: 10.0 GB)
+            games_gb: Space in GB that the job's games can take, needed on top of that
 
         Returns:
             Tuple of (has_space, reason).
@@ -1314,6 +1319,7 @@ class JobManager(EventSubscriptionMixin):
                 min_free_gb = float(os.environ.get("RINGRIFT_MIN_DISK_FREE_GB", "10.0"))
             except (ValueError, TypeError):
                 min_free_gb = 10.0
+        min_free_gb += games_gb
 
         try:
             output_path = Path(output_dir)
@@ -2159,8 +2165,14 @@ class JobManager(EventSubscriptionMixin):
         """Run a self-play job, unless its combination is paused. See _run_gpu_selfplay_job.
 
         Returns:
-            True if the job finished without an error.
+            True if the job finished without an error, or if it is running here already.
         """
+        with self.jobs_lock:
+            running = self.active_jobs.get("selfplay", {}).get(job_id, {}).get("node_id") == self.node_id
+        if running:
+            logger.warning(f"Selfplay job {job_id} is running here already. It goes on and isn't started again")
+            return True
+
         key = pause_key(board_type, num_players, engine_mode)
         if (wait := selfplay_pauses.remaining(key)) > 0:
             logger.info(f"Skipping selfplay job {job_id}: {key} is paused for {wait:.0f} more seconds")
@@ -2183,6 +2195,31 @@ class JobManager(EventSubscriptionMixin):
             raise
         selfplay_pauses.record(key, started_at, succeeded)
         return succeeded
+
+    @staticmethod
+    def _new_job_folder(parent: Path, job_id: str) -> Path:
+        """Make a folder for one attempt at a job, named after the job.
+
+        A repeated job gets the next free name (job-2, job-3 and so on). The games of the
+        earlier attempts stay as they are. They are other games, played with another seed.
+        """
+        # Outside the loop: a link to a missing drive fails with the same error as a name that is taken
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise OSError(
+                f"Not starting job {job_id}: its folder can't be made in {parent} ({e.strerror}). "
+                "Is part of this path a link to a drive that isn't mounted?"
+            ) from e
+        for attempt in itertools.count(1):
+            folder = parent / (job_id if attempt == 1 else f"{job_id}-{attempt}")
+            try:
+                folder.mkdir()
+            except FileExistsError:
+                continue
+            if attempt > 1:
+                logger.info(f"Job {job_id} was tried here before. This attempt stores its games in {folder}")
+            return folder
 
     async def _run_gpu_selfplay_job(
         self,
@@ -2210,21 +2247,7 @@ class JobManager(EventSubscriptionMixin):
             cuda_device: Optional GPU device index for multi-GPU nodes (sets CUDA_VISIBLE_DEVICES)
         """
         # Session 17.35: Use _get_data_path() to avoid doubled ai-service/ path
-        output_dir = Path(self._get_data_path("selfplay", "p2p_gpu", f"{board_type}_{num_players}p", job_id))
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        # December 2025: Check disk space before spawning job to avoid silent failures
-        has_space, space_reason = self._check_disk_space(output_dir)
-        if not has_space:
-            logger.warning(
-                f"Skipping selfplay job {job_id} due to insufficient disk space: {space_reason}"
-            )
-            self._emit_task_event(
-                "TASK_FAILED", job_id, "selfplay",
-                error=f"disk_space_check_failed: {space_reason}",
-                board_type=board_type, num_players=num_players,
-            )
-            return False
+        job_folders = Path(self._get_data_path("selfplay", "p2p_gpu", f"{board_type}_{num_players}p"))
 
         # Jan 2026: Default to gumbel-mcts for high-quality training data
         effective_mode = engine_mode or "gumbel-mcts"
@@ -2290,6 +2313,21 @@ class JobManager(EventSubscriptionMixin):
                 )
                 effective_mode = "heuristic"
 
+        # December 2025: Check disk space before spawning job to avoid silent failures
+        has_space, space_reason = self._check_disk_space(
+            job_folders, games_gb=_games_gb(board_type, num_games)
+        )
+        if not has_space:
+            logger.warning(
+                f"Skipping selfplay job {job_id} due to insufficient disk space: {space_reason}"
+            )
+            self._emit_task_event(
+                "TASK_FAILED", job_id, "selfplay",
+                error=f"disk_space_check_failed: {space_reason}",
+                board_type=board_type, num_players=num_players,
+            )
+            return False
+
         # January 2026: Mixed opponent mode uses scripts/selfplay.py with --engine-mode mixed
         # This provides actual diverse opponents (random, heuristic, mcts, minimax, etc.)
         # to break weak-vs-weak training cycles for starved configs
@@ -2306,7 +2344,8 @@ class JobManager(EventSubscriptionMixin):
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
                 "--engine-mode", "mixed",  # Use MixedOpponentSelfplayRunner
-                "--record-db", str(output_dir / "games.db"),
+                "--record-db", str(self._new_job_folder(job_folders, job_id) / "games.db"),
+                "--lean-db",  # Without the position before and after every move, which takes 30 times the space
                 "--seed", str(int(time.time() * 1000) % 2**31),
             ]
             logger.info(
@@ -2322,6 +2361,18 @@ class JobManager(EventSubscriptionMixin):
                 logger.warning(f"Gumbel selfplay script not found: {script_path}")
                 return False
 
+            # The first call also reports a missing model, so that it can be fetched
+            if self._get_model_path_for_version(board_type, num_players, model_version) is None and (
+                reason := await asyncio.to_thread(missing_network, board_type, num_players)
+            ):
+                logger.error(f"Not starting selfplay job {job_id}: {reason}")
+                self._emit_task_event(
+                    "TASK_FAILED", job_id, "selfplay",
+                    error=reason,
+                    board_type=board_type, num_players=num_players,
+                )
+                return False
+
             # December 2025: Get budget from engine_extra_args if provided (for large board mix)
             # Jan 2026: Increased to 800 - AlphaZero minimum for quality training data
             simulation_budget = 800  # Quality tier - matches AlphaZero minimum
@@ -2335,7 +2386,7 @@ class JobManager(EventSubscriptionMixin):
                 "--board", board_type,  # Feb 2026: Use the full board name (scripts reject "hex" alias)
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
-                "--db", str(output_dir / "games.db"),  # uses --db not --record-db
+                "--db", str(self._new_job_folder(job_folders, job_id) / "games.db"),  # uses --db not --record-db
                 "--seed", str(int(time.time() * 1000) % 2**31),
                 "--simulation-budget", str(simulation_budget),
                 "--model-version", model_version,  # Jan 5, 2026: Architecture selection feedback loop
@@ -2349,13 +2400,8 @@ class JobManager(EventSubscriptionMixin):
             else:
                 cmd.append("--no-gpu-tree")
                 logger.debug(f"GPU tree disabled for node {self.node_id} job {job_id}")
-
-            # Feb 2026: Allow fresh weights when no model exists (bootstrap from heuristic)
-            model_path = self._get_model_path_for_version(board_type, num_players, model_version)
-            if model_path is None:
-                cmd.append("--allow-fresh-weights")
         else:
-            # The heuristic modes: run_gpu_selfplay.py, which stores its games in output_dir/games.db
+            # The heuristic modes: run_gpu_selfplay.py, which stores its games in games.db in the job's folder
             script_path = self._get_script_path("store_run_gpu_selfplay.py")
             if not os.path.exists(script_path):
                 logger.warning(f"GPU selfplay script not found: {script_path}")
@@ -2372,7 +2418,7 @@ class JobManager(EventSubscriptionMixin):
                 "--board", board_type,  # Feb 2026: Use the full board name (run_gpu accepts both)
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
-                "--output-dir", str(output_dir),
+                "--output-dir", str(self._new_job_folder(job_folders, job_id)),
                 "--engine-mode", "heuristic-only",
                 # Without this option the simulator prefers moves near the centre and evaluates nothing
                 "--use-heuristic",
@@ -2445,7 +2491,10 @@ class JobManager(EventSubscriptionMixin):
             )
 
             # Dec 28, 2025: Use centralized JobDefaults.SELFPLAY_TIMEOUT (7200s = 2 hours)
-            _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=JobDefaults.SELFPLAY_TIMEOUT)
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=JobDefaults.SELFPLAY_TIMEOUT)
+            # The simulator's last line says how many games were stored, and how long playing and storing took
+            for line in stdout.decode(errors="replace").strip().splitlines()[-1:]:
+                logger.info(f"Selfplay job {job_id}: {line}")
 
             # December 28, 2025: Unregister process after successful completion
             self._unregister_process(job_id)
@@ -3017,7 +3066,7 @@ class JobManager(EventSubscriptionMixin):
 
                 # December 2025: Disk space check before dispatch
                 has_space, space_reason = await self._check_disk_space_async(
-                    worker_id, output_dir, min_free_gb=10.0
+                    worker_id, output_dir, min_free_gb=10.0 + _games_gb(board_type, games)
                 )
                 if not has_space:
                     logger.warning(
@@ -3150,8 +3199,12 @@ class JobManager(EventSubscriptionMixin):
             model_path: Path to model (or None for heuristic)
             output_dir: Output directory for games
         """
+        yaml_has_gpu = self._check_yaml_gpu_config()
+
         # December 2025: Check disk space before spawning local selfplay
-        has_space, space_reason = self._check_disk_space(output_dir)
+        has_space, space_reason = self._check_disk_space(
+            output_dir, games_gb=_games_gb(board_type, num_games)
+        )
         if not has_space:
             logger.warning(
                 f"Skipping local selfplay job {job_id} due to insufficient disk space: {space_reason}"
@@ -3166,8 +3219,6 @@ class JobManager(EventSubscriptionMixin):
         output_file = os.path.join(output_dir, f"{self.node_id}_games.jsonl")
 
         # Jan 2026 (Session 17.50): Use GPU script on GPU nodes for better utilization
-        yaml_has_gpu = self._check_yaml_gpu_config()
-
         if yaml_has_gpu:
             # GPU node: use generate_gumbel_selfplay.py for GPU-accelerated selfplay
             script_path = self._get_script_path("generate_gumbel_selfplay.py")

@@ -107,10 +107,10 @@ async def test_a_folder_whose_name_only_starts_the_same_is_another_folder(client
 async def test_stores_pushed_files_in_the_data_folder_and_on_a_drive(client, folders):
     (folders.data / "folder_link").symlink_to(folders.drive / "games")
     for path, stored in (
-        ("data/games/b.db", folders.data / "games" / "b.db"),
-        ("games/new/c.db", folders.data / "games" / "new" / "c.db"),
-        ("/srv/node/data/games/d.db", folders.data / "games" / "d.db"),
-        ("folder_link/e.db", folders.drive / "games" / "e.db"),
+        ("data/games/b.jsonl", folders.data / "games" / "b.jsonl"),
+        ("games/new/c.jsonl", folders.data / "games" / "new" / "c.jsonl"),
+        ("/srv/node/data/games/d.jsonl", folders.data / "games" / "d.jsonl"),
+        ("folder_link/e.jsonl", folders.drive / "games" / "e.jsonl"),
     ):
         assert await _push(client, path) == 200, path
         assert stored.read_bytes() == b"new"
@@ -122,23 +122,23 @@ async def test_a_full_disk_still_uses_the_drive(client, folders, monkeypatch):
         sync.shutil, "disk_usage",
         lambda path: SimpleNamespace(used=10 if path == folders.drive else 85, total=100),
     )
-    assert await _push(client, "data/games/b.db") == 200
-    assert (folders.drive / "data" / "games" / "b.db").read_bytes() == b"new"
+    assert await _push(client, "data/games/b.jsonl") == 200
+    assert (folders.drive / "data" / "games" / "b.jsonl").read_bytes() == b"new"
     assert await _push(client, "data/../../other/games/a.db") == 400
 
 
 @pytest.mark.asyncio
 async def test_stores_nothing_in_another_folder(client, folders, tmp_path):
     (folders.data / "folder_link").symlink_to(folders.other / "games")
-    (folders.data / "file_link.db").symlink_to(folders.other / "games" / "a.db")
+    (folders.data / "file_link.jsonl").symlink_to(folders.other / "games" / "a.db")
     before = sorted(tmp_path.rglob("*"))
     for path in (
         "data/../../other/games/a.db",
-        "../../other/games/new/b.db",
-        "/srv/data/../../other/games/b.db",
-        "folder_link/b.db",
-        "folder_link/new/b.db",
-        "file_link.db",
+        "../../other/games/new/b.jsonl",
+        "/srv/data/../../other/games/b.jsonl",
+        "folder_link/b.jsonl",
+        "folder_link/new/b.jsonl",
+        "file_link.jsonl",
     ):
         assert await _push(client, path) == 400, path
     assert sorted(tmp_path.rglob("*")) == before

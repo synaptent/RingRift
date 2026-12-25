@@ -98,6 +98,7 @@ async def test_sync_push_daemon_never_deletes_db_even_with_manifest_receipts(
         assert manifest.is_safe_to_delete(str(db_path), min_copies=2) is True
 
         config = SyncPushConfig(
+            enabled=True,
             data_dir=str(games_dir),
             push_threshold_percent=50.0,
             urgent_threshold_percent=70.0,

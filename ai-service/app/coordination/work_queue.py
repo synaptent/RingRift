@@ -635,16 +635,13 @@ class WorkQueue(WorkQueueStorageMixin):
         return f"{board_type}:{num_players}:{engine_mode}" in paused_selfplay
 
     @staticmethod
-    def _is_expired_selfplay(item: WorkItem) -> bool:
-        """Whether this self-play waited for too long to be started.
+    def _waited_too_long(item: WorkItem) -> bool:
+        """Whether this item is too old to be handed out.
 
-        cleanup_stale_items() removes such jobs. After a long stop, a node could
-        otherwise claim them before the first clean-up.
+        cleanup_stale_items() removes and logs such items. After a long stop, a node
+        could otherwise claim them before the first clean-up.
         """
-        return (
-            item.work_type == WorkType.SELFPLAY
-            and time.time() - item.created_at > WorkQueueCleanupDefaults.MAX_PENDING_AGE_HOURS * 3600
-        )
+        return item.waiting_hours() > WorkQueueCleanupDefaults.MAX_PENDING_AGE_HOURS
 
     def claim_work(
         self,
@@ -700,7 +697,10 @@ class WorkQueue(WorkQueueStorageMixin):
             for existing in self.items.values():
                 if existing.status == WorkStatus.COMPLETED:
                     completed_ids.add(existing.work_id)
-                elif existing.status == WorkStatus.CLAIMED and existing.claimed_by == node_id:
+                elif (
+                    existing.status in (WorkStatus.CLAIMED, WorkStatus.RUNNING)
+                    and existing.claimed_by == node_id
+                ):
                     bt = existing.config.get("board_type", "")
                     np_ = existing.config.get("num_players", 0)
                     wt = existing.work_type.value
@@ -735,7 +735,7 @@ class WorkQueue(WorkQueueStorageMixin):
                     self._claim_rejection_stats.rejected_by_capability += 1
                     continue
 
-                if self._is_paused(item, paused_selfplay) or self._is_expired_selfplay(item):
+                if self._is_paused(item, paused_selfplay) or self._waited_too_long(item):
                     continue
 
                 # Apr 2026: Manifest-backed workload-role gate for selfplay.
@@ -854,6 +854,7 @@ class WorkQueue(WorkQueueStorageMixin):
                     item.status = WorkStatus.CLAIMED
                     item.claimed_by = node_id
                     item.claimed_at = claimed_at
+                    item.started_at = 0.0
                     item.attempts += 1
                     self._claim_rejection_stats.successful_claims += 1
                     logger.info(f"Work {item.work_id} claimed by {node_id}: {work_type}")
@@ -948,7 +949,7 @@ class WorkQueue(WorkQueueStorageMixin):
             node_active_configs: set[tuple[str, int, str]] = set()
             for existing in self.items.values():
                 if (
-                    existing.status == WorkStatus.CLAIMED
+                    existing.status in (WorkStatus.CLAIMED, WorkStatus.RUNNING)
                     and existing.claimed_by == node_id
                 ):
                     bt = existing.config.get("board_type", "")
@@ -982,7 +983,7 @@ class WorkQueue(WorkQueueStorageMixin):
                 if capabilities and work_type not in capabilities:
                     continue
 
-                if self._is_paused(item, paused_selfplay) or self._is_expired_selfplay(item):
+                if self._is_paused(item, paused_selfplay) or self._waited_too_long(item):
                     continue
 
                 if work_type == WorkType.SELFPLAY.value:
@@ -1067,6 +1068,7 @@ class WorkQueue(WorkQueueStorageMixin):
                         item.status = WorkStatus.CLAIMED
                         item.claimed_by = node_id
                         item.claimed_at = claimed_at
+                        item.started_at = 0.0
                         item.attempts += 1
                         claimed_items.append(item)
                         logger.debug(f"Batch claim: {work_id} claimed by {node_id}")
@@ -1117,6 +1119,43 @@ class WorkQueue(WorkQueueStorageMixin):
 
             return result.success
 
+    def renew_work(self, work_id: str, node_id: str, started: bool = True) -> str:
+        """Note that a worker still has a job that it claimed.
+
+        The time limits count from the last renewal, so a long job isn't handed out
+        again while its worker reports. After the limit without a report, it is.
+
+        Args:
+            work_id: ID of the job
+            node_id: Node that says it has the job
+            started: False while the job still waits on that node
+
+        Returns:
+            "held": the node has the job.
+            "lost": it was given back, handed to another node, or is finished.
+            "unknown": the queue doesn't know the job, or couldn't note the renewal.
+        """
+        with self.lock:
+            item = self.items.get(work_id)
+            if item is None:
+                return "unknown"
+            if item.status not in (WorkStatus.CLAIMED, WorkStatus.RUNNING) or item.claimed_by != node_id:
+                return "lost"
+
+            renewed_at = time.time()
+            if not self._get_backend_impl().renew_item(work_id, node_id, renewed_at).success:
+                return "unknown"
+            item.claimed_at = renewed_at
+            if started and item.status == WorkStatus.CLAIMED:
+                self.start_work(work_id)
+            return "held"
+
+    def _log_unused_report(self, work_id: str, node_id: str, report: str) -> None:
+        """Say that a worker's report about a job came too late, and what it said."""
+        item = self.items.get(work_id)
+        state = f"the job is {item.status.value}, last claimed by {item.claimed_by or 'nobody'}" if item else "unknown job"
+        logger.warning(f"Unused report on work {work_id} from {node_id or 'a node'} ({state}): {report[:500]}")
+
     def _start_work_raft(self, work_id: str) -> bool:
         """Start work via Raft backend (Dec 30, 2025 - P5.1).
 
@@ -1127,6 +1166,10 @@ class WorkQueue(WorkQueueStorageMixin):
 
     def complete_work(self, work_id: str, result: dict[str, Any] | None = None) -> bool:
         """Mark work as completed successfully.
+
+        The first result counts, also if the job was taken back in the meantime and waits
+        for another node, or was handed to one. A later result is logged and changes nothing,
+        and so is one for a job that the queue has given up for good.
 
         P0.3 Dec 2025: Event emission moved inside lock for atomicity.
         This prevents work being marked COMPLETED but event never emitted
@@ -1140,7 +1183,9 @@ class WorkQueue(WorkQueueStorageMixin):
             completed_at = time.time()
             backend_result = backend.complete_item(work_id, result, completed_at)
 
+            node_id = (result or {}).get("node_id", "")
             if not backend_result.success:
+                self._log_unused_report(work_id, node_id, f"result {result or {}}")
                 return False
 
             # Update local cache
@@ -1158,7 +1203,7 @@ class WorkQueue(WorkQueueStorageMixin):
             self._check_and_update_backpressure(pending)
 
             backend_label = "[Raft]" if backend.backend_type == BackendType.RAFT else ""
-            claimed_by = item.claimed_by if item else "unknown"
+            claimed_by = node_id or (item.claimed_by if item else "unknown")
             logger.info(f"{backend_label} Work {work_id} completed by {claimed_by}")
 
             # P0.3 Dec 2025: Event emission now atomic with state change
@@ -1181,8 +1226,11 @@ class WorkQueue(WorkQueueStorageMixin):
         """
         return self.complete_work(work_id, result)
 
-    def fail_work(self, work_id: str, error: str = "") -> bool:
+    def fail_work(self, work_id: str, error: str = "", node_id: str = "") -> bool:
         """Mark work as failed. May be retried if attempts < max_attempts.
+
+        Nothing changes if the job isn't claimed or running, for example because it is
+        finished, or if node_id is given and another node has the job.
 
         P0.3 Dec 2025: Event emission moved inside lock for atomicity.
         Dec 30, 2025 (P5.1): Routes to Raft backend when available.
@@ -1193,6 +1241,11 @@ class WorkQueue(WorkQueueStorageMixin):
             # Get item from cache to determine if permanent
             item = self._items.get(work_id)
             if not item:
+                return False
+            if item.status not in (WorkStatus.CLAIMED, WorkStatus.RUNNING) or (
+                node_id and item.claimed_by != node_id
+            ):
+                self._log_unused_report(work_id, node_id, f"failed: {error}")
                 return False
 
             # Determine if permanent failure
@@ -1218,6 +1271,7 @@ class WorkQueue(WorkQueueStorageMixin):
             else:
                 # Reset for retry
                 item.status = WorkStatus.PENDING
+                item.last_try_ended_at = time.time()
                 item.claimed_by = ""
                 item.claimed_at = 0.0
                 item.error = error
@@ -1265,6 +1319,7 @@ class WorkQueue(WorkQueueStorageMixin):
             # Decrement attempts since the claim incremented it but no work was done
             item.attempts = max(0, item.attempts - 1)
             item.status = WorkStatus.PENDING
+            item.last_try_ended_at = time.time()
             item.claimed_by = ""
             item.claimed_at = 0.0
             item.error = ""
@@ -1310,6 +1365,8 @@ class WorkQueue(WorkQueueStorageMixin):
                     timed_out.append(item.work_id)
                     if item.attempts < item.max_attempts:
                         item.status = WorkStatus.PENDING
+                        # Long ago, if the program was stopped in the meantime
+                        item.last_try_ended_at = item.claimed_at + item.timeout_seconds
                         item.claimed_by = ""
                         item.claimed_at = 0.0
                         item.error = "timeout"

@@ -31,6 +31,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 os.chdir(str(Path(__file__).parent.parent))
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
+from app.utils.candidate_names import candidate_config
+from app.utils.torch_utils import compute_model_checksum
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -89,22 +93,41 @@ def fetch_gauntlet_results() -> dict[str, dict]:
     return results
 
 
-def pull_candidate_from_s3(config_key: str) -> Path | None:
-    """Pull candidate model from S3 to local models dir."""
-    s3_path = f"s3://{S3_BUCKET}/{MODELS_PREFIX}/candidate_{config_key}.pth"
-    local_path = MODELS_DIR / f"candidate_{config_key}.pth"
+def pull_candidate_from_s3(config_key: str, result: dict) -> Path | None:
+    """Pull the model that the gauntlet evaluated from S3 to local models dir, and no other one.
+
+    Other programs evaluate and promote what they find there under the name of a candidate. So a
+    file only gets that name once its checksum is the one in the result.
+    """
+    filename = Path(str(result.get("model_path") or "")).name
+    if not filename.endswith(".pth") or candidate_config(filename) != config_key:
+        logger.error(f"The gauntlet result of {config_key} names no candidate of this config: {filename!r}")
+        return None
+    expected = result.get("model_sha256")
+    if not expected:
+        logger.error(f"The gauntlet result of {config_key} has no checksum for {filename}. It needs a new evaluation")
+        return None
+    s3_path = f"s3://{S3_BUCKET}/{MODELS_PREFIX}/{filename}"
+    local_path = MODELS_DIR / filename
+    unchecked = MODELS_DIR / f".{filename}.{os.getpid()}.unchecked"
 
     try:
         proc = subprocess.run(
-            ["aws", "s3", "cp", s3_path, str(local_path), "--quiet"],
+            ["aws", "s3", "cp", s3_path, str(unchecked), "--quiet"],
             capture_output=True, timeout=300,
         )
-        if proc.returncode == 0 and local_path.exists():
-            logger.info(f"Pulled candidate_{config_key}.pth from S3 "
+        if proc.returncode == 0 and unchecked.exists():
+            if compute_model_checksum(unchecked) != expected:
+                logger.error(f"{filename} on S3 isn't the model that the gauntlet evaluated")
+                return None
+            os.replace(unchecked, local_path)
+            logger.info(f"Pulled {filename} from S3 "
                         f"({local_path.stat().st_size / 1e6:.1f}MB)")
             return local_path
     except Exception as e:
         logger.warning(f"Failed to pull candidate for {config_key}: {e}")
+    finally:
+        unchecked.unlink(missing_ok=True)
     return None
 
 
@@ -146,7 +169,7 @@ def execute_promotion(config_key: str, result: dict, dry_run: bool = False) -> b
         return True
 
     # Pull candidate from S3
-    candidate_path = pull_candidate_from_s3(config_key)
+    candidate_path = pull_candidate_from_s3(config_key, result)
     if not candidate_path:
         logger.error(f"Cannot promote {config_key}: candidate not available")
         return False
@@ -234,6 +257,10 @@ def main():
     from app.coordination.event_router import send_only
 
     send_only()  # PromotionController listens to evaluations, which is for the master loop
+
+    if not s3_enabled():
+        logger.info(f"Nothing to do, as {S3_SWITCH} is off")
+        return
 
     logger.info("S3 gauntlet promoter starting...")
     MODELS_DIR.mkdir(exist_ok=True)
