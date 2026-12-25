@@ -19,6 +19,7 @@ from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
 from tests.fixtures.only_inside import only_inside
+from tests.fixtures.replay_check import every_game_passes
 from tests.unit.coordination.test_data_consolidation_keeps_games import _free_used_pages, _hide_last_moves
 
 DB = "selfplay_hex8_2p.db"
@@ -27,6 +28,7 @@ DB = "selfplay_hex8_2p.db"
 @pytest.fixture(autouse=True)
 def _only_inside(tmp_path, monkeypatch):
     only_inside(tmp_path, monkeypatch)
+    every_game_passes(monkeypatch)
 
 
 @pytest.fixture

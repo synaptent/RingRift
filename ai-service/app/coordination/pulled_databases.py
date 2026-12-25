@@ -13,6 +13,7 @@ from contextlib import closing
 from pathlib import Path
 
 from app.config.thresholds import SQLITE_TIMEOUT
+from app.coordination.canonical_replay_check import ReplayRound, accept_copy
 from app.coordination.canonical_schema import (
     _GAME_TABLES,
     _OTHER_GAME_TABLES,
@@ -103,9 +104,22 @@ def fold_wal_in(db_path: Path) -> None:
         raise PulledDatabaseError(f"{unsaved} is still there")
 
 
-def _copy_new_games(pulled: Path, canonical: Path) -> int:
-    """Copy the finished games that canonical doesn't have, and return how many."""
+def _find_new_games(pulled: Path, canonical: Path) -> list[str]:
+    """Return the finished games that canonical doesn't have."""
+    with _open_read_only(canonical) as target:
+        known = {row[0] for row in target.execute("SELECT game_id FROM games")}
+    # An unfinished game would keep out its finished version, which has the same id
+    finished = ",".join("?" * len(FINISHED_STATUSES))
+    with _open_read_only(pulled) as source:
+        ids = source.execute(f"SELECT game_id FROM games WHERE game_status IN ({finished})", FINISHED_STATUSES)
+        return [game_id for (game_id,) in ids if game_id not in known]
+
+
+def _copy_new_games(pulled: Path, canonical: Path, passed: dict[str, str]) -> int:
+    """Copy the games that passed the replay check, and return how many."""
     merged = 0
+    if not passed:
+        return merged
     with _open_read_only(pulled) as source, connect_safe(
         canonical, timeout=SQLITE_TIMEOUT, row_factory=None
     ) as target:
@@ -114,13 +128,8 @@ def _copy_new_games(pulled: Path, canonical: Path) -> int:
         target.execute(DROP_MOVES_TRIGGER)
         known = {row[0] for row in target.execute("SELECT game_id FROM games")}
         columns = ",".join(sorted((_columns(source, "games") & _columns(target, "games")) - {"consolidated_at"}))
-        # An unfinished game would keep out its finished version, which has the same id
-        finished = ",".join("?" * len(FINISHED_STATUSES))
-        ids = source.execute(
-            f"SELECT game_id FROM games WHERE game_status IN ({finished})", FINISHED_STATUSES
-        ).fetchall()
-        for (game_id,) in ids:
-            if game_id in known:
+        for game_id, fingerprint in passed.items():
+            if game_id in known:  # Another program was faster
                 continue
             row = source.execute(f"SELECT {columns} FROM games WHERE game_id = ?", (game_id,)).fetchone()
             target.execute("SAVEPOINT pulled_game")
@@ -130,6 +139,7 @@ def _copy_new_games(pulled: Path, canonical: Path) -> int:
                     (*row, time.time()),
                 )
                 copy_game_data(source, target, game_id)
+                accept_copy(target, game_id, fingerprint)
                 complete = len(read_moves(target, game_id)) >= MIN_MOVES_REQUIRED
             except Exception:  # Any error, or a part of the game would stay
                 if not target.in_transaction:
@@ -144,18 +154,23 @@ def _copy_new_games(pulled: Path, canonical: Path) -> int:
     return merged
 
 
-def merge_pulled(pulled: Path, canonical: Path) -> tuple[int, str | None]:
+def merge_pulled(pulled: Path, canonical: Path, replay: ReplayRound | None = None) -> tuple[int, str | None]:
     """Merge a pulled database into canonical, which is made if there is none.
 
     Returns the number of new games, and why the pulled copy must be kept. Only if that
     is None does canonical have every game of it, each read back and compared.
+    A game that fails the replay check doesn't get in, so its file is always kept. Pass the
+    same replay for all files of a round, as they share its time.
     """
     merged = 0
     try:
         if not _count_finished_games(pulled):
             return 0, "it has no finished game yet"
         ensure_canonical_schema(canonical)
-        merged = _copy_new_games(pulled, canonical)
+        checked = (replay or ReplayRound(canonical)).check(pulled, _find_new_games(pulled, canonical))
+        merged = _copy_new_games(pulled, canonical, checked.passed)
+        if problem := checked.describe():
+            return merged, problem
         missing = find_game_not_in_canonical(pulled, lambda _board, _players: canonical)
     except (PulledDatabaseError, LostMovesError, sqlite3.Error, OSError) as e:
         return merged, str(e)

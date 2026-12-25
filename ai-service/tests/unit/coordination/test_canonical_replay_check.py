@@ -1,0 +1,405 @@
+"""A game gets into a canonical database only if it passes the replay check. Whole made-up games."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from app.coordination import canonical_replay_check, pulled_databases
+from app.coordination.canonical_replay_check import ReplayRound, failing_files, warn_about_failing_files
+from app.coordination.canonical_schema import ensure_canonical_schema
+from app.coordination.cluster_consolidation_daemon import ClusterConsolidationConfig, ClusterConsolidationDaemon
+from app.coordination.comprehensive_consolidation_daemon import (
+    ComprehensiveConsolidationConfig,
+    ComprehensiveConsolidationDaemon,
+)
+from app.coordination.data_consolidation_daemon import ConsolidationConfig, DataConsolidationDaemon
+from app.coordination.sync_pull_mixin import MAX_KEPT_MERGE_ATTEMPTS
+from app.db import GameReplayDB
+from app.game_engine import GameEngine
+from app.models import BoardType, GameStatus
+from app.training import replay_filter
+from app.training.initial_state import create_initial_state
+from app.training.replay_filter import REPLAY_FILTER_VERSION, stored_game_problem
+from app.training.search_policy import policy_moves
+from scripts import report_canonical_replay
+from tests.unit.coordination.test_sync_pull_mixin_safety import _Daemon
+
+WAYS = ["data", "cluster", "comprehensive", "pulled"]
+CANONICAL = "canonical_hex8_2p.db"
+
+
+@pytest.fixture(scope="module")
+def game():
+    """A whole game: its start, moves and end."""
+    rng = random.Random(1)
+    start = state = create_initial_state(BoardType.HEX8, num_players=2)
+    moves = []
+    while state.game_status == GameStatus.ACTIVE:
+        moves.append(rng.choice(policy_moves(state)))
+        state = GameEngine.apply_move(state, moves[-1])
+    return start, moves, state
+
+
+@pytest.fixture(autouse=True)
+def _nothing_seen_yet(monkeypatch):
+    monkeypatch.setattr(canonical_replay_check, "_files_with_failing_games", {})
+    monkeypatch.setattr(canonical_replay_check, "_files_with_waiting_games", {})
+    for name in ("data", "cluster", "comprehensive"):
+        monkeypatch.setattr(f"app.coordination.{name}_consolidation_daemon.safe_emit_event", lambda *a, **k: None)
+
+
+@pytest.fixture
+def canonical(tmp_path):
+    return tmp_path / CANONICAL
+
+
+@pytest.fixture
+def replays(monkeypatch):
+    """The ids of the games that were replayed."""
+    seen = []
+    real = canonical_replay_check.find_problem
+
+    def find_problem(conn, game_id):
+        seen.append(game_id)
+        return real(conn, game_id)
+
+    monkeypatch.setattr(canonical_replay_check, "find_problem", find_problem)
+    return seen
+
+
+def _sql(path: Path, *statements: str) -> list:
+    rows = []
+    with closing(sqlite3.connect(path)) as conn, conn:
+        for statement in statements:
+            rows = conn.execute(statement).fetchall()
+    return rows
+
+
+DAMAGE = {
+    "other_winner": ["UPDATE games SET winner = 3 - winner WHERE game_id = 'other_winner'"],
+    "illegal_move": [
+        """UPDATE game_moves SET move_json = (
+            SELECT move_json FROM game_moves WHERE game_id = 'illegal_move' AND move_number = 0
+        ) WHERE game_id = 'illegal_move' AND move_number = (
+            SELECT MAX(move_number) FROM game_moves WHERE game_id = 'illegal_move' AND player = 1
+        )"""
+    ],
+    "incomplete": ["DELETE FROM game_moves WHERE game_id = 'incomplete' AND move_number = 20"],
+    "unreadable_moves": [
+        "UPDATE game_moves SET move_json = '{' WHERE game_id = 'unreadable_moves' AND move_number = 20"
+    ],
+}
+
+
+def _make(path: Path, game, *game_ids: str) -> Path:
+    """Store a game under these ids. An id that is the name of a problem gets this problem."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    start, moves, final = game
+    db = GameReplayDB(str(path))
+    for game_id in game_ids:
+        db.store_game(
+            game_id=game_id, initial_state=start, final_state=final, moves=moves,
+            metadata={"source": "test"}, store_history_entries=False,
+        )
+    db.close()
+    _sql(path, *(statement for game_id in game_ids for statement in DAMAGE.get(game_id, [])))
+    # As a copy arrives: only the .db
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA journal_mode=DELETE")
+    return path
+
+
+def _merge(way: str, canonical: Path, *sources: Path, seconds: float = 60.0) -> dict:
+    """Run one round, and return how many games were merged, left out and are waiting."""
+    folder = canonical.parent
+    if way == "pulled":
+        replay = ReplayRound(canonical, seconds)
+        merged = sum(pulled_databases.merge_pulled(source, canonical, replay)[0] for source in sources)
+        return {"merged": merged, "left_out": sum(replay.failed.values()), "waiting": replay.waiting}
+    if way == "cluster":
+        daemon = ClusterConsolidationDaemon(
+            ClusterConsolidationConfig(canonical_dir=folder, synced_dir=folder, replay_check_seconds=seconds)
+        )
+        stats = daemon._merge_config_sync("hex8_2p", "hex8", 2, list(sources), canonical)
+        return {key: stats[key] for key in ("merged", "left_out", "waiting")}
+    if way == "data":
+        daemon = DataConsolidationDaemon(
+            ConsolidationConfig(data_dir=folder, canonical_dir=folder, replay_check_seconds=seconds)
+        )
+        with patch.object(daemon, "_find_source_databases", return_value=list(sources)):
+            stats = asyncio.run(daemon._consolidate_config("hex8", 2))
+        assert ("hex8_2p" in daemon._pending_configs) == bool(stats.games_waiting)
+    else:
+        daemon = ComprehensiveConsolidationDaemon(
+            ComprehensiveConsolidationConfig(
+                data_dir=folder, canonical_dir=folder, tracking_db_path=folder / "tracking.db",
+                replay_check_seconds=seconds,
+            )
+        )
+        found = [type("Info", (), {"path": source, "source_pattern": "test"}) for source in sources]
+        with patch.object(daemon, "_find_all_sources", return_value=found):
+            stats = asyncio.run(daemon._consolidate_config_comprehensive("hex8", 2))
+    assert stats.success
+    assert stats.complete == (not stats.games_waiting)
+    return {
+        "merged": stats.games_merged, "left_out": sum(stats.games_left_out.values()), "waiting": stats.games_waiting,
+    }
+
+
+def _marks(canonical: Path) -> dict:
+    return dict(_sql(canonical, "SELECT game_id, replay_filter_version FROM games"))
+
+
+def _failures(canonical: Path) -> dict:
+    return dict(_sql(canonical, "SELECT game_id, problem FROM replay_checks"))
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_only_games_that_pass_get_in(tmp_path, canonical, game, way):
+    source = _make(tmp_path / "in" / "a.db", game, "good", *DAMAGE)
+    before = source.read_bytes()
+
+    assert _merge(way, canonical, source) == {"merged": 1, "left_out": len(DAMAGE), "waiting": 0}
+
+    assert _marks(canonical) == {"good": REPLAY_FILTER_VERSION}
+    assert _failures(canonical) == {reason: reason for reason in DAMAGE}
+    assert source.read_bytes() == before
+    # Nothing is left of the others
+    assert _sql(canonical, "SELECT DISTINCT game_id FROM game_moves") == [("good",)]
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_failure_is_remembered_until_the_record_or_the_check_changes(
+    tmp_path, canonical, game, way, replays, monkeypatch
+):
+    source = _make(tmp_path / "in" / "a.db", game, "other_winner")
+    for _ in range(2):
+        assert _merge(way, canonical, source) == {"merged": 0, "left_out": 1, "waiting": 0}
+    assert replays == ["other_winner"]
+
+    # A repaired check looks again. The older one said it failed
+    monkeypatch.setattr(replay_filter, "REPLAY_FILTER_VERSION", REPLAY_FILTER_VERSION + 1)
+    assert _merge(way, canonical, source)["left_out"] == 1
+    assert len(replays) == 2
+
+    # So does this one, once the record is another. A better one with the same id gets in
+    _sql(source, "UPDATE games SET winner = 3 - winner")
+    assert _merge(way, canonical, source) == {"merged": 1, "left_out": 0, "waiting": 0}
+    assert _marks(canonical) == {"other_winner": REPLAY_FILTER_VERSION + 1}
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_good_copy_gets_in_beside_a_bad_one(tmp_path, canonical, game, way):
+    bad = _make(tmp_path / "in" / "a.db", game, "other_winner")
+    good = _make(tmp_path / "in" / "b.db", game, "other_winner")
+    _sql(good, "UPDATE games SET winner = 3 - winner")
+    assert _merge(way, canonical, bad, good) == {"merged": 1, "left_out": 1, "waiting": 0}
+    assert _marks(canonical) == {"other_winner": REPLAY_FILTER_VERSION}
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_game_that_changes_after_the_check_stays_out(tmp_path, canonical, game, way, monkeypatch):
+    source = _make(tmp_path / "in" / "a.db", game, "good", "changed")
+    real = ReplayRound.check
+
+    def check_then_change(self, source_db, game_ids):
+        found = real(self, source_db, game_ids)
+        _sql(source, *(statement.replace("'illegal_move'", "'changed'") for statement in DAMAGE["illegal_move"]))
+        return found
+
+    monkeypatch.setattr(ReplayRound, "check", check_then_change)
+    assert _merge(way, canonical, source)["merged"] == 1
+    assert set(_marks(canonical)) == {"good"}
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_mark_is_not_taken_over_and_old_games_have_none(tmp_path, canonical, game, way, replays):
+    _make(canonical, game, "old", "both")
+    source = _make(tmp_path / "in" / "a.db", game, "both", "good", "other_winner")
+    _sql(
+        source,
+        "ALTER TABLE games ADD COLUMN replay_filter_version INTEGER",
+        "UPDATE games SET replay_filter_version = 99",
+    )
+    assert _merge(way, canonical, source) == {"merged": 1, "left_out": 1, "waiting": 0}
+    assert _marks(canonical) == {"old": None, "both": None, "good": REPLAY_FILTER_VERSION}
+    assert replays == ["good", "other_winner"]
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_without_time_games_wait_and_get_in_later(tmp_path, canonical, game, way):
+    sources = [_make(tmp_path / "in" / "a.db", game, "a", "other_winner"), _make(tmp_path / "in" / "b.db", game, "b")]
+    assert _merge(way, canonical, *sources, seconds=0) == {"merged": 0, "left_out": 0, "waiting": 3}
+    assert _failures(canonical) == {}
+
+    # The first replay uses up the time of the whole round
+    assert _merge(way, canonical, *sources, seconds=1e-9) == {"merged": 1, "left_out": 0, "waiting": 2}
+    assert _merge(way, canonical, *sources, seconds=1e-9) == {"merged": 0, "left_out": 1, "waiting": 1}
+    # The failure is known by now, so the time goes to the last game
+    assert _merge(way, canonical, *sources, seconds=1e-9) == {"merged": 1, "left_out": 1, "waiting": 0}
+    assert set(_marks(canonical)) == {"a", "b"}
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_others_can_write_to_canonical_during_the_check(tmp_path, canonical, game, way, monkeypatch):
+    source = _make(tmp_path / "in" / "a.db", game, "good")
+    real = canonical_replay_check.find_problem
+
+    def find_problem(conn, game_id):
+        with closing(sqlite3.connect(canonical, timeout=0)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
+        return real(conn, game_id)
+
+    monkeypatch.setattr(canonical_replay_check, "find_problem", find_problem)
+    assert _merge(way, canonical, source)["merged"] == 1
+
+
+def test_a_check_that_breaks_off_only_costs_that_game(tmp_path, canonical, game, monkeypatch):
+    source = _make(tmp_path / "in" / "a.db", game, "bad", "good")
+    real = canonical_replay_check.find_problem
+
+    def find_problem(conn, game_id):
+        if game_id == "bad":
+            raise RuntimeError("made up")
+        return real(conn, game_id)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(canonical_replay_check, "find_problem", find_problem)
+        assert _merge("pulled", canonical, source) == {"merged": 1, "left_out": 1, "waiting": 0}
+    assert _failures(canonical) == {}
+    assert _merge("pulled", canonical, source) == {"merged": 1, "left_out": 0, "waiting": 0}
+
+
+def test_an_interrupted_check_keeps_its_results(tmp_path, canonical, game, monkeypatch):
+    ensure_canonical_schema(canonical)
+    source = _make(tmp_path / "in" / "a.db", game, "good", "stop")
+    real = canonical_replay_check.find_problem
+
+    def find_problem(conn, game_id):
+        if game_id == "stop":
+            raise KeyboardInterrupt
+        return real(conn, game_id)
+
+    monkeypatch.setattr(canonical_replay_check, "find_problem", find_problem)
+    with pytest.raises(KeyboardInterrupt):
+        ReplayRound(canonical).check(source, ["good", "stop"])
+    assert _failures(canonical) == {"good": None}
+
+
+@pytest.mark.parametrize(
+    "statements",
+    [
+        [],
+        ["DELETE FROM game_initial_state"],
+        ["UPDATE game_initial_state SET initial_state_json = '{', compressed = 0"],
+        ["DELETE FROM game_state_snapshots"],
+        ["UPDATE game_state_snapshots SET state_json = '{', compressed = 0"],
+        ["UPDATE games SET total_moves = total_moves + 1"],
+        ["UPDATE game_moves SET move_number = -1 - move_number", "UPDATE game_moves SET move_number = -move_number"],
+        ["UPDATE games SET winner = NULL"],
+        *([statement.replace("'" + name + "'", "'g'") for statement in DAMAGE[name]] for name in DAMAGE),
+    ],
+)
+def test_the_answer_is_that_of_the_export(tmp_path, game, statements):
+    path = _make(tmp_path / "a.db", game, "g")
+    _sql(path, *statements)
+    with closing(sqlite3.connect(path)) as conn:
+        problem = canonical_replay_check.find_problem(conn, "g")
+
+    db = GameReplayDB(str(path))
+    try:
+        start = db.get_initial_state("g")
+    except ValueError:
+        expected = replay_filter.UNREADABLE_POSITION
+    else:
+        try:
+            expected = stored_game_problem(path, "g", start, db.get_moves("g"))
+        except ValueError:
+            expected = replay_filter.UNREADABLE_MOVES
+    assert problem == expected
+
+
+def test_an_import_stays_as_long_as_a_game_of_it_fails_or_waits(tmp_path, canonical, game):
+    whole = _make(tmp_path / "owc_imports" / "a.db", game, "a")
+    failing = _make(tmp_path / "owc_imports" / "b.db", game, "b", "other_winner")
+    assert _merge("data", canonical, whole, failing, seconds=0)["waiting"] == 3
+    assert whole.exists() and failing.exists()
+    assert _merge("data", canonical, whole, failing)["merged"] == 2
+    assert not whole.exists() and failing.exists()
+
+
+def test_the_end_of_a_round_with_waiting_games_is_not_reported_as_complete(tmp_path, canonical, game):
+    source = _make(tmp_path / "in" / "a.db", game, "a")
+    for seconds, complete in ((0, False), (60, True)):
+        with patch("app.coordination.data_consolidation_daemon.safe_emit_event") as emit:
+            _merge("data", canonical, source, seconds=seconds)
+        name, payload = emit.call_args.args
+        assert (name, payload["complete"], payload["games_waiting"]) == (
+            "consolidation_complete", complete, int(not complete),
+        )
+
+
+def test_files_with_failing_games_are_counted(tmp_path, canonical, game, monkeypatch, caplog):
+    sources = [_make(tmp_path / "in" / f"{name}.db", game, name, "other_winner") for name in ("a", "b", "c")]
+    _merge("data", canonical, *sources, _make(tmp_path / "in" / "good.db", game, "good"))
+    size = sources[0].stat().st_size
+    assert failing_files() == {"files": 3, "bytes": sum(s.stat().st_size for s in sources)}
+
+    caplog.set_level(logging.WARNING, canonical_replay_check.__name__)
+    caplog.clear()
+    warn_about_failing_files()
+    assert not caplog.records
+    monkeypatch.setattr(canonical_replay_check, "WARN_ABOVE_GB", size / 1e9)
+    warn_about_failing_files()
+    assert "3 files" in caplog.text and "above the limit" in caplog.text
+
+    sources[0].unlink()
+    _sql(sources[1], "DELETE FROM game_moves WHERE game_id = 'other_winner'", "DELETE FROM games WHERE winner != 0")
+    _merge("data", canonical, *sources[1:])
+    assert failing_files() == {"files": 1, "bytes": sources[2].stat().st_size}
+
+
+def test_waiting_games_of_a_kept_copy_are_tried_again_without_end(tmp_path, game, monkeypatch):
+    monkeypatch.setattr(canonical_replay_check, "SECONDS_PER_ROUND", 0)
+    node_dir = tmp_path / "pulled" / "node1"
+    kept = _make(node_dir / "selfplay_hex8_2p.db", game, "a")
+    daemon = _Daemon()
+
+    def merge() -> int:
+        return asyncio.run(daemon._merge_kept_databases("node1", node_dir, tmp_path))
+
+    for _ in range(MAX_KEPT_MERGE_ATTEMPTS + 1):
+        assert merge() == 0
+        assert kept.exists()
+    monkeypatch.setattr(canonical_replay_check, "SECONDS_PER_ROUND", 60)
+    assert merge() == 1
+    assert not kept.exists()
+
+
+def test_the_report_counts_and_names_but_writes_nothing(tmp_path, canonical, game, capsys):
+    _make(canonical, game, "old", "incomplete")
+    _merge("pulled", canonical, _make(tmp_path / "in" / "a.db", game, "good", "other_winner"))
+    before = _sql(canonical, "SELECT * FROM games"), _sql(canonical, "SELECT * FROM replay_checks")
+
+    assert report_canonical_replay.main([str(canonical), "--failed", "--replay", "10"]) == 0
+
+    text = capsys.readouterr().out
+    assert "1 games passed the check, 0 passed another version of it, 2 not checked" in text
+    assert "left out, other_winner: 1" in text and "other_winner: other_winner, seen in" in text
+    assert "incomplete: incomplete" in text and "replayed 2 games: 1 pass, 1 fail" in text
+    assert (_sql(canonical, "SELECT * FROM games"), _sql(canonical, "SELECT * FROM replay_checks")) == before
+
+
+def test_the_report_reads_a_database_from_before_the_check(tmp_path, game, capsys):
+    path = _make(tmp_path / CANONICAL, game, "old")
+    assert report_canonical_replay.main([str(path)]) == 0
+    assert "1 not checked" in capsys.readouterr().out

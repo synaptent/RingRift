@@ -45,13 +45,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.coordination.canonical_replay_check import (
+    SECONDS_PER_ROUND,
+    ReplayRound,
+    accept_copy,
+    failing_files,
+    warn_about_failing_files,
+)
 from app.coordination.canonical_schema import (
     CREATE_MOVES_TRIGGER,
     DROP_MOVES_TRIGGER,
+    _connect_read_only,
+    _open_read_only,
     copy_game_data,
     ensure_canonical_schema,
     read_moves,
-    refuse_damaged,
 )
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.contracts import CoordinatorStatus
@@ -98,6 +106,8 @@ class ClusterConsolidationConfig:
     # Merge settings
     min_moves_for_valid: int = 5  # Minimum moves for a valid game
     batch_commit_size: int = 100  # Commit every N games
+    # Time for the replay check in one round of one config. The games left over wait for the next round
+    replay_check_seconds: float = SECONDS_PER_ROUND
 
     # Transport settings (Tailscale -> SSH -> skip)
     prefer_tailscale: bool = True
@@ -128,6 +138,8 @@ class SyncStats:
     nodes_failed: int = 0
     games_merged: int = 0
     games_duplicate: int = 0
+    games_left_out: int = 0  # Failed the replay check
+    games_waiting: int = 0  # Not checked yet. They have neither failed nor got in
     duration_seconds: float = 0.0
     errors: list[str] = field(default_factory=list)
 
@@ -335,6 +347,9 @@ class ClusterConsolidationDaemon(HandlerBase):
             merge_stats = await self._merge_all_configs()
             stats.games_merged = merge_stats.get("merged", 0)
             stats.games_duplicate = merge_stats.get("duplicate", 0)
+            stats.games_left_out = merge_stats.get("left_out", 0)
+            stats.games_waiting = merge_stats.get("waiting", 0)
+            warn_about_failing_files()
 
         except Exception as e:
             logger.error(f"[ClusterConsolidation] Sync cycle error: {e}")
@@ -350,9 +365,10 @@ class ClusterConsolidationDaemon(HandlerBase):
 
             if stats.nodes_synced > 0 or stats.games_merged > 0:
                 logger.info(
-                    f"[ClusterConsolidation] Cycle complete: "
+                    f"[ClusterConsolidation] Cycle {'not finished' if stats.games_waiting else 'complete'}: "
                     f"synced {stats.nodes_synced}/{stats.nodes_attempted} nodes, "
                     f"merged {stats.games_merged} games, "
+                    f"{stats.games_left_out} left out by the replay check, {stats.games_waiting} waiting for it, "
                     f"duration={stats.duration_seconds:.1f}s"
                 )
 
@@ -646,7 +662,7 @@ class ClusterConsolidationDaemon(HandlerBase):
         Returns:
             Dict with merge statistics
         """
-        stats = {"merged": 0, "duplicate": 0, "errors": 0}
+        stats = {"merged": 0, "duplicate": 0, "left_out": 0, "waiting": 0, "errors": 0}
 
         # Find all synced databases
         synced_dbs = list(self._daemon_config.synced_dir.glob("*.db"))
@@ -668,11 +684,14 @@ class ClusterConsolidationDaemon(HandlerBase):
                 )
                 stats["merged"] += config_stats.get("merged", 0)
                 stats["duplicate"] += config_stats.get("duplicate", 0)
+                stats["left_out"] += config_stats.get("left_out", 0)
+                stats["waiting"] += config_stats.get("waiting", 0)
 
                 if config_stats.get("merged", 0) > 0:
                     await self._emit_consolidation_complete(
                         config_key=config_key,
                         games_merged=config_stats["merged"],
+                        games_waiting=config_stats.get("waiting", 0),
                         canonical_db=str(canonical_db),
                     )
 
@@ -731,13 +750,27 @@ class ClusterConsolidationDaemon(HandlerBase):
         2. Duplicate game_ids are silently ignored
         3. Only new games are added
         """
-        stats = {"merged": 0, "duplicate": 0, "scanned": 0}
+        stats = {"merged": 0, "duplicate": 0, "scanned": 0, "left_out": 0, "waiting": 0}
 
         # Ensure canonical DB has correct schema
         ensure_canonical_schema(canonical_db)
 
         # Get existing game IDs for fast duplicate checking
         existing_ids = self._get_existing_game_ids(canonical_db)
+
+        # Before the canonical database is locked, as it takes long
+        replay = ReplayRound(canonical_db, self._daemon_config.replay_check_seconds)
+        passed: dict[Path, dict[str, str]] = {}
+        for source_db in synced_dbs:
+            try:
+                new_ids = self._find_new_games(source_db, board_type, num_players, existing_ids, stats)
+                passed[source_db] = replay.check(source_db, new_ids).passed
+            except Exception as e:
+                logger.warning(f"[ClusterConsolidation] Nothing merged from {source_db}: {e}")
+        stats["left_out"] = sum(replay.failed.values())
+        stats["waiting"] = replay.waiting
+        if not any(passed.values()):
+            return stats
 
         target_conn = None
         try:
@@ -749,18 +782,16 @@ class ClusterConsolidationDaemon(HandlerBase):
             target_conn.execute("BEGIN")
             target_conn.execute(DROP_MOVES_TRIGGER)
 
-            for source_db in synced_dbs:
+            for source_db, passed_games in passed.items():
                 try:
                     source_stats = self._merge_single_db(
                         source_db=source_db,
                         target_conn=target_conn,
-                        board_type=board_type,
-                        num_players=num_players,
                         existing_ids=existing_ids,
+                        passed=passed_games,
                     )
                     stats["merged"] += source_stats.get("merged", 0)
                     stats["duplicate"] += source_stats.get("duplicate", 0)
-                    stats["scanned"] += source_stats.get("scanned", 0)
 
                     # Update existing_ids with new games
                     existing_ids.update(source_stats.get("new_ids", set()))
@@ -784,38 +815,56 @@ class ClusterConsolidationDaemon(HandlerBase):
 
         return stats
 
+    def _find_new_games(
+        self,
+        source_db: Path,
+        board_type: str,
+        num_players: int,
+        existing_ids: set[str],
+        stats: dict[str, int],
+    ) -> list[str]:
+        """Return the finished games of a config that canonical doesn't have, and count the others in stats."""
+        new_ids = []
+        with _open_read_only(source_db) as source_conn:
+            for game_id, total_moves in source_conn.execute("""
+                SELECT game_id, total_moves FROM games
+                WHERE board_type = ? AND num_players = ?
+                AND game_status IN ('completed', 'finished', 'complete', 'victory')
+            """, (board_type, num_players)):
+                stats["scanned"] += 1
+                if game_id in existing_ids:
+                    stats["duplicate"] += 1
+                elif (total_moves or 0) >= self._daemon_config.min_moves_for_valid:
+                    new_ids.append(game_id)
+        return new_ids
+
     def _merge_single_db(
         self,
         source_db: Path,
         target_conn: sqlite3.Connection,
-        board_type: str,
-        num_players: int,
         existing_ids: set[str],
+        passed: dict[str, str],
     ) -> dict[str, Any]:
         """Merge games from a single source database.
 
         Args:
             source_db: Source database path
             target_conn: Target database connection
-            board_type: Filter by board type
-            num_players: Filter by player count
             existing_ids: Set of existing game IDs
+            passed: Games that passed the replay check, with the fingerprint of what was checked
 
         Returns:
             Dict with merge stats
         """
-        stats: dict[str, Any] = {"merged": 0, "duplicate": 0, "scanned": 0, "new_ids": set()}
+        stats: dict[str, Any] = {"merged": 0, "duplicate": 0, "new_ids": set()}
+        if not passed:
+            return stats
 
         source_conn = None
         try:
-            source_conn = connect_safe(source_db, timeout=SQLITE_TIMEOUT)
-
-            # Query games for this config
-            cursor = source_conn.execute("""
-                SELECT * FROM games
-                WHERE board_type = ? AND num_players = ?
-                AND game_status IN ('completed', 'finished', 'complete', 'victory')
-            """, (board_type, num_players))
+            source_conn = _connect_read_only(source_db)
+            source_conn.row_factory = sqlite3.Row
+            cursor = source_conn.execute("SELECT * FROM games LIMIT 0")
 
             # Get target columns and precompute column mapping before iterating
             target_cursor = target_conn.execute("PRAGMA table_info(games)")
@@ -825,29 +874,16 @@ class ClusterConsolidationDaemon(HandlerBase):
             col_indices = [source_cols.index(c) for c in common_cols]
             placeholders = ",".join("?" * len(common_cols))
             min_moves_required = max(5, self._daemon_config.min_moves_for_valid)
-            checked = False
 
-            for row in cursor:
-                stats["scanned"] += 1
-                game_id = row["game_id"]
-
-                # Skip duplicates
+            for game_id, fingerprint in passed.items():
+                # Skip games that came with another database of this round
                 if game_id in existing_ids:
                     stats["duplicate"] += 1
                     continue
 
-                # Validate game has moves
-                total_moves = row["total_moves"] or 0
-                if total_moves < self._daemon_config.min_moves_for_valid:
-                    continue
-
-                if not checked:  # Only now, as it reads the whole file
-                    refuse_damaged(source_conn, source_db)
-                    checked = True
-
                 # Insert game and related rows atomically via SAVEPOINT
                 try:
-                    raw_row = list(row)
+                    raw_row = source_conn.execute("SELECT * FROM games WHERE game_id = ?", (game_id,)).fetchone()
                     values = [raw_row[i] for i in col_indices]
 
                     target_conn.execute("SAVEPOINT merge_game")
@@ -863,6 +899,7 @@ class ClusterConsolidationDaemon(HandlerBase):
 
                     # Copy related tables
                     copy_game_data(source_conn, target_conn, game_id)
+                    accept_copy(target_conn, game_id, fingerprint)
 
                     # January 2026: Post-insert validation to prevent orphan games
                     move_count = len(read_moves(target_conn, game_id))
@@ -926,6 +963,7 @@ class ClusterConsolidationDaemon(HandlerBase):
         config_key: str,
         games_merged: int,
         canonical_db: str,
+        games_waiting: int = 0,
     ) -> None:
         """Emit CONSOLIDATION_COMPLETE event."""
         safe_emit_event(
@@ -934,6 +972,8 @@ class ClusterConsolidationDaemon(HandlerBase):
                 "config_key": config_key,
                 "games_merged": games_merged,
                 "canonical_db": canonical_db,
+                "games_waiting": games_waiting,
+                "complete": not games_waiting,
                 "timestamp": time.time(),
                 "source": "cluster_consolidation",
             },
@@ -950,10 +990,13 @@ class ClusterConsolidationDaemon(HandlerBase):
             "is_coordinator": self._is_coordinator,
             "priority_nodes": list(self._priority_nodes),
             "last_sync_times": dict(self._last_sync_time),
+            "files_with_failing_games": failing_files(),
             "recent_stats": [
                 {
                     "nodes_synced": s.nodes_synced,
                     "games_merged": s.games_merged,
+                    "games_left_out": s.games_left_out,
+                    "games_waiting": s.games_waiting,
                     "duration": s.duration_seconds,
                 }
                 for s in recent_stats

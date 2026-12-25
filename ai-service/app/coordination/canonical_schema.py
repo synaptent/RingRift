@@ -58,12 +58,16 @@ class LongerGameLeftError(sqlite3.IntegrityError):
     """Rows left under a game's id, without the game itself, hold more moves than its new copy."""
 
 
+def _connect_read_only(db_path: Path) -> sqlite3.Connection:
+    # Not mode=ro: with macOS's own SQLite it can't open a WAL database that was closed
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=rw", uri=True, timeout=SQLITE_TIMEOUT)
+    conn.execute("PRAGMA query_only=ON")
+    return conn
+
+
 @contextmanager
 def _open_read_only(db_path: Path) -> Iterator[sqlite3.Connection]:
-    # Not mode=ro: with macOS's own SQLite it can't open a WAL database that was closed
-    uri = f"{db_path.resolve().as_uri()}?mode=rw"
-    with closing(sqlite3.connect(uri, uri=True, timeout=SQLITE_TIMEOUT)) as conn:
-        conn.execute("PRAGMA query_only=ON")
+    with closing(_connect_read_only(db_path)) as conn:
         yield conn
 
 
@@ -189,11 +193,27 @@ def ensure_canonical_schema(db_path: Path) -> None:
             )
         """)
 
+        # What the replay check found for games that aren't in this database, by canonical_replay_check.py.
+        # problem is NULL for a game that passed and wasn't copied yet.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS replay_checks (
+                game_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                replay_filter_version INTEGER NOT NULL,
+                problem TEXT,
+                source_db TEXT,
+                checked_at REAL,
+                PRIMARY KEY (game_id, fingerprint)
+            )
+        """)
+
         # Add columns that databases made by earlier versions don't have. Without
         # move_json, merged games lose where each move was played.
         for table, column in (
             ("games", "consolidated_at REAL"),
             ("games", "excluded_from_training INTEGER DEFAULT 0"),
+            # The version of the replay check that a game passed. Empty for games from before it
+            ("games", "replay_filter_version INTEGER"),
             ("game_moves", "turn_number INTEGER"),
             ("game_moves", "phase TEXT"),
             ("game_moves", "move_json TEXT"),
