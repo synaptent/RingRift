@@ -5,7 +5,7 @@ single daemon that handles distribution of all data types (models, NPZ, torrents
 
 Architecture:
     1. Subscribes to MODEL_PROMOTED and NPZ_EXPORT_COMPLETE events
-    2. Uses smart transport selection (BitTorrent > HTTP > rsync)
+    2. Uses smart transport selection (HTTP > rsync)
     3. Tracks distribution status with checksum verification
     4. Emits completion events when done
     5. CoordinatorProtocol integration for health monitoring
@@ -127,9 +127,9 @@ class DistributionConfig:
     verify_checksums: bool = True
     checksum_timeout_seconds: float = 30.0
 
-    # BitTorrent settings
-    use_bittorrent_for_large_files: bool = True
-    bittorrent_threshold_bytes: int = 50_000_000  # 50MB
+    # Off: larger files were only ever offered over BitTorrent, and no node was told to fetch them
+    send_large_files: bool = False
+    large_file_threshold_bytes: int = 50_000_000  # 50MB
 
     # Data type specific paths
     models_dir: str = "models"
@@ -173,7 +173,7 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
 
     Features:
     - Event-driven distribution (MODEL_PROMOTED, NPZ_EXPORT_COMPLETE)
-    - Smart transport: BitTorrent for large files > HTTP > rsync fallback
+    - Smart transport: HTTP > rsync fallback
     - SHA256 checksum verification before and after transfer
     - Per-node delivery tracking with metrics
     - CoordinatorProtocol integration for health monitoring
@@ -1166,13 +1166,14 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
     ) -> bool:
         """Run distribution with smart transport selection.
 
-        Priority: BitTorrent (for large files) > HTTP > rsync
+        Priority: HTTP > rsync
 
         December 29, 2025: Refactored for parallel distribution to all nodes.
         Uses asyncio.gather with semaphore to limit concurrent uploads.
         Expected 5-10x speedup for multi-node clusters.
         """
         success_count = 0
+        held_back = False
         total_count = len(files) * len(targets)
 
         # Semaphore to limit concurrent uploads (default 5, configurable)
@@ -1183,11 +1184,10 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
             if not file_path.exists():
                 continue
 
-            file_size = file_path.stat().st_size
-            use_bittorrent = (
-                self.config.use_bittorrent_for_large_files
-                and file_size > self.config.bittorrent_threshold_bytes
-            )
+            if not self.config.send_large_files and file_path.stat().st_size > self.config.large_file_threshold_bytes:
+                logger.error(f"Not sent to any node, as send_large_files is off: {file_path}")
+                held_back = True
+                continue
 
             # Compute source checksum once per file (not per target)
             source_checksum = None
@@ -1198,7 +1198,7 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
             async def distribute_to_target(target: dict[str, Any] | str) -> bool:
                 async with semaphore:
                     return await self._distribute_file_to_target(
-                        file_path, target, data_type, use_bittorrent, source_checksum
+                        file_path, target, data_type, source_checksum
                     )
 
             # Run distributions in parallel
@@ -1214,7 +1214,8 @@ class UnifiedDistributionDaemon(DistributionDeliveryMixin, HandlerBase):
                 elif isinstance(result, Exception):
                     logger.warning(f"Distribution failed with exception: {result}")
 
-        return success_count > total_count * 0.5
+        # The caller reports all files as delivered, or none
+        return not held_back and success_count > total_count * 0.5
 
 
     def _register_model_in_manifest(

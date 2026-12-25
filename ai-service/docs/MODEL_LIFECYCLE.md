@@ -138,9 +138,8 @@ MODEL_PROMOTED event
            ▼
 ┌──────────────────────┐
 │ Multi-Transport Sync │
-│  1. BitTorrent (>50MB) │
-│  2. aria2 HTTP (multi-source) │
-│  3. rsync --checksum (fallback) │
+│  1. HTTP               │
+│  2. rsync (fallback)   │
 └──────────┬───────────┘
            │
            ▼
@@ -174,7 +173,7 @@ Training data (NPZ files) are distributed using similar infrastructure:
 # NPZ files are automatically distributed when:
 # 1. EXPORT_COMPLETED event fires
 # 2. UnifiedDistributionDaemon detects NPZ exports
-# 3. BitTorrent is preferred for large files (>50MB)
+# 3. Files above 50 MB are only sent if send_large_files is on
 ```
 
 **Distribution priorities**:
