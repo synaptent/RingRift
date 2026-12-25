@@ -31,6 +31,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.models import AIConfig, BoardType, GameStatus, Move
+from app.training.checked_games import MARKS, OPTION, add_option, joined_marks
 from app.training.env import TrainingEnvConfig, get_theoretical_max_moves, make_env
 from app.utils.file_utils import atomic_write, write_atomic
 from scripts.lib.loop_self_healing import (
@@ -422,12 +423,14 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
     check_original(output_path)
     arrays: dict[str, list[np.ndarray]] = {}
     scalars: dict[str, np.ndarray] = {}
+    marks = []
     sample_count = 0
     for npz_file in npz_files:
         check_training_input(npz_file)
         with np.load(str(npz_file), allow_pickle=True) as data:  # trusted local training data
             rows = len(data["features"])
             sample_count += rows
+            marks.append({name: data[name] for name in MARKS if name in data.files})
             for key in data.files:
                 value = data[key]
                 if key == "game_ids" and (value.ndim != 1 or len(value) != rows):
@@ -445,6 +448,9 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
     for key, value in scalars.items():
         if key not in merged:
             merged[key] = value
+    for name in MARKS:  # So far those of any file
+        merged.pop(name, None)
+    merged.update(joined_marks(marks))
 
     np.savez_compressed(str(output_path), **merged)
     n_samples = int(len(merged.get("features", [])))
@@ -794,6 +800,7 @@ def train_model(
     value_weight: float | None = None,
     rank_dist_weight: float | None = None,
     gradient_clip_max_norm: float | None = None,
+    allow_unchecked_games: bool = False,
 ) -> dict:
     """Train candidate. Retries with halved batch on OOM."""
     for attempt in range(3):
@@ -818,6 +825,8 @@ def train_model(
             cmd.extend(["--rank-dist-weight", str(rank_dist_weight)])
         if gradient_clip_max_norm is not None:
             cmd.extend(["--gradient-clip-max-norm", str(gradient_clip_max_norm)])
+        if allow_unchecked_games:
+            cmd.append(OPTION)
         logger.info(
             f"  training epochs={epochs} bs={b} lr={lr} "
             f"scheduler={train_lr_scheduler} policy_w={policy_weight} "
@@ -1323,7 +1332,13 @@ def main() -> None:
     )
     ap.add_argument("--no-self-heal", action="store_true",
                     help="Disable automatic recovery on circuit breaker trips")
+    add_option(ap)
     args = ap.parse_args()
+    if not args.allow_unchecked_games:  # Said now, not after the games of the first round
+        ap.error(
+            "this loop makes its training files from JSONL, without the replay check, and training refuses such "
+            f"files. Add {OPTION} to train on them all the same"
+        )
     if args.train_window < 1:
         ap.error("--train-window must be positive")
 
@@ -1701,6 +1716,7 @@ def main() -> None:
                 value_weight=args.value_weight,
                 rank_dist_weight=args.rank_dist_weight,
                 gradient_clip_max_norm=args.gradient_clip_max_norm,
+                allow_unchecked_games=args.allow_unchecked_games,
             )
             verify_inputs()
             if "error" not in ti:

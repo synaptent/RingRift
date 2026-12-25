@@ -16,6 +16,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
+from app.training.checked_games import add_option, refuse_unchecked_files
 from app.utils.numpy_utils import safe_load_npz
 
 logging.basicConfig(level=logging.INFO)
@@ -261,9 +262,11 @@ def main():
     parser.add_argument("--num-blocks", type=int, default=6)
     parser.add_argument("--action-space-size", type=int, default=8192)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    add_option(parser)
     args = parser.parse_args()
 
     # Load data
+    refuse_unchecked_files([args.data_path], args.allow_unchecked_games)
     logger.info(f"Loading data from {args.data_path}")
 
     # Get board size and action space from data

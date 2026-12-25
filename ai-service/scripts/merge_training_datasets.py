@@ -20,6 +20,10 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.training.checked_games import MARKS, joined_marks
+
 
 def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = True) -> int:
     """Merge multiple NPZ datasets preserving all arrays including object arrays.
@@ -33,6 +37,7 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
     arrays_by_key: dict[str, list] = {}
     metadata_keys = set()
     total_samples = 0
+    marks = []
 
     for path in input_paths:
         if verbose:
@@ -42,6 +47,7 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
         keys = list(data.keys())
         n_samples = len(data['features'])
         total_samples += n_samples
+        marks.append({name: data[name] for name in MARKS if name in keys})
 
         if verbose:
             print(f"  {n_samples} samples, keys: {keys}")
@@ -87,6 +93,10 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
                 merged[key] = np.concatenate(value, axis=0)
                 if verbose:
                     print(f"  {key}: shape {merged[key].shape}")
+
+    for name in MARKS:  # So far those of the first file that has any
+        merged.pop(name, None)
+    merged.update(joined_marks(marks))
 
     # Verify sample counts match
     n_merged = len(merged['features'])

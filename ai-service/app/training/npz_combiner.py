@@ -42,6 +42,8 @@ from typing import Any
 
 import numpy as np
 
+from app.training.checked_games import MARKS, file_problem, joined_marks
+
 # Session 17.24: Default parallelism for NPZ loading
 NPZ_LOAD_PARALLELISM = 4
 
@@ -617,6 +619,10 @@ def combine_npz_files(
         samples_excluded += total_samples - config.max_samples
         total_samples = config.max_samples
 
+    for name in MARKS:  # So far those of the first file
+        save_kwargs.pop(name, None)
+    save_kwargs.update(joined_marks(npz_data.arrays for npz_data in loaded_data))
+
     # Update metadata (serialize newest_game_time as ISO-8601 UTC string for clean round-trips)
     first_meta = metadata_list[0]
     newest_times = [
@@ -717,6 +723,19 @@ def discover_and_combine_for_config(
             success=False,
             error=f"No NPZ files found for config {config_key}",
         )
+
+    # One file without the mark would make training refuse the whole
+    problems = {path: problem for path in input_paths if (problem := file_problem(path))}
+    if problems:
+        path, problem = next(iter(problems.items()))
+        logger.warning(f"Left out {len(problems)} of {len(input_paths)} files for {config_key}, such as {path}: {problem}")
+        input_paths = [path for path in input_paths if path not in problems]
+        if not input_paths:
+            return CombineResult(
+                success=False,
+                error=f"None of the {len(problems)} NPZ files for config {config_key} can be used for training, "
+                f"such as {path}: {problem}",
+            )
 
     # Sort by modification time (newest first)
     input_paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)

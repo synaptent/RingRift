@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.training.checked_games import MARKS, joined_marks
 from app.utils.checksum_utils import compute_string_checksum
 
 # Cache directory
@@ -949,6 +950,10 @@ def merge_npz_files(
             for key in new.files:
                 if key not in merged:
                     merged[key] = new[key]
+
+            for name in MARKS:
+                merged.pop(name, None)
+            merged.update(joined_marks((existing, new)))
 
             # Save merged result
             output_path.parent.mkdir(parents=True, exist_ok=True)

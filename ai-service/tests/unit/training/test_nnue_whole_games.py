@@ -67,7 +67,8 @@ def make_db(tmp_path, played):
 
 
 def config(**options):
-    return NNUEDatasetConfig(min_game_length=1, **options)
+    # These games stop in the middle, so they don't pass the replay check
+    return NNUEDatasetConfig(min_game_length=1, allow_unchecked_games=True, **options)
 
 
 def numbers(dataset, game_id="a"):

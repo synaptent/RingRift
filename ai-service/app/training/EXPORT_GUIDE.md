@@ -89,6 +89,20 @@ same counts in `games_left_out` and `copies_left_out` (JSON) and the version of 
 under another id), `damaged` (fails the check, but another record of the game is used),
 `equals_evaluation` and `in_file`.
 
+### Training wants the mark
+
+Training refuses a file that doesn't say its games passed this version of the check
+(`checked_games.py`). Make the file again with `export_replay_dataset.py`. Files from the JSONL
+converters have no mark. For an old file that can't be made again, add
+`--allow-unchecked-games`. That is a person's decision: no program may add it by itself.
+
+- A file joined from several gets the mark only if all of them have it. The search for files to
+  join (`discover_and_combine_for_config`) leaves out those without.
+- If training looks for its file itself, it takes the newest one with the mark.
+- The NNUE programs read databases instead. They use the games that a canonical database has as
+  checked, check the others first and leave out those that fail. That takes from 1 minute (square8,
+  2 players) to about half an hour (hexagonal) per 1,000 games. `--cache-path` saves doing it again.
+
 ## Module Roles
 
 ### export_core.py (Primary)

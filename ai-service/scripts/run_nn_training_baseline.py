@@ -58,6 +58,7 @@ from app.ai.neural_net import (  # noqa: E402
     HEX_BOARD_SIZE,
     get_policy_size_for_board,
 )
+from app.training.checked_games import add_option  # noqa: E402
 from app.training.config import TrainConfig  # noqa: E402
 from app.training.config import (  # noqa: E402
     get_training_config_for_board,
@@ -222,6 +223,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Load optimized hyperparameters from config/hyperparameters.json.",
     )
+    add_option(parser)
     return parser.parse_args(argv)
 
 
@@ -444,6 +446,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         num_players=num_players,
         model_version=args.model_version,
         skip_freshness_check=args.demo,
+        allow_unchecked_games=args.demo or args.allow_unchecked_games,  # The demo has made-up numbers, no games
     )
 
     created_at = datetime.now(timezone.utc).isoformat()

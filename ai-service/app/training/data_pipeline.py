@@ -19,6 +19,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, WeightedRandomSampler, random_split
 
+from app.training.checked_games import refuse_unchecked_files
 from app.training.data_loader import (
     StreamingDataLoader,
     WeightedStreamingDataLoader,
@@ -313,6 +314,7 @@ def prepare_training_data_pipeline(
     auto_streaming_threshold_bytes: int,
     has_data_catalog: bool,
     get_data_catalog: Any,
+    allow_unchecked_games: bool = False,
 ) -> TrainingDataPipelineContext | None:
     """Prepare dataset loaders, streaming readers, and dataset statistics."""
     train_streaming_loader: StreamingDataLoader | WeightedStreamingDataLoader | None = None
@@ -401,6 +403,8 @@ def prepare_training_data_pipeline(
                 "No data files found for streaming training. "
                 "Ensure --data-path or --data-dir points to valid .npz files."
             )
+        # Those of data_dir and of the catalog haven't been looked at yet
+        refuse_unchecked_files(data_paths, allow_unchecked_games)
 
         first_path = data_paths[0]
         dataset_history_length: int | None = None

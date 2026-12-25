@@ -63,6 +63,7 @@ def train_with_config(full_config: FullTrainingConfig) -> dict[str, Any]:
         skip_freshness_check=full_config.data.skip_freshness_check,
         max_data_age_hours=full_config.data.max_data_age_hours,
         allow_stale_data=full_config.data.allow_stale_data,
+        allow_unchecked_games=full_config.data.allow_unchecked_games,
         discover_synced_data=full_config.data.discover_synced_data,
         min_quality_score=full_config.data.min_quality_score,
         _include_local_data=full_config.data.include_local_data,
