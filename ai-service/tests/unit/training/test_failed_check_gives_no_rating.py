@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from unittest.mock import patch
 
@@ -10,6 +11,7 @@ import pytest
 import app.training.background_eval as background_eval
 from app.models import BoardType
 from app.training.game_gauntlet import GauntletResult
+from app.training.lifecycle_integration import BackgroundEvalService
 from app.training.validation_scheduling import EarlyStopping
 
 GAUNTLET = "app.training.game_gauntlet.run_baseline_gauntlet"
@@ -82,6 +84,20 @@ def test_the_training_loop_only_notes_the_failure(check, caplog):
         check._eval_loop()
     assert check.get_health_status()["total_failures"] == 1
     assert "No rating at step 1000" in caplog.text
+
+
+def test_the_health_check_says_that_there_is_no_rating(check):
+    service = BackgroundEvalService(dict)
+    service._evaluator = check
+    check._running = True
+    run(check, 1000, lambda **_: rated(1700.0))
+    assert "Elo: 1700" in asyncio.run(service.check_health()).message
+
+    with pytest.raises(RuntimeError):
+        run(check, 2000, fails)
+    status = asyncio.run(service.check_health())
+    assert "no Elo rating" in status.message
+    assert status.details["current_elo"] is None
 
 
 def test_without_a_rating_the_loss_alone_stops_training():
