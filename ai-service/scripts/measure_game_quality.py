@@ -23,6 +23,8 @@ to reach the mark.
 The file has a JSON object in each line: "board", "kind" ("win", or "pre" for danger), "player", "state".
 "random-guarded" takes wins and avoids immediate losses, but otherwise plays at random.
 "gumbel" plays without the random moves that generate_gumbel_selfplay.py adds.
+With --most-cpu-per-decision or --most-clock-per-decision the run stops after a few decisions, without a
+result file, if the player is slower than that.
 
 The marks were fixed before the first game was measured. With too few cases a mark is "undecided",
 which isn't a pass.
@@ -73,6 +75,8 @@ TURNS_AFTER_OPENING = 4
 MOST_WINS_OF_A_SEAT = 0.80
 LEAST_GAMES = 20  # For the marks on variety and seats
 
+DECISIONS_TIMED = 10  # So many decisions are timed before a player is found too slow
+
 PLAYERS = ("random", "random-guarded", "whole-turn", "gumbel")
 CAPTURES = {"overtaking_capture", "continue_capture_segment", "chain_capture"}
 LINES = {"process_line", "choose_line_option", "choose_line_reward"}
@@ -86,6 +90,39 @@ class OutOfTime(Exception):
 
 class JudgeFailed(RuntimeError):
     """The judge can't be used, or it contradicts the rules engine. Nothing it said counts."""
+
+
+class TooSlow(RuntimeError):
+    """The player needs more time for a decision than the caller can give it."""
+
+
+class Speed:
+    """The time a player needs for a decision, without the first one of each seat, which also sets things up."""
+
+    def __init__(self, most_cpu: float | None = None, most_clock: float | None = None) -> None:
+        self.most_cpu, self.most_clock = most_cpu, most_clock
+        self.decisions, self.cpu, self.clock = 0, 0.0, 0.0
+        self.seats: set[int] = set()
+
+    def add(self, seat: int, cpu: float, clock: float) -> None:
+        if seat not in self.seats:
+            self.seats.add(seat)
+            return
+        self.decisions, self.cpu, self.clock = self.decisions + 1, self.cpu + cpu, self.clock + clock
+        if self.decisions != DECISIONS_TIMED:
+            return
+        found = self.report()
+        for name, unit, most in (("cpu", "CPU-seconds", self.most_cpu), ("clock", "seconds by the clock", self.most_clock)):
+            if most is not None and found[f"{name}_per_decision"] > most:
+                raise TooSlow(f"Too slow: a decision takes {found[f'{name}_per_decision']} {unit}, but only {most} fit")
+
+    def report(self) -> dict[str, float | int | None]:
+        count = self.decisions
+        return {
+            "decisions_timed": count,
+            "cpu_per_decision": round(self.cpu / count, 3) if count else None,
+            "clock_per_decision": round(self.clock / count, 3) if count else None,
+        }
 
 
 class Judge:
@@ -519,15 +556,18 @@ def make_player(name: str, number: int, board: BoardType, options: argparse.Name
     return RandomAI(number, AIConfig(difficulty=1, rng_seed=seed, turn_guard=guard))
 
 
-def play_turn(player: Any, state: GameState, judge: Judge) -> GameState:
+def play_turn(player: Any, state: GameState, judge: Judge, speed: Speed) -> GameState:
     """Let the player finish its turn. Steps without a choice are played for it."""
     number, thoughts = state.current_player, getattr(player, "thoughts", [])
     earlier = len(thoughts)
     while state.game_status == GameStatus.ACTIVE and state.current_player == number:
         judge.check()
         moves = _moves_for(state)
+        cpu, clock = time.process_time(), time.perf_counter()
         with observe_search() as evidence:
             move = moves[0] if len(moves) == 1 else turn_guard.select_move(player, state)
+        if len(moves) > 1:
+            speed.add(number, time.process_time() - cpu, time.perf_counter() - clock)
         # Then another player or a rule of thumb has answered
         if evidence.failure or any("fallback" in thought for thought in thoughts[earlier:]):
             raise ValueError(f"the search failed: {evidence.failure or 'position not covered'}")
@@ -544,6 +584,7 @@ def measure_positions(
 ) -> dict[str, Any]:
     """Let a player play one turn from every "win" and "pre" position of the board."""
     judge = Judge(cpu_seconds, check_seconds)
+    speed = Speed(options.most_cpu_per_decision, options.most_clock_per_decision)
     content = path.read_bytes()
     rows = [json.loads(line) for line in content.decode("utf-8").splitlines() if line.strip()]
     rows = [row for row in rows if row["board"] == board.value and row["kind"] in ("win", "pre")]
@@ -560,8 +601,8 @@ def measure_positions(
             if number not in players:
                 players[number] = make_player(name, number, board, options, options.seed + number)
             try:
-                after = play_turn(players[number], state, judge)
-            except (OutOfTime, JudgeFailed):
+                after = play_turn(players[number], state, judge, speed)
+            except (OutOfTime, JudgeFailed, TooSlow):
                 raise
             except Exception as error:  # noqa: BLE001 - a player that breaks down has not solved the position
                 faults[f"{type(error).__name__}: {error}"[:200]] += 1
@@ -580,7 +621,7 @@ def measure_positions(
     return {
         "player": name, "positions_sha256": hashlib.sha256(content).hexdigest(), "positions": len(rows),
         "wins_taken": cases["win"].report(), "dangers_avoided": cases["pre"].report(), "faults": dict(faults),
-        "cpu_seconds": round(judge.used(), 1), "wall_seconds": round(time.time() - wall, 1), "stopped": stopped,
+        **speed.report(), "cpu_seconds": round(judge.used(), 1), "wall_seconds": round(time.time() - wall, 1), "stopped": stopped,
     }
 
 
@@ -610,6 +651,9 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     positions.add_argument("--simulations", type=_above_zero(int), default=150, help="gumbel: size of the search")
     positions.add_argument("--model-version", default="v2", help="gumbel: architecture of the network")
     positions.add_argument("--no-gpu-tree", action="store_true", help="gumbel: search on the processor")
+    for unit, name in (("cpu", "CPU-seconds"), ("clock", "seconds by the clock")):
+        positions.add_argument(f"--most-{unit}-per-decision", type=_above_zero(float),
+                               help=f"Stop if a decision takes more {name} than this")
     for command in (games, positions):
         command.add_argument("--board", required=True, choices=["square8", "hex8"])
         command.add_argument("--cpu-seconds", required=True, type=_above_zero(float), help="Stop after this much CPU time")

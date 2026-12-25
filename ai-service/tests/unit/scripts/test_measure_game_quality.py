@@ -308,10 +308,39 @@ def test_a_player_that_breaks_down_has_not_solved_the_position(positions, monkey
             raise RuntimeError("no memory")
 
     monkeypatch.setattr(script, "make_player", lambda *_: Broken())
-    options = SimpleNamespace(seed=1)
+    options = SimpleNamespace(seed=1, most_cpu_per_decision=None, most_clock_per_decision=None)
     report = script.measure_positions(positions, BoardType.SQUARE8, "random", options, 300, 10)
     assert report["faults"] == {"RuntimeError: no memory": 8}
     assert report["wins_taken"]["right"] == report["dangers_avoided"]["right"] == 0
+
+
+@pytest.mark.parametrize(("limit", "stops"), [
+    ({"most_cpu": 2.0}, True), ({"most_clock": 4.0}, True), ({"most_cpu": 3.0, "most_clock": 5.0}, False), ({}, False),
+])
+def test_a_player_is_too_slow_after_a_few_decisions_or_never(limit, stops):
+    speed = script.Speed(**limit)
+    speed.add(1, 100, 100)  # The first decision of each seat also sets things up
+    speed.add(2, 100, 100)
+    for _ in range(script.DECISIONS_TIMED - 1):
+        speed.add(1, 3, 5)
+    if stops:
+        with pytest.raises(script.TooSlow, match="Too slow: a decision takes"):
+            speed.add(2, 3, 5)
+    else:
+        speed.add(2, 3, 5)
+        speed.add(1, 1000, 1000)
+    expected = (10, 3, 5) if stops else (11, round(1030 / 11, 3), round(1050 / 11, 3))
+    assert tuple(speed.report().values()) == expected
+
+
+def test_a_run_with_a_slow_player_leaves_no_result(positions, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(script, "DECISIONS_TIMED", 2)
+    output = tmp_path / "result.json"
+    arguments = ["positions", "--file", positions, "--board", "square8", "--player", "whole-turn",
+                 "--most-clock-per-decision", 1e-9, "--think-ms", 100, "--cpu-seconds", 300, "--output", output]
+    assert script.main([str(argument) for argument in arguments]) == 1
+    assert "Stopped: Too slow: a decision takes" in capsys.readouterr().err
+    assert not output.exists()
 
 
 def test_the_gumbel_player_needs_its_network():

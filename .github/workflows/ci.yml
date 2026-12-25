@@ -554,6 +554,19 @@ jobs:
           PYTHONPATH: .
         run: python -m pytest tests/integration/test_service_stop.py
 
+      # Its limits are set by systemd, which needs a session of the user.
+      - name: Run the small trial at its smallest size
+        working-directory: ai-service
+        env:
+          PYTHONPATH: .
+          RINGRIFT_REHEARSE_TRIAL: '1'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          timeout 30 sh -c 'until systemctl --user show-environment >/dev/null 2>&1; do sleep 1; done'
+          python -m pytest tests/integration/test_small_trial.py -rA
+
       - name: Run bounded Python core suite
         working-directory: ai-service
         env:
