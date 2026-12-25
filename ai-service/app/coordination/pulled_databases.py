@@ -106,6 +106,15 @@ def _is_finished(db_path: Path, game_id: str) -> bool:
     return row is None or row[0] in FINISHED_STATUSES
 
 
+def read_game_ids(db_path: Path) -> frozenset[str]:
+    """Return the ids of all games in a database, none if it can't be read."""
+    try:
+        with _open_read_only(db_path) as conn:
+            return frozenset(row[0] for row in conn.execute("SELECT game_id FROM games"))
+    except (sqlite3.Error, OSError):
+        return frozenset()
+
+
 def fold_wal_in(db_path: Path) -> None:
     """Bring the games in a -wal file into the database, so that it can be moved alone.
 
