@@ -863,6 +863,17 @@ export default function (data) {
           }
 
           if (eventName === 'game_over') {
+            if (awaitingRttForMove) {
+              // The server answers a move that ends the game with game_over.
+              const rtt = Date.now() - lastSentAt;
+              wsMoveRtt.add(rtt);
+              if (rtt > MOVE_STALL_THRESHOLD_MS) {
+                wsMoveStalled.add(1);
+              }
+              wsMoveSuccess.add(1);
+              awaitingRttForMove = false;
+              pendingMoveId = null;
+            }
             handleGameOverMessage({ socket, payload });
             shouldRetireGame = true;
             if (!awaitingRttForMove) {
@@ -1181,9 +1192,6 @@ function handleGameStateMessage({
 
   if (isTerminal) {
     shouldRetireGame = true;
-    if (!awaitingRttForMove) {
-      socket.close();
-    }
     return {
       awaitingRttForMove,
       lastSentAt,
@@ -1268,10 +1276,10 @@ function handleGameStateMessage({
     }
   }
 
-  // Retire the game once we've reached the move cap.
+  // Retire the game once we've reached the move cap. The connection's interval
+  // closes it: closing here would count the move just confirmed as stalled.
   if (currentMoveCount >= GAME_MAX_MOVES && !awaitingRttForMove) {
     shouldRetireGame = true;
-    socket.close();
   }
 
   return {
