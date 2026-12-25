@@ -300,6 +300,64 @@ class TestQualityWeightedScalarValueLoss:
         assert result["final_train_loss"] == pytest.approx(0.0, abs=1e-5)
 
 
+class TestQualityWeightWithoutPolicyTarget:
+    """A sample without a policy target has nothing that could be rated as sharp: it counts normally."""
+
+    @staticmethod
+    def _run(tmp_path: Path, pol_targets: torch.Tensor, *, ranking_weight: float = 0.0):
+        """One step on a batch in which only the first value is wrong, by 1. Returns the loss and the statistics."""
+        rows = pol_targets.shape[0]
+        targets = torch.zeros(rows)
+        targets[0] = 1.0
+        loader = DataLoader(
+            TensorDataset(torch.zeros(rows, 4, 8, 8), torch.zeros(rows, 4), targets, pol_targets), batch_size=rows
+        )
+        quality_trainer = SimpleNamespace(
+            ranking_weight=ranking_weight,
+            ranking_margin=5.0,
+            quality_weight=0.5,
+            min_quality_weight=0.1,
+            quality_stats={},
+        )
+        config = TrainConfig(
+            board_type=BoardType.SQUARE8,
+            epochs_per_iter=1,
+            batch_size=rows,
+            value_weight=1.0,
+            policy_weight=0.0,
+            entropy_weight=0.0,
+        )
+        result, _, _ = _run_patched_train(
+            tmp_path,
+            config=config,
+            model=_TinyValuePolicyModel(constant_value=0.0),
+            pipeline=_make_mock_pipeline(train_loader=loader, val_loader=loader),
+            runtime=_make_mock_runtime(quality_trainer=quality_trainer),
+        )
+        return result["final_train_loss"], quality_trainer.quality_stats
+
+    def test_its_value_counts_once(self, tmp_path: Path) -> None:
+        pol_targets = torch.zeros(4, 8)
+        pol_targets[1, 0] = 1.0  # sharp
+        pol_targets[2, :2] = 0.5
+        pol_targets[3, :] = 1 / 8  # flat
+        loss, _ = self._run(tmp_path, pol_targets)
+        assert loss == pytest.approx(1 / 4)
+
+    def test_a_sharp_target_still_counts_more(self, tmp_path: Path) -> None:
+        pol_targets = torch.zeros(2, 8)
+        pol_targets[0, 0] = 1.0  # sharp: score 1
+        pol_targets[1, :] = 1 / 8  # flat: score 0, raised to 0.1
+        loss, _ = self._run(tmp_path, pol_targets)
+        assert loss == pytest.approx((0.5 * 1.0 / 0.55 + 0.5) / 2, rel=1e-4)
+
+    def test_it_is_not_ranked_against_the_others(self, tmp_path: Path) -> None:
+        pol_targets = torch.zeros(2, 8)
+        pol_targets[1, :] = 1 / 8
+        _, stats = self._run(tmp_path, pol_targets, ranking_weight=0.1)
+        assert stats["ranking_loss"] == 0.0
+
+
 # =============================================================================
 # 2. Streaming gradient accumulation len(generator) crash
 # =============================================================================

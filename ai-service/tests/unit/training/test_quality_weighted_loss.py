@@ -15,12 +15,85 @@ import torch
 
 from app.training.quality_weighted_loss import (
     compute_quality_weights,
+    policy_target_quality,
+    quality_sample_weights,
     quality_weighted_policy_loss,
     quality_weighted_value_loss,
     ranking_loss_from_quality,
     QualityWeightedTrainer,
     create_quality_weighted_sampler,
 )
+
+
+# ==============================================================================
+# policy_target_quality and quality_sample_weights tests
+# ==============================================================================
+
+
+def _old_scores_and_weights(targets, blend, min_weight):
+    """The formula the training loop used before samples without a policy target were left unrated."""
+    entropy = -(targets * (targets + 1e-8).log()).sum(dim=1)
+    scores = 1.0 / (1.0 + entropy)
+    scores = (scores - scores.min()) / (scores.max() - scores.min() + 1e-8)
+    weights = torch.clamp(scores, min=min_weight)
+    weights = weights / weights.mean()
+    return scores, blend * weights + (1.0 - blend) * torch.ones_like(weights)
+
+
+def _mixed_targets():
+    """Two samples without a policy target between a sharp, a middling and a flat one."""
+    return torch.tensor([
+        [0.0, 0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.7, 0.3, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0],
+        [0.25, 0.25, 0.25, 0.25],
+    ])
+
+
+class TestPolicyTargetWeights:
+    """Weights from how sharp the policy targets are."""
+
+    @pytest.mark.parametrize("blend", [0.25, 0.5, 1.0])
+    def test_nothing_changes_when_every_sample_has_a_target(self, blend):
+        """Exactly the old scores and weights, for sharp, flat and mixed batches."""
+        generator = torch.Generator().manual_seed(1225)
+        batches = [
+            torch.softmax(torch.randn(64, 50, generator=generator) * scale, dim=1) for scale in (0.1, 1.0, 5.0, 30.0)
+        ]
+        batches.append(torch.eye(8))
+        batches.append(torch.full((8, 4), 0.25))
+        batches.append(torch.tensor([[0.6, 0.4]]))
+        for targets in batches:
+            scores, weights = _old_scores_and_weights(targets, blend, 0.1)
+            quality, rated = policy_target_quality(targets)
+            assert rated.all()
+            assert torch.equal(quality, scores)
+            assert torch.equal(quality_sample_weights(quality, rated, blend=blend, min_weight=0.1), weights)
+
+    def test_the_old_formula_favoured_a_missing_target(self):
+        """Why the repair is needed: no sample had a higher weight than one without a target."""
+        _, weights = _old_scores_and_weights(_mixed_targets(), 0.5, 0.1)
+        assert weights[0] == weights.max()
+        assert weights[0] > 1.0
+
+    @pytest.mark.parametrize("blend", [0.25, 0.5, 1.0])
+    def test_a_missing_target_has_a_neutral_weight(self, blend):
+        """It counts 1, and the others keep the weights they would have without it in the batch."""
+        targets = _mixed_targets()
+        quality, rated = policy_target_quality(targets)
+        weights = quality_sample_weights(quality, rated, blend=blend, min_weight=0.1)
+        assert rated.tolist() == [False, True, True, False, True]
+        assert weights[~rated].tolist() == [1.0, 1.0]
+        assert torch.equal(weights[rated], _old_scores_and_weights(targets[rated], blend, 0.1)[1])
+        assert weights[rated].mean().item() == pytest.approx(1.0)
+        assert weights[1] > weights[2] > weights[4]
+
+    def test_no_target_in_the_whole_batch(self):
+        """Every sample counts the same."""
+        quality, rated = policy_target_quality(torch.zeros(4, 6))
+        assert not rated.any()
+        assert quality_sample_weights(quality, rated, blend=0.5, min_weight=0.1).tolist() == [1.0] * 4
 
 
 # ==============================================================================
