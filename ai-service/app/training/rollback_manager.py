@@ -32,6 +32,7 @@ import json
 import logging
 import math
 import os
+import sqlite3
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
@@ -354,7 +355,8 @@ class RollbackManager:
 
         Several receivers, also in several programs, can get the same event, and some only
         hours later. An automatic rollback is carried out only if the event is recent and
-        names exactly the version in production. One that a person asks for always is.
+        names exactly the version in production. One that a person asks for always is. One that
+        a person approves is carried out if the version it was proposed for is in production.
 
         Args:
             model_id: Model to rollback
@@ -362,17 +364,24 @@ class RollbackManager:
             reason: Reason for rollback
             triggered_by: What triggered the rollback (see TRIGGERED_BY_A_PERSON)
             detected_at: The event's own time (seconds since 1970), see event_details()
-            regressed_version: The version that the event is about
+            regressed_version: The version that the event or the approved proposal is about
 
         Returns:
             Result dict with success status and details. "skipped" is True if nothing was
-            done because the event must not lead to an automatic rollback.
+            done because the event or the approved proposal must not lead to a rollback.
         """
         with self._one_at_a_time():
             self._load_history()  # Another program may have rolled back in the meantime
             return self._rollback_model(
                 model_id, to_version, reason, triggered_by, detected_at, regressed_version
             )
+
+    def version_in_production(self, model_id: str) -> int | None:
+        """Return the version of the model that is in production, if any."""
+        from app.training.model_registry import ModelStage
+
+        production = self.registry.list_models(stage=ModelStage.PRODUCTION)
+        return next((m["version"] for m in production if m["model_id"] == model_id), None)
 
     def _rollback_model(
         self,
@@ -410,6 +419,16 @@ class RollbackManager:
         else:
             from_version = prod_model.version
             from_metrics = prod_model.metrics.to_dict() if prod_model.metrics else {}
+
+        if triggered_by == "auto_regression_approved" and regressed_version != from_version:
+            proposed_for = f"v{regressed_version}" if regressed_version else "an unknown version"
+            result["skipped"] = True
+            result["error"] = (
+                f"Nothing rolled back: the rollback of {model_id} was proposed for {proposed_for}, "
+                f"but v{from_version} is in production"
+            )
+            logger.warning(result["error"])
+            return result
 
         if triggered_by not in TRIGGERED_BY_A_PERSON:
             why_not = self._why_not(model_id, from_version, detected_at, regressed_version)
@@ -757,15 +776,31 @@ class AutoRollbackHandler:
         elif severity == RegressionSeverity.SEVERE:
             if self.require_approval_for_severe:
                 # Log pending rollback for manual approval
+                version = event_details(event.to_dict())["regressed_version"]
+                in_production, why_unknown = self._version_in_production(model_id)
+                named = version is not None
+                if not named:
+                    version = in_production
+                elif in_production not in (None, version):
+                    logger.warning(
+                        f"[AutoRollbackHandler] No rollback proposed for {model_id}: the regression "
+                        f"is about v{version}, but v{in_production} is in production"
+                    )
+                    return
+                about = f"v{version}" if named else f"no version named; in production: {version or why_unknown}"
                 logger.warning(
-                    f"[AutoRollbackHandler] SEVERE regression detected for {model_id}. "
-                    f"Manual approval required. Use pending_rollback({model_id!r}) to execute."
+                    f"[AutoRollbackHandler] SEVERE regression detected for {model_id} ({about}). "
+                    f"Manual approval required. Use approve_pending_rollback({model_id!r}) to execute."
                 )
-                self._pending_rollbacks[model_id] = {
-                    "event": event.to_dict(),
-                    "timestamp": event.timestamp,
-                    "reason": event.reason,
-                }
+                if version is not None or model_id not in self._pending_rollbacks:
+                    self._pending_rollbacks[model_id] = {
+                        "version": version,
+                        "version_named": named,
+                        "version_unknown_because": None if named else why_unknown,
+                        "event": event.to_dict(),
+                        "timestamp": event.timestamp,
+                        "reason": event.reason,
+                    }
             else:
                 # Auto-rollback SEVERE if approval not required
                 logger.warning(
@@ -1024,14 +1059,32 @@ class AutoRollbackHandler:
                 f"{model_id} {elo_delta:.1f} Elo, monitoring for regression"
             )
             # Track for potential rollback consideration
-            if model_id not in self._pending_rollbacks:
+            version, why_unknown = self._version_in_production(model_id)
+            waiting = self._pending_rollbacks.get(model_id)
+            if waiting is None or version not in (None, waiting.get("version")):
                 self._pending_rollbacks[model_id] = {
+                    "version": version,
+                    "version_named": False,  # It was in production when the drop was reported
+                    "version_unknown_because": why_unknown,
                     "severity": "elo_drop",
                     "reason": f"Significant Elo drop: {elo_delta:.1f}",
                     "elo_delta": elo_delta,
                     "detected_at": payload.get("timestamp", ""),
                     "auto_approved": False,  # Requires confirmation for Elo-based rollback
                 }
+
+    def _version_in_production(self, model_id: str) -> tuple[int | None, str | None]:
+        """Return the version in production, or None and the reason why it isn't known.
+
+        This runs within training, which must go on if the registry can't be read.
+        """
+        try:
+            version = self.rollback_manager.version_in_production(model_id)
+        except (OSError, ValueError, sqlite3.Error) as e:
+            why_unknown = f"the model registry can't be read ({e})"
+            logger.warning(f"[AutoRollbackHandler] Version of {model_id} unknown: {why_unknown}")
+            return None, why_unknown
+        return version, None if version is not None else "no version is in production"
 
     def _execute_rollback(self, model_id: str, reason: str, triggered_by: str, payload: Any) -> bool:
         """Execute a rollback via the RollbackManager."""
@@ -1117,6 +1170,9 @@ class AutoRollbackHandler:
     def approve_pending_rollback(self, model_id: str) -> dict[str, Any]:
         """Approve and execute a pending rollback.
 
+        If another version has gone into production since the proposal, nothing is rolled
+        back. The proposal is then dropped, because it can't be carried out any more.
+
         Args:
             model_id: Model ID to rollback
 
@@ -1133,10 +1189,15 @@ class AutoRollbackHandler:
             model_id=model_id,
             reason=f"Approved rollback: {reason}",
             triggered_by="auto_regression_approved",
+            regressed_version=pending.get("version"),
         )
 
-        if result.get("success"):
-            self._pending_rollbacks.pop(model_id, None)
+        if result.get("skipped") and pending.get("version_unknown_because"):
+            result["error"] += f". When it was proposed: {pending['version_unknown_because']}"
+
+        done = result.get("success") or result.get("skipped")
+        if done and self._pending_rollbacks.get(model_id) is pending:  # Not a newer proposal
+            del self._pending_rollbacks[model_id]
 
         return result
 

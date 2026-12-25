@@ -93,6 +93,9 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 
+CHECKSUM_PIECE_BYTES = 4 * 1024 * 1024
+
+
 def compute_array_checksum(arr: np.ndarray) -> str:
     """Compute SHA256 checksum for a numpy array.
 
@@ -139,6 +142,35 @@ def compute_npz_checksums(data: dict[str, np.ndarray]) -> dict[str, str]:
     return checksums
 
 
+def _npz_column_checksum(data: np.lib.npyio.NpzFile, name: str) -> str:
+    """The same as compute_array_checksum(data[name]), but numbers are read in pieces, as a column can be very large."""
+    with data.zip.open(f"{name}.npy") as stream:
+        version = np.lib.format.read_magic(stream)
+        if version in ((1, 0), (2, 0)):
+            read_header = (
+                np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0
+            )
+            shape, is_fortran, dtype = read_header(stream)
+            if not dtype.hasobject and not is_fortran:
+                hasher = hashlib.sha256(str(shape).encode())
+                hasher.update(str(dtype).encode())
+                while piece := stream.read(CHECKSUM_PIECE_BYTES):
+                    hasher.update(piece)
+                return hasher.hexdigest()
+    return compute_array_checksum(data[name])
+
+
+def _checksum_errors(computed: dict[str, str], expected: dict[str, str]) -> list[str]:
+    errors = [f"Missing array: {name}" for name in expected if name not in computed]
+    errors += [f"No checksum for {name}" for name in computed if name not in expected]
+    errors += [
+        f"Checksum mismatch for {name}: expected {expected[name][:16]}..., got {checksum[:16]}..."
+        for name, checksum in computed.items()
+        if name in expected and checksum != expected[name]
+    ]
+    return errors
+
+
 def verify_npz_checksums(
     npz_path: str | Path,
     expected_checksums: dict[str, str] | None = None,
@@ -147,51 +179,47 @@ def verify_npz_checksums(
 
     If expected_checksums is provided, compare against those.
     Otherwise, look for embedded checksums in the NPZ file itself.
+    An array without a checksum is an error too, unless the file has none at all.
 
     Args:
         npz_path: Path to NPZ file
         expected_checksums: Optional dict of array name -> expected checksum
 
     Returns:
-        Tuple of (all_valid, computed_checksums, errors)
+        Tuple of (all_valid, computed_checksums, errors). A file without any checksums
+        can't be checked: it is valid, and computed_checksums is empty.
     """
-    errors = []
-    computed = {}
-
+    computed: dict[str, str] = {}
     try:
-        with safe_load_npz(npz_path) as data:
-            # Look for embedded checksums if not provided
-            if expected_checksums is None and "data_checksums" in data:
-                checksums_arr = data["data_checksums"]
-                # Parse JSON from array
-                if isinstance(checksums_arr, np.ndarray):
-                    expected_checksums = json.loads(str(checksums_arr))
-                else:
-                    expected_checksums = {}
-
-            # Compute checksums for all arrays
+        # Pickle is needed for columns of Python objects, such as move targets. Training loads them the same way
+        with np.load(npz_path, allow_pickle=True) as data:
+            if expected_checksums is None and "data_checksums" in data.files:
+                expected_checksums = json.loads(str(data["data_checksums"]))
+            if expected_checksums is None:
+                return True, {}, []
             for name in data.files:
-                if name == "data_checksums":
-                    continue  # Skip the checksums array itself
-                arr = data[name]
-                if isinstance(arr, np.ndarray):
-                    computed[name] = compute_array_checksum(arr)
-
-            # Verify against expected
-            if expected_checksums:
-                for name, expected in expected_checksums.items():
-                    if name not in computed:
-                        errors.append(f"Missing array: {name}")
-                    elif computed[name] != expected:
-                        errors.append(
-                            f"Checksum mismatch for {name}: "
-                            f"expected {expected[:16]}..., got {computed[name][:16]}..."
-                        )
-
+                if name != "data_checksums":
+                    computed[name] = _npz_column_checksum(data, name)
+            errors = _checksum_errors(computed, expected_checksums)
     except Exception as e:  # noqa: BLE001
-        errors.append(f"Failed to load NPZ: {e}")
+        errors = [f"Failed to load NPZ: {e}"]
+    return not errors, computed, errors
 
-    return len(errors) == 0, computed, errors
+
+def take_checksums(columns: dict[str, Any], source: str | Path) -> bool:
+    """Remove the checksums of a loaded NPZ file, for programs that write its columns to another file.
+
+    They must fit, so that a damaged file isn't passed on as a right one.
+
+    Returns:
+        Whether there were any. The new file then needs its own: embed_checksums_in_save_kwargs
+    """
+    stored = columns.pop("data_checksums", None)
+    if stored is None:
+        return False
+    if errors := _checksum_errors(compute_npz_checksums(columns), json.loads(str(stored))):
+        raise ValueError(f"The checksums of {source} don't fit its data. It needs a new export: {'; '.join(errors)}")
+    return True
 
 
 def embed_checksums_in_save_kwargs(save_kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -1858,7 +1886,9 @@ Examples:
         if args.verify_checksums:
             checksum_ok, computed, errors = verify_npz_checksums(args.npz)
             checksums_valid = checksum_ok
-            if checksum_ok:
+            if checksum_ok and not computed:
+                print("Checksums present: No. The data can't be checked")
+            elif checksum_ok:
                 print(f"Checksums valid: True ({len(computed)} arrays verified)")
             else:
                 print("Checksums valid: False")
