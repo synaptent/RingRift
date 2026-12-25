@@ -9,7 +9,8 @@ in the compiled core (``native/turn_search.cpp``, ``Player``).
 the turn it chose for as long as the game follows it. Before a turn is played
 it is replayed through GameEngine; a difference switches the core off.
 
-Not connected to any difficulty level or to AIFactory.
+Not connected to AIFactory. The service lets it play the levels listed in
+``_WHOLE_TURN_TIERS`` (config/ladder_config.py). There are none now.
 """
 
 from __future__ import annotations
@@ -89,6 +90,11 @@ class TurnRaceAI(BaseAI):
         self.thoughts: list[dict] = []
 
     def select_move(self, game_state: GameState) -> Move | None:
+        move = self.covered_move(game_state)
+        return self._without_core(game_state) if move is None else move
+
+    def covered_move(self, game_state: GameState) -> Move | None:
+        """This player's own move, or None where its search does not cover the position."""
         moves = _moves_for(game_state)
         if not moves:
             return None
@@ -100,7 +106,7 @@ class TurnRaceAI(BaseAI):
             return self._planned(game_state, moves)
         except fts.Unsupported:
             self.plan = []
-            return self._without_core(game_state, moves)
+            return None
 
     def evaluate_position(self, game_state: GameState) -> float:
         """The static value for this player, in log-odds."""
@@ -179,9 +185,12 @@ class TurnRaceAI(BaseAI):
             raise fts.Unsupported
         return plan
 
-    def _without_core(self, state: GameState, moves: list[Move]) -> Move | None:
+    def _without_core(self, state: GameState) -> Move | None:
         from .heuristic_ai import HeuristicAI
 
+        moves = _moves_for(state)
+        if not moves:
+            return None
         self.thoughts.append({"fallback": True})
         _warn_once(self, state, "the whole-turn search does not cover this position or found no turn in time")
         return moves[0] if len(moves) == 1 else HeuristicAI(self.player_number, self.config).select_move(state)
