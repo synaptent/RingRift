@@ -21,6 +21,7 @@ from app.db.unified_recording import record_completed_game
 from app.game_engine import GameEngine
 from app.models import BoardType, GameStatus, Position, RingStack
 from app.training.initial_state import create_initial_state
+from app.utils.victory_type import derive_victory_type
 from scripts import measure_game_quality as script
 
 BOARDS = ["square8", "hex8"]
@@ -58,7 +59,8 @@ def _save(path, games, about=lambda moves: {"move_origins": ["search"] * len(mov
     database = GameReplayDB(str(path))
     for number, (first, moves, last) in enumerate(games):
         assert record_completed_game(
-            database, first, last, moves, metadata=about(moves), game_id=f"game-{number}", store_history_entries=False
+            database, first, last, moves, game_id=f"game-{number}", store_history_entries=False,
+            metadata={"termination_reason": derive_victory_type(last)[0], **about(moves)},
         )
     database.close()
     return path
