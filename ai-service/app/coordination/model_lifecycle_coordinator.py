@@ -758,7 +758,7 @@ class ModelLifecycleCoordinator:
                 f"Attempting rollback..."
             )
             try:
-                from app.training.rollback_manager import RollbackManager
+                from app.training.rollback_manager import RollbackManager, event_details
                 from app.training.model_registry import get_model_registry
 
                 registry = get_model_registry()
@@ -768,6 +768,7 @@ class ModelLifecycleCoordinator:
                     model_id=config_key or model_id,
                     reason=f"Model corruption detected: {corruption_type}",
                     triggered_by="model_corrupted_handler",
+                    **event_details(payload),
                 )
 
                 if result.get("success"):
@@ -775,7 +776,7 @@ class ModelLifecycleCoordinator:
                         f"[ModelLifecycleCoordinator] Rollback successful: "
                         f"v{result.get('from_version')} -> v{result.get('to_version')}"
                     )
-                else:
+                elif not result.get("skipped"):  # The reason is in the log already
                     logger.error(
                         f"[ModelLifecycleCoordinator] Rollback failed: {result.get('error')}"
                     )
@@ -909,7 +910,7 @@ class ModelLifecycleCoordinator:
                 f"Triggering automatic rollback..."
             )
             try:
-                from app.training.rollback_manager import RollbackManager
+                from app.training.rollback_manager import RollbackManager, event_details
                 from app.training.model_registry import get_model_registry
 
                 registry = get_model_registry()
@@ -920,6 +921,7 @@ class ModelLifecycleCoordinator:
                     reason=f"Severe regression detected: {regression_type}, "
                     f"Elo drop={elo_drop:.1f}, win_rate={win_rate:.1%}",
                     triggered_by="regression_detected_handler",
+                    **event_details(payload),
                 )
 
                 if result.get("success"):
@@ -945,7 +947,7 @@ class ModelLifecycleCoordinator:
                         logger.debug(
                             f"[ModelLifecycleCoordinator] Failed to emit rollback event: {emit_err}"
                         )
-                else:
+                elif not result.get("skipped"):  # The reason is in the log already
                     logger.error(
                         f"[ModelLifecycleCoordinator] Auto-rollback failed: {result.get('error')}"
                     )
