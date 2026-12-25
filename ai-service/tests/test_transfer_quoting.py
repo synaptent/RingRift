@@ -9,6 +9,7 @@ import errno
 import fcntl
 import hashlib
 import os
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -60,7 +61,6 @@ from scripts.lib.transfer import (
     scp_push,
     verify_transfer,
 )
-from tests.fixtures.replay_check import every_game_passes
 from tests.unit.coordination.test_sync_integrity_safety import _make_sender
 
 # Each command would create a file called "pwned" in the remote home folder
@@ -1729,29 +1729,21 @@ def test_resilient_transfer_ssh_fallbacks_fetch_below_home(remote_home, tmp_path
     assert target.read_bytes() == source.read_bytes()
 
 
-@pytest.fixture(autouse=True)
-def _every_game_passes(monkeypatch):
-    every_game_passes(monkeypatch)
-
-
 @pytest.fixture(scope="module")
 def sample_played_game():
-    """One real 20-move game so GameReplayDB, completeness check, and merge_pulled run without mocks."""
+    """A game played to its end, as only a whole game passes the replay check. So all of merge_pulled runs."""
     from app.game_engine import GameEngine
-    from app.models import BoardType
+    from app.models import BoardType, GameStatus
     from app.training.initial_state import create_initial_state
+    from app.training.search_policy import policy_moves
 
+    rng = random.Random(1)
     initial = state = create_initial_state(BoardType.HEX8, num_players=2)
-    moves, states = [], [initial]
-    for _ in range(20):
-        legal = GameEngine.get_valid_moves(state, state.current_player)
-        move = legal[0] if legal else GameEngine.synthesize_bookkeeping_move(
-            GameEngine.get_phase_requirement(state, state.current_player), state
-        )
-        moves.append(move)
-        state = GameEngine.apply_move(state, move)
-        states.append(state)
-    return moves, states
+    moves = []
+    while state.game_status == GameStatus.ACTIVE:
+        moves.append(rng.choice(policy_moves(state)))
+        state = GameEngine.apply_move(state, moves[-1])
+    return moves, (initial, state)
 
 
 def _write_replay_db(path: Path, sample_played_game, games: dict[str, str]) -> Path:
