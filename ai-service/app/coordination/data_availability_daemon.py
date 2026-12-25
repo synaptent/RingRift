@@ -44,6 +44,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.config.s3_switch import s3_enabled
 from app.coordination.contracts import CoordinatorStatus, HealthCheckResult
 from app.coordination.sync_policy import (
     is_evaluation_db_name,
@@ -397,7 +398,7 @@ class DataAvailabilityDaemon:
             sources.extend(p2p_sources)
 
         # Priority 2: S3 (reliable, moderate speed)
-        if self.config.s3_pull_enabled:
+        if self.config.s3_pull_enabled and s3_enabled():
             s3_source = await self._find_s3_source(req)
             if s3_source:
                 sources.append(s3_source)

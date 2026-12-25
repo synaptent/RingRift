@@ -22,7 +22,7 @@ from weakref import WeakValueDictionary
 
 from app.config.coordination_defaults import PeerDefaults, SQLiteDefaults
 from app.utils.file_names import is_pulled_copy
-from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database_in_thread
+from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database_in_thread, uses_reserved_name
 from scripts.p2p.db_helpers import p2p_db_connection
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 
@@ -391,10 +391,12 @@ class SyncPlanner(EventSubscriptionMixin):
                         continue
                     if is_pulled_copy(file_path, self.data_directory / "games"):
                         continue  # Its node has it already
+                    rel_path = str(file_path.relative_to(self.data_directory))
+                    if uses_reserved_name(rel_path):
+                        continue  # An unfinished copy, maybe left by a program that was killed. No node takes it
 
                     try:
                         stat = file_path.stat()
-                        rel_path = str(file_path.relative_to(self.data_directory))
 
                         # Parse board_type and num_players from filename/path
                         board_type, num_players = self._parse_board_config(rel_path)
@@ -1197,6 +1199,10 @@ class SyncPlanner(EventSubscriptionMixin):
                     dest_resolved = dest_path.resolve()
                     dest_resolved.relative_to(data_root)
                 except (AttributeError, ValueError):
+                    errors.append(f"invalid_path:{rel_path}")
+                    continue
+
+                if uses_reserved_name(rel_path):
                     errors.append(f"invalid_path:{rel_path}")
                     continue
 

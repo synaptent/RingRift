@@ -43,6 +43,7 @@ from app.config.cluster_config import (
     get_host_provider,
     load_cluster_config,
 )
+from app.config.s3_switch import s3_enabled
 from app.config.thresholds import DISK_SYNC_TARGET_PERCENT
 from app.coordination.contracts import CoordinatorStatus, HealthCheckResult
 from app.distributed.cluster_manifest import (
@@ -347,7 +348,7 @@ class SyncRouter:
         Phase 2 (Jan 2026): S3 as first-class sync target.
         """
         s3_cfg = self._sync_routing.get("s3", {})
-        if not s3_cfg:
+        if not s3_cfg or not s3_enabled():
             return S3SyncConfig(enabled=False)
 
         return S3SyncConfig(

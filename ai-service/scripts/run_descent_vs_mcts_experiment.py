@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.models import BoardType
+from app.training.checked_games import add_option, refuse_own_games
 from app.training.config import TrainConfig
 from app.training.env import get_theoretical_max_moves
 from app.training.generate_data import generate_dataset
@@ -47,6 +48,7 @@ def run_experiment(
     seed: int = 42,
     think_time: int = 500,
     max_moves: int | None = None,  # Auto-calculated if not specified
+    allow_unchecked_games: bool = False,
 ) -> dict:
     """
     Run the full Descent vs MCTS experiment.
@@ -54,6 +56,7 @@ def run_experiment(
     Returns:
         Dict with experiment results and file paths.
     """
+    refuse_own_games(allow_unchecked_games)
     # Auto-calculate max_moves if not specified
     if max_moves is None:
         board_str = board_type.value if isinstance(board_type, BoardType) else str(board_type)
@@ -160,6 +163,7 @@ def run_experiment(
         data_path=str(descent_data_path),
         output_path=str(descent_model_path),
         config=descent_config,
+        allow_unchecked_games=allow_unchecked_games,
     )
 
     descent_train_time = time.time() - t0
@@ -191,6 +195,7 @@ def run_experiment(
         data_path=str(mcts_data_path),
         output_path=str(mcts_model_path),
         config=mcts_config,
+        allow_unchecked_games=allow_unchecked_games,
     )
 
     mcts_train_time = time.time() - t0
@@ -325,6 +330,7 @@ def main():
         help="Output directory (default: experiments/descent_vs_mcts)",
     )
     parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
+    add_option(parser)
 
     args = parser.parse_args()
 
@@ -342,6 +348,7 @@ def main():
         num_players=args.num_players,
         output_dir=args.output_dir,
         seed=args.seed,
+        allow_unchecked_games=args.allow_unchecked_games,
     )
 
 

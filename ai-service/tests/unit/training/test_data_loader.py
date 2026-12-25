@@ -20,6 +20,7 @@ from app.training.data_loader import (
     FileHandle,
     PrefetchIterator,
     StreamingDataLoader,
+    get_game_count,
     get_sample_count,
 )
 
@@ -596,6 +597,51 @@ class TestGetSampleCount:
         """Should raise FileNotFoundError for nonexistent file."""
         with pytest.raises(FileNotFoundError):
             get_sample_count(str(tmp_path / "nonexistent.npz"))
+
+
+class TestGetGameCount:
+    """Games are counted by their names, never by files or samples."""
+
+    @staticmethod
+    def _file(path, game_ids, samples=None):
+        columns = {"values": np.zeros(len(game_ids) if samples is None else samples, dtype=np.float32)}
+        if game_ids is not None:
+            columns["game_ids"] = np.asarray(game_ids)
+        np.savez(path, **columns)
+        return str(path)
+
+    def test_a_game_in_two_files_counts_once(self, tmp_path):
+        first = self._file(tmp_path / "a.npz", ["g1", "g1", "g2", "g1"])
+        second = self._file(tmp_path / "b.npz", ["g2", "g3"])
+        assert get_game_count([first]) == 2
+        assert get_game_count([first, second]) == 3
+
+    def test_names_stored_as_objects(self, tmp_path):
+        path = self._file(tmp_path / "a.npz", np.array(["g1", "g2", "g2"], dtype=object))
+        assert get_game_count([path]) == 2
+
+    def test_hdf5(self, tmp_path):
+        h5py = pytest.importorskip("h5py")
+        path = tmp_path / "a.h5"
+        with h5py.File(path, "w") as f:
+            f.create_dataset("values", data=np.zeros(3))
+            f.create_dataset("game_ids", data=["g1", "g2", "g2"], dtype=h5py.string_dtype(encoding="utf-8"))
+        assert get_game_count([str(path)]) == 2
+
+    @pytest.mark.parametrize("game_ids, samples", [
+        (None, 3), (["g1", "", "g2"], 3), (np.array(["g1", None, "g2"], dtype=object), 3), (["g1", "g2"], 3),
+    ])
+    def test_unknown_if_one_file_does_not_name_the_game_of_each_sample(self, tmp_path, game_ids, samples):
+        named = self._file(tmp_path / "named.npz", ["g1", "g2"])
+        unnamed = self._file(tmp_path / "unnamed.npz", game_ids, samples)
+        assert get_game_count([named, unnamed]) is None
+
+    def test_a_file_that_cannot_be_counted_stops_nothing(self, tmp_path):
+        """The trainer opens a file with any name; get_sample_count refuses those without the usual endings."""
+        path = tmp_path / "training.data"
+        with path.open("wb") as f:
+            np.savez(f, values=np.zeros(2), game_ids=np.array(["g1", "g2"]))
+        assert get_game_count([str(path)]) is None
 
 
 class TestBatchSparseToSensePolicies:

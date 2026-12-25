@@ -85,6 +85,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
+from app.ai.feature_versions import refuse_weights_of_other_version
 from app.training.model_versioning import (
     ArchitectureMismatchError,
     LegacyCheckpointError,
@@ -810,6 +811,7 @@ def load_weights_only(
     else:
         raise ValueError(f"Cannot find model weights in checkpoint: {path}")
 
+    refuse_weights_of_other_version(model, state_dict)
     # Load with strict=False to allow partial loading
     result = model.load_state_dict(state_dict, strict=strict)
 

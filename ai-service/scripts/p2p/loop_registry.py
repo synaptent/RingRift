@@ -1008,6 +1008,7 @@ def _register_worker_pull(
             claim_work_from_leader=orchestrator._claim_work_from_leader,
             execute_work=orchestrator._execute_claimed_work,
             report_work_result=orchestrator._report_work_result,
+            renew_work=orchestrator._renew_work,
             get_allowed_work_types=_get_allowed_work_types_for_pull,
             pop_autonomous_work=_pop_autonomous_work_for_pull,
             get_work_discovery_manager=_get_work_discovery_manager_for_pull,

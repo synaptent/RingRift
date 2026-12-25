@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("p2p_orchestrator")
 
 # How long to watch a new job. Up to five are started one after the other in one
-# round of the worker's loop, which is cut off after 300 seconds.
+# round of the worker's loop.
 START_WATCH_SECONDS = 20.0
 
 

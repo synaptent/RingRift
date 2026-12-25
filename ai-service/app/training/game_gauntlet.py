@@ -1506,7 +1506,7 @@ class _StoredGame:
     close() removes what was, so that no game stays in the database with a move missing.
     """
 
-    def __init__(self, settings: Any | None, state: Any) -> None:
+    def __init__(self, settings: Any | None, state: Any, game_id: str | None = None) -> None:
         self._recorder = None
         self._failed = False
         if settings is None:
@@ -1516,7 +1516,7 @@ class _StoredGame:
         except ImportError:
             return
         if is_recording_enabled():
-            self._recorder = UnifiedGameRecorder(settings, state, game_id=str(uuid.uuid4()))
+            self._recorder = UnifiedGameRecorder(settings, state, game_id=game_id or str(uuid.uuid4()))
             self._store(self._recorder.__enter__)
 
     def add_move(self, *args: Any, **details: Any) -> None:
@@ -1534,7 +1534,7 @@ class _StoredGame:
             step(*args, **details)
         except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
             self._failed = True
-            logger.warning(f"[gauntlet] The result counts, but the game isn't stored: {type(e).__name__}: {e}")
+            logger.warning(f"The result counts, but the game isn't stored: {type(e).__name__}: {e}")
 
     def close(self) -> None:
         """Remove the game unless it was stored to its end."""
@@ -1545,7 +1545,7 @@ class _StoredGame:
             recorder.__exit__(None, None, None)
         except Exception as e:  # noqa: BLE001
             logger.warning(
-                f"[gauntlet] Unfinished game {recorder.game_id} is still in the database: {type(e).__name__}: {e}")
+                f"Unfinished game {recorder.game_id} is still in the database: {type(e).__name__}: {e}")
 
 
 def play_single_game(

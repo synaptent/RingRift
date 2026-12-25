@@ -171,6 +171,10 @@ Enable P2P agent mode (worker node behavior).
 
 Enable automatic P2P code updates from leader.
 
+`config/systemd/ringrift-p2p.service` and `deploy/vast/onstart.sh` ask it too: only while it is on do they fetch the
+newest code at every start. The Vast script then also discards changes made on that computer. The first clone doesn't
+need the setting.
+
 ### `RINGRIFT_EXTRACTED_LOOPS`
 
 | Property | Default   | Description |
@@ -520,7 +524,9 @@ Evaluation games have a setting of their own, the next one.
 Let training, evaluation and tournaments start by themselves. Each program says once in its log that this is
 off and how to switch it on. Self-play has its own setting (`RINGRIFT_SELFPLAY_AUTOSTART`). While this one is off:
 
-- the P2P program starts no training, CMA-ES tuning, validation or tournament by itself
+- the P2P program starts no training, CMA-ES tuning, validation or tournament by itself. While the setting is on, its
+  data loop trains only on files that name their board, one number of players and an input version it can train. The
+  log says why it leaves out a file
 - the queue filler adds self-play only, and no training, tournament or parameter sweep
 - the master loop, the AI service with `RINGRIFT_ORCHESTRATION=true` and a new cluster leader leave out the
   programs listed in `app/config/training_autostart.py`. Two of them train nothing themselves:
@@ -1121,6 +1127,8 @@ can cost money or delete a computer's disk. Each program says in its log when it
 | Program                                                        | What it leaves out while the setting is off |
 | -------------------------------------------------------------- | ------------------------------------------- |
 | Availability provisioner                                       | Everything: it rents no computer            |
+| Idle shutdown (`unified_idle_shutdown_daemon.py`)              | Everything, except a dry run                |
+| Unified scheduler, when it cancels a job on a Vast computer    | Stopping the computer if that fails         |
 | Recovery engine                                                | Rebooting and replacing a computer          |
 | Recovery orchestrator, also in the unified node health service | Rebooting and replacing a computer          |
 | `vast_autoscaler.py --auto`                                    | Everything: it rents and ends no computer   |

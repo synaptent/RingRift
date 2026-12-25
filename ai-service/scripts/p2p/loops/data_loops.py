@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Coroutine
 
 from app.config.training_autostart import may_autostart_training
+from scripts.p2p.training_file import TrainingFileKind, read_training_file_kind
 
 from .base import BaseLoop
 
@@ -409,7 +410,7 @@ class DataManagementLoop(BaseLoop):
         # Leader operations
         check_db_integrity: Callable[[Path], Coroutine[Any, Any, dict[str, int]]] | None = None,
         trigger_export: Callable[[Path, Path, str], Coroutine[Any, Any, bool]] | None = None,  # db, output, board_type
-        start_training: Callable[[Path], Coroutine[Any, Any, None]] | None = None,  # npz_path
+        start_training: Callable[[Path, TrainingFileKind], Coroutine[Any, Any, None]] | None = None,  # npz_path, kind
         request_peer_data: Callable[[], Coroutine[Any, Any, None]] | None = None,
         # Directory providers
         get_data_dir: Callable[[], Path] | None = None,
@@ -471,6 +472,8 @@ class DataManagementLoop(BaseLoop):
         # Track state
         self._active_exports: dict[str, float] = {}  # path -> start_time
         self._db_integrity_counter = 0
+        # What each training file names, for the state of the file (time, size) that was read
+        self._file_kinds: dict[Path, tuple[tuple[int, int], TrainingFileKind | None]] = {}
 
         # Statistics (renamed from _stats to avoid conflict with BaseLoop._stats)
         self._data_stats = {
@@ -653,29 +656,58 @@ class DataManagementLoop(BaseLoop):
             return
 
         # Calculate total training data
-        total_mb = 0.0
-        largest_npz: Path | None = None
-        largest_size = 0
-
+        found: list[tuple[int, int, Path]] = []
         for npz_file in training_dir.glob("*.npz"):
             try:
-                size = npz_file.stat().st_size
-                total_mb += size / (1024 * 1024)
-                if size > largest_size:
-                    largest_size = size
-                    largest_npz = npz_file
+                state = npz_file.stat()
             except OSError:
                 continue
+            found.append((state.st_size, state.st_mtime_ns, npz_file))
+        total_mb = sum(size for size, _, _ in found) / (1024 * 1024)
+        threshold_mb = self.config.auto_training_threshold_mb
 
         logger.debug(f"[{self.name}] Training data: {total_mb:.1f}MB")
 
-        if total_mb >= self.config.auto_training_threshold_mb and largest_npz:
-            logger.info(f"[{self.name}] Auto-triggering training ({total_mb:.1f}MB available)")
-            try:
-                await self._start_training(largest_npz)
-                self._data_stats["training_triggered"] += 1
-            except Exception as e:
-                logger.debug(f"[{self.name}] Training trigger error: {e}")
+        if not found or total_mb < threshold_mb:
+            return
+
+        # A file trains only a network for the board, players and input that it names
+        by_kind: dict[TrainingFileKind, list[tuple[int, Path]]] = {}
+        for size, changed, npz_file in found:
+            kind = await self._training_file_kind(npz_file, (changed, size))
+            if kind is not None:
+                by_kind.setdefault(kind, []).append((size, npz_file))
+        self._file_kinds = {path: self._file_kinds[path] for _, _, path in found}
+
+        kind, files = max(by_kind.items(), key=lambda item: sum(size for size, _ in item[1]), default=(None, []))
+        kind_mb = sum(size for size, _ in files) / (1024 * 1024)
+        if kind is None or kind_mb < threshold_mb:
+            most = f"the most is {kind_mb:.1f}MB for {kind}" if kind else "no file can be used"
+            logger.info(f"[{self.name}] No training started: {threshold_mb:.0f}MB of one kind are needed, and {most}")
+            return
+
+        largest_npz = max(files)[1]
+        logger.info(
+            f"[{self.name}] Auto-triggering training of {kind} with {largest_npz.name} ({kind_mb:.1f}MB available)"
+        )
+        try:
+            await self._start_training(largest_npz, kind)
+            self._data_stats["training_triggered"] += 1
+        except Exception as e:
+            logger.debug(f"[{self.name}] Training trigger error: {e}")
+
+    async def _training_file_kind(self, npz_file: Path, state: tuple[int, int]) -> TrainingFileKind | None:
+        """What the file can train, or None. It is read, and a refusal logged, once per state of the file."""
+        known = self._file_kinds.get(npz_file)
+        if known is not None and known[0] == state:
+            return known[1]
+        kind = None
+        try:
+            kind = await asyncio.to_thread(read_training_file_kind, npz_file)
+        except ValueError as e:
+            logger.warning(f"[{self.name}] {npz_file.name} is not used for training: {e}")
+        self._file_kinds[npz_file] = (state, kind)
+        return kind
 
     @staticmethod
     def _infer_board_type(filename: str) -> str:

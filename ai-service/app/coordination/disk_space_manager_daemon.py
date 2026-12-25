@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.config.thresholds import DISK_CRITICAL_PERCENT, DISK_PRODUCTION_HALT_PERCENT
 from app.coordination.canonical_schema import find_game_not_in_canonical, import_version
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
@@ -1180,11 +1181,16 @@ class DiskSpaceManagerDaemon(HandlerBase):
         Files are deleted oldest-first to maximize space recovery.
 
         Only runs on non-coordinator nodes since coordinators are the source of
-        truth for data and need to keep local copies.
+        truth for data and need to keep local copies. While RINGRIFT_S3_ENABLED is off,
+        nobody knows what is in S3, so nothing is deleted.
 
         Returns:
             Number of bytes freed.
         """
+        if not s3_enabled():
+            logger.info(f"[{self.name}] No file is deleted for being in S3, as {S3_SWITCH} is off")
+            return 0
+
         try:
             from app.config.env import env
             if env.is_coordinator:
@@ -1269,8 +1275,11 @@ class DiskSpaceManagerDaemon(HandlerBase):
             file_path: Local file path to verify in S3.
 
         Returns:
-            True if the object exists in S3, False otherwise.
+            True if the object exists in S3, False otherwise, and while S3 may not be asked.
         """
+        if not s3_enabled():
+            return False
+
         bucket = "ringrift-models-20251214"
         path = Path(file_path)
         file_name = path.name

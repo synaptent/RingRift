@@ -49,9 +49,11 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from app.utils.remote_database import SIDE_FILES, DatabaseReplacementRefusedError, replace_database_in_thread
+from app.coordination.sync_integrity import compute_file_checksum
+from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database_in_thread, uses_reserved_name
 from scripts.p2p.handlers.base import BaseP2PHandler
 from scripts.p2p.handlers.timeout_decorator import handler_timeout, HANDLER_TIMEOUT_DELIVERY
+from app.config.s3_switch import s3_enabled
 
 if TYPE_CHECKING:
     from scripts.p2p.models import DataManifest, SyncJob, SyncPlan
@@ -80,6 +82,14 @@ def _is_in_storage(path: Path, data_dir: Path) -> bool:
     """Whether a path leads into the data folder or a storage drive, links included."""
     real = path.resolve()
     return any(real.is_relative_to(folder.resolve()) for folder in (data_dir, *OWC_MOUNT_PATHS))
+
+
+def _is_complete(path: Path, size: int, checksum: str) -> bool:
+    """Whether a file is here with exactly this content."""
+    try:
+        return path.stat().st_size == size and compute_file_checksum(path) == checksum
+    except OSError:
+        return False
 
 
 class SyncHandlersMixin(BaseP2PHandler):
@@ -255,7 +265,7 @@ class SyncHandlersMixin(BaseP2PHandler):
             # Determine storage tier
             storage_tier = "local"
             owc_path: Path | None = None
-            S3_BUCKET = os.environ.get("RINGRIFT_S3_BUCKET", "")
+            S3_BUCKET = os.environ.get("RINGRIFT_S3_BUCKET", "") if s3_enabled() else ""
             S3_PREFIX = os.environ.get("RINGRIFT_S3_PREFIX", "sync-archive")
 
             if local_disk_usage >= CRITICAL_DISK_THRESHOLD:
@@ -319,10 +329,7 @@ class SyncHandlersMixin(BaseP2PHandler):
             # The name as it will be stored, without a "/" at its end
             stored_name = Path(rel_path).name
             is_database = stored_name.endswith(".db")
-            # A side file would be applied to whatever database is here. Some disks ignore upper and lower
-            # case, so x.DB may be x.db there, but wouldn't be compared as a database
-            endings = tuple(f".db{suffix}" for suffix in ("", *SIDE_FILES))
-            if ".." in Path(rel_path).parts or (stored_name.lower().endswith(endings) and not is_database):
+            if ".." in Path(rel_path).parts or uses_reserved_name(rel_path):
                 return self.error_response("This file can't be stored here", status=400)
 
             # Resolve to actual storage path based on tier
@@ -423,6 +430,11 @@ class SyncHandlersMixin(BaseP2PHandler):
                         f"({file_size} bytes, checksum verified, tier={storage_tier})"
                     )
 
+            elif pull_required and storage_tier != "s3" and await asyncio.to_thread(
+                _is_complete, local_path, file_size, expected_checksum
+            ):
+                checksum_verified = True  # It came another way
+
             elif pull_required:
                 # Large file - queue rsync pull from source node
                 logger.info(
@@ -444,6 +456,13 @@ class SyncHandlersMixin(BaseP2PHandler):
                     "No content and pull_required not set",
                     status=400
                 )
+
+            if not checksum_verified:  # We don't have the file, so there is no receipt
+                return self.json_response({
+                    "status": "queued",
+                    "checksum_verified": False,
+                    "node_id": self.node_id,
+                })
 
             # Register in manifest if available
             try:

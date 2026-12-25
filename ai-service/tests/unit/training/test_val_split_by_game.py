@@ -21,6 +21,7 @@ import torch
 
 from app.models import BoardType
 from app.training.data_pipeline import prepare_training_data_pipeline
+from app.training.replay_filter import REPLAY_FILTER_VERSION
 
 GAME_SLOT = 19  # globals column used to tag each row with its game number
 
@@ -51,6 +52,7 @@ def _write_npz(path, n_games: int = 40, seed: int = 0) -> np.ndarray:
         move_numbers=np.concatenate([np.arange(k) for k in lengths]).astype(np.int32),
         feature_version=np.array(2),
         history_length=np.array(3),
+        replay_filter_version=np.array(REPLAY_FILTER_VERSION),
     )
     return lengths
 
@@ -132,6 +134,13 @@ def test_validation_holds_out_whole_games(tmp_path, use_streaming):
     assert set(train_games).isdisjoint(set(val_games)), "a game appears in both train and validation"
     # every row is used exactly once across the two sides
     assert len(train_games) + len(val_games) == ctx.train_size + ctx.val_size
+
+
+@pytest.mark.parametrize("use_streaming", [False, True])
+def test_the_number_of_games_is_not_the_number_of_files(tmp_path, use_streaming):
+    path = tmp_path / "sq8.npz"
+    _write_npz(path, n_games=40)
+    assert _pipeline(path, use_streaming=use_streaming, config=_config()).num_games == 40
 
 
 @pytest.mark.parametrize("use_streaming", [False, True])

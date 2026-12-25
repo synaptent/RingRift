@@ -14,6 +14,7 @@ Endpoints:
     GET /work/status - Get work queue status (pending/running counts)
     GET /work/pending - List pending work items with priorities
     POST /work/claim - Claim next available work item for this node
+    POST /work/renew - A worker starts, or still has, work that it claimed
     POST /work/complete - Mark claimed work as completed
     POST /work/fail - Mark claimed work as failed (may retry)
     POST /work/add - Add new work item to queue (leader only)
@@ -1500,6 +1501,41 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
             return self.error_response(str(e), status=500)
 
     @handler_timeout(HANDLER_TIMEOUT_TOURNAMENT)
+    async def handle_work_renew(self, request: web.Request) -> web.Response:
+        """Note that a worker starts, or still has, a job that it claimed.
+
+        POST body: {"work_id": "...", "node_id": "...", "started": true}
+        The status in the answer is what WorkQueue.renew_work() returns.
+        """
+        try:
+            data = await self.parse_json_body(request)
+            if data is None:
+                return self.bad_request("Invalid JSON body")
+
+            if not self.is_leader:
+                response = await self._forward_to_leader("/work/renew", data)
+                return response if response is not None else self._not_leader_response()
+
+            wq = get_work_queue()
+            if wq is None:
+                return self._work_queue_unavailable()
+
+            work_id, node_id = data.get("work_id", ""), data.get("node_id", "")
+            if not work_id or not node_id:
+                return self.bad_request("work_id and node_id required")
+
+            import asyncio as _asyncio
+
+            status = await _asyncio.get_event_loop().run_in_executor(
+                self._resolve_work_queue_executor(wq),
+                wq.renew_work, work_id, node_id, bool(data.get("started", True)),
+            )
+            return self.json_response({"status": status, "work_id": work_id})
+        except Exception as e:
+            logger.error(f"Error renewing work: {e}")
+            return self.error_response(str(e), status=500)
+
+    @handler_timeout(HANDLER_TIMEOUT_TOURNAMENT)
     async def handle_work_complete(self, request: web.Request) -> web.Response:
         """Mark work as completed successfully.
 
@@ -1543,7 +1579,8 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                     work_item = wq.items.get(work_id)
                     work_type = work_item.work_type if work_item else None
                     config = dict(work_item.config) if work_item else {}
-                    assigned_to = work_item.claimed_by if work_item else ""
+                    # The node that has the result, also if the job was handed on since
+                    assigned_to = result.get("node_id") or (work_item.claimed_by if work_item else "")
                 # Complete under same thread (lock released, but no race
                 # since complete_work re-acquires lock internally)
                 success = wq.complete_work(work_id, result)
@@ -1770,7 +1807,7 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                     work_type = work_item.work_type.value if work_item and work_item.work_type else "unknown"
                     config = dict(work_item.config) if work_item else {}
                     _node_id = work_item.claimed_by if work_item else ""
-                success = wq.fail_work(work_id, error)
+                success = wq.fail_work(work_id, error, data.get("node_id", ""))
                 return work_type, config, _node_id, success
 
             # Mar 4, 2026: Use dedicated executor to avoid shared pool saturation

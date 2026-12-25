@@ -289,7 +289,8 @@ class UnifiedHealthRecoveryMixin:
 
         for item in running_items:
             expected_timeout = item.timeout_seconds
-            actual_runtime = current_time - item.started_at if item.started_at else 0
+            # Since the start, or since the worker last renewed its claim
+            actual_runtime = current_time - max(item.started_at, item.claimed_at) if item.started_at else 0
 
             if actual_runtime > expected_timeout * multiplier:
                 stuck_jobs.append((item, expected_timeout))

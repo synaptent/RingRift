@@ -41,6 +41,7 @@ from app.config.cluster_config import (
     ClusterNode,
 )
 from app.config.coordination_defaults import build_ssh_options
+from app.config.s3_switch import s3_enabled
 from app.coordination.backup_databases import DatabaseBackups
 from app.coordination.handler_base import HandlerBase
 from app.coordination.protocols import HealthCheckResult, CoordinatorStatus
@@ -391,8 +392,8 @@ class ExternalDriveSyncDaemon(HandlerBase):
 
     async def _sync_npz_from_s3(self) -> None:
         """Sync consolidated NPZ training data from S3."""
-        if not self._has_aws_credentials():
-            logger.debug("[ExternalDriveSync] Skipping S3 NPZ sync - no AWS credentials")
+        if not (s3_enabled() and self._has_aws_credentials()):
+            logger.debug("[ExternalDriveSync] Skipping S3 NPZ sync - RINGRIFT_S3_ENABLED is off, or no AWS credentials")
             return
 
         logger.info("[ExternalDriveSync] Starting NPZ sync from S3")
@@ -433,8 +434,8 @@ class ExternalDriveSyncDaemon(HandlerBase):
 
     async def _sync_models_from_s3(self) -> None:
         """Sync canonical models from S3."""
-        if not self._has_aws_credentials():
-            logger.debug("[ExternalDriveSync] Skipping S3 models sync - no AWS credentials")
+        if not (s3_enabled() and self._has_aws_credentials()):
+            logger.debug("[ExternalDriveSync] Skipping S3 models sync - RINGRIFT_S3_ENABLED is off, or no AWS credentials")
             return
 
         logger.info("[ExternalDriveSync] Starting models sync from S3")

@@ -31,7 +31,6 @@ class TrainingRunSupport:
     training_start_time: float = 0.0
     final_checkpoint_path: str | None = None
     total_samples: int = 0
-    num_data_files: int = 0
     config_label: str = ""
     loss_monitor: Any | None = None
     training_breaker: Any | None = None
@@ -209,7 +208,6 @@ def initialize_training_run_support(
         training_start_time=time_module.time(),
         final_checkpoint_path=None,
         total_samples=0,
-        num_data_files=0,
         config_label=config_label,
         loss_monitor=loss_monitor,
         training_breaker=ft_components.training_breaker,

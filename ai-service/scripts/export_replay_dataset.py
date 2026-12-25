@@ -234,6 +234,7 @@ def _open_db_with_retry(
     raise last_error
 
 from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.db import GameReplayDB
 from app.models import AIConfig, BoardState, BoardType, GameState, Move, Position
 from app.training.canonical_sources import enforce_canonical_sources
@@ -997,7 +998,7 @@ def export_replay_dataset_multi(
             keys_in_file = set(json.loads(previous["game_keys"].item()))
         if not kept_out.isdisjoint(keys_in_file):
             raise ValueError("Append would retain games now excluded from training")
-    keys_used: list[str] = []
+    keys_used: dict[str, str] = {}  # The key of each game to its id
     games_processed = 0
     games_skipped = 0
     games_skipped_recovery = 0
@@ -1751,7 +1752,7 @@ def export_replay_dataset_multi(
 
             samples_added = len(features_list) - samples_before
             if samples_added > 0:
-                keys_used.append(key)
+                keys_used[key] = str(game_id)
                 db_games += 1
                 db_samples += samples_added
 
@@ -1988,7 +1989,7 @@ def export_replay_dataset_multi(
         "sample_count": len(features_arr),
     })
     save_kwargs.update(filter_marks(games_left_out, copies_left_out))
-    save_kwargs["game_keys"] = np.asarray(json.dumps(sorted(keys_used)))
+    save_kwargs["game_keys"] = np.asarray(json.dumps(keys_used, sort_keys=True))
     if policy_targets != POLICY_TARGETS_ALL:
         # Not "policy_targets": other programs expect the moves themselves in a column of that name
         save_kwargs["policy_target_rule"] = np.asarray(policy_targets)
@@ -2211,6 +2212,10 @@ def _fetch_remote_databases(
     Returns:
         List of paths to fetched database files
     """
+    if include_s3 and not s3_enabled():
+        print(f"[REMOTE] Not fetching from S3, as {S3_SWITCH} is off")
+        include_s3 = False
+
     if not (include_remote or include_s3 or include_owc):
         return []
 
@@ -2772,6 +2777,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> int:
     args = _parse_args(argv)
+    from app.coordination.event_router import send_only
+
+    send_only()  # The cluster manifest listens for new games, which is for the master loop
 
     # Automation, cluster topology and environment variables cannot promote data.
     from app.training.training_exclusions import check_export_path

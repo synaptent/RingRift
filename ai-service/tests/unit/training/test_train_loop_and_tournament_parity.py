@@ -277,7 +277,7 @@ class TestTrainLoopParity:
             mock_t.run.return_value = {"A": 40, "B": 10, "Draw": 0}
             mock_t_cls.return_value = mock_t
 
-            run_training_loop(config=cfg, use_optimized_pipeline=False)
+            run_training_loop(config=cfg, use_optimized_pipeline=False, allow_unchecked_games=True)
 
         assert mock_gpu.call_args.kwargs["num_players"] == 4
         assert mock_gpu.call_args.kwargs["board_type"] == BoardType.HEX8
@@ -313,7 +313,7 @@ class TestTrainLoopParity:
             mock_t.run.return_value = {"A": 10, "B": 40, "Draw": 0}
             mock_t_cls.return_value = mock_t
 
-            run_training_loop(config=cfg, use_optimized_pipeline=False)
+            run_training_loop(config=cfg, use_optimized_pipeline=False, allow_unchecked_games=True)
 
         seeds = [call.kwargs["seed"] for call in mock_cpu.call_args_list]
         assert seeds == [100, 101]
@@ -351,7 +351,7 @@ class TestTrainLoopParity:
             patch("app.training.train_loop.generate_dataset_gpu_parallel") as mock_gpu,
             patch("app.training.train_loop.Tournament") as mock_t_cls,
         ):
-            run_training_loop(config=cfg, use_optimized_pipeline=True)
+            run_training_loop(config=cfg, use_optimized_pipeline=True, allow_unchecked_games=True)
 
         # Must NOT run Tournament against nonexistent best_model_file; promotes directly!
         mock_t_cls.assert_not_called()
@@ -397,7 +397,7 @@ class TestTrainLoopParity:
             mock_t.run.return_value = {"A": 40, "B": 10, "Draw": 0}
             mock_t_cls.return_value = mock_t
 
-            run_training_loop(config=cfg, use_optimized_pipeline=True)
+            run_training_loop(config=cfg, use_optimized_pipeline=True, allow_unchecked_games=True)
 
         assert mock_gpu.call_args.kwargs["num_games"] >= 1
         assert mock_t_cls.call_args.kwargs["board_type"] == BoardType.HEXAGONAL
@@ -443,7 +443,7 @@ class TestTrainLoopParity:
             mock_t.run.return_value = {"A": 45, "B": 5, "Draw": 0}
             mock_t_cls.return_value = mock_t
 
-            run_training_loop(config=cfg, use_optimized_pipeline=True)
+            run_training_loop(config=cfg, use_optimized_pipeline=True, allow_unchecked_games=True)
 
         assert best_file.read_bytes() == b"same-file-bytes"
         assert model_file.read_bytes() == b"same-file-bytes"

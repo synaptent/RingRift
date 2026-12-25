@@ -177,6 +177,19 @@ class WorkQueueBackend(ABC):
         """
         ...
 
+    def renew_item(self, work_id: str, node_id: str, renewed_at: float) -> BackendResult:
+        """Note that a node still has an item that it claimed.
+
+        Args:
+            work_id: Work item to renew
+            node_id: Node that claimed it
+            renewed_at: Time that replaces the time of the claim
+
+        Returns:
+            BackendResult, without success if the node doesn't have the item
+        """
+        return BackendResult(success=False, error="Backend can't renew claims")
+
     @abstractmethod
     def complete_item(
         self,
@@ -347,7 +360,8 @@ class SQLiteBackend(WorkQueueBackend):
                 cursor.execute(
                     """
                     UPDATE work_items
-                    SET status = 'claimed', claimed_by = ?, claimed_at = ?, attempts = attempts + 1
+                    SET status = 'claimed', claimed_by = ?, claimed_at = ?, started_at = 0.0,
+                        attempts = attempts + 1
                     WHERE work_id = ? AND status = 'pending'
                     """,
                     (node_id, claimed_at, work_id),
@@ -400,7 +414,8 @@ class SQLiteBackend(WorkQueueBackend):
                     cursor.execute(
                         """
                         UPDATE work_items
-                        SET status = 'claimed', claimed_by = ?, claimed_at = ?, attempts = attempts + 1
+                        SET status = 'claimed', claimed_by = ?, claimed_at = ?, started_at = 0.0,
+                            attempts = attempts + 1
                         WHERE work_id = ? AND status = 'pending'
                         """,
                         (node_id, claimed_at, work_id),
@@ -466,6 +481,29 @@ class SQLiteBackend(WorkQueueBackend):
             logger.error(f"[SQLiteBackend] Failed to start {work_id}: {e}")
             return BackendResult(success=False, error=str(e))
 
+    def renew_item(self, work_id: str, node_id: str, renewed_at: float) -> BackendResult:
+        if self._readonly_mode:
+            return BackendResult(success=False, error="Backend is readonly")
+
+        try:
+            conn = self._get_connection()
+            try:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    UPDATE work_items SET claimed_at = ?
+                    WHERE work_id = ? AND claimed_by = ? AND status IN ('claimed', 'running')
+                    """,
+                    (renewed_at, work_id, node_id),
+                )
+                conn.commit()
+                return BackendResult(success=cursor.rowcount > 0)
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            logger.error(f"[SQLiteBackend] Failed to renew {work_id}: {e}")
+            return BackendResult(success=False, error=str(e))
+
     def complete_item(
         self,
         work_id: str,
@@ -484,7 +522,11 @@ class SQLiteBackend(WorkQueueBackend):
                     """
                     UPDATE work_items
                     SET status = 'completed', completed_at = ?, result = ?
-                    WHERE work_id = ? AND status IN ('claimed', 'running')
+                    WHERE work_id = ? AND (
+                        status IN ('claimed', 'running')
+                        -- Taken back from the worker that has now finished it
+                        OR (status = 'pending' AND attempts > 0)
+                    )
                     """,
                     (completed_at, json.dumps(result or {}), work_id),
                 )
@@ -516,7 +558,7 @@ class SQLiteBackend(WorkQueueBackend):
                         """
                         UPDATE work_items
                         SET status = 'failed', completed_at = ?, error = ?
-                        WHERE work_id = ?
+                        WHERE work_id = ? AND status IN ('claimed', 'running')
                         """,
                         (completed_at, error, work_id),
                     )
@@ -526,7 +568,7 @@ class SQLiteBackend(WorkQueueBackend):
                         """
                         UPDATE work_items
                         SET status = 'pending', claimed_by = '', claimed_at = 0.0, error = ?
-                        WHERE work_id = ?
+                        WHERE work_id = ? AND status IN ('claimed', 'running')
                         """,
                         (error, work_id),
                     )
@@ -773,6 +815,15 @@ class RaftBackend(WorkQueueBackend):
             return self._sqlite_backend.start_item(work_id, started_at)
 
         return self._with_fallback(raft_op, sqlite_op, f"start_item({work_id})")
+
+    def renew_item(self, work_id: str, node_id: str, renewed_at: float) -> BackendResult:
+        def raft_op(_raft_wq: Any) -> BackendResult:
+            return BackendResult(success=False, error="Raft can't renew claims")
+
+        def sqlite_op() -> BackendResult:
+            return self._sqlite_backend.renew_item(work_id, node_id, renewed_at)
+
+        return self._with_fallback(raft_op, sqlite_op, f"renew_item({work_id})")
 
     def complete_item(
         self,

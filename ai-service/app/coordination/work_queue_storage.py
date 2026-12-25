@@ -1147,7 +1147,8 @@ class WorkQueueStorageMixin:
                 if item.status in (WorkStatus.CLAIMED, WorkStatus.RUNNING):
                     d = item.to_dict()
                     # Add extra fields for reaper
-                    d["started_at"] = item.started_at or item.claimed_at
+                    # A worker's renewal counts as a new start: it is alive
+                    d["started_at"] = max(item.started_at, item.claimed_at)
                     d["pid"] = item.config.get("pid")  # If tracked
                     running.append(d)
             return running

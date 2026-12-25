@@ -21,6 +21,10 @@ Usage:
 
     # Use specific databases
     python scripts/train_all_nnue_models.py --db data/games/lambda_h100_selfplay.db
+
+Only games that pass the replay check are used. Those that canonical doesn't have as checked
+are checked first, which takes from 1 minute (square8, 2 players) to about half an hour
+(hexagonal) per 1,000 games.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ if PROJECT_ROOT not in sys.path:
 
 # Canonical DB gating
 from app.training.canonical_sources import enforce_canonical_sources
+from app.training.checked_games import OPTION, add_option
 
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
@@ -184,6 +189,8 @@ def train_nnue(
     allow_noncanonical: bool = False,
     allow_pending_gate: bool = False,
     registry: str | None = None,
+    allow_unchecked_games: bool = False,
+    games: int = 0,
 ) -> bool:
     """Train NNUE model for a specific configuration.
 
@@ -218,10 +225,13 @@ def train_nnue(
         cmd.append("--allow-noncanonical")
     if allow_pending_gate:
         cmd.append("--allow-pending-gate")
+    if allow_unchecked_games:
+        cmd.append(OPTION)
     if registry:
         cmd.extend(["--registry", registry])
 
     logger.info(f"  Command: {' '.join(cmd[:5])}...")
+    hours = 1 + 2 * games / 3600  # The replay check takes up to 2 seconds for a game
 
     try:
         result = subprocess.run(
@@ -229,7 +239,7 @@ def train_nnue(
             cwd=PROJECT_ROOT,
             capture_output=True,
             text=True,
-            timeout=3600,  # 1 hour timeout
+            timeout=hours * 3600,
         )
 
         if result.returncode == 0:
@@ -240,7 +250,7 @@ def train_nnue(
             return False
 
     except subprocess.TimeoutExpired:
-        logger.error("  Training timed out after 1 hour")
+        logger.error(f"  Training timed out after {hours:.1f} hours")
         return False
     except Exception as e:
         logger.error(f"  Training error: {e}")
@@ -283,6 +293,7 @@ def main(args: list[str] | None = None) -> int:
         action="store_true",
         help="Allow training from non-canonical DBs for legacy/experimental runs.",
     )
+    add_option(parser)
     parser.add_argument(
         "--allow-pending-gate",
         action="store_true",
@@ -387,6 +398,8 @@ def main(args: list[str] | None = None) -> int:
             allow_noncanonical=args.allow_noncanonical,
             allow_pending_gate=args.allow_pending_gate,
             registry=args.registry,
+            allow_unchecked_games=args.allow_unchecked_games,
+            games=game_count,
         )
         results[key] = "success" if success else "failed"
 

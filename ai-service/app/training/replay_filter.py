@@ -24,7 +24,9 @@ if TYPE_CHECKING:
 
 # Written into every training file. Raise it when a change of the check, or of the
 # rules, could make it decide differently, so that cached exports are made again.
-REPLAY_FILTER_VERSION = 2  # Since 2, a file has each game only once (equal_games.py)
+# Since 2, a file has each game only once (equal_games.py).
+# Since 3, a game also fails if a move number is there twice while another is missing.
+REPLAY_FILTER_VERSION = 3
 
 # Reasons for leaving a game out, counted under these names
 INCOMPLETE = "incomplete"  # Fewer or more moves than total_moves says, or a gap in the numbers

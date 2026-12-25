@@ -128,7 +128,10 @@ class WorkItem:
         return any(dep_id not in completed_ids for dep_id in self.depends_on)
 
     def is_timed_out(self) -> bool:
-        """Check if this work has timed out."""
+        """Check if this work has timed out.
+
+        Counts from the claim, or from the last time its worker renewed it.
+        """
 
         if self.status not in (WorkStatus.CLAIMED, WorkStatus.RUNNING):
             return False

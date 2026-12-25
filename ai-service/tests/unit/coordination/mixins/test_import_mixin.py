@@ -420,6 +420,10 @@ class TestValidateUnknownType:
 class TestDownloadS3:
     """Tests for S3 download method."""
 
+    @pytest.fixture(autouse=True)
+    def _s3_on(self, monkeypatch):
+        monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
+
     @pytest.mark.asyncio
     async def test_s3_download_success(self, daemon, temp_dir):
         """Test successful S3 download."""

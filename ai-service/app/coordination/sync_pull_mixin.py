@@ -48,6 +48,8 @@ from app.utils.remote_database import quote_remote_path
 LARGE_FILE_THRESHOLD_BYTES = 50_000_000  # 50MB
 # How often to try again to merge a kept copy that hasn't changed, before a restart
 MAX_KEPT_MERGE_ATTEMPTS = 3
+# Inside a node's folder: what comes from the folder that other nodes send to, if it is another one than its own
+SENT_FOLDER = "sent"
 KEPT_CHECK_TIMEOUT_SECONDS = 600.0
 # After this time a merged file is fetched again, in case we noted something wrong about it
 MERGED_FILE_MAX_AGE_SECONDS = 86_400.0
@@ -312,7 +314,8 @@ class SyncPullMixin(SyncMixinBase):
 
         # First, as the node may be gone by now
         games_pulled = 0
-        for kept_dir in (node_dir, *sorted(node_dir.glob("synced/*"))):
+        sent_dir = node_dir / SENT_FOLDER
+        for kept_dir in (node_dir, *sorted(node_dir.glob("synced/*")), sent_dir, *sorted(sent_dir.glob("synced/*"))):
             games_pulled += await self._merge_kept_databases(source_node, kept_dir, games_dir)
 
         # Get node SSH config
@@ -341,11 +344,22 @@ class SyncPullMixin(SyncMixinBase):
         import os
         ssh_key = os.path.expanduser(ssh_key)
 
-        # List remote databases
-        remote_games_path = self._get_remote_games_path(source_node)
-        remote_dbs = await self._list_remote_databases(
-            ssh_host, ssh_user, ssh_key, remote_games_path
-        )
+        # List remote databases. Other nodes send theirs to the folder in the config, which may be another
+        # one than where this node saves its own games. Outside its code folder, on an external drive for
+        # example, may be old archives too, so only what was sent is taken from there
+        own_folder = self._get_remote_games_path(source_node)
+        sent_folder = node.get_storage_path("games").rstrip("/")
+        remote_dbs: list[tuple[str, str, str | None]] = []
+        for folder in dict.fromkeys((own_folder, sent_folder)):
+            found = await self._list_remote_databases(ssh_host, ssh_user, ssh_key, folder)
+            is_code_folder = folder == own_folder or folder.startswith(f"{node.ringrift_path}/")
+            listed = {(path, version) for _, path, version in remote_dbs if version}
+            remote_dbs += [
+                (folder, path, version)
+                for path, version in found.items()
+                if (is_code_folder or path.startswith("synced/"))
+                and (path, version) not in listed  # Both may be the same folder, such as ~/x and /root/x
+            ]
 
         if not remote_dbs:
             logger.debug(f"[AutoSyncDaemon] No databases found on {source_node}")
@@ -356,11 +370,13 @@ class SyncPullMixin(SyncMixinBase):
         )
 
         stopped = self.__dict__.setdefault("_stopped_pulls", {})
-        listed = {f"{source_node}/{remote_path}" for remote_path in remote_dbs}
+        prefixes = {folder: f"{source_node}/{SENT_FOLDER}" for folder, _, _ in remote_dbs} | {own_folder: source_node}
+        listed = {f"{prefixes[folder]}/{path}" for folder, path, _ in remote_dbs}
         for database in [name for name in stopped if name.startswith(f"{source_node}/") and name not in listed]:
             del stopped[database]  # The node doesn't have it any more
 
-        for remote_path, remote_version in remote_dbs.items():
+        for remote_games_path, remote_path, remote_version in remote_dbs:
+            kept_name = f"{prefixes[remote_games_path]}/{remote_path}"
             try:
                 *folders, remote_db = remote_path.split("/")
                 is_known = not folders or (len(folders) == 2 and folders[0] == "synced")
@@ -370,10 +386,10 @@ class SyncPullMixin(SyncMixinBase):
                     )
                     continue
 
-                # synced/<sender>/x.db stays in a folder of its own here too
-                local_dir = node_dir.joinpath(*folders)
+                # synced/<sender>/x.db stays in a folder of its own here too. So does a file of the other
+                # folder, as two different files of one name would set each other aside at every pull
+                local_dir = (node_dir if remote_games_path == own_folder else sent_dir).joinpath(*folders)
                 incoming_dir = local_dir / "incoming"
-
                 incoming_dir.mkdir(parents=True, exist_ok=True)
                 if (incoming_dir / remote_db).is_symlink():  # Left by a pull that was interrupted, see below
                     (incoming_dir / remote_db).unlink()
@@ -388,11 +404,11 @@ class SyncPullMixin(SyncMixinBase):
                     logger.warning(f"[AutoSyncDaemon] An earlier pull was interrupted. Its file is now {aside}")
                     # That may have been the last one allowed, see above
                     await asyncio.to_thread(check_kept, local_dir / remote_db)
-                stopped.pop(f"{source_node}/{remote_path}", None)
+                stopped.pop(kept_name, None)
 
                 # After check_kept, so that stopped_pulls stays right
                 canonical = games_dir / self._get_canonical_name(remote_db)
-                remote_key = (source_node, remote_path)
+                remote_key = (source_node, f"{remote_games_path}/{remote_path}")
                 merged_version, merged_at = self._get_merged(canonical).get(remote_key, (None, 0.0))
                 if (
                     remote_version
@@ -470,7 +486,7 @@ class SyncPullMixin(SyncMixinBase):
 
             except Exception as e:
                 if isinstance(e, PulledDatabaseError):  # From check_kept, or keep_pulled after the download
-                    stopped[f"{source_node}/{remote_path}"] = str(e)
+                    stopped[kept_name] = str(e)
                 logger.warning(
                     f"[AutoSyncDaemon] Error pulling {remote_path} from {source_node}: {e}"
                 )

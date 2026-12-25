@@ -25,6 +25,7 @@ import numpy as np
 import torch
 from torch.utils.data import IterableDataset
 
+from app.ai.feature_versions import refuse_if_version_gets_lost, refuse_mixed_files
 from app.training.training_exclusions import TrainingExclusion, check_training_input
 from app.utils.numpy_utils import safe_load_npz
 from app.utils.resource_guard import LIMITS, check_memory, get_memory_usage
@@ -701,6 +702,7 @@ class StreamingDataLoader:
         self._file_handles = []
         self._file_offsets = [0]
         self._total_samples = 0
+        refuse_mixed_files(self.data_paths)
 
         for path in self.data_paths:
             if not os.path.exists(path):
@@ -1888,6 +1890,55 @@ def get_sample_count(data_path: str) -> int:
     raise ValueError(f"Unsupported file format: {ext}")
 
 
+def get_game_count(data_paths: list[str]) -> int | None:
+    """
+    Get the number of different games in data files.
+
+    Games are told apart by their names, as in the train/validation split: a game that is in
+    several files counts once, and so do two games with the same name. This is only for
+    reports, so a file that can't be counted never stops a training.
+
+    Args:
+        data_paths: Paths to .npz or .hdf5 data files
+
+    Returns:
+        Number of games, or None if a file doesn't say which game each sample is from
+    """
+    games: set[str] = set()
+    for path in data_paths:
+        try:
+            names = _game_names(path)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            logger.warning("The number of games is unknown: can't count those in %s: %s", path, exc)
+            return None
+        if names is None:
+            logger.info("The number of games is unknown: %s doesn't name the game of each sample", path)
+            return None
+        games |= names
+    return len(games)
+
+
+def _game_names(path: str) -> set[str] | None:
+    from app.training.game_split import load_game_ids
+
+    if os.path.splitext(path)[1].lower() in ('.h5', '.hdf5'):
+        with _load_h5py().File(path, 'r') as f:
+            ids = f['game_ids'].asstr()[()] if 'game_ids' in f else None
+    else:
+        ids = load_game_ids(path)
+    return None if ids is None else different_games(ids, get_sample_count(path))
+
+
+def different_games(ids: np.ndarray, samples: int) -> set[str] | None:
+    """The different names in a file's game_ids, or None if they don't name the game of each sample."""
+    if len(ids) != samples:
+        return None
+    # np.unique can't sort objects if one of them is None
+    rows = ids if ids.dtype == object else np.unique(ids)
+    names = {'' if game_id is None else str(game_id) for game_id in rows}
+    return None if '' in names else names
+
+
 def merge_data_files(
     input_paths: list[str],
     output_path: str,
@@ -1944,6 +1995,7 @@ def merge_data_files(
             logger.warning(f"File not found, skipping: {path}")
             continue
 
+        refuse_if_version_gets_lost(path)
         handle = FileHandle(path, filter_empty_policies=True)
         ids = handle._read_game_ids()
         if multiplayer is None:

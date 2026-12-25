@@ -228,7 +228,8 @@ def test_nnue_dataset_leaves_it_out(damaged, caplog):
         "DROP TRIGGER enforce_moves_on_complete",
         "UPDATE games SET game_status = 'completed', winner = 1, schema_version = 99",
     )
-    config = NNUEDatasetConfig(sample_every_n_moves=1, min_game_length=1)
+    # All three games stop in the middle, so none passes the replay check
+    config = NNUEDatasetConfig(sample_every_n_moves=1, min_game_length=1, allow_unchecked_games=True)
     dataset = NNUESQLiteDataset([str(damaged)], config)
     assert {sample.game_id for sample in dataset.samples} == {"a", "c"}
     assert dataset.unreadable_games.keys() == {"b"}
@@ -242,11 +243,11 @@ def test_nnue_policy_dataset_leaves_it_out(damaged, caplog, num_workers):
         "DROP TRIGGER enforce_moves_on_complete",
         "UPDATE games SET game_status = 'completed', winner = 1",
     )
-    config = NNUEPolicyDatasetConfig(sample_every_n_moves=1, min_game_length=1)
+    config = NNUEPolicyDatasetConfig(sample_every_n_moves=1, min_game_length=1, allow_unchecked_games=True)
     dataset = NNUEPolicyDataset([str(damaged)], config, num_workers=num_workers)
     assert {sample.game_id for sample in dataset.samples} == {"a", "c"}
     assert dataset.unreadable_games.keys() == {"b"}
-    assert "Left out 1 games whose moves can't be read" in caplog.text
+    assert "Left out 1 games that fail the replay check or can't be read" in caplog.text
 
 
 def test_cnn_distillation_leaves_it_out(damaged, caplog):

@@ -50,8 +50,11 @@ from scripts import (
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[2]
 
 
-def _build_legal_3p_square8_record(game_id: str) -> dict:
-    """Build a compact, 100% legal completed 3P Square8 JSONL record for real export."""
+def _build_legal_3p_square8_record(game_id: str, extra_marker: tuple[int, int] | None = None) -> dict:
+    """Build a compact, 100% legal completed 3P Square8 JSONL record for real export.
+
+    extra_marker makes another game of it, as each game is only used once.
+    """
     s = create_initial_state(BoardType.SQUARE8, num_players=3).model_copy(deep=True)
     s.victory_threshold = 6
     for idx, (elims, terr) in enumerate(((0, 0), (5, 2), (2, 1))):
@@ -76,6 +79,9 @@ def _build_legal_3p_square8_record(game_id: str) -> dict:
         controllingPlayer=2,
     )
     s.board.markers["3,3"] = MarkerInfo(position=Position(x=3, y=3), player=2, type="regular")
+    if extra_marker:
+        x, y = extra_marker
+        s.board.markers[f"{x},{y}"] = MarkerInfo(position=Position(x=x, y=y), player=1, type="regular")
     s.total_rings_in_play = (
         sum(p.rings_in_hand for p in s.players)
         + sum(len(st.rings) for st in s.board.stacks.values())
@@ -164,7 +170,7 @@ def test_auto_convert_gumbel_isolated_globs_and_real_multi_input_export(
     out_dir.mkdir()
 
     rec1 = _build_legal_3p_square8_record("acg-sq8-1")
-    rec2 = _build_legal_3p_square8_record("acg-sq8-2")
+    rec2 = _build_legal_3p_square8_record("acg-sq8-2", (5, 4))
 
     # Deliberately omit trailing newline on f1 (previously caused '}{' JSON corruption!)
     f_sq8_a = sp / "gumbel_square8_3p_a.jsonl"
@@ -217,8 +223,8 @@ def test_periodic_harvest_dedup_real_export_and_train_data_path_flag(
     """_merge_accumulated drops corrupt lines and deduplicates deterministically;
     _trigger_training runs real #434 jsonl_to_npz.py and passes --data-path (not --data)."""
     rec1 = _build_legal_3p_square8_record("ph-1")
-    rec2 = _build_legal_3p_square8_record("ph-2")
-    rec_noid = dict(_build_legal_3p_square8_record("ph-noid"))
+    rec2 = _build_legal_3p_square8_record("ph-2", (5, 4))
+    rec_noid = dict(_build_legal_3p_square8_record("ph-noid", (4, 5)))
     rec_noid.pop("game_id")
 
     cfg = ph.HarvestConfig(

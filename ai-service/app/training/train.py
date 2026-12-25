@@ -536,6 +536,8 @@ def train_model(
     skip_freshness_check: bool = False,  # Default: check IS enabled
     max_data_age_hours: float = 2000.0,  # Default: data must be <2000 hours old (relaxed)
     allow_stale_data: bool = False,      # Default: FAIL on stale data (not warn)
+    # Only a person should set this: train on files whose games didn't all pass the replay check
+    allow_unchecked_games: bool = False,
     # Stale fallback for 48-hour autonomous operation (December 2025)
     # Allows training to proceed with stale data after sync failures or timeout
     disable_stale_fallback: bool = False,  # If True, no automatic fallback
@@ -633,9 +635,13 @@ def train_model(
         num_players=num_players,
     )
 
+    from app.training.checked_games import refuse_unchecked_files
     from app.training.training_exclusions import check_trainer_inputs
 
-    check_trainer_inputs(data_path)
+    check_trainer_inputs(data_path, int(getattr(config, "feature_version", 1) or 1))
+    refuse_unchecked_files(
+        [path for path in (data_path if isinstance(data_path, list) else [data_path]) if path], allow_unchecked_games
+    )
 
     # Compute data_path_str early — used in error messages throughout
     if isinstance(data_path, list):
@@ -967,6 +973,7 @@ def train_model(
         enable_elo_weighting=enable_elo_weighting,
         min_quality_score=min_quality_score,
         discover_synced_data=discover_synced_data,
+        allow_unchecked_games=allow_unchecked_games,
         distributed=distributed,
         is_main=not distributed or is_main_process(),
         policy_size=policy_size,
@@ -999,7 +1006,7 @@ def train_model(
     value_only_training = pipeline_context.value_only_training
     value_weights_in_batch = bool(getattr(pipeline_context, "value_weights_in_batch", False))
     prepared_total_samples = pipeline_context.total_samples
-    prepared_num_data_files = pipeline_context.num_data_files
+    _num_games = pipeline_context.num_games  # None: a training file doesn't name its games
 
     # Phase 6: Validate training compatibility before starting
     if full_dataset is not None and (not distributed or is_main_process()):
@@ -1097,7 +1104,6 @@ def train_model(
     _training_start_time = run_support.training_start_time
     _final_checkpoint_path = run_support.final_checkpoint_path
     _total_samples = prepared_total_samples if isinstance(prepared_total_samples, int) and prepared_total_samples > 0 else run_support.total_samples
-    _num_data_files = prepared_num_data_files if isinstance(prepared_num_data_files, int) and prepared_num_data_files > 0 else run_support.num_data_files
     config_label = run_support.config_label
     loss_monitor = run_support.loss_monitor
     training_breaker = run_support.training_breaker
@@ -2753,7 +2759,7 @@ def train_model(
                             "policy_accuracy": float(avg_policy_accuracy),
                             # Feb 2026: Include training data stats for generation tracking
                             "training_samples": _total_samples,
-                            "training_games": _num_data_files,
+                            "training_games": _num_games,
                         }
                         # Add reanalysis and distillation stats to event payload
                         if enhancements_manager is not None:
@@ -2819,7 +2825,7 @@ def train_model(
                 _summary_loss = best_val_loss if best_val_loss != float('inf') else avg_val_loss
                 print(
                     f"TRAINING_SUMMARY: loss={_summary_loss:.4f} "
-                    f"samples={_total_samples} games={_num_data_files} "
+                    f"samples={_total_samples} games={'unknown' if _num_games is None else _num_games} "
                     f"epochs={config.epochs_per_iter}"
                 )
 
@@ -2864,7 +2870,7 @@ def train_model(
                         "policy_accuracy": float(avg_policy_accuracy) if avg_policy_accuracy is not None else 0.0,
                         # Feb 2026: Include training data stats for generation tracking
                         "training_samples": _total_samples,
-                        "training_games": _num_data_files,
+                        "training_games": _num_games,
                     }
                     # Include checkpoint_path if available (for auto-evaluation)
                     if _final_checkpoint_path:

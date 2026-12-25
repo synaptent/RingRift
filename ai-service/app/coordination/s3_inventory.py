@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.coordination.event_utils import make_config_key
 from app.utils.paths import AWS_CLI
 
@@ -165,6 +166,10 @@ class S3Inventory:
         """Query S3 for inventory data."""
         start_time = time.time()
         stats = S3InventoryStats()
+
+        if not s3_enabled():
+            logger.debug(f"[S3Inventory] S3 isn't asked, as {S3_SWITCH} is off")
+            return stats
 
         try:
             # Query game databases

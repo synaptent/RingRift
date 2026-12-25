@@ -124,6 +124,7 @@ scripts/
 
 - `POST /work/add` - Enqueue job
 - `GET /work/claim` - Worker claims job
+- `POST /work/renew` - Worker starts, or still has, a claimed job
 - `POST /work/complete` - Mark job finished
 - `GET /work/status` - Queue depth and stats
 

@@ -3,6 +3,7 @@
 With 3 or 4 players an encoder describes one opponent, the most dangerous one.
 Existing networks were trained with a choice that measured Territory by half the
 board. The digests below were made with main before that choice was corrected.
+Only feature version 4 uses the corrected choice.
 """
 
 from __future__ import annotations
@@ -126,3 +127,19 @@ def test_the_two_choices_differ_in_these_positions(board, num_players):
 def test_inputs_of_existing_versions_are_as_before(name, board, version):
     now = " ".join(digest(inputs(name, board, version, num_players)) for num_players in (2, 3, 4))
     assert now == INPUTS_BEFORE[name, board.value, version]
+
+
+@pytest.mark.parametrize("name, board", sorted({(name, board) for name, board, _ in CASES}))
+@pytest.mark.parametrize("num_players", [2, 3, 4])
+def test_version_4_changes_only_what_describes_the_opponent(name, board, num_players):
+    (planes, numbers), (new_planes, new_numbers) = (inputs(name, board, v, num_players) for v in (3, 4))
+    np.testing.assert_array_equal(new_planes, planes)
+    # The opponent's rings in hand and eliminated rings; "square" also has their territory, markers and stacks
+    changed = [] if num_players == 2 else [6, 8, 13, 15, 17] if name == "square" else [6, 8]
+    assert np.flatnonzero(new_numbers != numbers).tolist() == changed
+
+
+@pytest.mark.parametrize("name, board", [("main export", BoardType.SQUARE8), ("hex v3", BoardType.HEX8)])
+def test_an_unknown_version_is_refused(name, board):
+    with pytest.raises(ValueError, match="Feature version 5 is not known"):
+        inputs(name, board, 5, 3)

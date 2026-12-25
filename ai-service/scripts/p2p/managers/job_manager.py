@@ -10,6 +10,7 @@ This eliminates ~50 LOC of duplicate subscription boilerplate.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import os
 import signal
@@ -21,6 +22,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 import shutil
+
+import aiohttp
 
 from app.config.coordination_defaults import (
     DaemonHealthDefaults,
@@ -2164,8 +2167,14 @@ class JobManager(EventSubscriptionMixin):
         """Run a self-play job, unless its combination is paused. See _run_gpu_selfplay_job.
 
         Returns:
-            True if the job finished without an error.
+            True if the job finished without an error, or if it is running here already.
         """
+        with self.jobs_lock:
+            running = self.active_jobs.get("selfplay", {}).get(job_id, {}).get("node_id") == self.node_id
+        if running:
+            logger.warning(f"Selfplay job {job_id} is running here already. It goes on and isn't started again")
+            return True
+
         key = pause_key(board_type, num_players, engine_mode)
         if (wait := selfplay_pauses.remaining(key)) > 0:
             logger.info(f"Skipping selfplay job {job_id}: {key} is paused for {wait:.0f} more seconds")
@@ -2188,6 +2197,31 @@ class JobManager(EventSubscriptionMixin):
             raise
         selfplay_pauses.record(key, started_at, succeeded)
         return succeeded
+
+    @staticmethod
+    def _new_job_folder(parent: Path, job_id: str) -> Path:
+        """Make a folder for one attempt at a job, named after the job.
+
+        A repeated job gets the next free name (job-2, job-3 and so on). The games of the
+        earlier attempts stay as they are. They are other games, played with another seed.
+        """
+        # Outside the loop: a link to a missing drive fails with the same error as a name that is taken
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise OSError(
+                f"Not starting job {job_id}: its folder can't be made in {parent} ({e.strerror}). "
+                "Is part of this path a link to a drive that isn't mounted?"
+            ) from e
+        for attempt in itertools.count(1):
+            folder = parent / (job_id if attempt == 1 else f"{job_id}-{attempt}")
+            try:
+                folder.mkdir()
+            except FileExistsError:
+                continue
+            if attempt > 1:
+                logger.info(f"Job {job_id} was tried here before. This attempt stores its games in {folder}")
+            return folder
 
     async def _run_gpu_selfplay_job(
         self,
@@ -2215,8 +2249,7 @@ class JobManager(EventSubscriptionMixin):
             cuda_device: Optional GPU device index for multi-GPU nodes (sets CUDA_VISIBLE_DEVICES)
         """
         # Session 17.35: Use _get_data_path() to avoid doubled ai-service/ path
-        output_dir = Path(self._get_data_path("selfplay", "p2p_gpu", f"{board_type}_{num_players}p", job_id))
-        output_dir.mkdir(parents=True, exist_ok=True)
+        job_folders = Path(self._get_data_path("selfplay", "p2p_gpu", f"{board_type}_{num_players}p"))
 
         # Jan 2026: Default to gumbel-mcts for high-quality training data
         effective_mode = engine_mode or "gumbel-mcts"
@@ -2284,7 +2317,7 @@ class JobManager(EventSubscriptionMixin):
 
         # December 2025: Check disk space before spawning job to avoid silent failures
         has_space, space_reason = self._check_disk_space(
-            output_dir, games_gb=_games_gb(board_type, num_games)
+            job_folders, games_gb=_games_gb(board_type, num_games)
         )
         if not has_space:
             logger.warning(
@@ -2313,7 +2346,7 @@ class JobManager(EventSubscriptionMixin):
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
                 "--engine-mode", "mixed",  # Use MixedOpponentSelfplayRunner
-                "--record-db", str(output_dir / "games.db"),
+                "--record-db", str(self._new_job_folder(job_folders, job_id) / "games.db"),
                 "--lean-db",  # Without the position before and after every move, which takes 30 times the space
                 "--seed", str(int(time.time() * 1000) % 2**31),
             ]
@@ -2355,7 +2388,7 @@ class JobManager(EventSubscriptionMixin):
                 "--board", board_type,  # Feb 2026: Use the full board name (scripts reject "hex" alias)
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
-                "--db", str(output_dir / "games.db"),  # uses --db not --record-db
+                "--db", str(self._new_job_folder(job_folders, job_id) / "games.db"),  # uses --db not --record-db
                 "--seed", str(int(time.time() * 1000) % 2**31),
                 "--simulation-budget", str(simulation_budget),
                 "--model-version", model_version,  # Jan 5, 2026: Architecture selection feedback loop
@@ -2370,7 +2403,7 @@ class JobManager(EventSubscriptionMixin):
                 cmd.append("--no-gpu-tree")
                 logger.debug(f"GPU tree disabled for node {self.node_id} job {job_id}")
         else:
-            # The heuristic modes: run_gpu_selfplay.py, which stores its games in output_dir/games.db
+            # The heuristic modes: run_gpu_selfplay.py, which stores its games in games.db in the job's folder
             script_path = self._get_script_path("store_run_gpu_selfplay.py")
             if not os.path.exists(script_path):
                 logger.warning(f"GPU selfplay script not found: {script_path}")
@@ -2387,7 +2420,7 @@ class JobManager(EventSubscriptionMixin):
                 "--board", board_type,  # Feb 2026: Use the full board name (run_gpu accepts both)
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
-                "--output-dir", str(output_dir),
+                "--output-dir", str(self._new_job_folder(job_folders, job_id)),
                 "--engine-mode", "heuristic-only",
                 # Without this option the simulator prefers moves near the centre and evaluates nothing
                 "--use-heuristic",
@@ -3366,7 +3399,7 @@ class JobManager(EventSubscriptionMixin):
 
             _stdout, stderr = await asyncio.wait_for(
                 proc.communicate(),
-                timeout=600  # 10 minutes max
+                timeout=4 * 3600  # The replay check takes up to half an hour per 1,000 games
             )
 
             # December 28, 2025: Unregister process after completion

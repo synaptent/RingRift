@@ -30,6 +30,7 @@ from app.training.data_pipeline import (
     prepare_training_data_pipeline,
     validate_training_data,
 )
+from app.training.replay_filter import REPLAY_FILTER_VERSION
 
 
 class TestDataPipelineControllerRegressions:
@@ -276,7 +277,7 @@ class TestDataPipelineRegressions:
         assert len(created) == 1
         assert created[0].kwargs["return_heuristics"] is True
         assert ctx.total_samples == 10
-        assert ctx.num_data_files == 1
+        assert ctx.num_games is None  # the file doesn't name its games
 
     def test_all_zero_quality_weights_avoids_nan_report_and_sampler_crash(self, tmp_path):
         npz_path = tmp_path / "low_q.npz"
@@ -362,6 +363,7 @@ class TestDataPipelineRegressions:
             globals=np.zeros((10, 20), dtype=np.float32),
             values=np.zeros((10,), dtype=np.float32),
             board_type=np.array("  hex8  "),
+            replay_filter_version=np.array(REPLAY_FILTER_VERSION),
             history_length=np.array(3),
             feature_version=np.array(1),
         )
