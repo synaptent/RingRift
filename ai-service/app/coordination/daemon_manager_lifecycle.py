@@ -13,7 +13,6 @@ import asyncio
 import json
 import logging
 import os
-import sqlite3
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -462,13 +461,6 @@ class DaemonManagerLifecycleMixin:
         Returns:
             Dict mapping daemon type to start success
         """
-        # Until all receivers are ready (in the callback below), nothing is handed out
-        try:
-            from app.coordination.event_router import get_router
-            get_router().hold_events()
-        except (ImportError, RuntimeError, sqlite3.Error) as e:
-            logger.warning(f"[DaemonManager] Could not hold the events that wait in the queue: {e}")
-
         # Phase 8 (Dec 2025): Validate critical subsystems before starting
         validation_errors = self._validate_critical_subsystems()
         if validation_errors:
@@ -500,13 +492,6 @@ class DaemonManagerLifecycleMixin:
 
             # Phase 5: Verify critical subscriptions are active
             await self._verify_subscriptions()
-
-            # Events from the queue that nobody here wants may be acked from now on
-            try:
-                from app.coordination.event_router import get_router
-                get_router().receivers_ready()
-            except (ImportError, RuntimeError) as e:
-                logger.warning(f"[DaemonManager] Could not tell the event router that all receivers are ready: {e}")
 
             # Phase 12 (Dec 2025): Emit readiness signal after critical daemons initialized
             # This closes the startup race condition where events were lost before handlers ready
