@@ -1,7 +1,7 @@
 """Unit tests for resilient_transfer.py.
 
 Tests the ResilientTransfer class for file transfers with automatic
-verification, fallback, and quarantine.
+verification and fallback.
 """
 
 from __future__ import annotations
@@ -211,18 +211,15 @@ class TestResilientTransferInit:
         transfer = ResilientTransfer()
         assert transfer.prefer_bittorrent is True
         assert transfer.verify_all is True
-        assert transfer.quarantine_on_failure is True
 
     def test_custom_init(self):
         """Test custom initialization."""
         transfer = ResilientTransfer(
             prefer_bittorrent=False,
             verify_all=False,
-            quarantine_on_failure=False,
         )
         assert transfer.prefer_bittorrent is False
         assert transfer.verify_all is False
-        assert transfer.quarantine_on_failure is False
 
     def test_lazy_components_initially_none(self):
         """Test that lazy components are None initially."""
@@ -562,70 +559,6 @@ class TestHelperMethods:
             url = await transfer._get_source_url(sample_request)
 
         assert url == "http://192.168.1.100:8765/files//data/games/test.db"
-
-
-# =============================================================================
-# Test Quarantine
-# =============================================================================
-
-
-class TestQuarantine:
-    """Tests for file quarantine."""
-
-    @pytest.mark.asyncio
-    async def test_quarantine_on_type_validation_failure(self, transfer, temp_dir):
-        """Test that files are quarantined on type validation failure."""
-        request = TransferRequest(
-            source_node="node1",
-            source_path="/data/file.npz",
-            target_path=temp_dir / "file.npz",
-            file_type="npz",
-        )
-
-        # Create a file that will fail NPZ validation
-        (temp_dir / "file.npz").write_text("not an npz file")
-
-        mock_transfer_result = TransferResult(
-            success=True,
-            verification_passed=True,
-            bytes_transferred=100,
-        )
-
-        with patch.object(transfer, "_fetch_remote_checksum", return_value=None):
-            with patch.object(transfer, "_fetch_remote_size", return_value=100):
-                with patch.object(transfer, "_transfer_with_retry", return_value=mock_transfer_result):
-                    with patch.object(transfer, "_validate_file_type", return_value=(False, "Invalid NPZ")):
-                        with patch.object(transfer, "_quarantine_file") as mock_quarantine:
-                            result = await transfer.transfer(request)
-
-        assert result.success is False
-        mock_quarantine.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_no_quarantine_when_disabled(self, temp_dir):
-        """Test that files are not quarantined when disabled."""
-        transfer = ResilientTransfer(quarantine_on_failure=False)
-        request = TransferRequest(
-            source_node="node1",
-            source_path="/data/file.npz",
-            target_path=temp_dir / "file.npz",
-            file_type="npz",
-        )
-
-        mock_transfer_result = TransferResult(
-            success=True,
-            verification_passed=True,
-            bytes_transferred=100,
-        )
-
-        with patch.object(transfer, "_fetch_remote_checksum", return_value=None):
-            with patch.object(transfer, "_fetch_remote_size", return_value=100):
-                with patch.object(transfer, "_transfer_with_retry", return_value=mock_transfer_result):
-                    with patch.object(transfer, "_validate_file_type", return_value=(False, "Invalid NPZ")):
-                        with patch.object(transfer, "_quarantine_file") as mock_quarantine:
-                            await transfer.transfer(request)
-
-        mock_quarantine.assert_not_called()
 
 
 # =============================================================================

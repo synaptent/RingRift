@@ -166,7 +166,7 @@ class BackgroundEvalService(Service):
             )
 
         return HealthStatus.healthy(
-            f"Running, Elo: {current_elo:.0f}",
+            "Running, no Elo rating" if current_elo is None else f"Running, Elo: {current_elo:.0f}",
             eval_count=eval_count,
             current_elo=current_elo,
             best_elo=best_elo,

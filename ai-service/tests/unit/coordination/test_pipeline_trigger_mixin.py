@@ -98,6 +98,7 @@ class MockTriggerResult:
     error: str | None = None
     output_path: str | None = None
     metadata: dict = field(default_factory=dict)
+    exit_code: int | None = None
 
 
 @dataclass
@@ -476,6 +477,22 @@ class TestAutoTriggerPromotion:
         # Promotion failure is NOT a circuit-breaking event
         assert len(mock_host._circuit_failures) == 0
         assert "Promotion skipped" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_failed_promotion_script_is_reported_as_error(self, mock_host, caplog):
+        """A script that stopped with an error is neither a success nor just skipped."""
+        failed = MockTriggerResult(success=False, error="--model requires --gauntlet", exit_code=2)
+
+        with patch("app.coordination.pipeline_triggers.get_pipeline_trigger") as get_trigger:
+            get_trigger.return_value.trigger_promotion_after_evaluation = AsyncMock(return_value=failed)
+            await mock_host._auto_trigger_promotion(
+                iteration=1, model_path="/path/to/model.pth", gauntlet_results={}
+            )
+
+        errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert any("--model requires --gauntlet" in message for message in errors)
+        assert "promotion" not in mock_host._circuit_successes
+        assert "Promotion skipped" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_promotion_extracts_win_rates_correctly(self, mock_host):

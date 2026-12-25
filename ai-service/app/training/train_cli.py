@@ -724,7 +724,8 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
     # Curriculum training mode (2025-12)
     parser.add_argument(
         '--curriculum', action='store_true',
-        help='Run curriculum training (iterative self-play with promotion)'
+        help='Curriculum training (iterative self-play with promotion). Refused for now: '
+             'its training and evaluation steps are not written yet.'
     )
     parser.add_argument(
         '--curriculum-generations', type=int, default=10,
@@ -882,7 +883,7 @@ def main() -> None:
 
     # Curriculum training mode: iterative self-play with model promotion
     if getattr(args, "curriculum", False):
-        from app.training.curriculum import CurriculumConfig, CurriculumTrainer
+        from app.training.curriculum import CurriculumConfig, CurriculumNotReadyError, CurriculumTrainer
 
         # Map board type string to enum
         board_type_map = {
@@ -917,7 +918,10 @@ def main() -> None:
         )
 
         trainer = CurriculumTrainer(config, args.curriculum_base_model)
-        results = trainer.run()
+        try:
+            results = trainer.run()
+        except CurriculumNotReadyError as e:
+            raise SystemExit(f"--curriculum: {e}") from e
 
         # Print summary
         print("\n" + "=" * 60)
