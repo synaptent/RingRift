@@ -164,6 +164,30 @@ def test_pull_keeps_both_if_a_node_starts_anew(tmp_path, ssh):
     assert games(folder / SECOND_FOLDER / "a.db") == {"three"}
 
 
+def test_pull_refuses_an_index_with_wrong_content(tmp_path, ssh):
+    """As if the database and its -wal were from two moments. A quick_check doesn't notice this."""
+    node, folder = tmp_path / "games", tmp_path / "drive" / "node"
+    make(folder / "a.db", "one")
+    make(node / "a.db", "one", "two")
+    with closing(sqlite3.connect(node / "a.db")) as conn:
+        conn.execute("CREATE INDEX by_game ON game_moves (game_id)")
+        conn.commit()
+        page = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'by_game'").fetchone()[0]
+        size = conn.execute("PRAGMA page_size").fetchone()[0]
+    content = (node / "a.db").read_bytes()
+    index = content[(page - 1) * size : page * size]
+    assert index.count(b"two") == 1
+    (node / "a.db").write_bytes(content.replace(index, index.replace(b"two", b"six")))
+    with closing(sqlite3.connect(node / "a.db")) as conn:
+        assert conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
+
+    assert pull(DatabaseBackups(), node, folder, ssh) == (0, 1)
+    assert games(folder / "a.db") == {"one"}
+    assert not (folder / SECOND_FOLDER).exists()
+    assert not leftovers(folder)
+
+
 def test_pull_reports_a_node_that_is_not_there(tmp_path, ssh):
     assert pull(DatabaseBackups(), tmp_path / "missing", tmp_path / "drive", ssh) == (0, 1)
 

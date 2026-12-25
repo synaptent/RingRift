@@ -41,6 +41,16 @@ def _copy_whole(source: Path, copy: Path) -> None:
         refuse_damaged(new, source)
 
 
+def _complete_fetched(copy: Path) -> None:
+    """Bring in the -wal of a fetched copy, and raise if the copy is damaged.
+
+    rsync reads the database and its -wal one after the other, so they may not fit together.
+    """
+    fold_wal_in(copy)
+    with closing(open_readonly_sqlite(copy, timeout=30.0)) as conn:
+        refuse_damaged(conn, copy)
+
+
 async def _install(copy: Path, backup: Path) -> None:
     """Put a copy in the place of a backup, or in the folder beside it if it lacks games."""
     second = backup.parent / SECOND_FOLDER / backup.name
@@ -151,5 +161,5 @@ class DatabaseBackups:
             if returncode:
                 raise OSError(error.decode("utf-8", errors="replace").strip()[:200] or f"exit code {returncode}")
             copy = Path(temporary, name)
-            await asyncio.to_thread(fold_wal_in, copy)
+            await asyncio.to_thread(_complete_fetched, copy)
             await _install(copy, backup)
