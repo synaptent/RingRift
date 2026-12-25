@@ -508,8 +508,46 @@ These don't ask for the setting, because somebody starts them to make games:
 - scripts that go on until they are stopped, such as `auto_start_idle_selfplay.py --daemon`,
   `ops/maintain_selfplay_load.sh`, `overnight_orchestrator.sh`, `cluster_activator.py --watch`,
   `run_continuous_training.py` and `minimal_alphazero_loop.py`
-- the service `systemd/ringrift-gauntlet.service`: once somebody installs it, it plays
-  evaluation games for new candidate networks, also after a restart
+
+Evaluation games have a setting of their own, the next one.
+
+### `RINGRIFT_TRAINING_AUTOSTART`
+
+| Property | Default   | Description |
+| -------- | --------- | ----------- |
+| Type     | `boolean` | `false`     |
+
+Let training, evaluation and tournaments start by themselves. Each program says once in its log that this is
+off and how to switch it on. Self-play has its own setting (`RINGRIFT_SELFPLAY_AUTOSTART`). While this one is off:
+
+- the P2P program starts no training, CMA-ES tuning, validation or tournament by itself
+- the queue filler adds self-play only, and no training, tournament or parameter sweep
+- the master loop, the AI service with `RINGRIFT_ORCHESTRATION=true` and a new cluster leader leave out the
+  programs listed in `app/config/training_autostart.py`. Two of them train nothing themselves:
+  the recalculation of old training data after a promotion, and model distribution, which can't start without
+  evaluation and promotion
+- the data pipeline, the feedback loop and the model lifecycle ask for no training or evaluation
+- `resource_aware_router.py` and `smart_work_router.py` stop and start nothing with `--rebalance` or `--daemon`
+- `periodic_harvest.py` collects games but doesn't train, and `training_completion_watcher.py` plays no tournament
+- `unified_promotion_daemon.py` evaluates and promotes nothing. `--dry-run` still evaluates
+
+These boot services need exactly `true` in `/etc/ringrift/node.conf`: `config/systemd/ringrift-training.service`
+(which needs the self-play setting too), `config/systemd/ringrift-evaluator.service` and
+`systemd/ringrift-gauntlet.service`.
+
+The setting counts where a job is created, not where it runs. Set it on every computer that runs one of these
+programs. A worker takes any training, evaluation or tournament job that is in the queue, whatever its own setting
+is, so what somebody starts by hand still works: `POST /training/start`, `POST /tournament/start`, jobs put into
+the queue, and scripts, also `launch_daemons.py`. The checks that belong to a training still follow it.
+`run_training_loop.py` and `python -m app.training.train --enable-pipeline-auto-trigger` switch the setting on for
+their own run, because they train and evaluate through the data pipeline.
+
+These don't ask either, also if cron or a service starts them:
+
+- `regression_test_pipeline.py --quick`, which trains one epoch as a test. `install_coordinator_crons.sh` installs it
+  every 6 hours
+- scripts that go on until they are stopped, such as `hot_data_path.py --continuous` and
+  `data_pipeline_coordinator.py daemon`
 
 ### `RINGRIFT_RECORD_SELFPLAY_GAMES`
 
@@ -837,6 +875,17 @@ Lets programs that sync by themselves fetch files with aria2. While it is off, t
 try their next way, such as ssh. `scripts/aria2_data_sync.py` doesn't need it, as a person starts it.
 BitTorrent stays off either way.
 
+### `RINGRIFT_AUTO_ROLLBACK`
+
+| Property | Default | Description                      |
+| -------- | ------- | -------------------------------- |
+| Type     | `bool`  | Off (`1`, `true`, `yes` or `on`) |
+
+Lets programs return to an older network by themselves. While it is off, they propose or report
+the return and change nothing. A return that a person asks for or approves doesn't need it:
+`approve_pending_rollback()`, `model_registry_cli.py rollback`, `elo_reconciliation_cli.py rollback`,
+`POST /rollback/execute` and `POST /rollback/auto`.
+
 ### `RINGRIFT_S3_ENABLED`
 
 | Property | Default | Description                      |
@@ -1075,6 +1124,13 @@ can cost money or delete a computer's disk. Each program says in its log when it
 | Recovery engine                                                | Rebooting and replacing a computer          |
 | Recovery orchestrator, also in the unified node health service | Rebooting and replacing a computer          |
 | `vast_autoscaler.py --auto`                                    | Everything: it rents and ends no computer   |
+| `resource_aware_router.py`                                     | Switching on a stopped Hetzner server       |
+| `vast_keepalive.py --auto`, `vast_orchestrator_cron.sh`        | The sign of life to running Vast computers  |
+| `universal_keepalive.py`, on a Vast computer                   | The sign of life of that computer           |
+
+`universal_keepalive.py` reads the setting on the Vast computer it runs on.
+Without the sign of life, the provider may end a running computer as idle. `vast_keepalive.py --keepalive` still
+sends it when somebody runs it by hand.
 
 The two recovery programs still restart the P2P program and Tailscale, and the orchestrator still sends its alert.
 

@@ -14,12 +14,18 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+from app.config.rollback_switch import ROLLBACK_SWITCH
 from app.training.regression_detector import (
     RegressionDetector,
     RegressionEvent,
     RegressionSeverity,
 )
 from app.training.rollback_manager import AutoRollbackHandler, RollbackManager
+
+
+@pytest.fixture(autouse=True)
+def rollback_switch_on(monkeypatch):
+    monkeypatch.setenv(ROLLBACK_SWITCH, "true")
 
 
 class TestRegressionRollbackFlow:

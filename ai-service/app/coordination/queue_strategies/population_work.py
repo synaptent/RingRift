@@ -7,6 +7,7 @@ import asyncio
 import time
 from typing import TYPE_CHECKING
 
+from app.config.training_autostart import may_autostart_training
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.coordination.event_utils import make_config_key
 from app.coordination.queue_strategies.common import (
@@ -582,6 +583,12 @@ class QueuePopulationWorkMixin:
         training_count = int(items_needed * self.config.training_ratio)
         tournament_count = items_needed - selfplay_count - training_count
 
+        # While this is off, the queue gets self-play only
+        may_train = may_autostart_training("The queue filler")
+        if not may_train:
+            training_count = 0
+            tournament_count = 0
+
         # Reduce counts if over per-type limits
         pending_selfplay = pending_by_type.get("selfplay", 0)
         pending_training = pending_by_type.get("training", 0)
@@ -593,13 +600,13 @@ class QueuePopulationWorkMixin:
             )
             selfplay_count = 0
 
-        if pending_training >= self.config.max_pending_training:
+        if may_train and pending_training >= self.config.max_pending_training:
             logger.info(
                 f"[QueuePopulator] Training over limit ({pending_training}/{self.config.max_pending_training}), skipping"
             )
             training_count = 0
 
-        if pending_tournament >= self.config.max_pending_tournament:
+        if may_train and pending_tournament >= self.config.max_pending_tournament:
             # Feb 2026: Instead of blanket-blocking all tournaments, check per-config.
             # Previously, configs like hex8/hexagonal got zero evaluation for days
             # because sq8/sq19 had 40+ pending each, exceeding the 200 global limit.
@@ -624,10 +631,10 @@ class QueuePopulationWorkMixin:
                     f"{self.config.max_pending_tournament}), all configs have pending, skipping"
                 )
 
-        # Early exit if all types are over limit
+        # Early exit if all types are over limit or switched off
         if selfplay_count == 0 and training_count == 0 and tournament_count == 0:
             logger.info(
-                f"[QueuePopulator] All work types over limits: "
+                f"[QueuePopulator] All work types over limits or switched off: "
                 f"selfplay={pending_selfplay}/{self.config.max_pending_selfplay}, "
                 f"training={pending_training}/{self.config.max_pending_training}, "
                 f"tournament={pending_tournament}/{self.config.max_pending_tournament}"
@@ -640,7 +647,7 @@ class QueuePopulationWorkMixin:
             # Feb 2026: Even when all targets are met, still create maintenance
             # tournaments so met configs continue to get evaluated. Without this,
             # configs that reached target Elo stop getting gauntlet matches entirely.
-            met_targets = [t for t in self._targets.values() if t.target_met]
+            met_targets = [t for t in self._targets.values() if t.target_met and may_train]
             maintenance_added = 0
             for target in met_targets:
                 try:
@@ -816,7 +823,7 @@ class QueuePopulationWorkMixin:
         # causing evaluation to stall (hexagonal_2p/3p, square19_3p/4p had
         # no gauntlet matches for 2-4 weeks). This ensures all configs get
         # periodic re-evaluation to track regressions and maintain Elo freshness.
-        met_targets = [t for t in self._targets.values() if t.target_met]
+        met_targets = [t for t in self._targets.values() if t.target_met and may_train]
         maintenance_added = 0
         for target in met_targets:
             # One tournament item per met config per populate cycle
@@ -842,7 +849,7 @@ class QueuePopulationWorkMixin:
 
         # Add hyperparameter sweeps opportunistically
         sweep_added = 0
-        for target in unmet:
+        for target in unmet if may_train else []:
             if target.current_best_elo >= 1600 and target.best_model_id:
                 sweep_key = f"sweep_{target.board_type}_{target.num_players}p_"
                 if not any(wid.startswith(sweep_key) for wid in self._queued_work_ids):

@@ -17,6 +17,8 @@ EnvironmentFile=/etc/ringrift/training.conf
 
 # Self-play starts by itself only if the switch is on. Set it in /etc/ringrift/node.conf
 ExecCondition=/usr/bin/test "${RINGRIFT_SELFPLAY_AUTOSTART}" = true
+# The same for training. This loop does both, so it needs both switches
+ExecCondition=/usr/bin/test "${RINGRIFT_TRAINING_AUTOSTART}" = true
 ExecStart=/home/ubuntu/ringrift/ai-service/venv/bin/python \
   /home/ubuntu/ringrift/ai-service/scripts/minimal_alphazero_loop.py \
   --model ${TRAINING_MODEL} \

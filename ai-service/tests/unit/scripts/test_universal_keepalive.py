@@ -282,3 +282,33 @@ def test_standalone_import_without_app_package_spares_same_names(
     ]
     for sample in sample_paths:
         assert module.may_hold_games(sample) == app_may_hold_games(sample)
+
+    # The setting for provider actions is read the same way too
+    for value in ("", "0", "false", "off", "1", "true", "TRUE", " true ", "yes", "on"):
+        monkeypatch.setenv("RINGRIFT_PROVIDER_ACTIONS_ENABLED", value)
+        assert module.provider_actions_enabled() is universal_keepalive.provider_actions_enabled()
+    monkeypatch.delenv("RINGRIFT_PROVIDER_ACTIONS_ENABLED")
+    assert module.provider_actions_enabled() is False
+
+
+@pytest.mark.parametrize("value, sends", [(None, False), ("false", False), ("true", True)])
+def test_the_sign_of_life_asks_the_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, value, sends
+) -> None:
+    keepalive = _make_keepalive(tmp_path, monkeypatch)
+    keepalive.node_type = universal_keepalive.NodeType.VAST
+    if value is None:
+        monkeypatch.delenv("RINGRIFT_PROVIDER_ACTIONS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("RINGRIFT_PROVIDER_ACTIONS_ENABLED", value)
+    written = []
+    monkeypatch.setattr(universal_keepalive.Path, "write_text", lambda path, _text: written.append(path.name))
+    monkeypatch.setattr(universal_keepalive.Path, "glob", lambda _path, _pattern: [])
+
+    with caplog.at_level(logging.INFO):
+        keepalive.vast_send_keepalive()
+        keepalive.vast_send_keepalive()
+
+    assert len(written) == (2 if sends else 0)
+    assert all(name.startswith("keepalive_") for name in written)
+    assert caplog.text.count("may end this computer as idle") == (0 if sends else 1)

@@ -789,6 +789,8 @@ class TrainingCoordinator(TrainingProtocolMixin):
                         "elo_drop": elo_drop,
                     },
                 )
+            elif result and result.skipped is True:  # The reason is in the log already
+                return
             else:
                 logger.warning(
                     f"[TrainingCoordinator] Rollback failed for {model_id}: "
@@ -873,6 +875,8 @@ class TrainingCoordinator(TrainingProtocolMixin):
                         "reason": reason,
                     },
                 )
+            elif result and result.skipped is True:  # The reason is in the log already
+                return
             else:
                 logger.error(
                     f"[TrainingCoordinator] Rollback failed for {model_id}: "

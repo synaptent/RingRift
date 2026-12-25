@@ -26,6 +26,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 from app.config.cluster_auth import cluster_auth_headers
+from app.config.rollback_switch import ROLLBACK_SWITCH, may_roll_back_automatically
+from app.config.training_autostart import may_autostart_training
 
 try:
     from aiohttp import ClientSession, ClientTimeout
@@ -520,6 +522,9 @@ class TrainingTrigger:
         Returns:
             True if evaluation was triggered successfully
         """
+        if not may_autostart_training("The model lifecycle"):
+            return False
+
         try:
             # Try work queue approach first
             from app.coordination.work_queue import WorkItem, WorkType, get_work_queue
@@ -1225,6 +1230,13 @@ class ModelLifecycleManager:
         should_rollback, reason = self.promotion_gate.check_rollback(
             current_result, previous_result
         )
+
+        if should_rollback and not may_roll_back_automatically():
+            logger.warning(
+                f"Rollback of {current_id}:v{current_version} to {previous_id}:v{previous_version} "
+                f"proposed, but {ROLLBACK_SWITCH} is off: {reason}"
+            )
+            return False
 
         if should_rollback:
             await self.execute_rollback(previous_id, previous_version, reason)

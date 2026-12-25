@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.rollback_switch import ROLLBACK_SWITCH
 from app.training import post_epoch_handler, rollback_manager
 from app.training.model_registry import ModelMetrics, ModelRegistry, ModelStage
 from app.training.regression_detector import RegressionDetector, RegressionEvent, RegressionSeverity
@@ -56,6 +57,16 @@ def program(registry, tmp_path, monkeypatch):
 def no_events():
     with patch("app.coordination.event_emission_helpers.safe_emit_event"):
         yield
+
+
+@pytest.fixture(autouse=True)
+def rollback_switch_on(monkeypatch):
+    monkeypatch.setenv(ROLLBACK_SWITCH, "true")
+
+
+@pytest.fixture
+def switch_off(rollback_switch_on, monkeypatch):
+    monkeypatch.delenv(ROLLBACK_SWITCH)
 
 
 def _in_production(registry):
@@ -231,6 +242,16 @@ def test_every_route_leaves_production_alone(registry, program, caplog, route, c
     assert reason in caplog.text
 
 
+@every_route
+def test_no_route_rolls_back_while_the_switch_is_off(registry, program, caplog, switch_off, route):
+    with caplog.at_level(logging.WARNING, logger=rollback_manager.logger.name):
+        route(program(), _event())
+
+    assert _in_production(registry) == [3]
+    assert program().get_rollback_history() == []
+    assert f"{ROLLBACK_SWITCH} is off" in caplog.text or "Manual approval required" in caplog.text
+
+
 # --- The guard itself ---
 
 
@@ -277,7 +298,7 @@ def test_a_later_event_about_the_restored_version_counts(registry, program):
     assert result["from_version"] == 2
 
 
-def test_a_person_can_always_roll_back(registry, program):
+def test_a_person_can_always_roll_back(registry, program, switch_off):
     assert program().rollback_model(MODEL)["success"]
     assert _in_production(registry) == [2]
 
@@ -327,6 +348,28 @@ def test_an_approved_rollback_is_carried_out(registry, program, propose, approve
     assert approve(handler)["success"]
     assert _in_production(registry) == [2]
     assert handler.get_pending_rollbacks() == {}
+
+
+@pytest.mark.parametrize("severity", ["CRITICAL", "SEVERE", "MODERATE"])
+def test_while_the_switch_is_off_a_person_gets_the_proposal(registry, program, switch_off, severity):
+    manager = program()
+    handler = AutoRollbackHandler(manager, require_approval_for_severe=False)
+    handler.on_regression(
+        RegressionEvent(
+            model_id=MODEL,
+            severity=RegressionSeverity[severity],
+            timestamp=time.time(),
+            current_elo=1400.0,
+            baseline_elo=1600.0,
+            elo_drop=200.0,
+            version=3,
+        )
+    )
+    assert handler.get_pending_rollbacks()[MODEL]["version"] == 3
+    assert _in_production(registry) == [3]
+
+    assert handler.approve_pending_rollback(MODEL)["success"]
+    assert _in_production(registry) == [2]
 
 
 def test_an_approval_leaves_a_version_promoted_since(tmp_path, registry, program, propose, caplog):

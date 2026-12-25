@@ -2,7 +2,8 @@
 """Universal Keepalive Daemon - Keeps cluster nodes online across all platforms.
 
 This script provides unified keepalive functionality for all node types:
-- Vast.ai instances: Prevents idle termination, monitors workers
+- Vast.ai instances: Monitors workers. Prevents idle termination only if
+  RINGRIFT_PROVIDER_ACTIONS_ENABLED=true is set on that instance
 - Mac nodes: Prevents sleep, monitors Tailscale
 - Lambda/cloud: Monitors connectivity, restarts services
 - Hetzner/bare metal: Service monitoring
@@ -98,6 +99,20 @@ except ImportError:
         return any(part in name for part in _GAME_FILE_PARTS) or any(
             "quarantine" in folder.lower() for folder in path.parts[:-1]
         )
+
+# The same setting as app.utils.provider_actions, also without app on sys.path.
+try:
+    from app.utils.provider_actions import log_provider_actions_off, provider_actions_enabled
+except ImportError:
+
+    def provider_actions_enabled() -> bool:
+        """Fallback matching app.utils.provider_actions without app package."""
+        value = os.environ.get("RINGRIFT_PROVIDER_ACTIONS_ENABLED", "")
+        return value.strip().lower() in ("1", "true", "yes", "on")
+
+    def log_provider_actions_off(logger: logging.Logger, program: str, what: str) -> None:
+        """Fallback matching app.utils.provider_actions without app package."""
+        logger.info(f"[{program}] Off: {what}. Set RINGRIFT_PROVIDER_ACTIONS_ENABLED=true to switch it on.")
 
 
 # =============================================================================
@@ -439,6 +454,7 @@ class UniversalKeepalive:
 
         # Track previous health state for recovery detection
         self._prev_health: dict[str, bool] = {}
+        self._said_sign_of_life_is_off = False
 
         # Setup signal handlers
         signal.signal(signal.SIGTERM, self._handle_signal)
@@ -888,8 +904,15 @@ class UniversalKeepalive:
 
     # Vast-specific methods
     def vast_send_keepalive(self):
-        """Send keepalive to prevent Vast.ai idle termination."""
+        """Send keepalive to prevent Vast.ai idle termination, if somebody has allowed it."""
         if self.node_type != NodeType.VAST:
+            return
+        if not provider_actions_enabled():
+            if not self._said_sign_of_life_is_off:
+                self._said_sign_of_life_is_off = True
+                log_provider_actions_off(
+                    logger, "Keepalive", "the sign of life, so the provider may end this computer as idle"
+                )
             return
 
         try:

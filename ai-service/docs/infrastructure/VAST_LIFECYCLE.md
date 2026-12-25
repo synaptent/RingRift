@@ -61,7 +61,8 @@ python scripts/vast_keepalive.py --keepalive
 python scripts/vast_keepalive.py --restart-stopped
 
 # Full automation cycle (status + keepalive). It restarts stopped instances, which cost money
-# while they run, only if RINGRIFT_VAST_RESTART_STOPPED=true
+# while they run, only if RINGRIFT_VAST_RESTART_STOPPED=true, and sends the keepalive only if
+# RINGRIFT_PROVIDER_ACTIONS_ENABLED=true
 python scripts/vast_keepalive.py --auto
 
 # Install cron job locally (runs every 15 minutes)

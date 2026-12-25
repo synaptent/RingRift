@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.config.training_autostart import may_autostart_training
 from app.core.async_context import safe_create_task
 
 if TYPE_CHECKING:
@@ -797,7 +798,7 @@ print(json.dumps(result))
                           f"Coordinator: {coordinator} ({len(approve_votes)}/{alive_count} votes)")
 
                     # If we're the coordinator, start the tournament
-                    if coordinator == self._orchestrator.node_id:
+                    if coordinator == self._orchestrator.node_id and may_autostart_training("The P2P tournament vote"):
                         safe_create_task(self.start_tournament_from_proposal(proposal), name="tournament-from-proposal")
 
                 # Expire old proposals

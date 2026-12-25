@@ -22,7 +22,8 @@
 
 ### Automated (Recommended)
 
-1. **Enable resource-aware work router** on each node:
+1. **Enable resource-aware work router** on each node. It starts training, tuning and tournaments, so it does nothing
+   unless `RINGRIFT_TRAINING_AUTOSTART=true` is set for cron:
 
    ```bash
    # Add to cron (runs every 2 minutes)

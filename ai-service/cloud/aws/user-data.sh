@@ -1,6 +1,8 @@
 #!/bin/bash
 # AWS EC2 User Data Script for Self-Play Workers
 # This script runs when an EC2 instance starts (or spot instance is fulfilled)
+# Note: the computer stays on, and is billed, after this script ends, also if it makes no games.
+# Terminate it yourself.
 
 set -e
 

@@ -37,6 +37,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
+from app.config.rollback_switch import ROLLBACK_SWITCH, may_roll_back_automatically
+
 # Import unified signals for regression detection
 try:
     from app.training.unified_signals import (
@@ -2579,7 +2581,10 @@ class RollbackMonitor:
         """
         # Check for graduated response blocking
         blocked, block_reason = self.should_block_rollback()
-        if blocked and not self._cooldown_bypass:
+        blocked = blocked and not self._cooldown_bypass
+        if event.auto_triggered and not dry_run and not may_roll_back_automatically():
+            blocked, block_reason = True, f"{ROLLBACK_SWITCH} is off, a person has to decide"
+        if blocked:
             logger.critical(
                 f"ROLLBACK BLOCKED: {block_reason} for "
                 f"{event.current_model_id} -> {event.rollback_model_id}"

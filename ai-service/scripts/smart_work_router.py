@@ -10,7 +10,8 @@ Key insight: GH200 nodes should NOT run CMA-ES when their GPUs are idle.
 Instead, they should run training jobs, and CMA-ES should run on CPU-only nodes.
 
 Usage:
-    # Run once to rebalance cluster
+    # Run once to rebalance cluster. This and --daemon stop and start training, tuning and
+    # tournaments, so they need RINGRIFT_TRAINING_AUTOSTART=true. --dry-run doesn't
     python scripts/smart_work_router.py --rebalance
 
     # Run as daemon to continuously optimize
@@ -42,6 +43,7 @@ from app.config.nnue_cluster_training import (
     NNUE_CLUSTER_TRAINING_BLOCKED,
     report_nnue_training_blocked,
 )
+from app.config.training_autostart import may_autostart_training
 
 # Try to import node policies (graceful fallback if not available)
 try:
@@ -540,6 +542,9 @@ def rebalance_cluster(nodes: list[NodeCapabilities], dry_run: bool = False) -> i
     3. Before assigning CPU work to GPU nodes, try to wake up CPU nodes first
     4. GPU-heavy nodes running CPU-only CMA-ES -> Stop and start GPU work instead
     """
+    if not dry_run and not may_autostart_training("The smart work router"):
+        return 0
+
     changes = 0
 
     # Categorize nodes

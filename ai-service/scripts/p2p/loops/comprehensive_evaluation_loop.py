@@ -35,6 +35,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
+from app.config.training_autostart import may_autostart_training
+
 from .base import BaseLoop
 
 if TYPE_CHECKING:
@@ -198,6 +200,9 @@ class ComprehensiveEvaluationLoop(BaseLoop):
         # Only run on leader
         if not self._is_leader():
             logger.debug(f"[{self.name}] Not leader, skipping evaluation cycle")
+            return
+
+        if not may_autostart_training("The P2P comprehensive evaluation"):
             return
 
         # On coordinator nodes, we dispatch evaluations to GPU nodes via

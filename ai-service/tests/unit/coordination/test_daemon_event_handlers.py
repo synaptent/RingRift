@@ -629,8 +629,9 @@ class TestOnLeaderElected:
     """Tests for _on_leader_elected handler."""
 
     @pytest.mark.asyncio
-    async def test_leader_elected_starts_leader_only_daemons(self):
+    async def test_leader_elected_starts_leader_only_daemons(self, monkeypatch):
         """Test that leader-only daemons are started when elected."""
+        monkeypatch.setenv("RINGRIFT_TRAINING_AUTOSTART", "true")
         from app.coordination.daemon_event_handlers import DaemonEventHandlers
         from app.coordination.daemon_types import DaemonState, DaemonType
 
