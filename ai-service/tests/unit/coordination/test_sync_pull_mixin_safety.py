@@ -405,6 +405,48 @@ def test_games_are_pulled_from_the_folder_that_they_are_sent_to(daemon, tmp_path
     assert pulled == expected
 
 
+@pytest.mark.parametrize("name", [DB, f"synced/rented-1/{DB}"])
+def test_files_of_one_name_in_two_folders_do_not_stop_each_other(daemon, tmp_path, games, make_db, name):
+    """Each has a game that is still played, so neither copy can go."""
+    own_folder, sent_folder = "~/ringrift/ai-service/data/games", "~/other/data/games"
+    remote = {own_folder: {"own": -6}, sent_folder: {"sent": -6}}
+    pulled = []
+
+    async def fake_pull(host, user, key, remote_path, file_name, local_dir, source_node=None):
+        folder = remote_path.removesuffix("/synced/rented-1")
+        pulled.append(folder)
+        return make_db(local_dir / file_name, remote[folder])
+
+    config = MagicMock(best_ip="192.0.2.10", ssh_user="tester", ssh_key="/nonexistent/key", ringrift_path="~/other")
+    config.get_storage_path.return_value = sent_folder
+
+    def pull():
+        with (
+            patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-a": config}),
+            patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value={name: None})),
+            patch.object(daemon, "_rsync_pull", new=fake_pull),
+        ):
+            asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path))
+
+    node_dir = games / "pulled" / "node-a"
+    rounds = pulled_databases.MAX_SET_ASIDE + 2
+    for _ in range(rounds):
+        pull()
+        assert _all_files(node_dir) == {name, f"sent/{name}"}
+    assert pulled == [own_folder, sent_folder] * rounds
+    assert _move_counts(node_dir / name) == {"own": 6}
+    assert _move_counts(node_dir / "sent" / name) == {"sent": 6}
+
+    # Both games are finished, but the node is gone
+    for path, game_id in ((node_dir / name, "own"), (node_dir / "sent" / name, "sent")):
+        path.unlink()
+        make_db(path, {game_id: 8})
+    with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
+        assert asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path)) == 2
+    assert _move_counts(games / "canonical_hex8_2p.db") == {"own": 8, "sent": 8}
+    assert _all_files(node_dir) == set()
+
+
 def test_copy_of_a_sender_is_merged_later_even_if_the_node_is_gone(daemon, tmp_path, games, make_db):
     canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
     make_db(games / "pulled" / "node-a" / "synced" / "rented-1" / DB, {"new": 8})

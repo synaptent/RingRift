@@ -46,6 +46,8 @@ from app.utils.remote_database import quote_remote_path
 LARGE_FILE_THRESHOLD_BYTES = 50_000_000  # 50MB
 # How often to try again to merge a kept copy that hasn't changed, before a restart
 MAX_KEPT_MERGE_ATTEMPTS = 3
+# Inside a node's folder: what comes from the folder that other nodes send to, if it is another one than its own
+SENT_FOLDER = "sent"
 KEPT_CHECK_TIMEOUT_SECONDS = 600.0
 # After this time a merged file is fetched again, in case we noted something wrong about it
 MERGED_FILE_MAX_AGE_SECONDS = 86_400.0
@@ -303,7 +305,8 @@ class SyncPullMixin(SyncMixinBase):
 
         # First, as the node may be gone by now
         games_pulled = 0
-        for kept_dir in (node_dir, *sorted(node_dir.glob("synced/*"))):
+        sent_dir = node_dir / SENT_FOLDER
+        for kept_dir in (node_dir, *sorted(node_dir.glob("synced/*")), sent_dir, *sorted(sent_dir.glob("synced/*"))):
             games_pulled += await self._merge_kept_databases(source_node, kept_dir, games_dir)
 
         # Get node SSH config
@@ -367,8 +370,9 @@ class SyncPullMixin(SyncMixinBase):
                     )
                     continue
 
-                # synced/<sender>/x.db stays in a folder of its own here too
-                local_dir = node_dir.joinpath(*folders)
+                # synced/<sender>/x.db stays in a folder of its own here too. So does a file of the other
+                # folder, as two different files of one name would set each other aside at every pull
+                local_dir = (node_dir if remote_games_path == own_folder else sent_dir).joinpath(*folders)
                 incoming_dir = local_dir / "incoming"
 
                 canonical = games_dir / self._get_canonical_name(remote_db)
