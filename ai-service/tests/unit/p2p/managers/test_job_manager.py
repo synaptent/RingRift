@@ -133,8 +133,7 @@ class TestJobManagerInit:
 
     def test_engine_modes_constant(self, job_manager):
         """Test SEARCH_ENGINE_MODES contains expected modes."""
-        expected_modes = {"maxn", "brs", "mcts", "gumbel-mcts"}
-        assert expected_modes.issubset(job_manager.SEARCH_ENGINE_MODES)
+        assert "gumbel-mcts" in job_manager.SEARCH_ENGINE_MODES
 
 
 # =============================================================================
@@ -267,8 +266,7 @@ class TestGPUSelfplayJob:
 
     def test_search_engine_modes_defined(self, job_manager):
         """Test SEARCH_ENGINE_MODES contains expected modes."""
-        expected_modes = {"mcts", "gumbel-mcts"}
-        assert expected_modes.issubset(job_manager.SEARCH_ENGINE_MODES)
+        assert "gumbel" in job_manager.SEARCH_ENGINE_MODES
 
     def test_run_gpu_selfplay_job_exists(self, job_manager):
         """Test that run_gpu_selfplay_job method exists and is callable."""
@@ -658,7 +656,7 @@ class TestSelfplayJobLifecycle:
         """Policy-bearing workers must not execute mixed-opponent selfplay.
 
         Workers get this profile because they have a GPU. If it is missing, the
-        manager picks a CPU engine by weighted chance; here it picks MaxN.
+        manager picks from the list for the CPU.
         """
         mock_proc = MagicMock()
         mock_proc.pid = 12345
@@ -679,7 +677,7 @@ class TestSelfplayJobLifecycle:
              patch.object(job_manager, "_check_yaml_gpu_config", return_value=False), \
              patch(
                  "scripts.p2p.managers.selfplay_scheduler.SelfplayScheduler._select_board_engine",
-                 return_value=("maxn", None),
+                 return_value=("heuristic", None),
              ) as pick_cpu_engine, \
              patch("app.config.node_roles.get_node_workload_policy", return_value=policy):
             mock_exec.return_value = mock_proc
@@ -693,7 +691,7 @@ class TestSelfplayJobLifecycle:
             )
 
             joined = " ".join(str(part) for part in mock_exec.call_args.args)
-            assert "generate_gumbel_selfplay.py" in joined
+            assert ("generate_gumbel_selfplay.py" if has_gpu else "store_run_gpu_selfplay.py") in joined
             assert " selfplay.py " not in f" {joined} "
             assert "--engine-mode mixed" not in joined
             assert pick_cpu_engine.called is not has_gpu

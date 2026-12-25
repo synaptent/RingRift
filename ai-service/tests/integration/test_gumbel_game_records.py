@@ -15,10 +15,12 @@ import pytest
 
 from app.ai.canonical_move_encoding import encode_move_for_board
 from app.ai.inference_evidence import record_fallback
+from app.ai.neural_net import RingRiftCNN_v3
 from app.db.game_replay import GameReplayDB
 from app.game_engine import GameEngine
 from app.models import BoardType, GameStatus, MoveType
 from app.training.env import TrainingEnvConfig, make_env
+from app.training.model_versioning import ModelVersionManager
 from app.training.replay_filter import stored_game_problem
 from app.training.search_policy import policy_moves, policy_slots, search_key
 from scripts import generate_gumbel_selfplay as program
@@ -30,7 +32,9 @@ class PlayerByLot:
     """Stands in for GumbelMCTSAI. Reports two searched moves where there is a choice."""
 
     _last_root_value = 0.25
-    neural_net = SimpleNamespace(loaded_checkpoint_path="models/other.pth", loaded_checkpoint_sha256="abc")
+    neural_net = SimpleNamespace(
+        loaded_checkpoint_path="models/other.pth", loaded_checkpoint_sha256="abc", model=SimpleNamespace(num_players=2),
+    )
 
     def reset_for_new_game(self, rng_seed: int) -> None:
         self.rng = random.Random(rng_seed)
@@ -71,6 +75,10 @@ def test_saved_game_passes_the_export_check(board, tmp_path, monkeypatch):
     # The file that was loaded, which can be another one than the one asked for
     assert (metadata["model_path"], metadata["model_sha"]) == ("models/other.pth", "abc")
     assert metadata["stopped"] is None
+    assert metadata["move_selection"] == "gumbel-search"
+    program.save_game_to_jsonl(result, tmp_path / "games.jsonl", config=config)
+    stored = json.loads((tmp_path / "games.jsonl").read_text())
+    assert stored["provenance"]["move_selection"] == "gumbel-search"
     initial, moves = db.get_initial_state(result.game_id), db.get_moves(result.game_id)
     assert len(moves) == len(result.moves) == result.num_moves == len(metadata["move_origins"])
     assert stored_game_problem(path, result.game_id, initial, moves) is None
@@ -163,6 +171,34 @@ def test_the_player_never_gets_random_weights(monkeypatch):
     monkeypatch.setattr("app.ai.gumbel_mcts_ai.GumbelMCTSAI", lambda player, ai_config, board: ai_config)
     config = program.GumbelSelfplayConfig(allow_fresh_weights=True)
     assert program.create_gumbel_ai(1, BoardType.SQUARE8, config).allow_fresh_weights is False
+
+
+@pytest.mark.parametrize("players", [2, 3, 4])
+def test_the_player_looks_for_the_network_of_its_number_of_players(players, monkeypatch):
+    monkeypatch.setattr("app.ai.gumbel_mcts_ai.GumbelMCTSAI", lambda player, ai_config, board: ai_config)
+    config = program.GumbelSelfplayConfig(num_players=players)
+    assert program.create_gumbel_ai(1, BoardType.SQUARE8, config).num_players == players
+
+
+@pytest.mark.parametrize(("made_for", "players"), [(2, 2), (3, 3), (2, 3), (4, 2)])
+def test_a_network_only_plays_with_the_number_of_players_it_was_made_for(made_for, players, tmp_path, monkeypatch):
+    monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
+    path = tmp_path / "network.pth"  # The name doesn't give the number away
+    model = RingRiftCNN_v3(
+        board_size=8, in_channels=14, global_features=20, num_res_blocks=2, num_filters=24, history_length=3,
+        num_players=made_for,
+    )
+    manager = ModelVersionManager()
+    manager.save_checkpoint(model, manager.create_metadata(model), str(path))
+    config = program.GumbelSelfplayConfig(
+        num_players=players, num_games=0, nn_model_id=str(path), use_gpu_tree=False,
+        output_path=str(tmp_path / "games.jsonl"),
+    )
+    if made_for == players:
+        assert program.run_selfplay(config) == []
+    else:
+        with pytest.raises(RuntimeError, match=f"has {made_for} value outputs, but the game has {players} players"):
+            program.run_selfplay(config)
 
 
 def test_the_run_makes_no_more_games_when_a_search_does_not_return(tmp_path, monkeypatch):

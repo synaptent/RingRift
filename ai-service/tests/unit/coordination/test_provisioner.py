@@ -204,7 +204,7 @@ class TestProvisioner:
     @pytest.mark.asyncio
     async def test_run_cycle_capacity_ok(self):
         """Test cycle when capacity is sufficient."""
-        config = ProvisionerConfig(min_gpu_capacity=2)
+        config = ProvisionerConfig(enabled=True, min_gpu_capacity=2)
         provisioner = Provisioner(config)
 
         # Mock capacity check
@@ -221,7 +221,7 @@ class TestProvisioner:
     @pytest.mark.asyncio
     async def test_run_cycle_capacity_low_dry_run(self):
         """Test cycle when capacity is low (dry run)."""
-        config = ProvisionerConfig(min_gpu_capacity=4, dry_run=True)
+        config = ProvisionerConfig(enabled=True, min_gpu_capacity=4, dry_run=True)
         provisioner = Provisioner(config)
 
         with patch.object(
@@ -244,7 +244,7 @@ class TestProvisioner:
     @pytest.mark.asyncio
     async def test_run_cycle_budget_exceeded(self):
         """Test cycle when budget is exceeded."""
-        config = ProvisionerConfig(min_gpu_capacity=4)
+        config = ProvisionerConfig(enabled=True, min_gpu_capacity=4)
         provisioner = Provisioner(config)
 
         with patch.object(
@@ -412,6 +412,7 @@ class TestProvisionerIntegration:
     async def test_full_provisioning_cycle(self):
         """Test complete provisioning cycle."""
         config = ProvisionerConfig(
+            enabled=True,
             min_gpu_capacity=4,
             max_provision_per_cycle=2,
             dry_run=True,

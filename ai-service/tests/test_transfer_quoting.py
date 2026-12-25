@@ -19,8 +19,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.coordination.sync_pull_mixin import SyncPullMixin
 from app.coordination.sync_push_mixin import SyncPushMixin
-from app.utils.remote_database import file_md5, install_command, replace_database, staged_path
+from app.utils.remote_database import file_md5, install_command, push_database, replace_database, staged_path
 from scripts.lib.transfer import (
     TransferConfig,
     base64_pull,
@@ -35,6 +36,7 @@ from scripts.lib.transfer import (
     scp_push,
     verify_transfer,
 )
+from tests.unit.coordination.test_sync_integrity_safety import _make_sender
 
 # Each command would create a file called "pwned" in the remote home folder
 NAMES = [
@@ -661,6 +663,145 @@ def test_node_that_fetches_a_database_replaces_the_side_files_too(tmp_path, clos
     replace_database(closed_database, target)
     assert names_in(target.parent) == ["x.db"]
     assert rows_in(target) == [(8,)]
+
+
+@pytest.mark.parametrize("has_synced", [True, False])
+def test_pull_lists_what_other_nodes_sent(remote_home, has_synced):
+    games = remote_home / "games"
+    names = ["own.db", ".x.db", "x.db.push", "other/x.db"]
+    if has_synced:
+        names += ["synced/a/x.db", "synced/b/x.db", "synced/b/older/x.db", "synced/b/.x.db.0123456789ab.push", "synced/x.db"]
+    for name in names:
+        (games / name).parent.mkdir(parents=True, exist_ok=True)
+        (games / name).touch()
+
+    def list_databases(folder):
+        return asyncio.run(SyncPullMixin._list_remote_databases(MagicMock(), "node", "user", "key", folder))
+
+    found = list_databases("~/games")
+    assert found == ["own.db"] + ["synced/a/x.db", "synced/b/x.db"] * has_synced
+    assert list_databases("~/none") == []
+
+
+@needs_rsync
+def test_push_during_which_a_game_is_saved_leaves_no_copy(remote_home, tmp_path):
+    """Each such push would leave a whole database under another name."""
+    source = tmp_path / "x.db"
+    source.write_bytes(b"games")
+    target = remote_home / "games" / "synced" / "x.db"
+    push = partial(push_database, source, "user@node", "~/games/synced/x.db", "ssh", ["-a"], 60)
+    assert asyncio.run(push()) == (0, b"")
+
+    def digest_then_save(path):
+        digest = file_md5(path)
+        path.write_bytes(path.read_bytes() + b" and another")
+        return digest
+
+    source.write_bytes(b"games and one")
+    with patch("app.utils.remote_database.file_md5", new=digest_then_save):
+        for _ in range(2):
+            returncode, _stderr = asyncio.run(push())
+            assert returncode
+    assert files_in(remote_home) == [target]
+    assert target.read_bytes() == b"games"
+
+    # Only its own copy goes, and only if it is wrong
+    others = [target.with_name(f".x.db.{digit * 12}.push") for digit in "ab"]
+    for other in others:
+        other.write_bytes(b"of another push")
+    with patch("app.utils.remote_database.install_command", return_value="false"):
+        assert asyncio.run(push())[0]
+    complete = Path(staged_path(str(target), file_md5(source)))
+    assert set(files_in(remote_home)) == {target, complete, *others}
+    assert complete.read_bytes() == source.read_bytes()
+
+    assert asyncio.run(push()) == (0, b"")
+    assert set(files_in(remote_home)) == {target, *others}
+    assert target.read_bytes() == source.read_bytes()
+
+
+@needs_rsync
+@pytest.mark.parametrize("home", ["~", None])
+def test_sent_and_pulled_copies_are_verified(remote_home, tmp_path, closed_database, home):
+    """Most nodes have their games below ~/, and a copy that can't be verified counts as not sent."""
+    games = f"{home or remote_home}/ringrift/games"
+    node = MagicMock(best_ip="node", ssh_user="user", ssh_key="key")
+    node.get_storage_path.return_value = games
+    daemon = _make_sender(tmp_path, node_id="rented-1")
+    with (
+        patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-b": node}),
+        patch("app.config.cluster_config.get_node_bandwidth_kbs", return_value=0),
+        patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+        patch("app.coordination.sync_mutex.release_sync_lock"),
+        patch("app.coordination.sync_ephemeral_mixin._database_identity", return_value="0123456789ab"),
+        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
+    ):
+        assert asyncio.run(daemon._rsync_to_target(str(closed_database), "node-b"))
+        assert daemon._sync_stats.databases_verified == 1
+
+        [found] = asyncio.run(daemon._list_remote_databases("node", "user", "key", games))
+        assert found == "synced/rented-1/x-0123456789ab.db"
+        folder, _, name = found.rpartition("/")
+        incoming = tmp_path / "incoming"
+        incoming.mkdir()
+        pulled = asyncio.run(daemon._rsync_pull("node", "user", "key", f"{games}/{folder}", name, incoming))
+    assert pulled == incoming / name
+    assert pulled.read_bytes() == closed_database.read_bytes()
+    assert daemon._sync_stats.databases_verified == 2
+    assert names_in(remote_home) == [f"ringrift/games/{found}"]
+
+
+BROKEN_MD5 = {
+    "missing": "exit 127",
+    "stops": "head -c 5 >/dev/null; exit 1",
+    "stops after a part of the answer": "echo 0123; exit 1",
+    "says nothing": "exit 0",
+}
+
+
+def replace_md5(tmp_path, names, script):
+    for name in names:
+        (tmp_path / "tools" / name).write_text(f"#!/bin/sh\n{script}\n")
+        (tmp_path / "tools" / name).chmod(0o755)
+
+
+@needs_rsync
+@pytest.mark.parametrize("names", [["md5sum"], ["md5sum", "md5"]])
+@pytest.mark.parametrize("script", BROKEN_MD5.values(), ids=BROKEN_MD5)
+def test_complete_copy_stays_if_its_hash_cannot_be_computed(remote_home, tmp_path, names, script):
+    source = tmp_path / "x.db"
+    source.write_bytes(b"games" * 1000)
+    target = remote_home / "x.db"
+    replace_md5(tmp_path, names, script)
+    with patch("app.utils.remote_database.install_command", return_value="false"):
+        push = push_database(source, "user@node", "~/x.db", "ssh", ["-a"], 60)
+        assert asyncio.run(push)[0]
+    staged = Path(staged_path(str(target), file_md5(source)))
+    assert files_in(remote_home) == [staged]
+    assert staged.read_bytes() == source.read_bytes()
+
+
+@needs_rsync
+@pytest.mark.parametrize("script", [*BROKEN_MD5.values(), f"echo {'0' * 32}"], ids=[*BROKEN_MD5, "differs"])
+def test_pulled_copy_goes_only_if_its_hash_differs(remote_home, tmp_path, closed_database, script):
+    source = remote_home / "games" / "x.db"
+    source.parent.mkdir()
+    shutil.copy(closed_database, source)
+    replace_md5(tmp_path, ["md5sum"], script)
+    daemon = _make_sender(tmp_path)
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    with patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True):
+        pulled = asyncio.run(daemon._rsync_pull("node", "user", "key", "~/games", "x.db", incoming))
+    assert daemon._sync_stats.databases_verified == 0
+    if script.endswith("0" * 32):
+        assert pulled is None
+        assert files_in(incoming) == []
+        assert daemon._sync_stats.databases_verification_failed == 1
+    else:
+        assert pulled == incoming / "x.db"
+        assert pulled.read_bytes() == source.read_bytes()
+        assert daemon._sync_stats.databases_verification_failed == 0
 
 
 def test_list_database_folders(tmp_path):

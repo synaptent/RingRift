@@ -1296,7 +1296,7 @@ python -m app.training.generate_data \
 
 ### 9.4 Curriculum Training Integration
 
-Engine mixing is fully integrated with the curriculum training loop via `CurriculumConfig`:
+The curriculum's games come from the GPU simulator, which plays its hand-written evaluation (`heuristic`) or `random` moves. It has no search and no network player and can't mix engines, so other engines and mixes are refused:
 
 ```python
 from app.training.curriculum import CurriculumConfig, CurriculumTrainer
@@ -1307,10 +1307,7 @@ config = CurriculumConfig(
     generations=10,
     games_per_generation=1000,
 
-    # Engine mixing configuration
-    engine="descent",           # Base engine when mix="single"
-    engine_mix="per_game",      # Mix mode: "single", "per_game", "per_player"
-    engine_ratio=0.5,           # MCTS probability when mixing
+    engine="heuristic",         # "heuristic" or "random"
 )
 
 trainer = CurriculumTrainer(config)
@@ -1320,14 +1317,13 @@ trainer.run()
 **CLI integration via train.py:**
 
 ```bash
-# Curriculum training with engine mixing
+# Curriculum training
 python -m app.training.train \
   --curriculum \
   --board-type square8 \
   --curriculum-generations 10 \
   --curriculum-games-per-gen 500 \
-  --curriculum-engine-mix per_game \
-  --curriculum-engine-ratio 0.5
+  --curriculum-engine heuristic
 ```
 
 ### 9.5 Implementation Details

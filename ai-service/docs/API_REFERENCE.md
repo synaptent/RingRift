@@ -18,6 +18,9 @@
 | GET    | `/live`    | Liveness check (200 when process alive)    |
 | GET    | `/metrics` | Prometheus metrics (text format)           |
 
+`/health` also reports `compiled_turn_search`: `in_use`, and a `reason` when it isn't. The service plays
+without it, but weaker, so this doesn't change the status. Each service process answers for itself.
+
 ### AI Move & Evaluation
 
 | Method | Endpoint                | Purpose                                |
