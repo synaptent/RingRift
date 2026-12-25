@@ -5,11 +5,11 @@ import {
 } from './decisionTimeoutPolicy';
 import { notifyPersonalLobbies } from '../websocket/personalLobby';
 import { verifyHostedHistory } from '../services/hostedHistory';
-import { matchesFinalScore } from '../../shared/engine/finalScore';
+import { matchesFinalScore, scorePosition } from '../../shared/engine/finalScore';
 import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 import { asOlderLastPlayerWin } from '../../shared/engine/turnStartLps';
 import { isBeatenSeat } from './seatStatus';
-import { readGameSnapshot } from '../services/replayMetadata';
+import { readGameSnapshot, removedPlayers } from '../services/replayMetadata';
 import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
 import { Server as SocketIOServer } from 'socket.io';
 import { GameEngine, type PlayOnResult } from './GameEngine';
@@ -208,10 +208,19 @@ export class GameSession {
   // AI request state machine for current/last AI turn
   private persistedMoveCount = 0;
   private restartClock: RestartClock | undefined;
+  /** What the saved game said about its age when this session loaded it. */
+  private savedAt?: { startedAt: Date | null; updatedAt: Date; loadedAt: number };
   private finalResult?: GameResult;
 
   public getFinalResult(): GameResult | undefined {
     return this.finalResult;
+  }
+
+  /** Started before `time`, and changed no longer than `maxAgeMs` before it was loaded. */
+  public wasUnderWay(time: number, maxAgeMs: number): boolean {
+    const { startedAt, updatedAt, loadedAt } = this.savedAt ?? {};
+    if (!startedAt || !updatedAt || loadedAt === undefined) return false;
+    return startedAt.getTime() < time && loadedAt - updatedAt.getTime() <= maxAgeMs;
   }
 
   private persistenceFailed = false;
@@ -325,6 +334,9 @@ export class GameSession {
     if (!game) {
       throw new Error('Game not found');
     }
+    // Read before this session changes the saved game itself.
+    const { startedAt, updatedAt } = game;
+    this.savedAt = { startedAt, updatedAt, loadedAt: Date.now() };
 
     // Optional AI opponents and per-game rules configuration (e.g., swap rule).
     // The gameState field is stored as JSON in Prisma and deserialized here.
@@ -379,23 +391,15 @@ export class GameSession {
     }
     const effectiveRingsPerPlayer = rulesOptions?.ringsPerPlayer ?? boardConfig.ringsPerPlayer;
 
-    if (game.player1) {
-      this.aiHostId = game.player1.id;
-      players.push(this.createPlayer(game.player1, 1, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player1.id, 1);
-    }
-    if (game.player2) {
-      players.push(this.createPlayer(game.player2, 2, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player2.id, 2);
-    }
-    if (game.player3) {
-      players.push(this.createPlayer(game.player3, 3, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player3.id, 3);
-    }
-    if (game.player4) {
-      players.push(this.createPlayer(game.player4, 4, effectiveRingsPerPlayer, initialTimeMs));
-      this.playerIdToNumber.set(game.player4.id, 4);
-    }
+    const removed = removedPlayers(game);
+    [game.player1, game.player2, game.player3, game.player4].forEach((user, i) => {
+      const seat = i + 1;
+      const person = user ?? removed.get(seat);
+      if (!person) return;
+      if (seat === 1) this.aiHostId = person.id;
+      players.push(this.createPlayer(person, seat, effectiveRingsPerPlayer, initialTimeMs));
+      this.playerIdToNumber.set(person.id, seat);
+    });
 
     if (aiOpponents && aiOpponents.count > 0) {
       const startingNumber = players.length + 1;
@@ -663,15 +667,23 @@ export class GameSession {
       }
       this.pendingAI = pending;
     }
-    const result = gameStateSnapshot.result ?? replayedResult;
+    // Nobody could finish a game that was closed without a result: see openGames.ts.
+    const closed: GameResult | undefined =
+      game.status === 'abandoned' && !game.outcome && !game.winnerId
+        ? { reason: 'abandonment', finalScore: scorePosition(recovered) }
+        : undefined;
+    const result = gameStateSnapshot.result ?? replayedResult ?? closed;
     if (result) {
       if (!['completed', 'abandoned', 'finished'].includes(game.status))
         throw new Error('Terminal result in a live game');
       this.gameEngine.restoreRecordedResult(result, replayedResult, game.status === 'abandoned');
       const final = readGameSnapshot(game.finalState);
+      // A removed account is no longer stored as the winner either.
       const winnerId =
-        recovered.players.find((p) => p.type === 'human' && p.playerNumber === result.winner)?.id ??
-        null;
+        recovered.players.find(
+          (p) =>
+            p.type === 'human' && p.playerNumber === result.winner && !removed.has(p.playerNumber)
+        )?.id ?? null;
       if (
         (game.winnerId !== undefined && game.winnerId !== winnerId) ||
         ('winner' in final && final.winner !== result.winner)
@@ -1268,6 +1280,11 @@ export class GameSession {
     if (!result.gameResult) this.queueAITurn();
   }
 
+  /** Whether this player has left, but only once the turn in progress is complete. */
+  isLeaving(playerNumber: number): boolean {
+    return this.gameEngine.getPendingLeavers().includes(playerNumber);
+  }
+
   /** The human who answers questions about the computer players: the first who has not left. */
   private chooseAIHost(state: GameState): void {
     if (!playsOnAfterDeparture(state)) return;
@@ -1303,10 +1320,11 @@ export class GameSession {
 
   /**
    * Handle game-level abandonment after a player's reconnect window has
-   * expired. When awardWinToOpponent is true, a remaining opponent is
-   * credited as the winner via GameEngine.abandonPlayer, or with three or
-   * four players the others play on; otherwise the game is marked as
-   * abandoned without a specific winner.
+   * expired while an opponent is connected. When awardWinToOpponent is true,
+   * a remaining opponent is credited as the winner via
+   * GameEngine.abandonPlayer, or with three or four players the others play
+   * on. It is false only for unrated games of three or four from before the
+   * others could play on, which end without a winner.
    */
   public async handleAbandonmentForDisconnectedPlayer(
     playerNumber: number,

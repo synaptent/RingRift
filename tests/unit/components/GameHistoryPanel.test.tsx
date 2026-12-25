@@ -233,7 +233,6 @@ describe('GameHistoryPanel', () => {
       moveNumber: 2,
       playerId: 'player-2',
       playerName: 'Player Two',
-      autoResolved: undefined,
     });
 
     const history: GameHistoryResponse = {
@@ -313,7 +312,6 @@ describe('GameHistoryPanel', () => {
   it('does not render an auto-resolve badge when no moves are auto-resolved', async () => {
     const normalMove = createMove({
       moveNumber: 1,
-      autoResolved: undefined,
     });
 
     const history: GameHistoryResponse = {
@@ -334,7 +332,29 @@ describe('GameHistoryPanel', () => {
     expect(screen.queryByTestId('auto-resolved-badge')).not.toBeInTheDocument();
   });
 
+  it('shows only the winning seat when a legacy draw category lacks the tiebreak reason', async () => {
+    mockGetGameHistory.mockResolvedValue({
+      gameId: 'game-terminal',
+      moves: [createMove()],
+      totalMoves: 1,
+      result: { reason: 'draw', winner: 2 },
+    });
+
+    render(<GameHistoryPanel gameId="game-terminal" />);
+
+    expect(await screen.findByText('Won by player 2')).toBeVisible();
+    expect(screen.queryByText('Result: Draw')).not.toBeInTheDocument();
+    expect(screen.queryByText('Result: Structural Stalemate')).not.toBeInTheDocument();
+  });
+
   it.each([
+    { reason: 'draw', winner: null, expectedLabel: 'Result: Draw', expectWinner: false },
+    {
+      reason: 'game_completed',
+      winner: 1,
+      expectedLabel: 'Result: Structural Stalemate',
+      expectWinner: true,
+    },
     { reason: 'timeout', winner: 1, expectedLabel: 'Result: Timeout', expectWinner: true },
     {
       reason: 'resignation',
@@ -634,6 +654,46 @@ describe('GameHistoryPanel', () => {
         expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
         expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
       });
+      it.each([
+        ['a revised move list', 'game-1', false],
+        ['a revised failure', 'game-1', true],
+        ['another room after a failure', 'game-2', true],
+      ] as const)('never commits stale history for %s', async (_label, nextGame, failed) => {
+        const pending = deferred<GameHistoryResponse>();
+        if (failed) mockGetGameHistory.mockRejectedValueOnce(new Error('Old room failure'));
+        else mockGetGameHistory.mockResolvedValueOnce(timeline());
+        mockGetGameHistory.mockReturnValueOnce(pending.promise);
+        mockGetGameDetails.mockResolvedValueOnce(createGameDetails({ moveCount: 1 }));
+
+        const stale: string[] = [];
+        const panel = (id: string, revision: string) => (
+          <React.Profiler
+            id="history"
+            onRender={() => {
+              if (revision !== 'new') return;
+              if (screen.queryByTestId('backend-replay-panel')) stale.push('board');
+              if (screen.queryByText('Player One')) stale.push('move');
+              if (screen.queryByText(/Old room failure/)) stale.push('failure');
+            }}
+          >
+            <GameHistoryPanel gameId={id} historyRevision={revision} />
+          </React.Profiler>
+        );
+        const view = render(panel('game-1', 'old'));
+        if (failed) {
+          expect(await screen.findByText(/Old room failure/)).toBeVisible();
+        } else {
+          await click(await screen.findByTestId('open-replay-button'));
+          expect(await screen.findByTestId('board-view')).toBeVisible();
+        }
+        view.rerender(panel(nextGame, 'new'));
+        expect(screen.getByText(/Loading the moves/)).toBeVisible();
+        await act(async () => pending.resolve({ ...history('Updated player'), gameId: nextGame }));
+        expect(await screen.findByText('Updated player')).toBeVisible();
+        expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+        expect(stale).toEqual([]);
+      });
+
       it('does not reuse a previous room on a collapsed game change', async () => {
         const view = await open();
         await toggle();
@@ -953,6 +1013,59 @@ describe('GameHistoryPanel', () => {
     });
   });
 
+  describe('imported move categories', () => {
+    it.each([
+      ['swap_sides', 'Swap Sides'],
+      ['skip_placement', 'Pass'],
+      ['no_placement_action', 'No placement action'],
+    ])('uses the stored %s action without a placeholder path', async (type, label) => {
+      const moveData = { type, player: 2, from: { x: 0, y: 0 }, to: { x: 0, y: 0 } };
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'import',
+        totalMoves: 1,
+        moves: [createMove({ moveType: 'move_stack', moveData })],
+      });
+
+      render(<GameHistoryPanel gameId="import" />);
+
+      expect(await screen.findByText(label)).toBeVisible();
+      expect(screen.queryByText(/from \(|to \(/)).toBeNull();
+    });
+
+    it.each([null, '__proto__'])(
+      'keeps the row label for an unusable payload type %s',
+      async (type) => {
+        mockGetGameHistory.mockResolvedValueOnce({
+          gameId: 'older',
+          totalMoves: 1,
+          moves: [createMove({ moveType: 'skip_capture', moveData: { type } })],
+        });
+        render(<GameHistoryPanel gameId="older" />);
+        expect(await screen.findByText('End Capture')).toBeVisible();
+      }
+    );
+
+    it('distinguishes a recorded capture from a move in the same category', async () => {
+      const moveData = {
+        type: 'overtaking_capture',
+        player: 1,
+        from: { x: 1, y: 2 },
+        captureTarget: { x: 2, y: 2 },
+        to: { x: 3, y: 2 },
+      };
+      mockGetGameHistory.mockResolvedValueOnce({
+        gameId: 'capture',
+        totalMoves: 1,
+        moves: [createMove({ moveType: 'move_stack', moveData })],
+      });
+
+      render(<GameHistoryPanel gameId="capture" />);
+
+      expect(await screen.findByText('from (1,2) → to (3,2)')).toBeInTheDocument();
+      expect(screen.getByText('Capture')).toBeVisible();
+    });
+  });
+
   describe('positionless account history', () => {
     it.each([
       ['no_placement_action', 'No placement action'],
@@ -1035,7 +1148,7 @@ describe('GameHistoryPanel', () => {
     });
   });
 
-  async function openTwoMoveReplay() {
+  async function openTwoMoveReplay(onRender?: React.ProfilerOnRenderCallback) {
     const move1 = createMove({
       moveNumber: 1,
       moveData: {
@@ -1084,7 +1197,16 @@ describe('GameHistoryPanel', () => {
     mockGetGameHistory.mockResolvedValueOnce(history);
     mockGetGameDetails.mockResolvedValueOnce(details);
 
-    render(<GameHistoryPanel gameId="replay-game" />);
+    const panel = <GameHistoryPanel gameId="replay-game" />;
+    render(
+      onRender ? (
+        <React.Profiler id="history" onRender={onRender}>
+          {panel}
+        </React.Profiler>
+      ) : (
+        panel
+      )
+    );
 
     // Wait for history to load (textual list)
     await waitFor(() => {
@@ -1113,6 +1235,60 @@ describe('GameHistoryPanel', () => {
     expect(screen.getByText('Move 2 of 2')).toBeInTheDocument();
   }
 
+  it.each([
+    ['a different row', 100],
+    ['the current row', 200],
+  ] as const)('pauses playback when choosing %s and keeps the speed', async (_, elapsed) => {
+    jest.useFakeTimers();
+    try {
+      await openTwoMoveReplay();
+      const row = screen.getByTestId('move-history').querySelector('button');
+      if (!row) throw new Error('Missing first move in replay');
+      const slider = screen.getByLabelText('Move scrubber');
+      const tick = (ms: number) =>
+        act(() => {
+          jest.advanceTimersByTime(ms);
+        });
+      fireEvent.click(screen.getByText('5x'));
+      fireEvent.click(screen.getByLabelText('Play'));
+      tick(elapsed);
+      expect(slider).toHaveValue(elapsed === 100 ? '0' : '1');
+      fireEvent.click(row);
+      expect(slider).toHaveValue('1');
+      tick(1000);
+      expect(slider).toHaveValue('1');
+      expect(row).toHaveAttribute('aria-current', 'true');
+      fireEvent.click(screen.getByLabelText('Play'));
+      tick(199);
+      expect(slider).toHaveValue('1');
+      tick(1);
+      expect(slider).toHaveValue('2');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('never commits a board from a different step beside the selected move', async () => {
+    const frames = new Set<string>();
+    await openTwoMoveReplay(() => {
+      const panel = document.querySelector('[data-testid="backend-replay-panel"]');
+      const slider = panel?.querySelector<HTMLInputElement>('input[type="range"]');
+      const board = panel?.querySelector('[data-testid="board-view"]');
+      if (!slider || !board) return;
+      const stack = board.querySelector('[data-x][aria-label*="Stack height"]');
+      const location = stack
+        ? `${stack.getAttribute('data-x')},${stack.getAttribute('data-y')}`
+        : 'empty';
+      frames.add(`${slider.value} ${location}`);
+    });
+
+    // The first action places at (3,3), the second moves that stack to (4,3).
+    fireEvent.click(screen.getByLabelText('Jump to start'));
+    fireEvent.click(screen.getByLabelText('Step forward'));
+    fireEvent.click(screen.getByLabelText('Jump to end'));
+    expect([...frames].sort()).toEqual(['0 empty', '1 3,3', '2 4,3']);
+  });
+
   it('clears the opening highlight and follows steps back to the final action', async () => {
     await openTwoMoveReplay();
     const list = screen.getByTestId('move-history');
@@ -1125,8 +1301,51 @@ describe('GameHistoryPanel', () => {
     expect(active()).toEqual([]);
     fireEvent.click(screen.getByLabelText('Step forward'));
     expect(active()).toEqual([rows[0]]);
-    fireEvent.click(screen.getByText('Back to the game'));
+    fireEvent.click(screen.getByLabelText('Jump to end'));
     expect(active()).toEqual([rows[1]]);
+  });
+
+  it.each(['Play', 'Space'])(
+    'restarts a completed recording with %s at the selected speed',
+    async (control) => {
+      await openTwoMoveReplay();
+      jest.useFakeTimers();
+      try {
+        const slider = screen.getByLabelText('Move scrubber');
+        const tick = (ms: number) =>
+          act(() => {
+            jest.advanceTimersByTime(ms);
+          });
+        fireEvent.click(screen.getByText('5x'));
+        fireEvent.click(screen.getByLabelText('Play'));
+        expect(slider).toHaveValue('0');
+        tick(200);
+        tick(200);
+        expect(slider).toHaveValue('2');
+        expect(screen.getByLabelText('Play')).toBeInTheDocument();
+
+        if (control === 'Play') fireEvent.click(screen.getByLabelText('Play'));
+        else fireEvent.keyDown(window, { key: ' ' });
+        expect(slider).toHaveValue('0');
+        tick(199);
+        expect(slider).toHaveValue('0');
+        tick(1);
+        expect(slider).toHaveValue('1');
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  it('keeps finished sidebar shortcuts behind an open dialog', async () => {
+    await openTwoMoveReplay();
+    const modal = render(<div role="dialog" aria-modal="true" />);
+    fireEvent.keyDown(window, { key: 'Home' });
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('2');
+    modal.unmount();
+    fireEvent.keyDown(window, { key: 'Home' });
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+    expect(screen.queryByText(/^(Return to Live|Back to the game)$/)).toBeNull();
   });
 
   it('opens backend replay for a finished game and allows scrubbing through moves', async () => {
@@ -1138,6 +1357,54 @@ describe('GameHistoryPanel', () => {
     await waitFor(() => {
       expect(screen.getByText('Move 1 of 2')).toBeInTheDocument();
     });
+  });
+
+  it.each([
+    ['a gap in action numbers', createMove({ moveNumber: 2 })],
+    [
+      'a stack movement before placement',
+      createMove({
+        moveType: 'move_stack',
+        moveData: { type: 'move_stack', player: 1, from: { x: 0, y: 0 }, to: { x: 1, y: 0 } },
+      }),
+    ],
+    [
+      'an opening action by the wrong player',
+      createMove({
+        playerId: 'player-2',
+        playerName: 'Player Two',
+        moveData: { type: 'place_ring', player: 2, to: { x: 3, y: 3 } },
+      }),
+    ],
+  ] as const)('can reload a corrected history after rejecting %s', async (_label, badMove) => {
+    const corrected: GameHistoryResponse = {
+      gameId: 'game-1',
+      moves: [createMove()],
+      totalMoves: 1,
+      result: { reason: 'timeout', winner: 2 },
+    };
+    mockGetGameHistory.mockResolvedValueOnce({ ...corrected, moves: [badMove] });
+    mockGetGameDetails.mockResolvedValueOnce(createGameDetails({ moveCount: 1 }));
+    render(<GameHistoryPanel gameId="game-1" />);
+    fireEvent.click(await screen.findByTestId('open-replay-button'));
+    expect(await screen.findByText(/Replay unavailable/i)).toBeVisible();
+    expect(screen.queryByTestId('board-view')).toBeNull();
+    expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+
+    const reload = screen.getByRole('button', { name: 'Reload history' });
+    mockGetGameHistory.mockResolvedValueOnce(corrected);
+    mockGetGameDetails.mockResolvedValueOnce(createGameDetails({ moveCount: 1 }));
+    fireEvent.click(reload);
+    fireEvent.click(await screen.findByTestId('open-replay-button'));
+    const board = await screen.findByTestId('board-view');
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+    expect(board.querySelector('[data-x="3"][data-y="3"]')).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('Stack height')
+    );
+    expect(screen.queryByText(/Replay unavailable/i)).toBeNull();
+    expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+    expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
   });
 
   it('surfaces the bad move instead of hiding a failed adapter', async () => {

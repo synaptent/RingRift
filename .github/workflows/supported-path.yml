@@ -27,6 +27,7 @@ on:
       - 'package-lock.json'
       - 'jest.config.js'
       - 'Dockerfile'
+      - '.nvmrc'
       - 'jest.supported-path.config.js'
       - 'jest.rules-coverage.config.js'
       - '.github/actions/setup-node/action.yml'
@@ -91,7 +92,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Setup Python AI toolchain

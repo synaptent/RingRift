@@ -247,8 +247,15 @@ export function useSandboxAILoop({
             const timerId = window.setTimeout(
               () => {
                 const shown = pace.current.whenShown?.(played.moveHistory.length);
-                if (shown) void shown.then(finish);
-                else finish();
+                if (!shown) return finish();
+                // The next computer cannot start until the board has caught up,
+                // so the stall watchdog does not count that time against it.
+                setSandboxLastProgressAt(null);
+                void shown.then(() => {
+                  if (settled) return;
+                  setSandboxLastProgressAt(Date.now());
+                  finish();
+                });
               },
               Math.max(baseDelay, pace.current.minMoveMs)
             );

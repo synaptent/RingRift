@@ -40,7 +40,7 @@ This document outlines the requirements and configuration for deploying RingRift
 
 ### Prerequisites
 
-- **Node.js**: v20.19+, v22.12+, or v24+ (see `engines.node` in `package.json`)
+- **Node.js**: v22.12+ or v24+ (see `engines.node` in `package.json`)
 - **npm**: v9+
 - **Docker**: v20+ (for containerized services)
 - **Docker Compose**: v2+
@@ -232,15 +232,15 @@ Notes:
 **CRITICAL**: Production MUST NOT use placeholder secrets.
 
 ```env
-# These will cause startup failure in production:
+# This will cause startup failure in production:
 JWT_SECRET=your-super-secret-jwt-key-change-this-in-production  # ❌ REJECTED
-JWT_SECRET=Tg7k3X9p2Qm8Yw6Rh4Bv1Fn5Jc0LdSeAiUo...             # ✅ OK
 ```
 
-Generate production secrets:
+Generate production secrets. Never copy one from a document:
 
 ```bash
-# JWT secrets (minimum 32 characters)
+# JWT secrets (minimum 32 characters): run it once for JWT_SECRET
+# and once more for JWT_REFRESH_SECRET
 openssl rand -base64 48
 
 # Database password

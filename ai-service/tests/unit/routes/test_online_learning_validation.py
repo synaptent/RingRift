@@ -16,41 +16,41 @@ def _make_client() -> TestClient:
     return TestClient(app)
 
 
-def test_model_path_helpers_reject_traversal_and_invalid_configs() -> None:
-    for bad_board in ("../../etc/passwd", "../hex8", "unknown_board", "hex8/sub"):
-        with pytest.raises(ValueError, match="board_type"):
-            online_learning._get_shadow_model_path(bad_board, 2)
-        with pytest.raises(ValueError, match="board_type"):
-            online_learning._get_canonical_model_path(bad_board, 2)
+@pytest.mark.parametrize("path", ["hex8/2", "hex8/2?games=200", "unknown_board/9"])
+def test_validate_merge_is_retired(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    monkeypatch.chdir(tmp_path)
+    shadow_dir = tmp_path / "models/shadow"
+    shadow_dir.mkdir(parents=True)
+    (shadow_dir / "hex8_2p_online.pth").write_bytes(b"shadow")
+    (tmp_path / "models/canonical_hex8_2p.pth").write_bytes(b"canonical")
 
-    for bad_players in (0, 1, 5, -2, True):
-        with pytest.raises(ValueError, match="num_players"):
-            online_learning._get_shadow_model_path("hex8", bad_players)  # type: ignore[arg-type]
-        with pytest.raises(ValueError, match="num_players"):
-            online_learning._get_canonical_model_path("hex8", bad_players)  # type: ignore[arg-type]
+    resp = _make_client().post(f"/api/online-learning/validate_merge/{path}")
+    assert resp.status_code == 410
+    assert resp.json() == {"detail": "The comparison of shadow models is retired"}
 
 
-def test_validate_merge_rejects_invalid_board_players_and_unbounded_games(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("name", ["iterdir", "stat"])
+def test_list_shadow_models_fails_rather_than_shorten_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    monkeypatch.setattr(online_learning, "SHADOW_MODEL_DIR", tmp_path / "shadow")
-    client = _make_client()
+    shadow_dir = tmp_path / "shadow"
+    shadow_dir.mkdir()
+    unreadable = shadow_dir / "hex8_2p_online.pth"
+    unreadable.write_bytes(b"kept")
+    original = getattr(Path, name)
 
-    # Invalid board_type (including traversal-like segment) must return 422 before filesystem lookup.
-    r1 = client.post("/api/online-learning/validate_merge/..%2F..%2Fetc/2")
-    assert r1.status_code in (400, 404, 422)
-    r2 = client.post("/api/online-learning/validate_merge/invalid_board/2")
-    assert r2.status_code == 422
+    def refuse(self: Path, *args, **kwargs):
+        if self == (shadow_dir if name == "iterdir" else unreadable):
+            raise PermissionError(str(self))
+        return original(self, *args, **kwargs)
 
-    # Out-of-range num_players must return 422.
-    for bad_np in (0, 1, 5, -1):
-        resp = client.post(f"/api/online-learning/validate_merge/hex8/{bad_np}")
-        assert resp.status_code == 422
+    monkeypatch.setattr(online_learning, "SHADOW_MODEL_DIR", shadow_dir)
+    monkeypatch.setattr(Path, name, refuse)
 
-    # Zero, negative, or oversized games query parameter must return 422.
-    for bad_games in (0, -5, 201, 1000000):
-        resp = client.post(f"/api/online-learning/validate_merge/hex8/2?games={bad_games}")
-        assert resp.status_code == 422
+    app = FastAPI()
+    app.include_router(online_learning.router, prefix="/api")
+    resp = TestClient(app, raise_server_exceptions=False).get("/api/online-learning/shadow_models")
+    assert resp.status_code == 500
 
 
 def test_list_shadow_models_skips_vanished_files_without_500(

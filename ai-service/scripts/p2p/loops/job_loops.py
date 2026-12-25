@@ -2342,6 +2342,7 @@ class OrphanProcessDetectionConfig:
         "scripts/generate_gumbel_selfplay.py",
         "scripts/run_self_play.py",
         "scripts/run_gpu_selfplay.py",
+        "scripts/store_run_gpu_selfplay.py",
         "scripts/run_hybrid_selfplay.py",
         "scripts/gpu_selfplay_runner.py",
     ])

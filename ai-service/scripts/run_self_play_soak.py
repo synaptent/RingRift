@@ -75,6 +75,8 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT not in sys.path:
     sys.path.append(ROOT)
 
+from app.ai.inference_evidence import observe_search
+from app.errors import NetworkRequiredError
 from app.game_engine import (  # type: ignore
     STRICT_NO_MOVE_INVARIANT,
     GameEngine,
@@ -422,6 +424,8 @@ class GameRecord:
     db_recorded: bool = False
     db_game_id: str | None = None
     db_record_error: str | None = None
+    # An AI returned no move and a random legal one was played instead.
+    ai_returned_no_move: bool = False
 
 
 def _record_invariant_violation(
@@ -668,6 +672,61 @@ def _scan_recent_nn_pool_model_ids(
             break
 
     return pool
+
+
+def _require_descent_network(ai: Any, board_type: BoardType, num_players: int) -> None:
+    """Load Descent's network before the game, and stop if there is none.
+
+    DescentAI by itself plays on with its hand-written judgement and only logs
+    that. Its moves would then be stored under the name of a network player.
+    """
+    if ai.neural_net is None:
+        raise NetworkRequiredError("descent has no network here (missing or switched off), so it cannot play in this mode")
+    try:
+        ai.neural_net._ensure_model_initialized(board_type, num_players=num_players)
+    except Exception as e:
+        raise NetworkRequiredError(f"descent cannot play in this mode, its network failed to load: {e}") from e
+    # A failure on a later position stops the run too.
+    ai.require_neural_net = True
+
+
+def _require_minimax_network(ai: Any, name: str, board_type: BoardType, num_players: int) -> None:
+    """Load Minimax's small network before the game, and stop if there is none.
+
+    By itself Minimax would load it on its first move. On the CPU it plays on if
+    there is none, and on the GPU it does so if networks are switched off.
+    """
+    from app.ai.nnue import NNUEEvaluator
+
+    if not ai._pending_nnue_init:
+        raise NetworkRequiredError(f"{name} has its network switched off here, so it cannot play in this mode")
+    ai.nnue_evaluator = NNUEEvaluator(
+        board_type=board_type, player_number=ai.player_number, num_players=num_players, allow_fresh=False
+    )
+    if not ai.nnue_evaluator.available:
+        raise NetworkRequiredError(
+            f"{name} cannot play in this mode without its network for {board_type.value} with {num_players} players"
+        )
+    ai.use_nnue = True
+    ai._pending_nnue_init = False
+
+
+def _stop_when_the_network_fails(ai: Any, name: str) -> None:
+    """Stop the run after a move for which the player's network failed.
+
+    Gumbel and Minimax catch such a failure and go on without the network, but
+    they report it. Running out of time is reported too, and is no failure.
+    """
+    select_move = ai.select_move
+
+    def checked_select_move(*args: Any, **kwargs: Any) -> Any:
+        with observe_search() as evidence:
+            move = select_move(*args, **kwargs)
+        if evidence.failure not in (None, "search_incomplete"):
+            raise NetworkRequiredError(f"{name} cannot go on in this mode, its network or search failed: {evidence.failure}")
+        return move
+
+    ai.select_move = checked_select_move
 
 
 def _build_mixed_ai_pool(
@@ -1109,15 +1168,12 @@ def _build_mixed_ai_pool(
                 ai_metadata[f"player_{pnum}_difficulty"] = 5
         return ai_by_player, ai_metadata
 
-    # Diverse AI modes - all 11 AI types with weighted distribution
+    # Mixed-player modes: each seat is drawn from the same eight players
     if engine_mode in ("diverse", "diverse-cpu"):
         try:
             from app.training.diverse_ai_config import (
-                CPU_OPTIMIZED_WEIGHTS,
-                GPU_OPTIMIZED_WEIGHTS,
                 DiverseAIConfig,
                 get_diverse_matchups,
-                get_weighted_ai_type,
             )
         except ImportError:
             raise SystemExit(
@@ -1125,7 +1181,6 @@ def _build_mixed_ai_pool(
             )
 
         use_gpu = engine_mode == "diverse"
-        weights = GPU_OPTIMIZED_WEIGHTS if use_gpu else CPU_OPTIMIZED_WEIGHTS
         num_players = len(player_numbers)
         diverse_config = DiverseAIConfig(
             board_type=board_type.name.lower(),
@@ -1133,20 +1188,18 @@ def _build_mixed_ai_pool(
             use_gpu=use_gpu,
         )
 
-        # Get diverse matchups for this game
-        matchups = get_diverse_matchups(num_players=num_players, num_matchups=1, config=diverse_config)
-        matchup = matchups[0] if matchups else None
+        # With --seed, the draw of the players and their own seeds can be repeated.
+        # The random opening uses the bare number as its seed. With the same one here,
+        # the player in seat 1 would decide the first opening move.
+        draw_rng = random.Random() if base_seed is None else random.Random(f"players:{base_seed + game_index}")
+        matchup = get_diverse_matchups(
+            num_players=num_players, num_matchups=1, config=diverse_config, rng=draw_rng
+        )[0]
 
         ai_by_player: dict[int, Any] = {}
         ai_metadata: dict[str, Any] = {"engine_mode": engine_mode, "use_gpu": use_gpu}
 
-        for pnum in range(1, num_players + 1):
-            if matchup:
-                ai_types_list = matchup.ai_types
-                ai_type_str = ai_types_list[pnum - 1] if pnum <= len(ai_types_list) else get_weighted_ai_type(weights)
-            else:
-                ai_type_str = get_weighted_ai_type(weights)
-
+        for pnum, ai_type_str in enumerate(matchup.ai_types, start=1):
             ai_metadata[f"player_{pnum}_ai_type"] = ai_type_str
 
             # Map string to AIType enum and create AI instance
@@ -1159,9 +1212,18 @@ def _build_mixed_ai_pool(
                 randomness=0.05,
                 think_time=500,
                 ai_type=ai_type,
+                rngSeed=draw_rng.randrange(0, 2**31),
+                # Gumbel loads its network at once: the board and this number pick the right one.
+                num_players=num_players,
             )
 
-            ai = _create_ai_instance(ai_type, pnum, cfg)
+            ai = _create_ai_instance(ai_type, pnum, cfg, board_type=board_type)
+            if ai_type == AIType.DESCENT:
+                _require_descent_network(ai, board_type, num_players)
+            elif ai_type in (AIType.MINIMAX, AIType.GPU_MINIMAX):
+                _require_minimax_network(ai, ai_type.value, board_type, num_players)
+            if ai_type in (AIType.GUMBEL_MCTS, AIType.MINIMAX, AIType.GPU_MINIMAX):
+                _stop_when_the_network_fails(ai, ai_type.value)
             ai_by_player[pnum] = ai
             ai_metadata[f"player_{pnum}_difficulty"] = difficulty
 
@@ -1226,9 +1288,10 @@ def _build_mixed_ai_pool(
         # CI replays must run without private checkpoints. The regular
         # light band can select neural levels even on the first game.
         difficulty_choices = [1, 2]
-    elif difficulty_band == "light":
+    elif difficulty_band in ("light", "light-no-network"):
         # Lighter band for memory-/time-conscious soaks: Random,
-        # Heuristic, and (for square8 only) low-depth Minimax.
+        # Heuristic, and (for square8 only) low-depth Minimax and Descent.
+        # "light-no-network" has the same players, with networks switched off.
         #
         # Note: square19/hex move generation is expensive enough that even
         # shallow Minimax can dominate runtime. For those boards, keep the
@@ -1267,7 +1330,7 @@ def _build_mixed_ai_pool(
         # Neural tiers (D4+ / D6+ / Descent) should use a compatible default NN
         # checkpoint when available. If none exists for this board, disable NN
         # to avoid crashes during lazy NeuralNetAI initialization.
-        use_neural_net = bool(profile.get("use_neural_net", False))
+        use_neural_net = bool(profile.get("use_neural_net", False)) and difficulty_band != "light-no-network"
         if use_neural_net:
             best_model_id = _resolve_default_nn_model_id(
                 board_type,
@@ -1303,6 +1366,9 @@ def _build_mixed_ai_pool(
             nn_model_id=nn_model_id,
             heuristic_eval_mode=heuristic_eval_mode,
             use_neural_net=use_neural_net,
+            # Minimax has a second network, for the order of moves, that
+            # use_neural_net does not switch off.
+            use_policy_ordering=False if difficulty_band == "light-no-network" else None,
             allow_fresh_weights=False,
             weight_noise=weight_noise,
         )
@@ -2470,6 +2536,7 @@ def run_self_play_soak(
                 used_pie_rule=swap_sides_moves_for_game > 0,
                 victory_type=vtype,
                 stalemate_tiebreaker=stalemate_tb,
+                ai_returned_no_move=ai_fallback_used,
                 moves=training_moves,
                 initial_state=training_initial_state,
                 failure_debug=failure_debug,
@@ -2912,6 +2979,47 @@ def _build_healthcheck_summary(
     return health_summary
 
 
+# Move limits for the health check, about a third above the longest finished
+# 2-player games of the same kind (mixed engines) in the stored databases, read
+# on 2026-12-25: square8 235 of 1,185 games, square19 756 of 313, hexagonal
+# 1,235 of 293. Both count the moves that the program adds by itself, which the
+# length in the report leaves out. Reaching a limit means that something is
+# wrong, or that the players have changed and the limit is too low.
+HEALTHCHECK_MAX_MOVES = {"square8": 400, "square19": 1000, "hexagonal": 1600}
+
+
+def _healthcheck_board_result(
+    board_name: str, planned: int, max_moves: int, records: list[GameRecord], samples: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Say how many of a board's planned games were finished, and what went wrong."""
+    finished = 0
+    problems = []
+    for r in records:
+        game = f"{board_name} game {r.index} (seed {r.seed})"
+        if r.status == "completed" and not r.skipped:
+            finished += 1
+        else:
+            reason = r.db_record_error or r.termination_reason
+            problems.append(f"{game} not finished: {reason} after {r.length} moves")
+        if r.ai_returned_no_move:
+            problems.append(f"{game}: an AI returned no move, a random one was played")
+        for kind, count in sorted(r.invariant_violations_by_type.items()):
+            # Only the first MAX_INVARIANT_VIOLATION_SAMPLES of a board are kept.
+            move = next(
+                (s["move_index"] for s in samples if s["game_index"] == r.index and s["type"] == kind), "not kept"
+            )
+            problems.append(f"{game} broke a rule: {kind}, count {count}, first at move {move}")
+    if len(records) < planned:
+        problems.append(f"{board_name} stopped early: {planned - len(records)} of {planned} games never started")
+    return {
+        "planned": planned,
+        "started": len(records),
+        "finished": finished,
+        "max_moves": max_moves,
+        "problems": problems,
+    }
+
+
 def run_ai_healthcheck_profile(
     args: argparse.Namespace,
 ) -> tuple[list[GameRecord], dict[str, Any]]:
@@ -2926,16 +3034,19 @@ def run_ai_healthcheck_profile(
     - INV-S-MONOTONIC / INV-ELIMINATION-MONOTONIC via S/total elimination
       monotonicity checks.
     - INV-ACTIVE-NO-MOVES via ACTIVE_NO_MOVES / ACTIVE_NO_CANDIDATE_MOVES.
-    - INV-TERMINATION (soft) via max_moves_games and termination reasons.
+    - INV-TERMINATION: every planned game must finish by the rules. The
+      ``problems`` list of the summary names each one that did not, and with
+      ``--fail-on-anomaly`` any problem fails the run.
     """
     # Canonical board set for health checks: small/medium/hex.
     board_names = ["square8", "square19", "hexagonal"]
 
     # Single mixed-engine 2p pairing using the "light" difficulty band
-    # (Random/Heuristic/low-depth Minimax) to keep runtime bounded while still
-    # exercising realistic AI move generation.
+    # (Random/Heuristic/low-depth Minimax/Descent) to keep runtime bounded while
+    # still exercising realistic AI move generation. The trained networks are not
+    # in the repository, so the players say openly that they use none.
     engine_mode = "mixed"
-    difficulty_band = "light"
+    difficulty_band = "light-no-network"
     num_players = 2
 
     games_per_config_env = os.getenv("RINGRIFT_AI_HEALTHCHECK_GAMES")
@@ -2950,6 +3061,7 @@ def run_ai_healthcheck_profile(
 
     all_records: list[GameRecord] = []
     all_samples: list[dict[str, Any]] = []
+    board_results: dict[str, dict[str, Any]] = {}
 
     # Derive a base directory for per-board JSONL logs from the user-supplied
     # --log-jsonl path.
@@ -2965,7 +3077,8 @@ def run_ai_healthcheck_profile(
         per_board_args.num_players = num_players
         per_board_args.num_games = games_per_config
         per_board_args.seed = base_seed + index * 100000
-        # Keep caller-specified max_moves / gc_interval untouched.
+        # An explicit --max-moves applies to every board; gc_interval is kept.
+        per_board_args.max_moves = args.max_moves or HEALTHCHECK_MAX_MOVES[board_name]
         per_board_args.summary_json = None
         per_board_args.log_jsonl = os.path.join(
             base_dir,
@@ -2975,6 +3088,9 @@ def run_ai_healthcheck_profile(
         records, samples = run_self_play_soak(per_board_args)
         all_records.extend(records)
         all_samples.extend(samples)
+        board_results[board_name] = _healthcheck_board_result(
+            board_name, games_per_config, per_board_args.max_moves, records, samples
+        )
 
     health_summary = _build_healthcheck_summary(
         profile="ai-healthcheck",
@@ -2983,6 +3099,18 @@ def run_ai_healthcheck_profile(
         records=all_records,
         invariant_samples=all_samples,
     )
+
+    health_summary["games_by_board"] = board_results
+    health_summary["planned_games"] = sum(b["planned"] for b in board_results.values())
+    health_summary["finished_games"] = sum(b["finished"] for b in board_results.values())
+    health_summary["problems"] = [p for b in board_results.values() for p in b["problems"]]
+    health_summary["neural_networks"] = {
+        "covered": False,
+        "note": (
+            "NOT COVERED: every player here runs with its network switched off, "
+            "so this check says nothing about loading or using a trained network."
+        ),
+    }
 
     # Attach resolved health-check configuration for downstream inspection.
     health_summary.setdefault(
@@ -2994,7 +3122,7 @@ def run_ai_healthcheck_profile(
             "difficulty_band": difficulty_band,
             "num_players": num_players,
             "games_per_config": games_per_config,
-            "max_moves": args.max_moves,
+            "max_moves": {name: b["max_moves"] for name, b in board_results.items()},
             "base_seed": base_seed,
             "strict_no_move_invariant": bool(STRICT_NO_MOVE_INVARIANT),
         },
@@ -3117,7 +3245,7 @@ def run_gpu_self_play_soak(
         max_moves=max_moves,
         weights=weights,
         engine_mode="heuristic-only",
-        seed=seed or 42,
+        seed=seed,
         shadow_validation=False,  # Disable for speed, parity is proven
         output_db=record_db,  # Write directly to database if provided
         canonical_export=True,  # Enable canonical format for parity-verified data
@@ -3186,6 +3314,7 @@ def _has_anomalies(records: list[GameRecord]) -> bool:
     anomalous_prefixes = (
         "step_exception:",
         "error_reset",
+        "reset_exception:",
         "ai_selected_illegal_move:",
         "illegal_move_for_phase:",
         "phase_move_mismatch:",
@@ -3249,9 +3378,8 @@ def _parse_args() -> argparse.Namespace:
             "mcts-only",
             "nn-only",
             "best-vs-pool",
-            # New diverse AI modes (all 11 AI types)
-            "diverse",           # GPU-optimized diverse AI distribution
-            "diverse-cpu",       # CPU-optimized diverse AI distribution
+            "diverse",           # Mix of eight players, Minimax on the GPU
+            "diverse-cpu",       # The same mix, Minimax on the CPU
             "gpu-minimax-only",  # GPU batched minimax
             "maxn-only",         # Max-N search
             "brs-only",          # Best-Reply Search
@@ -3269,9 +3397,11 @@ def _parse_args() -> argparse.Namespace:
             "'mcts-only' for pure MCTS, "
             "'nn-only' for neural-net enabled Descent+MCTS+NNUE Minimax, "
             "'best-vs-pool' for best NN vs recent checkpoint pool (DescentAI), "
-            "'diverse' for GPU-optimized diverse AI with all 11 types "
-            "(GUMBEL_MCTS 20%%, POLICY_ONLY 15%%, GPU_MINIMAX 12%%), "
-            "'diverse-cpu' for CPU-optimized distribution. "
+            "'diverse' to draw each seat from eight players "
+            "(Gumbel 25%%, Descent 15%%, MCTS 12%%, Minimax on the GPU 12%%, "
+            "Max-N 11%%, BRS 10%%, Heuristic 10%%, Random 5%%), "
+            "'diverse-cpu' for the same mix with Minimax on the CPU. "
+            "The run stops if the network of Gumbel, Descent or Minimax is missing or fails. "
             "Default: mixed."
         ),
     )
@@ -3829,7 +3959,8 @@ def main() -> None:  # pragma: no cover - CLI entrypoint
             "AI self-play healthcheck starting with profile 'ai-healthcheck'. "
             "This profile runs a bounded mixed-engine self-play job across "
             "square8, square19, and hexagonal boards and aggregates invariant "
-            "violations by INV-* id.",
+            "violations by INV-* id. Neural networks are not covered: every "
+            "player runs without one.",
         )
 
         records, summary = run_ai_healthcheck_profile(args)
@@ -3872,7 +4003,11 @@ def main() -> None:  # pragma: no cover - CLI entrypoint
         with open(args.summary_json, "w", encoding="utf-8") as f:
             json.dump(summary, f, indent=2, sort_keys=True)
 
-    if args.fail_on_anomaly and _has_anomalies(records):
+    # Only the health check fills "problems": there every planned game must finish.
+    problems = summary.get("problems") or []
+    for problem in problems:
+        print(f"[healthcheck] {problem}", file=sys.stderr)
+    if args.fail_on_anomaly and (problems or _has_anomalies(records)):
         print(
             "Self-play soak detected invariant/engine anomalies; "
             "exiting with non-zero status due to --fail-on-anomaly.",

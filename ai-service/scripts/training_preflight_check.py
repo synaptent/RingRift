@@ -95,7 +95,7 @@ class PreflightChecker:
         # Python version
         py_version = sys.version_info
         py_str = f"{py_version.major}.{py_version.minor}.{py_version.micro}"
-        if py_version >= (3, 10):
+        if py_version >= (3, 11):
             self.add_check(
                 cat,
                 CheckResult(
@@ -111,8 +111,8 @@ class PreflightChecker:
                     name="Python version",
                     passed=False,
                     message=py_str,
-                    error=f"Python 3.10+ required, got {py_str}",
-                    suggestion="Upgrade to Python 3.10 or later",
+                    error=f"Python 3.11 or newer required, got {py_str}",
+                    suggestion="Upgrade to Python 3.11 or later",
                 ),
             )
 

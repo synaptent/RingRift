@@ -49,15 +49,24 @@ function start(boardType: 'square8' | 'hex8', numPlayers: number, legacy: boolea
 
 async function save(boardType: 'square8' | 'hex8', numPlayers: number, ai = false) {
   const { engine, hook } = start(boardType, numPlayers, numPlayers > 2, ai);
-  expect(engine.forfeitOnTime(1)).toBe(true);
+  const saved = await saveTimeout(engine, hook, 1);
+  expect(saved.moves).toEqual([]);
+  expect(saved.finalState.moveHistory).toEqual([]);
+  return saved;
+}
+
+async function saveTimeout(
+  engine: ClientSandboxEngine,
+  hook: ReturnType<typeof start>['hook'],
+  seat: number
+) {
+  expect(engine.forfeitOnTime(seat)).toBe(true);
   await act(async () => {
     hook.rerender();
   });
   hook.unmount();
   expect(storeGameLocally).toHaveBeenCalledTimes(1);
   const [initialState, finalState, moves, metadata] = jest.mocked(storeGameLocally).mock.calls[0];
-  expect(moves).toEqual([]);
-  expect(finalState.moveHistory).toEqual([]);
   expect(metadata.victoryReason).toBe('timeout');
   const saved: LocalGameRecord = {
     id: 'local',
@@ -96,6 +105,54 @@ describe('opening timeout ends two-seat and legacy guest games', () => {
       expect(saved.finalState.moveHistory).toEqual([]);
     }
   );
+});
+
+describe('the clock after a recorded move', () => {
+  it.each([
+    ['square8', 2, true],
+    ['hex8', 2, false],
+    ['square8', 3, true],
+    ['hex8', 4, true],
+  ] as const)(
+    'checks the expired seat on %s with %i seats (finished the turn: %s)',
+    async (board, seats, finishTurn) => {
+      const { engine, hook } = start(board, seats, seats > 2);
+      const cell = (y: number) => (board === 'hex8' ? { x: 0, y, z: -y } : { x: 0, y });
+      await engine.handleHumanCellClick(cell(0));
+      if (finishTurn) await engine.handleHumanCellClick(cell(1));
+      const seat = finishTurn ? 2 : 1;
+      const saved = await saveTimeout(engine, hook, seat);
+      expect(saved.moves.length).toBeGreaterThan(0);
+      const { finalState } = saved;
+      expect(finalState).toMatchObject({ currentPlayer: seat, currentPhase: 'game_over' });
+      jest.mocked(getGuestGame).mockResolvedValue(saved);
+      const review = await loadGuestReview(saved.id);
+      expect(review.stateAt?.(saved.moves.length)).toMatchObject({
+        currentPlayer: seat,
+        winner: finalState.winner,
+      });
+
+      // In older multiplayer games either seat 2 or 3 timing out awards
+      // the win to seat 1. A matching winner alone cannot identify the clock.
+      const wrongSeat = seats > 2 ? 3 : 3 - seat;
+      jest.mocked(getGuestGame).mockResolvedValue({
+        ...saved,
+        finalState: { ...finalState, currentPlayer: wrongSeat },
+      });
+      await expect(loadGuestReview(saved.id)).rejects.toThrow(/recorded/i);
+    }
+  );
+
+  it('rejects an unfinished phase even when the expired seat agrees', async () => {
+    const { engine, hook } = start('square8', 2, false);
+    await engine.handleHumanCellClick({ x: 0, y: 0 });
+    const saved = await saveTimeout(engine, hook, 1);
+    jest.mocked(getGuestGame).mockResolvedValue({
+      ...saved,
+      finalState: { ...saved.finalState, currentPhase: 'movement' },
+    });
+    await expect(loadGuestReview(saved.id)).rejects.toThrow(/recorded/i);
+  });
 });
 
 describe('zero actions do not excuse an inconsistent result', () => {

@@ -531,6 +531,19 @@ describe('BackendGameHost (React host behaviour)', () => {
       };
     }
 
+    it('gives the level 6 time for the board of the game', () => {
+      const game = createGameState();
+      game.players = game.players.map((p) => ({
+        ...p,
+        type: 'ai',
+        aiProfile: { mode: 'service', difficulty: 6 },
+      }));
+      render(show(game));
+      expect(screen.getByTestId('ai-think-time-progress')).toHaveTextContent(
+        'Level 6 usually takes about 6 seconds for each step'
+      );
+    });
+
     it('starts at zero for the next AI without an intervening human turn', () => {
       const { refresh } = thinkingGame();
       refresh({ currentPlayer: 2 });

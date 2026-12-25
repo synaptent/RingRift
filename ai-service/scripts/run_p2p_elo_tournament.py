@@ -337,7 +337,7 @@ class P2PEloTournament:
                     "num_players": self.num_players,
                 }
 
-                async with session.post(url, headers=cluster_auth_headers(), json=payload) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json=payload) as resp:
                     if resp.status != 200:
                         error_text = await resp.text()
                         print(f"[Tournament] Match failed on {node.node_id}: {resp.status} - {error_text[:100]}")

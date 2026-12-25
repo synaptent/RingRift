@@ -540,13 +540,13 @@ export const EnvSchema = z.object({
   /** Resend API key (a sending-only key limited to the site's domain is enough) */
   RESEND_API_KEY: z.string().trim().optional(),
 
-  /** Most emails sent through Resend per UTC day (its free plan allows 100) */
+  /** Most emails sent per UTC day across configured providers (Resend and AWS SES; Resend free plan allows 100) */
   EMAIL_DAILY_LIMIT: z.coerce.number().int().positive().default(90),
 
-  /** Most emails sent through Resend per UTC month (its free plan allows 3,000) */
+  /** Most emails sent per UTC month across configured providers (Resend and AWS SES; Resend free plan allows 3,000) */
   EMAIL_MONTHLY_LIMIT: z.coerce.number().int().positive().default(2800),
 
-  /** Most emails sent through Resend to one address per UTC day */
+  /** Most emails sent to one address per UTC day across configured providers (Resend and AWS SES) */
   EMAIL_RECIPIENT_DAILY_LIMIT: z.coerce.number().int().positive().default(5),
 
   // --- AWS SES Configuration ---

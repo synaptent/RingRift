@@ -28,7 +28,7 @@ DEFAULT_METRICS = [
 
 
 def fetch_metrics(url: str, timeout: float) -> str:
-    request = urllib.request.Request(url, headers=cluster_auth_headers())
+    request = urllib.request.Request(url, headers=cluster_auth_headers(url))
     with urllib.request.urlopen(request, timeout=timeout) as response:
         payload = response.read()
     return payload.decode("utf-8", errors="replace")

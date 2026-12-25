@@ -588,7 +588,7 @@ class StrategicEvaluator:
         if bt_str == "hexagonal":
             return getattr(fg, "_adjacency_hex", None)
         if bt_str == "hex8":
-            return {}
+            return getattr(fg, "_adjacency_hex8", None)
         return None
     
     def _iterate_board_keys(self, board) -> list[str]:

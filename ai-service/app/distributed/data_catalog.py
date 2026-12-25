@@ -1699,7 +1699,7 @@ class UnifiedDataRegistry:
                     url = f"{leader_url.rstrip('/')}/data/request_manifest"
                     logger.debug(f"[UnifiedDataRegistry] Requesting manifest from {url}")
 
-                    async with session.get(url, headers=cluster_auth_headers(), timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    async with session.get(url, headers=cluster_auth_headers(url), timeout=aiohttp.ClientTimeout(total=30)) as resp:
                         if resp.status == 200:
                             data = await resp.json()
                             manifest = data.get("cluster_manifest")
@@ -1770,7 +1770,7 @@ class UnifiedDataRegistry:
             import aiohttp
             async with aiohttp.ClientSession() as session:
                 url = f"{leader_url.rstrip('/')}/refresh_manifest"
-                async with session.post(url, headers=cluster_auth_headers(), timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     if resp.status == 200:
                         logger.info("[UnifiedDataRegistry] Triggered manifest collection on leader")
         except Exception as e:

@@ -34,6 +34,7 @@ import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, TypedDict, Union, cast
 
+from app.errors import NetworkRequiredError
 from app.models.core import AIConfig, AIType
 
 if TYPE_CHECKING:
@@ -41,6 +42,12 @@ if TYPE_CHECKING:
     from app.models import BoardType
 
 logger = logging.getLogger(__name__)
+
+
+def neural_demo_enabled() -> bool:
+    """Whether AI_ENGINE_NEURAL_DEMO_ENABLED switches the NEURAL_DEMO player on."""
+    return os.getenv("AI_ENGINE_NEURAL_DEMO_ENABLED", "").lower() in {"1", "true", "yes", "on"}
+
 
 # -----------------------------------------------------------------------------
 # Type definitions
@@ -852,20 +859,16 @@ class AIFactory:
             Configured AI instance
 
         Raises:
-            ValueError: If the AI type is not supported or NEURAL_DEMO is blocked
+            ValueError: If the AI type is not supported
+            NetworkRequiredError: If NEURAL_DEMO is switched off
         """
         # Handle NEURAL_DEMO gating
         if ai_type == AIType.NEURAL_DEMO:
             if allow_neural_demo is None:
-                flag = os.getenv("AI_ENGINE_NEURAL_DEMO_ENABLED", "").lower()
-                allow_neural_demo = flag in {"1", "true", "yes", "on"}
+                allow_neural_demo = neural_demo_enabled()
 
             if not allow_neural_demo:
-                logger.warning(
-                    "AIType.NEURAL_DEMO requested but AI_ENGINE_NEURAL_DEMO_ENABLED "
-                    "is not set; falling back to HeuristicAI."
-                )
-                ai_type = AIType.HEURISTIC
+                raise NetworkRequiredError("neural_demo cannot play: AI_ENGINE_NEURAL_DEMO_ENABLED is not set")
 
         ai_class = cls._get_ai_class(ai_type)
         if ai_type == AIType.GUMBEL_MCTS and board_type is not None:

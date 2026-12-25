@@ -775,7 +775,7 @@ class ElectionHandlersMixin(BaseP2PHandler):
                                 async with session.post(
                                     url,
                                     json={"requester_id": self.node_id, "reason": reason},
-                                    headers=self._auth_headers(),
+                                    headers=self._auth_headers(url),
                                     timeout=aiohttp.ClientTimeout(total=HTTP_TOTAL_TIMEOUT),
                                 ) as resp:
                                     if resp.status == 200:

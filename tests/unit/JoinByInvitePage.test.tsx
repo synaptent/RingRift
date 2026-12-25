@@ -103,6 +103,57 @@ describe('invite lifecycle', () => {
     });
     return { promise, resolve, reject };
   }
+  describe('waiting room capacity', () => {
+    const host = { ...me, id: 'host' };
+    const full = { ...waiting, players: [host], playerCount: 2, allowSpectators: true };
+
+    it.each([
+      ['human seats', [host, { ...me, id: 'friend' }]],
+      ['a reserved AI seat', [host]],
+    ] as const)('explains a room filled by %s without waiting for a write', async (_, players) => {
+      read.mockResolvedValueOnce({ ...full, players: [...players] });
+      submit.mockReturnValueOnce(pending<{ id: string }>().promise);
+      await act(async () => {
+        render(visit());
+      });
+      expect(submit).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/game is full/i)).toBeVisible();
+      expect(screen.getByText(/2 of 2 seats taken/)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Watch this game' })).toBeNull();
+    });
+
+    it('admits a member of a full waiting room without posting', async () => {
+      read.mockResolvedValueOnce({ ...full, players: [host, me] });
+      show();
+      expect(await screen.findByText('Board expected')).toBeVisible();
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('checks again before taking a newly open seat and never retries a lost write', async () => {
+      const refresh = pending<Lookup>();
+      read
+        .mockResolvedValueOnce(full)
+        .mockReturnValueOnce(refresh.promise)
+        .mockResolvedValueOnce(full);
+      submit.mockRejectedValueOnce(new Error('Lost reply'));
+      await act(async () => {
+        render(visit());
+      });
+      expect(submit).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(submit).not.toHaveBeenCalled();
+      await act(async () => {
+        refresh.resolve({ ...full, playerCount: 1 });
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(screen.getByText('Lost reply')).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    });
+  });
+
   it('lets the invitee retry a failed lookup and join once from fresh details', async () => {
     const fresh = pending<Lookup>();
     read.mockRejectedValueOnce(new Error('Offline')).mockReturnValueOnce(fresh.promise);

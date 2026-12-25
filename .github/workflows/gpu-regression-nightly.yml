@@ -2,7 +2,10 @@ name: GPU Training Regression (Nightly)
 
 # Per Section 3.3.3 of the action plan:
 # Nightly GPU regression tests to catch training pipeline issues early.
-# Tests run on self-hosted GPU runners when available, or skip gracefully.
+# The GPU part needs a self-hosted runner with the labels "self-hosted" and
+# "gpu". GitHub does not skip a job without a matching runner: it waits 24 hours
+# and then cancels the run. So that part only starts once the repository variable
+# GPU_RUNNER_AVAILABLE is "true". Set it when such a runner is registered.
 
 on:
   schedule:
@@ -11,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       run_gpu_tests:
-        description: 'Run GPU-specific tests (requires GPU runner)'
+        description: 'Run GPU-specific tests (also needs the variable GPU_RUNNER_AVAILABLE)'
         required: false
         default: 'true'
         type: boolean
@@ -76,10 +79,9 @@ jobs:
     name: GPU Training Regression Tests
     runs-on: [self-hosted, gpu]
     timeout-minutes: 60
-    # Only run if self-hosted GPU runner is available
-    # This job will be skipped if no matching runner exists
-    if: ${{ github.event.inputs.run_gpu_tests != 'false' }}
-    continue-on-error: true # Don't fail the workflow if GPU runner unavailable
+    # See the note at the top: without a runner this job would wait for 24 hours.
+    if: ${{ vars.GPU_RUNNER_AVAILABLE == 'true' && github.event.inputs.run_gpu_tests != 'false' }}
+    continue-on-error: true # A GPU failure shows on its job but does not turn the run red
 
     steps:
       - name: Checkout code
@@ -135,6 +137,8 @@ jobs:
           path: results/
 
       - name: Generate summary
+        env:
+          GPU_RUNNER_AVAILABLE: ${{ vars.GPU_RUNNER_AVAILABLE }}
         run: |
           echo "## GPU Training Regression Test Results" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -152,6 +156,15 @@ jobs:
           fi
           if [ -f results/decision_log_results.xml ]; then
             echo "- AI decision log: Completed" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### GPU Regression Tests" >> $GITHUB_STEP_SUMMARY
+          if [ "$GPU_RUNNER_AVAILABLE" = "true" ]; then
+            echo "- See the GPU job of this run" >> $GITHUB_STEP_SUMMARY
+          else
+            GPU_NOTE="GPU tests NOT RUN: no GPU runner is registered. Set the repository variable GPU_RUNNER_AVAILABLE to true once there is one."
+            echo "- ${GPU_NOTE}" >> $GITHUB_STEP_SUMMARY
+            echo "::notice title=GPU tests not run::${GPU_NOTE}"
           fi
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Run date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> $GITHUB_STEP_SUMMARY

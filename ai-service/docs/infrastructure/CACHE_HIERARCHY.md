@@ -70,7 +70,7 @@ Provides infrastructure-level caching abstractions used as foundation for specia
 
 **Configuration:**
 
-- **Max Size:** `RINGRIFT_MOVE_CACHE_SIZE` env var, default 1000
+- **Max Size:** `RINGRIFT_MOVE_CACHE_SIZE` env var, default 1000 lists, and `RINGRIFT_MOVE_CACHE_MB`, default 100 MB
 - **TTL:** None (per-game)
 - **Eviction:** LRU
 

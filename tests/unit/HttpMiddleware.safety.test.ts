@@ -171,6 +171,7 @@ describe('HTTP middleware safety regressions (PR #303)', () => {
       } as unknown as Request;
       const res = {
         statusCode: 200,
+        on: jest.fn(),
         write: jest.fn(() => true),
         end: originalEnd,
       } as unknown as Response;

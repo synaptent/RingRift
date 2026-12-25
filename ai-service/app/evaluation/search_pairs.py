@@ -36,10 +36,20 @@ def legal(state):
     return [GameEngine.synthesize_bookkeeping_move(requirement, state)]
 
 
+def _choice_key(move):
+    """The move's key. A region is known by its squares, whichever of them ``to`` names."""
+    if move.type == MoveType.CHOOSE_TERRITORY_OPTION and any(
+        move.to in region.spaces for region in move.disconnected_regions or ()
+    ):
+        # Moves name the first square the region scan lists, and that order has changed before.
+        move = move.model_copy(update={"to": None})
+    return _move_key(move)
+
+
 def canonical(options, move):
-    key = _move_key(move)
+    key = _choice_key(move)
     for option in options:
-        if _move_key(option) == key:
+        if _choice_key(option) == key:
             return option
     raise ValueError("illegal move")
 

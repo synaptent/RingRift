@@ -246,6 +246,21 @@ def test_config_validation_runs_in_a_merge_queue() -> None:
     assert "merge_group" in _workflow("validate-config.yml")["on"]
 
 
+def test_docker_image_uses_the_checked_node_version() -> None:
+    version = (ROOT / ".nvmrc").read_text(encoding="utf-8").strip()
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert re.findall(r"^FROM node:(\S+)", dockerfile, re.MULTILINE) == [f"{version}-alpine"] * 2
+
+
+def test_workflows_take_the_node_version_from_nvmrc() -> None:
+    pinned = [
+        path.name
+        for path in sorted((ROOT / ".github/workflows").glob("*.y*ml"))
+        if re.search(r"^\s*node-version:", path.read_text(encoding="utf-8"), re.MULTILINE)
+    ]
+    assert pinned == []
+
+
 def test_checked_in_workflow_policy_passes_checker() -> None:
     result = subprocess.run(
         [sys.executable, str(CHECKER_PATH)],

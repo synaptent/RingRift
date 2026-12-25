@@ -542,7 +542,7 @@ class RelayLeaderPropagatorMixin:
                 url = f"http://{ip}:{port}/leader_announcement"
 
                 async with aiohttp.ClientSession() as session:
-                    async with session.post(url, headers=cluster_auth_headers(), json=payload, timeout=2.0) as resp:
+                    async with session.post(url, headers=cluster_auth_headers(url), json=payload, timeout=2.0) as resp:
                         if resp.status == 200:
                             logger.debug(
                                 f"[LeaderBroadcast] Leader broadcast accepted by {peer_id}"
