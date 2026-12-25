@@ -590,7 +590,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
 
         Either is one transaction that takes the write lock first. So another thread or
         program that opens the same file sees none of it or all of it, and after an error
-        the file is as it was.
+        the file is as it was. Only if SQLite itself undid the transaction in the middle of
+        a step may the rest of that step stay. The version doesn't, so the next opening
+        does the step again.
         """
         with self._get_conn() as conn:
             version = self._find_schema_version(conn)
