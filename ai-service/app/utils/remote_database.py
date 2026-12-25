@@ -237,11 +237,10 @@ def replace_database(staged: Path, target: Path) -> None:
     This reads both databases completely, so async code has to use replace_database_in_thread.
     """
     if target.name.endswith(".db"):
-        if target.exists():
-            with closing(sqlite3.connect(f"{staged.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
-                problem = conn.execute("PRAGMA quick_check(1)").fetchone()[0]
-            if problem != "ok":
-                raise sqlite3.DatabaseError(f"The copy for {target} is damaged: {problem}")
+        with closing(sqlite3.connect(f"{staged.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
+            problem = conn.execute("PRAGMA quick_check(1)").fetchone()[0]
+        if problem != "ok":
+            raise sqlite3.DatabaseError(f"The copy for {target} is damaged: {problem}")
         refusal = check_database_replacement(str(staged), str(target))
         if refusal is not None:
             raise DatabaseReplacementRefusedError(refusal)
