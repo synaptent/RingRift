@@ -2,11 +2,71 @@ import '@testing-library/jest-dom';
 import { createRef, StrictMode, useState } from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { GameReviewDialog } from '../../../src/client/components/GameReviewDialog';
 import { Dialog } from '../../../src/client/components/ui/Dialog';
 
 describe('Dialog focus during updates', () => {
   afterEach(() => {
     document.body.style.overflow = '';
+  });
+
+  it('keeps Shift+Tab from the review heading on Back while a recording loads', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <button>New game</button>
+        <GameReviewDialog
+          load={() =>
+            new Promise(() => {
+              /* stalled read */
+            })
+          }
+          onBack={jest.fn()}
+        />
+      </>
+    );
+    expect(screen.getByRole('heading', { name: 'Game review' })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(screen.getByRole('button', { name: 'Back to result' })).toHaveFocus();
+  });
+
+  it.each([true, false])(
+    'wraps at the actual tab stops with skipped cells (backwards %s)',
+    async (backwards) => {
+      const user = userEvent.setup();
+      render(
+        <>
+          <button>Leave game</button>
+          <Dialog isOpen onClose={jest.fn()}>
+            <button tabIndex={-1}>First cell</button>
+            <button>Selected cell</button>
+            <button>Done</button>
+            <button tabIndex={-1}>Last cell</button>
+          </Dialog>
+          <button>New game</button>
+        </>
+      );
+      const first = screen.getByText('Selected cell');
+      const last = screen.getByText('Done');
+      (backwards ? first : last).focus();
+      await user.tab({ shift: backwards });
+      expect(backwards ? last : first).toHaveFocus();
+    }
+  );
+
+  it('allows native traversal on each side of a focused section title', () => {
+    render(
+      <Dialog isOpen onClose={jest.fn()}>
+        <button>Back</button>
+        <h2 tabIndex={-1}>Review</h2>
+        <button>Export</button>
+      </Dialog>
+    );
+    const title = screen.getByText('Review');
+    title.focus();
+    for (const shiftKey of [true, false]) {
+      expect(fireEvent.keyDown(title, { key: 'Tab', shiftKey })).toBe(true);
+    }
   });
 
   it('does not refocus the trigger or first item on a callback change', () => {

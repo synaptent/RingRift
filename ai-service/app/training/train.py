@@ -365,6 +365,8 @@ try:
     from app.training.quality_weighted_loss import (
         QualityWeightedTrainer,
         compute_quality_weights,
+        policy_target_quality,
+        quality_sample_weights,
         quality_weighted_policy_loss,
         ranking_loss_from_quality,
     )
@@ -372,6 +374,8 @@ try:
 except ImportError:
     QualityWeightedTrainer = None
     compute_quality_weights = None
+    policy_target_quality = None
+    quality_sample_weights = None
     quality_weighted_policy_loss = None
     ranking_loss_from_quality = None
     HAS_QUALITY_WEIGHTING = False
@@ -1746,20 +1750,15 @@ def train_model(
                     if quality_trainer is not None:
                         # Use policy targets as quality proxy (MCTS visit-derived probabilities)
                         # Higher entropy in targets = less certain position = lower quality
+                        # A sample without a policy target isn't rated: it is only there for its value
                         with torch.no_grad():
-                            target_entropy = -(policy_targets * (policy_targets + 1e-8).log()).sum(dim=1)
-                            # Invert: low entropy = high quality
-                            quality_scores = 1.0 / (1.0 + target_entropy)
-                            # Normalize to [0, 1]
-                            quality_scores = (quality_scores - quality_scores.min()) / (
-                                quality_scores.max() - quality_scores.min() + 1e-8
-                            )
+                            quality_scores, has_quality = policy_target_quality(policy_targets)
 
                         # Compute ranking loss to enforce quality ordering
                         if quality_trainer.ranking_weight > 0:
                             quality_ranking_loss = ranking_loss_from_quality(
-                                policy_log_probs,
-                                quality_scores,
+                                policy_log_probs[has_quality],
+                                quality_scores[has_quality],
                                 margin=quality_trainer.ranking_margin,
                             )
                             quality_trainer.quality_stats["ranking_loss"] = quality_ranking_loss.item()
@@ -1768,14 +1767,13 @@ def train_model(
                         # Higher quality samples (sharper policy targets) contribute more to loss
                         # Expected improvement: +25-40 Elo by focusing learning on decisive positions
                         if quality_trainer.quality_weight > 0:
-                            # Compute quality weights with minimum floor
-                            quality_weights = torch.clamp(quality_scores, min=quality_trainer.min_quality_weight)
-                            # Normalize to mean 1.0 (preserves effective batch size)
-                            quality_weights = quality_weights / quality_weights.mean()
-                            # Blend with uniform weights
-                            blend = quality_trainer.quality_weight
-                            uniform_weights = torch.ones_like(quality_weights)
-                            final_weights = blend * quality_weights + (1.0 - blend) * uniform_weights
+                            # Mean 1.0 (preserves effective batch size); samples that aren't rated count 1
+                            final_weights = quality_sample_weights(
+                                quality_scores,
+                                has_quality,
+                                blend=quality_trainer.quality_weight,
+                                min_weight=quality_trainer.min_quality_weight,
+                            )
 
                             # Apply to policy loss (per-sample then weighted mean)
                             # NOTE: Use torch.where to avoid 0 * -inf = NaN when policy_log_probs

@@ -193,7 +193,7 @@ describe('SandboxGameHost', () => {
       const active = createTestGameState({ players, currentPlayer, maxPlayers: players.length });
       if (history === 'retained') opening.current = active;
       const result = {
-        reason: winner === undefined ? 'draw' : 'ring_elimination',
+        reason,
         winner,
         finalScore: {
           territorySpaces: {},
@@ -237,6 +237,52 @@ describe('SandboxGameHost', () => {
         remount: (path?: string) => render(host(path)),
       };
     }
+
+    it('keeps turn announcements silent during practice setup', () => {
+      const announce = jest
+        .spyOn(announcements, 'useGameStateAnnouncements')
+        .mockImplementation(() => {});
+      render(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      expect(announce).toHaveBeenCalled();
+      expect(announce.mock.calls.at(-1)?.[0].currentPlayerName).toBeUndefined();
+      expect(announce.mock.calls.at(-1)?.[0].isYourTurn).toBeUndefined();
+    });
+
+    it('retires the live turn announcement when practice ends', () => {
+      const { announce, isYourTurn } = finishGame(['ai', 'human'], 2, 2);
+      expect(isYourTurn).toBe(true);
+      const ending = announce.mock.calls.at(-1)?.[0];
+      expect(ending?.isGameOver).toBe(true);
+      expect(ending?.isYourTurn).toBeUndefined();
+      expect(ending?.phase).toBeUndefined();
+    });
+
+    it.each([
+      ['timeout', 1, 'Game over. TestPlayer1 won on time.'],
+      ['resignation', 1, 'Game over. TestPlayer1 won by resignation.'],
+      ['draw', undefined, 'Game over. The game ended in a draw.'],
+      ['abandonment', undefined, 'Game over. The game was abandoned.'],
+      ['game_completed', undefined, 'Game over. The game ended in a structural stalemate.'],
+      ['ring_elimination', 2, 'Victory! You won the game by ring elimination!'],
+      ['territory_control', 2, 'Victory! You won the game by territory control!'],
+      ['last_player_standing', 1, 'Game over. TestPlayer1 won as last player standing.'],
+    ] as const)('announces the recorded practice ending for %s', (reason, winner, expected) => {
+      const { announce } = finishGame(['ai', 'human'], 2, winner, reason);
+      const ending = announce.mock.calls.at(-1)?.[0];
+      expect(ending?.isGameOver).toBe(true);
+      if (!ending?.victoryCondition) throw new Error('Missing game ending');
+      expect(
+        announcements.GameAnnouncements.victory(
+          ending.winnerName,
+          ending.victoryCondition,
+          ending.isWinner ?? false
+        )
+      ).toBe(expected);
+    });
 
     describe('preset links from a finished game', () => {
       function openPreset(preset: string) {
