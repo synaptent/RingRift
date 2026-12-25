@@ -191,7 +191,11 @@ def load_games_from_db(
                 }
 
             if strict_sources and db.unreadable_games:
-                raise ValueError(f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read")
+                game_id, reason = next(iter(db.unreadable_games.items()))
+                raise ValueError(
+                    f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read, "
+                    f"such as {game_id}: {reason}"
+                )
         finally:
             db.close()
 

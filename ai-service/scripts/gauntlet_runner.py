@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 os.chdir(str(Path(__file__).parent.parent))
 Path("logs").mkdir(exist_ok=True)
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.utils.candidate_names import has_default_version, newest_candidates
 
 logging.basicConfig(
@@ -85,6 +86,8 @@ def pull_candidate(config_key: str) -> Path | None:
 
     Every training has a file of its own, and the result names the one that was evaluated.
     """
+    if not s3_enabled():
+        return None
     s3_prefix = f"s3://{S3_BUCKET}/{S3_PREFIX}/candidate_{config_key}"
     fixed_name = f"candidate_{config_key}.pth"
     s3_path = f"s3://{S3_BUCKET}/{S3_PREFIX}/{fixed_name}"
@@ -325,6 +328,9 @@ def push_result(config_key: str, result: dict):
 
 def main():
     logger.info("Gauntlet runner starting...")
+    if not s3_enabled():
+        # It keeps running, as its service would start it again and again
+        logger.info(f"{S3_SWITCH} is off, so no candidates are fetched or evaluated")
 
     while running:
         for board_type, num_players in CONFIGS:

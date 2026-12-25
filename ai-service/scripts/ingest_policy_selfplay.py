@@ -27,6 +27,7 @@ AI_SERVICE_ROOT = SCRIPT_DIR.parent
 if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums  # noqa: E402
 from scripts.jsonl_to_npz import convert_jsonl_to_npz
 from scripts.lib.data_quality_sentinel import compute_fingerprint
 
@@ -110,6 +111,7 @@ def _normalize_policy_target(move: dict[str, Any]) -> bool:
 def _augment_npz_with_manifest(npz_path: Path, manifest: dict[str, Any]) -> None:
     with np.load(npz_path, allow_pickle=True) as data:
         payload = {key: data[key] for key in data.files}
+    has_checksums = take_checksums(payload, npz_path)
     payload["supplemental_manifest_json"] = np.asarray(json.dumps(manifest, sort_keys=True))
     payload["supplemental_source"] = np.asarray("policy-gumbel")
     payload["supplemental_config_key"] = np.asarray(f"{manifest['board_type']}_{manifest['num_players']}p")
@@ -120,6 +122,8 @@ def _augment_npz_with_manifest(npz_path: Path, manifest: dict[str, Any]) -> None
     payload["supplemental_opponent_types"] = np.asarray(
         ",".join(sorted(str(v) for v in manifest["provenance"].get("opponent_types", [])))
     )
+    if has_checksums:
+        payload = embed_checksums_in_save_kwargs(payload)
     np.savez_compressed(npz_path, **payload)
 
 

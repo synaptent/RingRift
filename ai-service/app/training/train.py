@@ -165,14 +165,6 @@ except ImportError:
     DataValidatorConfig = None
     validate_npz_file = None
 
-# Checksum verification for data integrity (December 2025)
-try:
-    from app.training.data_quality import verify_npz_checksums
-    HAS_CHECKSUM_VERIFICATION = True
-except ImportError:
-    verify_npz_checksums = None
-    HAS_CHECKSUM_VERIFICATION = False
-
 # NPZ structure validation for corruption detection (December 2025)
 # Catches issues like rsync --partial creating files with unreasonable dimensions
 try:
@@ -191,7 +183,6 @@ try:
     from app.training.train_validation import (
         validate_training_data_freshness,
         validate_training_data_files,
-        validate_data_checksums,
         FreshnessResult,
     )
     HAS_TRAIN_VALIDATION = True
@@ -199,7 +190,6 @@ except ImportError:
     HAS_TRAIN_VALIDATION = False
     validate_training_data_freshness = None
     validate_training_data_files = None
-    validate_data_checksums = None
     FreshnessResult = None
 
 # Hot data buffer for priority experience replay (2024-12)
@@ -517,6 +507,7 @@ def train_model(
     # Data validation (2025-12)
     validate_data: bool = True,
     fail_on_invalid_data: bool = False,
+    allow_checksum_mismatch: bool = False,  # Only for a person who decided so
     # Fault tolerance (2025-12)
     enable_circuit_breaker: bool = True,
     enable_anomaly_detection: bool = True,
@@ -709,12 +700,10 @@ def train_model(
         check_freshness_sync=check_freshness_sync,
         validate_npz_structure_fn=validate_npz_structure,
         validate_npz_file_fn=validate_npz_file,
-        verify_npz_checksums_fn=verify_npz_checksums,
         should_allow_stale_training_fn=should_allow_stale_training,
         HAS_FRESHNESS_CHECK=HAS_FRESHNESS_CHECK,
         HAS_NPZ_STRUCTURE_VALIDATION=HAS_NPZ_STRUCTURE_VALIDATION,
         HAS_DATA_VALIDATION=HAS_DATA_VALIDATION,
-        HAS_CHECKSUM_VERIFICATION=HAS_CHECKSUM_VERIFICATION,
         HAS_STALE_FALLBACK=HAS_STALE_FALLBACK,
         DataEventType=DataEventType,
     )
@@ -995,6 +984,7 @@ def train_model(
         auto_streaming_threshold_bytes=AUTO_STREAMING_THRESHOLD_BYTES,
         has_data_catalog=HAS_DATA_CATALOG,
         get_data_catalog=get_data_catalog,
+        allow_checksum_mismatch=allow_checksum_mismatch,
     )
     if pipeline_context is None:
         if async_checkpointer is not None:

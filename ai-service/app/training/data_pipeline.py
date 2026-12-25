@@ -29,11 +29,13 @@ from app.training.datasets import RingRiftDataset, WeightedRingRiftDataset
 from app.training.distributed import (
     cleanup_distributed,
     get_distributed_sampler,
+    get_local_rank,
     get_rank,
     get_world_size,
 )
 from app.training.game_split import build_train_val_subsets
 from app.training.train_dataset_inference import infer_dataset_metadata
+from app.training.train_validation import validate_data_checksums
 from app.utils.numpy_utils import safe_load_npz
 
 logger = logging.getLogger(__name__)
@@ -315,6 +317,7 @@ def prepare_training_data_pipeline(
     has_data_catalog: bool,
     get_data_catalog: Any,
     allow_unchecked_games: bool = False,
+    allow_checksum_mismatch: bool = False,
 ) -> TrainingDataPipelineContext | None:
     """Prepare dataset loaders, streaming readers, and dataset statistics."""
     train_streaming_loader: StreamingDataLoader | WeightedStreamingDataLoader | None = None
@@ -329,6 +332,8 @@ def prepare_training_data_pipeline(
     value_only_training = False
     total_samples = 0
     num_data_files = 0
+    # One process on each computer, as each has its own copy of the files
+    checks_files = is_main or get_local_rank() == 0
 
     if not use_streaming:
         total_data_size = 0
@@ -405,6 +410,8 @@ def prepare_training_data_pipeline(
             )
         # Those of data_dir and of the catalog haven't been looked at yet
         refuse_unchecked_files(data_paths, allow_unchecked_games)
+        if checks_files:
+            validate_data_checksums(data_paths, fail_on_mismatch=not allow_checksum_mismatch)
 
         first_path = data_paths[0]
         dataset_history_length: int | None = None
@@ -775,6 +782,8 @@ def prepare_training_data_pipeline(
 
     if isinstance(data_path, list):
         data_path_str = data_path[0] if data_path else ""
+    if checks_files:
+        validate_data_checksums([data_path_str], fail_on_mismatch=not allow_checksum_mismatch)
 
     use_heuristics = model_version in (
         "v5",

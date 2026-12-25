@@ -16,7 +16,10 @@ import asyncio
 import logging
 import random
 import re
+import shutil
 import socket
+import tempfile
+import threading
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -534,12 +537,13 @@ class SyncPullMixin(SyncMixinBase):
 
             result = await transfer.transfer(request)
 
-            if result.success and result.verification_passed:
+            if result.success:
                 logger.info(
                     f"[AutoSyncDaemon] Resilient pull succeeded: {db_name} via {result.transport_used} "
                     f"({result.bytes_transferred / 1024 / 1024:.1f}MB)"
                 )
-                self._sync_stats.databases_verified += 1
+                if result.verification_passed:
+                    self._sync_stats.databases_verified += 1
                 return local_path
             else:
                 logger.warning(
@@ -789,27 +793,60 @@ class SyncPullMixin(SyncMixinBase):
                 verify_checksum=True,
             )
 
+            local_dir.mkdir(parents=True, exist_ok=True)
             local_path = local_dir / db_name
             remote_file = f"{remote_path}/{db_name}"
+            folder = Path(tempfile.mkdtemp(prefix=f".{db_name}.", dir=local_dir))
+            received = folder / db_name
+            lock = threading.Lock()
+            finished = False
+            abandoned = False
 
-            # Run in thread pool since robust_pull is synchronous
-            result = await asyncio.get_running_loop().run_in_executor(
-                None,
-                lambda: robust_pull(ssh_host, 22, remote_file, local_path, config),
-            )
+            def pull() -> Any:
+                nonlocal finished
+                try:
+                    return robust_pull(ssh_host, 22, remote_file, received, config)
+                finally:
+                    with lock:
+                        finished = True
+                        remove = abandoned
+                    if remove:
+                        shutil.rmtree(folder, ignore_errors=True)
 
-            if result.success and local_path.exists():
-                logger.info(
-                    f"[AutoSyncDaemon] Fallback pull succeeded via {result.method}: "
-                    f"{db_name} from {ssh_host}"
-                )
-                return local_path
-            else:
+            # Run in thread pool since robust_pull is synchronous. If cancelled while
+            # running, the thread removes its temporary folder once it finishes so no
+            # later fallback transport can recreate it or drop a late file in incoming/.
+            try:
+                result = await asyncio.get_running_loop().run_in_executor(None, pull)
+            except BaseException:
+                with lock:
+                    abandoned = True
+                    remove = finished
+                if remove:
+                    shutil.rmtree(folder, ignore_errors=True)
+                raise
+
+            try:
+                if result.success and received.exists():
+                    for suffix in ("-wal", "-shm", ""):
+                        src = Path(f"{received}{suffix}")
+                        dst = Path(f"{local_path}{suffix}")
+                        if src.exists():
+                            src.replace(dst)
+                        elif suffix:
+                            dst.unlink(missing_ok=True)
+                    logger.info(
+                        f"[AutoSyncDaemon] Fallback pull succeeded via {result.method}: "
+                        f"{db_name} from {ssh_host}"
+                    )
+                    return local_path
                 logger.warning(
                     f"[AutoSyncDaemon] All fallback transports failed for {db_name}: "
                     f"{result.error}"
                 )
                 return None
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
 
         except ImportError:
             logger.debug("[AutoSyncDaemon] robust_pull not available")
