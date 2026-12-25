@@ -91,6 +91,9 @@ RAMDRIVE_PATHS = [
     "/tmp",          # macOS (often tmpfs)
 ]
 
+# A linked folder on the real disk may lead to one of these. OWC_BASE_PATH names another one
+STORAGE_DRIVE = "/Volumes/RingRift-Data"
+
 # Default subdirectory for RingRift data
 RINGRIFT_SUBDIR = "ringrift"
 
@@ -454,12 +457,13 @@ def _claim_dated_name(dst_parent: Path, name: str) -> tuple[Path, tuple]:
     return path, state
 
 
-def _is_inside_root(root: Path, path: Path) -> bool:
-    if path.is_symlink():
+def _leads_to_storage_drive(link: Path, ram_root: Path) -> bool:
+    """Tell whether a linked folder is on the storage drive. It must be there, and not in the RAM disk."""
+    drive = Path(os.path.realpath(os.getenv("OWC_BASE_PATH") or STORAGE_DRIVE))
+    place = Path(os.path.realpath(link))
+    if place == ram_root or ram_root in place.parents or drive == Path(drive.anchor):
         return False
-    resolved_parent = Path(os.path.realpath(path.parent))
-    candidate = resolved_parent / path.name
-    return candidate == root or root in candidate.parents
+    return place.is_dir() and (place == drive or drive in place.parents)
 
 
 def _backup_sqlite(src: Path, dst: Path) -> None:
@@ -688,8 +692,10 @@ class RamdriveSyncer:
             if not replaced and tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
 
-    def _prepare_target_dir(self, dst_root: Path, rel_parent: Path) -> Path | None:
+    def _prepare_target_dir(self, src_root: Path, dst_root: Path, rel_parent: Path) -> Path | None:
+        """Return the folder for a file, or None if it would lead somewhere that isn't allowed."""
         current = self.target_dir
+        allowed_root = dst_root
         for part in rel_parent.parts:
             if part in ("", "."):
                 continue
@@ -697,11 +703,13 @@ class RamdriveSyncer:
                 return None
             current = current / part
             if current.is_symlink():
-                return None
+                if not _leads_to_storage_drive(current, src_root):
+                    return None
+                allowed_root = Path(os.path.realpath(current))
             if not current.exists():
                 current.mkdir(exist_ok=True)
         resolved = Path(os.path.realpath(current))
-        if resolved != dst_root and dst_root not in resolved.parents:
+        if resolved != allowed_root and allowed_root not in resolved.parents:
             return None
         return current
 
@@ -815,7 +823,7 @@ class RamdriveSyncer:
                 if known_copy.exists() and self._synced_signatures[rel_posix] == (sig, _disk_state(known_copy)):
                     return True, False
 
-            dst_parent = self._prepare_target_dir(dst_root, rel_path.parent)
+            dst_parent = self._prepare_target_dir(src_root, dst_root, rel_path.parent)
             if dst_parent is None:
                 logger.error(f"Refusing to write outside target directory for {rel_posix}")
                 return False, False
@@ -844,7 +852,7 @@ class RamdriveSyncer:
             # Only a file that this RAM disk wrote may be replaced
             final_name = mapped_name or rel_path.name
             final_dst = dst_parent / final_name
-            if not _is_inside_root(dst_root, dst_parent / "x"):
+            if Path(os.path.realpath(dst_parent)) != dst_parent_real:  # Somebody has just changed a link
                 logger.error(f"Refusing to write outside target directory: {final_dst}")
                 return False, False
             if final_dst.exists() and os.path.samefile(src_file, final_dst):
