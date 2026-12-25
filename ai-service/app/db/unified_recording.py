@@ -280,10 +280,12 @@ class GameRecorder:
         db: GameReplayDB,
         initial_state: GameState,
         game_id: str | None = None,
+        store_history_entries: bool = True,
     ):
         self.db = db
         self.initial_state = initial_state
         self.game_id = game_id or str(uuid.uuid4())
+        self.store_history_entries = store_history_entries  # The full position before and after every move
         self._writer: GameWriter | None = None
         self._finalized = False
 
@@ -304,6 +306,7 @@ class GameRecorder:
         self._writer = self.db.store_game_incremental(
             self.game_id,
             initial_for_recording,
+            store_history_entries=self.store_history_entries,
         )
         return self
 
