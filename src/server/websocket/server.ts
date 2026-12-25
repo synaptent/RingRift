@@ -91,8 +91,8 @@ export class WebSocketServer {
       playerNumber: number;
       gameId: string;
       userId: string;
-      /** The latest socket to ask for the game, if the first one asked in time. */
-      returning?: AuthenticatedSocket;
+      /** The sockets that asked for the game, if the first one asked in time. */
+      returning?: Set<AuthenticatedSocket>;
     }
   > = new Map();
 
@@ -1393,18 +1393,22 @@ export class WebSocketServer {
     const presence = this.playerConnectionStates.get(key);
     const inTime =
       presence?.kind === 'disconnected_pending_reconnect' && presence.deadlineAt > Date.now();
-    if (absence && (absence.returning || inTime) && !this.isWaitingToRejoin(absence))
-      absence.returning = socket;
+    if (absence && (absence.returning || inTime)) (absence.returning ??= new Set()).add(socket);
   }
 
-  /** Back in time and still connected, but not let into the busy game yet. */
-  private isWaitingToRejoin(absence: { userId: string; returning?: AuthenticatedSocket }): boolean {
-    const socket = absence.returning;
-    return (
-      !!socket &&
-      socket.userId === absence.userId &&
-      socket.connected !== false &&
-      this.io.sockets.sockets.get(socket.id) === socket
+  /**
+   * Back in time and still connected, but not let into the busy game yet. Any of
+   * their sockets will do: it can take a while to notice that one has died.
+   */
+  private isWaitingToRejoin(absence: {
+    userId: string;
+    returning?: Set<AuthenticatedSocket>;
+  }): boolean {
+    return [...(absence.returning ?? [])].some(
+      (socket) =>
+        socket.userId === absence.userId &&
+        socket.connected !== false &&
+        this.io.sockets.sockets.get(socket.id) === socket
     );
   }
 
@@ -1417,10 +1421,10 @@ export class WebSocketServer {
     gameId: string;
     userId: string;
     playerNumber: number;
-    returning?: AuthenticatedSocket;
+    returning?: Set<AuthenticatedSocket>;
   }): boolean {
     const { gameId, userId, playerNumber, returning } = absence;
-    if (!returning || !this.isWaitingToRejoin(absence)) return false;
+    if (!this.isWaitingToRejoin(absence)) return false;
     const state = this.sessionManager.getSession(gameId)?.getGameState();
     const player = state?.players.find(
       (p) => p.type === 'human' && p.playerNumber === playerNumber && p.id === userId
@@ -1709,8 +1713,7 @@ export class WebSocketServer {
   private async handleLeaveGame(socket: AuthenticatedSocket, gameId: string): Promise<boolean> {
     // Cancel an in-flight lookup even if the socket has not subscribed yet.
     socket.joiningGames?.delete(gameId);
-    const absence = this.pendingReconnections.get(`${gameId}:${socket.userId}`);
-    if (absence?.returning === socket) delete absence.returning;
+    this.pendingReconnections.get(`${gameId}:${socket.userId}`)?.returning?.delete(socket);
     const room = this.gameRooms.get(gameId);
     // Only the first departure from an actual subscription is an event.
     if (!room?.delete(socket.id)) return false;

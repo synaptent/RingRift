@@ -241,16 +241,15 @@ function setUp(options: { seats: number; ai?: number; rated?: boolean; oldRules?
     knock: (n: number) => {
       const { peer, joining } = arrive(n);
       present.set(n, peer);
-      const visit = { answer: 'none yet' };
+      const visit = { peer, answer: 'none yet' };
       joining.then(
         () => (visit.answer = 'let in'),
         (error: Error) => (visit.answer = error.message)
       );
       return visit;
     },
-    drop: (n: number) => {
-      const peer = present.get(n);
-      present.delete(n);
+    drop: (n: number, peer = present.get(n)) => {
+      if (present.get(n) === peer) present.delete(n);
       Object.assign(peer, { connected: false, disconnected: true });
       server.io.sockets.adapter.rooms.get(GAME).delete(peer.id);
       server.io.sockets.sockets.delete(peer.id);
@@ -480,6 +479,22 @@ describe('players who lose their connection for good', () => {
       await t.wait(GRACE * 2);
       expect(abandon).toHaveBeenCalledTimes(1);
       expect(t.ratingChanges).toEqual(['user-1', 'user-2']);
+    });
+
+    it('with two connections, only the end of both counts as going away', async () => {
+      t.busy(125_000);
+      const first = t.knock(1);
+      await t.wait(1000);
+      const second = t.knock(1);
+      await t.wait(126_000);
+      expect(second.answer).toBe('Game is busy, please try again');
+      expect(t.outcome()).toEqual(OPEN);
+      t.drop(1, first.peer);
+      await t.wait(GRACE + 1000);
+      expect(t.outcome()).toEqual(OPEN);
+      t.drop(1, second.peer);
+      await t.wait(GRACE + 1000);
+      expect(t.outcome()).toEqual(LOST);
     });
 
     it('a waiting request from somebody else does not protect them', async () => {
