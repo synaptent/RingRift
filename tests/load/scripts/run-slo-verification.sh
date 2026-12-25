@@ -232,8 +232,9 @@ const summary = {
     all_passed: report.all_passed,
     passed_count: report.passed_count,
     total_count: report.total_count,
-    critical_breaches: Object.values(report.slos).filter(s => !s.passed && s.priority === 'critical').length,
-    high_breaches: Object.values(report.slos).filter(s => !s.passed && s.priority === 'high').length,
+    critical_breaches: Object.values(report.slos).filter(s => s.status === 'breached' && s.priority === 'critical').length,
+    high_breaches: Object.values(report.slos).filter(s => s.status === 'breached' && s.priority === 'high').length,
+    not_measured_count: report.not_measured_count,
     key_metrics: {
         availability: report.slos.availability?.actual,
         error_rate: report.slos.error_rate?.actual,
@@ -258,7 +259,7 @@ echo "║                    SLO Verification Complete                       ║
 echo "╠════════════════════════════════════════════════════════════════════╣"
 
 if [ $SLO_RESULT -eq 0 ]; then
-    echo -e "║  Status: ${GREEN}✅ ALL SLOs PASSED${NC}"
+    echo -e "║  Status: ${GREEN}✅ NO SLO BREACHED (see above for any not measured)${NC}"
 else
     echo -e "║  Status: ${RED}❌ SLO BREACHES DETECTED${NC}"
 fi

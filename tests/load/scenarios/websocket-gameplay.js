@@ -400,6 +400,9 @@ function buildSocketIoEndpoint(wsBase, vu) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function setup() {
+  // k6 writes nothing for a counter that stays untouched. Report a zero, so that
+  // the SLO checks can tell "none happened" from "not measured".
+  for (const counter of [trueErrors, wsMoveStalled, wsServerSilent]) counter.add(0);
   console.log('[websocket-gameplay] Starting WebSocket gameplay scenario');
   console.log(`[websocket-gameplay] Mode: ${MODE}`);
   console.log(`[websocket-gameplay] BASE_URL=${BASE_URL}, WS_URL=${WS_URL}`);
