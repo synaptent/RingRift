@@ -12,12 +12,15 @@ import pytest
 
 from app.training import data_quality
 from app.training.data_quality import (
-    compute_array_checksum, compute_npz_checksums, embed_checksums_in_save_kwargs, verify_npz_checksums,
+    compute_array_checksum,
+    compute_npz_checksums,
+    embed_checksums_in_save_kwargs,
+    verify_npz_checksums,
 )
 from app.training.npz_combiner import NPZCombinerConfig, combine_npz_files
 from app.training.source_weighting import add_engine_mode_to_npz
 from app.training.train_cli import parse_args
-from app.training.train_validation import validate_data_checksums
+from app.training.train_validation import validate_data_checksums, validate_npz_structure_files
 from scripts.compare_soft_hard_policy import convert_soft_to_hard
 from scripts.create_synthetic_soft_targets import convert_hard_to_soft
 from scripts.ingest_policy_selfplay import _augment_npz_with_manifest
@@ -145,6 +148,36 @@ def test_programs_that_change_a_file_give_it_new_checksums(tmp_path, write) -> N
         _damage(source)
     with pytest.raises(ValueError):  # Else a damaged file would get right checksums
         write(sources, tmp_path / "other.npz")
+
+
+def test_the_combined_file_names_the_sources_that_were_left_out(tmp_path) -> None:
+    sources = [_export(tmp_path / "a.npz"), _damage(_export(tmp_path / "b.npz", seed=1)), tmp_path / "c.npz"]
+    sources[2].write_bytes(sources[0].read_bytes()[:-200])  # Cut off
+    out, config = tmp_path / "out.npz", NPZCombinerConfig(freshness_weight=1.0)
+    result = combine_npz_files(sources, out, config=config)
+    assert result.success and result.metadata["source_count"] == 1
+    combined = _columns(out)
+    assert {str(game)[0] for game in combined["game_ids"]} == {"0"}  # Only games of a.npz
+    metadata = combined["metadata"].item()
+    assert metadata["source_files"] == [str(sources[0])]
+    assert set(metadata["sources_left_out"]) == {str(sources[1]), str(sources[2])}
+    assert "Checksum mismatch for values" in metadata["sources_left_out"][str(sources[1])]
+
+    before = out.read_bytes()
+    result = combine_npz_files(sources[1:], out, config=config)
+    assert not result.success and "Checksum mismatch for values" in result.error
+    assert out.read_bytes() == before
+
+
+def test_the_structure_check_runs(tmp_path) -> None:
+    """It looked for a module that doesn't exist, and then found nothing wrong in any file."""
+    good, bad = _export(tmp_path / "a.npz"), tmp_path / "b.npz"
+    np.savez(bad, features=np.zeros((3, 2)), values=np.zeros(2))
+    results = validate_npz_structure_files([str(good), str(bad)])
+    assert results[str(good)].valid, results[str(good)].errors
+    assert not results[str(bad)].valid
+    with pytest.raises(ValueError, match="structure validation FAILED"):
+        validate_npz_structure_files([str(bad)], fail_on_invalid=True)
 
 
 def test_synthetic_soft_targets_get_new_checksums(tmp_path) -> None:

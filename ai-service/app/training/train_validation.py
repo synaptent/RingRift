@@ -40,7 +40,6 @@ logger = logging.getLogger(__name__)
 # Lazy import flags
 _HAS_FRESHNESS_CHECK = None
 _HAS_DATA_VALIDATION = None
-_HAS_STRUCTURE_VALIDATION = None
 
 
 def _check_freshness_available() -> bool:
@@ -61,16 +60,6 @@ def _check_validation_available() -> bool:
             importlib.util.find_spec("app.training.data_validation") is not None
         )
     return _HAS_DATA_VALIDATION
-
-
-def _check_structure_available() -> bool:
-    """Check if NPZ structure validation module is available."""
-    global _HAS_STRUCTURE_VALIDATION
-    if _HAS_STRUCTURE_VALIDATION is None:
-        _HAS_STRUCTURE_VALIDATION = (
-            importlib.util.find_spec("app.training.npz_structure_validation") is not None
-        )
-    return _HAS_STRUCTURE_VALIDATION
 
 
 @dataclass
@@ -444,7 +433,7 @@ def _validate_single_structure(args: tuple[str, bool]) -> tuple[str, StructureVa
     """
     from pathlib import Path
 
-    from app.training.npz_structure_validation import validate_npz_structure
+    from app.coordination.npz_validation import validate_npz_structure  # The check of train.py
 
     path, require_policy = args
 
@@ -489,10 +478,6 @@ def validate_npz_structure_files(
     Raises:
         ValueError: If fail_on_invalid is True and any file fails validation
     """
-    if not _check_structure_available():
-        logger.debug("NPZ structure validation module not available")
-        return {}
-
     non_empty_paths = [os.fspath(p) for p in data_paths if p]
     if not non_empty_paths:
         return {}

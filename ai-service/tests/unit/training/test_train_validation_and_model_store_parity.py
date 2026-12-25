@@ -251,12 +251,11 @@ class TestTrainValidationParityFixes:
         """Structure and checksum validators must report missing paths as invalid when enabled."""
         missing = str(tmp_path / "missing.npz")
 
-        with patch("app.training.train_validation._check_structure_available", return_value=True):
-            struct_res = validate_npz_structure_files([missing], fail_on_invalid=False)
-            assert missing in struct_res
-            assert struct_res[missing].valid is False
-            with pytest.raises(ValueError, match="structure validation FAILED"):
-                validate_npz_structure_files([missing], fail_on_invalid=True)
+        struct_res = validate_npz_structure_files([missing], fail_on_invalid=False)
+        assert missing in struct_res
+        assert struct_res[missing].valid is False
+        with pytest.raises(ValueError, match="structure validation FAILED"):
+            validate_npz_structure_files([missing], fail_on_invalid=True)
 
         csum_res = validate_data_checksums([missing], fail_on_mismatch=False)
         assert missing in csum_res
