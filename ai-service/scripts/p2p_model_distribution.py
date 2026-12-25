@@ -21,12 +21,13 @@ Usage:
     python p2p_model_distribution.py create-torrent --models-dir /path/to/models \
         --output models.torrent --tracker http://tracker.example.com:6969/announce
 
-    # Seed models via BitTorrent:
-    python p2p_model_distribution.py seed --torrent models.torrent --models-dir /path/to/models
+    # Seed models via BitTorrent. This offers them to a public network, so it needs an extra option:
+    python p2p_model_distribution.py seed --torrent models.torrent --models-dir /path/to/models \
+        --offer-files-publicly
 
-    # Download models via BitTorrent:
+    # Download models via BitTorrent, which offers them to others at the same time:
     python p2p_model_distribution.py bt-download --torrent models.torrent \
-        --dest-dir /path/to/dest --seeders node1:51413,node2:51413
+        --dest-dir /path/to/dest --seeders node1:51413,node2:51413 --offer-files-publicly
 
 The HTTP server listens on loopback and Tailscale only. Everything except
 GET /health needs the cluster token, which the other commands send; see
@@ -671,6 +672,8 @@ def download_models(
         "--min-split-size=1M",
         "--continue=true",
         "--auto-file-renaming=false",
+        "--follow-torrent=false",  # Never BitTorrent, whatever the server sends
+        "--follow-metalink=false",
         "--console-log-level=warn",
         "--summary-interval=10",
     ]
@@ -774,7 +777,19 @@ def main():
     swarm_parser.add_argument('--http-port', type=int, default=8765, help='HTTP server port (default: 8765)')
     swarm_parser.add_argument('--bt-port', type=int, default=BT_PORT, help=f'BitTorrent port (default: {BT_PORT})')
 
+    for bittorrent_parser in (seed_parser, bt_dl_parser, swarm_parser):
+        bittorrent_parser.add_argument(
+            '--offer-files-publicly', action='store_true',
+            help='Go on although BitTorrent offers the files to a public network. Not for scripts or services',
+        )
+
     args = parser.parse_args()
+
+    if not getattr(args, 'offer_files_publicly', True):
+        sys.exit(
+            "Stopped: BitTorrent would offer the files to a public network. Use 'serve' and 'download' "
+            "instead. To go on anyway, add --offer-files-publicly."
+        )
 
     if args.command == 'serve':
         serve_models(args.models_dir, args.port)

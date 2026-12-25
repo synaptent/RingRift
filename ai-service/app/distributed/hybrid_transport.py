@@ -323,6 +323,12 @@ class HybridTransport:
         Returns:
             Tuple of (success, local_path or None)
         """
+        from app.distributed.aria2_transport import DOWNLOADS_OFF, downloads_enabled
+
+        if not downloads_enabled():
+            logger.debug(DOWNLOADS_OFF)
+            return False, None
+
         try:
             import tempfile
 
@@ -343,6 +349,8 @@ class HybridTransport:
                 "--file-allocation", "none",
                 "--auto-file-renaming", "false",
                 "--allow-overwrite", "true",
+                "--follow-torrent=false",
+                "--follow-metalink=false",
                 "--console-log-level", "warn",
                 "--summary-interval", "0",
             ]

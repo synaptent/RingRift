@@ -72,7 +72,7 @@ def aria2_with(monkeypatch, files: dict[str, bytes]) -> Aria2Transport:
             found.append(NodeInventory(url=url, files={"games/a.db": info}, reachable=True))
         return found, {}
 
-    async def download(sources, output_dir, _category, expected_checksums=None):
+    async def download(sources, output_dir, _category, **_expected):
         for name, urls in sources.items():
             (output_dir / name).write_bytes(files[urls[0]])
         return Aria2Result(success=True, files_synced=len(sources))

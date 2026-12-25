@@ -1154,6 +1154,7 @@ def rsync_directory_verified(
     exclude_patterns: list[str] | None = None,
     timeout: int = 300,
     delete: bool = False,
+    keep_existing: bool = False,
 ) -> TransferVerificationResult:
     """Rsync a directory with post-transfer verification of each file.
 
@@ -1169,6 +1170,7 @@ def rsync_directory_verified(
         exclude_patterns: File patterns to exclude (e.g., ["*.tmp"])
         timeout: Timeout in seconds for the rsync operation
         delete: Whether to delete files in local_dir not present on remote
+        keep_existing: Only fetch files that aren't here yet, whatever is in them
 
     Returns:
         TransferVerificationResult with aggregated success/verification status
@@ -1183,10 +1185,14 @@ def rsync_directory_verified(
         # Snapshot files before sync (detects both new and modified files)
         files_before = _snapshot_dir_files(local_dir)
 
-        rsync_args = ["rsync", "-az", "--partial", "--copy-unsafe-links", "--checksum", f"--timeout={timeout}"]
+        # A part of a file must not get its name, or it could count as complete later
+        rsync_args = [
+            "rsync", "-az", "--partial-dir=.rsync-partial", "--copy-unsafe-links", "--checksum", f"--timeout={timeout}"]
 
         if delete:
             rsync_args.append("--delete")
+        if keep_existing:
+            rsync_args.append("--ignore-existing")
 
         if include_patterns:
             for pattern in include_patterns:

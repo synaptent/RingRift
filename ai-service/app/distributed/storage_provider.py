@@ -509,9 +509,8 @@ class SyncProtocolConfig:
     gossip_port: int = 8771
     gossip_sync_interval: int = 60
 
-    # BitTorrent settings (December 2025)
-    # BitTorrent provides piece-level verification, making it ideal for large files
-    enable_bittorrent: bool = True
+    # BitTorrent also offers our files to a public network, so nothing may set this by itself
+    enable_bittorrent: bool = False
     bittorrent_threshold_bytes: int = 50_000_000  # 50MB - use BitTorrent above this
     prefer_bittorrent_for_large: bool = True  # Prefer BitTorrent for files > threshold
 

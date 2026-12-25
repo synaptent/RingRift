@@ -134,7 +134,7 @@ def test_the_aria2_games_go_below_synced(tmp_path, monkeypatch, caplog):
 
     class Transport:
         def __init__(self, config):
-            assert not config.enable_bittorrent
+            assert config.enabled and not config.enable_bittorrent
 
         async def sync_games(self, *args):
             calls.append(args)

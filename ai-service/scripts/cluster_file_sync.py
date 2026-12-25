@@ -714,6 +714,8 @@ def aria2_download(
         f"--dir={output_dir}",
         "--continue=true",
         "--allow-overwrite=true",
+        "--follow-torrent=false",
+        "--follow-metalink=false",
         f"--timeout={timeout}",
     ]
 
