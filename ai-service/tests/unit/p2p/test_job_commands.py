@@ -12,10 +12,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.queue_engine_modes import GUMBEL_MODES, STARTED_ENGINE_MODES, engine_mode_refusal
+from app.coordination.queue_strategies.population_work import QueuePopulationWorkMixin
+from app.coordination.selfplay_engine_bandit import AVAILABLE_ENGINES
 from app.training.selfplay_config import EngineMode, parse_selfplay_args
+from scripts.p2p.config.selfplay_job_configs import DIVERSE_PROFILES
 from scripts.p2p.managers.job_manager import JobManager
+from scripts.p2p.managers.node_selector import NodeSelector
+from scripts.p2p.managers.selfplay_scheduler import SelfplayScheduler
 from scripts.p2p.selfplay_pauses import selfplay_pauses
 from scripts.p2p.work_executors.selfplay_executor import execute_selfplay_work
+
+
+@pytest.fixture(autouse=True)
+def _autostart(monkeypatch):
+    """These tests are about how self-play starts by itself, which is off by default."""
+    monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", "true")
 
 JOB = {"board_type": "hex8", "num_players": 3, "num_games": 5}
 
@@ -105,3 +117,64 @@ async def test_a_failed_job_reports_the_end_of_its_log(manager, start):
     failed = manager._emit_task_event.call_args
     assert failed.args[0] == "TASK_FAILED"
     assert failed.kwargs["error"].endswith("error: the reason")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["maxn", "random", "nnue-guided", "mcts", "gnn", "nn-vs-mcts", "no-such-player"])
+async def test_a_name_without_a_starter_is_refused(manager, start, mode):
+    """Such jobs played near-random moves or the Gumbel search, without an error."""
+    assert not await manager.run_gpu_selfplay_job(job_id="job", engine_mode=mode, **JOB)
+
+    start.assert_not_called()
+    (event,) = manager._emit_task_event.call_args_list
+    assert event.args[0] == "TASK_FAILED"
+    assert event.kwargs["error"].startswith(f"engine mode '{mode}' is refused: ")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", sorted(STARTED_ENGINE_MODES))
+async def test_every_accepted_name_starts_its_program(manager, start, mode):
+    with patch.object(manager, "_check_yaml_gpu_config", return_value=True):  # as on a computer with a GPU
+        assert await manager.run_gpu_selfplay_job(job_id="job", engine_mode=mode, **JOB)
+
+    script = Path(start.call_args.args[1]).name
+    if "mixed" in mode:
+        assert script == "selfplay.py"
+    elif "heuristic" in mode:
+        assert script == "store_run_gpu_selfplay.py"
+    else:
+        assert script == "generate_gumbel_selfplay.py"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", sorted(GUMBEL_MODES))
+async def test_a_gumbel_job_without_a_graphics_card_becomes_a_heuristic_one(manager, start, mode):
+    torch = MagicMock()
+    torch.cuda.is_available.return_value = torch.backends.mps.is_available.return_value = False
+    with (
+        patch.dict("sys.modules", {"torch": torch}),
+        patch.object(manager, "_check_yaml_gpu_config", return_value=False),
+    ):
+        assert await manager.run_gpu_selfplay_job(job_id="job", engine_mode=mode, **JOB)
+    assert Path(start.call_args.args[1]).name == "store_run_gpu_selfplay.py"
+
+
+def test_every_list_knows_that_gumbel_needs_a_graphics_card():
+    for owner in (JobManager, NodeSelector, SelfplayScheduler):
+        assert owner.GPU_REQUIRED_ENGINE_MODES >= GUMBEL_MODES
+        assert not owner.GPU_REQUIRED_ENGINE_MODES & {"heuristic", "heuristic-only", "mixed"}
+
+
+def test_the_lists_for_queued_jobs_have_only_accepted_names():
+    mixes = [
+        SelfplayScheduler.LARGE_BOARD_ENGINE_MIX,
+        SelfplayScheduler.LARGE_BOARD_ENGINE_MIX_CPU,
+        SelfplayScheduler.STANDARD_BOARD_ENGINE_MIX,
+        SelfplayScheduler.STANDARD_BOARD_ENGINE_MIX_CPU,
+        QueuePopulationWorkMixin._ENGINE_MODES_2P,
+        QueuePopulationWorkMixin._ENGINE_MODES_MP,
+    ]
+    names = {entry[0] for mix in mixes for entry in mix}
+    names |= {profile["engine_mode"] for profile in DIVERSE_PROFILES}
+    names |= set(AVAILABLE_ENGINES)
+    assert not {name for name in names if engine_mode_refusal(name)}

@@ -165,6 +165,7 @@ async def test_a_late_failure_does_not_pause(manager, clock):
 @pytest.mark.parametrize("result", ["fails", "raises", "ends well", "keeps running", "paused"])
 async def test_the_queue_learns_of_a_failure_at_the_start(result, clock, monkeypatch):
     """Every job used to be reported as completed when it had only been started."""
+    monkeypatch.setenv("RINGRIFT_SELFPLAY_AUTOSTART", "true")
     never = asyncio.Event()
 
     async def job(**_):
@@ -258,19 +259,16 @@ async def test_the_nodes_own_jobs_pause_too(starter, tmp_path):
     p2p.selfplay_scheduler.get_config_elo.return_value = 1500.0
     p2p.jobs.spawn_and_track_job.return_value = (SimpleNamespace(), MagicMock(poll=lambda: 1))
     spawner = ProcessSpawnerOrchestrator(p2p)
-    options = {"job_id": "job", "job_type": starter, "board_type": "hex8", "num_players": 2}
-    if starter in ("selfplay", "cpu_selfplay", "hybrid_selfplay"):
-        options["engine_mode"] = "heuristic-only"
-    if starter in ("gpu_selfplay", "hybrid_selfplay", "gumbel_selfplay"):
-        options["cuda_visible_devices"] = "0"
-    if starter == "gumbel_selfplay":
-        options["simulation_budget"] = 64
+    options = {
+        "job_id": "job", "job_type": starter, "board_type": "hex8", "num_players": 2,
+        "engine_mode": "heuristic-only", "cuda_visible_devices": "0",
+    }
     with (
         patch.object(spawner, "_local_selfplay_allowed", return_value=True),
         patch.object(spawner, "_monitor_selfplay_process", AsyncMock()),
     ):
         for attempt in range(5):
-            job = await getattr(spawner, f"_start_{starter}_job")(**options)
+            job = await spawner._start_selfplay_job(**options)
             assert (job is not None) is (attempt < 3)
             await asyncio.sleep(0)  # lets the watcher see that the process has ended
     assert p2p.jobs.spawn_and_track_job.call_count == 3

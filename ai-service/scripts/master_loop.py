@@ -141,6 +141,7 @@ def validate_daemon_profile(daemon_profile: str) -> str:
 # Use env.master_loop_interval, env.training_check_interval, etc.
 from app.config.env import env
 from app.config.ports import get_local_p2p_status_url
+from app.config.selfplay_autostart import may_autostart_selfplay
 
 # December 29, 2025: Reactive dispatch mode (48-hour autonomous operation)
 # When enabled, selfplay is dispatched via events instead of polling
@@ -3048,6 +3049,8 @@ class MasterLoopController:
 
         Falls back to direct HTTP for local/coordinator nodes where it's faster.
         """
+        if not may_autostart_selfplay("The master loop"):
+            return False
         try:
             from app.config.cluster_config import load_cluster_config
 
@@ -3082,12 +3085,7 @@ class MasterLoopController:
             except (ImportError, AttributeError) as e:
                 logger.debug(f"[MasterLoop] Bandit unavailable ({e}), using fallback")
                 import random
-                if num_players >= 3:
-                    engine_mode = random.choice(["maxn", "brs", "paranoid", "gumbel-mcts", "heuristic-only"])
-                elif board_type in ("square19", "hexagonal"):
-                    engine_mode = random.choice(["gumbel-mcts", "nnue-guided", "descent-only", "heuristic-only"])
-                else:
-                    engine_mode = random.choice(["gumbel-mcts", "nnue-guided", "descent-only", "policy-only", "brs"])
+                engine_mode = random.choice(["gumbel-mcts", "heuristic-only"])
 
             # For local node, use direct dispatch (faster, no work queue overhead)
             from app.config.env import env

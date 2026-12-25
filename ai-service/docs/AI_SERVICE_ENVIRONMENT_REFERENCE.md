@@ -470,6 +470,32 @@ Enable training on this node.
 
 Enable selfplay on this node.
 
+### `RINGRIFT_SELFPLAY_AUTOSTART`
+
+| Property | Default   | Description |
+| -------- | --------- | ----------- |
+| Type     | `boolean` | `false`     |
+
+Let self-play start by itself. While it is off, no loop, daemon or queue worker starts
+self-play: not the P2P program (leader or worker), the master loop, the idle resource
+daemon, the cluster watchdog, the utilization optimizer, the node resilience service or
+`vast_keepalive.py --auto`. Set it on every computer that runs one of them. For a job that
+the leader sends to a node, the leader's setting decides, even if the node's own is off.
+
+Workers don't claim queued self-play while the setting is off. The queue removes a job that
+nobody claimed after `RINGRIFT_QUEUE_MAX_PENDING_AGE_HOURS` (1.5 hours), and self-play older
+than that is never handed out. So switching the setting on doesn't start old jobs.
+
+These don't ask for the setting, because somebody starts or installs them to make games:
+
+- requests by hand: `POST /selfplay/start`, `POST /start_job` and an improvement loop
+- services that start again at boot once they are installed:
+  `config/systemd/ringrift-selfplay@.service`, `ringrift-selfplay-worker.service` and
+  `ringrift-training.service`, and `cloud/aws/user-data.sh` on a new AWS computer
+- scripts that go on until they are stopped, such as `auto_start_idle_selfplay.py --daemon`,
+  `ops/maintain_selfplay_load.sh`, `overnight_orchestrator.sh`, `cluster_activator.py --watch`,
+  `run_continuous_training.py` and `minimal_alphazero_loop.py`
+
 ### `RINGRIFT_RECORD_SELFPLAY_GAMES`
 
 | Property | Default   | Description |
@@ -982,9 +1008,32 @@ Interval for stale resource cleanup in seconds.
 
 | Property | Default   | Description |
 | -------- | --------- | ----------- |
-| Type     | `boolean` | `1`         |
+| Type     | `boolean` | off         |
 
-Enable automatic node recovery.
+Lets the node recovery daemon check the cluster's computers and restart them. It is off by default, because it restarts
+rented computers through the provider, which can cost money. While it is off, the daemon only counts failures.
+
+### `RINGRIFT_PROVIDER_ACTIONS_ENABLED`
+
+| Property | Default   | Description |
+| -------- | --------- | ----------- |
+| Type     | `boolean` | off         |
+
+Lets programs rent, restart or replace computers at a cloud provider by themselves. It is off by default, because this
+can cost money or delete a computer's disk. Each program says in its log when it starts that this is off.
+
+| Program                                                        | What it leaves out while the setting is off |
+| -------------------------------------------------------------- | ------------------------------------------- |
+| Availability provisioner                                       | Everything: it rents no computer            |
+| Recovery engine                                                | Rebooting and replacing a computer          |
+| Recovery orchestrator, also in the unified node health service | Rebooting and replacing a computer          |
+| `vast_autoscaler.py --auto`                                    | Everything: it rents and ends no computer   |
+
+The two recovery programs still restart the P2P program and Tailscale, and the orchestrator still sends its alert.
+
+Not covered: the node recovery daemon (`RINGRIFT_NODE_RECOVERY_ENABLED`), the P2P program's autoscaling
+(`RINGRIFT_AUTOSCALING_ENABLED`, also off by default), and commands that somebody runs by hand, such as
+`vast_autoscaler.py --scale` or `lambda_cli.py`.
 
 ### `RINGRIFT_NODE_RECOVERY_INTERVAL`
 
@@ -1265,8 +1314,8 @@ Watchdog daemons use environment variable prefixes for configuration:
 RINGRIFT_WATCHDOG_CHECK_INTERVAL=60
 RINGRIFT_WATCHDOG_TIMEOUT=300
 
-# Node recovery
-RINGRIFT_NODE_RECOVERY_ENABLED=1
+# Node recovery (off by default: it restarts rented computers)
+RINGRIFT_NODE_RECOVERY_ENABLED=0
 RINGRIFT_NODE_RECOVERY_INTERVAL=300
 ```
 

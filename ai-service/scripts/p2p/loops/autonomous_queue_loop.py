@@ -36,6 +36,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.config.selfplay_autostart import may_autostart_selfplay
 from app.core.async_context import safe_create_task
 
 from .base import BaseLoop, LoopStats
@@ -426,6 +427,8 @@ class AutonomousQueuePopulationLoop(BaseLoop):
 
     async def _populate_local_queue(self) -> None:
         """Populate local queue with work items."""
+        if not may_autostart_selfplay("The autonomous queue"):
+            return
         async with self._local_queue_lock:
             current_depth = len(self._local_queue)
             if current_depth >= self._config.local_queue_target:

@@ -17,23 +17,28 @@ import asyncio
 import json
 import logging
 import os
-import shlex
 import sqlite3
 import subprocess
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.async_context import fire_and_forget
+import app.coordination.sync_integrity as sync_integrity
+from app.coordination.canonical_schema import import_version
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
 from app.config.cluster_auth import remote_aria2_command, remote_curl_command
 from app.utils.file_names import SAFE_FILE_NAME as _SAFE_FILE_NAME
 from app.utils.remote_database import (
+    REPLACEMENT_REFUSED_PREFIX,
+    DatabaseReplacementRefusedError,
     file_md5,
     install_command,
-    prepare_command,
+    push_database,
     quote_remote_path,
+    raise_if_refused,
     staged_path,
 )
 
@@ -281,16 +286,35 @@ class SyncPushMixin(SyncMixinBase):
         """
         target_id = target.get("node_id", "unknown")
 
+        if self._push_was_refused(source, target_id):
+            return {
+                "source": str(source),
+                "target": target_id,
+                "success": False,
+                "bytes_transferred": 0,
+                "duration_seconds": 0,
+                "error": "Refused before, and nothing has changed since",
+            }
+
+        version = import_version(source) if source.exists() else None
         # Use base class retry helper
-        return await self._retry_with_backoff(
+        result = await self._retry_with_backoff(
             self.broadcast_sync_to_target,
             source,
             target,
             max_retries=max_retries,
             # A push replaces the copy, and one that differs may have new games (verify_pushed_copy)
-            non_retryable_errors=("Connection refused", "No route to host", "Checksum verification failed"),
+            non_retryable_errors=(
+                "Connection refused",
+                "No route to host",
+                "Checksum verification failed",
+                REPLACEMENT_REFUSED_PREFIX,
+            ),
             operation_name=f"Sync to {target_id}",
         )
+        if REPLACEMENT_REFUSED_PREFIX in str(result.get("error")):
+            self._remember_refused_push(source, target_id, version)
+        return result
 
     async def _try_aria2_chunked_pull(
         self,
@@ -392,9 +416,14 @@ class SyncPushMixin(SyncMixinBase):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=timeout_seconds,
-            )
+            try:
+                _stdout, stderr = await asyncio.wait_for(
+                    proc.communicate(), timeout=timeout_seconds,
+                )
+            except BaseException:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                raise
 
             if proc.returncode == 0:
                 duration = time.time() - start_time
@@ -412,6 +441,7 @@ class SyncPushMixin(SyncMixinBase):
                     "method": "aria2c_pull",
                 }
             else:
+                raise_if_refused(stderr)
                 err = (stderr.decode().strip()[:200] if stderr else "")
                 logger.info(
                     f"[AutoSyncDaemon] aria2c pull failed for {target['node_id']} "
@@ -442,6 +472,10 @@ class SyncPushMixin(SyncMixinBase):
 
         Returns:
             Sync result dict with success, bytes_transferred, duration, error
+
+        Raises:
+            DatabaseReplacementRefusedError: The copy there has games that this one lacks. No
+                other way to send it would change that.
         """
         start_time = time.time()
 
@@ -471,8 +505,7 @@ class SyncPushMixin(SyncMixinBase):
 
         # Dec 2025: CRITICAL - Checkpoint WAL before transfer to prevent corruption
         try:
-            from app.coordination.sync_integrity import prepare_database_for_transfer
-            prep_success, prep_msg = prepare_database_for_transfer(source)
+            prep_success, prep_msg = sync_integrity.prepare_database_for_transfer(source)
             if not prep_success:
                 logger.warning(
                     f"[AutoSyncDaemon] Failed to prepare {source} for broadcast: {prep_msg}"
@@ -485,8 +518,6 @@ class SyncPushMixin(SyncMixinBase):
                     "duration_seconds": time.time() - start_time,
                     "error": f"Failed to prepare database for transfer: {prep_msg}",
                 }
-        except ImportError:
-            pass  # sync_integrity not available
         except (OSError, sqlite3.Error) as e:
             logger.warning(f"[AutoSyncDaemon] Error preparing database for broadcast: {e}")
             return {
@@ -574,7 +605,6 @@ class SyncPushMixin(SyncMixinBase):
 
         # Not straight to remote_dest, see app/utils/remote_database.py
         remote_dest = f"{games_path}/synced/{source.name}"
-        digest = await asyncio.to_thread(file_md5, source)
         node = f"{ssh_user}@{target['host']}"
         ssh_opts = build_ssh_options(
             key_path="~/.ssh/id_cluster",
@@ -585,8 +615,7 @@ class SyncPushMixin(SyncMixinBase):
         # that aria2c did not finish can already have the full size.
         use_checksum = file_size_mb < 100
 
-        cmd = [
-            "rsync",
+        rsync_args = [
             "-avz",
             "--progress",
             f"--bwlimit={bandwidth_kbps}",
@@ -594,35 +623,15 @@ class SyncPushMixin(SyncMixinBase):
             "--delay-updates",
         ]
         if use_checksum:
-            cmd.append("--checksum")
-        cmd.extend(["-e", ssh_opts, str(source), f"{node}:{staged_path(remote_dest, digest)}"])
+            rsync_args.append("--checksum")
         dynamic_timeout = max(120, min(1800, int(60 + file_size_mb * 2)))
-
-        async def run(command: list[str]) -> tuple[int | None, bytes, bytes]:
-            proc = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=dynamic_timeout)
-            return proc.returncode, stdout, stderr
-
-        async def push() -> tuple[int | None, bytes]:
-            """Copy the database and put it in place. Returns the exit code and the error."""
-            on_node = [*shlex.split(ssh_opts), node]
-            returncode, state, stderr = await run([*on_node, prepare_command(remote_dest, digest)])
-            if state.strip() == b"folder":
-                return 1, f"Remote path is a folder, not a database: {remote_dest}".encode()
-            if returncode == 0 and state.strip() != b"unchanged":
-                returncode, _, stderr = await run(cmd)
-                if returncode == 0:
-                    returncode, _, stderr = await run([*on_node, install_command(remote_dest, digest)])
-            return returncode, stderr
 
         try:
             logger.info(f"[AutoSyncDaemon] Syncing {source.name} to {target['node_id']}")
 
-            returncode, stderr = await push()
+            returncode, stderr = await push_database(
+                source, node, remote_dest, ssh_opts, rsync_args, dynamic_timeout
+            )
 
             duration = time.time() - start_time
 
@@ -633,9 +642,7 @@ class SyncPushMixin(SyncMixinBase):
                 verify_checksum = target.get("verify_checksum", True)
                 if verify_checksum and node_config:
                     try:
-                        from app.coordination.sync_integrity import verify_pushed_copy
-
-                        checksum_result = await verify_pushed_copy(
+                        checksum_result = await sync_integrity.verify_pushed_copy(
                             source_path=str(source),
                             dest_path=remote_dest,
                             ssh_host=target["host"],
@@ -673,8 +680,6 @@ class SyncPushMixin(SyncMixinBase):
                                 f"{source.name} -> {target['node_id']}"
                             )
 
-                    except ImportError:
-                        logger.debug("[AutoSyncDaemon] sync_integrity not available, skipping verification")
                     except Exception as e:
                         logger.warning(f"[AutoSyncDaemon] Broadcast checksum verification error: {e}")
                         self._sync_stats.databases_verification_not_checked += 1
@@ -855,6 +860,7 @@ class SyncPushMixin(SyncMixinBase):
                     "method": result.method,
                 }
             else:
+                raise_if_refused(result.error)
                 logger.warning(
                     f"[AutoSyncDaemon] All fallback transports failed for {target['node_id']}: "
                     f"{result.error}"
@@ -876,6 +882,8 @@ class SyncPushMixin(SyncMixinBase):
                 "duration_seconds": time.time() - start_time,
                 "error": "Fallback transport not available",
             }
+        except DatabaseReplacementRefusedError:
+            raise
         except Exception as e:
             logger.warning(f"[AutoSyncDaemon] Fallback sync error: {e}")
             return {
@@ -1012,6 +1020,7 @@ class SyncPushMixin(SyncMixinBase):
                     "method": "http_pull",
                 }
             else:
+                raise_if_refused(proc_result.stderr)
                 stderr = proc_result.stderr.strip()[:200] if proc_result.stderr else "Unknown"
                 error = f"HTTP pull failed (rc={proc_result.returncode}): {stderr}"
                 logger.warning(f"[AutoSyncDaemon] {error}")
@@ -1031,6 +1040,8 @@ class SyncPushMixin(SyncMixinBase):
                 "duration_seconds": time.time() - start_time,
                 "error": "HTTP pull timed out (31 minutes)",
             }
+        except DatabaseReplacementRefusedError:
+            raise
         except Exception as e:
             logger.warning(f"[AutoSyncDaemon] HTTP pull error: {e}")
             return {

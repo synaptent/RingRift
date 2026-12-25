@@ -10,6 +10,7 @@ import logging
 import threading
 from typing import TYPE_CHECKING, Any, Callable
 
+from app.config.queue_engine_modes import GUMBEL_MODES
 from app.core.async_context import safe_create_task
 
 logger = logging.getLogger(__name__)
@@ -441,8 +442,8 @@ class NodeSelector:
 
     # GPU-required engine modes (require CUDA or MPS)
     # These modes use neural network inference and require GPU acceleration
-    GPU_REQUIRED_ENGINE_MODES = {
-        "gumbel-mcts", "mcts", "nnue-guided", "policy-only",
+    GPU_REQUIRED_ENGINE_MODES = GUMBEL_MODES | {
+        "mcts", "nnue-guided", "policy-only",
         "nn-minimax", "nn-descent", "gnn", "hybrid",
         "gmo", "ebmo", "ig-gmo", "cage",
     }

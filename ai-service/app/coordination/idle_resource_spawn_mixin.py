@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 
+from app.config.selfplay_autostart import may_autostart_selfplay
 from app.coordination.event_utils import parse_config_key
 from app.coordination.idle_resource_shared import (
     ClusterNode,
@@ -75,7 +76,7 @@ class IdleResourceSpawnMixin:
                 if self._should_spawn(node, queue_depth)
             ]
 
-            if not spawn_candidates:
+            if not spawn_candidates or not may_autostart_selfplay("The idle resource daemon"):
                 return
 
             # Emit IDLE_RESOURCE_DETECTED events for each candidate (Dec 2025 Phase 2)
@@ -828,11 +829,7 @@ class IdleResourceSpawnMixin:
             # Select engine based on board type for feasible throughput
             # Large boards (square19, hexagonal) use lighter engines
             if board_type in ("square19", "hexagonal"):
-                import random
-                if num_players >= 3:
-                    engine_mode = random.choice(["heuristic-only", "brs", "maxn"])
-                else:
-                    engine_mode = random.choice(["heuristic-only", "policy-only"])
+                engine_mode = "heuristic-only"
             else:
                 engine_mode = "gumbel-mcts"  # GPU-accelerated Gumbel MCTS for small boards
 

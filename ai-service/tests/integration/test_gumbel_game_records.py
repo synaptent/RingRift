@@ -75,6 +75,10 @@ def test_saved_game_passes_the_export_check(board, tmp_path, monkeypatch):
     # The file that was loaded, which can be another one than the one asked for
     assert (metadata["model_path"], metadata["model_sha"]) == ("models/other.pth", "abc")
     assert metadata["stopped"] is None
+    assert metadata["move_selection"] == "gumbel-search"
+    program.save_game_to_jsonl(result, tmp_path / "games.jsonl", config=config)
+    stored = json.loads((tmp_path / "games.jsonl").read_text())
+    assert stored["provenance"]["move_selection"] == "gumbel-search"
     initial, moves = db.get_initial_state(result.game_id), db.get_moves(result.game_id)
     assert len(moves) == len(result.moves) == result.num_moves == len(metadata["move_origins"])
     assert stored_game_problem(path, result.game_id, initial, moves) is None

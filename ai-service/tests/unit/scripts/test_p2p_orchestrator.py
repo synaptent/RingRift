@@ -226,7 +226,7 @@ class TestProcessSpawnerRoleGates:
         orchestrator = ProcessSpawnerOrchestrator(p2p)
 
         with patch.object(orchestrator, "_local_selfplay_allowed", return_value=False):
-            with patch.object(orchestrator, "_start_gpu_selfplay_job", AsyncMock()) as start_gpu:
+            with patch.object(orchestrator, "_start_selfplay_job", AsyncMock()) as start_gpu:
                 result = await orchestrator.start_local_job("gpu_selfplay", board_type="square8")
 
         assert result is None

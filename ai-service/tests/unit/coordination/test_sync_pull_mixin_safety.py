@@ -19,6 +19,7 @@ from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
 from tests.fixtures.only_inside import only_inside
+from tests.fixtures.replay_check import every_game_passes
 from tests.unit.coordination.test_data_consolidation_keeps_games import _free_used_pages, _hide_last_moves
 
 DB = "selfplay_hex8_2p.db"
@@ -27,6 +28,7 @@ DB = "selfplay_hex8_2p.db"
 @pytest.fixture(autouse=True)
 def _only_inside(tmp_path, monkeypatch):
     only_inside(tmp_path, monkeypatch)
+    every_game_passes(monkeypatch)
 
 
 @pytest.fixture
@@ -271,6 +273,20 @@ def test_unchanged_kept_copy_is_tried_a_limited_number_of_times(daemon, tmp_path
     assert _all_files(games / "pulled") == {f"node-a/{DB}"}
 
 
+def test_third_older_copy_from_incoming_stops_the_next_download(daemon, tmp_path, games, make_db):
+    node_dir = games / "pulled" / "node-a"
+    for suffix in ("20261224_000001", "20261224_000002"):
+        make_db(node_dir / f"older-{suffix}" / DB, {"running": -6})
+    make_db(node_dir / "incoming" / DB, {"left": -6})
+    download = MagicMock()
+
+    _pull(daemon, tmp_path, download)
+
+    download.assert_not_called()
+    assert not (node_dir / "incoming" / DB).exists()
+    assert len(list(node_dir.glob(f"older-*/{DB}"))) == pulled_databases.MAX_SET_ASIDE
+
+
 def test_file_of_an_interrupted_pull_is_set_aside(daemon, tmp_path, games, make_db):
     canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
     make_db(games / "pulled" / "node-a" / "incoming" / DB, {"earlier": 8})
@@ -321,6 +337,57 @@ def test_part_of_a_failed_download_does_not_stay(daemon, tmp_path, games, make_d
         _pull(daemon, tmp_path, fail)
 
     assert _all_files(games / "pulled") == {f"node-a/{DB}"}
+
+
+def test_games_that_a_rented_node_sent_to_another_node_are_merged(daemon, tmp_path, games, make_db):
+    """The rented node may be gone, so the copy on that other node can be the only one."""
+    canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
+    sent = {f"synced/rented-1/{DB}": {"first": 8, "unfinished": -5}, f"synced/rented-2/{DB}": {"second": 9, "other": -6}}
+
+    def pull():
+        remote = {DB: {"own": 6}} | sent
+
+        async def fake_pull(host, user, key, remote_path, name, local_dir, source_node=None):
+            assert source_node == "node-a"
+            return make_db(local_dir / name, remote[f"{remote_path}/{name}".removeprefix("/games/")])
+
+        config = MagicMock(best_ip="192.0.2.10", ssh_user="tester", ssh_key="/nonexistent/key")
+        with (
+            patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-a": config}),
+            patch.object(daemon, "_get_remote_games_path", return_value="/games"),
+            patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=list(remote))),
+            patch.object(daemon, "_rsync_pull", new=fake_pull),
+        ):
+            return asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path))
+
+    assert pull() == 3
+    assert _move_counts(canonical) == {"old": 8, "own": 6, "first": 8, "second": 9}
+    # Each sender's copy stays apart, as only that one has its unfinished game
+    assert _all_files(games / "pulled") == {f"node-a/{path}" for path in sent}
+
+    sent[f"synced/rented-1/{DB}"] = {"first": 8, "unfinished": 7}
+    assert pull() == 1
+    assert _move_counts(canonical)["unfinished"] == 7
+
+
+def test_copy_of_a_sender_is_merged_later_even_if_the_node_is_gone(daemon, tmp_path, games, make_db):
+    canonical = make_db(games / "canonical_hex8_2p.db", {"old": 8})
+    make_db(games / "pulled" / "node-a" / "synced" / "rented-1" / DB, {"new": 8})
+    with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
+        assert asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path)) == 1
+    assert _move_counts(canonical) == {"old": 8, "new": 8}
+    assert _all_files(games / "pulled") == set()
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["synced/../x.db", "synced/a b/x.db", "synced/x.db", "incoming/x.db", "other/a/x.db", "synced/a/b/x.db", "/x.db"],
+)
+def test_other_folders_are_refused(daemon, tmp_path, games, path):
+    download = MagicMock()
+    assert _pull(daemon, tmp_path, download, names=(path,)) == 0
+    download.assert_not_called()
+    assert not (games / "pulled").exists()
 
 
 @pytest.mark.parametrize("node", ["../node", "a/b", ""])

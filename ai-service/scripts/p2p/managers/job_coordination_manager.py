@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
 import time
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
+
+from app.config.selfplay_autostart import may_autostart_selfplay
 
 try:
     import aiohttp
@@ -431,7 +432,7 @@ class JobCoordinationManager:
         if not node:
             return 0
 
-        if not self._local_selfplay_allowed():
+        if not self._local_selfplay_allowed() or not may_autostart_selfplay("Local GPU scaling"):
             self._local_gpu_idle_since = 0
             return 0
 
@@ -489,8 +490,8 @@ class JobCoordinationManager:
                 new_jobs = max(1, int(gpu_headroom / 10 * jobs_per_10_percent))
                 new_jobs = min(new_jobs, max_jobs_per_cycle)
 
-                # Use GUMBEL/GPU_SELFPLAY for high-end GPUs
-                job_type_str = "GUMBEL/GPU" if is_high_end_gpu else "diverse/hybrid"
+                # Use GUMBEL_SELFPLAY for high-end GPUs
+                job_type_str = "GUMBEL" if is_high_end_gpu else "diverse/hybrid"
                 logger.info(f"LOCAL: {gpu_percent:.0f}% GPU util, starting {new_jobs} {job_type_str} selfplay job(s)")
 
                 # Generate batch ID and emit BATCH_SCHEDULED
@@ -514,13 +515,8 @@ class JobCoordinationManager:
                         if config:
                             # Select job type based on GPU capabilities
                             if is_high_end_gpu:
-                                # High-end GPUs: 50% GUMBEL (quality) / 50% GPU_SELFPLAY (volume)
-                                if random.random() < 0.5:
-                                    job_type = "gumbel_selfplay"
-                                    engine_mode = "gumbel-mcts"
-                                else:
-                                    job_type = "gpu_selfplay"
-                                    engine_mode = "gpu"
+                                job_type = "gumbel_selfplay"
+                                engine_mode = "gumbel-mcts"
                             else:
                                 # Mid-tier GPUs: HYBRID mode for rule fidelity
                                 job_type = "hybrid_selfplay"
@@ -853,13 +849,8 @@ class JobCoordinationManager:
         is_apple_gpu = "MPS" in gpu_name or "APPLE" in gpu_name
 
         if has_gpu and is_high_end_gpu and not is_apple_gpu:
-            # High-end GPUs: 50% GUMBEL (quality) / 50% GPU_SELFPLAY (volume)
-            if random.random() < 0.5:
-                job_type = "gumbel_selfplay"
-                engine_mode = "gumbel-mcts"
-            else:
-                job_type = "gpu_selfplay"
-                engine_mode = "gpu"
+            job_type = "gumbel_selfplay"
+            engine_mode = "gumbel-mcts"
         else:
             # Mid-tier or no GPU: HYBRID mode for rule fidelity
             job_type = "hybrid_selfplay"

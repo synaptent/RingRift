@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+from contextlib import closing
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,8 +21,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.coordination.sync_pull_mixin import SyncPullMixin
 from app.coordination.sync_push_mixin import SyncPushMixin
-from app.utils.remote_database import file_md5, install_command, replace_database, staged_path
+from app.utils.remote_database import (
+    REPLACEMENT_REFUSED_PREFIX,
+    DatabaseReplacementRefusedError,
+    check_database_replacement,
+    file_md5,
+    install_command,
+    push_database,
+    replace_database,
+    staged_path,
+)
+from scripts.lib import transfer
 from scripts.lib.transfer import (
     TransferConfig,
     base64_pull,
@@ -35,6 +48,7 @@ from scripts.lib.transfer import (
     scp_push,
     verify_transfer,
 )
+from tests.unit.coordination.test_sync_integrity_safety import _make_sender
 
 # Each command would create a file called "pwned" in the remote home folder
 NAMES = [
@@ -208,12 +222,13 @@ def database(tmp_path):
     (path.parent / "other.db").write_bytes(b"not part of the database")
     writer = sqlite3.connect(path, isolation_level=None)
     writer.execute("PRAGMA journal_mode=WAL")
-    writer.execute("CREATE TABLE games (id)")
+    writer.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+    writer.execute("INSERT INTO games VALUES ('1')")
     # A reader that is not finished keeps SQLite from emptying the WAL file
     reader = sqlite3.connect(path, isolation_level=None)
     reader.execute("BEGIN")
     reader.execute("SELECT * FROM games").fetchall()
-    writer.execute("INSERT INTO games VALUES (7)")
+    writer.execute("INSERT INTO games VALUES ('7')")
     yield path
     reader.close()
     writer.close()
@@ -226,7 +241,7 @@ def names_in(folder: Path) -> list[str]:
 def rows_in(path: Path) -> list[tuple]:
     connection = sqlite3.connect(path)
     try:
-        return connection.execute("SELECT id FROM games").fetchall()
+        return connection.execute("SELECT game_id FROM games ORDER BY game_id").fetchall()
     finally:
         connection.close()
 
@@ -252,14 +267,14 @@ def test_rsync_push_database(remote_home, database, config, push, remote_path, e
         assert pushed.success, pushed.error
         assert method is None or pushed.method == method
         assert names_in(remote_home) == [expected]
-    assert rows_in(remote_home / expected) == [(7,)]
+    assert rows_in(remote_home / expected) == [("1",), ("7",)]
 
 
 @needs_rsync
 def test_rsync_push_leaves_the_remote_folder_alone(remote_home, database, config):
     games = remote_home / "games"
     games.mkdir(mode=0o750)
-    (games / "x.db").write_bytes(b"old")
+    (games / "x.db").write_bytes(b"")
     (games / "y.db").write_bytes(b"other")
     database.parent.chmod(0o700)
     assert rsync_push(database, "node", 22, "games/x.db", config, delete=True)
@@ -295,7 +310,7 @@ def test_rsync_pull_database(remote_home, database, tmp_path, config, pull, name
         expected = name or "x.db"
         assert names_in(folder) == [expected, f"{expected}-shm", f"{expected}-wal"]
         assert list(folder.glob(".rsync*")) == []
-    assert rows_in(folder / expected) == [(7,)]
+    assert rows_in(folder / expected) == [("1",), ("7",)]
 
 
 @needs_rsync
@@ -443,8 +458,8 @@ def leave_old_database(path: Path) -> None:
         source = Path(folder) / "in-use"
         connection = sqlite3.connect(source, isolation_level=None)
         connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("CREATE TABLE games (id)")
-        connection.execute("INSERT INTO games VALUES (1)")
+        connection.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+        connection.execute("INSERT INTO games VALUES ('1')")
         for suffix in ("", "-wal"):
             shutil.copy(f"{source}{suffix}", f"{path}{suffix}")
         connection.close()
@@ -456,8 +471,9 @@ def closed_database(tmp_path):
     path = tmp_path / "data" / "x.db"
     path.parent.mkdir()
     connection = sqlite3.connect(path)
-    connection.execute("CREATE TABLE games (id)")
-    connection.execute("INSERT INTO games VALUES (8)")
+    connection.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+    connection.execute("INSERT INTO games VALUES ('1')")
+    connection.execute("INSERT INTO games VALUES ('8')")
     connection.execute("CREATE TABLE filler AS SELECT randomblob(1500000)")
     connection.commit()
     connection.close()
@@ -468,7 +484,7 @@ def test_old_side_files_change_a_new_database(tmp_path, closed_database):
     """The reason for the tests below."""
     leave_old_database(tmp_path / "x.db")
     shutil.copy(closed_database, tmp_path / "x.db")
-    assert rows_in(tmp_path / "x.db") == [(1,)]
+    assert rows_in(tmp_path / "x.db") == [("1",)]
 
 
 @pytest.mark.parametrize("push", PUSHES)
@@ -476,12 +492,12 @@ def test_old_side_files_change_a_new_database(tmp_path, closed_database):
 def test_push_replaces_the_side_files_too(remote_home, closed_database, database, config, push, in_use):
     target = remote_home / "games" / "x.db"
     leave_old_database(target)
-    source, row = (database, 7) if in_use else (closed_database, 8)
+    source, rows = (database, [("1",), ("7",)]) if in_use else (closed_database, [("1",), ("8",)])
     for _ in range(2):  # The second push has nothing to do
         pushed = push(source, "node", 22, "~/games/x.db", config)
         assert pushed.success, pushed.error
         assert names_in(remote_home) == ["games/x.db"]
-    assert rows_in(target) == [(row,)]
+    assert rows_in(target) == rows
     assert not list(source.parent.glob(".push_*"))
 
 
@@ -499,7 +515,7 @@ def test_push_that_fails_leaves_the_old_database_alone(remote_home, tmp_path, cl
         (tmp_path / "tools" / tool).chmod(0o755)
     assert not push(closed_database, "node", 22, "games/x.db", config).success
     assert {name: (target.parent / name).read_bytes() for name in before} == before
-    assert rows_in(target) == [(1,)]
+    assert rows_in(target) == [("1",)]
 
 
 def test_copy_that_is_not_complete_is_not_put_in_place(remote_home, closed_database):
@@ -508,7 +524,7 @@ def test_copy_that_is_not_complete_is_not_put_in_place(remote_home, closed_datab
     digest = file_md5(closed_database)
     Path(staged_path(str(target), digest)).write_bytes(closed_database.read_bytes()[:-1])
     assert subprocess.run(["sh", "-c", install_command(str(target), digest)]).returncode != 0
-    assert rows_in(target) == [(1,)]
+    assert rows_in(target) == [("1",)]
 
 
 @pytest.mark.parametrize("deleted", range(5))
@@ -529,14 +545,14 @@ def test_switch_that_stops_halfway(remote_home, tmp_path, closed_database, confi
     left = [suffix for suffix in ("", *SIDE_FILES) if Path(f"{target}{suffix}").exists()]
     assert left == ["", *SIDE_FILES][deleted:]
     if deleted == 0:
-        assert rows_in(target) == [(1,)]
+        assert rows_in(target) == [("1",)]
     else:
         assert not target.exists()
 
     (tmp_path / "tools" / "rm").unlink()
     assert base64_push(closed_database, "node", 22, "~/x.db", config)
     assert names_in(remote_home) == ["x.db"]
-    assert rows_in(target) == [(8,)]
+    assert rows_in(target) == [("1",), ("8",)]
 
 
 def test_push_leaves_a_database_in_use_alone_if_it_is_the_same(remote_home, closed_database, config):
@@ -631,7 +647,7 @@ def test_broadcast_replaces_the_side_files_too(remote_home, broadcast, method):
     result = broadcast(method)
     assert result["success"], result
     assert names_in(remote_home) == ["games/synced/x.db"]
-    assert rows_in(target) == [(8,)]
+    assert rows_in(target) == [("1",), ("8",)]
 
 
 @pytest.mark.parametrize("method", BROADCASTS)
@@ -644,7 +660,7 @@ def test_broadcast_that_stops_leaves_the_old_database_alone(remote_home, tmp_pat
     (tmp_path / "tools" / "rm").chmod(0o755)
     result = broadcast(method)
     assert not (result and result["success"])
-    assert rows_in(target) == [(1,)]
+    assert rows_in(target) == [("1",)]
 
 
 @needs_rsync
@@ -660,7 +676,152 @@ def test_node_that_fetches_a_database_replaces_the_side_files_too(tmp_path, clos
     leave_old_database(target)
     replace_database(closed_database, target)
     assert names_in(target.parent) == ["x.db"]
-    assert rows_in(target) == [(8,)]
+    assert rows_in(target) == [("1",), ("8",)]
+
+
+@pytest.mark.parametrize("has_synced", [True, False])
+def test_pull_lists_what_other_nodes_sent(remote_home, has_synced):
+    games = remote_home / "games"
+    names = ["own.db", ".x.db", "x.db.push", "other/x.db"]
+    if has_synced:
+        names += ["synced/a/x.db", "synced/b/x.db", "synced/b/older/x.db", "synced/b/.x.db.0123456789ab.push", "synced/x.db"]
+    for name in names:
+        (games / name).parent.mkdir(parents=True, exist_ok=True)
+        (games / name).touch()
+
+    def list_databases(folder):
+        return asyncio.run(SyncPullMixin._list_remote_databases(MagicMock(), "node", "user", "key", folder))
+
+    found = list_databases("~/games")
+    assert found == ["own.db"] + ["synced/a/x.db", "synced/b/x.db"] * has_synced
+    assert list_databases("~/none") == []
+
+
+@needs_rsync
+def test_push_during_which_a_game_is_saved_leaves_no_copy(remote_home, tmp_path):
+    """Each such push would leave a whole database under another name."""
+    source = _make_games_db(tmp_path / "x.db", {"0": 10})
+    before = source.read_bytes()
+    target = remote_home / "games" / "synced" / "x.db"
+
+    def save_game():
+        with closing(sqlite3.connect(source)) as connection:
+            connection.execute("INSERT INTO games SELECT COUNT(*), 10 FROM games")
+            connection.commit()
+
+    push = partial(push_database, source, "user@node", "~/games/synced/x.db", "ssh", ["-a"], 60)
+    assert asyncio.run(push()) == (0, b"")
+
+    def digest_then_save(path):
+        digest = file_md5(path)
+        save_game()
+        return digest
+
+    save_game()
+    with patch("app.utils.remote_database.file_md5", new=digest_then_save):
+        for _ in range(2):
+            returncode, _stderr = asyncio.run(push())
+            assert returncode
+    assert files_in(remote_home) == [target]
+    assert target.read_bytes() == before
+
+    # Only its own copy goes, and only if it is wrong
+    others = [target.with_name(f".x.db.{digit * 12}.push") for digit in "ab"]
+    for other in others:
+        other.write_bytes(b"of another push")
+    with patch("app.utils.remote_database.install_command", return_value="false"):
+        assert asyncio.run(push())[0]
+    complete = Path(staged_path(str(target), file_md5(source)))
+    assert set(files_in(remote_home)) == {target, complete, *others}
+    assert complete.read_bytes() == source.read_bytes()
+
+    assert asyncio.run(push()) == (0, b"")
+    assert set(files_in(remote_home)) == {target, *others}
+    assert target.read_bytes() == source.read_bytes()
+
+
+@needs_rsync
+@pytest.mark.parametrize("home", ["~", None])
+def test_sent_and_pulled_copies_are_verified(remote_home, tmp_path, closed_database, home):
+    """Most nodes have their games below ~/, and a copy that can't be verified counts as not sent."""
+    games = f"{home or remote_home}/ringrift/games"
+    node = MagicMock(best_ip="node", ssh_user="user", ssh_key="key")
+    node.get_storage_path.return_value = games
+    daemon = _make_sender(tmp_path, node_id="rented-1")
+    with (
+        patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-b": node}),
+        patch("app.config.cluster_config.get_node_bandwidth_kbs", return_value=0),
+        patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+        patch("app.coordination.sync_mutex.release_sync_lock"),
+        patch("app.coordination.sync_ephemeral_mixin._database_identity", return_value="0123456789ab"),
+        patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
+    ):
+        assert asyncio.run(daemon._rsync_to_target(str(closed_database), "node-b"))
+        assert daemon._sync_stats.databases_verified == 1
+
+        [found] = asyncio.run(daemon._list_remote_databases("node", "user", "key", games))
+        assert found == "synced/rented-1/x-0123456789ab.db"
+        folder, _, name = found.rpartition("/")
+        incoming = tmp_path / "incoming"
+        incoming.mkdir()
+        pulled = asyncio.run(daemon._rsync_pull("node", "user", "key", f"{games}/{folder}", name, incoming))
+    assert pulled == incoming / name
+    assert pulled.read_bytes() == closed_database.read_bytes()
+    assert daemon._sync_stats.databases_verified == 2
+    assert names_in(remote_home) == [f"ringrift/games/{found}"]
+
+
+BROKEN_MD5 = {
+    "missing": "exit 127",
+    "stops": "head -c 5 >/dev/null; exit 1",
+    "stops after a part of the answer": "echo 0123; exit 1",
+    "says nothing": "exit 0",
+}
+
+
+def replace_md5(tmp_path, names, script):
+    for name in names:
+        (tmp_path / "tools" / name).write_text(f"#!/bin/sh\n{script}\n")
+        (tmp_path / "tools" / name).chmod(0o755)
+
+
+@needs_rsync
+@pytest.mark.parametrize("names", [["md5sum"], ["md5sum", "md5"]])
+@pytest.mark.parametrize("script", BROKEN_MD5.values(), ids=BROKEN_MD5)
+def test_complete_copy_stays_if_its_hash_cannot_be_computed(remote_home, tmp_path, names, script):
+    source = tmp_path / "x.db"
+    source.write_bytes(b"games" * 1000)
+    target = remote_home / "x.db"
+    replace_md5(tmp_path, names, script)
+    with patch("app.utils.remote_database.install_command", return_value="false"):
+        push = push_database(source, "user@node", "~/x.db", "ssh", ["-a"], 60)
+        assert asyncio.run(push)[0]
+    staged = Path(staged_path(str(target), file_md5(source)))
+    assert files_in(remote_home) == [staged]
+    assert staged.read_bytes() == source.read_bytes()
+
+
+@needs_rsync
+@pytest.mark.parametrize("script", [*BROKEN_MD5.values(), f"echo {'0' * 32}"], ids=[*BROKEN_MD5, "differs"])
+def test_pulled_copy_goes_only_if_its_hash_differs(remote_home, tmp_path, closed_database, script):
+    source = remote_home / "games" / "x.db"
+    source.parent.mkdir()
+    shutil.copy(closed_database, source)
+    replace_md5(tmp_path, ["md5sum"], script)
+    daemon = _make_sender(tmp_path)
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    with patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True):
+        pulled = asyncio.run(daemon._rsync_pull("node", "user", "key", "~/games", "x.db", incoming))
+    assert daemon._sync_stats.databases_verified == 0
+    if script.endswith("0" * 32):
+        assert pulled is None
+        assert files_in(incoming) == []
+        assert daemon._sync_stats.databases_verification_failed == 1
+    else:
+        assert pulled == incoming / "x.db"
+        assert pulled.read_bytes() == source.read_bytes()
+        assert daemon._sync_stats.databases_verification_failed == 0
 
 
 def test_list_database_folders(tmp_path):
@@ -684,3 +845,604 @@ def test_list_database_folders(tmp_path):
     assert names_in(tmp_path) == before
 
     assert run(games, tmp_path / "missing").returncode == 2
+
+
+# =============================================================================
+# Item 1 (Batch 20): A copy with fewer games never replaces one with more
+# =============================================================================
+
+
+def _make_games_db(path: Path, games: dict[str, int], *, wal: bool = False) -> Path:
+    """Create a SQLite database with (game_id, total_moves) rows."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    try:
+        if wal:
+            conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, total_moves INTEGER)")
+        conn.executemany("INSERT INTO games VALUES (?, ?)", games.items())
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+def _make_rating_db(path: Path, ratings: dict[str, float]) -> Path:
+    """Create a SQLite database without a games table (e.g., Elo ratings)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("CREATE TABLE elo_ratings (model_id TEXT PRIMARY KEY, rating REAL)")
+        conn.executemany("INSERT INTO elo_ratings VALUES (?, ?)", ratings.items())
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+def _run_install_shell(
+    remote_home: Path,
+    target_arg: str,
+    staged_source: Path,
+    *,
+    env_override: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Stage staged_source at staged_path(target_arg, digest) and run install_command()."""
+    digest = file_md5(staged_source)
+    staged_rel = staged_path(target_arg, digest)
+    if staged_rel.startswith("~/"):
+        staged_local = remote_home / staged_rel[2:]
+    elif os.path.isabs(staged_rel):
+        staged_local = Path(staged_rel)
+    else:
+        staged_local = remote_home / staged_rel
+    staged_local.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(staged_source, staged_local)
+
+    env = dict(os.environ)
+    env["HOME"] = str(remote_home)
+    env.pop("PYTHONPATH", None)  # Prove the remote command does not import app
+    if env_override:
+        env.update(env_override)
+    proc = subprocess.run(
+        ["/bin/sh", "-c", install_command(target_arg, digest)],
+        cwd=str(remote_home),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    return proc, staged_local
+
+
+def test_install_refuses_when_target_has_game_lacking_in_staged(remote_home, tmp_path):
+    target = _make_games_db(remote_home / "games" / "x.db", {"g1": 10, "g2": 20, "g3": 30})
+    staged_src = _make_games_db(tmp_path / "src.db", {"g1": 10})
+    before = target.read_bytes()
+
+    proc, staged_local = _run_install_shell(remote_home, "~/games/x.db", staged_src)
+
+    assert proc.returncode != 0
+    assert REPLACEMENT_REFUSED_PREFIX in proc.stderr
+    assert "2" in proc.stderr
+    assert not staged_local.exists()
+    assert target.read_bytes() == before
+
+
+def test_install_refuses_when_staged_has_same_games_with_fewer_moves(remote_home, tmp_path):
+    target = _make_games_db(remote_home / "games" / "x.db", {"g1": 25, "g2": 40})
+    staged_src = _make_games_db(tmp_path / "src.db", {"g1": 25, "g2": 15})
+    before = target.read_bytes()
+
+    proc, staged_local = _run_install_shell(remote_home, "~/games/x.db", staged_src)
+
+    assert proc.returncode != 0
+    assert REPLACEMENT_REFUSED_PREFIX in proc.stderr
+    assert "1" in proc.stderr
+    assert not staged_local.exists()
+    assert target.read_bytes() == before
+
+
+def test_install_succeeds_when_staged_has_all_games_and_more_and_is_idempotent(remote_home, tmp_path):
+    target = _make_games_db(remote_home / "games" / "x.db", {"g1": 10, "g2": 20})
+    staged_src = _make_games_db(tmp_path / "src.db", {"g1": 10, "g2": 25, "g3": 30})
+    digest = file_md5(staged_src)
+
+    proc1, staged_local = _run_install_shell(remote_home, "~/games/x.db", staged_src)
+    assert proc1.returncode == 0, proc1.stderr
+    assert not staged_local.exists()
+    assert rows_in(target) == [("g1",), ("g2",), ("g3",)]
+
+    # Running the command twice after it already succeeded still succeeds
+    env = dict(os.environ)
+    env["HOME"] = str(remote_home)
+    env.pop("PYTHONPATH", None)
+    proc2 = subprocess.run(
+        ["/bin/sh", "-c", install_command("~/games/x.db", digest)],
+        cwd=str(remote_home),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc2.returncode == 0, proc2.stderr
+    assert rows_in(target) == [("g1",), ("g2",), ("g3",)]
+
+
+def test_install_succeeds_with_no_target_and_with_zero_byte_target_without_sidecars(remote_home, tmp_path):
+    staged_src = _make_games_db(tmp_path / "src.db", {"g1": 12})
+
+    # No target
+    proc, staged_local = _run_install_shell(remote_home, "~/games/fresh.db", staged_src)
+    assert proc.returncode == 0, proc.stderr
+    assert not staged_local.exists()
+    assert rows_in(remote_home / "games" / "fresh.db") == [("g1",)]
+
+    # 0-byte target without side files
+    empty = remote_home / "games" / "empty.db"
+    empty.write_bytes(b"")
+    proc2, staged_local2 = _run_install_shell(remote_home, "~/games/empty.db", staged_src)
+    assert proc2.returncode == 0, proc2.stderr
+    assert not staged_local2.exists()
+    assert rows_in(empty) == [("g1",)]
+
+    # 0-byte target WITH a -wal side file must NOT be replaced or opened
+    empty_wal = remote_home / "games" / "empty_wal.db"
+    empty_wal.write_bytes(b"")
+    wal = remote_home / "games" / "empty_wal.db-wal"
+    wal.write_bytes(b"unsaved-wal-bytes")
+    proc3, staged_local3 = _run_install_shell(remote_home, "~/games/empty_wal.db", staged_src)
+    assert proc3.returncode != 0
+    assert REPLACEMENT_REFUSED_PREFIX in proc3.stderr
+    assert staged_local3.exists()
+    assert empty_wal.read_bytes() == b""
+    assert wal.read_bytes() == b"unsaved-wal-bytes"
+
+
+def test_install_refuses_when_target_is_damaged(remote_home, tmp_path):
+    target = remote_home / "games" / "damaged.db"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"not a sqlite database at all")
+    staged_src = _make_games_db(tmp_path / "src.db", {"g1": 10})
+
+    proc, staged_local = _run_install_shell(remote_home, "~/games/damaged.db", staged_src)
+    assert proc.returncode != 0
+    assert REPLACEMENT_REFUSED_PREFIX in proc.stderr
+    assert staged_local.exists()
+    assert target.read_bytes() == b"not a sqlite database at all"
+
+
+def test_install_refuses_a_database_that_is_locked(remote_home, tmp_path):
+    """It may be in the middle of a change, so it can't be read as if nobody used it."""
+    target = _make_games_db(remote_home / "x.db", {"g1": 10})
+    staged = _make_games_db(tmp_path / "x.db", {"g1": 10, "g2": 20})
+    connect = sqlite3.connect
+    with (
+        closing(connect(target, isolation_level=None)) as writer,
+        patch("sqlite3.connect", new=lambda *args, timeout, **kwargs: connect(*args, **kwargs, timeout=0)),
+    ):
+        writer.execute("PRAGMA journal_mode=MEMORY")
+        writer.execute("BEGIN EXCLUSIVE")
+        assert "locked" in check_database_replacement(str(staged), str(target))
+    assert check_database_replacement(str(staged), str(target)) is None
+
+
+def test_install_counts_games_only_in_target_wal_without_modifying_target(remote_home, tmp_path):
+    target = remote_home / "games" / "wal_only.db"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    writer = sqlite3.connect(target, isolation_level=None)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, total_moves INTEGER)")
+    writer.execute("INSERT INTO games VALUES ('g1', 10)")
+    reader = sqlite3.connect(target, isolation_level=None)
+    reader.execute("BEGIN")
+    reader.execute("SELECT * FROM games").fetchall()
+    # g2 lives ONLY in target-wal because reader holds an open snapshot
+    writer.execute("INSERT INTO games VALUES ('g2', 20)")
+
+    try:
+        before_db = target.read_bytes()
+        before_wal = Path(f"{target}-wal").read_bytes()
+        assert len(before_wal) > 0
+
+        # Staged copy lacks g2 (which is only in -wal) -> MUST refuse
+        lacking = _make_games_db(tmp_path / "lacking.db", {"g1": 10})
+        proc, staged_local = _run_install_shell(remote_home, "~/games/wal_only.db", lacking)
+        assert proc.returncode != 0
+        assert REPLACEMENT_REFUSED_PREFIX in proc.stderr
+        assert "1" in proc.stderr
+        assert not staged_local.exists()
+        assert target.read_bytes() == before_db
+        assert Path(f"{target}-wal").read_bytes() == before_wal
+    finally:
+        reader.close()
+        writer.close()
+
+    # Staged copy HAS both g1 and g2 -> allowed
+    fuller = _make_games_db(tmp_path / "fuller.db", {"g1": 10, "g2": 20, "g3": 30})
+    proc2, staged_local2 = _run_install_shell(remote_home, "~/games/wal_only.db", fuller)
+    assert proc2.returncode == 0, proc2.stderr
+    assert not staged_local2.exists()
+    assert rows_in(target) == [("g1",), ("g2",), ("g3",)]
+
+
+def test_install_replaces_rating_database_without_games_table(remote_home, tmp_path):
+    target = _make_rating_db(remote_home / "elo.db", {"model-a": 1500.0, "model-b": 1600.0})
+    staged_src = _make_rating_db(tmp_path / "new_elo.db", {"model-c": 1700.0})
+
+    proc, staged_local = _run_install_shell(remote_home, "~/elo.db", staged_src)
+    assert proc.returncode == 0, proc.stderr
+    assert not staged_local.exists()
+    conn = sqlite3.connect(target)
+    try:
+        assert conn.execute("SELECT model_id, rating FROM elo_ratings").fetchall() == [("model-c", 1700.0)]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    "rel_target",
+    [
+        "~/new folder/with space.db",
+        "~/new folder/a'; touch pwned; 'b.db",
+        '~/new folder/a"; touch pwned; "b.db',
+    ],
+)
+def test_install_handles_names_with_quotes_and_spaces_safely(remote_home, tmp_path, rel_target):
+    target_local = remote_home / rel_target.removeprefix("~/")
+    _make_games_db(target_local, {"g1": 10, "g2": 20})
+
+    # Refusal path with hostile filename must not execute embedded commands
+    smaller = _make_games_db(tmp_path / "smaller.db", {"g1": 10})
+    proc_refuse, staged_refuse = _run_install_shell(remote_home, rel_target, smaller)
+    assert proc_refuse.returncode != 0
+    assert REPLACEMENT_REFUSED_PREFIX in proc_refuse.stderr
+    assert not staged_refuse.exists()
+    assert not (remote_home / "pwned").exists()
+    assert rows_in(target_local) == [("g1",), ("g2",)]
+
+    # Superset path with hostile filename must replace safely and not create pwned
+    larger = _make_games_db(tmp_path / "larger.db", {"g1": 10, "g2": 20, "g3": 30})
+    proc_ok, staged_ok = _run_install_shell(remote_home, rel_target, larger)
+    assert proc_ok.returncode == 0, proc_ok.stderr
+    assert not staged_ok.exists()
+    assert not (remote_home / "pwned").exists()
+    assert rows_in(target_local) == [("g1",), ("g2",), ("g3",)]
+
+
+def test_install_keeps_the_copy_if_the_check_crashes(remote_home, tmp_path):
+    target = _make_games_db(remote_home / "x.db", {"g1": 10})
+    before = target.read_bytes()
+    source = _make_games_db(tmp_path / "x.db", {"g1": 10, "g2": 20})
+    python = tmp_path / "tools" / "python3"
+    works = python.read_text()
+    push = partial(push_database, source, "user@node", "~/x.db", "ssh", ["-a"], 60)
+
+    python.write_text("#!/bin/sh\necho out of memory >&2\nexit 1\n")
+    returncode, stderr = asyncio.run(push())
+    assert returncode
+    assert b"out of memory" in stderr
+    staged = Path(staged_path(str(target), file_md5(source)))
+    assert set(files_in(remote_home)) == {target, staged}
+    assert target.read_bytes() == before
+    assert staged.read_bytes() == source.read_bytes()
+
+    python.write_text(works)
+    assert asyncio.run(push()) == (0, b"")
+    assert files_in(remote_home) == [target]
+    assert target.read_bytes() == source.read_bytes()
+
+
+def test_install_refuses_when_python3_is_missing(remote_home, tmp_path):
+    target = _make_games_db(remote_home / "games" / "x.db", {"g1": 10})
+    staged_src = _make_games_db(tmp_path / "src.db", {"g1": 10, "g2": 20})
+    before = target.read_bytes()
+
+    # Build a PATH with standard POSIX tools (sh, rm, mv, cut, md5/md5sum) but NO python3
+    no_py_bin = tmp_path / "no_py_bin"
+    no_py_bin.mkdir()
+    for tool in ("rm", "mv", "cut", "md5", "md5sum", "sh"):
+        found = shutil.which(tool)
+        if found:
+            (no_py_bin / tool).symlink_to(found)
+
+    proc, staged_local = _run_install_shell(
+        remote_home,
+        "~/games/x.db",
+        staged_src,
+        env_override={"PATH": str(no_py_bin)},
+    )
+    assert proc.returncode != 0
+    assert REPLACEMENT_REFUSED_PREFIX in proc.stderr
+    assert "python3" in proc.stderr
+    assert staged_local.exists()
+    assert target.read_bytes() == before
+
+
+def test_replace_database_refuses_missing_games(tmp_path):
+    target = _make_games_db(tmp_path / "target.db", {"g1": 10, "g2": 20})
+    staged = _make_games_db(tmp_path / "staged.db", {"g1": 10})
+    before = target.read_bytes()
+
+    with pytest.raises(DatabaseReplacementRefusedError) as exc_info:
+        replace_database(staged, target)
+    assert REPLACEMENT_REFUSED_PREFIX in str(exc_info.value)
+    assert "1 target games" in str(exc_info.value)
+    assert target.read_bytes() == before
+
+
+@needs_rsync
+@pytest.mark.parametrize("fault", ["locked", "damaged"])
+def test_copy_stays_if_the_target_cannot_be_read(remote_home, tmp_path, fault):
+    target = _make_games_db(remote_home / "x.db", {"g1": 10})
+    if fault == "damaged":
+        target.write_bytes(b"not a database")
+    source = _make_games_db(tmp_path / "x.db", {"g1": 10, "g2": 20})
+    push = partial(push_database, source, "user@node", "~/x.db", "ssh", ["-a"], 60)
+    python = tmp_path / "tools" / "python3"
+    impatient = python.read_text().replace('"$@"', '-c "$(printf %s "$2" | sed s/timeout=30.0/timeout=0/)" "$3" "$4"')
+    python.write_text(impatient)
+    with closing(sqlite3.connect(target, isolation_level=None)) as writer:
+        if fault == "locked":
+            writer.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(DatabaseReplacementRefusedError, match=fault if fault == "locked" else "not a database"):
+            asyncio.run(push())
+        staged = Path(staged_path(str(target), file_md5(source)))
+        assert staged.read_bytes() == source.read_bytes()
+    if fault == "locked":
+        assert asyncio.run(push()) == (0, b"")
+        assert files_in(remote_home) == [target]
+
+
+def _make_full_db(path: Path, status: str, moves: int, *, table: bool = True) -> Path:
+    """Make a database with a good game, and with another whose moves may be gone.
+
+    "stopped" is a game that was saved at the move limit, "active" one that is still played.
+    """
+    completed_at = None if status == "active" else "2026-01-01"
+    path.unlink(missing_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, game_status TEXT, total_moves INTEGER, completed_at TEXT)")
+        conn.execute("INSERT INTO games VALUES ('good', 'completed', 1, '2026-01-01')")
+        if status:
+            saved_status = "active" if status == "stopped" else status
+            conn.execute("INSERT INTO games VALUES ('other', ?, 3, ?)", (saved_status, completed_at))
+        if table:
+            conn.execute("CREATE TABLE game_moves (game_id TEXT, move_number INTEGER)")
+            conn.execute("INSERT INTO game_moves VALUES ('good', 1)")
+            conn.executemany("INSERT INTO game_moves VALUES ('other', ?)", [(number,) for number in range(moves)])
+        conn.commit()
+    return path
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "allowed"),
+    [
+        (("completed", 3), ("completed", 3), True),
+        (("completed", 3), ("completed", 0), False),
+        (("completed", 3), ("completed", 2), False),
+        (("completed", 3), ("active", 3), False),
+        (("completed", 3), ("", 0), False),
+        (("abandoned", 3), ("", 0), False),
+        (("active", 3), ("", 0), True),
+        (("active", 3), ("completed", 3), True),
+        (("stopped", 3), ("", 0), False),
+        (("stopped", 3), ("stopped", 0), False),
+        (("stopped", 3), ("stopped", 3), True),
+        (("completed", 3), ("stopped", 3), True),
+    ],
+)
+def test_only_a_finished_game_with_all_its_moves_blocks(tmp_path, old, new, allowed):
+    target = _make_full_db(tmp_path / "old.db", *old)
+    staged = _make_full_db(tmp_path / "new.db", *new)
+    refusal = check_database_replacement(str(staged), str(target))
+    if allowed:
+        assert refusal is None
+    else:
+        assert "1 target games missing or shorter" in refusal
+
+
+def test_every_game_counts_if_none_has_an_end_time(tmp_path):
+    target = _make_full_db(tmp_path / "old.db", "active", 3)
+    staged = _make_full_db(tmp_path / "new.db", "", 0)
+    for path in (target, staged):
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("ALTER TABLE games RENAME COLUMN completed_at TO other")
+    assert "1 target games missing or shorter" in check_database_replacement(str(staged), str(target))
+
+
+def test_copy_without_a_table_for_moves_is_refused(tmp_path):
+    target = _make_full_db(tmp_path / "old.db", "completed", 3)
+    staged = _make_full_db(tmp_path / "new.db", "completed", 0, table=False)
+    assert "2 target games missing or shorter" in check_database_replacement(str(staged), str(target))
+    assert check_database_replacement(str(target), str(staged)) is None
+
+
+def _make_moves_db(path: Path, columns: str, *rows: str) -> Path:
+    path.unlink(missing_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, total_moves INTEGER)")
+        conn.execute("INSERT INTO games VALUES ('g', 2)")
+        conn.execute(f"CREATE TABLE game_moves (game_id TEXT, {columns})")
+        conn.executemany("INSERT INTO game_moves VALUES ('g', ?)", [(row,) for row in rows])
+        conn.commit()
+    return path
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "allowed"),
+    [
+        (("move_json", "{}", "{}"), ("move_json", "{}", "{}"), True),
+        (("move_json", "{}", "{}"), ("move_json", "{}", ""), False),
+        (("move_json", "{}", "{}"), ("move_json", None, None), False),
+        (("move_json", "{}", "{}"), ("other", "{}", "{}"), False),
+        (("move_json", "", None), ("move_json", "", None), True),
+        (("other", "{}", "{}"), ("move_json", "{}", "{}"), True),
+        (("other", "{}", "{}"), ("other", "{}"), False),
+    ],
+)
+def test_rows_without_a_move_do_not_count(tmp_path, old, new, allowed):
+    target = _make_moves_db(tmp_path / "old.db", *old)
+    staged = _make_moves_db(tmp_path / "new.db", *new)
+    assert (check_database_replacement(str(staged), str(target)) is None) is allowed
+
+
+@needs_rsync
+def test_killed_check_is_not_a_refusal(remote_home, tmp_path):
+    """bash prints the whole command then, with the source of the check in it."""
+    target = _make_games_db(remote_home / "x.db", {"g1": 10})
+    source = _make_games_db(tmp_path / "x.db", {"g1": 10, "g2": 20})
+    assert REPLACEMENT_REFUSED_PREFIX not in install_command(str(target), file_md5(source))
+    ssh = tmp_path / "tools" / "ssh"
+    ssh.write_text(ssh.read_text().replace("exec /bin/sh -c", "exec /bin/bash -c"))
+    (tmp_path / "tools" / "python3").write_text("#!/bin/sh\nkill -9 $$\n")
+    returncode, stderr = asyncio.run(push_database(source, "user@node", "~/x.db", "ssh", ["-a"], 60))
+    assert returncode
+    assert b"check_database_replacement" in stderr
+    assert set(files_in(remote_home)) == {target, Path(staged_path(str(target), file_md5(source)))}
+
+
+def test_replace_database_refuses_a_damaged_copy(tmp_path):
+    """The table of the games can still be readable, so comparing the games is not enough."""
+    target = _make_games_db(tmp_path / "target.db", {"g1": 10})
+    before = target.read_bytes()
+    staged = _make_games_db(tmp_path / "staged.db", {"g1": 10, "g2": 20})
+    with closing(sqlite3.connect(staged)) as conn:
+        conn.execute("CREATE TABLE more AS SELECT 1")
+        conn.commit()
+    damaged = bytearray(staged.read_bytes())
+    damaged[-4096:] = bytes(4096)
+    staged.write_bytes(damaged)
+    assert check_database_replacement(str(staged), str(target)) is None
+    # Not a refusal, as another way of sending it may work
+    with pytest.raises(sqlite3.DatabaseError, match="is damaged"):
+        replace_database(staged, target)
+    assert target.read_bytes() == before
+
+
+def test_cancelled_transfer_loses_no_database(tmp_path):
+    """The thread that replaces it goes on, so its files must not be deleted before it is done."""
+    from app.distributed.resilient_transfer import ResilientTransfer, TransferRequest, TransferResult
+
+    target = _make_games_db(tmp_path / "games" / "x.db", {"g1": 10})
+    source = _make_games_db(tmp_path / "source.db", {"g1": 10, "g2": 20})
+    is_checking = threading.Event()
+
+    def check_slowly(*args):
+        refusal = check_database_replacement(*args)
+        is_checking.set()
+        time.sleep(0.5)
+        return refusal
+
+    async def receive(request, _transports):
+        shutil.copy(source, request.target_path)
+        return TransferResult(success=True)
+
+    async def cancel_twice():
+        transfer = ResilientTransfer()
+        with patch.object(transfer, "_transfer", new=receive):
+            task = asyncio.create_task(transfer.transfer(TransferRequest("node", "x.db", target)))
+            while not is_checking.is_set():
+                await asyncio.sleep(0.01)
+            for _ in range(2):
+                task.cancel()
+                await asyncio.sleep(0.05)
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    with patch("app.utils.remote_database.check_database_replacement", new=check_slowly):
+        asyncio.run(cancel_twice())
+    assert rows_in(target) == [("g1",), ("g2",)]
+    assert files_in(target.parent) == [target]
+
+
+def test_transfer_push_passes_refusal_reason_without_retrying_install(remote_home, tmp_path):
+    target = _make_games_db(remote_home / "games" / "x.db", {"g1": 10, "g2": 20})
+    smaller = _make_games_db(tmp_path / "smaller.db", {"g1": 10})
+    before = target.read_bytes()
+    retry_cfg = TransferConfig(max_retries=3, retry_delay=0)
+
+    with patch("scripts.lib.transfer._run_on_node", wraps=transfer._run_on_node) as run_spy:
+        result = base64_push(smaller, "node", 22, "~/games/x.db", retry_cfg)
+
+    assert not result.success
+    assert REPLACEMENT_REFUSED_PREFIX in result.error
+    assert "1" in result.error
+    assert target.read_bytes() == before
+    # Not tried again, as the answer would be the same
+    install_calls = [c for c in run_spy.call_args_list if "check_database_replacement" in c.args[2]]
+    assert len(install_calls) == 1
+
+
+@needs_rsync
+def test_broadcast_refusal_logs_once_and_skips_repeat_until_content_changes(remote_home, tmp_path, monkeypatch, caplog):
+    target = _make_games_db(remote_home / "games" / "synced" / "x.db", {"g1": 10, "g2": 20})
+    smaller = _make_games_db(tmp_path / "source" / "x.db", {"g1": 10})
+    before = target.read_bytes()
+
+    monkeypatch.setattr("app.config.node_identity.get_tailscale_ip", lambda: None)
+    monkeypatch.setattr(
+        "app.config.cluster_config.get_cluster_nodes",
+        lambda: {"node": MagicMock(ssh_user="me", get_storage_path=lambda _: str(remote_home / "games"))},
+    )
+    monkeypatch.setattr(
+        "app.coordination.rsync_command_builder.trigger_remote_pull", AsyncMock(return_value=False)
+    )
+
+    sync = Broadcast()
+    target_info = {"node_id": "node", "host": "node"}
+
+    with (
+        caplog.at_level("WARNING"),
+        patch(
+            "app.coordination.sync_push_mixin.push_database",
+            wraps=push_database,
+        ) as push_spy,
+    ):
+        res1 = asyncio.run(sync.sync_to_target_with_retry(smaller, target_info, max_retries=3))
+        # The first push compacted the file, so it counts as changed once
+        for _ in range(3):
+            res2 = asyncio.run(sync.sync_to_target_with_retry(smaller, target_info, max_retries=3))
+
+    assert not res1["success"]
+    assert REPLACEMENT_REFUSED_PREFIX in res1["error"]
+    assert not res2["success"]
+    assert push_spy.await_count == 2
+    assert target.read_bytes() == before
+    refusal_warnings = [r for r in caplog.records if r.levelname == "WARNING" and REPLACEMENT_REFUSED_PREFIX in r.message]
+    assert len(refusal_warnings) == 2
+
+    # A game saved during a push that is refused goes with the next one
+    def save_game(database):
+        with closing(sqlite3.connect(database)) as connection:
+            connection.execute("INSERT INTO games SELECT 'new' || COUNT(*), 5 FROM games")
+            connection.commit()
+
+    async def save_during_push(database, *args):
+        try:
+            return await push_database(database, *args)
+        finally:
+            save_game(database)
+
+    save_game(smaller)
+    with patch("app.coordination.sync_push_mixin.push_database", side_effect=save_during_push) as push_spy:
+        for _ in range(2):
+            assert not asyncio.run(sync.sync_to_target_with_retry(smaller, target_info, max_retries=3))["success"]
+    assert push_spy.await_count == 2
+
+    # The games there may have been collected in the meantime
+    with (
+        patch("app.coordination.sync_mixin_base.REFUSED_PUSH_PAUSE", 0),
+        patch("app.coordination.sync_push_mixin.push_database", wraps=push_database) as push_spy,
+    ):
+        assert not asyncio.run(sync.sync_to_target_with_retry(smaller, target_info, max_retries=3))["success"]
+    assert push_spy.await_count == 1
+
+    # Add the missing game to source -> content changed -> now tried again and succeeds
+    conn = sqlite3.connect(smaller)
+    conn.execute("INSERT INTO games VALUES ('g2', 20)")
+    conn.execute("INSERT INTO games VALUES ('g3', 30)")
+    conn.commit()
+    conn.close()
+
+    res3 = asyncio.run(sync.sync_to_target_with_retry(smaller, target_info, max_retries=3))
+    assert res3["success"], res3
+    assert {("g1",), ("g2",), ("g3",)} < set(rows_in(target))

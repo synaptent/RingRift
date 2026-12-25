@@ -21,51 +21,25 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal
+from app.config.selfplay_autostart import may_autostart_selfplay
 from app.core.async_context import safe_create_task
+from scripts.p2p.config.selfplay_job_configs import (
+    coerce_config_to_profile,
+    get_filtered_configs,
+    get_unique_configs,
+)
 from scripts.p2p.orchestrators.base_orchestrator import BaseOrchestrator, HealthCheckResult
 from scripts.p2p.selfplay_pauses import QUICK_FAILURE_SECONDS, pause_key, selfplay_pauses
+from scripts.p2p.types import JobType
 
 if TYPE_CHECKING:
     from scripts.p2p_orchestrator import P2POrchestrator
 
 logger = logging.getLogger(__name__)
 
-# Import job type constants if available
-try:
-    from scripts.p2p.job_types import JobType, ClusterJob
-    HAS_JOB_TYPES = True
-except ImportError:
-    HAS_JOB_TYPES = False
-    JobType = None
-    ClusterJob = None
-
-# Import selfplay config helpers if available
-try:
-    from scripts.p2p.config.selfplay_job_configs import (
-        SELFPLAY_ENGINE_MODES,
-        GUMBEL_ENGINE_MODES,
-        coerce_config_to_profile,
-        get_filtered_configs,
-        get_unique_configs,
-        get_weighted_configs,
-    )
-    HAS_SELFPLAY_CONFIG = True
-except ImportError:
-    HAS_SELFPLAY_CONFIG = False
-    SELFPLAY_ENGINE_MODES = {"nn-only", "gumbel-mcts-only", "mixed"}
-    GUMBEL_ENGINE_MODES = {"gumbel-mcts", "gumbel", "gumbel-mcts-only"}
-
-    def get_filtered_configs(*args, **kwargs):  # type: ignore[no-redef]
-        return [{"board_type": "hex8", "num_players": 2, "engine_mode": "gumbel-mcts"}]
-
-    def get_weighted_configs(configs):  # type: ignore[no-redef]
-        return list(configs)
-
-    def get_unique_configs(configs):  # type: ignore[no-redef]
-        return list(configs)
-
-    def coerce_config_to_profile(config, **kwargs):  # type: ignore[no-redef]
-        return config
+# The job type says which hardware to use. The engine mode says who plays.
+SELFPLAY_JOB_TYPES = ("selfplay", "cpu_selfplay", "gpu_selfplay", "hybrid_selfplay", "gumbel_selfplay")
 
 # Import safeguards if available
 try:
@@ -114,7 +88,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
         # Start a local job:
         job = await self.process_spawner.start_local_job(
-            JobType.GPU_SELFPLAY, board_type="hex8", num_players=2
+            "gumbel_selfplay", board_type="hex8", num_players=2
         )
     """
 
@@ -304,11 +278,6 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         if hasattr(self._p2p, "_save_state"):
             self._p2p._save_state()
 
-    def _update_gpu_job_count(self, delta: int) -> None:
-        """Update GPU job count."""
-        if hasattr(self._p2p, "_update_gpu_job_count"):
-            self._p2p._update_gpu_job_count(delta)
-
     # =========================================================================
     # Local Job Spawning
     # =========================================================================
@@ -334,7 +303,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             job_type: Type of job to start (JobType enum or string)
             board_type: Board type (hex8, square8, etc.)
             num_players: Number of players
-            engine_mode: Engine mode for selfplay
+            engine_mode: Engine mode for selfplay, one of STARTED_ENGINE_MODES
             job_id: Optional job ID (auto-generated if not provided)
             cuda_visible_devices: CUDA device selection
             export_params: Parameters for DATA_EXPORT jobs
@@ -384,13 +353,13 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             else:
                 job_id = str(uuid.uuid4())[:8]
 
-            # Get JobType enum if needed
-            if HAS_JOB_TYPES and JobType is not None:
-                if isinstance(job_type, str):
-                    job_type = JobType(job_type)
-
             # Route to appropriate handler based on job type
             job_type_val = job_type.value if hasattr(job_type, "value") else str(job_type)
+            try:
+                job_type = JobType(job_type_val)  # ClusterJob.to_dict() needs the enum, not its text
+            except ValueError:
+                self._log_warning(f"Unknown job type: {job_type_val}")
+                return None
 
             if "selfplay" in job_type_val and not self._local_selfplay_allowed():
                 self._log_info(
@@ -398,25 +367,12 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
                 )
                 return None
 
-            if job_type_val == "selfplay":
+            if job_type_val in SELFPLAY_JOB_TYPES:
+                if reason := engine_mode_refusal(engine_mode):
+                    self._log_error(f"Not starting {job_type_val} job {job_id}: {reason}")
+                    return None
                 return await self._start_selfplay_job(
-                    job_id, job_type, board_type, num_players, engine_mode
-                )
-            elif job_type_val == "cpu_selfplay":
-                return await self._start_cpu_selfplay_job(
-                    job_id, job_type, board_type, num_players, engine_mode
-                )
-            elif job_type_val == "gpu_selfplay":
-                return await self._start_gpu_selfplay_job(
-                    job_id, job_type, board_type, num_players, cuda_visible_devices
-                )
-            elif job_type_val == "hybrid_selfplay":
-                return await self._start_hybrid_selfplay_job(
-                    job_id, job_type, board_type, num_players, engine_mode, cuda_visible_devices
-                )
-            elif job_type_val == "gumbel_selfplay":
-                return await self._start_gumbel_selfplay_job(
-                    job_id, job_type, board_type, num_players, simulation_budget, cuda_visible_devices
+                    job_id, job_type, board_type, num_players, engine_mode, simulation_budget, cuda_visible_devices
                 )
             elif job_type_val == "data_export":
                 return await self._start_data_export_job(
@@ -442,342 +398,76 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         board_type: str,
         num_players: int,
         engine_mode: str,
+        simulation_budget: int | None = None,
+        cuda_visible_devices: str | None = None,
     ) -> Any | None:
-        """Start a standard selfplay job."""
-        # Normalize engine mode
-        if engine_mode in GUMBEL_ENGINE_MODES:
-            engine_mode_norm = "gumbel-mcts-only"
-        elif engine_mode in SELFPLAY_ENGINE_MODES:
-            engine_mode_norm = engine_mode
-        else:
-            engine_mode_norm = "nn-only"
-
-        # Memory-safety defaults for large boards
-        num_games = 1000
-        extra_args: list[str] = []
-        if board_type in ("square19", "hexagonal"):
-            num_games = 200 if board_type == "square19" else 100
-            extra_args.extend(["--memory-constrained"])
-
-        output_dir = Path(
-            getattr(self._p2p, "ringrift_path", "."),
-            "ai-service",
-            "data",
-            "selfplay",
-            "p2p",
-            f"{board_type}_{num_players}p",
-            job_id,
-        )
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        # Use venv python if available
-        venv_python = Path(self._get_ai_service_path(), "venv", "bin", "python")
-        python_exec = str(venv_python) if venv_python.exists() else "python3"
-
-        cmd = [
-            python_exec,
-            self._get_script_path("run_self_play_soak.py"),
-            "--num-games", str(num_games),
-            "--board-type", board_type,
-            "--num-players", str(num_players),
-            "--engine-mode", engine_mode_norm,
-            "--max-moves", "10000",
-            "--log-jsonl", str(output_dir / "games.jsonl"),
-            "--summary-json", str(output_dir / "summary.json"),
-            "--record-db", str(output_dir / "games.db"),
-            "--lean-db",
-            "--verbose", "0",
-            *extra_args,
-        ]
-
-        result = self._spawn_selfplay_job(
-            job_id=job_id,
-            job_type=job_type,
-            board_type=board_type,
-            num_players=num_players,
-            engine_mode=engine_mode_norm,
-            cmd=cmd,
-            output_dir=output_dir,
-            safeguard_reason=f"selfplay-{board_type}-{num_players}p",
-        )
-        if result is None:
-            return None
-
-        job, proc = result
-        self._local_jobs_started += 1
-
-        # Add process monitoring
-        safe_create_task(self._monitor_selfplay_process(
-            job_id, proc, output_dir, board_type, num_players, "selfplay"
-        ), name=f"spawner-monitor-selfplay-{job_id[:8]}")
-
-        return job
-
-    async def _start_cpu_selfplay_job(
-        self,
-        job_id: str,
-        job_type: Any,
-        board_type: str,
-        num_players: int,
-        engine_mode: str,
-    ) -> Any | None:
-        """Start a CPU-only selfplay job."""
-        # Mar 2026: Defense-in-depth — never spawn selfplay on coordinator
-        if os.environ.get("RINGRIFT_IS_COORDINATOR", "").lower() in ("true", "1", "yes"):
+        """Start a self-play job with the program that JobManager starts for the same engine mode."""
+        job_type_val = job_type.value if hasattr(job_type, "value") else str(job_type)
+        cpu_only = job_type_val == "cpu_selfplay"
+        # Mar 2026: Defense-in-depth — never spawn CPU selfplay on coordinator
+        if cpu_only and os.environ.get("RINGRIFT_IS_COORDINATOR", "").lower() in ("true", "1", "yes"):
             self._log_info(f"Skipping cpu_selfplay {job_id}: coordinator node")
             return None
 
-        # CPU-friendly engine modes
-        cpu_engine_modes = {
-            "descent-only", "minimax-only", "mcts-only", "heuristic-only",
-            "random-only", "mixed", "nn-only", "best-vs-pool",
-            "nn-vs-mcts", "nn-vs-minimax", "nn-vs-descent", "tournament-varied",
-            "heuristic-vs-nn", "heuristic-vs-mcts", "random-vs-mcts",
-        }
-        engine_mode_norm = engine_mode if engine_mode in cpu_engine_modes else "nn-only"
+        if engine_mode in GUMBEL_MODES and (cpu_only or not self._node_has_gpu()):
+            self._log_warning(f"Job {job_id} asks for '{engine_mode}' without a graphics card: using 'heuristic-only'")
+            engine_mode = "heuristic-only"
 
-        # CPU-only jobs can handle more games per batch
-        num_games = 2000
-        extra_args: list[str] = []
-        if board_type in ("square19", "hexagonal"):
-            num_games = 400 if board_type == "square19" else 200
-            extra_args.extend(["--memory-constrained"])
-
+        board_type = {"hex": "hexagonal"}.get(board_type, board_type)
+        folder = "gumbel" if engine_mode in GUMBEL_MODES else "p2p_gpu"
         output_dir = Path(
             getattr(self._p2p, "ringrift_path", "."),
             "ai-service",
             "data",
             "selfplay",
-            "p2p",
-            f"{board_type}_{num_players}p_cpu",
-            job_id,
-        )
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        venv_python = Path(self._get_ai_service_path(), "venv", "bin", "python")
-        python_exec = str(venv_python) if venv_python.exists() else "python3"
-
-        cmd = [
-            python_exec,
-            self._get_script_path("run_self_play_soak.py"),
-            "--num-games", str(num_games),
-            "--board-type", board_type,
-            "--num-players", str(num_players),
-            "--engine-mode", engine_mode_norm,
-            "--max-moves", "10000",
-            "--log-jsonl", str(output_dir / "games.jsonl"),
-            "--summary-json", str(output_dir / "summary.json"),
-            "--record-db", str(output_dir / "games.db"),
-            "--lean-db",
-            "--verbose", "0",
-            *extra_args,
-        ]
-
-        result = self._spawn_selfplay_job(
-            job_id=job_id,
-            job_type=job_type,
-            board_type=board_type,
-            num_players=num_players,
-            engine_mode=engine_mode_norm,
-            cmd=cmd,
-            output_dir=output_dir,
-            cuda_visible_devices="",  # Disable GPU
-            safeguard_reason=f"cpu-selfplay-{board_type}-{num_players}p",
-        )
-        if result is None:
-            return None
-
-        job, proc = result
-        self._local_jobs_started += 1
-
-        safe_create_task(self._monitor_selfplay_process(
-            job_id, proc, output_dir, board_type, num_players, "cpu_selfplay"
-        ), name=f"spawner-monitor-cpu-selfplay-{job_id[:8]}")
-
-        return job
-
-    async def _start_gpu_selfplay_job(
-        self,
-        job_id: str,
-        job_type: Any,
-        board_type: str,
-        num_players: int,
-        cuda_visible_devices: str | None,
-    ) -> Any | None:
-        """Start a GPU selfplay job."""
-        # Normalize board type
-        board_arg = {
-            "hex8": "hex8",
-            "hex": "hex8",
-            "square8": "square8",
-            "square19": "square19",
-            "hexagonal": "hexagonal",
-        }.get(board_type, "square8")
-
-        # Number of games per batch
-        num_games = 100
-        if board_arg == "square19":
-            num_games = 50
-        elif board_arg == "hexagonal":
-            num_games = 100
-
-        # A folder of this job alone, for its games.db
-        output_dir = Path(
-            getattr(self._p2p, "ringrift_path", "."),
-            "ai-service",
-            "data",
-            "selfplay",
-            "p2p_gpu",
-            f"{board_arg}_{num_players}p",
-            job_id,
-        )
-
-        venv_python = Path(self._get_ai_service_path(), "venv", "bin", "python")
-        python_exec = str(venv_python) if venv_python.exists() else "python3"
-
-        cmd = [
-            python_exec,
-            self._get_script_path("store_run_gpu_selfplay.py"),
-            "--board", board_arg,
-            "--num-players", str(num_players),
-            "--num-games", str(num_games),
-            "--output-dir", str(output_dir),
-        ]
-        gpu_engine_mode = "nnue-guided"  # The simulator's default, which it also writes into its games
-        cmd += ["--engine-mode", gpu_engine_mode]
-
-        # GPU selection
-        effective_cuda_devices = cuda_visible_devices
-        if effective_cuda_devices is None or not str(effective_cuda_devices).strip():
-            effective_cuda_devices = self._auto_select_gpu("gpu_selfplay")
-
-        result = self._spawn_selfplay_job(
-            job_id=job_id,
-            job_type=job_type,
-            board_type=board_type,
-            num_players=num_players,
-            engine_mode=gpu_engine_mode,
-            cmd=cmd,
-            output_dir=output_dir,
-            log_filename="gpu_run.log",
-            cuda_visible_devices=effective_cuda_devices,
-            safeguard_reason=f"gpu-selfplay-{board_type}-{num_players}p",
-        )
-        if result is None:
-            return None
-
-        job, proc = result
-        self._local_jobs_started += 1
-
-        # Track GPU job count
-        self._update_gpu_job_count(+1)
-
-        # Track diversity metrics
-        selfplay_scheduler = getattr(self._p2p, "selfplay_scheduler", None)
-        if selfplay_scheduler is not None:
-            selfplay_scheduler.track_diversity({
-                "board_type": board_type,
-                "num_players": num_players,
-                "engine_mode": gpu_engine_mode,
-            })
-
-        # Monitor GPU selfplay (guard: method removed in refactoring)
-        job_coord_manager = getattr(self._p2p, "job_coordination_manager", None)
-        monitor_fn = getattr(job_coord_manager, "monitor_gpu_selfplay_and_validate", None)
-        if monitor_fn is not None:
-            safe_create_task(monitor_fn(
-                job_id, proc, output_dir, board_type, num_players
-            ), name=f"spawner-monitor-gpu-selfplay-{job_id[:8]}")
-
-        return job
-
-    async def _start_hybrid_selfplay_job(
-        self,
-        job_id: str,
-        job_type: Any,
-        board_type: str,
-        num_players: int,
-        engine_mode: str,
-        cuda_visible_devices: str | None,
-    ) -> Any | None:
-        """Start a hybrid CPU/GPU selfplay job."""
-        # Normalize engine mode for hybrid
-        hybrid_engine_modes = {
-            "random-only", "heuristic-only", "mixed", "nnue-guided", "mcts",
-            "gumbel-mcts-only", "maxn-only", "brs-only", "policy-only", "diverse"
-        }
-        nn_modes = {"nn-only", "best-vs-pool", "nn-vs-mcts", "nn-vs-minimax", "nn-vs-descent", "tournament-varied"}
-        engine_mode_map = {
-            "gumbel-mcts": "gumbel-mcts-only",
-            "maxn": "maxn-only",
-            "brs": "brs-only",
-            "minimax": "minimax-only",
-        }
-
-        if engine_mode in hybrid_engine_modes:
-            engine_mode_norm = engine_mode
-        elif engine_mode in engine_mode_map:
-            engine_mode_norm = engine_mode_map[engine_mode]
-        elif engine_mode in nn_modes:
-            engine_mode_norm = "nnue-guided"
-        elif engine_mode in ("mcts-only", "descent-only"):
-            engine_mode_norm = "mcts"
-        elif engine_mode == "minimax-only":
-            engine_mode_norm = "minimax-only"
-        else:
-            engine_mode_norm = "diverse"
-
-        # Game counts based on board type
-        num_games = 1000
-        if board_type == "square19":
-            num_games = 500
-        elif board_type in ("hex", "hexagonal"):
-            num_games = 300
-
-        output_dir = Path(
-            self._get_ai_service_path(),
-            "data",
-            "selfplay",
-            "p2p_hybrid",
+            folder,
             f"{board_type}_{num_players}p",
             job_id,
         )
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        venv_python = Path(self._get_ai_service_path(), "venv", "bin", "python")
-        python_exec = str(venv_python) if venv_python.exists() else "python3"
+        if engine_mode in GUMBEL_MODES:
+            label = "gumbel-mcts"
+            script, options = "generate_gumbel_selfplay.py", self._gumbel_options(
+                board_type, num_players, simulation_budget, output_dir
+            )
+        elif engine_mode in MIXED_MODES:
+            label = "mixed"
+            script, options = "selfplay.py", ["--engine-mode", label, "--record-db", str(output_dir / "games.db")]
+        else:
+            label = "heuristic-only"
+            # Without --use-heuristic the simulator prefers moves near the centre and evaluates nothing
+            script, options = "store_run_gpu_selfplay.py", [
+                "--engine-mode", label, "--use-heuristic", "--output-dir", str(output_dir),
+            ]
+        if "--num-games" not in options:
+            options += ["--num-games", "50" if board_type == "square19" else "100"]
 
+        venv_python = Path(self._get_ai_service_path(), "venv", "bin", "python")
         cmd = [
-            python_exec,
-            self._get_script_path("run_self_play_soak.py"),
-            "--board-type", board_type,
+            str(venv_python) if venv_python.exists() else "python3",
+            self._get_script_path(script),
+            "--board", board_type,
             "--num-players", str(num_players),
-            "--num-games", str(num_games),
-            "--log-jsonl", str(output_dir / "games.jsonl"),
-            "--summary-json", str(output_dir / "summary.json"),
-            "--record-db", str(output_dir / "games.db"),
-            "--lean-db",
-            "--engine-mode", engine_mode_norm,
-            "--max-moves", "10000",
-            "--verbose", "0",
+            "--seed", str(int(time.time() * 1000) % 2**31),
+            *options,
         ]
 
-        # GPU selection
-        effective_cuda_devices = cuda_visible_devices
-        if effective_cuda_devices is None or not str(effective_cuda_devices).strip():
-            effective_cuda_devices = self._auto_select_gpu("hybrid_selfplay")
+        if cpu_only:
+            cuda_visible_devices = ""  # Disable GPU
+        elif cuda_visible_devices is None or not str(cuda_visible_devices).strip():
+            cuda_visible_devices = self._auto_select_gpu(job_type_val)
 
         result = self._spawn_selfplay_job(
             job_id=job_id,
             job_type=job_type,
             board_type=board_type,
             num_players=num_players,
-            engine_mode=engine_mode_norm,
+            engine_mode=label,
             cmd=cmd,
             output_dir=output_dir,
-            log_filename="hybrid_run.log",
-            cuda_visible_devices=effective_cuda_devices,
-            safeguard_reason=f"hybrid-selfplay-{board_type}-{num_players}p",
+            cuda_visible_devices=cuda_visible_devices,
+            safeguard_reason=f"{job_type_val.replace('_', '-')}-{board_type}-{num_players}p",
         )
         if result is None:
             return None
@@ -791,26 +481,26 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             selfplay_scheduler.track_diversity({
                 "board_type": board_type,
                 "num_players": num_players,
-                "engine_mode": engine_mode_norm,
+                "engine_mode": label,
             })
 
         safe_create_task(self._monitor_selfplay_process(
-            job_id, proc, output_dir, board_type, num_players, "hybrid_selfplay"
-        ), name=f"spawner-monitor-hybrid-selfplay-{job_id[:8]}")
+            job_id, proc, output_dir, board_type, num_players, job_type_val
+        ), name=f"spawner-monitor-{job_type_val}-{job_id[:8]}")
 
         return job
 
-    async def _start_gumbel_selfplay_job(
-        self,
-        job_id: str,
-        job_type: Any,
-        board_type: str,
-        num_players: int,
-        simulation_budget: int | None,
-        cuda_visible_devices: str | None,
-    ) -> Any | None:
-        """Start a Gumbel MCTS selfplay job."""
-        # Determine effective budget
+    def _node_has_gpu(self) -> bool:
+        """Whether this node has a graphics card, found at runtime or named in the cluster's settings."""
+        if getattr(getattr(self._p2p, "self_info", None), "has_gpu", False):
+            return True
+        check = getattr(self._p2p, "_check_yaml_gpu_config", None)
+        return bool(check is not None and check()[0])
+
+    def _gumbel_options(
+        self, board_type: str, num_players: int, simulation_budget: int | None, output_dir: Path
+    ) -> list[str]:
+        """Options of generate_gumbel_selfplay.py: the search budget follows the config's Elo."""
         # Mar 29, 2026: Elo-adaptive budget cap. Models at different strengths
         # need different search depths. Weak models waste time on deep search.
         # Strong models need it to find subtle improvements.
@@ -824,110 +514,39 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         except Exception:
             pass
 
-        if config_elo < 1400:
-            MAX_BUDGET = 64
-        elif config_elo < 1700:
-            MAX_BUDGET = 128
-        elif config_elo < 1900:
-            MAX_BUDGET = 200
-        else:
-            MAX_BUDGET = 400
-
         if simulation_budget is not None:
-            effective_budget = min(simulation_budget, MAX_BUDGET)
+            if config_elo < 1400:
+                max_budget = 64
+            elif config_elo < 1700:
+                max_budget = 128
+            elif config_elo < 1900:
+                max_budget = 200
+            else:
+                max_budget = 400
+            budget = min(simulation_budget, max_budget)
         else:
-            # Look up config Elo and use adaptive budget
-            config_key = f"{board_type}_{num_players}p"
-            try:
-                selfplay_scheduler = getattr(self._p2p, "selfplay_scheduler", None)
-                if selfplay_scheduler is not None and hasattr(selfplay_scheduler, "get_config_elo"):
-                    config_elo = selfplay_scheduler.get_config_elo(config_key)
-                else:
-                    config_elo = 1200.0
-                effective_budget = get_adaptive_budget_for_elo(config_elo)
-                self._log_debug(f"[Gumbel] {config_key}: Elo={config_elo:.0f} -> budget={effective_budget}")
-            except Exception:
-                effective_budget = 150  # Fallback to bootstrap tier
+            budget = get_adaptive_budget_for_elo(config_elo)
+            self._log_debug(f"[Gumbel] {config_key}: Elo={config_elo:.0f} -> budget={budget}")
 
         # Games based on board type and budget
-        num_games = 50 if effective_budget >= 800 else 100
+        num_games = 50 if budget >= 800 else 100
         if board_type == "square19":
-            num_games = 10 if effective_budget >= 800 else 50
-        elif board_type in ("hex", "hexagonal", "hex8"):
-            num_games = 20 if effective_budget >= 800 else 100
+            num_games = 10 if budget >= 800 else 50
+        elif board_type in ("hexagonal", "hex8"):
+            num_games = 20 if budget >= 800 else 100
 
-        output_dir = Path(
-            getattr(self._p2p, "ringrift_path", "."),
-            "ai-service",
-            "data",
-            "selfplay",
-            "gumbel",
-            f"{board_type}_{num_players}p",
-            job_id,
-        )
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        # Normalize board type for gumbel script
-        board_arg = {"hex": "hexagonal", "hex8": "hex8"}.get(board_type, board_type)
-
-        venv_python = Path(self._get_ai_service_path(), "venv", "bin", "python")
-        python_exec = str(venv_python) if venv_python.exists() else "python3"
-
-        cmd = [
-            python_exec,
-            self._get_script_path("generate_gumbel_selfplay.py"),
-            "--board", board_arg,
-            "--num-players", str(num_players),
+        options = [
             "--num-games", str(num_games),
-            "--simulation-budget", str(effective_budget),
+            "--simulation-budget", str(budget),
             "--output-dir", str(output_dir),
             "--db", str(output_dir / "games.db"),
-            "--seed", str(int(time.time() * 1000) % 2**31),
             "--allow-fresh-weights",
         ]
-
         # Check if GPU tree is disabled for this node
         node_config = self._load_distributed_hosts().get("hosts", {}).get(self.node_id, {})
         if not node_config.get("disable_gpu_tree", False):
-            cmd.append("--use-gpu-tree")
-
-        # GPU selection
-        effective_cuda_devices = cuda_visible_devices
-        if effective_cuda_devices is None or not str(effective_cuda_devices).strip():
-            effective_cuda_devices = self._auto_select_gpu("gumbel_selfplay")
-
-        result = self._spawn_selfplay_job(
-            job_id=job_id,
-            job_type=job_type,
-            board_type=board_type,
-            num_players=num_players,
-            engine_mode="gumbel-mcts",
-            cmd=cmd,
-            output_dir=output_dir,
-            log_filename="gumbel_run.log",
-            cuda_visible_devices=effective_cuda_devices,
-            safeguard_reason=f"gumbel-selfplay-{board_type}-{num_players}p",
-        )
-        if result is None:
-            return None
-
-        job, proc = result
-        self._local_jobs_started += 1
-
-        # Track diversity
-        selfplay_scheduler = getattr(self._p2p, "selfplay_scheduler", None)
-        if selfplay_scheduler is not None:
-            selfplay_scheduler.track_diversity({
-                "board_type": board_type,
-                "num_players": num_players,
-                "engine_mode": "gumbel-mcts",
-            })
-
-        safe_create_task(self._monitor_selfplay_process(
-            job_id, proc, output_dir, board_type, num_players, "gumbel_selfplay"
-        ), name=f"spawner-monitor-gumbel-selfplay-{job_id[:8]}")
-
-        return job
+            options.append("--use-gpu-tree")
+        return options
 
     async def _start_data_export_job(
         self,
@@ -1008,31 +627,17 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         finally:
             log_handle.close()
 
-        # Create ClusterJob
-        if HAS_JOB_TYPES and ClusterJob is not None:
-            job = ClusterJob(
-                job_id=job_id,
-                job_type=job_type,
-                node_id=self.node_id,
-                board_type=board_type,
-                num_players=num_players,
-                engine_mode="export",
-                pid=proc.pid,
-                started_at=time.time(),
-                status="running",
-            )
-        else:
-            job = {
-                "job_id": job_id,
-                "job_type": "data_export",
-                "node_id": self.node_id,
-                "board_type": board_type,
-                "num_players": num_players,
-                "engine_mode": "export",
-                "pid": proc.pid,
-                "started_at": time.time(),
-                "status": "running",
-            }
+        job = {
+            "job_id": job_id,
+            "job_type": "data_export",
+            "node_id": self.node_id,
+            "board_type": board_type,
+            "num_players": num_players,
+            "engine_mode": "export",
+            "pid": proc.pid,
+            "started_at": time.time(),
+            "status": "running",
+        }
 
         # Track in local_jobs
         jobs_lock = getattr(self._p2p, "jobs_lock", None)
@@ -1242,17 +847,6 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             MEMORY_WARNING_THRESHOLD = 80
             RUNAWAY_SELFPLAY_PROCESS_THRESHOLD = 128
 
-        # Import selfplay config helpers
-        try:
-            from scripts.p2p.config.selfplay_job_configs import (
-                get_filtered_configs,
-                get_unique_configs,
-                get_weighted_configs,
-            )
-            HAS_CONFIG_HELPERS = True
-        except ImportError:
-            HAS_CONFIG_HELPERS = False
-
         self._log_info("Leader: Managing cluster jobs...")
 
         # Track cluster management run
@@ -1397,6 +991,9 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         except ImportError:
             pass  # Fallback: no filtering if helper unavailable
 
+        if not may_autostart_selfplay("The leader's job distribution"):
+            return
+
         for node in healthy_nodes:
             load_score = node.get_load_score()
             if load_score >= LOAD_MAX_FOR_NEW_JOBS:
@@ -1442,23 +1039,18 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
                     self._log_debug(f"Could not resolve workload policy for {node.node_id}: {exc}")
 
             # Get configs
-            if HAS_CONFIG_HELPERS:
-                node_mem = int(getattr(node, "memory_gb", 0) or 0)
-                filtered_configs = get_filtered_configs(
-                    node_memory_gb=node_mem,
-                    selfplay_profile=selfplay_profile,
-                    allowed_config_keys=allowed_config_keys,
+            node_mem = int(getattr(node, "memory_gb", 0) or 0)
+            filtered_configs = get_filtered_configs(
+                node_memory_gb=node_mem,
+                selfplay_profile=selfplay_profile,
+                allowed_config_keys=allowed_config_keys,
+            )
+            if not filtered_configs:
+                self._log_info(
+                    f"{node.node_id}: no selfplay configs available for profile={selfplay_profile or 'default'}"
                 )
-                if not filtered_configs:
-                    self._log_info(
-                        f"{node.node_id}: no selfplay configs available for profile={selfplay_profile or 'default'}"
-                    )
-                    continue
-                weighted_configs = get_weighted_configs(filtered_configs)
-                unique_configs = get_unique_configs(filtered_configs)
-            else:
-                unique_configs = [{"board_type": "hex8", "num_players": 2, "engine_mode": "gumbel-mcts"}]
-                weighted_configs = unique_configs
+                continue
+            unique_configs = get_unique_configs(filtered_configs)
 
             jobs_to_start = min(needed, 10)
 
@@ -1532,21 +1124,16 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
                 # Determine job type
                 if spawn_cpu_only:
-                    job_type_enum = self._get_job_type("cpu_selfplay")
+                    job_type_enum = "cpu_selfplay"
                     task_type_str = "CPU-only (hybrid mode)"
                 elif node.has_gpu and is_high_end_gpu and not is_apple_gpu and not gpu_seems_unavailable:
-                    import random
-                    if random.random() < 0.5:
-                        job_type_enum = self._get_job_type("gumbel_selfplay")
-                        task_type_str = "GUMBEL (high-quality)"
-                    else:
-                        job_type_enum = self._get_job_type("gpu_selfplay")
-                        task_type_str = "GPU (high-parity)"
+                    job_type_enum = "gumbel_selfplay"
+                    task_type_str = "GUMBEL (high-quality)"
                 elif node.has_gpu and not is_apple_gpu and not gpu_seems_unavailable:
-                    job_type_enum = self._get_job_type("hybrid_selfplay")
+                    job_type_enum = "hybrid_selfplay"
                     task_type_str = "HYBRID (accel)"
                 else:
-                    job_type_enum = self._get_job_type("selfplay")
+                    job_type_enum = "selfplay"
                     task_type_str = "CPU-only"
 
                 gpu_info = f"gpu={node.gpu_name or 'none'}, gpu%={getattr(node, 'gpu_percent', 0):.0f}" if node.has_gpu else "no-gpu"
@@ -1607,15 +1194,6 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             if jobs_to_start > 0:
                 self._last_node_dispatch[node.node_id] = time.time()
 
-    def _get_job_type(self, name: str) -> Any:
-        """Get a JobType enum value by name."""
-        if HAS_JOB_TYPES and JobType is not None:
-            name_upper = name.upper()
-            for member in JobType:
-                if member.name == name_upper or member.value == name:
-                    return member
-        return name
-
     # =========================================================================
     # Decentralized Local Job Management
     # =========================================================================
@@ -1629,7 +1207,8 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         Each node autonomously:
         1. Checks its own resource pressure (disk, memory, CPU)
         2. Uses gossip state to calculate proportional job count
-        3. Starts or stops local jobs as needed
+        3. Stops surplus local jobs, and starts missing ones only if
+           RINGRIFT_SELFPLAY_AUTOSTART is true (off by default)
 
         PHASE 3 DECENTRALIZATION (Dec 2025):
         - With Serf providing reliable failure detection, we can act quickly
@@ -1644,8 +1223,6 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             return 0
         if not self._local_selfplay_allowed():
             return 0
-
-        import random
 
         # Import constants lazily to avoid circular imports
         try:
@@ -1756,6 +1333,8 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
         # Start jobs if below target
         if current_jobs < target_selfplay:
+            if not may_autostart_selfplay("Local job management"):
+                return 0
             needed = min(target_selfplay - current_jobs, 3)  # Max 3 per cycle
             logger.info(f"LOCAL: Starting {needed} selfplay job(s) ({current_jobs}/{target_selfplay})")
 
@@ -1777,7 +1356,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             jobs_failed = 0
 
             # Jan 2026 fix: Detect GPU tier for proper job type selection
-            # High-end GPUs (GH200, H100, H200, A100, 5090, 4090) get GPU_SELFPLAY/GUMBEL_SELFPLAY
+            # High-end GPUs (GH200, H100, H200, A100, 5090, 4090) get GUMBEL_SELFPLAY
             # Mid-tier GPUs get HYBRID_SELFPLAY (CPU rules + GPU eval)
             gpu_name_raw = getattr(node, "gpu_name", "") or ""
             gpu_name = gpu_name_raw.upper()
@@ -1802,7 +1381,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
             # Log GPU tier detection for visibility
             if has_gpu and is_high_end_gpu:
-                logger.info(f"LOCAL: High-end GPU detected ({gpu_name_raw}) - using GPU/Gumbel selfplay")
+                logger.info(f"LOCAL: High-end GPU detected ({gpu_name_raw}) - using Gumbel selfplay")
             elif has_gpu and not is_apple_gpu:
                 logger.info(f"LOCAL: Mid-tier GPU detected ({gpu_name_raw}) - using hybrid selfplay")
 
@@ -1813,20 +1392,15 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
                     if config:
                         # Jan 2026: Select job type based on GPU tier (consistent with cluster dispatch)
                         if has_gpu and is_high_end_gpu and not is_apple_gpu:
-                            # High-end GPUs: 50% GUMBEL (quality) / 50% GPU_SELFPLAY (volume)
-                            if random.random() < 0.5:
-                                job_type = self._get_job_type("GUMBEL_SELFPLAY")
-                                engine_mode = "gumbel-mcts"
-                            else:
-                                job_type = self._get_job_type("GPU_SELFPLAY")
-                                engine_mode = "gpu"
+                            job_type = "gumbel_selfplay"
+                            engine_mode = "gumbel-mcts"
                         elif has_gpu and not is_apple_gpu:
                             # Mid-tier GPUs: HYBRID mode for rule fidelity
-                            job_type = self._get_job_type("HYBRID_SELFPLAY")
+                            job_type = "hybrid_selfplay"
                             engine_mode = "mixed"
                         else:
                             # CPU-only or Apple MPS: CPU selfplay
-                            job_type = self._get_job_type("SELFPLAY")
+                            job_type = "selfplay"
                             engine_mode = config.get("engine_mode", "gumbel-mcts")
 
                         job = await self._start_local_job_via_p2p(

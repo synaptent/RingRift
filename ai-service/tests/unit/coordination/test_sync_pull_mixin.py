@@ -183,7 +183,7 @@ class TestListRemoteDatabases:
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
             mock_proc = AsyncMock()
             mock_proc.communicate = AsyncMock(
-                return_value=(b"/data/games/canonical_hex8_2p.db\n/data/games/gumbel_square8_2p.db\n", b"")
+                return_value=(b"./canonical_hex8_2p.db\n./gumbel_square8_2p.db\n", b"")
             )
             mock_proc.returncode = 0
             mock_exec.return_value = mock_proc
@@ -381,6 +381,17 @@ class TestGetCanonicalName:
         result = mock_mixin._get_canonical_name("random_database.db")
         # Should return something reasonable
         assert result == "canonical_random_database.db"
+
+    @pytest.mark.parametrize(
+        ("name", "canonical"),
+        [
+            ("games-0123456789ab.db", "canonical_games.db"),
+            ("selfplay_hex8_2p-0123456789ab.db", "canonical_hex8_2p.db"),
+            ("games-20261224.db", "canonical_games-20261224.db"),
+        ],
+    )
+    def test_databases_of_many_senders_have_one_canonical(self, mock_mixin, name, canonical):
+        assert mock_mixin._get_canonical_name(name) == canonical
 
 
 # ============================================
