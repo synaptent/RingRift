@@ -125,21 +125,29 @@ def _gumbel_meta(n_moves: int, budget: int = 64, origins: list[str] | None = Non
 def test_default_list_is_empty_and_center_random_is_never_allowed(monkeypatch) -> None:
     assert learnable_games.MEASURED_PLAYERS == ()
 
-    # Even if a test explicitly adds center-random to the list, it is still refused as near_random.
-    monkeypatch.setattr(
-        learnable_games,
-        "MEASURED_PLAYERS",
-        (
+    # MeasuredPlayer itself refuses center-random, stand-in, unknown, or missing player names.
+    for bad_name in ("", "   ", "unknown", "UNKNOWN", "center-random", "policy-network+center-random"):
+        with pytest.raises(ValueError, match="named player"):
             MeasuredPlayer(
-                move_selection="center-random",
+                move_selection=bad_name,
                 board_type="hex8",
                 num_players=2,
                 min_search_size=1,
                 search_size_field="simulation_budget",
                 report="synthetic-test",
-            ),
-        ),
+            )
+
+    # Even if a test bypasses MeasuredPlayer validation and injects center-random onto the list,
+    # it is still permanently refused as near_random.
+    fake_entry = SimpleNamespace(
+        move_selection="center-random",
+        board_type="hex8",
+        num_players=2,
+        min_search_size=1,
+        search_size_field="simulation_budget",
+        report="synthetic-test",
     )
+    monkeypatch.setattr(learnable_games, "MEASURED_PLAYERS", (fake_entry,))
     meta = {
         "source": "gumbel_selfplay",
         "engine_mode": "gumbel-mcts",
@@ -147,6 +155,29 @@ def test_default_list_is_empty_and_center_random_is_never_allowed(monkeypatch) -
         "simulation_budget": 9999,
     }
     assert learnable_game_reason(meta, BoardType.HEX8, 2, 10) == NEAR_RANDOM
+
+
+@pytest.mark.parametrize("source", ["gauntlet", "gauntlet_gumbel", "gauntlet_eval", "baseline_calibration"])
+@pytest.mark.parametrize("missing_selection", [None, "", "   ", "unknown", "UNKNOWN"])
+def test_rating_games_without_named_player_are_never_accepted(monkeypatch, source, missing_selection) -> None:
+    # Even if a fake entry with an empty/missing/unknown player name is injected into MEASURED_PLAYERS,
+    # a game that names no player is always refused as not_stated.
+    fake_entries = tuple(
+        SimpleNamespace(
+            move_selection=name,
+            board_type="hex8",
+            num_players=2,
+            min_search_size=0,
+            search_size_field="simulation_budget",
+            report="synthetic-test",
+        )
+        for name in ("", "   ", "unknown", None)
+    )
+    monkeypatch.setattr(learnable_games, "MEASURED_PLAYERS", fake_entries)
+    meta = {"source": source, "simulation_budget": 800}
+    if missing_selection is not None:
+        meta["move_selection"] = missing_selection
+    assert learnable_game_reason(meta, BoardType.HEX8, 2, 10) == NOT_STATED
 
 
 def test_without_option_and_with_all_keep_same_columns_arrays_and_cache(tmp_path, games, monkeypatch, capsys) -> None:
