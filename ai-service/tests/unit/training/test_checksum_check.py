@@ -68,6 +68,17 @@ def test_training_stops_if_a_column_does_not_fit(tmp_path, use_streaming, caplog
     assert "Checksum mismatch for values" in caplog.text
 
 
+@pytest.mark.parametrize("use_streaming", [False, True])
+def test_each_computer_checks_its_own_copy(tmp_path, use_streaming, monkeypatch) -> None:
+    path = _damage(_export(tmp_path / "a.npz"))
+    options = {"use_streaming": use_streaming, "config": _config(), "is_main": False}
+    monkeypatch.setenv("LOCAL_RANK", "1")  # The first process of this computer checks
+    assert _pipeline(path, **options) is not None
+    monkeypatch.setenv("LOCAL_RANK", "0")
+    with pytest.raises(ValueError, match=r"Checksum mismatch for values(.|\n)*combining them again"):
+        _pipeline(path, **options)
+
+
 def test_streaming_checks_every_file_of_the_folder(tmp_path) -> None:
     unused, folder = _damage(_export(tmp_path / "unused.npz")), tmp_path / "data"
     folder.mkdir()

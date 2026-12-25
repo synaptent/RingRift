@@ -414,6 +414,7 @@ def validate_data_checksums(
         if fail_on_mismatch:
             raise ValueError(
                 f"{message}\nThe data may be damaged, so it needs a new export or a new copy. "
+                "If it was combined from other files, combining them again may be enough. "
                 "To train on it all the same, start with --allow-checksum-mismatch."
             )
         logger.warning(f"{message}\nTraining goes on, as --allow-checksum-mismatch was given.")

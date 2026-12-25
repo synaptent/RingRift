@@ -70,7 +70,7 @@ def _config(**overrides):
     return cfg
 
 
-def _pipeline(path, *, use_streaming: bool, config, data_dir=None, **options):
+def _pipeline(path, *, use_streaming: bool, config, data_dir=None, is_main=True, **options):
     return prepare_training_data_pipeline(
         config=config,
         data_path=str(path),
@@ -84,7 +84,7 @@ def _pipeline(path, *, use_streaming: bool, config, data_dir=None, **options):
         min_quality_score=0.0,
         discover_synced_data=False,
         distributed=False,
-        is_main=True,
+        is_main=is_main,
         policy_size=100,
         use_hex_model=False,
         use_hex_v3=False,
