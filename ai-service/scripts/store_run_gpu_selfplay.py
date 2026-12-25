@@ -22,6 +22,7 @@ import argparse
 import contextlib
 import json
 import sys
+import time
 from pathlib import Path
 
 PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
@@ -59,7 +60,9 @@ def main() -> None:
 
     earlier = set(args.output_dir.glob("games_*.jsonl"))
     sys.argv = [run_gpu_selfplay.__file__, "--output-dir", str(args.output_dir), *options]
+    started = time.monotonic()
     run_gpu_selfplay.main()
+    played = time.monotonic()
 
     files = sorted(set(args.output_dir.glob("games_*.jsonl")) - earlier)
     if not files:
@@ -67,7 +70,11 @@ def main() -> None:
     stored, total = store_games(files, database)
     if stored < total:
         sys.exit(f"Only {stored} of {total} games could be stored in {database}. All are in {files[0]}")
-    print(f"Stored {stored} games in {database}")
+    # Both count toward the job queue's time limit
+    print(
+        f"Stored {stored} games in {database}. "
+        f"Playing took {played - started:.0f} s, storing {time.monotonic() - played:.0f} s"
+    )
 
 
 if __name__ == "__main__":

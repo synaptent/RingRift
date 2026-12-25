@@ -84,11 +84,11 @@ LARGE_DB_THRESHOLD = SyncIntegrityDefaults.LARGE_DB_THRESHOLD
 
 # Supported hash algorithms and their remote CLI utilities / hex digest lengths
 HashAlgorithm = Literal["sha256", "sha1", "md5", "blake2b"]
-_REMOTE_HASH_COMMANDS: dict[str, tuple[str, int]] = {
-    "md5": ("md5sum", 32),
-    "sha1": ("sha1sum", 40),
-    "sha256": ("sha256sum", 64),
-    "blake2b": ("b2sum", 128),
+_REMOTE_HASH_COMMANDS: dict[str, tuple[tuple[str, ...], int]] = {
+    "md5": (("md5sum", "md5 -q"), 32),
+    "sha1": (("sha1sum", "shasum -a 1"), 40),
+    "sha256": (("sha256sum", "shasum -a 256"), 64),
+    "blake2b": (("b2sum",), 128),
 }
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 
@@ -1222,7 +1222,7 @@ async def compute_remote_checksum(
     if alg_spec is None:
         logger.warning(f"[SyncIntegrity] Unsupported remote hash algorithm: {algorithm!r}")
         return None
-    cmd_name, expected_hex_len = alg_spec
+    commands, expected_hex_len = alg_spec
 
     try:
         timeout = _validate_positive_timeout(timeout, "timeout")
@@ -1232,6 +1232,9 @@ async def compute_remote_checksum(
 
     ssh_key_expanded = os.path.expanduser(ssh_key)
     quoted_remote = quote_remote_path(remote_path)
+    hash_cmd = " || ".join(f"{cmd} < {quoted_remote}" for cmd in commands)
+    if len(commands) > 1:
+        hash_cmd = f"{{ {hash_cmd}; }}"
     ssh_cmd = [
         "ssh",
         "-i", ssh_key_expanded,
@@ -1239,7 +1242,7 @@ async def compute_remote_checksum(
         "-o", "ConnectTimeout=10",
         "-o", "BatchMode=yes",
         f"{ssh_user}@{ssh_host}",
-        f"{cmd_name} -- {quoted_remote} 2>/dev/null | cut -d' ' -f1",
+        f"{hash_cmd} 2>/dev/null | cut -d' ' -f1",
     ]
 
     proc = None

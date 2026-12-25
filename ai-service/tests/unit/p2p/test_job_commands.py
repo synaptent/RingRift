@@ -6,6 +6,7 @@ Stand-ins only: no process, daemon or network is started, and no game is played.
 from __future__ import annotations
 
 import threading
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -83,6 +84,30 @@ async def test_the_script_accepts_a_mixed_job_and_stores_its_games(manager, star
     assert config.engine_mode is EngineMode.MIXED
     assert (config.board_type, config.num_players, config.num_games) == ("hex8", 3, 5)
     assert Path(config.record_db).parts[-3:] == ("hex8_3p", "job", "games.db")
+    assert not config.store_history_entries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("board, games, mode, started", [
+    ("square8", 500, "heuristic", True),
+    ("hexagonal", 50, "heuristic", True),
+    ("hexagonal", 500, "heuristic", False),
+    ("no-such-board", 500, "heuristic", False),
+    ("square8", 10, "mixed", True),
+    ("hexagonal", 50, "mixed", True),
+])
+async def test_a_job_starts_only_if_its_games_fit_on_the_disk(
+    manager, start, monkeypatch, board, games, mode, started,
+):
+    """12 GB are free, and 10 of them must stay free."""
+    monkeypatch.delenv("RINGRIFT_MIN_DISK_FREE_GB", raising=False)
+    manager._check_disk_space.side_effect = partial(JobManager._check_disk_space, manager)
+    monkeypatch.setattr("shutil.disk_usage", lambda _path: SimpleNamespace(free=12 * 1024**3))
+    monkeypatch.setattr("scripts.p2p.managers.job_manager.get_optimal_batch_size", lambda **_: 10)
+    done = await manager.run_gpu_selfplay_job(
+        job_id="job", board_type=board, num_players=3, num_games=games, engine_mode=mode
+    )
+    assert done is start.called is started
 
 
 @pytest.mark.asyncio
