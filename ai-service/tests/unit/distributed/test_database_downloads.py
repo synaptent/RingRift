@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from app.coordination import rsync_command_builder
 from app.coordination.backup_databases import SECOND_FOLDER
 from app.coordination.cluster_consolidation_daemon import CANONICAL_CONFIGS, ClusterConsolidationDaemon
 from app.coordination.database_downloads import address_folder
@@ -28,7 +30,7 @@ from app.distributed.unified_data_sync import UnifiedDataSyncService
 from app.utils import resource_guard
 from scripts.p2p.handlers import file_download
 from scripts.p2p.handlers.file_download import FileDownloadHandler
-from tests.unit.coordination.test_backup_databases import games, leftovers
+from tests.unit.coordination.test_backup_databases import games, leftovers, make as make_with_wal
 from tests.unit.coordination.test_database_copies import FAKE_SSH
 from tests.unit.made_databases import make
 
@@ -320,6 +322,31 @@ def test_the_consolidation_daemon_keeps_both_copies(tmp_path):
     assert games(target.parent / SECOND_FOLDER / target.name) == {"three"}
     assert not copy(b"no database")
     assert games(target) == {"one", "two"}
+
+
+def test_the_consolidation_daemon_copies_the_file_behind_a_link_and_its_wal(tmp_path, monkeypatch):
+    monkeypatch.setattr(rsync_command_builder, "should_use_rsync", lambda: True)
+    node, target = tmp_path / "node", tmp_path / "cluster_synced" / "node_a_selfplay.db"
+    make(node / "storage" / "selfplay.db", "one")
+    (node / "games").mkdir()
+    (node / "games" / "selfplay.db").symlink_to(node / "storage" / "selfplay.db")
+    daemon = ClusterConsolidationDaemon.__new__(ClusterConsolidationDaemon)
+    daemon._daemon_config = SimpleNamespace(ssh_connect_timeout=1, ssh_timeout_seconds=10)
+
+    def copy(name: str, to: Path) -> bool:
+        return asyncio.run(daemon._rsync_database(ADDRESS, "user", f"{node}/games/{name}", to))
+
+    assert copy("selfplay.db", target)
+    assert not target.is_symlink()
+    assert games(target) == {"one"}
+
+    with closing(make_with_wal(node / "games" / "tournament.db", "in the wal", keep_open=True)):
+        assert copy("tournament.db", target.with_name("node_a_tournament.db"))
+    assert games(target.with_name("node_a_tournament.db")) == {"in the wal"}
+
+    assert not copy("gauntlet.db", target)
+    assert games(target) == {"one"}
+    assert not leftovers(target.parent)
 
 
 def test_the_consolidation_daemon_also_merges_second_copies(tmp_path):
