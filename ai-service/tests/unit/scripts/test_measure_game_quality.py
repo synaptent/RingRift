@@ -76,7 +76,7 @@ def test_whole_games_are_measured(board, tmp_path):
     report = _measure(_save(tmp_path / "games.db", games), board, 3, check_seconds=2, recheck=4)
     assert (report["games_usable"], report["problems"], report["stopped"]) == (3, {}, None)
     assert report["marks"]["all games usable"] == "passed"
-    assert report["marks"]["takes wins"] == "undecided"  # Too few cases
+    assert report["marks"]["different positions"] == "undecided"  # Too few games
     assert sum(report["wins_by_seat"].values()) == sum(report["endings"].values()) == 3
     assert report["move_origins"] == {"search": sum(len(moves) for _, moves, _ in games)}
     assert report["search_size"] == {}

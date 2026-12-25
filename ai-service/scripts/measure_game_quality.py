@@ -111,10 +111,14 @@ class Speed:
         self.decisions, self.cpu, self.clock = self.decisions + 1, self.cpu + cpu, self.clock + clock
         if self.decisions != DECISIONS_TIMED:
             return
-        found = self.report()
-        for name, unit, most in (("cpu", "CPU-seconds", self.most_cpu), ("clock", "seconds by the clock", self.most_clock)):
-            if most is not None and found[f"{name}_per_decision"] > most:
-                raise TooSlow(f"Too slow after {self.decisions} timed decisions: one takes {found[f'{name}_per_decision']} {unit}, but only {most} fit")
+        for used, unit, most in (
+            (self.cpu, "CPU-seconds", self.most_cpu), (self.clock, "seconds by the clock", self.most_clock),
+        ):
+            if most is not None and used > most * self.decisions:
+                raise TooSlow(
+                    f"Too slow after {self.decisions} timed decisions: one takes {used / self.decisions:.3g} {unit}, "
+                    f"but only {most} fit"
+                )
 
     def report(self) -> dict[str, float | int | None]:
         count = self.decisions
