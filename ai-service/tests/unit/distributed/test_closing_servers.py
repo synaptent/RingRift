@@ -70,4 +70,5 @@ def test_a_child_process_does_not_find_a_tailscale_address(child_env):
         [sys.executable, "-c", code],
         cwd=AI_SERVICE, env=child_env, capture_output=True, text=True, timeout=60,
     )
-    assert done.stdout.strip() == str([LOOPBACK]), done.stderr
+    # Importing the app may print other lines first
+    assert done.stdout.strip().endswith(str([LOOPBACK])), done.stdout + done.stderr
