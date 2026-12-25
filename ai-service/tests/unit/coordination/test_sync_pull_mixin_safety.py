@@ -437,13 +437,19 @@ def test_files_of_one_name_in_two_folders_do_not_stop_each_other(daemon, tmp_pat
     assert _move_counts(node_dir / name) == {"own": 6}
     assert _move_counts(node_dir / "sent" / name) == {"sent": 6}
 
-    # Both games are finished, but the node is gone
-    for path, game_id in ((node_dir / name, "own"), (node_dir / "sent" / name, "sent")):
-        path.unlink()
-        make_db(path, {game_id: 8})
+    # Games that finish this late still arrive
+    canonical = games / "canonical_hex8_2p.db"
+    remote[own_folder] = {"own": 8, "later": 8}
+    pull()
+    assert _move_counts(canonical) == {"own": 8, "later": 8}
+    assert _all_files(node_dir) == {f"sent/{name}"}
+
+    # The other game is finished in the kept copy, but the node is gone
+    (node_dir / "sent" / name).unlink()
+    make_db(node_dir / "sent" / name, {"sent": 8})
     with patch("app.config.cluster_config.get_cluster_nodes", return_value={}):
-        assert asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path)) == 2
-    assert _move_counts(games / "canonical_hex8_2p.db") == {"own": 8, "sent": 8}
+        assert asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path)) == 1
+    assert _move_counts(canonical) == {"own": 8, "later": 8, "sent": 8}
     assert _all_files(node_dir) == set()
 
 
