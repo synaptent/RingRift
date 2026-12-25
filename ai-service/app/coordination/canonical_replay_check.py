@@ -6,6 +6,9 @@ that fails stays in its file, which is only read here. Its id and the reason are
 kept in the table replay_checks of the canonical database, so that it isn't replayed again
 in every round. A changed record, or a new version of the check, is looked at again.
 
+A game that is marked as different under the TypeScript rules fails too, without a replay.
+The export doesn't look at that mark.
+
 Everything here blocks, so call it in a thread.
 """
 
@@ -24,7 +27,14 @@ from typing import Any
 
 from app.config.coordination_defaults import _env_float
 from app.config.thresholds import SQLITE_TIMEOUT
-from app.coordination.canonical_schema import _columns, _open_read_only, import_version, refuse_damaged_file
+from app.coordination.canonical_schema import (
+    _columns,
+    _open_read_only,
+    find_columns_left_out,
+    import_version,
+    refuse_damaged_file,
+    refused_mark,
+)
 from app.db.replay_serialization import _decompress_json, _deserialize_move, _deserialize_state
 from app.utils.sqlite_utils import connect_safe
 
@@ -75,11 +85,13 @@ def _fingerprint(conn: sqlite3.Connection, game_id: str) -> str:
         query = f"SELECT {','.join(columns)} FROM {table} WHERE game_id = ? ORDER BY {order}"
         for row in conn.execute(query, (game_id,)):
             digest.update(repr(tuple(row)).encode())
+    # Only a mark that keeps the game out, so that other games keep the results they have
+    digest.update((refused_mark(conn, game_id) or "").encode())
     return digest.hexdigest()
 
 
 def find_problem(conn: sqlite3.Connection, game_id: str) -> str | None:
-    """Check a game as the export does. Return the first problem, or None."""
+    """Check a game's mark, and then the game as the export does. Return the first problem, or None."""
     from app.models import BoardType
     from app.training.initial_state import create_initial_state
     from app.training.replay_filter import (
@@ -89,6 +101,8 @@ def find_problem(conn: sqlite3.Connection, game_id: str) -> str | None:
         with_right_board_size,
     )
 
+    if mark := refused_mark(conn, game_id):
+        return f"marked_{mark}"
     if "move_json" not in _columns(conn, "game_moves"):
         return UNREADABLE_MOVES
     rows = conn.execute("SELECT move_json FROM game_moves WHERE game_id = ? ORDER BY move_number", (game_id,))
@@ -184,6 +198,8 @@ class ReplayRound:
                         self._check_games(source, source_db, game_ids, unchanged, found, news)
                     finally:
                         self._save(source_db, news)
+                    if found.passed:
+                        self._warn_about_columns_left_out(source, source_db)
             except Exception:
                 self.files_with_errors.add(source_db)
                 raise
@@ -256,6 +272,13 @@ class ReplayRound:
                 self._save(source_db, news)
                 news.clear()
                 saved_at = time.monotonic()
+
+    def _warn_about_columns_left_out(self, source: sqlite3.Connection, source_db: Path) -> None:
+        """Say which columns of a file won't get into canonical with its games."""
+        with _open_read_only(self.canonical_db) as canonical:
+            columns = find_columns_left_out(source, canonical)
+        if columns:
+            logger.warning(f"{self.canonical_db.name} has no column for {', '.join(columns)} of {source_db}")
 
     def _known_results(self) -> dict[tuple[str, str], str | None]:
         """Return what this version of the check found earlier, by game id and fingerprint."""
