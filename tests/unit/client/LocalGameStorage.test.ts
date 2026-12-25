@@ -24,6 +24,7 @@ type AnyRequest = {
 };
 
 let abortNextWrite = false;
+let holdNextAdd: ((done: () => void) => void) | undefined;
 let abortNextDelete = false;
 let abortNextPut = false;
 let holdNextDelete: ((done: () => void) => void) | undefined;
@@ -69,6 +70,7 @@ function createRequest(initialResult?: unknown): AnyRequest {
       },
       transaction(_stores: string[], _mode: 'readonly' | 'readwrite') {
         let putQueued = false;
+        let aborted = false;
         const transaction: {
           objectStore: () => {
             add: (record: LocalGameRecord) => AnyRequest;
@@ -83,22 +85,33 @@ function createRequest(initialResult?: unknown): AnyRequest {
               openCursor: (range: { value: unknown }) => AnyRequest;
             };
           };
+          abort: () => void;
           onabort?: () => void;
           oncomplete: ((ev: unknown) => void) | null;
         } = {
+          abort() {
+            aborted = true;
+          },
           objectStore() {
             return {
               add(record: LocalGameRecord) {
                 storeData.set(record.id, { ...record });
                 const req = createRequest();
-                setTimeout(() => {
-                  req.onsuccess?.({ target: req });
-                  if (abortNextWrite) {
+                const finish = () => {
+                  if (aborted || abortNextWrite) {
                     abortNextWrite = false;
                     storeData.delete(record.id);
                     transaction.onabort?.();
-                  } else transaction.oncomplete?.({});
-                }, 0);
+                  } else {
+                    req.onsuccess?.({ target: req });
+                    transaction.oncomplete?.({});
+                  }
+                };
+                if (holdNextAdd) {
+                  const hold = holdNextAdd;
+                  holdNextAdd = undefined;
+                  hold(finish);
+                } else setTimeout(finish, 0);
                 return req;
               },
               get(id: string) {
@@ -326,6 +339,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   storeData.clear();
+  holdNextAdd = undefined;
   abortNextWrite = false;
   abortNextDelete = false;
   deleteAttempts = 0;
@@ -1366,6 +1380,54 @@ describe('account recording recovery', () => {
     v.rerender(owner);
     await waitFor(() => expect(storeData.size).toBe(0));
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('honors a guest opt-out before the database opens and permits a later explicit save', async () => {
+    const v = await play('');
+    expect(v.result.current.gameSaveStatus).toBe('saving');
+    act(() => v.result.current.setAutoSaveGames(false));
+    await waitFor(() => expect(v.result.current.gameSaveStatus).not.toBe('saving'));
+    expect(storeData.size).toBe(0);
+    expect(v.result.current.gameSaveStatus).toBe('idle');
+    expect(v.result.current.gameSavedRef.current).toBe(false);
+
+    act(() => v.result.current.setAutoSaveGames(true));
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+    expect(storeData.size).toBe(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'rolls back only the pending guest transaction on opt-out (re-enable %s)',
+    async (reenable) => {
+      let finish!: () => void;
+      holdNextAdd = (done) => {
+        finish = done;
+      };
+      const v = await play('');
+      await waitFor(() => expect(finish).toBeDefined());
+      const [pendingId] = storeData.keys();
+      act(() => v.result.current.setAutoSaveGames(false));
+      if (reenable) act(() => v.result.current.setAutoSaveGames(true));
+      await act(async () => finish());
+      await waitFor(() => expect(v.result.current.gameSaveStatus).not.toBe('saving'));
+      expect(storeData.has(pendingId)).toBe(false);
+      expect(storeData.size).toBe(reenable ? 1 : 0);
+      expect(v.result.current.gameSaveStatus).toBe(reenable ? 'saved-local' : 'idle');
+      expect(v.result.current.gameSavedRef.current).toBe(reenable);
+      expect(deleteAttempts).toBe(0);
+      expect(send).not.toHaveBeenCalled();
+    }
+  );
+
+  it('leaves a committed guest recording alone on later opt-out', async () => {
+    const v = await play('');
+    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+    const [id] = storeData.keys();
+    act(() => v.result.current.setAutoSaveGames(false));
+    expect(storeData.get(id)?.metadata.syncPolicy).toBe('local_only');
+    expect(v.result.current.gameSavedRef.current).toBe(true);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('honors an opt-out while a pre-upload write is in progress', async () => {
