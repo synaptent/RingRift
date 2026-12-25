@@ -1775,6 +1775,7 @@ def _write_replay_db(path: Path, sample_played_game, games: dict[str, str]) -> P
 
 def _run_pull_round(daemon, tmp_path):
     node = MagicMock(best_ip="node", ssh_user="user", ssh_key="key")
+    node.get_storage_path.return_value = "~/ringrift/ai-service/data/games"
     with (
         patch("app.config.cluster_config.get_cluster_nodes", return_value={"node": node}),
         patch("app.coordination.rsync_command_builder.should_use_rsync", return_value=True),
@@ -2461,6 +2462,7 @@ def test_cancelled_robust_pull_fallback_leaves_nothing_in_incoming_and_next_roun
 
     daemon = _make_sender(tmp_path)
     node = MagicMock(best_ip="node", ssh_user="user", ssh_key="key")
+    node.get_storage_path.return_value = "~/ringrift/ai-service/data/games"
     incoming_dir = tmp_path / "data" / "games" / "pulled" / "node" / "incoming"
     node_dir = tmp_path / "data" / "games" / "pulled" / "node"
     started = threading.Event()
@@ -2549,6 +2551,7 @@ def test_large_file_without_remote_checksum_tool_is_fetched_once(
 
     daemon = _make_sender(tmp_path)
     node = MagicMock(best_ip="node", ssh_user="user", ssh_key="key")
+    node.get_storage_path.return_value = "~/ringrift/ai-service/data/games"
     host = HostConfig(name="node", ssh_host="node", ssh_user="user")
     monkeypatch.setattr(sync_pull_mixin, "LARGE_FILE_THRESHOLD_BYTES", 1)
     monkeypatch.setattr(resilient_transfer, "LARGE_FILE_THRESHOLD", 1)
