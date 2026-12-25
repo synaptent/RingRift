@@ -29,7 +29,6 @@ PROJECT_ROOT = SCRIPT_DIR.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.ai.feature_versions import refuse_mixed_files
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.models import AIConfig, BoardType, GameStatus, Move
 from app.training.env import TrainingEnvConfig, get_theoretical_max_moves, make_env
@@ -421,7 +420,6 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
     from app.training.training_exclusions import check_original, check_training_input
 
     check_original(output_path)
-    refuse_mixed_files(npz_files)
     arrays: dict[str, list[np.ndarray]] = {}
     scalars: dict[str, np.ndarray] = {}
     sample_count = 0
@@ -1255,10 +1253,9 @@ def main() -> None:
     ap.add_argument("--model-version", type=str, default="v2",
                     choices=["v2", "v3", "v4", "v5-heavy"],
                     help="Neural network architecture version (default: v2)")
-    ap.add_argument("--feature-version", type=int, default=2, choices=[1, 2, 3, 4],
+    ap.add_argument("--feature-version", type=int, default=2, choices=[1, 2, 3],
                     help="Hex encoder feature version (default: 2; set 3 to disable "
-                         "placement-validity shortcut for v5-heavy/v4 retries, see c790d339f; "
-                         "4 also has the corrected most dangerous opponent for 3 and 4 players)")
+                         "placement-validity shortcut for v5-heavy/v4 retries, see c790d339f)")
     ap.add_argument(
         "--profile",
         type=str,

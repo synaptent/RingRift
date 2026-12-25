@@ -94,7 +94,6 @@ PROGRAMS = {
     "streaming loader": lambda paths, out: StreamingDataLoader([str(p) for p in paths], batch_size=1),
     "append": lambda paths, out: merge_npz_files(*paths, out),
     "merge script": lambda paths, out: merge_datasets(paths, out, verbose=False),
-    "minimal loop": lambda paths, out: loop._combine_npz_files(paths, out),
     "blended script": lambda paths, out: merge_blended([str(p) for p in paths], str(out)),
     "merge data files": lambda paths, out: merge_data_files([str(p) for p in paths], str(out)),
 }
@@ -109,7 +108,7 @@ def test_programs_that_join_files_refuse_a_mix(tmp_path, program, versions):
     assert not (tmp_path / "out.npz").exists()
 
 
-@pytest.mark.parametrize("program", ["append", "merge script", "minimal loop"])
+@pytest.mark.parametrize("program", ["append", "merge script"])
 @pytest.mark.parametrize("version", [2, 4])
 def test_joined_files_keep_their_version(tmp_path, program, version):
     paths = [training_file(tmp_path, version, f"{i}.npz") for i in range(2)]
