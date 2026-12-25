@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import sys
@@ -18,6 +19,7 @@ from scripts import (
     run_automated_parity_gate as gate,
     run_parity_validation,
 )
+from scripts.p2p.handlers import pipeline
 
 
 @pytest.fixture(scope="module")
@@ -88,7 +90,7 @@ def _run_validation(monkeypatch, tmp_path, *databases):
     return end.value.code, summary
 
 
-def test_games_that_are_the_same_pass(monkeypatch, tmp_path, make_db, typescript):
+def test_games_that_are_the_same_pass(monkeypatch, tmp_path, capsys, make_db, typescript):
     database = make_db("games.db", "one", "two")
 
     code, _, suite = _run_gate(tmp_path, database)
@@ -96,6 +98,7 @@ def test_games_that_are_the_same_pass(monkeypatch, tmp_path, make_db, typescript
 
     code, summary = _run_validation(monkeypatch, tmp_path, database)
     assert (code, summary["games_passed"]) == (0, 2)
+    assert "failed" not in capsys.readouterr().err
 
 
 def test_one_game_in_fifty_that_was_not_compared_fails(monkeypatch, tmp_path, capsys, make_db, typescript):
@@ -114,7 +117,45 @@ def test_one_game_in_fifty_that_was_not_compared_fails(monkeypatch, tmp_path, ca
 
     code, summary = _run_validation(monkeypatch, tmp_path, database)
     assert (code, summary["games_passed"], summary["games_with_replay_errors"]) == (1, 49, 1)
-    assert "game 07: RuntimeError: npx executable not found" in capsys.readouterr().out
+    printed = capsys.readouterr()
+    assert "game 07: RuntimeError: npx executable not found" in printed.out
+    assert "0 of 50 games differ, 1 weren't compared. games.db, game 07: RuntimeError: npx" in printed.err
+
+
+def test_a_replay_that_prints_nothing_readable_is_no_comparison(monkeypatch, tmp_path, make_db, typescript):
+    compare = parity_validator._run_ts_replay
+    monkeypatch.setattr(
+        parity_validator, "_run_ts_replay",
+        lambda path, game_id: (0, {}) if game_id == "two" else compare(path, game_id))
+
+    code, _, suite = _run_gate(tmp_path, make_db("games.db", "one", "two"))
+
+    assert (code, suite["mismatches"], suite["not_compared"]) == (1, 0, 1)
+    [game] = suite["details"]["per_database"][0]["not_compared"]
+    assert game == {"game_id": "two", "reason": "ValueError: the TypeScript replay reported no moves"}
+
+
+def test_the_pipeline_shows_the_reason_after_many_warnings(monkeypatch, tmp_path):
+    reason = "Parity validation failed: 0 of 50 games differ, 1 weren't compared. games.db, game 07: no npx"
+
+    class Ended:
+        returncode = 1
+
+        async def communicate(self):
+            return b"", ("TS replay failed for a game\n" * 200 + reason + "\n").encode()
+
+    async def start(*_command, **_options):
+        return Ended()
+
+    monkeypatch.setattr(pipeline.asyncio, "create_subprocess_exec", start)
+    node = pipeline.PipelineHandlersMixin()
+    node._pipeline_status = {}
+    node._get_ai_service_path = lambda: str(tmp_path)
+
+    asyncio.run(node._run_parity_validation("job", "square8", 2, ["games.db"]))
+
+    assert node._pipeline_status["status"] == "failed"
+    assert node._pipeline_status["error"].endswith(reason + "\n")
 
 
 def test_a_difference_is_a_mismatch(tmp_path, make_db, typescript):

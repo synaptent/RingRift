@@ -702,7 +702,7 @@ class CompositeGauntlet:
                     try:
                         recorder.__exit__(None, None, None)
                     except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
-                        logger.debug(f"Game recorder exit failed: {e}")
+                        logger.warning(f"An unfinished game may be left in the database: {type(e).__name__}: {e}")
 
             return {
                 "winner": winner,

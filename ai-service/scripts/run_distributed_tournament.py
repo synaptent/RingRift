@@ -723,31 +723,43 @@ def run_single_game(
             }
 
         if recording_config is not None:
-            unique_move_types = set(recorded_move_types)
-            phase_labels = {
-                phase
-                for phase in (
-                    derive_phase_from_move_type(mt) for mt in recorded_move_types
-                )
-                if phase
-            }
-            phase_count = len(phase_move_contract()) or 1
-            phase_balance_score = min(1.0, len(phase_labels) / phase_count)
-            diversity_score = min(1.0, len(unique_move_types) / 6.0) if unique_move_types else 0.0
+            scores = {}
+            try:
+                unique_move_types = set(recorded_move_types)
+                phase_labels = {
+                    phase
+                    for phase in (
+                        derive_phase_from_move_type(mt) for mt in recorded_move_types
+                    )
+                    if phase
+                }
+                phase_count = len(phase_move_contract()) or 1
+                phase_balance_score = min(1.0, len(phase_labels) / phase_count)
+                diversity_score = min(1.0, len(unique_move_types) / 6.0) if unique_move_types else 0.0
 
-            quality = compute_game_quality(
-                {
-                    "game_id": game_id,
-                    "move_count": move_count,
-                    "board_type": board_type_value,
-                    "num_players": num_players,
-                    "winner": actual_winner,
-                    "termination_reason": state.game_status.value if hasattr(state.game_status, "value") else str(state.game_status),
-                    "source": "run_distributed_tournament",
+                quality = compute_game_quality(
+                    {
+                        "game_id": game_id,
+                        "move_count": move_count,
+                        "board_type": board_type_value,
+                        "num_players": num_players,
+                        "winner": actual_winner,
+                        "termination_reason": state.game_status.value if hasattr(state.game_status, "value") else str(state.game_status),
+                        "source": "run_distributed_tournament",
+                        "phase_balance_score": phase_balance_score,
+                        "diversity_score": diversity_score,
+                    }
+                )
+                scores = {
                     "phase_balance_score": phase_balance_score,
                     "diversity_score": diversity_score,
+                    "quality_score": quality.quality_score,
+                    "quality_category": get_quality_category(quality.quality_score).value,
+                    "training_weight": quality.training_weight,
+                    "sync_priority": quality.sync_priority,
                 }
-            )
+            except Exception as e:  # noqa: BLE001 - only needed for storing, so it may not cost the result
+                logger.warning(f"Game {game_id} is stored without its quality score: {type(e).__name__}: {e}")
 
             stored_game.finalize(
                 state,
@@ -761,12 +773,7 @@ def run_single_game(
                     "game_length": move_count,
                     "duration_sec": duration,
                     "seed": seed,
-                    "phase_balance_score": phase_balance_score,
-                    "diversity_score": diversity_score,
-                    "quality_score": quality.quality_score,
-                    "quality_category": get_quality_category(quality.quality_score).value,
-                    "training_weight": quality.training_weight,
-                    "sync_priority": quality.sync_priority,
+                    **scores,
                 },
             )
 

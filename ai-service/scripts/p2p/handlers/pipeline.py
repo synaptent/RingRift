@@ -326,9 +326,10 @@ class PipelineHandlersMixin:
                     with open(output_json) as f:
                         self._pipeline_status["results"] = json.load(f)
             else:
-                logger.info(f"Parity validation job {job_id} failed: {stderr.decode()[:500]}")
+                error = stderr.decode()[-1000:]  # The numbers and the reason come last, after any warnings
+                logger.info(f"Parity validation job {job_id} failed: {error}")
                 self._pipeline_status["status"] = "failed"
-                self._pipeline_status["error"] = stderr.decode()[:500]
+                self._pipeline_status["error"] = error
         except Exception as e:  # noqa: BLE001
             logger.info(f"Parity validation job {job_id} error: {e}")
             self._pipeline_status["status"] = "failed"

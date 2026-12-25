@@ -82,6 +82,17 @@ def test_a_setup_that_fails_leaves_the_file_as_it_was(monkeypatch, canonical):
     assert _look(canonical)[1] == before[1]
 
 
+def test_other_tables_may_have_any_name(canonical):
+    with closing(sqlite3.connect(canonical)) as conn, conn:
+        conn.execute("""CREATE TABLE "made-up ""name" (a TEXT)""")
+        conn.execute("""CREATE INDEX "made-up index" ON "made-up ""name" (a)""")
+    for _ in range(2):
+        ensure_canonical_schema(canonical)
+    with closing(sqlite3.connect(canonical)) as conn:
+        assert canonical_schema._columns(conn, 'made-up "name') == {"a"}
+        assert "consolidated_at" in canonical_schema._columns(conn, "games")
+
+
 def test_a_lock_is_not_taken_for_a_column_that_exists(monkeypatch, canonical):
     monkeypatch.setattr(canonical_schema, "SQLITE_TIMEOUT", 0.05)
     with closing(sqlite3.connect(canonical, isolation_level=None)) as writer:

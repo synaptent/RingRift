@@ -71,6 +71,17 @@ def test_a_tournament_game_that_cannot_be_stored_has_the_same_result(monkeypatch
     assert sum("The result counts, but the game isn't stored" in m for m in caplog.messages) == 1
 
 
+def test_a_tournament_game_without_a_quality_score_counts_and_is_stored(monkeypatch, database, caplog):
+    def fail(_game):
+        raise ZeroDivisionError("made up")
+
+    monkeypatch.setattr("app.quality.compute_game_quality", fail)
+    result = _tournament_game(fail_fast=True)
+    assert result.game_length == MIN_MOVES_REQUIRED
+    assert _stored(database) == ([(result.game_id, MIN_MOVES_REQUIRED)], MIN_MOVES_REQUIRED)
+    assert "without its quality score: ZeroDivisionError: made up" in caplog.text
+
+
 def _record_two_stage_game(database):
     state = start = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
     moves = []
