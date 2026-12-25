@@ -110,6 +110,22 @@ async def test_a_repeated_job_leaves_the_games_of_its_first_attempt_alone(manage
 
 
 @pytest.mark.asyncio
+async def test_a_link_to_a_missing_drive_is_an_error_and_not_an_endless_search(manager, start, tmp_path):
+    """Making the folder then fails for every number."""
+    folders = Path(manager._get_data_path("selfplay", "p2p_gpu"))
+    folders.parent.mkdir(parents=True)
+    folders.symlink_to(tmp_path / "missing drive")
+    before = sorted(tmp_path.rglob("*"))
+    with (
+        patch("scripts.p2p.managers.job_manager.itertools.count", return_value=range(1, 10)),
+        pytest.raises(OSError, match="Not starting job job: .* a drive that isn't mounted"),
+    ):
+        await manager.run_gpu_selfplay_job(job_id="job", engine_mode="mixed", **JOB)
+    start.assert_not_called()
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+@pytest.mark.asyncio
 async def test_a_job_that_is_running_here_is_not_started_again(manager, start):
     """The leader hands a job out again if it didn't hear that it was started."""
     go_on = asyncio.Event()

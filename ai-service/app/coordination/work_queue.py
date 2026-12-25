@@ -1167,8 +1167,9 @@ class WorkQueue(WorkQueueStorageMixin):
     def complete_work(self, work_id: str, result: dict[str, Any] | None = None) -> bool:
         """Mark work as completed successfully.
 
-        The first result counts, also if the job was handed to a second node in the
-        meantime. A later one is logged and changes nothing.
+        The first result counts, also if the job was taken back in the meantime and waits
+        for another node, or was handed to one. A later result is logged and changes nothing,
+        and so is one for a job that the queue has given up for good.
 
         P0.3 Dec 2025: Event emission moved inside lock for atomicity.
         This prevents work being marked COMPLETED but event never emitted

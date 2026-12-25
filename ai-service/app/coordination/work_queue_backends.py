@@ -522,7 +522,11 @@ class SQLiteBackend(WorkQueueBackend):
                     """
                     UPDATE work_items
                     SET status = 'completed', completed_at = ?, result = ?
-                    WHERE work_id = ? AND status IN ('claimed', 'running')
+                    WHERE work_id = ? AND (
+                        status IN ('claimed', 'running')
+                        -- Taken back from the worker that has now finished it
+                        OR (status = 'pending' AND attempts > 0)
+                    )
                     """,
                     (completed_at, json.dumps(result or {}), work_id),
                 )
@@ -811,6 +815,15 @@ class RaftBackend(WorkQueueBackend):
             return self._sqlite_backend.start_item(work_id, started_at)
 
         return self._with_fallback(raft_op, sqlite_op, f"start_item({work_id})")
+
+    def renew_item(self, work_id: str, node_id: str, renewed_at: float) -> BackendResult:
+        def raft_op(_raft_wq: Any) -> BackendResult:
+            return BackendResult(success=False, error="Raft can't renew claims")
+
+        def sqlite_op() -> BackendResult:
+            return self._sqlite_backend.renew_item(work_id, node_id, renewed_at)
+
+        return self._with_fallback(raft_op, sqlite_op, f"renew_item({work_id})")
 
     def complete_item(
         self,

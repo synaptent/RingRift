@@ -15,6 +15,7 @@ import pytest
 
 from app.coordination.job_reaper import JobReaperDaemon
 from app.coordination.work_queue import WorkItem, WorkQueue, WorkStatus, WorkType
+from app.coordination.work_queue_backends import RaftBackend
 from scripts.p2p.handlers.work_queue import WorkQueueHandlersMixin
 from scripts.p2p.loops.job_loops import WorkerPullConfig, WorkerPullLoop
 from scripts.p2p.managers.worker_pull_controller import WorkerPullController
@@ -94,6 +95,35 @@ async def test_a_dead_worker_loses_its_job(queue, started):
     assert queue.claim_work("b").work_id == "job"
     assert queue.renew_work("job", "a") == "lost"
     assert queue.renew_work("job", "b") == "held"
+
+
+def test_a_result_counts_while_the_job_waits_for_another_node(queue, tmp_path, caplog):
+    """The leader was away for longer than the limit, and the worker went on."""
+    add(queue, timeout_seconds=HOUR)
+    queue.claim_work("a")
+    pass_time(queue, hours=2)
+    queue.check_timeouts()
+    assert queue.items["job"].status == WorkStatus.PENDING
+
+    assert queue.complete_work("job", {"node_id": "a", "games": 1})
+    assert not queue.complete_work("job", {"node_id": "a", "games": 2})
+    assert queue.claim_work("b") is None
+    for state in (queue, make_queue(tmp_path)):
+        assert (state.items["job"].status, state.items["job"].result["games"]) == (WorkStatus.COMPLETED, 1)
+
+
+def test_a_job_that_nobody_tried_has_no_result(queue):
+    add(queue)
+    assert not queue.complete_work("job", {"node_id": "a"})
+    assert queue.items["job"].status == WorkStatus.PENDING
+
+
+@pytest.mark.parametrize("raft_is_there", [True, False])
+def test_without_raft_its_replacement_renews(queue, raft_is_there):
+    add(queue)
+    queue.claim_work("a")
+    raft = RaftBackend(queue._get_backend_impl(), lambda: MagicMock() if raft_is_there else None)
+    assert raft.renew_item("job", "a", 1.0).success is not raft_is_there
 
 
 @pytest.mark.asyncio
@@ -373,13 +403,13 @@ async def test_worker_and_leader_understand_each_other(handed_out_twice, caplog)
         caplog.clear()
 
         # The old node has the first result, so the model is fetched from there
-        await worker("a").report_work_result({"work_id": "job", "result": {"loss": 1.5}}, success=True)
+        await worker("a").report_work_result({"work_id": "job", "result": {"model_path": "models/a.pth"}}, success=True)
         assert "didn't use the report" not in caplog.text
-        await worker("b").report_work_result({"work_id": "job", "result": {"loss": 2.5}}, success=True)
+        await worker("b").report_work_result({"work_id": "job", "result": {"model_path": "models/b.pth"}}, success=True)
         assert "didn't use the report on work job" in caplog.text
         await asyncio.sleep(0)
 
-    assert queue.items["job"].result == {"loss": 1.5, "node_id": "a"}
+    assert queue.items["job"].result == {"model_path": "models/a.pth", "node_id": "a"}
     assert [call.args[1]["node_id"] for call in events.emit.await_args_list] == ["a"]
     assert [call.kwargs["node_id"] for call in fetch.call_args_list] == ["a"]
 

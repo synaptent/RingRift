@@ -2192,10 +2192,18 @@ class JobManager(EventSubscriptionMixin):
         A repeated job gets the next free name (job-2, job-3 and so on). The games of the
         earlier attempts stay as they are. They are other games, played with another seed.
         """
+        # Outside the loop: a link to a missing drive fails with the same error as a name that is taken
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise OSError(
+                f"Not starting job {job_id}: its folder can't be made in {parent} ({e.strerror}). "
+                "Is part of this path a link to a drive that isn't mounted?"
+            ) from e
         for attempt in itertools.count(1):
             folder = parent / (job_id if attempt == 1 else f"{job_id}-{attempt}")
             try:
-                folder.mkdir(parents=True)
+                folder.mkdir()
             except FileExistsError:
                 continue
             if attempt > 1:
