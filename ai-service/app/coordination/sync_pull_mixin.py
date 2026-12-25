@@ -30,6 +30,7 @@ from app.coordination.pulled_databases import (
     keep_pulled,
     kept_databases,
     merge_pulled,
+    note_problem,
     set_aside,
 )
 from app.coordination.sync_mixin_base import SyncMixinBase
@@ -184,6 +185,7 @@ class SyncPullMixin(SyncMixinBase):
             # An interrupted download is among them, and no pull has checked that one
             problem = await asyncio.to_thread(self._find_problem_in_kept, kept)
             if problem:
+                note_problem(kept, problem)
                 logger.warning(f"[AutoSyncDaemon] Not merging {kept}: {problem}")
                 complete = False
             else:
