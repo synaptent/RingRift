@@ -126,6 +126,7 @@ def train_from_file(
     output_path: str,
     config: TrainConfig | None = None,
     initial_model_path: str | None = None,
+    allow_unchecked_games: bool = False,
 ) -> dict[str, float]:
     """Simplified curriculum-training wrapper around ``train_model``."""
     from app.training.train import train_model
@@ -144,6 +145,7 @@ def train_from_file(
             checkpoint_dir=str(checkpoint_dir),
             checkpoint_interval=config.epochs_per_iter,
             resume_path=initial_model_path,
+            allow_unchecked_games=allow_unchecked_games,
         )
         final_loss = result.get("best_val_loss", 0.0) if result else 0.0
         return {

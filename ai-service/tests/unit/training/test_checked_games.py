@@ -41,6 +41,7 @@ from scripts import (
     merge_balanced_values,
     merge_training_datasets,
     minimal_alphazero_loop,
+    run_descent_vs_mcts_experiment,
     soft_target_transfer_pipeline,
     train_all_nnue_models,
 )
@@ -229,6 +230,10 @@ def test_programs_that_never_check_their_games_stop_before_the_first(tmp_path, m
     monkeypatch.setattr("sys.argv", ["soft_target_transfer_pipeline.py", *arguments])
     with pytest.raises(TrainingExclusion, match=OPTION):
         soft_target_transfer_pipeline.main()
+    monkeypatch.setattr(run_descent_vs_mcts_experiment, "generate_dataset", lambda **_: pytest.fail("played"))
+    with pytest.raises(TrainingExclusion, match=OPTION):
+        run_descent_vs_mcts_experiment.run_experiment()
+    assert not list(tmp_path.iterdir())
 
 
 def _combine(files, output):

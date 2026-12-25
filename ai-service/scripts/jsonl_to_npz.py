@@ -1714,7 +1714,10 @@ def _read_game(record: dict[str, Any]) -> tuple[GameState, list[Move]] | str:
 
 
 def _game_problem(record: dict[str, Any]) -> str | None:
-    """Do the same as replay_filter.game_problem for a line of JSONL. Return the first problem, or None."""
+    """Check a line of JSONL as replay_filter.game_problem checks a stored game. Return the first problem, or None.
+
+    It doesn't look at the numbers of the moves. Their order in the line counts.
+    """
     game = _read_game(record)
     if isinstance(game, str):
         return game
