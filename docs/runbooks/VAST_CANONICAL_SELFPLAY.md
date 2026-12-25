@@ -85,7 +85,7 @@ curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
 apt-get install -y nodejs
 
 # Verify
-node --version  # Should show v20.x.x
+node --version  # Should show v24.x.x
 npm --version
 ```
 
