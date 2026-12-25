@@ -310,7 +310,12 @@ class UnifiedScheduler:
         """Submit a job to the appropriate backend.
 
         Returns the unified job ID.
+
+        Raises:
+            ValueError: No program plays the job's engine mode. The job isn't recorded.
         """
+        if not job.command:
+            self._build_command(job)
         backend = self._detect_backend(job)
         logger.info(f"[Scheduler] Submitting job {job.name} to {backend.value}")
 
@@ -486,11 +491,14 @@ class UnifiedScheduler:
             )
 
         if job.job_type == JobType.GPU_SELFPLAY:
+            from app.coordination.slurm_backend import simulator_options
+
             return (
                 f"python3 scripts/store_run_gpu_selfplay.py "
                 f"--board-type {cfg.get('board_type', 'square8')} "
                 f"--num-players {cfg.get('num_players', 2)} "
                 f"--num-games {cfg.get('num_games', 2000)} "
+                f"{simulator_options(cfg.get('engine_mode', 'heuristic'))} "
                 f"--output-dir data/selfplay/unified_{job.id}"
             )
 
@@ -1384,6 +1392,7 @@ async def submit_gpu_selfplay(
     num_players: int = 2,
     num_games: int = 2000,
     target_node: str | None = None,
+    engine_mode: str = "heuristic",
 ) -> str:
     """Submit a GPU selfplay job."""
     scheduler = get_scheduler()
@@ -1395,6 +1404,7 @@ async def submit_gpu_selfplay(
             "board_type": board_type,
             "num_players": num_players,
             "num_games": num_games,
+            "engine_mode": engine_mode,
         },
     )
     return await scheduler.submit(job)
