@@ -47,6 +47,8 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+CHECK_PLAYERS = 2  # The check plays 2-player games, also for networks trained for 3 or 4 players
+
 
 @dataclass
 class BackgroundEvalConfig:
@@ -101,6 +103,7 @@ class EvalResult:
     baseline_results: dict[str, float]  # baseline -> win rate
     passes_baseline_gating: bool = True  # Whether all baseline thresholds are met
     failed_baselines: list[str] = field(default_factory=list)  # Which baselines failed
+    num_players: int = CHECK_PLAYERS  # Players per game. The rating says nothing about other player counts
 
 
 class BackgroundEvaluator:
@@ -146,7 +149,7 @@ class BackgroundEvaluator:
         self.current_step = 0
         self.last_eval_step = 0
         self.best_elo = 0.0
-        self.current_elo = INITIAL_ELO_RATING
+        self.current_elo: float | None = INITIAL_ELO_RATING  # None after a check that gave no rating
         self.elo_history: list[tuple[int, float]] = []
         self.eval_results: list[EvalResult] = []
 
@@ -477,13 +480,15 @@ class BackgroundEvaluator:
         """Run actual games using game_gauntlet module.
 
         Includes timeout protection to prevent runaway evaluations.
+
+        Raises:
+            RuntimeError: The check failed, ran out of time or finished no game.
+                There is no rating then, not even the previous one, until a later
+                check succeeds. Chance results never stand in for a rating.
         """
         import concurrent.futures
 
-        from app.training.game_gauntlet import (
-            BaselineOpponent,
-            run_baseline_gauntlet,
-        )
+        from app.training.game_gauntlet import BaselineOpponent, run_baseline_gauntlet
 
         # Map config baselines to BaselineOpponent enums
         opponents = []
@@ -522,8 +527,7 @@ class BackgroundEvaluator:
             try:
                 # Extract board type string (may be enum or string)
                 bt_str = self.board_type.value if hasattr(self.board_type, 'value') else str(self.board_type)
-                # Default to 2 players since BackgroundEvaluator doesn't track num_players
-                config_key = f"{bt_str}_2p"
+                config_key = f"{bt_str}_{CHECK_PLAYERS}p"
                 game_counts = get_game_counts_summary()
                 game_count = game_counts.get(config_key, 0)
             except (OSError, RuntimeError, AttributeError):
@@ -536,14 +540,18 @@ class BackgroundEvaluator:
                 board_type=self.board_type,
                 opponents=opponents,
                 games_per_opponent=games_per,
+                num_players=CHECK_PLAYERS,
                 check_baseline_gating=True,
                 verbose=False,
                 model_getter=model_getter,
                 game_count=game_count,  # Dec 30: Graduated thresholds
+                network_must_answer=True,
             )
 
         try:
-            logger.info(f"[BackgroundEval] Playing {games_per} games per opponent (real mode)")
+            logger.info(
+                f"[BackgroundEval] Playing {games_per} games with {CHECK_PLAYERS} players per opponent (real mode)"
+            )
 
             # Run with non-blocking timeout shutdown so hung evaluations never stall exit
             executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -560,6 +568,9 @@ class BackgroundEvaluator:
                     ) from exc
             finally:
                 executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
+
+            if gauntlet_result.total_games <= 0:
+                raise RuntimeError(getattr(gauntlet_result, "failure_reason", "") or "No game was finished")
 
             # Convert to EvalResult format
             baseline_results = {
@@ -583,8 +594,13 @@ class BackgroundEvaluator:
             return result
 
         except Exception as e:
-            logger.error(f"[BackgroundEval] Real evaluation failed: {e}, using placeholder")
-            return self._run_placeholder_evaluation(step)
+            with self._lock:
+                self.last_eval_step = step  # Try again at the next evaluation, not in 5 seconds
+                self.current_elo = None
+            raise RuntimeError(
+                f"No rating at step {step}. {e or type(e).__name__}. "
+                "Until a check succeeds, the loss alone decides when training stops and which weights are best."
+            ) from e
 
     def _save_temp_model(self, model_info: Any) -> Path | None:
         """Save model weights to temp file for evaluation.
@@ -625,7 +641,7 @@ class BackgroundEvaluator:
     def _run_placeholder_evaluation(self, step: int) -> EvalResult:
         """Run placeholder evaluation with random results.
 
-        Used when real game-playing is not configured or fails.
+        Used only when real game-playing is not configured, never when it fails.
         """
         # PLACEHOLDER: Simulates games with random outcomes
         baseline_results = {}
@@ -648,7 +664,8 @@ class BackgroundEvaluator:
 
         # Estimate Elo from win rate (clamped away from 0/1 to avoid log10(0) == -inf)
         safe_wr = max(1e-4, min(1.0 - 1e-4, float(win_rate)))
-        elo_estimate = float(self.current_elo + 400.0 * np.log10(safe_wr / (1.0 - safe_wr)))
+        base_elo = INITIAL_ELO_RATING if self.current_elo is None else self.current_elo
+        elo_estimate = float(base_elo + 400.0 * np.log10(safe_wr / (1.0 - safe_wr)))
         elo_std = float(100.0 / np.sqrt(max(total_games, 1)))  # Approximate
 
         # Check baseline gating
@@ -704,7 +721,10 @@ class BackgroundEvaluator:
                     self.best_elo = result.elo_estimate
                     if self.config.auto_checkpoint:
                         self._save_checkpoint(result)
-                    logger.info(f"[BackgroundEval] New best Elo: {result.elo_estimate:.0f} (+{elo_gain:.0f})")
+                    logger.info(
+                        f"[BackgroundEval] New best Elo: {result.elo_estimate:.0f} (+{elo_gain:.0f}, "
+                        f"{result.num_players}-player games)"
+                    )
                 else:
                     logger.warning(
                         f"[BackgroundEval] Elo improved to {result.elo_estimate:.0f} (+{elo_gain:.0f}) "
@@ -725,8 +745,8 @@ class BackgroundEvaluator:
         logger.info(f"[BackgroundEval] Saving checkpoint to {checkpoint_path}")
         # Would save model state here
 
-    def get_current_elo(self) -> float:
-        """Get current Elo estimate."""
+    def get_current_elo(self) -> float | None:
+        """Get current Elo estimate, or None if the latest check gave no rating."""
         with self._lock:
             return self.current_elo
 
@@ -771,6 +791,8 @@ class BackgroundEvaluator:
     def should_early_stop(self) -> bool:
         """Check if training should early stop due to Elo drop."""
         with self._lock:
+            if self.current_elo is None:
+                return False
             return (self.best_elo - self.current_elo) > self.config.elo_drop_threshold
 
     def get_baseline_gating_status(self) -> tuple[bool, list[str], int]:

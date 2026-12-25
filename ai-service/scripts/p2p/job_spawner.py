@@ -317,7 +317,6 @@ def build_gumbel_command(
         "--num-games", str(config.num_games),
         "--simulation-budget", str(config.simulation_budget or 150),
         "--seed", str(int(time.time() * 1000) % 2**31),
-        "--allow-fresh-weights",
     ]
 
     if config.output_dir:

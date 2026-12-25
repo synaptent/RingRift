@@ -209,6 +209,9 @@ class TestSelfplayJobExecution:
             ai_service.mkdir(parents=True)
             (ai_service / "run_gpu_selfplay.py").write_text("# gpu mock")
             (ai_service / "generate_gumbel_selfplay.py").write_text("# gumbel mock")
+            models = Path(tmpdir) / "ai-service" / "models"
+            models.mkdir()
+            (models / "canonical_hex8_2p.pth").write_bytes(b"network")
 
             # Mock GPU availability to prevent fallback to heuristic-only
             mock_torch = MagicMock()
