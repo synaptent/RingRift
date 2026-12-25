@@ -81,7 +81,7 @@ positions() { local B M;
 M="scripts/measure_game_quality.py positions --file $T/positions.jsonl";
 for B in square8 hex8; do echo "$B: Gumbel player";
 { run 240 300 "$PY" $M --board $B --player gumbel --cpu-seconds 220
---output "$T/results/positions-gumbel-$B.json" --network "$T/networks/canonical_${B}_2p.pth" --simulations 8
+--output "$T/results/positions-gumbel-$B.json" --network "$T/networks/canonical_${B}_2p.pth" --simulations 16
 --most-cpu-per-decision <<most_cpu>> --most-clock-per-decision <<most_clock>>;
 test -s "$T/results/positions-gumbel-$B.json"; } || return 1; done;
 for B in square8 hex8; do echo "$B: other players";
@@ -106,7 +106,7 @@ run 90 120 "$PY" scripts/run_gpu_selfplay.py --board $B --num-players 2 --num-ga
 run 30 120 "$PY" scripts/import_gpu_selfplay_to_db.py --input "$T"/games/simulator-$B/games_*.jsonl
 --output "$T/games/simulator-$B.db" || return 1;
 run $(test $B = square8 && echo 300 330 || echo 5 60) "$PY" scripts/generate_gumbel_selfplay.py --board $B --num-players 2 --num-games 1
---simulation-budget 8 --seed 122501 --model-id "$T/networks/canonical_${B}_2p.pth"
+--simulation-budget 16 --seed 122501 --model-id "$T/networks/canonical_${B}_2p.pth"
 --output "$T/games/gumbel-$B.jsonl" --db "$T/games/gumbel-$B.db" ||
 { tail -20 "$T/log.txt" | grep -qE "status=((9/)?KILL|(24/)?XCPU)|result: timeout" && test ! -e "$T/STOPPED" &&
 touch "$T/results/gumbel-$B-reached-its-limit" && echo "Gumbel reached its limit on $B"; } || return 1;
@@ -296,7 +296,7 @@ def test_the_whole_trial(trial):
         assert (name, report["games_started"], report["games_usable"], report["problems"]) == (name, 1, 1, {})
         assert report["marks"]["judge agrees with the rules engine"] != "failed", name
         assert (trial.folder / "export" / f"experimental_{name}.npz").stat().st_size > 0
-    assert trial.result("games-gumbel-square8")["search_size"] == {"simulation_budget 8": 1}
+    assert trial.result("games-gumbel-square8")["search_size"] == {"simulation_budget 16": 1}
     assert trial.result("games-whole-turn-hex8")["search_size"] == {"think_time_ms 1000": 1}
     origins = trial.result("games-gumbel-square8")["move_origins"]
     assert origins["search"] > 0 and not origins.get("fallback")
@@ -305,6 +305,7 @@ def test_the_whole_trial(trial):
 def test_the_limits_stop_programs_and_the_trial(trial):
     printed = trial.enter(
         trial.step(2, watch_cpu="12"),
+        'mkdir -p "$A"',  # The programs' folder, which step 3 makes
         "run 60 2 sleep 30",
         f"run 2 60 {LOOP}",
         'tail -20 "$T/log.txt" | grep -cE "status=((9/)?KILL|(24/)?XCPU)"',
@@ -317,14 +318,15 @@ def test_the_limits_stop_programs_and_the_trial(trial):
     assert "result: timeout" in trial.log
     assert "1" in printed
     (seconds,) = [int(line.split()[-1]) for line in printed if line.startswith("ended after")]
-    assert seconds < 40  # Not by its own limit, but by the watcher
+    assert 5 < seconds < 40  # Not by its own limit, but by the watcher
     assert (trial.folder / "STOPPED").read_text().startswith("stopped: cpu 1")
-    assert "STOP at step 3" in printed and not (trial.folder / "RingRift").exists()
+    assert "STOP at step 3" in printed and not (trial.folder / "start3").exists()
 
 
 def test_no_program_runs_without_the_watcher(trial):
     printed = trial.enter(
         trial.step(2),
+        'mkdir -p "$A"',
         "(sleep 3; systemctl --user stop rrtrial-watch.service) &",
         "SECONDS=0",
         f"run 60 60 {LOOP}",
@@ -332,4 +334,4 @@ def test_no_program_runs_without_the_watcher(trial):
         trial.step(7),
     )
     (seconds,) = [int(line.split()[-1]) for line in printed if line.startswith("ended after")]
-    assert seconds < 30
+    assert 1 < seconds < 30
