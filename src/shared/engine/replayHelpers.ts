@@ -1,4 +1,4 @@
-import { recordsDepartures } from './departures';
+import { playsOnAfterDeparture, recordsDepartures } from './departures';
 import { recordedDeparture } from './recordedDeparture';
 import { createLpsTrackingState } from './lpsTracking';
 import { isLastPlayerWithRings, startsNextTurn, trackTurnStartLps } from './turnStartLps';
@@ -319,7 +319,23 @@ function applyRecordedMoves(
           `Cannot replay move ${moves.length}. Recorded score disagrees with the board.`
         );
       const external = ['timeout', 'resignation', 'abandonment'].includes(record.outcome);
-      if (external && recordsDepartures(state) && state.gameStatus !== 'completed')
+      // A host can close a game with no people left to play it. That
+      // closure has no winning seat and adds no move to the board.
+      const closedWithoutWinner =
+        record.outcome === 'abandonment' &&
+        record.winner === undefined &&
+        playsOnAfterDeparture(state) &&
+        record.metadata?.eligibleForTraining === false &&
+        record.metadata.sourceId === record.id &&
+        Array.isArray(record.metadata.tags) &&
+        record.metadata.tags.includes('backend_history') &&
+        record.metadata.tags.includes('host_closed_without_winner');
+      if (
+        external &&
+        recordsDepartures(state) &&
+        state.gameStatus !== 'completed' &&
+        !closedWithoutWinner
+      )
         throw new Error('Missing effective departure event for recorded outcome.');
       if (
         external &&
