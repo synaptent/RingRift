@@ -1005,6 +1005,7 @@ class CrossProcessEventPoller:
         self._global_handlers: list[Callable[[CrossProcessEvent], None]] = []
         self._may_handle = may_handle
         self._look_again = threading.Event()
+        self._on_hold = threading.Event()
         self._running = False
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -1031,6 +1032,15 @@ class CrossProcessEventPoller:
     def look_again(self) -> None:
         """Offer the events again that were passed over, e.g. for a new receiver."""
         self._look_again.set()
+
+    def hold(self) -> None:
+        """Hand out nothing until resume(). The events stay in the queue."""
+        self._on_hold.set()
+
+    def resume(self) -> None:
+        """Hand out what has been waiting, oldest first, and go on."""
+        self._look_again.set()
+        self._on_hold.clear()
 
     def start(self) -> None:
         """Start the polling thread."""
@@ -1119,7 +1129,8 @@ class CrossProcessEventPoller:
         last_event_id = getattr(self, '_last_acked_event_id', 0)
 
         while self._running:
-            if self._look_again.is_set():
+            on_hold = self._on_hold.is_set()
+            if self._look_again.is_set() and not on_hold:
                 self._look_again.clear()
                 last_event_id = 0  # poll() leaves out what is acked
             passed_over = 0
@@ -1128,7 +1139,7 @@ class CrossProcessEventPoller:
                 events = queue.poll(
                     self._subscriber_id,
                     self.event_types,
-                    limit=50,
+                    limit=0 if on_hold else 50,  # 0: only the sign of life
                     since_event_id=last_event_id if last_event_id > 0 else None,
                 )
 
@@ -1136,6 +1147,8 @@ class CrossProcessEventPoller:
                     if not self._running:
                         # The receivers may be shut already. An event that isn't
                         # acked comes again when this subscriber next starts.
+                        break
+                    if self._on_hold.is_set():
                         break
                     try:
                         if self._may_handle and not self._may_handle(event):

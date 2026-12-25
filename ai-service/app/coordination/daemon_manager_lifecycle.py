@@ -461,6 +461,13 @@ class DaemonManagerLifecycleMixin:
         Returns:
             Dict mapping daemon type to start success
         """
+        # Until all receivers are ready (in the callback below), nothing is handed out
+        try:
+            from app.coordination.event_router import get_router
+            get_router().hold_events()
+        except (ImportError, RuntimeError) as e:
+            logger.warning(f"[DaemonManager] Could not hold the events that wait in the queue: {e}")
+
         # Phase 8 (Dec 2025): Validate critical subsystems before starting
         validation_errors = self._validate_critical_subsystems()
         if validation_errors:

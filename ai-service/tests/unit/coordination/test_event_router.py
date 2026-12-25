@@ -691,6 +691,50 @@ class TestEventsAtProgramStart:
         router.receivers_ready()
         self._wait_for(lambda: self._unacked(router) == 0)
 
+    def test_held_events_reach_all_receivers_in_order(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        types = ["OFFLINE", "ONLINE"] * 40  # More than one poll
+        for number, event_type in enumerate(types):
+            get_event_queue().publish(event_type, {"number": number})
+        router = start_router()
+        router.hold_events()
+        first, second = [], []
+        for received in (first, second):
+            for event_type in ("ONLINE", "OFFLINE"):
+                router.subscribe(event_type, lambda e, received=received: received.append(e.payload["number"]))
+                time.sleep(0.05)
+        assert not first
+        assert self._unacked(router) == len(types)
+
+        router.receivers_ready()
+        self._wait_for(lambda: len(second) == len(types))
+        assert first == second == list(range(len(types)))
+
+    def test_held_events_stay_if_the_start_fails(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        get_event_queue().publish("EVENT", {})
+        failed, received = start_router(), []
+        failed.hold_events()
+        failed.subscribe("EVENT", received.append)
+        time.sleep(0.1)
+        failed.stop()
+        assert not received
+
+        start_router().subscribe("EVENT", received.append)
+        self._wait_for(lambda: len(received) == 1)
+
+    def test_a_running_program_does_not_hold_events_again(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        router, received = start_router(), []
+        router.subscribe("EVENT", received.append)
+        router.receivers_ready()
+        router.hold_events()
+        get_event_queue().publish("EVENT", {})
+        self._wait_for(lambda: len(received) == 1)
+
 
 class TestHandlerTimeout:
     """Test handler timeout protection (Dec 29, 2025)."""
