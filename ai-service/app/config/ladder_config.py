@@ -1617,22 +1617,13 @@ def get_effective_ladder_config(
     if key in _RUNTIME_OVERRIDES:
         overrides = _RUNTIME_OVERRIDES[key]
 
-        # Create new config with overrides applied
-        return LadderTierConfig(
-            difficulty=base_config.difficulty,
-            board_type=base_config.board_type,
-            num_players=base_config.num_players,
-            ai_type=base_config.ai_type,
+        # Everything the override doesn't name stays as it is.
+        return replace(
+            base_config,
             model_id=overrides.get("model_id", base_config.model_id),
             heuristic_profile_id=overrides.get(
                 "heuristic_profile_id", base_config.heuristic_profile_id
             ),
-            randomness=base_config.randomness,
-            think_time_ms=base_config.think_time_ms,
-            use_neural_net=base_config.use_neural_net,
-            turn_tactics=base_config.turn_tactics,
-            gumbel_network_tree=base_config.gumbel_network_tree,
-            turn_guard=base_config.turn_guard,
             notes=base_config.notes + " [runtime override]",
         )
 
