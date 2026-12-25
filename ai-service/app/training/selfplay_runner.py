@@ -148,7 +148,8 @@ class SelfplayRunner(ABC):
         # PFSP opponent selection (December 2025)
         self._pfsp_enabled = False
         self._pfsp_selector = None
-        # Opponent networks that are loaded and play. Whatever loads one adds its name here.
+        # Opponent networks that are loaded. Whatever loads one adds its name here, but only
+        # if that network also plays the other seats in every game of this run.
         self._loaded_opponents: set[str] = set()
 
         # Temperature scheduler with exploration boost (December 2025)
