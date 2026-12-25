@@ -11,7 +11,9 @@ import { ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
 import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
-import type { Move } from '../../shared/types/game';
+import { BOARD_CONFIGS, type BoardType, type Move } from '../../shared/types/game';
+import { formatPosition } from '../../shared/engine/notation';
+import { hasBoardCoordinates, isValidPosition } from '../../shared/engine/validators/utils';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -21,6 +23,8 @@ import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLab
 export interface GameHistoryPanelProps {
   /** Game ID to fetch history for */
   gameId: string;
+  /** Use the same cell names as the live board when known. */
+  boardType?: BoardType | undefined;
   /** Changes when a live move or the game result changes. */
   historyRevision?: string;
   /** Whether the panel is initially collapsed */
@@ -96,23 +100,63 @@ function formatTimestamp(timestamp: string): string {
   });
 }
 
-/**
- * Extract position description from move data
- */
-function getPositionDescription(moveData: Record<string, unknown>): string {
-  const parts: string[] = [];
+function cellName(value: unknown, boardType: BoardType | undefined): string | undefined {
+  const parsed = displayPosition.safeParse(value);
+  if (!parsed.success || !parsed.data) return undefined;
+  const { x, y, z } = parsed.data;
+  if (!boardType) return z == null ? `(${x},${y})` : `(${x},${y},${z})`;
 
-  if (moveData.from && typeof moveData.from === 'object') {
-    const from = moveData.from as { x: number; y: number; z?: number };
-    parts.push(`from (${from.x},${from.y}${from.z !== undefined ? `,${from.z}` : ''})`);
+  const pos = z == null ? { x, y } : { x, y, z };
+  const board = BOARD_CONFIGS[boardType];
+  if (
+    !board ||
+    !hasBoardCoordinates(pos, boardType) ||
+    !isValidPosition(pos, boardType, board.size)
+  ) {
+    return undefined;
   }
+  return formatPosition(pos, { boardType, squareRankFromBottom: true });
+}
 
-  if (moveData.to && typeof moveData.to === 'object') {
-    const to = moveData.to as { x: number; y: number; z?: number };
-    parts.push(`to (${to.x},${to.y}${to.z !== undefined ? `,${to.z}` : ''})`);
+function getPositionDescription(
+  moveData: GameHistoryMove['moveData'],
+  type: string,
+  boardType?: BoardType
+): string {
+  const from = cellName(moveData.from, boardType);
+  const to = cellName(moveData.to, boardType);
+  if (boardType && type === 'eliminate_rings_from_stack') return to ? `at ${to}` : '';
+  if (
+    boardType &&
+    from &&
+    to &&
+    (type === 'overtaking_capture' || type === 'continue_capture_segment')
+  ) {
+    const jumped = cellName(moveData.captureTarget, boardType);
+    if (jumped) return `from ${from} over ${jumped} to ${to}`;
   }
+  return [from && `from ${from}`, to && `to ${to}`].filter(Boolean).join(boardType ? ' ' : ' → ');
+}
 
-  return parts.join(' → ');
+const paymentDetails = z.object({
+  player: z.number().int().min(1).max(4),
+  eliminatedRings: z.tuple([
+    z.object({ player: z.number().int(), count: z.number().int().positive().safe() }),
+  ]),
+});
+
+function describeAction(type: string, data: GameHistoryMove['moveData']): string {
+  const count = data.placementCount;
+  if (type === 'place_ring' && (count === 2 || count === 3)) return `Place ${count} rings`;
+  if (type === 'eliminate_rings_from_stack') {
+    // Only a single payment by the acting seat gives an unambiguous count.
+    const payment = paymentDetails.safeParse(data);
+    if (!payment.success) return 'Remove rings';
+    const [entry] = payment.data.eliminatedRings;
+    if (entry.player !== payment.data.player) return 'Remove rings';
+    return `Remove ${entry.count} ${entry.count === 1 ? 'ring' : 'rings'}`;
+  }
+  return formatMoveType(type);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -138,9 +182,10 @@ function Chevron({ open }: { open: boolean }) {
 
 interface MoveItemProps {
   move: GameHistoryMove;
+  boardType: BoardType | undefined;
 }
 
-function MoveItem({ move }: MoveItemProps) {
+function MoveItem({ move, boardType }: MoveItemProps) {
   const [expanded, setExpanded] = useState(false);
 
   // As in readStoredMove, older imports may group several actions under one row type.
@@ -152,7 +197,7 @@ function MoveItem({ move }: MoveItemProps) {
       ? stored
       : move.moveType;
   const action = positionlessMoveLabel(moveType as Move['type']);
-  const positionDesc = action ? '' : getPositionDescription(move.moveData);
+  const positionDesc = action ? '' : getPositionDescription(move.moveData, moveType, boardType);
   const hasDetails =
     Object.keys(move.moveData).length > 0 &&
     Object.keys(move.moveData).some((k) => !['id', 'type', 'player', 'from', 'to'].includes(k));
@@ -210,8 +255,8 @@ function MoveItem({ move }: MoveItemProps) {
         </span>
 
         {/* Move Type + Auto-resolve badge (if present) */}
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span className="truncate">{action ?? formatMoveType(moveType)}</span>
+        <div className="flex min-w-0 flex-auto flex-wrap items-center gap-2">
+          <span className="truncate">{action ?? describeAction(moveType, move.moveData)}</span>
           {autoResolvedText && (
             <Badge
               variant="warning"
@@ -225,9 +270,7 @@ function MoveItem({ move }: MoveItemProps) {
         </div>
 
         {/* Position (if available) */}
-        {positionDesc && (
-          <span className="hidden text-sm text-soft sm:inline lg:hidden">{positionDesc}</span>
-        )}
+        {positionDesc && <span className="text-sm text-soft">{positionDesc}</span>}
 
         {/* Timestamp */}
         <span className="text-sm text-soft tabular-nums">{formatTimestamp(move.timestamp)}</span>
@@ -273,6 +316,7 @@ function MoveItem({ move }: MoveItemProps) {
  */
 export function GameHistoryPanel({
   gameId,
+  boardType,
   historyRevision,
   defaultCollapsed = false,
   className = '',
@@ -666,7 +710,11 @@ export function GameHistoryPanel({
           {!loading && !error && history && history.moves.length > 0 && (
             <div>
               {history.moves.map((move) => (
-                <MoveItem key={`${move.moveNumber}-${move.playerId}`} move={move} />
+                <MoveItem
+                  key={`${move.moveNumber}-${move.playerId}`}
+                  move={move}
+                  boardType={boardType}
+                />
               ))}
             </div>
           )}

@@ -83,7 +83,7 @@ The main sync daemon responsible for automated P2P data synchronization.
 
 **Key Features:**
 
-- Verification after sync using `verify_and_retry_sync()`
+- Verification after sync using `verify_pushed_copy()`
 - SHA256 checksum validation
 - Retry with exponential backoff
 - Excludes coordinator nodes from sync targets

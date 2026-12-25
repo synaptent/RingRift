@@ -3,9 +3,9 @@ description: Set up Node.js, install dependencies, and optionally generate Prism
 
 inputs:
   node-version:
-    description: Node.js version to install.
+    description: Node.js version to install. Leave empty to use the version in .nvmrc.
     required: false
-    default: '20'
+    default: ''
   working-directory:
     description: Directory where npm commands should run.
     required: false
@@ -30,6 +30,7 @@ runs:
       uses: actions/setup-node@v6
       with:
         node-version: ${{ inputs.node-version }}
+        node-version-file: .nvmrc
         cache: npm
         cache-dependency-path: ${{ inputs.cache-dependency-path }}
 

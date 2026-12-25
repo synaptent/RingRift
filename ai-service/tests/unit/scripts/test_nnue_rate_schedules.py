@@ -22,6 +22,7 @@ def rates(tmp_path, monkeypatch):
     """The rate of each epoch of a run whose training and validation are left out."""
     features, values = trainer_script.create_demo_dataset(BoardType.HEX8, num_samples=1000)
     positions = torch.utils.data.TensorDataset(torch.from_numpy(features), torch.from_numpy(values[:, None]))
+    positions.get_game_ids = lambda: [f"game {i // 10}" for i in range(1000)]  # 900 positions are left for training
     seen: list[float] = []
 
     def train_epoch(trainer, _loader):

@@ -25,6 +25,7 @@ Example:
 import argparse
 import contextlib
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -34,6 +35,10 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.coordination.pulled_databases import PulledDatabaseError, fold_wal_in, has_unsaved_games
 
 logging.basicConfig(
     level=logging.INFO,
@@ -355,6 +360,11 @@ def aggregate_database(
     source_name = input_path.name
     stats.setdefault("games_skipped_excluded", 0)
 
+    if input_path.exists() and not input_path.stat().st_size:  # SQLite would delete a -wal next to it
+        logger.warning(f"{input_path} is empty")
+        stats["failed_dbs"] += 1
+        return stats
+
     try:
         input_conn = sqlite3.connect(str(input_path))
         input_conn.row_factory = sqlite3.Row
@@ -547,6 +557,25 @@ def aggregate_database(
     return stats
 
 
+def _install_output(tmp_output: Path, output_path: Path) -> None:
+    """Put the new database in place, and keep an earlier one as a backup.
+
+    Raises PulledDatabaseError, with both databases where they were, if the earlier one is in
+    use or its -wal file can't be brought in. If the new one can't be moved (OSError), the
+    earlier one may already have its backup name.
+    """
+    if output_path.exists():
+        fold_wal_in(output_path)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        names = (f".backup_{stamp}{f'_{i}' if i else ''}.db" for i in itertools.count())
+        backup_path = next(path for path in map(output_path.with_suffix, names) if not path.exists())
+        logger.info(f"Backing up existing output to {backup_path}")
+        output_path.rename(backup_path)
+    elif has_unsaved_games(output_path):
+        raise PulledDatabaseError(f"{output_path} is gone, but a file next to it may hold its games")
+    os.replace(tmp_output, output_path)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Aggregate cluster game databases")
     parser.add_argument("--input-dir", required=True,
@@ -578,6 +607,9 @@ def main():
 
     if args.dry_run:
         for db in input_dbs:
+            if db.exists() and not db.stat().st_size:  # SQLite would delete a -wal next to it
+                logger.warning(f"{db} is empty")
+                continue
             try:
                 with contextlib.closing(sqlite3.connect(str(db))) as conn:
                     games = get_game_count(conn)
@@ -648,16 +680,16 @@ def main():
                 str(stats["games_skipped_dup"])
             ))
             output_conn.commit()
-
-        if output_path.exists():
-            backup_path = output_path.with_suffix(f".backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db")
-            logger.info(f"Backing up existing output to {backup_path}")
-            output_path.rename(backup_path)
-        os.replace(tmp_output, output_path)
     except Exception:
         with contextlib.suppress(OSError):
             tmp_output.unlink(missing_ok=True)
         raise
+
+    try:
+        _install_output(tmp_output, output_path)
+    except (PulledDatabaseError, OSError) as e:
+        logger.error(f"The new database stays at {tmp_output}, as it can't replace {output_path}: {e}")
+        sys.exit(1)
 
     # Summary
     logger.info("\n" + "="*60)

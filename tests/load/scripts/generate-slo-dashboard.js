@@ -52,10 +52,15 @@ try {
   process.exit(1);
 }
 
+// Reports from before the "not measured" state have no status field.
+const isNotMeasured = slo => slo.status === 'not_measured';
+const isBreached = slo => !slo.passed && !isNotMeasured(slo);
+
 /**
  * Get color based on SLO status and priority
  */
 function getStatusColor(slo) {
+  if (isNotMeasured(slo)) return '#64748b'; // slate-500
   if (slo.passed) return '#22c55e'; // green-500
   if (slo.priority === 'critical') return '#dc2626'; // red-600
   if (slo.priority === 'high') return '#ea580c'; // orange-600
@@ -66,6 +71,7 @@ function getStatusColor(slo) {
  * Get background color for cards
  */
 function getCardBackground(slo) {
+  if (isNotMeasured(slo)) return '#f1f5f9'; // slate-100
   if (slo.passed) return '#f0fdf4'; // green-50
   if (slo.priority === 'critical') return '#fef2f2'; // red-50
   if (slo.priority === 'high') return '#fff7ed'; // orange-50
@@ -76,6 +82,7 @@ function getCardBackground(slo) {
  * Get border color for cards
  */
 function getCardBorder(slo) {
+  if (isNotMeasured(slo)) return '#cbd5e1'; // slate-300
   if (slo.passed) return '#86efac'; // green-300
   if (slo.priority === 'critical') return '#fca5a5'; // red-300
   if (slo.priority === 'high') return '#fdba74'; // orange-300
@@ -86,6 +93,7 @@ function getCardBorder(slo) {
  * Format value with unit for display
  */
 function formatValue(value, unit) {
+  if (value === null) return 'no data';
   if (unit === 'percent') return `${value}%`;
   if (unit === 'ms') return `${value}ms`;
   if (unit === 'games') return `${value}`;
@@ -98,6 +106,7 @@ function formatValue(value, unit) {
  * Get progress percentage (capped at 100%)
  */
 function getProgressPercent(slo) {
+  if (isNotMeasured(slo)) return 0;
   if (slo.target === 0) return slo.actual === 0 ? 100 : 0;
   
   // For latency/error metrics, lower is better
@@ -130,9 +139,11 @@ function generateDashboard(report) {
   const totalCount = Object.keys(slos).length;
   const allPassed = report.all_passed;
   
-  const criticalBreaches = Object.values(slos).filter(s => !s.passed && s.priority === 'critical');
-  const highBreaches = Object.values(slos).filter(s => !s.passed && s.priority === 'high');
-  const mediumBreaches = Object.values(slos).filter(s => !s.passed && s.priority === 'medium');
+  const criticalBreaches = Object.values(slos).filter(s => isBreached(s) && s.priority === 'critical');
+  const highBreaches = Object.values(slos).filter(s => isBreached(s) && s.priority === 'high');
+  const mediumBreaches = Object.values(slos).filter(s => isBreached(s) && s.priority === 'medium');
+  const notMeasuredCount = Object.values(slos).filter(isNotMeasured).length;
+  const anyBreach = criticalBreaches.length + highBreaches.length + mediumBreaches.length > 0;
   
   // Group SLOs by category
   const latencySLOs = Object.entries(slos).filter(([key]) => key.startsWith('latency'));
@@ -399,7 +410,7 @@ function generateDashboard(report) {
 <body>
   <div class="container">
     <div class="header">
-      <h1>${allPassed ? '✅ All SLOs Met' : criticalBreaches.length > 0 ? '❌ Critical SLO Breaches Detected' : '⚠️ SLO Breaches Detected'}</h1>
+      <h1>${allPassed ? '✅ All SLOs Met' : criticalBreaches.length > 0 ? '❌ Critical SLO Breaches Detected' : anyBreach ? '⚠️ SLO Breaches Detected' : `⚠️ No Breach, ${notMeasuredCount} SLOs Not Measured`}</h1>
       <div class="header-meta">
         <div>Environment: <strong>${report.environment || 'staging'}</strong></div>
         <div>Generated: ${new Date(report.timestamp).toLocaleString()}</div>
@@ -478,8 +489,8 @@ function generateSLOCard(slo) {
   const cardBg = getCardBackground(slo);
   const cardBorder = getCardBorder(slo);
   const progress = getProgressPercent(slo);
-  const statusIcon = slo.passed ? '✅' : '❌';
-  const statusText = slo.passed ? 'Passed' : 'Breached';
+  const statusIcon = slo.passed ? '✅' : isNotMeasured(slo) ? '➖' : '❌';
+  const statusText = slo.passed ? 'Passed' : isNotMeasured(slo) ? 'Not measured' : 'Breached';
   
   return `
     <div class="slo-card" style="background: ${cardBg}; border-left-color: ${cardBorder}">

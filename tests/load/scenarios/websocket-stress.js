@@ -318,6 +318,9 @@ function buildSocketIoEndpoint(wsBase, vu) {
 }
 
 export function setup() {
+  // k6 writes nothing for a counter that stays untouched. Report a zero, so that
+  // the SLO checks can tell "none happened" from "not measured".
+  for (const counter of [trueErrors, contractFailures, idLifecycleMismatches]) counter.add(0);
   console.log('Starting WebSocket connection stress test');
   console.log('Target: 500+ simultaneous WebSocket connections');
   console.log('Duration: 5+ minute sustained connection period');

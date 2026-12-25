@@ -363,7 +363,7 @@ For issues not covered in this runbook:
 ```
 --status        Show scaling status
 --scale         Execute scaling decisions
---auto          Full auto-scaling cycle
+--auto          Full auto-scaling cycle (needs RINGRIFT_PROVIDER_ACTIONS_ENABLED=true)
 --dry-run       Preview without changes
 --list-groups   List autoscaler groups
 --create-group  Create autoscaler group

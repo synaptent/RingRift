@@ -776,14 +776,32 @@ async def submit_selfplay_job(
     return await backend.submit_job(job)
 
 
+def simulator_options(engine_mode: str) -> str:
+    """Options of run_gpu_selfplay.py for this engine mode.
+
+    Without --use-heuristic the simulator prefers moves near the centre and
+    evaluates nothing. A job gets that only if it asks for random games.
+
+    Raises:
+        ValueError: The simulator would play another player under this name.
+    """
+    if engine_mode in ("heuristic", "heuristic-only"):
+        return "--engine-mode heuristic-only --use-heuristic"
+    if engine_mode in ("random", "random-only"):
+        return "--engine-mode random"
+    raise ValueError(f"GPU self-play has the engine modes 'heuristic' and 'random', not {engine_mode!r}")
+
+
 async def submit_gpu_selfplay_job(
     board_type: str = "square8",
     num_players: int = 2,
     num_games: int = 2000,
     target_node: str | None = None,
     partition: SlurmPartition = SlurmPartition.GPU_SELFPLAY,
+    engine_mode: str = "heuristic",
 ) -> int | None:
     """Submit a GPU-accelerated selfplay job to Slurm."""
+    options = simulator_options(engine_mode)
     backend = get_slurm_backend()
 
     # A folder of this job alone, named so that game_discovery.py finds its games.db
@@ -795,6 +813,7 @@ async def submit_gpu_selfplay_job(
         f"--board-type {board_type} "
         f"--num-players {num_players} "
         f"--num-games {num_games} "
+        f"{options} "
         f"--output-dir {output_dir}"
     )
 

@@ -3090,12 +3090,7 @@ class MasterLoopController:
             except (ImportError, AttributeError) as e:
                 logger.debug(f"[MasterLoop] Bandit unavailable ({e}), using fallback")
                 import random
-                if num_players >= 3:
-                    engine_mode = random.choice(["maxn", "brs", "paranoid", "gumbel-mcts", "heuristic-only"])
-                elif board_type in ("square19", "hexagonal"):
-                    engine_mode = random.choice(["gumbel-mcts", "nnue-guided", "descent-only", "heuristic-only"])
-                else:
-                    engine_mode = random.choice(["gumbel-mcts", "nnue-guided", "descent-only", "policy-only", "brs"])
+                engine_mode = random.choice(["gumbel-mcts", "heuristic-only"])
 
             # For local node, use direct dispatch (faster, no work queue overhead)
             from app.config.env import env

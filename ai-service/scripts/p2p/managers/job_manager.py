@@ -89,6 +89,7 @@ except ImportError:
 # Import mixin for consolidated event handling (Dec 28, 2025)
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 from app.config.cluster_auth import cluster_auth_headers
+from app.config.queue_engine_modes import GUMBEL_MODES, MIXED_MODES, engine_mode_refusal
 from scripts.p2p.selfplay_pauses import pause_key, selfplay_pauses
 
 if TYPE_CHECKING:
@@ -369,30 +370,15 @@ class JobManager(EventSubscriptionMixin):
     """
 
     # Engine modes that require search (use generate_gumbel_selfplay.py)
-    # January 2026: Added missing variants (gumbel-mcts-only, mcts-only, etc.)
-    # that were falling through to CPU-only run_self_play_soak.py
-    SEARCH_ENGINE_MODES = {
-        "maxn", "brs", "mcts", "mcts-only",
-        "gumbel-mcts", "gumbel-mcts-only", "gumbel", "gpu-gumbel",
-        "policy-only", "nn-descent", "descent-only", "nn-minimax",
-        "diverse",  # These resolve to GPU modes
-    }
+    SEARCH_ENGINE_MODES = GUMBEL_MODES
 
     # GPU-required engine modes (require CUDA or MPS) - December 2025
     # These modes use neural network inference and require GPU acceleration
-    GPU_REQUIRED_ENGINE_MODES = {
-        "gumbel-mcts", "mcts", "nnue-guided", "policy-only",
+    GPU_REQUIRED_ENGINE_MODES = GUMBEL_MODES | {
+        "mcts", "nnue-guided", "policy-only",
         "nn-minimax", "nn-descent", "gnn", "hybrid",
         "gmo", "ebmo", "ig-gmo", "cage",
         "multigame-gumbel",  # Feb 2026: batched multi-game Gumbel MCTS
-    }
-
-    # Engine modes that are never started, with the reason
-    REFUSED_ENGINE_MODES = {
-        "multigame-gumbel": (
-            "run_multigame_gumbel_selfplay.py plays on a simplified board, without the line, territory "
-            "and further-capture steps. It may start again once it plays by the full rules"
-        ),
     }
 
     # CPU-compatible engine modes (can run on any node)
@@ -2248,8 +2234,8 @@ class JobManager(EventSubscriptionMixin):
             engine_mode=effective_mode,
         )
 
-        if effective_mode in self.REFUSED_ENGINE_MODES:
-            reason = f"engine mode '{effective_mode}' is refused: {self.REFUSED_ENGINE_MODES[effective_mode]}"
+        reason = engine_mode_refusal(effective_mode)
+        if reason:
             logger.error(f"Not starting selfplay job {job_id}: {reason}")
             self._emit_task_event(
                 "TASK_FAILED", job_id, "selfplay",
@@ -2292,22 +2278,22 @@ class JobManager(EventSubscriptionMixin):
                             )
                         except (ImportError, AttributeError, TypeError):
                             logger.warning(
-                                f"GPU-required mode requested but no GPU available, falling back to maxn for job {job_id}"
+                                f"GPU-required mode requested but no GPU available, falling back to heuristic for job {job_id}"
                             )
-                            effective_mode = "maxn"  # High-quality CPU mode
+                            effective_mode = "heuristic"
                 else:
                     device_type = "CUDA" if has_cuda else "MPS"
                     logger.debug(f"GPU available ({device_type}) for mode '{effective_mode}' job {job_id}")
             except ImportError:
                 logger.warning(
-                    f"PyTorch not available for GPU check, falling back to maxn for job {job_id}"
+                    f"PyTorch not available for GPU check, falling back to heuristic for job {job_id}"
                 )
-                effective_mode = "maxn"  # High-quality CPU mode
+                effective_mode = "heuristic"
 
         # January 2026: Mixed opponent mode uses scripts/selfplay.py with --engine-mode mixed
         # This provides actual diverse opponents (random, heuristic, mcts, minimax, etc.)
         # to break weak-vs-weak training cycles for starved configs
-        if effective_mode in ("mixed", "mixed-opponents"):
+        if effective_mode in MIXED_MODES:
             script_path = self._get_script_path("selfplay.py")
             if not os.path.exists(script_path):
                 logger.warning(f"Selfplay script not found: {script_path}")
@@ -2369,32 +2355,11 @@ class JobManager(EventSubscriptionMixin):
             if model_path is None:
                 cmd.append("--allow-fresh-weights")
         else:
-            # Use run_gpu_selfplay.py for GPU-optimized modes, and store its games in output_dir/games.db
+            # The heuristic modes: run_gpu_selfplay.py, which stores its games in output_dir/games.db
             script_path = self._get_script_path("store_run_gpu_selfplay.py")
             if not os.path.exists(script_path):
                 logger.warning(f"GPU selfplay script not found: {script_path}")
                 return False
-
-            # Map engine modes: run_gpu_selfplay.py supports: random-only, heuristic-only, nnue-guided
-            # For GPU-accelerated modes (gumbel-mcts, mcts, etc.), we use heuristic-only base mode
-            # but enable --use-policy to activate neural network guidance
-            mode_map = {
-                "mixed": "heuristic-only",
-                "gpu": "heuristic-only",
-                "descent-only": "heuristic-only",
-                "heuristic-only": "heuristic-only",
-                "nnue-guided": "nnue-guided",
-                "random-only": "random-only",
-            }
-            gpu_engine_mode = mode_map.get(effective_mode, "heuristic-only")
-
-            # Jan 2026: Modes that require neural network policy guidance
-            # These modes need --use-policy --use-heuristic to enable GPU-accelerated NN inference
-            POLICY_GUIDED_MODES = {
-                "gumbel-mcts", "gumbel", "gpu-gumbel", "mcts", "policy-only", "nn-descent",
-                "nn-minimax", "gnn", "hybrid", "gmo", "ebmo", "ig-gmo", "cage",
-            }
-            use_policy = effective_mode in POLICY_GUIDED_MODES
 
             # Dec 31, 2025: Calculate optimal batch size for GPU utilization
             # Higher batch sizes improve GPU utilization significantly
@@ -2408,15 +2373,12 @@ class JobManager(EventSubscriptionMixin):
                 "--num-players", str(num_players),
                 "--num-games", str(num_games),
                 "--output-dir", str(output_dir),
-                "--engine-mode", gpu_engine_mode,
+                "--engine-mode", "heuristic-only",
+                # Without this option the simulator prefers moves near the centre and evaluates nothing
+                "--use-heuristic",
                 "--seed", str(int(time.time() * 1000) % 2**31),
                 "--batch-size", str(optimal_batch),  # Dec 31, 2025: Pass batch size for GPU utilization
             ]
-
-            # Jan 2026: Enable policy network for GPU-accelerated modes
-            if use_policy:
-                cmd.extend(["--use-policy", "--use-heuristic"])
-                logger.info(f"GPU selfplay job {job_id}: enabling policy network guidance for mode '{effective_mode}'")
 
         # December 29, 2025: Use helper for consistent env setup (includes RINGRIFT_ALLOW_PENDING_GATE)
         env = self._get_subprocess_env()
@@ -3306,17 +3268,20 @@ class JobManager(EventSubscriptionMixin):
     # Training Job Methods
     # =========================================================================
 
-    async def export_training_data(self, job_id: str) -> None:
+    async def export_training_data(self, job_id: str) -> str | None:
         """Export training data from selfplay games.
 
         Converts JSONL game records to training format (HDF5 or NPZ).
 
         Args:
             job_id: Job ID for the improvement loop
+
+        Returns:
+            Why this iteration has no training file, or None if it has one.
         """
         state = self.improvement_loop_state.get(job_id)
         if not state:
-            return
+            return "unknown job"
 
         logger.info(f"Exporting training data for job {job_id}, iteration {state.current_iteration}")
 
@@ -3340,12 +3305,12 @@ class JobManager(EventSubscriptionMixin):
                 "TASK_FAILED", job_id, "export",
                 error=f"disk_space_check_failed: {space_reason}",
             )
-            return
+            return f"no disk space for the export: {space_reason}"
 
         jsonl_files = list(Path(iteration_dir).glob("*.jsonl"))
         if not jsonl_files:
             logger.warning(f"No JSONL files found for export in {iteration_dir}")
-            return
+            return "no games"
 
         cmd = [
             sys.executable,
@@ -3388,8 +3353,12 @@ class JobManager(EventSubscriptionMixin):
             self._unregister_process(export_job_id)
 
             if proc.returncode == 0:
+                if not os.path.exists(output_file):
+                    logger.warning(f"The export of job {job_id} found no usable game in {iteration_dir}")
+                    return "no games"
                 logger.info(f"Exported training data to {output_file}")
                 state.training_data_path = output_file
+                return None
             else:
                 error_msg = stderr.decode()[:500] if stderr else "Unknown error"
                 logger.warning(f"Training data export failed: {error_msg}")
@@ -3416,6 +3385,7 @@ class JobManager(EventSubscriptionMixin):
             logger.warning(f"Training export interrupted: {type(e).__name__}: {e}")
             self._emit_task_event("TASK_FAILED", job_id, "export", error=str(e))
             raise
+        return "the export failed"
 
     async def run_training(self, job_id: str) -> None:
         """Run neural network training on GPU node.

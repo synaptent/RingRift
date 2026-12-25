@@ -287,7 +287,7 @@ class TestValidateSyncDaemonProtocol:
             config = MagicMock()
             node_id = "test-node"
             _running = True
-            _stats = MagicMock()
+            _sync_stats = MagicMock()
             _events_processed = 0
             _errors_count = 0
 
@@ -306,7 +306,7 @@ class TestValidateSyncDaemonProtocol:
         class PartialDaemon:
             config = MagicMock()
             node_id = "test-node"
-            # Missing _running, _stats, etc.
+            # Missing _running, _sync_stats, etc.
 
             async def _sync_all(self):
                 pass
@@ -324,7 +324,7 @@ class TestValidateSyncDaemonProtocol:
             config = MagicMock()
             node_id = "test-node"
             _running = True
-            _stats = MagicMock()
+            _sync_stats = MagicMock()
             _events_processed = 0
             _errors_count = 0
             # Missing _sync_all, _sync_to_peer
@@ -339,7 +339,7 @@ class TestValidateSyncDaemonProtocol:
             config = MagicMock()
             node_id = "test-node"
             _running = True
-            _stats = MagicMock()
+            _sync_stats = MagicMock()
             _events_processed = 0
             _errors_count = 0
             _sync_all = "not_callable"  # Not callable

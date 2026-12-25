@@ -148,7 +148,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '20'
           run-prisma-generate: 'true'
 
       - name: Install k6
@@ -381,7 +380,13 @@ jobs:
             CRITICAL=$(jq -r '.overall.criticalBreaches' "${{ steps.slo-check.outputs.report_file }}")
             HIGH=$(jq -r '.overall.highBreaches' "${{ steps.slo-check.outputs.report_file }}")
 
+            NOT_MEASURED=$(jq -r '.overall.notMeasuredCount' "${{ steps.slo-check.outputs.report_file }}")
+
             echo "- **SLOs Passed:** ${PASSED}/${TOTAL}" >> $GITHUB_STEP_SUMMARY
+            echo "- **Not Measured:** ${NOT_MEASURED}" >> $GITHUB_STEP_SUMMARY
+            if [ "$(jq -r '.overall.gamePlayed' "${{ steps.slo-check.outputs.report_file }}")" = "false" ]; then
+              echo "- **❌ No game data in the results, so this trial measured no play**" >> $GITHUB_STEP_SUMMARY
+            fi
             if [ "$CRITICAL" != "0" ]; then
               echo "- **❌ Critical Breaches:** ${CRITICAL}" >> $GITHUB_STEP_SUMMARY
             fi
@@ -397,7 +402,7 @@ jobs:
             echo "| SLO | Target | Actual | Status | Priority |" >> $GITHUB_STEP_SUMMARY
             echo "|-----|--------|--------|--------|----------|" >> $GITHUB_STEP_SUMMARY
 
-            jq -r '.slos | to_entries[] | "| \(.value.name) | \(.value.target) \(.value.unit) | \(.value.actual) \(.value.unit) | \(if .value.passed then "✅" else "❌" end) | \(.value.priority) |"' "${{ steps.slo-check.outputs.report_file }}" >> $GITHUB_STEP_SUMMARY
+            jq -r '.slos | to_entries[] | "| \(.value.name) | \(.value.target) \(.value.unit) | \(if .value.status == "not_measured" then "not measured" else "\(.value.actual) \(.value.unit)" end) | \({passed: "✅", breached: "❌", not_measured: "➖"}[.value.status]) | \(.value.priority) |"' "${{ steps.slo-check.outputs.report_file }}" >> $GITHUB_STEP_SUMMARY
 
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "</details>" >> $GITHUB_STEP_SUMMARY
@@ -411,7 +416,7 @@ jobs:
       - name: Fail on blocked gate
         if: steps.config.outputs.fail_on_breach == 'true' && steps.slo-check.outputs.gate_status == 'BLOCKED'
         run: |
-          echo "❌ SLO Gate is BLOCKED - critical SLO breaches detected"
+          echo "❌ SLO Gate is BLOCKED - a critical SLO is breached, or the results hold no game data"
           echo "See the SLO report artifact for details"
           exit 1
 
@@ -430,7 +435,7 @@ jobs:
             const body = `
             ## SLO Gate Validation Failed
 
-            The nightly SLO gate validation has detected critical breaches.
+            The nightly SLO gate validation found a critical breach, or no game data in the results.
 
             **Gate Status:** BLOCKED
             **Workflow Run:** [${context.runId}](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})
