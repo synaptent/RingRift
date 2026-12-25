@@ -8,7 +8,6 @@ December 2025: Extracted from train.py to improve modularity.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 from dataclasses import dataclass
@@ -18,7 +17,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
-from app.ai.feature_versions import refuse_feature_version_mix
+from app.ai.feature_versions import refuse_feature_version_mix, set_network_feature_version
 from app.ai.neural_net import (
     HEX8_BOARD_SIZE,
     HEX_BOARD_SIZE,
@@ -230,8 +229,7 @@ def create_model(config: ModelConfig, device: torch.device | None = None) -> nn.
         )
 
     # Set feature version for compatibility checking
-    with contextlib.suppress(Exception):
-        model.feature_version = config.feature_version
+    set_network_feature_version(model, config.feature_version)
 
     # Move to device if specified
     if device is not None:

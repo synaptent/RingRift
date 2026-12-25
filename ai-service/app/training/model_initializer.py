@@ -20,7 +20,6 @@ Usage:
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 from dataclasses import dataclass, field
@@ -31,6 +30,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from app.ai.feature_versions import set_network_feature_version
 from app.utils.numpy_utils import safe_load_npz
 from app.utils.torch_utils import safe_load_checkpoint
 
@@ -186,8 +186,7 @@ class ModelInitializer:
         feature_version = self.config.feature_version
         if metadata and metadata.feature_version:
             feature_version = metadata.feature_version
-        with contextlib.suppress(Exception):
-            model.feature_version = feature_version
+        set_network_feature_version(model, feature_version)
 
         # Move to device
         model.to(self.device)

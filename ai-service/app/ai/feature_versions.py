@@ -22,6 +22,7 @@ import numpy as np
 
 CORRECTED_THREAT_VERSION = 4
 LATEST_FEATURE_VERSION = 4
+VERSION_IN_WEIGHTS = "feature_version_of_inputs"
 
 
 def uses_corrected_threat(version: Any) -> bool:
@@ -45,17 +46,72 @@ def refuse_feature_version_mix(first: int | None, second: int | None, what: str)
         )
 
 
-def version_record(network: Any) -> dict[str, int]:
-    """What a checkpoint without ``_versioning_metadata`` records: version 4 or later, else nothing."""
-    version = getattr(getattr(network, "module", network), "feature_version", None)
-    return {"feature_version": int(version)} if uses_corrected_threat(version) else {}
+def set_network_feature_version(network: Any, version: Any) -> None:
+    """Give a network its feature version. From version 4 on it also becomes part of the weights.
+
+    So it stays with every copy of the weights, in files and in memory. A strict load into
+    a network of another version fails. Networks before version 4 keep their weights as they are.
+    """
+    import torch
+
+    network.feature_version = version
+    network = getattr(network, "_orig_mod", network)  # torch.compile
+    network = getattr(network, "module", network)  # Several graphics cards
+    if uses_corrected_threat(version):
+        weight = next(network.parameters(), None)
+        # Not a whole-number type: averaging networks would cut 3.9999 down to 3
+        value = torch.tensor(float(version), device=None if weight is None else weight.device)
+        network.register_buffer(VERSION_IN_WEIGHTS, value)
+    elif VERSION_IN_WEIGHTS in getattr(network, "_buffers", ()):
+        del network._buffers[VERSION_IN_WEIGHTS]
+
+
+def weights_feature_version(weights: Any) -> int | None:
+    """The version inside a network's weights, or None before version 4."""
+    if not isinstance(weights, dict):
+        return None
+    for name, value in weights.items():
+        if isinstance(name, str) and name.rpartition(".")[2] == VERSION_IN_WEIGHTS:
+            number = round(float(value))
+            if not uses_corrected_threat(number) or abs(float(value) - number) > 0.01:
+                raise ValueError(f"The feature version in the weights is unusable: {float(value)}")
+            return number
+    return None
+
+
+def load_network_weights(network: Any, weights: Any, **options: Any) -> Any:
+    """``network.load_state_dict`` for programs that play or rate a network: it takes over the version."""
+    follow_weights_feature_version(network, weights)
+    return network.load_state_dict(weights, **options)
+
+
+def follow_weights_feature_version(network: Any, weights: Any) -> None:
+    version = weights_feature_version(weights)
+    if version is not None:
+        set_network_feature_version(network, version)
+
+
+def refuse_weights_of_other_version(network: Any, weights: Any) -> None:
+    """For programs that load only the matching weights: they would leave the version out."""
+    refuse_feature_version_mix(
+        weights_feature_version(network.state_dict()), weights_feature_version(weights), "Network and weights")
+
+
+def refuse_mixed_weights(networks: list[Any]) -> None:
+    """For programs that average networks."""
+    for weights in networks[1:]:
+        refuse_feature_version_mix(
+            weights_feature_version(networks[0]), weights_feature_version(weights), "Averaged networks")
 
 
 def network_feature_version(checkpoint: Any, config: Any) -> int | None:
-    """The version in a checkpoint's metadata ``config``, else the one from ``version_record``, else None."""
-    version = config.get("feature_version") if isinstance(config, dict) else None
-    recorded = checkpoint.get("feature_version") if isinstance(checkpoint, dict) else None
-    return int(recorded) if version is None and uses_corrected_threat(recorded) else version
+    """The version in a checkpoint's weights, else the one in its metadata ``config``, else None."""
+    if isinstance(checkpoint, dict):
+        weights = checkpoint.get("model_state_dict") or checkpoint.get("state_dict") or checkpoint
+        version = weights_feature_version(weights)
+        if version is not None:
+            return version
+    return config.get("feature_version") if isinstance(config, dict) else None
 
 
 class UnusableFeatureVersion(ValueError):

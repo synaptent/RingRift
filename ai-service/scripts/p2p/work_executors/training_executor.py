@@ -634,6 +634,10 @@ def _partial_architecture_transfer(
             num_players=num_players,
         )
 
+        from app.ai.feature_versions import follow_weights_feature_version
+
+        follow_weights_feature_version(target_model, source_state)
+
         # Get target state dict to compare shapes
         target_state = target_model.state_dict()
 

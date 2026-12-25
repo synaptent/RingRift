@@ -85,7 +85,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
-from app.ai.feature_versions import version_record
+from app.ai.feature_versions import refuse_weights_of_other_version
 from app.training.model_versioning import (
     ArchitectureMismatchError,
     LegacyCheckpointError,
@@ -284,7 +284,6 @@ def save_checkpoint(
             'optimizer_state_dict': optimizer.state_dict(),
             'loss': loss,
             RNG_STATE_KEY: capture_rng_state(),
-            **version_record(model),
         }
         if scheduler is not None:
             checkpoint['scheduler_state_dict'] = scheduler.state_dict()
@@ -443,7 +442,6 @@ class AsyncCheckpointer:
             early_stopping_state,
             use_versioning,
             rng_state,
-            version_record(model),
         )
         self._pending.append((path, future))
         logger.debug(f"Queued async checkpoint save: {path}")
@@ -459,7 +457,6 @@ class AsyncCheckpointer:
         early_stopping_state: dict | None,
         use_versioning: bool,
         rng_state: dict[str, Any] | None = None,
-        feature_version: dict[str, int] | None = None,
     ) -> None:
         """Background worker that performs the actual save."""
         dir_path = os.path.dirname(path) if os.path.dirname(path) else '.'
@@ -471,7 +468,6 @@ class AsyncCheckpointer:
             'model_state_dict': model_state,
             'optimizer_state_dict': optimizer_state,
             'loss': loss,
-            **(feature_version or {}),
         }
         if rng_state is not None:
             checkpoint[RNG_STATE_KEY] = rng_state
@@ -815,6 +811,7 @@ def load_weights_only(
     else:
         raise ValueError(f"Cannot find model weights in checkpoint: {path}")
 
+    refuse_weights_of_other_version(model, state_dict)
     # Load with strict=False to allow partial loading
     result = model.load_state_dict(state_dict, strict=strict)
 

@@ -15,26 +15,42 @@ import torch
 import app.ai._neural_net_legacy as legacy_nn
 import app.ai.neural_net.hex_architectures as hex_architectures
 import scripts.minimal_alphazero_loop as loop
-from app.ai.feature_versions import refuse_feature_version_mix, refuse_mixed_files
-from app.ai.neural_net import NeuralNetAI, RingRiftCNN_v2
+from app.ai.feature_versions import (
+    VERSION_IN_WEIGHTS,
+    refuse_feature_version_mix,
+    refuse_mixed_files,
+    set_network_feature_version,
+    weights_feature_version,
+)
+from app.ai.neural_net import NeuralNetAI, RingRiftCNN_v2, RingRiftCNN_v4, v5_heavy
 from app.ai.unified_loader import UnifiedModelLoader
 from app.models import AIConfig, BoardType
-from app.training import checkpointing, generate_data
-from app.training.checkpointing import AsyncCheckpointer, save_checkpoint
+from app.training import checkpointing, generate_data, model_factory, train_model_init
+from app.training.checkpointing import AsyncCheckpointer, load_weights_only, save_checkpoint
 from app.training.config import TrainConfig
 from app.training.data_loader import StreamingDataLoader, merge_data_files
 from app.training.encoder_registry import get_encoder_for_model
+from app.training.enhancements.checkpoint_averaging import CheckpointAverager, average_checkpoints
 from app.training.export_cache import merge_npz_files
+from app.training.game_gauntlet import create_neural_ai
 from app.training.initial_state import create_initial_state
 from app.training.model_factory import _refuse_weights_of_other_version
-from app.training.model_versioning import save_model_checkpoint
+from app.training.model_initializer import ModelConfig, ModelInitializer
+from app.training.model_versioning import ModelVersionManager, save_model_checkpoint
 from app.training.npz_combiner import NPZCombinerConfig, combine_npz_files
+from app.training.player_count_transfer import transfer_model_players
 from app.training.reanalysis import ReanalysisEngine
+from app.training.train_checkpointing import load_checkpoint as load_training_checkpoint
 from app.training.train_cnn_policy import PolicyDataset
 from app.training.train_gnn_policy import GraphPolicyDataset
 from app.training.train_hybrid import HybridPolicyDataset
+from app.training.train_model_factory import create_training_model
+from app.training.train_model_init import load_initial_weights
+from scripts.ensemble_models import average_weights
 from scripts.generate_blended_selfplay import merge_npz_files as merge_blended
 from scripts.merge_training_datasets import merge_datasets
+from scripts.migrate_checkpoints import migrate_checkpoint
+from scripts.p2p.work_executors.training_executor import _partial_architecture_transfer
 
 MIX = "can't be mixed"
 
@@ -121,7 +137,8 @@ def test_programs_that_lose_the_version_refuse_version_4(tmp_path, program):
 def checkpoint(folder, version):
     path = folder / f"network_{version}.pth"
     config = {} if version is None else {"feature_version": version}
-    torch.save({"model_state_dict": {}, "_versioning_metadata": {"config": config}}, path)
+    weights = {VERSION_IN_WEIGHTS: torch.tensor(4.0)} if version == 4 else {}
+    torch.save({"model_state_dict": weights, "_versioning_metadata": {"config": config}}, path)
     return path
 
 
@@ -135,18 +152,9 @@ def test_training_refuses_start_weights_of_the_other_kind(tmp_path, training, we
         _refuse_weights_of_other_version(path, training)
 
 
-class FakeNetwork:
+class FakeNetwork(torch.nn.Module):
     def __init__(self, **_):
-        pass
-
-    def to(self, _device):
-        return self
-
-    def load_state_dict(self, _state, strict):
-        assert strict
-
-    def eval(self):
-        return self
+        super().__init__()
 
 
 @pytest.mark.parametrize("architecture", ["v3", "v4"])
@@ -162,16 +170,34 @@ def test_hex_networks_get_the_inputs_they_learned(monkeypatch, tmp_path, archite
     ai._extract_features(create_initial_state(BoardType.HEX8, num_players=3))
 
 
-@pytest.fixture(scope="module")
-def square_networks(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("networks")
+def small_network(version=None):
     network = RingRiftCNN_v2(
         board_size=8, in_channels=14, global_features=20, history_length=3, num_players=3,
         num_res_blocks=1, num_filters=8)
+    if version is not None:
+        set_network_feature_version(network, version)
+    return network
+
+
+@pytest.mark.parametrize("trained, used", [(None, 2), (2, 2), (4, 4)])
+def test_v5_heavy_networks_get_the_inputs_they_learned(monkeypatch, tmp_path, trained, used):
+    network = FakeNetwork()
+    network.conv1 = SimpleNamespace(weight=np.zeros((1, 40, 1, 1)), in_channels=40)
+    monkeypatch.setattr(v5_heavy, "create_v5_heavy_model", lambda **_kwargs: network)
+    ai = NeuralNetAI(1, AIConfig(difficulty=5))
+    ai.config = SimpleNamespace(nn_model_id=str(checkpoint(tmp_path, trained)), allow_fresh_weights=False)
+    ai._base_dir, ai.device = str(tmp_path), "cpu"
+    ai._init_v5_heavy_model(BoardType.HEX8, 3)
+    assert (ai.feature_version, ai.inputs_feature_version) == (used, used)
+
+
+@pytest.fixture(scope="module")
+def square_networks(tmp_path_factory):
+    folder, network = tmp_path_factory.mktemp("networks"), small_network()
     paths = {}
     for version in (None, 2, 4):
         if version is not None:
-            network.feature_version = version  # As training does; saving records it
+            set_network_feature_version(network, version)  # As training does; saving records it
         paths[version] = folder / f"network_{version}.pth"
         save_model_checkpoint(network, str(paths[version]))
     return paths
@@ -180,13 +206,10 @@ def square_networks(tmp_path_factory):
 @pytest.fixture(scope="module")
 def epoch_networks(tmp_path_factory):
     """Networks saved the way training saves each epoch: in the background, without the full record."""
-    folder, saver = tmp_path_factory.mktemp("epochs"), AsyncCheckpointer()
-    network = RingRiftCNN_v2(
-        board_size=8, in_channels=14, global_features=20, history_length=3, num_players=3,
-        num_res_blocks=1, num_filters=8)
+    folder, saver, network = tmp_path_factory.mktemp("epochs"), AsyncCheckpointer(), small_network()
     paths = {}
     for version in (2, 4):
-        network.feature_version = version
+        set_network_feature_version(network, version)
         paths[version] = folder / f"epoch_{version}.pth"
         saver.save_async(network, torch.optim.SGD(network.parameters(), lr=0.1), 1, 0.5, str(paths[version]))
     saver.shutdown()
@@ -197,16 +220,18 @@ def epoch_networks(tmp_path_factory):
 def test_saving_without_the_full_record_keeps_version_4(monkeypatch, tmp_path, version):
     monkeypatch.setattr(checkpointing, "check_disk_space", lambda **_kwargs: True)  # Not what is tested here
     network = torch.nn.Linear(2, 2)
-    network.feature_version = version
+    set_network_feature_version(network, version)
     path = tmp_path / "network.pth"
     save_checkpoint(
         network, torch.optim.SGD(network.parameters(), lr=0.1), 1, 0.5, str(path), use_versioning=False)
-    assert torch.load(path, weights_only=False).get("feature_version") == (4 if version == 4 else None)
+    saved = torch.load(path, weights_only=False)["model_state_dict"]
+    assert weights_feature_version(saved) == (4 if version == 4 else None)
 
 
 def test_networks_saved_each_epoch_record_version_4(monkeypatch, epoch_networks):
     monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
-    assert "feature_version" not in torch.load(epoch_networks[2], weights_only=False)  # As before
+    older = torch.load(epoch_networks[2], weights_only=False)["model_state_dict"]
+    assert set(older) == set(small_network().state_dict())  # As before
     _refuse_weights_of_other_version(str(epoch_networks[4]), 4)  # Training can go on from it
     with pytest.raises(ValueError, match=MIX):
         _refuse_weights_of_other_version(str(epoch_networks[4]), 2)
@@ -216,6 +241,144 @@ def test_networks_saved_each_epoch_record_version_4(monkeypatch, epoch_networks)
     ai = load(epoch_networks[4])
     ai._ensure_model_initialized(BoardType.SQUARE8, 3)
     assert ai.inputs_feature_version == 4
+
+
+def test_a_program_that_does_not_know_the_version_cannot_load_the_weights():
+    with pytest.raises(RuntimeError, match=VERSION_IN_WEIGHTS):
+        small_network(2).load_state_dict(small_network(4).state_dict())
+    with pytest.raises(RuntimeError, match=VERSION_IN_WEIGHTS):
+        small_network(4).load_state_dict(small_network(2).state_dict())
+    network = small_network(4)
+    set_network_feature_version(network, 3)
+    small_network().load_state_dict(network.state_dict())
+
+
+@pytest.mark.parametrize("version, used", [(None, 1), (2, 1), (4, 4)])  # Before version 4: 1, as before
+@pytest.mark.parametrize("form", [
+    lambda network: network,
+    lambda network: {"state_dict": network.state_dict()},
+    lambda network: {"model_state_dict": network.state_dict()},
+    lambda network: {f"module.{name}": value for name, value in network.state_dict().items()},
+], ids=["network", "state_dict", "model_state_dict", "several cards"])
+def test_a_network_handed_over_in_memory_keeps_version_4(monkeypatch, form, version, used):
+    """Training rates its network this way while it runs."""
+    monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
+    player = create_neural_ai(1, BoardType.SQUARE8, model_getter=lambda: form(small_network(version)), num_players=3)
+    player.neural_net._ensure_model_initialized(BoardType.SQUARE8, 3)
+    assert player.neural_net.inputs_feature_version == used
+    player.neural_net._extract_features(create_initial_state(BoardType.SQUARE8, num_players=3))
+
+
+def test_a_network_in_memory_is_refused_if_another_version_is_asked_for(monkeypatch):
+    monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
+    config = AIConfig(difficulty=5, nn_state_dict=small_network(4).state_dict(), feature_version=2)
+    with pytest.raises(ValueError, match=MIX):
+        NeuralNetAI(1, config, board_type=BoardType.SQUARE8)._ensure_model_initialized(BoardType.SQUARE8, 3)
+
+
+@pytest.mark.parametrize("load_weights", [
+    lambda path, network: load_weights_only(path, network),
+    lambda path, network: load_initial_weights(network, path),
+    lambda path, network: load_training_checkpoint(path, network, strict=False),
+], ids=["weights only", "initial weights", "training checkpoint"])
+@pytest.mark.parametrize("saved, loading, refused", [(4, 2, True), (2, 4, True), (4, 4, False), (2, 2, False)])
+def test_loading_only_the_matching_weights_refuses_a_mix(epoch_networks, load_weights, saved, loading, refused):
+    network = small_network(loading)
+    if refused:
+        with pytest.raises(ValueError, match=MIX):
+            load_weights(str(epoch_networks[saved]), network)
+    else:
+        load_weights(str(epoch_networks[saved]), network)
+
+
+def averager(paths):
+    averaged = CheckpointAverager(num_checkpoints=len(paths))
+    for path in paths:
+        averaged.add_checkpoint(torch.load(path, weights_only=False)["model_state_dict"])
+    return averaged.get_averaged_state_dict()
+
+
+@pytest.mark.parametrize("average", [averager, average_checkpoints, average_weights])
+def test_averaging_keeps_version_4_and_refuses_a_mix(epoch_networks, average):
+    old, new = str(epoch_networks[2]), str(epoch_networks[4])
+    assert weights_feature_version(average([new] * 3)) == 4
+    assert weights_feature_version(average([old] * 2)) is None
+    many = average_weights([new] * 12)  # Gives 3.9999995
+    network = small_network(4)
+    network.load_state_dict(many)
+    assert weights_feature_version(network.state_dict()) == 4
+    for mix in ([old, new], [new, old]):
+        with pytest.raises(ValueError, match=MIX):
+            average(mix)
+
+
+@pytest.mark.parametrize("version", [2, 4])
+def test_programs_that_rewrite_a_network_keep_version_4(monkeypatch, tmp_path, epoch_networks, version):
+    source = tmp_path / "source.pth"
+    source.write_bytes(epoch_networks[version].read_bytes())
+    transfer_model_players(str(source), str(tmp_path / "players.pth"), "square8", 4, source_players=3)
+    monkeypatch.setattr("app.ai.neural_net.model_factory.create_model_for_board", lambda **_kwargs: small_network())
+    architecture = _partial_architecture_transfer(source, "v2", "square8_3p", "square8", 3)
+    migrated = migrate_checkpoint(
+        source, tmp_path / "migrated.pth", "RingRiftCNN_v2", None, ModelVersionManager())
+    assert migrated.success, migrated
+    for path in (tmp_path / "players.pth", architecture, tmp_path / "migrated.pth"):
+        contract = legacy_nn._inspect_runtime_checkpoint_contract(path)
+        assert contract.get("feature_version") == (4 if version == 4 else None), path
+
+
+@pytest.mark.parametrize("version", [2, 4])
+def test_a_verified_transfer_to_more_players_keeps_version_4(tmp_path, version):
+    network = RingRiftCNN_v4(
+        board_size=8, in_channels=14, global_features=20, history_length=3, num_players=3,
+        num_res_blocks=1, num_filters=32)
+    set_network_feature_version(network, version)
+    save_model_checkpoint(network, str(tmp_path / "source.pth"))
+    transfer_model_players(str(tmp_path / "source.pth"), str(tmp_path / "players.pth"), "square8", 4, source_players=3)
+    contract = legacy_nn._inspect_runtime_checkpoint_contract(tmp_path / "players.pth")
+    assert contract == {**contract, "num_players": 4, "feature_version": version}
+
+
+SIZE = {"num_res_blocks": 1, "num_filters": 8, "num_players": 3, "multi_player": True}
+CREATORS = {
+    "training": lambda version: create_training_model(
+        config=TrainConfig(history_length=3), model_version="v2", model_type="cnn", board_size=8, policy_size=7000,
+        num_players=3, encoding_channels=14, hex_radius=0, hex_num_players=3, use_hex_model=False, use_hex_v3=False,
+        use_hex_v4=False, use_hex_v5=False, use_hex_v5_large=False, detected_num_heuristics=None, effective_blocks=1,
+        effective_filters=8, multi_player=True, dropout=0.0, config_feature_version=version,
+        RingRiftCNN_v2=RingRiftCNN_v2),
+    "model factory": lambda version: model_factory.create_model(model_factory.ModelConfig(
+        board_type=BoardType.SQUARE8, board_size=8, in_channels=14, policy_size=7000, feature_version=version, **SIZE)),
+    "initializer": lambda version: ModelInitializer(
+        ModelConfig(BoardType.SQUARE8, feature_version=version, **SIZE), torch.device("cpu")).create_model().model,
+    "train_model_init": lambda version: train_model_init.create_model(train_model_init.ModelInitConfig(
+        board_size=8, policy_size=7000, model_version="v2", model_type="cnn", dropout=0.0, history_length=3,
+        board_type="square8", feature_version=version, **SIZE)).model,
+    "player": lambda version: fresh_player_network(version),
+}
+
+
+def fresh_player_network(version):
+    legacy_nn.clear_model_cache()
+    config = AIConfig(difficulty=5, allow_fresh_weights=True, nn_model_id="no such network", feature_version=version)
+    ai = NeuralNetAI(1, config, board_type=BoardType.SQUARE8)
+    ai._ensure_model_initialized(BoardType.SQUARE8, 3)
+    return ai.model
+
+
+@pytest.mark.parametrize("creator", CREATORS)
+@pytest.mark.parametrize("version", [2, 4])
+def test_new_networks_carry_version_4_in_their_weights(monkeypatch, creator, version):
+    monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
+    network = CREATORS[creator](version)
+    assert network.feature_version == version
+    assert weights_feature_version(network.state_dict()) == (4 if version == 4 else None)
+
+
+@pytest.mark.parametrize("value", [2.0, 4.5, float("nan")])
+def test_an_unusable_version_in_the_weights_is_refused(value):
+    with pytest.raises(ValueError):
+        weights_feature_version({VERSION_IN_WEIGHTS: torch.tensor(value)})
 
 
 def load(path, **config):
@@ -316,7 +479,7 @@ def test_encoders_chosen_from_a_loaded_network(trained, used):
 
     network = RingRiftCNN_v2(board_size=8, in_channels=14, history_length=3, num_res_blocks=1, num_filters=8)
     if trained:
-        network.feature_version = trained
+        set_network_feature_version(network, trained)
     assert architecture_registry.get_encoder_for_model(network).feature_version == used
 
 

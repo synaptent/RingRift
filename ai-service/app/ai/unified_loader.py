@@ -31,7 +31,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from app.ai.feature_versions import network_feature_version
+from app.ai.feature_versions import follow_weights_feature_version, network_feature_version
 from app.models import BoardType
 
 logger = logging.getLogger(__name__)
@@ -826,6 +826,7 @@ class UnifiedModelLoader:
             )
 
         # Load weights
+        follow_weights_feature_version(model, state_dict)
         try:
             incompatible = model.load_state_dict(state_dict, strict=strict)
         except RuntimeError as e:

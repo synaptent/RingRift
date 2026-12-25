@@ -80,9 +80,12 @@ from app.ai.base import BaseAI
 from app.ai.inference_evidence import record_cnn_forward
 from app.ai.serving_checkpoint import checkpoint_digest
 from app.ai.feature_versions import (
+    load_network_weights,
     network_feature_version,
     refuse_feature_version_mix,
+    set_network_feature_version,
     uses_corrected_threat,
+    weights_feature_version,
 )
 from app.ai.game_state_utils import (
     infer_num_players,
@@ -217,8 +220,8 @@ def _inspect_runtime_checkpoint_contract(model_path: str | os.PathLike[str]) -> 
                 pass
 
     recorded = network_feature_version(checkpoint, config)
-    if recorded is not None:
-        contract.setdefault("feature_version", int(recorded))
+    if uses_corrected_threat(recorded):
+        contract["feature_version"] = recorded  # Also from the weights, which stay right when metadata is lost
 
     state_dict_obj = (
         checkpoint.get("model_state_dict")
@@ -4433,8 +4436,7 @@ class NeuralNetAI(BaseAI):
             self.model._ringrift_history_length = int(self.history_length)
         with contextlib.suppress(Exception):
             self.model._ringrift_feature_version = int(self.feature_version)
-        with contextlib.suppress(Exception):
-            self.model.feature_version = int(self.feature_version)
+        set_network_feature_version(self.model, int(self.feature_version))
 
         # Initialize hex encoder for hex boards
         # Select encoder version based on model architecture:
@@ -4682,7 +4684,7 @@ class NeuralNetAI(BaseAI):
             # Load weights — strict only. Non-strict loading silently accepts
             # wrong architectures, leaving random-initialized layers. (Mar 30, 2026)
             try:
-                self.model.load_state_dict(state_dict, strict=True)
+                load_network_weights(self.model, state_dict, strict=True)
                 self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
                 self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V5-Heavy weights from %s", model_path)
@@ -4884,7 +4886,7 @@ class NeuralNetAI(BaseAI):
         if state_dict is not None:
             # Load weights — strict only (Mar 30, 2026)
             try:
-                self.model.load_state_dict(state_dict, strict=True)
+                load_network_weights(self.model, state_dict, strict=True)
                 self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
                 self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V3 weights from %s", model_path)
@@ -5028,7 +5030,7 @@ class NeuralNetAI(BaseAI):
 
             # Load weights — strict only (Mar 30, 2026)
             try:
-                self.model.load_state_dict(state_dict, strict=True)
+                load_network_weights(self.model, state_dict, strict=True)
                 self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
                 self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V4 weights from %s", model_path)
@@ -5302,7 +5304,14 @@ class NeuralNetAI(BaseAI):
         self.model.to(self.device)
 
         # Load the state_dict
-        self.model.load_state_dict(state_dict)
+        version = weights_feature_version(state_dict)
+        asked = getattr(self.config, "feature_version", None)
+        if asked is not None:
+            refuse_feature_version_mix(asked, version, "Network in memory")
+        if version is not None:
+            self.feature_version = version
+        self._network_feature_version = version
+        load_network_weights(self.model, state_dict)
         self.model.eval()
 
         self._initialized_board_type = board_type
@@ -5620,7 +5629,7 @@ class NeuralNetAI(BaseAI):
                         )
                         raise RuntimeError(msg)
 
-                self.model.load_state_dict(state_dict)
+                load_network_weights(self.model, state_dict)
                 self._restore_value_head_marker(metadata)
                 # Mar 2026: Re-apply device after load_state_dict — PyTorch MPS
                 # doesn't reliably preserve device placement during load, causing
@@ -5643,7 +5652,7 @@ class NeuralNetAI(BaseAI):
                     verify_checksum=False,
                     device=self.device,
                 )
-                self.model.load_state_dict(state_dict)
+                load_network_weights(self.model, state_dict)
                 self.model.to(self.device)
                 self.model.eval()
                 return
@@ -5695,7 +5704,7 @@ class NeuralNetAI(BaseAI):
                         )
                         if isinstance(state_dict, dict):
                             state_dict = _strip_module_prefix(state_dict)
-                        self.model.load_state_dict(state_dict)
+                        load_network_weights(self.model, state_dict)
                         self._restore_value_head_marker(metadata)
                         self.model.to(self.device)
                         self.model.eval()
@@ -5766,7 +5775,7 @@ class NeuralNetAI(BaseAI):
             if isinstance(state_dict, dict):
                 state_dict = _strip_module_prefix(state_dict)
 
-            self.model.load_state_dict(state_dict)
+            load_network_weights(self.model, state_dict)
             self.model.to(self.device)
             self.model.eval()
             logger.info(f"Loaded legacy model from {model_path}")

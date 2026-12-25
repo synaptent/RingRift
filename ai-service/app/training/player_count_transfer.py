@@ -43,6 +43,8 @@ from typing import Any
 
 import torch
 
+from app.ai.feature_versions import load_network_weights
+
 logger = logging.getLogger(__name__)
 
 
@@ -198,7 +200,7 @@ def _strict_verify_target_model(
             num_players=target_players,
         )
 
-    model.load_state_dict(verify_sd, strict=True)
+    load_network_weights(model, verify_sd, strict=True)
     logger.info(
         "Strict target-model verification passed: %s %sp",
         type(model).__name__,
