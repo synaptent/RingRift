@@ -246,10 +246,15 @@ class GenerationResult:
     eval_games_played: int = 0
 
 
-class CurriculumTrainer:
-    """Runs iterative curriculum training with self-play and promotion.
+class CurriculumNotReadyError(RuntimeError):
+    """The curriculum lacks a step without which it can't judge a model."""
 
-    Each generation:
+
+class CurriculumTrainer:
+    """Meant to run iterative curriculum training with self-play and promotion.
+
+    run() refuses to start until training and evaluation are written: see
+    check_ready(). Each generation is meant to:
     1. Generate self-play games with current model
     2. Train on accumulated data
     3. Evaluate against previous generation
@@ -272,12 +277,27 @@ class CurriculumTrainer:
         self.config = config
         self.base_model = base_model
         self.run_dir = Path(config.output_dir) / f"run_{int(time.time())}"
-        self.run_dir.mkdir(parents=True, exist_ok=True)
         self.current_model: str | None = base_model
         self.generation_data: list[Path] = []
 
+    def check_ready(self) -> None:
+        """Refuse a run that would promote models without having trained or tested them.
+
+        Remove this together with the NotImplementedErrors below, once both steps are real.
+        """
+        raise CurriculumNotReadyError(
+            "The curriculum can't run yet. Two steps are missing: real training on the generated games, "
+            "and a real win rate from games against the previous model. "
+            "Nothing was started and no model was promoted."
+        )
+
     def run(self) -> list[GenerationResult]:
-        """Run full curriculum training loop."""
+        """Run full curriculum training loop.
+
+        Raises:
+            CurriculumNotReadyError: Always, for now. No game was made and no folder written.
+        """
+        self.check_ready()
         results = []
 
         for gen in range(self.config.generations):
@@ -323,7 +343,7 @@ class CurriculumTrainer:
     def _generate_selfplay(self, generation: int) -> Path:
         """Generate self-play games for this generation."""
         gen_dir = self.run_dir / f"gen_{generation}"
-        gen_dir.mkdir(exist_ok=True)
+        gen_dir.mkdir(parents=True, exist_ok=True)
         games_path = gen_dir / "games.db"
 
         # Use subprocess to run selfplay generation
@@ -349,26 +369,11 @@ class CurriculumTrainer:
 
     def _train_generation(self, generation: int) -> float:
         """Train model on accumulated data."""
-        gen_dir = self.run_dir / f"gen_{generation}"
-
-        # Combine data from recent generations
-        # For now, return placeholder loss
-        logger.info(f"[Curriculum] Training for {self.config.training_epochs} epochs")
-
-        # Placeholder - actual training would use train.py
-        return 0.1 + 0.01 * generation  # Simulated decreasing loss
+        raise NotImplementedError("The curriculum doesn't train yet: train.py would have to run on generation_data")
 
     def _evaluate_generation(self, generation: int) -> float:
         """Evaluate current model against previous generation."""
-        if generation == 0 or self.current_model is None:
-            # First generation or no previous model - use baseline
-            return 0.55
-
-        logger.info(f"[Curriculum] Evaluating with {self.config.eval_games} games")
-
-        # Placeholder - actual evaluation would run tournament
-        import random
-        return 0.45 + random.random() * 0.2  # Simulated win rate 45-65%
+        raise NotImplementedError("The curriculum doesn't play evaluation games yet, so it has no win rate")
 
     def _promote_model(self, generation: int) -> None:
         """Promote the current generation's model."""
