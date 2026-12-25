@@ -15,12 +15,14 @@ Usage:
         --num-games 1000 \\
         --board square8 \\
         --num-players 2 \\
+        --use-heuristic \\
         --output-dir data/selfplay/gpu_square8_2p
 
     # With specific heuristic weights
     python scripts/run_gpu_selfplay.py \\
         --num-games 500 \\
         --board square8 \\
+        --use-heuristic \\
         --weights-file config/trained_heuristic_profiles.json \\
         --profile heuristic_v1_2p \\
         --output-dir data/selfplay/trained_2p
@@ -77,7 +79,7 @@ from app.ai.gpu_parallel_games import (
     ParallelGameRunner,
     benchmark_parallel_games,
 )
-from app.ai.nnue import BatchNNUEEvaluator
+from app.ai.nnue import BatchNNUEEvaluator, get_nnue_model_path
 
 # Import coordination helpers for task limits and duration tracking
 from app.coordination.helpers import (
@@ -603,6 +605,29 @@ def load_weights_from_profile(
 # =============================================================================
 
 
+class MissingPlayerError(RuntimeError):
+    """The player that the engine mode promises is missing, so no game is played."""
+
+
+def _check_player(engine_mode: str, use_heuristic: bool, use_policy: bool) -> None:
+    """Refuse every mode but random-only if its moves would be nearly random.
+
+    Whatever the mode is called, the simulator evaluates a move only with one of these two
+    options. Otherwise it prefers moves near the centre and leaves the rest to chance.
+    """
+    if engine_mode in ("policy-only", "policy_only"):
+        missing = None if use_policy else "--use-policy"
+    elif engine_mode in ("random", "random-only") or use_heuristic or use_policy:
+        missing = None
+    else:
+        missing = "--use-heuristic"
+    if missing:
+        raise MissingPlayerError(
+            f"Not started: --engine-mode {engine_mode} needs {missing}, or its moves would be "
+            "nearly random. For random games, ask for --engine-mode random."
+        )
+
+
 class GPUSelfPlayGenerator:
     """Generate self-play games using GPU parallel simulation.
 
@@ -650,6 +675,7 @@ class GPUSelfPlayGenerator:
         temperature_schedule: TemperatureSchedule | None = None,
         seed: int | None = None,
     ):
+        _check_player(engine_mode, use_heuristic_selection, use_policy)
         if temperature_schedule is not None:
             if temperature_mix:
                 raise ValueError("Give a temperature schedule or a temperature mix, not both")
@@ -685,15 +711,15 @@ class GPUSelfPlayGenerator:
         self._temp_cycle_idx = 0  # Current position in temperature cycle
         # For random-only mode, use None weights (uniform random)
         # For heuristic-only mode, use provided weights or defaults
-        # For nnue-guided mode, use heuristic + NNUE evaluation
+        # The nnue-guided mode plays with these weights too, see below
         if engine_mode == "random-only":
             self.weights = None  # Triggers uniform random selection
         else:
             self.weights = weights or DEFAULT_WEIGHTS.copy()
 
         # Initialize NNUE evaluator for nnue-guided mode
-        # NOTE: Full NNUE-guided move selection is WIP. Currently uses heuristic
-        # with NNUE as a secondary scoring signal. Future work:
+        # NOTE: The network is loaded, but nothing asks it yet: the heuristic weights choose
+        # the moves. Future work:
         # - Evaluate candidate moves with NNUE before selection
         # - Use NNUE scores with softmax for move sampling
         # - See BatchNNUEEvaluator in app/ai/nnue.py for batch evaluation API
@@ -711,11 +737,12 @@ class GPUSelfPlayGenerator:
                 num_players=num_players,
                 device=self.device,
             )
-            if self.nnue_evaluator.available:
-                logger.info(f"NNUE-guided mode: NNUE evaluator loaded for {bt.value}")
-                logger.info("  Note: Currently using heuristic + NNUE logging. Full NNUE-guided WIP.")
-            else:
-                logger.warning("NNUE-guided mode: NNUE model not available, using heuristic only")
+            if not self.nnue_evaluator.available:
+                raise MissingPlayerError(
+                    "Not started: --engine-mode nnue-guided needs the NNUE network "
+                    f"{get_nnue_model_path(bt, num_players)}, which is missing or cannot be loaded."
+                )
+            logger.info(f"NNUE evaluator loaded for {bt.value}, but it doesn't choose any moves yet")
 
         self.runner = ParallelGameRunner(
             batch_size=batch_size,
@@ -784,11 +811,11 @@ class GPUSelfPlayGenerator:
                 logger.info("Policy-based move selection ENABLED")
             else:
                 # Games made without it would be stored as games of the policy.
-                raise RuntimeError(
-                    "A policy network was requested, but "
-                    f"{policy_model_path or 'the default one for this board and player count'} "
-                    "is missing or cannot be loaded (the reason is logged above). "
-                    "Name another with --policy-model, or leave out --use-policy."
+                default_model = f"models/nnue/nnue_policy_{board_type or 'square8'}_{num_players}p.pt"
+                raise MissingPlayerError(
+                    f"Not started: the policy network {policy_model_path or default_model} is missing or "
+                    "cannot be loaded. Name another with --policy-model, or play with "
+                    "--engine-mode heuristic-only --use-heuristic."
                 )
 
         # Statistics
@@ -1711,7 +1738,7 @@ def run_gpu_selfplay(
         batch_size: GPU batch size
         max_moves: Max moves per game
         weights: Heuristic weights (ignored in random-only mode)
-        engine_mode: Engine mode (random-only or heuristic-only)
+        engine_mode: Engine mode. All but random-only need use_heuristic_selection or use_policy
         seed: Random seed (None = a fresh one). It is stored in stats.json and in every game
         shadow_validation: Enable shadow validation (GPU/CPU parity checking)
         shadow_sample_rate: Fraction of moves to validate (default 5%)
@@ -1957,7 +1984,8 @@ def main():
     parser.add_argument(
         "--use-heuristic",
         action="store_true",
-        help="Use heuristic-based move selection instead of center-bias random",
+        help="Choose moves by the heuristic weights. Needed unless --use-policy, a persona or "
+             "--engine-mode random is given: without it the moves would be nearly random",
     )
     parser.add_argument(
         "--weight-noise",
@@ -2054,6 +2082,8 @@ def main():
     # Canonical export is now enabled by default (Dec 2025)
     # Use --no-canonical-export to disable if needed for debugging
     parser.set_defaults(canonical_export=True)
+    # Not the shared parser's nnue-guided: then a run with only --persona would need a network
+    parser.set_defaults(engine_mode="heuristic-only")
     parser.add_argument(
         "--no-canonical-export",
         action="store_false",
@@ -2460,6 +2490,8 @@ def main():
 
             # Brief pause before next iteration to allow resource checks
             time.sleep(2)
+    except MissingPlayerError as error:
+        sys.exit(str(error))
     finally:
         # Stop ramdrive syncer and perform final sync
         if syncer:

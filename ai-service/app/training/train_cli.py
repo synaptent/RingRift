@@ -638,6 +638,12 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
              'Not recommended - may degrade model quality. Use only when fresh data is unavailable.'
     )
 
+    parser.add_argument(
+        '--allow-checksum-mismatch', action='store_true',
+        help='Train even if the data does not fit the checksums of its export. The data may be damaged. '
+             'For a person who has looked into it, not for scripts.'
+    )
+
     # Stale fallback for 48-hour autonomous operation (December 2025)
     parser.add_argument(
         '--disable-stale-fallback', action='store_true',
@@ -1403,6 +1409,7 @@ def main() -> None:
             skip_freshness_check=getattr(args, 'skip_freshness_check', False),
             max_data_age_hours=getattr(args, 'max_data_age_hours', 1.0),
             allow_stale_data=getattr(args, 'allow_stale_data', False) or getattr(args, 'autonomous', False),
+            allow_checksum_mismatch=getattr(args, 'allow_checksum_mismatch', False),
             # Stale fallback for 48-hour autonomous operation (December 2025)
             disable_stale_fallback=getattr(args, 'disable_stale_fallback', False),
             max_sync_failures=getattr(args, 'max_sync_failures', 5),
