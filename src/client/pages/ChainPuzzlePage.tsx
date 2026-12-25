@@ -60,6 +60,7 @@ export default function ChainPuzzlePage() {
   const [filter, setFilter] = useState<PuzzleFilter>('all');
   const [copyStatus, setCopyStatus] = useState<string>('');
   const copyTimerRef = useRef<number | null>(null);
+  const copyAttemptRef = useRef(0);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -89,6 +90,7 @@ export default function ChainPuzzlePage() {
 
   useEffect(() => {
     return () => {
+      copyAttemptRef.current += 1;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -104,6 +106,7 @@ export default function ChainPuzzlePage() {
   useEffect(() => {
     if (previous.current === id) return;
     previous.current = id;
+    copyAttemptRef.current += 1;
     setCopyStatus('');
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
@@ -156,6 +159,7 @@ export default function ChainPuzzlePage() {
 
   const copyShareLink = useCallback(async () => {
     if (!puzzle) return;
+    const attempt = ++copyAttemptRef.current;
     const shareUrl = buildPuzzleShareUrl(
       window.location.origin,
       window.location.pathname,
@@ -170,6 +174,7 @@ export default function ChainPuzzlePage() {
     } catch {
       copied = false;
     }
+    if (attempt !== copyAttemptRef.current) return;
     setCopyStatus(copied ? 'Link copied' : shareUrl);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);

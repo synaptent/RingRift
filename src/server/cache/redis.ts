@@ -1,5 +1,6 @@
 import { createClient } from 'redis';
 import { logger } from '../utils/logger';
+import { cacheKeyForLog } from '../utils/cacheKeyForLog';
 import { initializeRateLimiters } from '../middleware/rateLimiter';
 import { config } from '../config';
 import { getMetricsService } from '../services/MetricsService';
@@ -144,15 +145,18 @@ export class CacheService {
         try {
           return JSON.parse(value);
         } catch (parseError) {
-          // Corrupted cache entry - log and delete it
-          logger.warn(`Corrupted cache value for key ${key}, deleting entry`, {
-            error: parseError instanceof Error ? parseError.message : String(parseError),
+          // Corrupted cache entry - log metadata only (never raw payload bytes or JSON.parse snippets)
+          const positionMatch =
+            parseError instanceof Error ? /\bposition\s+(\d+)\b/i.exec(parseError.message) : null;
+          logger.warn(`Corrupted cache value for key ${cacheKeyForLog(key)}, deleting entry`, {
+            error: positionMatch
+              ? `Invalid JSON at position ${positionMatch[1]}`
+              : 'Invalid JSON payload',
             valueLength: value.length,
-            valuePreview: value.substring(0, 100),
           });
           // Delete corrupted entry asynchronously (don't await to avoid blocking)
           this.del(key).catch((delError) => {
-            logger.error(`Failed to delete corrupted cache key ${key}:`, delError);
+            logger.error(`Failed to delete corrupted cache key ${cacheKeyForLog(key)}:`, delError);
           });
           return null;
         }
@@ -160,7 +164,7 @@ export class CacheService {
       getMetricsService().recordCacheMiss();
       return null;
     } catch (error) {
-      logger.error(`Cache get error for key ${key}:`, error);
+      logger.error(`Cache get error for key ${cacheKeyForLog(key)}:`, error);
       return null;
     }
   }
@@ -169,12 +173,16 @@ export class CacheService {
     try {
       const serialized = JSON.stringify(value);
       if (typeof serialized !== 'string') {
-        logger.warn(`Cache set skipped for key ${key}: value is not JSON-serializable`);
+        logger.warn(
+          `Cache set skipped for key ${cacheKeyForLog(key)}: value is not JSON-serializable`
+        );
         return false;
       }
       if (ttlSeconds !== undefined) {
         if (!isPositiveIntTtl(ttlSeconds)) {
-          logger.warn(`Cache set rejected invalid TTL for key ${key}`, { ttlSeconds });
+          logger.warn(`Cache set rejected invalid TTL for key ${cacheKeyForLog(key)}`, {
+            ttlSeconds,
+          });
           return false;
         }
         await this.client.setEx(key, ttlSeconds, serialized);
@@ -183,7 +191,7 @@ export class CacheService {
       }
       return true;
     } catch (error) {
-      logger.error(`Cache set error for key ${key}:`, error);
+      logger.error(`Cache set error for key ${cacheKeyForLog(key)}:`, error);
       return false;
     }
   }
@@ -193,7 +201,7 @@ export class CacheService {
       await this.client.del(key);
       return true;
     } catch (error) {
-      logger.error(`Cache delete error for key ${key}:`, error);
+      logger.error(`Cache delete error for key ${cacheKeyForLog(key)}:`, error);
       return false;
     }
   }
@@ -208,21 +216,23 @@ export class CacheService {
       }
       return result === 1;
     } catch (error) {
-      logger.error(`Cache exists error for key ${key}:`, error);
+      logger.error(`Cache exists error for key ${cacheKeyForLog(key)}:`, error);
       return false;
     }
   }
 
   async expire(key: string, ttlSeconds: number): Promise<boolean> {
     if (!isPositiveIntTtl(ttlSeconds)) {
-      logger.warn(`Cache expire rejected invalid TTL for key ${key}`, { ttlSeconds });
+      logger.warn(`Cache expire rejected invalid TTL for key ${cacheKeyForLog(key)}`, {
+        ttlSeconds,
+      });
       return false;
     }
     try {
       await this.client.expire(key, ttlSeconds);
       return true;
     } catch (error) {
-      logger.error(`Cache expire error for key ${key}:`, error);
+      logger.error(`Cache expire error for key ${cacheKeyForLog(key)}:`, error);
       return false;
     }
   }
@@ -231,7 +241,7 @@ export class CacheService {
     try {
       return await this.client.keys(pattern);
     } catch (error) {
-      logger.error(`Cache keys error for pattern ${pattern}:`, error);
+      logger.error(`Cache keys error for pattern ${cacheKeyForLog(pattern)}:`, error);
       return [];
     }
   }
@@ -257,7 +267,10 @@ export class CacheService {
       getMetricsService().recordCacheMiss();
       return null;
     } catch (error) {
-      logger.error(`Cache hGet error for key ${key}, field ${field}:`, error);
+      logger.error(
+        `Cache hGet error for key ${cacheKeyForLog(key)}, field ${cacheKeyForLog(field)}:`,
+        error
+      );
       return null;
     }
   }
@@ -267,7 +280,10 @@ export class CacheService {
       await this.client.hSet(key, field, value);
       return true;
     } catch (error) {
-      logger.error(`Cache hSet error for key ${key}, field ${field}:`, error);
+      logger.error(
+        `Cache hSet error for key ${cacheKeyForLog(key)}, field ${cacheKeyForLog(field)}:`,
+        error
+      );
       return false;
     }
   }
@@ -282,7 +298,7 @@ export class CacheService {
       getMetricsService().recordCacheMiss();
       return result ?? {};
     } catch (error) {
-      logger.error(`Cache hGetAll error for key ${key}:`, error);
+      logger.error(`Cache hGetAll error for key ${cacheKeyForLog(key)}:`, error);
       return {};
     }
   }
@@ -292,7 +308,10 @@ export class CacheService {
       await this.client.hDel(key, field);
       return true;
     } catch (error) {
-      logger.error(`Cache hDel error for key ${key}, field ${field}:`, error);
+      logger.error(
+        `Cache hDel error for key ${cacheKeyForLog(key)}, field ${cacheKeyForLog(field)}:`,
+        error
+      );
       return false;
     }
   }
@@ -305,7 +324,7 @@ export class CacheService {
     try {
       return await this.client.lPush(key, values);
     } catch (error) {
-      logger.error(`Cache lPush error for key ${key}:`, error);
+      logger.error(`Cache lPush error for key ${cacheKeyForLog(key)}:`, error);
       return 0;
     }
   }
@@ -317,7 +336,7 @@ export class CacheService {
     try {
       return await this.client.rPush(key, values);
     } catch (error) {
-      logger.error(`Cache rPush error for key ${key}:`, error);
+      logger.error(`Cache rPush error for key ${cacheKeyForLog(key)}:`, error);
       return 0;
     }
   }
@@ -326,7 +345,7 @@ export class CacheService {
     try {
       return await this.client.lPop(key);
     } catch (error) {
-      logger.error(`Cache lPop error for key ${key}:`, error);
+      logger.error(`Cache lPop error for key ${cacheKeyForLog(key)}:`, error);
       return null;
     }
   }
@@ -335,7 +354,7 @@ export class CacheService {
     try {
       return await this.client.rPop(key);
     } catch (error) {
-      logger.error(`Cache rPop error for key ${key}:`, error);
+      logger.error(`Cache rPop error for key ${cacheKeyForLog(key)}:`, error);
       return null;
     }
   }
@@ -344,7 +363,7 @@ export class CacheService {
     try {
       return await this.client.lRange(key, start, stop);
     } catch (error) {
-      logger.error(`Cache lRange error for key ${key}:`, error);
+      logger.error(`Cache lRange error for key ${cacheKeyForLog(key)}:`, error);
       return [];
     }
   }
@@ -357,7 +376,7 @@ export class CacheService {
     try {
       return await this.client.sAdd(key, members);
     } catch (error) {
-      logger.error(`Cache sAdd error for key ${key}:`, error);
+      logger.error(`Cache sAdd error for key ${cacheKeyForLog(key)}:`, error);
       return 0;
     }
   }
@@ -369,7 +388,7 @@ export class CacheService {
     try {
       return await this.client.sRem(key, members);
     } catch (error) {
-      logger.error(`Cache sRem error for key ${key}:`, error);
+      logger.error(`Cache sRem error for key ${cacheKeyForLog(key)}:`, error);
       return 0;
     }
   }
@@ -384,7 +403,7 @@ export class CacheService {
       getMetricsService().recordCacheMiss();
       return Array.isArray(result) ? result : [];
     } catch (error) {
-      logger.error(`Cache sMembers error for key ${key}:`, error);
+      logger.error(`Cache sMembers error for key ${cacheKeyForLog(key)}:`, error);
       return [];
     }
   }
@@ -401,7 +420,10 @@ export class CacheService {
       getMetricsService().recordCacheMiss();
       return false;
     } catch (error) {
-      logger.error(`Cache sIsMember error for key ${key}, member ${member}:`, error);
+      logger.error(
+        `Cache sIsMember error for key ${cacheKeyForLog(key)}, member ${cacheKeyForLog(member)}:`,
+        error
+      );
       return false;
     }
   }
@@ -413,7 +435,9 @@ export class CacheService {
    */
   async acquireLock(key: string, ttlSeconds: number, token = 'locked'): Promise<boolean> {
     if (!isPositiveIntTtl(ttlSeconds)) {
-      logger.warn(`Cache acquireLock rejected invalid TTL for key ${key}`, { ttlSeconds });
+      logger.warn(`Cache acquireLock rejected invalid TTL for key ${cacheKeyForLog(key)}`, {
+        ttlSeconds,
+      });
       return false;
     }
     try {
@@ -424,7 +448,7 @@ export class CacheService {
       });
       return result === 'OK';
     } catch (error) {
-      logger.error(`Cache acquireLock error for key ${key}:`, error);
+      logger.error(`Cache acquireLock error for key ${cacheKeyForLog(key)}:`, error);
       return false;
     }
   }
@@ -446,7 +470,7 @@ export class CacheService {
       );
       return Number(released) === 1;
     } catch (error) {
-      logger.error(`Cache releaseLock error for key ${key}:`, error);
+      logger.error(`Cache releaseLock error for key ${cacheKeyForLog(key)}:`, error);
       return false;
     }
   }
@@ -454,7 +478,9 @@ export class CacheService {
   /** Push a held lock's expiry out again, only if we still hold it. */
   async extendLock(key: string, token: string, ttlSeconds: number): Promise<boolean> {
     if (!isPositiveIntTtl(ttlSeconds)) {
-      logger.warn(`Cache extendLock rejected invalid TTL for key ${key}`, { ttlSeconds });
+      logger.warn(`Cache extendLock rejected invalid TTL for key ${cacheKeyForLog(key)}`, {
+        ttlSeconds,
+      });
       return false;
     }
     try {
@@ -464,7 +490,7 @@ export class CacheService {
       );
       return Number(extended) === 1;
     } catch (error) {
-      logger.error(`Cache extendLock error for key ${key}:`, error);
+      logger.error(`Cache extendLock error for key ${cacheKeyForLog(key)}:`, error);
       return false;
     }
   }

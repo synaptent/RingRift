@@ -97,7 +97,9 @@ export const setupRoutes = (wsServer: WebSocketServer): Router => {
     try {
       const db = getDatabaseClient();
       if (db) {
-        const countPromise = db.game.count({ where: { status: 'completed' } });
+        const countPromise = db.game.count({
+          where: { status: { in: ['completed', 'finished'] } },
+        });
         // Prevent late rejections after timeout from becoming unhandled rejections.
         void countPromise.catch(() => undefined);
         count = await Promise.race([

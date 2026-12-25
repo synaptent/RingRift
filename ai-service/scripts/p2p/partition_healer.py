@@ -473,7 +473,7 @@ class PartitionHealer:
 
         try:
             session = await self._get_session()
-            async with session.post(url, headers=cluster_auth_headers(), json=payload) as resp:
+            async with session.post(url, headers=cluster_auth_headers(url), json=payload) as resp:
                 if resp.status == 200:
                     logger.info(f"Injected {peer_to_inject} into {target_address}")
                     return True

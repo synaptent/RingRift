@@ -4,14 +4,17 @@ Provides admin/debug endpoints for cluster health and sync status:
 - GET /cluster/status - Cluster health summary
 - GET /cluster/sync/status - Sync daemon status
 - GET /cluster/manifest - Manifest inspection
-- POST /cluster/sync/trigger - Manual sync trigger
+- POST /cluster/sync/trigger - Manual sync trigger (admin)
 - GET /cluster/nodes - Node inventory list
 - GET /cluster/nodes/{node_id} - Specific node details
 
-Usage:
-    from app.routes import cluster_router
+The GET routes only report what already runs in this service. They never create a part
+that is missing: its values are null, or the answer is 503 "... not running".
 
-    app.include_router(cluster_router, prefix="/api", tags=["cluster"])
+Usage:
+    from app.routes import include_all_routes
+
+    include_all_routes(app, verify_admin=verify_admin_api_key)
 """
 
 from __future__ import annotations
@@ -24,11 +27,22 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from app.routes.running_parts import (
+    running_backpressure_monitor,
+    running_cluster_manifest,
+    running_component_registry,
+    running_daemon_manager,
+    running_event_router,
+    running_sync_daemon,
+)
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/cluster", tags=["cluster"])
+# Actions, not reports. include_all_routes mounts these behind the admin check.
+admin_router = APIRouter(prefix="/cluster", tags=["cluster"])
 
-__all__ = ["router"]
+__all__ = ["admin_router", "router"]
 
 
 # =============================================================================
@@ -41,10 +55,11 @@ class ClusterStatusResponse(BaseModel):
     node_id: str = Field(..., description="Local node identifier")
     is_leader: bool = Field(..., description="Whether this node is the cluster leader")
     leader_id: str | None = Field(None, description="Current leader node ID")
-    alive_peers: int = Field(..., description="Number of alive peers")
-    total_peers: int = Field(..., description="Total number of configured peers")
-    uptime_seconds: float = Field(..., description="P2P daemon uptime")
-    job_count: int = Field(0, description="Active jobs on cluster")
+    p2p_running: bool = Field(True, description="False when the P2P daemon does not answer; the numbers are then null")
+    alive_peers: int | None = Field(..., description="Number of alive peers")
+    total_peers: int | None = Field(..., description="Total number of configured peers")
+    uptime_seconds: float | None = Field(..., description="P2P daemon uptime, null when P2P does not send it")
+    job_count: int | None = Field(None, description="Active jobs on cluster, null when P2P does not send it")
     cluster_healthy: bool = Field(..., description="Overall cluster health status")
 
 
@@ -52,12 +67,12 @@ class SyncStatusResponse(BaseModel):
     """Sync daemon status response."""
     node_id: str = Field(..., description="Local node identifier")
     running: bool = Field(..., description="Whether sync daemon is running")
-    last_sync_time: float = Field(0, description="Unix timestamp of last sync")
-    pending_syncs: int = Field(0, description="Number of pending sync operations")
-    games_synced: int = Field(0, description="Total games synced")
-    models_synced: int = Field(0, description="Total models synced")
-    bytes_transferred: int = Field(0, description="Total bytes transferred")
-    errors: list[str] = Field(default_factory=list, description="Recent sync errors")
+    last_sync_time: float | None = Field(None, description="Unix timestamp of last sync, null when unknown or never")
+    pending_syncs: int | None = Field(None, description="Number of pending sync operations, null when unknown")
+    games_synced: int | None = Field(None, description="Total games synced, null when unknown")
+    models_synced: int | None = Field(None, description="Total models synced, null when unknown")
+    bytes_transferred: int | None = Field(None, description="Total bytes transferred, null when unknown")
+    errors: list[str] = Field(default_factory=list, description="Says when a sync has failed since the daemon started")
 
 
 class ManifestSummaryResponse(BaseModel):
@@ -81,7 +96,7 @@ class NodeInventoryResponse(BaseModel):
     disk_free_gb: float | None = Field(None, description="Free disk space in GB")
     is_training: bool = Field(False, description="Whether node is training")
     is_selfplaying: bool = Field(False, description="Whether node is running selfplay")
-    last_seen: float = Field(0, description="Unix timestamp of last contact")
+    last_seen: float | None = Field(None, description="Unix timestamp of last contact, null when unknown")
 
 
 class SyncTriggerRequest(BaseModel):
@@ -111,22 +126,54 @@ def _get_p2p_status() -> dict[str, Any] | None:
 
         url = get_p2p_status_url()
         with urllib.request.urlopen(url, timeout=2) as response:
-            return json.loads(response.read().decode())
+            status = json.loads(response.read().decode())
+            return status if isinstance(status, dict) else None
     except (OSError, ValueError, json.JSONDecodeError, TimeoutError):
         return None
 
 
-def _get_cluster_manifest():
-    """Get ClusterManifest instance."""
-    try:
-        from app.distributed.cluster_manifest import get_cluster_manifest
-        return get_cluster_manifest()
-    except ImportError:
-        return None
+def _read_peers(p2p_status: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return every peer in a P2P status answer, alive or not.
+
+    P2P sends dicts with the node id as key. "all_peers" has every known peer; "peers"
+    leaves out those that are not alive.
+    """
+    peers = p2p_status.get("all_peers", p2p_status.get("peers"))
+    return [peer for peer in peers.values() if isinstance(peer, dict)] if isinstance(peers, dict) else []
+
+
+def _require_cluster_manifest():
+    """Return the manifest this service already uses, or answer 503."""
+    manifest = running_cluster_manifest()
+    if manifest is None:
+        raise HTTPException(status_code=503, detail="Manifest not running")
+    return manifest
+
+
+def _read_sync_status() -> dict[str, Any]:
+    """Status of the sync daemon that runs here, without creating one.
+
+    The daemon manager runs a sync daemon of its own. Of that one only the state is
+    known, so the numbers are left out.
+    """
+    daemon = running_sync_daemon()
+    status = daemon.get_status() if daemon is not None else {}
+    if status.get("running"):
+        return status
+
+    manager = running_daemon_manager()
+    if manager is not None:
+        from app.coordination.daemon_types import DaemonState
+
+        managed = manager.get_status().get("daemons", {}).get("auto_sync", {})
+        if managed.get("state") == DaemonState.RUNNING.value:
+            return {"running": True}
+
+    return {"running": False}
 
 
 def _get_sync_daemon():
-    """Get AutoSyncDaemon instance."""
+    """Get the AutoSyncDaemon, and create it if needed. Not for routes that only read."""
     try:
         from app.coordination.auto_sync_daemon import get_auto_sync_daemon
         return get_auto_sync_daemon()
@@ -156,24 +203,26 @@ async def get_cluster_status():
             node_id=socket.gethostname(),
             is_leader=False,
             leader_id=None,
-            alive_peers=0,
-            total_peers=0,
-            uptime_seconds=0,
-            job_count=0,
+            p2p_running=False,
+            alive_peers=None,
+            total_peers=None,
+            uptime_seconds=None,
+            job_count=None,
             cluster_healthy=False,
         )
 
-    alive_peers = sum(1 for p in p2p_status.get("peers", []) if p.get("alive"))
-    total_peers = len(p2p_status.get("peers", []))
+    peers = _read_peers(p2p_status)
+    alive_peers = sum(1 for p in peers if p.get("is_alive"))
 
     return ClusterStatusResponse(
         node_id=p2p_status.get("node_id", socket.gethostname()),
         is_leader=p2p_status.get("is_leader", False),
         leader_id=p2p_status.get("leader_id"),
         alive_peers=alive_peers,
-        total_peers=total_peers,
-        uptime_seconds=p2p_status.get("uptime", 0),
-        job_count=p2p_status.get("job_count", 0),
+        total_peers=len(peers),
+        # P2P does not send these two today
+        uptime_seconds=p2p_status.get("uptime"),
+        job_count=p2p_status.get("job_count"),
         cluster_healthy=alive_peers > 0 and p2p_status.get("leader_id") is not None,
     )
 
@@ -187,26 +236,21 @@ async def get_sync_status():
     - Pending operations
     - Transfer statistics
     """
-    daemon = _get_sync_daemon()
-
-    if daemon is None:
-        return SyncStatusResponse(
-            node_id=socket.gethostname(),
-            running=False,
-        )
-
-    status = daemon.get_status()
-    stats = status.get("stats", {})
+    status = _read_sync_status()
+    stats = status.get("stats")
+    if stats is None:
+        return SyncStatusResponse(node_id=socket.gethostname(), running=status["running"])
 
     return SyncStatusResponse(
         node_id=status.get("node_id", socket.gethostname()),
         running=status.get("running", False),
-        last_sync_time=stats.get("last_sync_time", 0),
-        pending_syncs=status.get("pending_games", 0),
-        games_synced=stats.get("games_synced", 0),
-        models_synced=stats.get("models_synced", 0),
-        bytes_transferred=stats.get("bytes_transferred", 0),
-        errors=stats.get("recent_errors", [])[:5],
+        last_sync_time=stats.get("last_sync_time") or None,
+        games_synced=stats.get("games_synced"),
+        # The daemon does not send these three today
+        pending_syncs=status.get("pending_games"),
+        models_synced=stats.get("models_synced"),
+        bytes_transferred=stats.get("bytes_transferred"),
+        errors=["A sync has failed. The details are in the log"] if stats.get("failed_syncs") else [],
     )
 
 
@@ -219,16 +263,7 @@ async def get_manifest_summary():
     - Games by configuration
     - Replication health
     """
-    manifest = _get_cluster_manifest()
-
-    if manifest is None:
-        return ManifestSummaryResponse(
-            node_id=socket.gethostname(),
-            total_games=0,
-            total_models=0,
-            total_npz_files=0,
-        )
-
+    manifest = _require_cluster_manifest()
     stats = manifest.get_cluster_stats()
 
     return ManifestSummaryResponse(
@@ -242,6 +277,23 @@ async def get_manifest_summary():
     )
 
 
+def _describe_node(manifest: Any, node_id: str, peers: dict[str, dict[str, Any]]) -> NodeInventoryResponse:
+    """Describe what the manifest and P2P know about a node."""
+    inventory = manifest.get_node_inventory(node_id)
+    capacity = inventory.capacity
+    return NodeInventoryResponse(
+        node_id=node_id,
+        game_count=inventory.game_count,
+        model_count=inventory.model_count,
+        npz_count=inventory.npz_count,
+        disk_usage_percent=capacity.usage_percent if capacity else None,
+        disk_free_gb=capacity.free_bytes / (1024**3) if capacity else None,
+        is_training=False,  # Would need job tracking
+        is_selfplaying=False,  # Would need job tracking
+        last_seen=peers.get(node_id, {}).get("last_heartbeat") or None,
+    )
+
+
 @router.get("/nodes", response_model=list[NodeInventoryResponse])
 async def list_nodes():
     """List all nodes with their inventory.
@@ -251,45 +303,10 @@ async def list_nodes():
     - Disk usage
     - Activity status
     """
-    manifest = _get_cluster_manifest()
-    p2p_status = _get_p2p_status()
+    manifest = _require_cluster_manifest()
+    peers = {peer.get("node_id"): peer for peer in _read_peers(_get_p2p_status() or {})}
 
-    nodes = []
-
-    if manifest is not None:
-        # Get nodes from manifest
-        for node_id in manifest.get_all_node_ids():
-            inventory = manifest.get_node_inventory(node_id)
-
-            # Check if node is alive via P2P
-            is_alive = False
-            last_seen = 0
-            if p2p_status:
-                for peer in p2p_status.get("peers", []):
-                    if peer.get("id") == node_id:
-                        is_alive = peer.get("alive", False)
-                        last_seen = peer.get("last_seen", 0)
-                        break
-
-            disk_usage = None
-            disk_free = None
-            if inventory.capacity:
-                disk_usage = inventory.capacity.usage_percent
-                disk_free = inventory.capacity.free_bytes / (1024 ** 3)
-
-            nodes.append(NodeInventoryResponse(
-                node_id=node_id,
-                game_count=inventory.game_count,
-                model_count=inventory.model_count,
-                npz_count=inventory.npz_count,
-                disk_usage_percent=disk_usage,
-                disk_free_gb=disk_free,
-                is_training=False,  # Would need job tracking
-                is_selfplaying=False,  # Would need job tracking
-                last_seen=last_seen,
-            ))
-
-    return nodes
+    return [_describe_node(manifest, node_id, peers) for node_id in manifest.get_all_nodes()]
 
 
 @router.get("/nodes/{node_id}", response_model=NodeInventoryResponse)
@@ -302,36 +319,21 @@ async def get_node_details(node_id: str):
     Returns:
         Detailed node inventory
     """
-    manifest = _get_cluster_manifest()
+    manifest = _require_cluster_manifest()
 
-    if manifest is None:
-        raise HTTPException(status_code=503, detail="Manifest not available")
+    p2p_status = _get_p2p_status() or {}
+    peers = {peer.get("node_id"): peer for peer in _read_peers(p2p_status)}
+    node = _describe_node(manifest, node_id, peers)
 
-    try:
-        inventory = manifest.get_node_inventory(node_id)
-    except Exception as e:
+    known = node_id in peers or node_id in (manifest.node_id, p2p_status.get("node_id"))
+    # The manifest's own node list leaves out nodes whose disk was last measured over an hour ago
+    has_data = node.game_count or node.model_count or node.npz_count or node.disk_free_gb is not None
+    if not known and not has_data and node_id not in manifest.get_all_nodes():
         raise HTTPException(status_code=404, detail=f"Node not found: {node_id}")
-
-    disk_usage = None
-    disk_free = None
-    if inventory.capacity:
-        disk_usage = inventory.capacity.usage_percent
-        disk_free = inventory.capacity.free_bytes / (1024 ** 3)
-
-    return NodeInventoryResponse(
-        node_id=node_id,
-        game_count=inventory.game_count,
-        model_count=inventory.model_count,
-        npz_count=inventory.npz_count,
-        disk_usage_percent=disk_usage,
-        disk_free_gb=disk_free,
-        is_training=False,
-        is_selfplaying=False,
-        last_seen=time.time(),
-    )
+    return node
 
 
-@router.post("/sync/trigger", response_model=SyncTriggerResponse)
+@admin_router.post("/sync/trigger", response_model=SyncTriggerResponse)
 async def trigger_sync(request: SyncTriggerRequest | None = None):
     """Manually trigger a sync operation.
 
@@ -389,7 +391,7 @@ async def cluster_health_check():
     if p2p_status is None:
         raise HTTPException(status_code=503, detail="P2P daemon not running")
 
-    alive_peers = sum(1 for p in p2p_status.get("peers", []) if p.get("alive"))
+    alive_peers = sum(1 for p in _read_peers(p2p_status) if p.get("is_alive"))
 
     if alive_peers == 0:
         raise HTTPException(status_code=503, detail="No alive peers")
@@ -433,7 +435,7 @@ async def get_cluster_config():
 
     except Exception as e:
         logger.error(f"Failed to load config: {e}")
-        return {"configured": False, "error": str(e)}
+        return {"configured": False, "error": "Failed to load cluster configuration"}
 
 
 # =============================================================================
@@ -444,41 +446,47 @@ async def get_cluster_config():
 class AggregatedHealthResponse(BaseModel):
     """Aggregated health response from all cluster subsystems."""
     overall_healthy: bool = Field(..., description="True if all critical systems healthy")
-    overall_status: str = Field(..., description="Status: healthy, degraded, or unhealthy")
+    overall_status: str = Field(..., description="Status: healthy, degraded, unhealthy, or not_running")
     timestamp: float = Field(..., description="Unix timestamp of health check")
 
+    not_running: list[str] = Field(
+        default_factory=list,
+        description="Parts that do not run in this service. Their values below are null: neither healthy nor zero",
+    )
+
     # P2P mesh status
-    p2p_healthy: bool = Field(False, description="P2P mesh connectivity")
+    p2p_healthy: bool | None = Field(None, description="P2P mesh connectivity")
     p2p_leader: str | None = Field(None, description="Current P2P leader")
-    p2p_alive_peers: int = Field(0, description="Number of alive P2P peers")
-    p2p_total_peers: int = Field(0, description="Total configured P2P peers")
+    p2p_alive_peers: int | None = Field(None, description="Number of alive P2P peers")
+    p2p_total_peers: int | None = Field(None, description="Total configured P2P peers")
 
     # Daemon health
-    daemon_healthy: bool = Field(True, description="All critical daemons running")
-    daemon_running_count: int = Field(0, description="Number of running daemons")
-    daemon_total_count: int = Field(0, description="Total registered daemons")
-    daemon_unhealthy: list[str] = Field(default_factory=list, description="Unhealthy daemon names")
+    daemon_healthy: bool | None = Field(None, description="No daemon has failed")
+    daemon_running_count: int | None = Field(None, description="Number of running daemons")
+    daemon_total_count: int | None = Field(None, description="Total registered daemons")
+    daemon_unhealthy: list[str] = Field(default_factory=list, description="Names of the failed daemons")
 
     # Component registry health
-    components_healthy: bool = Field(True, description="All components healthy")
-    components_registered: int = Field(0, description="Total registered components")
-    components_instantiated: int = Field(0, description="Instantiated components")
+    components_healthy: bool | None = Field(None, description="All components healthy")
+    components_registered: int | None = Field(None, description="Total registered components")
+    components_instantiated: int | None = Field(None, description="Instantiated components")
     components_unhealthy: list[str] = Field(default_factory=list, description="Unhealthy component names")
 
-    # Backpressure status
-    backpressure_ok: bool = Field(True, description="Backpressure within acceptable range")
-    backpressure_overall: float = Field(0.0, description="Overall backpressure (0-1)")
-    spawn_rate_multiplier: float = Field(1.0, description="Spawn rate multiplier (0-1)")
-    should_pause: bool = Field(False, description="Whether spawning should pause")
+    # Backpressure status, as last measured
+    backpressure_measured_at: float | None = Field(None, description="Unix timestamp of the measurement")
+    backpressure_ok: bool | None = Field(None, description="Backpressure within acceptable range")
+    backpressure_overall: float | None = Field(None, description="Overall backpressure (0-1)")
+    spawn_rate_multiplier: float | None = Field(None, description="Spawn rate multiplier (0-1)")
+    should_pause: bool | None = Field(None, description="Whether spawning should pause")
 
     # Event system health
-    events_healthy: bool = Field(True, description="Event router operational")
-    events_queue_depth: int = Field(0, description="Pending event queue depth")
-    events_total_processed: int = Field(0, description="Total events processed")
+    events_healthy: bool | None = Field(None, description="Event router operational, null when the router does not send it")
+    events_queue_depth: int | None = Field(None, description="Pending event queue depth, null when the router does not send it")
+    events_total_processed: int | None = Field(None, description="Total events processed, null when the router does not send it")
 
     # Sync status
-    sync_running: bool = Field(False, description="Sync daemon running")
-    sync_pending: int = Field(0, description="Pending sync operations")
+    sync_running: bool | None = Field(None, description="Sync daemon running")
+    sync_pending: int | None = Field(None, description="Pending sync operations")
 
     # Errors
     errors: list[str] = Field(default_factory=list, description="Error messages during health check")
@@ -496,7 +504,8 @@ async def get_aggregated_health():
     - EventRouter (event processing)
     - SyncDaemon (data synchronization)
 
-    Returns overall_healthy=True only if all critical systems are operational.
+    Returns overall_healthy=True only if all critical systems are operational. Parts that
+    do not run in this service are listed in not_running, and it does not start them.
     """
     errors: list[str] = []
     response = AggregatedHealthResponse(
@@ -505,13 +514,15 @@ async def get_aggregated_health():
         timestamp=time.time(),
     )
 
+    not_running = response.not_running
+
     # 1. P2P mesh health
     p2p_status = _get_p2p_status()
     if p2p_status is not None:
         response.p2p_healthy = True
         response.p2p_leader = p2p_status.get("leader_id")
-        peers = p2p_status.get("peers", [])
-        response.p2p_alive_peers = sum(1 for p in peers if p.get("alive"))
+        peers = _read_peers(p2p_status)
+        response.p2p_alive_peers = sum(1 for p in peers if p.get("is_alive"))
         response.p2p_total_peers = len(peers)
 
         # P2P unhealthy if no leader or no alive peers
@@ -522,123 +533,126 @@ async def get_aggregated_health():
             response.p2p_healthy = False
             errors.append("P2P: No alive peers")
     else:
-        response.p2p_healthy = False
+        not_running.append("p2p")
         errors.append("P2P: Daemon not running")
 
     # 2. Daemon health from DaemonManager
-    try:
-        from app.coordination.daemon_manager import get_daemon_manager
+    manager = running_daemon_manager()
+    if manager is None:
+        not_running.append("daemons")
+    else:
+        from app.coordination.daemon_types import DaemonState
 
-        dm = get_daemon_manager()
-        status = dm.get_status()
-        daemons = status.get("daemons", {})
+        # The last two are failures as well: the import failed, or it failed too often
+        failed_states = {DaemonState.FAILED.value, DaemonState.IMPORT_FAILED.value, DaemonState.DEGRADED.value}
+        try:
+            daemons = manager.get_status().get("daemons", {})
+            running = [name for name, d in daemons.items() if d.get("state") == DaemonState.RUNNING.value]
+            failed = [name for name, d in daemons.items() if d.get("state") in failed_states]
 
-        response.daemon_total_count = len(daemons)
-        unhealthy_daemons = []
+            response.daemon_total_count = len(daemons)
+            response.daemon_running_count = len(running)
+            response.daemon_unhealthy = failed
+            response.daemon_healthy = not failed
 
-        for name, d_status in daemons.items():
-            if d_status.get("state") == "RUNNING":
-                response.daemon_running_count += 1
-            elif d_status.get("state") == "FAILED":
-                unhealthy_daemons.append(name)
-
-        response.daemon_unhealthy = unhealthy_daemons
-        response.daemon_healthy = len(unhealthy_daemons) == 0
-
-        if unhealthy_daemons:
-            errors.append(f"Daemons: {len(unhealthy_daemons)} failed")
-
-    except (ImportError, AttributeError, RuntimeError) as e:
-        logger.debug(f"DaemonManager unavailable: {e}")
+            if failed:
+                errors.append(f"Daemons: {len(failed)} failed")
+        except (AttributeError, RuntimeError) as e:
+            logger.debug(f"DaemonManager status unavailable: {e}")
+            errors.append("Daemons: Status unavailable")
 
     # 3. Component registry health
-    try:
-        from app.core.component_registry import get_registry
+    registry = running_component_registry()
+    if registry is None:
+        not_running.append("components")
+    else:
+        try:
+            health_status = registry.get_health_status()
+            unhealthy_count = health_status.get("unhealthy", 0)
 
-        registry = get_registry()
-        health_status = registry.get_health_status()
+            response.components_registered = health_status.get("total_registered", 0)
+            response.components_instantiated = health_status.get("instantiated", 0)
+            response.components_healthy = unhealthy_count == 0
+            response.components_unhealthy = [
+                name for name, info in health_status.get("components", {}).items()
+                if not info.get("is_healthy", True)
+            ]
 
-        response.components_registered = health_status.get("total_registered", 0)
-        response.components_instantiated = health_status.get("instantiated", 0)
+            if unhealthy_count > 0:
+                errors.append(f"Components: {unhealthy_count} unhealthy")
+        except (AttributeError, RuntimeError) as e:
+            logger.debug(f"ComponentRegistry status unavailable: {e}")
+            errors.append("Components: Status unavailable")
 
-        unhealthy_count = health_status.get("unhealthy", 0)
-        response.components_healthy = unhealthy_count == 0
+    # 4. Backpressure status: the last measurement. Taking a new one can publish an
+    # event and create a queue database, so that is left to the parts that act on it.
+    monitor = running_backpressure_monitor()
+    if monitor is None:
+        not_running.append("backpressure")
+    else:
+        try:
+            signal = monitor.get_cached_signal()
+            if signal is not None:
+                response.backpressure_measured_at = signal.timestamp
+                response.backpressure_overall = signal.overall_pressure
+                response.spawn_rate_multiplier = signal.spawn_rate_multiplier
+                response.should_pause = signal.should_pause
+                response.backpressure_ok = signal.is_healthy
 
-        # Get names of unhealthy components
-        components = health_status.get("components", {})
-        response.components_unhealthy = [
-            name for name, info in components.items()
-            if not info.get("is_healthy", True)
-        ]
-
-        if unhealthy_count > 0:
-            errors.append(f"Components: {unhealthy_count} unhealthy")
-
-    except (ImportError, AttributeError, RuntimeError) as e:
-        logger.debug(f"ComponentRegistry unavailable: {e}")
-
-    # 4. Backpressure status
-    try:
-        from app.coordination.backpressure import get_backpressure_monitor
-
-        monitor = get_backpressure_monitor()
-        signal = await monitor.get_signal()
-
-        response.backpressure_overall = signal.overall_pressure
-        response.spawn_rate_multiplier = signal.spawn_rate_multiplier
-        response.should_pause = signal.should_pause
-        response.backpressure_ok = signal.is_healthy
-
-        if signal.should_pause:
-            errors.append("Backpressure: Spawning paused due to load")
-        elif not signal.is_healthy:
-            errors.append(f"Backpressure: High pressure ({signal.overall_pressure:.1%})")
-
-    except (ImportError, AttributeError, RuntimeError) as e:
-        logger.debug(f"BackpressureMonitor unavailable: {e}")
+                if signal.should_pause:
+                    errors.append("Backpressure: Spawning paused due to load")
+                elif not signal.is_healthy:
+                    errors.append(f"Backpressure: High pressure ({signal.overall_pressure:.1%})")
+        except (AttributeError, RuntimeError) as e:
+            logger.debug(f"BackpressureMonitor status unavailable: {e}")
+            errors.append("Backpressure: Status unavailable")
 
     # 5. Event router health
-    try:
-        from app.coordination.event_router import get_event_router
+    event_router = running_event_router()
+    events_ok = True
+    if event_router is None:
+        not_running.append("events")
+    else:
+        try:
+            stats = event_router.get_stats()
+            # The router sends none of these three today
+            response.events_queue_depth = stats.get("queue_depth")
+            response.events_total_processed = stats.get("total_processed")
+            response.events_healthy = stats.get("healthy")
 
-        router = get_event_router()
-        if hasattr(router, "get_stats"):
-            stats = router.get_stats()
-            response.events_queue_depth = stats.get("queue_depth", 0)
-            response.events_total_processed = stats.get("total_processed", 0)
-            response.events_healthy = stats.get("healthy", True)
-
-            if not response.events_healthy:
+            if response.events_healthy is False:
+                events_ok = False
                 errors.append("Events: Router unhealthy")
-        else:
-            response.events_healthy = True  # Assume healthy if no stats
-
-    except (ImportError, AttributeError, RuntimeError) as e:
-        logger.debug(f"EventRouter unavailable: {e}")
+        except (AttributeError, RuntimeError) as e:
+            logger.debug(f"EventRouter status unavailable: {e}")
+            events_ok = False
+            errors.append("Events: Status unavailable")
 
     # 6. Sync daemon status
-    daemon = _get_sync_daemon()
-    if daemon is not None:
-        status = daemon.get_status()
-        response.sync_running = status.get("running", False)
-        response.sync_pending = status.get("pending_games", 0)
+    try:
+        sync_status = _read_sync_status()
+        response.sync_running = sync_status["running"]
+        response.sync_pending = sync_status.get("pending_games")
+        if not response.sync_running:
+            not_running.append("sync")
+    except Exception as e:  # noqa: BLE001 - it can also be a database error
+        logger.warning(f"Sync daemon status unavailable: {e}")
+        errors.append("Sync: Status unavailable")
 
-    # Calculate overall status
+    # Calculate overall status. The sync daemon does not count towards it, and neither
+    # does an event router that runs but does not say whether it is healthy.
     response.errors = errors
-    critical_failures = (
-        not response.p2p_healthy or
-        not response.daemon_healthy or
-        not response.components_healthy
-    )
-
-    if critical_failures:
+    if response.p2p_healthy is not True or response.daemon_healthy is False or response.components_healthy is False:
         response.overall_healthy = False
         response.overall_status = "unhealthy"
-    elif not response.backpressure_ok or not response.events_healthy:
+    elif any(part != "sync" for part in not_running):
+        response.overall_healthy = False
+        response.overall_status = "not_running"
+    elif response.daemon_healthy is None or response.components_healthy is None:
+        response.overall_healthy = False
+        response.overall_status = "unhealthy"
+    elif not response.backpressure_ok or not events_ok:
         response.overall_healthy = True  # Degraded but not critical
         response.overall_status = "degraded"
-    else:
-        response.overall_healthy = True
-        response.overall_status = "healthy"
 
     return response

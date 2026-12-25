@@ -34,7 +34,14 @@ Any other address, `0.0.0.0` included, is refused unless
 | `/health`                                                            | Not needed                            |
 | Through a reverse proxy or tunnel                                    | Required for everything but `/health` |
 
-- Raft messages (port 4321) are encrypted with the same token.
+- Raft messages (ports 4321 and 4322) are encrypted with the same token.
+- A node sends the token only to a private address (loopback, Tailscale, local network), to a
+  Tailscale or one-word machine name, or over HTTPS to a public host named in
+  `RINGRIFT_CLUSTER_HTTPS_HOSTS` (host names without port, separated by commas; none by default).
+  Over HTTPS a full Tailscale name counts as public, because anyone can publish one.
+  For any other address it logs `Not sending the cluster token` once and sends the request without
+  it, and the peer then answers 401. This also holds for nodes started with
+  `RINGRIFT_P2P_ALLOW_PUBLIC_BIND=1`, and for a tunnel or relay with a public name.
 
 ## Other services that use the token
 
@@ -98,7 +105,8 @@ address. `docker/Dockerfile.cmaes-worker` shows the command, and
    `deploy/setup_node_resilience.sh` puts it
 
 Startup fails unless a token is resolved from one of the sources above. In
-Python, get the header from `app.config.cluster_auth.cluster_auth_headers()`.
+Python, get the header from `app.config.cluster_auth.cluster_auth_headers(url)`, with
+the address of the request.
 
 ## Recommended: token file
 
@@ -206,6 +214,7 @@ For a full endpoint list, see [P2P_ADMIN_API.md](P2P_ADMIN_API.md).
 | `RINGRIFT_CLUSTER_AUTH_TOKEN`      | Bearer token value    |
 | `RINGRIFT_CLUSTER_AUTH_TOKEN_FILE` | Path to token file    |
 | `RINGRIFT_P2P_ALLOW_PUBLIC_BIND`   | Allow other addresses |
+| `RINGRIFT_CLUSTER_HTTPS_HOSTS`     | Public HTTPS hosts    |
 | `RINGRIFT_BUILD_VERSION`           | Build version string  |
 | `NAT_SYMMETRIC_DETECTION_ENABLED`  | Enable NAT detection  |
 | `DYNAMIC_VOTER_ENABLED`            | Enable dynamic quorum |

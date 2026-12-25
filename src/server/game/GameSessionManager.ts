@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { Server as SocketIOServer } from 'socket.io';
 import { GameSession } from './GameSession';
+import { GamePersistenceService } from '../services/GamePersistenceService';
 import { PythonRulesClient } from '../services/PythonRulesClient';
 import { getCacheService } from '../cache/redis';
 import { logger } from '../utils/logger';
@@ -19,6 +20,7 @@ interface SessionEntry {
 
 export class GameSessionManager {
   private draining = false;
+  private readonly openedAt = Date.now();
   private sessions: Map<string, SessionEntry> = new Map();
   private pendingInitializations: Map<string, Promise<GameSession>> = new Map();
   private pythonRulesClient: PythonRulesClient;
@@ -143,12 +145,17 @@ export class GameSessionManager {
     this.draining = true;
     this.stopCleanupInterval();
     const saves: Array<() => Promise<void>> = [];
-    for (const { session } of this.sessions.values()) {
-      const save = session.suspendForRestart();
-      if (save) saves.push(save);
+    let failures = 0;
+    for (const [gameId, { session }] of this.sessions.entries()) {
+      try {
+        const save = session.suspendForRestart();
+        if (save) saves.push(save);
+      } catch (error) {
+        ++failures;
+        logger.error('Failed to suspend game session during shutdown', { gameId, error });
+      }
     }
     await Promise.all(this.localLockTails.values());
-    let failures = 0;
     for (const save of saves) {
       try {
         await save();
@@ -213,6 +220,43 @@ export class GameSessionManager {
   }
 
   /**
+   * Load the games a restart interrupted that nobody has opened again, so that
+   * their clocks run and they can finish. Games left alone for longer than a
+   * session is kept are not touched. Returns how many could not be loaded.
+   */
+  public async resumeUnfinishedGames(): Promise<number> {
+    const since = new Date(Date.now() - GameSessionManager.MAX_SESSION_AGE_MS);
+    let resumed = 0;
+    let failed = 0;
+    for (const gameId of await GamePersistenceService.getActiveGames(since)) {
+      if (this.draining) break;
+      if (this.hasSession(gameId)) continue;
+      try {
+        await this.withGameLock(gameId, () => this.getOrCreateSession(gameId));
+        resumed++;
+      } catch (error) {
+        failed++;
+        logger.error('Could not resume an unfinished game', {
+          gameId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (resumed || failed) logger.info('Resumed unfinished games', { resumed, failed });
+    return failed;
+  }
+
+  /**
+   * Whether a restart interrupted this game, so that the server cannot know who
+   * was there. Games left alone for longer than a session is kept do not count:
+   * nobody may win a forgotten game by opening it. They stay with the clock.
+   */
+  public wasInterrupted(gameId: string): boolean {
+    const session = this.getSession(gameId);
+    return !!session?.wasUnderWay(this.openedAt, GameSessionManager.MAX_SESSION_AGE_MS);
+  }
+
+  /**
    * Re-read a waiting game's seats after a player joined over HTTP.
    *
    * The creator's page opens a session holding only player 1; the opponent
@@ -221,7 +265,7 @@ export class GameSessionManager {
    * "Game is not active". A waiting session is rebuilt from the database,
    * which starts the game once all seats are filled, and the new state is
    * sent to everyone already in the room. Sessions of started games are left
-   * alone.
+   * alone, unless the game was closed in the database.
    */
   public async refreshSeatsAfterJoin(
     gameId: string,
@@ -236,7 +280,7 @@ export class GameSessionManager {
       if (!existing) {
         return undefined;
       }
-      if (existing.session.getGameState().gameStatus !== 'waiting') {
+      if (!closed && existing.session.getGameState().gameStatus !== 'waiting') {
         return existing.session;
       }
       existing.session.terminate('session_cleanup');

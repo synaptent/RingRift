@@ -9,7 +9,7 @@ cd ai-service
 pip install -r requirements-dev.txt
 ```
 
-You need Python 3.10+ and PyTorch. A GPU is optional but speeds up training significantly.
+You need Python 3.11 or newer and PyTorch. A GPU is optional but speeds up training significantly.
 
 ## Step 1: Generate Selfplay Games
 

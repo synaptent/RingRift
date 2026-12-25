@@ -195,7 +195,11 @@ export class SelfPlayGameService {
         return cached.db;
       }
       this.dbCache.delete(dbPath);
-      cached.db.close();
+      try {
+        cached.db.close();
+      } catch {
+        // Best-effort cleanup of replaced database reader.
+      }
     }
     if (!file) throw new Error(`Database not found: ${dbPath}`);
 
@@ -207,7 +211,11 @@ export class SelfPlayGameService {
         if (!oldest.done) {
           const [key, reader] = oldest.value;
           this.dbCache.delete(key);
-          reader.db.close();
+          try {
+            reader.db.close();
+          } catch {
+            // Best-effort cleanup of evicted database reader.
+          }
         }
       }
     }
@@ -218,10 +226,15 @@ export class SelfPlayGameService {
    * Close all open database connections.
    */
   closeAll(): void {
-    for (const { db } of this.dbCache.values()) {
-      db.close();
-    }
+    const entries = Array.from(this.dbCache.values());
     this.dbCache.clear();
+    for (const { db } of entries) {
+      try {
+        db.close();
+      } catch {
+        // Best-effort cleanup so one failing handle cannot leak remaining readers.
+      }
+    }
   }
 
   /**
@@ -399,13 +412,17 @@ export class SelfPlayGameService {
 
     let initialState: unknown = null;
     if (stateRow) {
-      const raw = parseRecordingJson(
+      const parsed = parseRecordingJson(
         gameId,
         'initial state',
         stateRow.initial_state_json,
         Boolean(stateRow.compressed)
-      ) as SerializedGameState;
-      if (raw?.board?.stacks) raw.board.stacks = reverseStackOrder(raw.board.stacks);
+      );
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new SelfPlayRecordDamagedError(gameId, 'initial state');
+      }
+      const raw = parsed as SerializedGameState;
+      if (raw.board?.stacks) raw.board.stacks = reverseStackOrder(raw.board.stacks);
       initialState = raw;
     }
 

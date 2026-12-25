@@ -58,10 +58,11 @@ LOAD_MAX_FOR_NEW_JOBS_OVERRIDE="$(sanitize_int_or_empty "${RINGRIFT_P2P_LOAD_MAX
 ADVERTISE_HOST="${RINGRIFT_ADVERTISE_HOST:-}"
 ADVERTISE_PORT="${RINGRIFT_ADVERTISE_PORT:-$P2P_PORT}"
 LAUNCHD_PATH="${RINGRIFT_LAUNCHD_PATH:-/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}"
-P2P_AUTO_UPDATE_RAW="${RINGRIFT_P2P_AUTO_UPDATE:-1}"
+# Off unless asked for: nodes that update at different times cannot work together.
+P2P_AUTO_UPDATE_RAW="${RINGRIFT_P2P_AUTO_UPDATE:-0}"
 P2P_AUTO_UPDATE="$(sanitize_int_or_empty "${P2P_AUTO_UPDATE_RAW}")"
 if [ -z "$P2P_AUTO_UPDATE" ]; then
-  P2P_AUTO_UPDATE="1"
+  P2P_AUTO_UPDATE="0"
 fi
 P2P_GIT_UPDATE_CHECK_INTERVAL_OVERRIDE="$(sanitize_int_or_empty "${RINGRIFT_P2P_GIT_UPDATE_CHECK_INTERVAL:-}")"
 

@@ -60,7 +60,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader, Subset, random_split
 
 from app.ai.nnue import (
     MultiPlayerNNUE,
@@ -90,7 +90,9 @@ from app.training.nnue_dataset import (
     NNUESQLiteDataset,
     NNUEStreamingDataset,
     PrioritizedExperienceSampler,
+    choose_validation_games,
     count_available_samples,
+    list_training_games,
 )
 from app.training.canonical_sources import enforce_canonical_sources
 from app.training.seed_utils import seed_all
@@ -255,10 +257,11 @@ def report_training_metrics(
         ]
 
         # Try to post to orchestrator
+        url = f"http://{orchestrator_host}:{orchestrator_port}/metrics/record"
         for metric in metrics:
             try:
                 resp = requests.post(
-                    f"http://{orchestrator_host}:{orchestrator_port}/metrics/record", headers=cluster_auth_headers(),
+                    url, headers=cluster_auth_headers(url),
                     json=metric,
                     timeout=2,
                 )
@@ -1500,6 +1503,16 @@ class ModelEMA:
     def get_shadow_model_state(self) -> dict[str, torch.Tensor]:
         """Get EMA weights as state dict."""
         return {k: v.clone() for k, v in self.shadow.items()}
+
+
+def companion_path(save_path: str, suffix: str) -> str:
+    """Name of a second file saved beside the network: net.pt and _ema give net_ema.pt.
+
+    Only the ending of the file name counts. Without .pt or .pth, .pt is added,
+    so that the result is never save_path itself.
+    """
+    root, ending = os.path.splitext(save_path)
+    return f"{root}{suffix}{ending}" if ending in (".pt", ".pth") else f"{save_path}{suffix}.pt"
 
 
 def exported_states(
@@ -4014,35 +4027,39 @@ def train_nnue(
         # For validation, load a small subset into memory
         logger.info("Using streaming DataLoader for memory-efficient training")
 
-        # Split DBs: 90% for training stream, 10% for validation
-        np.random.seed(seed)
-        shuffled_dbs = db_paths.copy()
-        np.random.shuffle(shuffled_dbs)
-        val_db_count = max(1, int(len(shuffled_dbs) * val_split))
-        val_dbs = shuffled_dbs[:val_db_count]
-        train_dbs = shuffled_dbs[val_db_count:]
-
-        if not train_dbs:
-            train_dbs = val_dbs  # Fall back if only 1 DB
+        # Hold out whole games for validation, from all databases
+        all_games = list_training_games(db_paths, config)
+        try:
+            val_games = choose_validation_games(all_games, val_split, seed)
+        except ValueError as e:
+            logger.error(str(e))
+            return {"error": str(e)}
+        train_game_count = len(all_games) - len(val_games)
 
         streaming_dataset = NNUEStreamingDataset(
-            db_paths=train_dbs,
+            db_paths=db_paths,
             config=config,
             shuffle_games=True,
             seed=seed,
             buffer_size=streaming_buffer,
+            skip_games=val_games,
         )
 
         # Load validation set into memory (smaller subset)
         val_dataset = NNUESQLiteDataset(
-            db_paths=val_dbs,
+            db_paths=db_paths,
             config=config,
             max_samples=max_samples // 10 if max_samples else 10000,
             use_gpu_extraction=gpu_extraction,
             gpu_batch_size=gpu_extraction_batch,
+            only_games=val_games,
         )
         dataset_size = -1  # Unknown for streaming
-        logger.info(f"Streaming from {len(train_dbs)} DBs, validation from {len(val_dbs)} DBs")
+        val_game_count = len(set(val_dataset.get_game_ids()))
+        logger.info(
+            f"Streaming {train_game_count} games from {len(db_paths)} DBs, "
+            f"{len(val_games)} games held out, {val_game_count} of them used for validation"
+        )
     else:
         # Standard mode: load all into memory
         dataset = NNUESQLiteDataset(
@@ -4064,14 +4081,20 @@ def train_nnue(
 
     # Split into train/val for non-streaming mode
     if not streaming and not demo:
-        val_size = int(len(dataset) * val_split)
-        train_size = len(dataset) - val_size
-        train_dataset, val_dataset = random_split(
-            dataset,
-            [train_size, val_size],
-            generator=torch.Generator().manual_seed(seed),
+        game_ids = dataset.get_game_ids()
+        try:
+            val_games = choose_validation_games(game_ids, val_split, seed)
+        except ValueError as e:
+            logger.error(str(e))
+            return {"error": str(e)}
+        val_game_count = len(val_games)
+        train_game_count = len(set(game_ids)) - val_game_count
+        train_dataset = Subset(dataset, [i for i, game in enumerate(game_ids) if game not in val_games])
+        val_dataset = Subset(dataset, [i for i, game in enumerate(game_ids) if game in val_games])
+        logger.info(
+            f"Train size: {len(train_dataset)} ({train_game_count} games), "
+            f"Val size: {len(val_dataset)} ({len(val_games)} games)"
         )
-        logger.info(f"Train size: {len(train_dataset)}, Val size: {len(val_dataset)}")
     elif demo:
         val_size = int(len(dataset) * val_split)
         train_size = len(dataset) - val_size
@@ -4699,10 +4722,9 @@ def train_nnue(
         trainer.gradient_accumulation = gradient_accumulation
         logger.info(f"Progressive accumulation: {gradient_accumulation} -> {base_accumulation} over {warmup_epochs} epochs")
 
-    # Cyclic LR setup - store initial LR for cycling
+    # Cyclic LR setup - keep the scheduled rates, without the waves
     if cyclic_lr:
-        for param_group in trainer.optimizer.param_groups:
-            param_group['initial_lr'] = param_group['lr']
+        scheduled_lrs = [param_group['lr'] for param_group in trainer.optimizer.param_groups]
         logger.info(f"Cyclic LR enabled: period={cyclic_lr_period} epochs")
 
     # Progressive validation setup
@@ -4785,13 +4807,6 @@ def train_nnue(
             trainer.gradient_accumulation = base_accumulation
             logger.info(f"Progressive accumulation complete: now using {base_accumulation}")
 
-        # Cyclic LR: apply triangular modulation
-        if cyclic_lr and epoch >= warmup_epochs:
-            cycle_factor = get_cyclic_lr_factor(epoch, warmup_epochs, cyclic_lr_period)
-            for param_group in trainer.optimizer.param_groups:
-                base_lr = param_group.get('initial_lr', param_group['lr'])
-                param_group['lr'] = base_lr * cycle_factor
-
         # Dynamic batch scheduling: adjust batch size per epoch
         if batch_scheduler is not None:
             new_batch_size = batch_scheduler.get_batch_size(epoch)
@@ -4836,7 +4851,7 @@ def train_nnue(
 
         # Check for training anomalies (NaN/Inf, loss spikes)
         if anomaly_detector is not None:
-            step = epoch * len(train_loader) if hasattr(train_loader, '__len__') else epoch
+            step = epoch if streaming else epoch * len(train_loader)  # A stream has no length
             has_anomaly = anomaly_detector.check_loss(train_loss, step)
             if has_anomaly:
                 logger.warning(f"Epoch {epoch}: Training anomaly detected (loss={train_loss:.4f})")
@@ -4867,7 +4882,16 @@ def train_nnue(
         if model_ema is not None:
             model_ema.restore(model)
 
+        # The scheduler works out the next rate from the current one, so it must not see the waves
+        if cyclic_lr:
+            for param_group, scheduled_lr in zip(trainer.optimizer.param_groups, scheduled_lrs, strict=True):
+                param_group['lr'] = scheduled_lr
         trainer.update_scheduler(val_loss)
+        if cyclic_lr:
+            scheduled_lrs = [param_group['lr'] for param_group in trainer.optimizer.param_groups]
+            cycle_factor = get_cyclic_lr_factor(epoch + 1, warmup_epochs, cyclic_lr_period)
+            for param_group in trainer.optimizer.param_groups:
+                param_group['lr'] *= cycle_factor
 
         # Update hard example mining errors
         if hard_miner is not None and (epoch + 1) % 2 == 0:  # Every 2 epochs
@@ -4959,7 +4983,7 @@ def train_nnue(
 
             # Save best model (only on main process for distributed training)
             if not distributed or is_main_process():
-                os.makedirs(os.path.dirname(save_path), exist_ok=True)
+                os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
                 # Get model state dict (unwrap DDP if needed)
                 raw_model = model.module if distributed and hasattr(model, 'module') else model
                 model_state, ema_state = exported_states(raw_model, model_ema)
@@ -4971,6 +4995,7 @@ def train_nnue(
                     "num_hidden_layers": num_hidden_layers,
                     "epoch": epoch + 1,
                     "val_loss": val_loss,
+                    "validation_split": "random" if demo else "by_game",
                     "architecture_version": arch_version,
                     **nnue_checkpoint_metadata(board_type, num_players),
                 }
@@ -4988,13 +5013,14 @@ def train_nnue(
 
                 # Also save EMA model separately for direct deployment
                 if model_ema is not None:
-                    ema_path = save_path.replace('.pt', '_ema.pt').replace('.pth', '_ema.pth')
+                    ema_path = companion_path(save_path, "_ema")
                     ema_checkpoint = {
                         "model_state_dict": ema_state,
                         "hidden_dim": hidden_dim,
                         "num_hidden_layers": num_hidden_layers,
                         "epoch": epoch + 1,
                         "val_loss": val_loss,
+                        "validation_split": "random" if demo else "by_game",
                         "architecture_version": arch_version,
                         **nnue_checkpoint_metadata(board_type, num_players),
                         "is_ema": True,
@@ -5032,9 +5058,7 @@ def train_nnue(
             quantized_model = convert_qat_model(raw_model)
 
             # Save quantized model
-            qat_model_path = save_path.replace('.pt', '_qat_int8.pt').replace('.pth', '_qat_int8.pth')
-            if qat_model_path == save_path:
-                qat_model_path = save_path + '_qat_int8.pt'
+            qat_model_path = companion_path(save_path, "_qat_int8")
 
             checkpoint = {
                 "model_state_dict": quantized_model.state_dict(),
@@ -5042,6 +5066,7 @@ def train_nnue(
                 "num_hidden_layers": num_hidden_layers,
                 "epoch": epoch + 1,
                 "val_loss": best_val_loss,
+                "validation_split": "random" if demo else "by_game",
                 "architecture_version": raw_model.ARCHITECTURE_VERSION if hasattr(raw_model, 'ARCHITECTURE_VERSION') else "v1.0.0",
                 **nnue_checkpoint_metadata(board_type, num_players),
                 "quantized": True,
@@ -5059,6 +5084,10 @@ def train_nnue(
         "dataset_size": dataset_size if dataset_size > 0 else "streaming",
         "train_size": "streaming" if streaming else len(train_dataset),
         "val_size": len(val_dataset),
+        # Results without this entry are from a check that split positions, not games. They look better than they are
+        "validation_split": "random" if demo else "by_game",
+        "train_games": None if demo else train_game_count,
+        "val_games": None if demo else val_game_count,
         "model_params": model_params,
         "hidden_dim": hidden_dim,
         "num_hidden_layers": num_hidden_layers,
@@ -5134,7 +5163,7 @@ def train_nnue(
         pruned_model, prune_stats = pruner.prune_model(model)
 
         # Save pruned model
-        pruned_path = save_path.replace(".pt", "_pruned.pt")
+        pruned_path = companion_path(save_path, "_pruned")
         torch.save({
             "state_dict": pruned_model.state_dict(),
             "feature_dim": get_feature_dim(board_type),
@@ -5306,7 +5335,7 @@ def main(argv: list[str] | None = None) -> int:
 
     model_id = args.model_id or f"nnue_{board_type.value}_{args.num_players}p"
     save_path = args.save_path or str(get_nnue_model_path(board_type, args.num_players))
-    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
 
     # Count available samples (unless demo mode)
     if not args.demo and db_paths:

@@ -199,7 +199,13 @@ def analyze_game(
         # Extract AI type
         raw_ai_type = game_data.get("ai_type") or game_data.get("_ai_type") or "unknown"
         ai_type = _normalize_engine_mode(raw_ai_type)
-        if ai_type == "unknown":
+        # Simulator games say how their moves were really chosen; their engine_mode is only the
+        # mode that was asked for, and _ai_type is a guess made from it.
+        metadata = game_data.get("metadata")
+        move_selection = metadata.get("move_selection") if isinstance(metadata, dict) else None
+        if move_selection and move_selection != "unknown":
+            ai_type = move_selection
+        elif ai_type == "unknown":
             engine_mode = game_data.get("engine_mode")
             if engine_mode:
                 ai_type = _normalize_engine_mode(engine_mode)

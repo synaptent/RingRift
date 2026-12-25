@@ -268,10 +268,9 @@ def compute_human_game_weights(
 ) -> np.ndarray:
     """Compute sample weights for human vs AI games.
 
-    January 2026 - Human game training enhancement.
+    Not used: human games are evaluation holdouts and stay out of training.
 
-    Human wins against AI expose blind spots and provide high-quality
-    training signal. This function weights samples to prioritize:
+    The weights prioritize:
     1. Human wins (3x base weight by default)
     2. Games against stronger AI (higher difficulty = higher weight)
     3. Longer games (more learning signal)

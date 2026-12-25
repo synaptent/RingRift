@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import * as announcements from '../../src/client/components/ScreenReaderAnnouncer';
@@ -10,7 +10,7 @@ import * as sidebar from '../../src/client/components/sandbox/SandboxGameTools';
 import * as picker from '../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import * as telemetry from '../../src/client/sandbox/sandboxRulesUxTelemetry';
-import { toast } from 'react-hot-toast';
+import { toast, Toaster } from 'react-hot-toast';
 import { getReplayService } from '../../src/client/services/ReplayService';
 import { recordSandboxAiDiagnostics } from '../../src/client/sandbox/sandboxAiDiagnostics';
 import type { StoreGameResponse } from '../../src/client/types/replay';
@@ -119,6 +119,7 @@ describe('SandboxGameHost', () => {
         aiDifficulties: [5, 5, 5, 5],
       },
       setConfig: jest.fn(),
+      setSandboxMode: jest.fn(),
       isConfigured: false,
       setIsConfigured: jest.fn(),
       backendSandboxError: null,
@@ -209,8 +210,8 @@ describe('SandboxGameHost', () => {
       };
       sandboxValue.sandboxEngine = engine;
       sandboxValue.isConfigured = true;
-      const host = () => (
-        <MemoryRouter initialEntries={['/sandbox']}>
+      const host = (path = '/sandbox') => (
+        <MemoryRouter initialEntries={[path]}>
           <SandboxGameHost />
         </MemoryRouter>
       );
@@ -233,9 +234,155 @@ describe('SandboxGameHost', () => {
         isYourTurn,
         unmount,
         refresh: () => rerender(host()),
-        remount: () => render(host()),
+        remount: (path?: string) => render(host(path)),
       };
     }
+
+    describe('preset links from a finished game', () => {
+      function openPreset(preset: string) {
+        const previous = finishGame(['human', 'ai'], 1, 1);
+        previous.unmount();
+        let finish!: () => void;
+        jest.mocked(checkOpponents).mockReturnValueOnce(
+          new Promise<'service'>((resolve) => {
+            finish = () => resolve('service');
+          })
+        );
+        previous.remount('/sandbox?preset=' + preset);
+        return finish;
+      }
+
+      it('keeps the old result off screen from the first render through the guided check', async () => {
+        const finish = openPreset('learn-basics');
+        const oldResult = screen.queryByRole('dialog');
+        await waitFor(() => expect(checkOpponents).toHaveBeenCalledTimes(1));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(oldResult).toBeNull();
+        expect(screen.getByText('Checking AI opponents…')).toBeVisible();
+        sandboxValue.initLocalSandboxEngine.mockImplementation(() => {
+          const current = createTestGameState({ currentPlayer: 1 });
+          sandboxValue.sandboxEngine = {
+            ...sandboxValue.sandboxEngine,
+            getGameState: () => current,
+            getVictoryResult: () => null,
+            configureOpponents: jest.fn(),
+          };
+          return sandboxValue.sandboxEngine;
+        });
+        await act(async () => {
+          finish();
+        });
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(sandboxValue.setSandboxMode).toHaveBeenCalledWith('beginner');
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledWith(
+          expect.objectContaining({ boardType: 'square8', aiDifficulties: [2, 2] })
+        );
+      });
+
+      it('restores the result on cancellation and ignores the late check', async () => {
+        const finish = openPreset('learn-basics-hex8');
+        await waitFor(() => expect(checkOpponents).toHaveBeenCalledTimes(1));
+        expect(checkOpponents).toHaveBeenCalledWith('hex8', 2, [2], false, expect.any(AbortSignal));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: /cancel check/i }));
+        expect(screen.getByRole('dialog')).toBeVisible();
+        await act(async () => {
+          finish();
+        });
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      });
+
+      it('leaves the result open for an unrecognized preset', async () => {
+        const previous = finishGame(['human', 'ai'], 1, 1);
+        previous.unmount();
+        previous.remount('/sandbox?preset=unknown');
+        const result = screen.getByRole('dialog');
+        await act(() => Promise.resolve());
+        expect(screen.getByRole('dialog')).toBe(result);
+        expect(checkOpponents).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('sandbox rematch check', () => {
+      function playAgain(history?: 'missing') {
+        finishGame(['human', 'ai'], 1, 1, 'ring_elimination', history);
+        const result = screen.getByRole('dialog');
+        const action = within(result).getByRole('button', { name: 'Play again' });
+        let finish!: () => void;
+        jest.mocked(checkOpponents).mockReturnValueOnce(
+          new Promise<'service'>((resolve) => {
+            finish = () => resolve('service');
+          })
+        );
+        action.focus();
+        fireEvent.click(action);
+        const signal = jest.mocked(checkOpponents).mock.calls.at(-1)?.[4];
+        if (!signal) throw new Error('Missing rematch signal');
+        return { result, signal, finish };
+      }
+
+      it('keeps progress and cancellation inside the result and lets the player retry', async () => {
+        const { result, signal, finish } = playAgain();
+        const modal = within(result);
+        expect(modal.getByText('Checking the computer players…')).toHaveAttribute('role', 'status');
+        const cancel = modal.getByRole('button', { name: 'Stop' });
+        expect(screen.queryByText('Cancel check')).toBeNull();
+        expect(screen.getAllByText('Checking the computer players…')).toHaveLength(1);
+        expect(cancel).toHaveFocus();
+        expect(modal.queryByRole('button', { name: 'Play again' })).toBeNull();
+        fireEvent.click(cancel);
+        expect(checkOpponents).toHaveBeenCalledTimes(1);
+        expect(signal.aborted).toBe(true);
+        const retry = modal.getByRole('button', { name: 'Play again' });
+        expect(retry).toHaveFocus();
+        expect(modal.queryByText('Checking the computer players…')).toBeNull();
+        await act(async () => {
+          finish();
+        });
+        expect(screen.getByRole('dialog')).toBe(result);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+        sandboxValue.initLocalSandboxEngine.mockReturnValue({
+          getGameState: () => createTestGameState({ currentPlayer: 1 }),
+          configureOpponents: jest.fn(),
+        });
+        await act(async () => {
+          fireEvent.click(retry);
+        });
+        expect(checkOpponents).toHaveBeenCalledTimes(2);
+        expect(sandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps review open if a rematch reply arrives after switching to review', async () => {
+        const { signal, finish, result } = playAgain('missing');
+        await act(async () => {
+          fireEvent.click(within(result).getByRole('button', { name: 'Review game' }));
+        });
+        await act(async () => {
+          finish();
+        });
+        expect(screen.getByText('Back to result')).toBeEnabled();
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+        expect(signal.aborted).toBe(true);
+      });
+
+      it.each(['Escape', 'See the board', 'Change the game'])(
+        'does not start an abandoned rematch after %s',
+        async (action) => {
+          const { signal, finish, result } = playAgain();
+          if (action === 'Escape') fireEvent.keyDown(document, { key: 'Escape' });
+          else fireEvent.click(within(result).getByRole('button', { name: action }));
+          if (action === 'Change the game')
+            expect(sandboxValue.resetSandboxEngine).toHaveBeenCalled();
+          else expect(screen.queryByRole('dialog')).toBeNull();
+          await act(async () => {
+            finish();
+          });
+          expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+          expect(signal.aborted).toBe(true);
+        }
+      );
+    });
 
     describe('declining an optional step', () => {
       function renderCapturePhase(kinds: readonly ('ai' | 'human')[]) {
@@ -1160,8 +1307,9 @@ describe('SandboxGameHost', () => {
     const initLocalSandboxEngine = sandboxValue.initLocalSandboxEngine as jest.Mock;
     const setBackendSandboxError = sandboxValue.setBackendSandboxError as jest.Mock;
 
-    render(
+    const { unmount } = render(
       <MemoryRouter initialEntries={['/sandbox']}>
+        <Toaster />
         <SandboxGameHost />
       </MemoryRouter>
     );
@@ -1182,10 +1330,13 @@ describe('SandboxGameHost', () => {
       })
     );
 
-    // And a user-visible backendSandboxError should be recorded.
-    expect(setBackendSandboxError).toHaveBeenCalledWith(
-      'Backend sandbox game could not be created; falling back to local-only board only.'
-    );
+    // The setup screen unmounts on a local start. The global notice must survive.
+    const message =
+      'Started local practice. Check your games in the lobby. An online game may also have started with its clock running.';
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(setBackendSandboxError).toHaveBeenCalledWith(message);
+    unmount();
+    toast.remove('sandbox-local-fallback');
   });
 
   it('skips backend game creation and starts a local sandbox when unauthenticated', async () => {
@@ -1205,6 +1356,7 @@ describe('SandboxGameHost', () => {
 
     render(
       <MemoryRouter initialEntries={['/sandbox']}>
+        <Toaster />
         <SandboxGameHost />
       </MemoryRouter>
     );
@@ -1217,6 +1369,7 @@ describe('SandboxGameHost', () => {
       expect(initLocalSandboxEngine).toHaveBeenCalledTimes(1);
     });
 
+    expect(screen.queryByText(/Started local practice/)).not.toBeInTheDocument();
     expect(createGameMock).not.toHaveBeenCalled();
   });
 

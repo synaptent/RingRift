@@ -135,6 +135,7 @@ These flags are read directly by runtime modules and bypass `unified_config`. De
 | `RINGRIFT_USE_FAST_TERRITORY`   | Use fast territory evaluator                        | `true`  |
 | `RINGRIFT_USE_MOVE_CACHE`       | Enable move cache                                   | `true`  |
 | `RINGRIFT_MOVE_CACHE_SIZE`      | Move cache size (entries)                           | `1000`  |
+| `RINGRIFT_MOVE_CACHE_MB`        | Move cache size (estimated megabytes)               | `100`   |
 | `RINGRIFT_USE_MAKE_UNMAKE`      | Enable make/unmake optimization                     | `false` |
 | `RINGRIFT_USE_BATCH_EVAL`       | Enable batch eval in heuristic AI                   | `false` |
 | `RINGRIFT_BATCH_EVAL_THRESHOLD` | Batch eval threshold (moves)                        | `100`   |

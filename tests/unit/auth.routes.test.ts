@@ -963,12 +963,95 @@ describe('Auth HTTP routes', () => {
 
       // The refresh token should be marked as revoked
       expect(prismaStub.refreshToken.updateMany).toHaveBeenCalledWith({
-        where: {
-          token: hash('MY_REFRESH_TOKEN'),
-          userId: 'auth-user-1',
-        },
+        where: { userId: 'auth-user-1', familyId: 'family-1', revokedAt: null },
         data: { revokedAt: expect.any(Date) },
       });
+      expect(mockDb.refreshTokens[0].revokedAt).toEqual(expect.any(Date));
+    });
+
+    describe('with the refresh cookie', () => {
+      const hash = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
+      const store = (token: string, userId: string, familyId: string | null, revokedAt = null) =>
+        mockDb.refreshTokens.push({
+          id: token,
+          token: hash(token),
+          userId,
+          familyId,
+          revokedAt,
+          expiresAt: new Date(Date.now() + 1000 * 60 * 60),
+        });
+      const revoked = () =>
+        mockDb.refreshTokens.filter((token) => token.revokedAt).map((token) => token.id);
+      const signOut = (cookie: string) =>
+        request(createTestApp())
+          .post('/api/auth/logout')
+          .set('Cookie', 'refreshToken=' + cookie)
+          .send({});
+
+      it('ends the session although the access token has expired', async () => {
+        mockedAuth.authenticate.mockClear();
+        store('MINE', 'user-1', 'family-1');
+        store('MY_PHONE', 'user-1', 'family-2');
+        const res = await signOut('MINE').expect(200);
+        expect(mockedAuth.authenticate).not.toHaveBeenCalled();
+        expect(revoked()).toEqual(['MINE']);
+        expect(String(res.headers['set-cookie'])).toMatch(/refreshToken=;.*Path=\/api\/auth/);
+      });
+
+      it('also ends a token that another tab has just rotated to', async () => {
+        store('OLD', 'user-1', 'family-1');
+        store('ROTATED', 'user-1', 'family-1');
+        await signOut('OLD').expect(200);
+        expect(revoked()).toEqual(['OLD', 'ROTATED']);
+      });
+
+      it('ends only the one token when it has no family', async () => {
+        store('LEGACY', 'user-1', null);
+        store('OTHER_LEGACY', 'user-1', null);
+        await signOut('LEGACY').expect(200);
+        expect(revoked()).toEqual(['LEGACY']);
+      });
+
+      it('never renews a session after its sign-out, and still raises the alarm', async () => {
+        store('MINE', 'user-1', 'family-1');
+        mockDb.users.push({ id: 'user-1', email: 'user1@example.com', isActive: true } as any);
+        prismaStub.user.update.mockClear();
+        await signOut('MINE').expect(200);
+        const res = await request(createTestApp())
+          .post('/api/auth/refresh')
+          .set('Cookie', 'refreshToken=MINE')
+          .send({})
+          .expect(401);
+        expect(res.body.data).toBeUndefined();
+        expect(mockDb.refreshTokens.map((token) => token.id)).toEqual(['MINE']);
+        expect(prismaStub.user.update).toHaveBeenCalledWith({
+          where: { id: 'user-1' },
+          data: { tokenVersion: { increment: 1 } },
+        });
+      });
+
+      it('clears an unknown cookie and ends nobody else', async () => {
+        store('MINE', 'user-1', 'family-1');
+        const res = await signOut('UNKNOWN').expect(200);
+        expect(revoked()).toEqual([]);
+        expect(String(res.headers['set-cookie'])).toContain('refreshToken=;');
+      });
+    });
+
+    it('does not end the session of another account named in the body', async () => {
+      mockDb.refreshTokens.push({
+        id: 'rt-other',
+        token: crypto.createHash('sha256').update('THEIRS').digest('hex'),
+        userId: 'someone-else',
+        familyId: 'family-9',
+        revokedAt: null,
+        expiresAt: new Date(Date.now() + 1000 * 60 * 60),
+      });
+      await request(createTestApp())
+        .post('/api/auth/logout')
+        .send({ refreshToken: 'THEIRS' })
+        .expect(200);
+      expect(mockDb.refreshTokens[0].revokedAt).toBeNull();
     });
 
     it('returns success even without a refresh token present', async () => {

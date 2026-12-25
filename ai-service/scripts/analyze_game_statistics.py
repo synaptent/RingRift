@@ -209,7 +209,13 @@ QUARANTINE_ERROR_STATUS = "error_status"
 
 def infer_ai_type(game: dict[str, Any], file_path: str = "") -> str:
     """Infer AI opponent type from game data or file path."""
-    # Check explicit engine_mode first
+    # Simulator games say how their moves were really chosen; engine_mode is only what was asked for
+    metadata = game.get("metadata")
+    move_selection = metadata.get("move_selection") if isinstance(metadata, dict) else None
+    if move_selection and move_selection != "unknown":
+        return move_selection
+
+    # Otherwise the explicit engine_mode comes first
     engine_mode = game.get("engine_mode")
     if engine_mode:
         engine_mode = _normalize_engine_mode(engine_mode)

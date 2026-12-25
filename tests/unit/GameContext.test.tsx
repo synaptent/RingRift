@@ -1281,6 +1281,47 @@ describe('GameContext', () => {
         }
       );
 
+      it.each(['accepted', 'declined', 'expired'] as const)(
+        'does not revive an unseen %s offer after its delayed lookup returns',
+        async (status) => {
+          const result = await changeRoom();
+          act(() => {
+            capturedHandlers?.onRematchRequested?.(newer);
+            capturedHandlers?.onRematchResponse?.({ ...accepted, status });
+            capturedHandlers?.onRematchRequested?.(request);
+          });
+          expect(result.current.pendingRematchRequest).toEqual(newer);
+          expect(result.current.rematchGameId).toBeNull();
+          expect(result.current.rematchLastStatus).toBeNull();
+          expect(mockToast).not.toHaveBeenCalled();
+          expect(mockToast.success).not.toHaveBeenCalled();
+          act(() => result.current.acceptRematch(newer.id));
+          expect(mockRespondToRematch).toHaveBeenCalledWith(newer.id, true);
+
+          act(() => capturedHandlers?.onRematchResponse?.({ ...accepted, requestId: newer.id }));
+          expect(result.current.rematchGameId).toBe(nextGame);
+          expect(mockToast.success).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it.each([
+        { ...accepted, gameId: 'another-room' },
+        { ...accepted, newGameId: 'not a game' },
+        { ...accepted, newGameId: request.gameId },
+        { ...accepted, status: 'pending' },
+      ])(
+        'does not retire an unseen offer on an unrelated or invalid response %#',
+        async (event) => {
+          const result = await changeRoom();
+          act(() => {
+            capturedHandlers?.onRematchRequested?.(newer);
+            capturedHandlers?.onRematchResponse?.(event as typeof accepted);
+            capturedHandlers?.onRematchRequested?.(request);
+          });
+          expect(result.current.pendingRematchRequest).toEqual(request);
+        }
+      );
+
       it('ignores retired offers and old answer buttons while a new offer is displayed', async () => {
         const result = await changeRoom();
         act(() => capturedHandlers?.onRematchRequested?.(request));

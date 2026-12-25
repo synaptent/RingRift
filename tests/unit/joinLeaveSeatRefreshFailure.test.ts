@@ -148,7 +148,7 @@ const publicJoined = { ...waitingRow, player2Id: joinerId };
 const privateJoined = { ...privateRow, player2Id: joinerId };
 const joinBody = (game: object) => ({
   success: true,
-  data: { game },
+  data: { game: { ...game, gameState: {} } },
   message: 'Joined game successfully',
 });
 const leftBody = { success: true, message: 'Left game successfully' };

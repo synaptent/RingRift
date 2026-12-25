@@ -645,7 +645,7 @@ class TransportManager:
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url, headers=cluster_auth_headers(),
+                    url, headers=cluster_auth_headers(url),
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=self.config.transfer_timeout),
                 ) as response:

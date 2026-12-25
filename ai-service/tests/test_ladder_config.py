@@ -351,6 +351,13 @@ def test_turn_guard_runs_on_exactly_the_approved_tiers() -> None:
     assert on == approved
 
 
+def test_no_tier_asks_for_race_scoring_where_it_does_not_apply() -> None:
+    """It covers two players on square8 and hex8. Elsewhere it would only drop the network."""
+    covered = {(board, 2) for board in (BoardType.SQUARE8, BoardType.HEX8)}
+    on = {(c.board_type, c.num_players) for c in list_ladder_tiers() if getattr(c, "race_scoring", False)}
+    assert on <= covered
+
+
 def test_runtime_model_override_keeps_the_turn_guard(monkeypatch) -> None:
     """Promoting a model must not switch a level's checks off."""
     monkeypatch.setattr(

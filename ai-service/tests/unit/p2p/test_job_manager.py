@@ -162,8 +162,8 @@ class TestSelfplayJobExecution:
             assert mgr.active_jobs == {}
 
     @pytest.mark.asyncio
-    async def test_run_gpu_selfplay_hexagonal_normalization(self):
-        """Test that hexagonal is normalized to hex."""
+    async def test_run_gpu_selfplay_folder_has_the_full_board_name(self):
+        """The export finds hexagonal games only under the full name."""
         with tempfile.TemporaryDirectory() as tmpdir:
             mgr = JobManager(
                 ringrift_path=tmpdir,
@@ -177,10 +177,10 @@ class TestSelfplayJobExecution:
             # Create mock script
             ai_service = Path(tmpdir) / "ai-service" / "scripts"
             ai_service.mkdir(parents=True)
-            (ai_service / "run_gpu_selfplay.py").write_text("# mock")
+            (ai_service / "store_run_gpu_selfplay.py").write_text("# mock")
             (ai_service / "generate_gumbel_selfplay.py").write_text("# mock")
 
-            # Run and check output dir uses normalized name
+            # Run and check the name of the output folder
             with patch('asyncio.create_subprocess_exec') as mock_exec:
                 mock_proc = AsyncMock()
                 mock_proc.pid = 12345
@@ -203,7 +203,7 @@ class TestSelfplayJobExecution:
                     "run_gpu_selfplay.py",
                     "generate_gumbel_selfplay.py",
                 ))
-                assert any("hex_2p" in str(part) for part in args)
+                assert any("hexagonal_2p" in str(part) for part in args)
 
     @pytest.mark.asyncio
     async def test_run_gpu_selfplay_chooses_hybrid_for_search_modes(self):

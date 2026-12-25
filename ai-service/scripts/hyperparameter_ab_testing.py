@@ -336,7 +336,7 @@ def create_ab_test_for_experiment(experiment: Experiment) -> str | None:
 
         req = urllib.request.Request(url, data=data, method="POST")
         req.add_header("Content-Type", "application/json")
-        for name, value in cluster_auth_headers().items():
+        for name, value in cluster_auth_headers(url).items():
             req.add_header(name, value)
 
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -362,7 +362,7 @@ def check_experiment_status(experiment_id: str) -> dict[str, Any] | None:
 
     try:
         url = f"{ORCHESTRATOR_URL}/abtest/status?test_id={row['ab_test_id']}"
-        req = urllib.request.Request(url, headers=cluster_auth_headers())
+        req = urllib.request.Request(url, headers=cluster_auth_headers(url))
         with urllib.request.urlopen(req, timeout=10) as resp:
             ab_status = json.loads(resp.read().decode("utf-8"))
 
@@ -387,7 +387,7 @@ def update_experiment_from_ab_test(experiment_id: str):
 
     try:
         url = f"{ORCHESTRATOR_URL}/abtest/status?test_id={row['ab_test_id']}"
-        req = urllib.request.Request(url, headers=cluster_auth_headers())
+        req = urllib.request.Request(url, headers=cluster_auth_headers(url))
         with urllib.request.urlopen(req, timeout=10) as resp:
             ab_status = json.loads(resp.read().decode("utf-8"))
 

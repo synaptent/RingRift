@@ -207,10 +207,10 @@ class P2PClient:
                     url,
                     data=body,
                     method=method,
-                    headers={"Content-Type": "application/json", **cluster_auth_headers()},
+                    headers={"Content-Type": "application/json", **cluster_auth_headers(url)},
                 )
             else:
-                req = urllib.request.Request(url, method=method, headers=cluster_auth_headers())
+                req = urllib.request.Request(url, method=method, headers=cluster_auth_headers(url))
 
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read().decode())

@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, Awaitable
 
+from app.config.cluster_auth import cluster_auth_headers
 from app.core.async_context import safe_create_task
 
 if TYPE_CHECKING:
@@ -466,9 +467,7 @@ async def request_commitment_ack(
 
     try:
         async with aiohttp.ClientSession() as session:
-            headers = {}
-            if hasattr(orchestrator, "auth_token") and orchestrator.auth_token:
-                headers["Authorization"] = f"Bearer {orchestrator.auth_token}"
+            headers = cluster_auth_headers(url, getattr(orchestrator, "auth_token", None) or "")
 
             async with session.post(
                 url,

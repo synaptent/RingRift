@@ -456,7 +456,7 @@ class TestSelectMove(unittest.TestCase):
 
     def test_single_move_returned_directly(self):
         """Test that when only one move is valid, it's returned immediately."""
-        config = AIConfig(difficulty=5)
+        config = AIConfig(difficulty=5, use_neural_net=False)
         ai = GPUMinimaxAI(player_number=1, config=config)
 
         state = create_mock_game_state()
@@ -469,7 +469,7 @@ class TestSelectMove(unittest.TestCase):
 
     def test_no_moves_returns_none(self):
         """Test that no valid moves returns None."""
-        config = AIConfig(difficulty=5)
+        config = AIConfig(difficulty=5, use_neural_net=False)
         ai = GPUMinimaxAI(player_number=1, config=config)
 
         state = create_mock_game_state()
@@ -480,7 +480,7 @@ class TestSelectMove(unittest.TestCase):
 
     def test_fallback_to_cpu_when_gpu_disabled(self):
         """Test fallback to CPU path when GPU is disabled."""
-        config = AIConfig(difficulty=5)
+        config = AIConfig(difficulty=5, use_neural_net=False)
 
         # Disable GPU via environment
         with patch.dict(os.environ, {"RINGRIFT_GPU_MINIMAX_DISABLE": "1"}):

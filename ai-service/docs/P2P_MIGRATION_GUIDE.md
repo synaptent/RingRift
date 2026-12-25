@@ -225,7 +225,7 @@ Nodes without the new dependencies continue working normally with HTTP/Bully.
 ### Raft Not Forming Quorum
 
 1. Check dependency: `python -c "import pysyncobj"`
-2. Verify voter nodes are reachable on port 4321
+2. Verify voter nodes are reachable on ports 4321 (work queue) and 4322 (job assignments)
 3. Check that at least 3/5 voters are online
 4. Check logs for Raft RPC errors
 

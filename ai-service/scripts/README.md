@@ -82,7 +82,7 @@ The machine-readable support boundary is [`docs/data/ai_surface_manifest.json`](
   - Operator-facing health summary for cluster state.
 
 - [`cleanup_selfplay_data.sh`](/ai-service/scripts/cleanup_selfplay_data.sh)
-  - Selfplay data cleanup helper for reclaiming dead storage.
+  - Lists selfplay data files that can't be used for training. Changes nothing.
 
 - [`db_health_check.py`](/ai-service/scripts/db_health_check.py)
   - Replay database integrity and health triage.

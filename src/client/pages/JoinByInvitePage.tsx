@@ -151,6 +151,14 @@ function InviteAttempt({
         throw error;
       });
       if (resolveSeat(info)) return;
+      // playerCount includes reserved AI seats. Only this initial read can
+      // offer another attempt, never the recovery after an uncertain write.
+      if (info.playerCount === info.maxPlayers) {
+        setIsJoining(false);
+        setCanRetry(true);
+        setError('This game is full. Try again if a seat opens up.');
+        return;
+      }
       try {
         const result = await bounded(
           (signal) => gameApi.joinByInvite(code, signal),

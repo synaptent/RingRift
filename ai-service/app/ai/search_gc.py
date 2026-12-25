@@ -6,17 +6,18 @@ few tenths of a second to seconds, and a search caught by one just before its
 deadline answers that much late.
 
 From the first search on, only the short collections of new objects run by
-themselves. A full one follows right after a reply, once the old objects have
-grown by a quarter. If other searches are still running it waits until they
-have doubled, so memory stays bounded. After a quiet spell one last full
-collection runs and Python takes over again. Python must not take over
-earlier: it also counts old objects that are already gone, so it could start
-a full collection as soon as the next request arrives.
+themselves. A full one follows right after a reply, once the memory blocks
+Python holds have grown by a quarter. If other searches are still running it
+waits until they have doubled, so memory stays bounded. After a quiet spell one
+last full collection runs and Python takes over again. Python must not take
+over earlier: it also counts old objects that are already gone, so it could
+start a full collection as soon as the next request arrives.
 """
 
 from __future__ import annotations
 
 import gc
+import sys
 import threading
 
 GROWTH_BETWEEN = 1.25
@@ -65,6 +66,19 @@ class FullCollections:
             if not self._searches and self._usual is not None and self._quiet is None:
                 self._quiet = _later(QUIET_SECONDS, self.hand_back)
 
+    def collect_when_quiet(self) -> None:
+        """Collect in a thread now, unless a search is running or one has just ended.
+
+        Then a collection is coming anyway. Without one, objects that point at
+        each other would stay until enough new requests arrive.
+        """
+        if self._usual is None:
+            _later(0, self._collect_unless_searching)
+
+    def _collect_unless_searching(self) -> None:
+        if not self._searches:
+            self._collect()
+
     def hand_back(self) -> None:
         """No search for a while: collect once more and let Python decide again."""
         if self._searches:
@@ -78,14 +92,14 @@ class FullCollections:
     def _collect(self) -> None:
         if gc.isenabled():
             gc.collect()
-            self._after_last = len(gc.get_objects(2))
+            self._after_last = sys.getallocatedblocks()
 
     def _due(self) -> bool:
         limit = (GROWTH_ALWAYS if self._searches else GROWTH_BETWEEN) * self._after_last
-        # Listing the old objects is slow too, so first the most that can have been added.
-        young, middle, _ = gc.get_threshold()
-        added = gc.get_count()[2] * (young + 1) * (middle + 1)
-        return self._after_last + added > limit and len(gc.get_objects(2)) > limit
+        # Never gc.get_objects() here: the list holds a second reference to a tuple
+        # that another search is still building, and that search then fails with
+        # "bad argument to internal function".
+        return sys.getallocatedblocks() > limit
 
 
 def _later(seconds: float, action) -> threading.Timer:

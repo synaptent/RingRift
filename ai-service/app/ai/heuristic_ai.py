@@ -1002,11 +1002,10 @@ class HeuristicAI(BaseAI):
             MoveType.CONTINUE_CAPTURE_SEGMENT,
             MoveType.CHAIN_CAPTURE,
         ):
-            if move.to is None:
-                return MoveUndo()
-            to_key = move.to.to_key()
+            to_key = move.to.to_key() if move.to else ""
             from_key = move.from_pos.to_key() if move.from_pos else ""
-            return state.make_capture(from_key, to_key, move.player)
+            target_key = move.capture_target.to_key() if move.capture_target else ""
+            return state.make_capture(from_key, target_key, to_key, move.player)
 
         elif move.type == MoveType.SWAP_SIDES:
             # Swap is a meta-move that swaps player identities

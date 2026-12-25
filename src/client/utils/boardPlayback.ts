@@ -10,6 +10,7 @@
 import type { GameState, Move, Position, RingStack } from '../../shared/types/game';
 import { positionToString, stringToPosition } from '../../shared/types/game';
 import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator';
+import { moveMatchKey } from '../../shared/engine/serviceMove';
 import type { MoveAnimationData } from '../components/BoardView';
 import { positionlessMoveLabel } from './moveTypeLabels';
 
@@ -68,6 +69,8 @@ export interface Playback {
 }
 
 export interface PlaybackOptions {
+  /** In practice the human clock waits while the computer's move is shown. */
+  practice?: boolean;
   /** False keeps the pauses and leaves out everything that moves. */
   motion: boolean;
   /** Someone at this screen plays this seat and saw their own ring go down. */
@@ -368,7 +371,7 @@ function stepsForMove(
  * A turn can claim several areas and pay for each. One pause between them is
  * enough, and a long list plays faster so that nobody waits for it.
  */
-function tighten(steps: readonly PlaybackStep[]): PlaybackStep[] {
+function tighten(steps: readonly PlaybackStep[], allowExtraTime: boolean): PlaybackStep[] {
   const kept = steps.flatMap((step, i) => {
     const next = steps[i + 1];
     const last = steps[i - 1];
@@ -379,7 +382,11 @@ function tighten(steps: readonly PlaybackStep[]): PlaybackStep[] {
       : [step];
   });
   const total = kept.reduce((sum, step) => sum + (step.slide ? 0 : step.ms), 0);
-  const factor = Math.max(0.2, Math.min(1, AFTERMATH_MS / total));
+  // Give a second claim its own time to fill and show the rings leaving.
+  // Double the usual budget once, keeping the existing minimum duration scale.
+  const several = allowExtraTime && kept.filter((step) => step.claim).length > 1;
+  const limit = several ? 2 * AFTERMATH_MS : AFTERMATH_MS;
+  const factor = Math.max(0.2, Math.min(1, limit / total));
   if (factor === 1) return kept;
   return kept.map((step) => {
     if (step.slide) return step;
@@ -493,6 +500,7 @@ function stepsToQuestion(
 function stepsBetween(
   before: GameState,
   after: GameState,
+  over: boolean,
   options: PlaybackOptions
 ): PlaybackStep[] {
   const start = before.moveHistory.length;
@@ -511,7 +519,17 @@ function stepsBetween(
   const first = arrived ? moves.indexOf(visible[0]) + 1 : 0;
   for (let from = first; from === first || (arrived && from < moves.length); from++) {
     const steps = replay(before, moves, from, options);
-    if (steps) return tighten(steps);
+    if (steps) {
+      const extraTime =
+        options.practice === true &&
+        options.motion &&
+        options.rate === 1 &&
+        !over &&
+        options.turnLimitMs === undefined &&
+        countTurns(visible) === 1 &&
+        after.players.some((p) => p.playerNumber === visible[0].player && p.type === 'ai');
+      return tighten(steps, extraTime);
+    }
   }
   const last = [...visible].reverse().find((move) => SLIDES.test(move.type)) ?? visible[0];
   return stepsForMove(before, after, last, indexOf(last), options, arrived && last === visible[0]);
@@ -619,10 +637,25 @@ function withPace(playback: Playback, { rate }: Pace): Playback {
   return { ...playback, scale };
 }
 
-const sameMove = (a: Move | undefined, b: Move | undefined) =>
-  a?.type === b?.type &&
-  a?.player === b?.player &&
-  (a?.to && positionToString(a.to)) === (b?.to && positionToString(b.to));
+// Reconnects can replace earlier actions while keeping the same last landing
+// or bookkeeping move. Only animate a continuation of the displayed history.
+function continuesHistory(previous: readonly Move[], next: readonly Move[]): boolean {
+  if (next === previous) return true;
+  if (next.length < previous.length) return false;
+  try {
+    for (let i = previous.length - 1; i >= 0; i--) {
+      const a = previous[i];
+      const b = next[i];
+      if (!a || !b) return false;
+      if (a === b) continue;
+      if (a.type !== b.type || moveMatchKey(a) !== moveMatchKey(b)) return false;
+    }
+    return true;
+  } catch {
+    // If an old action cannot be compared, show the current board immediately.
+    return false;
+  }
+}
 
 /** Take in a new state. Anything but the same game going forward starts over. */
 export function receive(
@@ -636,17 +669,13 @@ export function receive(
   const settled: Playback = { ...IDLE, latest: state, over };
   if (!state || !latest || state.id !== latest.id || (playback.over && !over)) return settled;
   const count = latest.moveHistory.length;
-  if (
-    playback.away ||
-    state.moveHistory.length < count ||
-    !sameMove(latest.moveHistory[count - 1], state.moveHistory[count - 1])
-  ) {
+  if (playback.away || !continuesHistory(latest.moveHistory, state.moveHistory)) {
     return settled;
   }
 
   const added =
     state.moveHistory.length > count
-      ? stepsBetween(latest, state, options)
+      ? stepsBetween(latest, state, over, options)
       : over
         ? []
         : stepsToQuestion(latest, state, options);

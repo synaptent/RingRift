@@ -19,9 +19,19 @@ export function parseTrustProxy(value: string | undefined): false | number | str
   const setting = value?.trim() ?? '';
   if (setting === '' || setting.toLowerCase() === 'true') return [...PRIVATE_PROXIES];
   if (setting.toLowerCase() === 'false') return false;
-  if (/^\d+$/.test(setting)) return Number(setting);
-  return setting
+  if (/^\d+$/.test(setting)) {
+    const hops = Number(setting);
+    if (!Number.isSafeInteger(hops)) {
+      throw new RangeError('Invalid TRUST_PROXY hop count');
+    }
+    return hops;
+  }
+  const entries = setting
     .split(',')
     .map((entry) => entry.trim())
     .filter(Boolean);
+  if (entries.length === 0) {
+    throw new Error('Invalid TRUST_PROXY setting: empty proxy list');
+  }
+  return entries;
 }

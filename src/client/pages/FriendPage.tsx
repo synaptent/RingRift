@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { BoardType } from '../../shared/types/game';
 import { BoardPicker } from '../components/BoardPicker';
@@ -13,18 +13,15 @@ import { extractErrorMessage } from '../utils/errorReporting';
 
 const TIME_CONTROL = { type: 'rapid', initialTime: 900, increment: 10 } as const;
 
-/** Two ways to play someone you know: a private game by link, or one shared screen. */
-export default function FriendPage() {
-  useDocumentTitle('Play a friend', 'Send a friend a link to a private RingRift game.');
-  const { user } = useAuth();
+// The public page survives sign-out. Only the requesting viewer may follow a reply.
+function PrivateGameCreator() {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
   const [board, setBoard] = useState<BoardType>('square8');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busy = useRef(false);
   const mounted = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -55,6 +52,23 @@ export default function FriendPage() {
   }
 
   return (
+    <>
+      <BoardPicker value={board} onChange={setBoard} />
+      {error && <InlineAlert variant="error">{error}</InlineAlert>}
+      <Button type="button" size="lg" disabled={creating} onClick={() => void createGame()}>
+        {creating ? 'Creating the game…' : 'Create the game'}
+      </Button>
+    </>
+  );
+}
+
+/** Two ways to play someone you know: a private game by link, or one shared screen. */
+export default function FriendPage() {
+  useDocumentTitle('Play a friend', 'Send a friend a link to a private RingRift game.');
+  const { user } = useAuth();
+  const { pathname } = useLocation();
+
+  return (
     <Layout>
       <div className="mx-auto max-w-5xl space-y-12">
         <h1 className="text-4xl leading-none font-extrabold sm:text-5xl">Play a friend</h1>
@@ -69,13 +83,7 @@ export default function FriendPage() {
             </p>
           </div>
           {user ? (
-            <>
-              <BoardPicker value={board} onChange={setBoard} />
-              {error && <InlineAlert variant="error">{error}</InlineAlert>}
-              <Button type="button" size="lg" disabled={creating} onClick={() => void createGame()}>
-                {creating ? 'Creating the game…' : 'Create the game'}
-              </Button>
-            </>
+            <PrivateGameCreator key={user.id} />
           ) : (
             <div className="flex flex-wrap gap-3">
               <ButtonLink to="/register" state={{ from: pathname }} size="lg">

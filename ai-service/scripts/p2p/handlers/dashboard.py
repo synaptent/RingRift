@@ -18,6 +18,9 @@ from aiohttp import web
 
 logger = logging.getLogger(__name__)
 
+# scripts/dashboard_assets
+DASHBOARD_ASSETS = Path(__file__).resolve().parents[2] / "dashboard_assets"
+
 # Try to import resource optimizer dependencies
 try:
     from app.coordination.resource_optimizer import get_resource_optimizer
@@ -46,7 +49,7 @@ class DashboardHandlersMixin:
 
     async def handle_dashboard(self, request: web.Request) -> web.Response:
         """Serve the web dashboard HTML."""
-        dashboard_path = Path(__file__).resolve().parent.parent / "dashboard_assets" / "dashboard.html"
+        dashboard_path = DASHBOARD_ASSETS / "dashboard.html"
         try:
             html = dashboard_path.read_text(encoding="utf-8")
         except Exception as e:  # noqa: BLE001
@@ -69,7 +72,7 @@ class DashboardHandlersMixin:
 
     async def handle_work_queue_dashboard(self, request: web.Request) -> web.Response:
         """Serve the work queue dashboard HTML."""
-        dashboard_path = Path(__file__).resolve().parent.parent / "dashboard_assets" / "work_queue_dashboard.html"
+        dashboard_path = DASHBOARD_ASSETS / "work_queue_dashboard.html"
         try:
             html = dashboard_path.read_text(encoding="utf-8")
         except Exception as e:  # noqa: BLE001
