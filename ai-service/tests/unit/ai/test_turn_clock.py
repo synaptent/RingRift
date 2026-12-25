@@ -106,6 +106,49 @@ def test_other_seats_and_games_have_their_own_time(monkeypatch):
     assert clock.allowance(move, 2, 8000, 1.5) == 8000
 
 
+def test_another_process_counts_the_steps_it_is_sent(monkeypatch):
+    now, first, second = Now(monkeypatch), TurnClock(), TurnClock()
+    place, move = two_steps()
+    with first.step(place, 1):
+        now.seconds += 5.4
+    sent = first.used(place, 1)
+    assert sent == {0: 5400}
+    assert second.allowance(move, 1, 8000, 1.5) == 8000  # it knows nothing by itself
+    assert second.allowance(move, 1, 8000, 1.5, sent) == first.allowance(move, 1, 8000, 1.5) < 5000
+    with second.step(move, 1, sent):
+        now.seconds += 2
+    assert second.used(move, 1) == {0: 5400, 1: 2000}
+
+
+def test_a_step_repeated_by_another_process_is_not_charged_for_the_first_answer(monkeypatch):
+    now, first, second = Now(monkeypatch), TurnClock(), TurnClock()
+    place, move = two_steps()
+    for state, sent in ((place, None), (move, {0: 5000})):
+        with first.step(state, 1, sent):
+            now.seconds += 5
+    # The first answer to the move arrived (undo comes back to it later), or it was lost.
+    for sent in (first.used(move, 1), {0: 5000}):
+        assert second.allowance(move, 1, 8000, 1.5, sent) == pytest.approx(5250, abs=2)
+        with second.step(move, 1, sent):
+            now.seconds += 3
+        assert second.used(move, 1) == {0: 5000, 1: 3000}
+
+
+def test_steps_of_an_earlier_turn_do_not_count(monkeypatch):
+    """The caller lost this turn's record in a restart, or never got one."""
+    now, clock = Now(monkeypatch), TurnClock()
+    states = [s for s, began in games(BoardType.SQUARE8, 2, 1) if len(s.move_history) == began + 1 and began > 10]
+    state = states[0]
+    player, began = state.current_player, len(state.move_history) - 1
+    old = {began - 3: 9000, began - 1: 9000}
+    assert clock.allowance(state, player, 8000, 1.5, old) == 8000
+    first_step = state.model_copy(update={"move_history": state.move_history[:-1]})
+    monkeypatch.setattr(turn_clock, "turn_start", lambda *_: began)
+    with clock.step(first_step, player):
+        now.seconds += 9
+    assert clock.allowance(state, player, 8000, 1.5, old) == clock.allowance(state, player, 8000, 1.5) < 3000
+
+
 def test_without_a_history_nothing_changes():
     _, move = two_steps()
     assert TurnClock().allowance(move.model_copy(update={"move_history": []}), 1, 8000, 1.5) == 8000
@@ -209,6 +252,35 @@ def test_the_service_shares_a_turn_only_where_a_level_says_so(monkeypatch):
     assert 100 <= second < 1000
     assert players == 1  # both steps are the same player's, whatever their time
     assert play(monkeypatch, None) == ([1000, 1000], 1)
+
+
+def test_the_service_takes_and_returns_what_the_turn_has_used(monkeypatch):
+    play(monkeypatch, 1.5)
+    given = []
+    monkeypatch.setattr(main.turn_guard, "select_move",
+                        lambda ai, state, step_ms=None: given.append(step_ms) or _moves_for(state)[0])
+    place, move = two_steps()
+
+    def ask(state, **more):
+        monkeypatch.setattr(main, "_turn_clock", TurnClock())  # another process
+        body = {"game_state": state.model_dump(mode="json", by_alias=True), "player_number": 1, "difficulty": 5, "seed": 5}
+        reply = TestClient(main.app).post("/ai/move", json=body | more)
+        assert reply.status_code == 200, reply.text
+        return reply.json()["turn_steps_ms"]
+
+    first = ask(place)
+    assert list(first) == ["0"]
+    second = ask(move, turn_steps_ms={"0": 1100})
+    assert (second["0"], list(second)) == (1100, ["0", "1"])
+    ask(move)
+    assert given == [675, 300, 1000]  # 0.45 of 1.5 s, 0.75 of the other 0.4 s, and a process that was told nothing
+
+
+def test_a_level_without_a_limit_returns_no_times(monkeypatch):
+    replies, post = [], TestClient.post
+    monkeypatch.setattr(TestClient, "post", lambda *a, **k: replies.append(post(*a, **k)) or replies[-1])
+    play(monkeypatch, None)
+    assert [r.json()["turn_steps_ms"] for r in replies] == [None, None]
 
 
 def test_exactly_the_approved_levels_have_a_turn_limit():

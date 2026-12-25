@@ -46,6 +46,9 @@ export type AIServiceErrorCode =
 /** A connection that the service had closed fails at once, a search that dies does not. */
 const CLOSED_CONNECTION_MS = 1_000;
 
+/** Seats whose turn time is remembered, as in the service (turn_clock.py). */
+const MAX_TURN_SEATS = 4096;
+
 /** Longest pause before asking a busy service again. */
 const MAX_BUSY_WAIT_MS = 2_000;
 
@@ -323,6 +326,8 @@ export interface MoveRequest {
    * `heuristic_v1_<persona>`.  Ignored server-side when the flag is off.
    */
   persona_id?: PersonaId;
+  /** The last answer's `turn_steps_ms` for this game and player. */
+  turn_steps_ms?: Record<string, number>;
 }
 
 export interface MoveResponse {
@@ -358,6 +363,8 @@ export interface MoveResponse {
   fallback_reason?: string | null;
   /** An optional move-ordering network this level played without. Not a fallback. */
   optional_network_missing?: string | null;
+  /** What the steps of this turn have used, at a level with a limit for the whole turn. */
+  turn_steps_ms?: Record<string, number> | null;
 }
 
 export interface EvaluationRequest {
@@ -490,6 +497,13 @@ export class AIServiceClient {
   private client: AxiosInstance;
   private baseURL: string;
   private circuitBreaker: CircuitBreaker;
+
+  /**
+   * The last `turn_steps_ms` for each game and player. The next step of a turn may
+   * reach another process of the service, so it is sent back unchanged. The service
+   * ignores steps of an earlier turn.
+   */
+  private turnSteps = new Map<string, Record<string, number>>();
 
   // Node-local concurrency counters used to provide basic backpressure for
   // AI-heavy workloads. These are intentionally static so that all instances
@@ -739,6 +753,9 @@ export class AIServiceClient {
             // Derive seed from gameState if not explicitly provided
             const effectiveSeed = seed ?? gameState.rngSeed;
 
+            const seat = `${gameState.id}:${playerNumber}`;
+            const turnSteps = this.turnSteps.get(seat);
+
             const request: MoveRequest = {
               game_state: toPythonWireGameState(gameState),
               player_number: playerNumber,
@@ -746,6 +763,7 @@ export class AIServiceClient {
               ...(aiType && { ai_type: aiType }),
               ...(effectiveSeed !== undefined && { seed: effectiveSeed }),
               ...(personaId && { persona_id: personaId }),
+              ...(turnSteps && { turn_steps_ms: turnSteps }),
             };
 
             logger.info('Requesting AI move', {
@@ -757,6 +775,7 @@ export class AIServiceClient {
 
             const signal = options?.signal;
             const response = await this.postMove(request, options);
+            this.rememberTurnSteps(seat, response.data.turn_steps_ms);
             throwIfAborted(signal);
             options?.token?.throwIfCanceled('after AIServiceClient.getAIMove response');
             const duration = performance.now() - startTime;
@@ -882,6 +901,15 @@ export class AIServiceClient {
       );
     } finally {
       AIServiceClient.decrementConcurrency();
+    }
+  }
+
+  /** Keep the latest seats only. One that was forgotten gets a full turn again. */
+  private rememberTurnSteps(seat: string, steps?: Record<string, number> | null): void {
+    this.turnSteps.delete(seat);
+    if (steps) this.turnSteps.set(seat, steps);
+    if (this.turnSteps.size > MAX_TURN_SEATS) {
+      this.turnSteps.delete(this.turnSteps.keys().next().value as string);
     }
   }
 
