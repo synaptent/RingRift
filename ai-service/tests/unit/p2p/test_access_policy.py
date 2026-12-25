@@ -270,6 +270,8 @@ PUBLIC_PEER = "http://203.0.113.8:8770"
         ("http://ssh5.gpu-host.example:8770/heartbeat", False),
         (f"http://{TAILNET_PEER}@203.0.113.8:8770/heartbeat", False),
         ("http://node1.ts.net.example.com:8770/heartbeat", False),
+        ("http://203.0.113.8 node1.ts.net:8770/heartbeat", False),
+        ("http://example.com%2fnode1.ts.net:8770/heartbeat", False),
         # Full-width and ideographic dots, which HTTP clients read as ordinary ones
         ("http://evil\u3002com:8770/heartbeat", False),
         ("http://evil\uff0ecom:8770/heartbeat", False),
@@ -353,6 +355,39 @@ async def test_a_callers_token_is_not_passed_on_to_a_public_address():
     with patch("scripts.p2p.mixins.http_session_mixin.get_client_session", return_value=Session()):
         await HttpSessionMixin._proxy_to_leader(orchestrator, req("GET", "/x", TAILNET_PEER, headers))
     assert sent == {public: {"Content-Type": "application/json"}, private: headers}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headers", [AUTH, {"X-RingRift-Auth": TOKEN}, {}])
+async def test_a_request_with_a_token_goes_to_the_private_address_first(headers):
+    """The public one gets no token, and its 401 would end the search."""
+    private = f"http://{TAILNET_PEER}:8770/x"
+    public = f"{PUBLIC_PEER}/x"
+    asked = []
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def request(self, method, url, data, headers):
+            asked.append(url)
+            answer = MagicMock(status=200 if url == private else 401, headers={})
+            answer.read = AsyncMock(return_value=b"")
+            answer.__aenter__ = AsyncMock(return_value=answer)
+            answer.__aexit__ = AsyncMock(return_value=False)
+            return answer
+
+    orchestrator = MagicMock(leader_id="leader", node_id="n")
+    orchestrator._urls_for_peer.return_value = [public, private]
+    with patch("scripts.p2p.mixins.http_session_mixin.get_client_session", return_value=Session()):
+        response = await HttpSessionMixin._proxy_to_leader(
+            orchestrator, req("GET", "/x", TAILNET_PEER, headers)
+        )
+    assert asked == ([private] if headers else [public])
+    assert response.status == (200 if headers else 401)
 
 
 def test_node_registration_withholds_the_token_from_a_public_coordinator(monkeypatch):

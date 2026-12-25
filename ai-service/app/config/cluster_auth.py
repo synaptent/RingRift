@@ -104,7 +104,8 @@ def may_receive_cluster_token(url: str) -> bool:
             return True
         # A full Tailscale name. Over https it could be anybody's, because Tailscale
         # Funnel can publish one on the internet, but only over https.
-        return host.endswith(".ts.net") and parsed.scheme == "http"
+        is_tailscale_name = re.fullmatch(r"[a-z0-9.-]+\.ts\.net", host)
+        return is_tailscale_name is not None and parsed.scheme == "http"
     # An IPv4 address can be written as an IPv6 one, ::ffff:a.b.c.d
     ip = getattr(ip, "ipv4_mapped", None) or ip
     return any(ip in network for network in _PRIVATE_NETWORKS)
