@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from app.ai.nnue_policy import NNUEPolicyDataset, NNUEPolicyDatasetConfig
+from app.db.game_replay import GameReplayDB
 from app.models import BoardType
 from app.training import checked_games, train_cli
 from app.training.checked_games import (
@@ -261,6 +262,16 @@ def test_nnue_cache(tmp_path, game, replays):
     with pytest.raises(TrainingExclusion, match="Name a new cache file"):
         NNUESQLiteDataset([path], _config(), cache_path=unchecked)
     assert len(NNUESQLiteDataset([path], allowed, cache_path=unchecked)) == len(made)
+
+
+def test_stored_features_do_not_get_past_the_check(tmp_path, game, replays):
+    path = _ready(_make(tmp_path / "games.db", game, "good", "other_winner"))
+    db = GameReplayDB(path)
+    db.store_nnue_features("other_winner", 0, 1, np.ones(8, dtype=np.float32), 1.0, "hex8")
+    db.close()
+    assert {sample.game_id for sample in NNUESQLiteDataset([path], _config()).samples} == {"good"}
+    allowed = NNUESQLiteDataset([path], _config(allow_unchecked_games=True))
+    assert {sample.game_id for sample in allowed.samples} == {"other_winner"}
 
 
 @pytest.mark.parametrize("num_workers", [1, 2])

@@ -14,6 +14,8 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import zipfile
+import zlib
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -61,7 +63,7 @@ def file_problem(path: str | os.PathLike[str]) -> str | None:
         else:
             with np.load(path, allow_pickle=False) as arrays:
                 version = checked_version(arrays)
-    except (OSError, ValueError, TypeError, AttributeError, EOFError) as exc:
+    except (OSError, ValueError, TypeError, AttributeError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
         return f"it can't be read ({exc})"
     if version is None:
         return "it doesn't say that its games passed the replay check"
