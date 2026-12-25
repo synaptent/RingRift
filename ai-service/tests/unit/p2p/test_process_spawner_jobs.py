@@ -154,6 +154,26 @@ async def test_a_gumbel_job_without_a_network_starts_nothing(spawner, tmp_path, 
 
 
 @pytest.mark.asyncio
+async def test_a_network_for_two_players_starts_no_job_for_three(spawner, tmp_path, monkeypatch):
+    from app.config.queue_engine_modes import missing_network
+
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "canonical_hex8_2p.pth").write_bytes(b"x")
+    selector = "app.training.selfplay_model_selector"
+    monkeypatch.setattr("app.config.queue_engine_modes._MODELS_DIR", models)
+    monkeypatch.setattr(f"{selector}._MODELS_DIR", models)
+    monkeypatch.setattr(f"{selector}.SelfplayModelSelector._get_latest_checkpoint", lambda self: None)
+    with (
+        patch("scripts.p2p.orchestrators.process_spawner_orchestrator.missing_network", missing_network),
+        _started(spawner) as start,
+    ):
+        assert await spawner.start_local_job("selfplay", "hex8", 3, "gumbel-mcts") is None
+        start.assert_not_called()
+        assert await spawner.start_local_job("selfplay", "hex8", 2, "gumbel-mcts")
+
+
+@pytest.mark.asyncio
 async def test_a_missing_network_is_not_searched_in_every_round(spawner):
     search = MagicMock(return_value="no network here")
     with patch("scripts.p2p.orchestrators.process_spawner_orchestrator.missing_network", search), _started(spawner) as start:
