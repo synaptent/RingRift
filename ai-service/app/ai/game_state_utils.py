@@ -151,6 +151,10 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
     This is used for Paranoid-style multi-player reductions to pick the
     "most dangerous opponent" without privileging any single victory type.
     """
+    return _victory_progress(state, player_number)
+
+
+def _victory_progress(state: Any, player_number: int, *, half_board_goal: bool = False) -> float:
     eliminated, territory = _get_player_counts(state, player_number)
 
     rules_options = getattr(
@@ -193,7 +197,7 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
         else:
             territory_threshold = 1
 
-    if num_players > 2:
+    if num_players > 2 and not half_board_goal:
         territory, territory_threshold = _multiplayer_territory(
             state, player_number, player_numbers, board_type, territory_threshold
         )
@@ -289,13 +293,31 @@ def select_threat_opponent(
     For 3p/4p Paranoid reductions we treat the leading opponent (by
     victory_progress_for_player) as the primary adversary.
     """
+    return _select_threat(state, perspective_player_number, half_board_goal=False)
+
+
+def select_threat_opponent_half_board_goal(
+    state: Any,
+    perspective_player_number: int,
+) -> int | None:
+    """The choice that existing 3p/4p networks were trained with. Keep it as it is.
+
+    It measures Territory by half the board and by the players' ``territory_spaces``,
+    so it can miss an opponent who is about to win. Only the encoders use it, because
+    another choice would change the inputs of those networks. Everything else uses
+    ``select_threat_opponent``.
+    """
+    return _select_threat(state, perspective_player_number, half_board_goal=True)
+
+
+def _select_threat(state: Any, perspective_player_number: int, *, half_board_goal: bool) -> int | None:
     best_player: int | None = None
     best_progress = -1.0
 
     for pid in _iter_player_numbers(state):
         if pid == perspective_player_number:
             continue
-        progress = victory_progress_for_player(state, pid)
+        progress = _victory_progress(state, pid, half_board_goal=half_board_goal)
         if progress > best_progress:
             best_progress = progress
             best_player = pid

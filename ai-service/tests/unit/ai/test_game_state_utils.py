@@ -12,6 +12,7 @@ from app.ai.game_state_utils import (
     infer_num_players,
     infer_rings_per_player,
     select_threat_opponent,
+    select_threat_opponent_half_board_goal,
     victory_progress_for_player,
 )
 from app.game_engine import GameEngine
@@ -98,6 +99,15 @@ def test_spaces_collapsed_by_a_search_step_count(held, rings):
     for after in (GameEngine.apply_move(state, move, trace_mode=True), search, search.to_immutable()):
         assert victory_progress_for_player(after, 2) == (held + 1) / 17
         assert select_threat_opponent(after, 1) == 2
+
+
+def test_old_choice_for_existing_networks_ignores_the_board():
+    """It has to stay as it was, fault included: half the board, and territory_spaces."""
+    state = position(BoardType.SQUARE8, [0, 16, 0, 0], [0, 0, 18, 0])
+    assert select_threat_opponent(state, 1) == 2
+    assert select_threat_opponent_half_board_goal(state, 1) == 3
+    state.players[1].territory_spaces = 20  # Now 20 of 33 against 18 of 30
+    assert select_threat_opponent_half_board_goal(state, 1) == 2
 
 
 def test_own_minimum_of_the_state_counts():
