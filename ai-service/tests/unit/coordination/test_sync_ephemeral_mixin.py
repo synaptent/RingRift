@@ -68,7 +68,7 @@ class MockSyncEphemeralDaemon(SyncEphemeralMixin):
     def __init__(self):
         self.config = MockConfig()
         self.node_id = "vast-12345"
-        self._stats = MockSyncStats()
+        self._sync_stats = MockSyncStats()
         self._circuit_breaker = None
         self._running = True
         self._is_ephemeral = True

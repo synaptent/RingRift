@@ -563,7 +563,7 @@ def test_push_deletes_old_copies_that_were_never_finished(remote_home, closed_da
 class Broadcast(SyncPushMixin):
     """Just enough of the sync daemon to run its transfers."""
 
-    _stats = MagicMock()
+    _sync_stats = MagicMock()
 
     def get_bandwidth_for_node(self, *args):
         return 100_000

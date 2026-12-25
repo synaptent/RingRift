@@ -219,6 +219,9 @@ function classifyImmediateGetGameFailure(res, gameId) {
  *   avoid per-user rate limits.
  */
 export function setup() {
+  // k6 writes nothing for a counter that stays untouched. Report a zero, so that
+  // the SLO checks can tell "none happened" from "not measured".
+  for (const counter of [trueErrors, contractFailures, idLifecycleMismatches]) counter.add(0);
   console.log(`Starting game creation load test against ${BASE_URL}`);
   console.log('Target load: 50 concurrent users creating games');
 

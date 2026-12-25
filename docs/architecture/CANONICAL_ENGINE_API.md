@@ -1654,7 +1654,9 @@ The backend maintains a **bounded reconnection window** for players via
 
 - **After a restart**
   - Players normally reopen their games themselves. After one reconnection window, `scheduleUnfinishedGames` loads the active games that nobody has opened (changed within the last 48 hours), so that their clocks run and they finish. It runs only with `RINGRIFT_APP_TOPOLOGY=single`.
-  - The server does not know who was connected before the restart. A player who has not reconnected since has no window and is not removed for being absent; they can lose only on time.
+  - The server does not know who was connected before the restart. In a game that had started before it, `renewReconnectionWindows` treats everyone who has not reconnected as missing: once a player returns, they get the usual window. Two cases are left to the clock: a game that had not changed for more than 48 hours when it was loaded, and any topology other than `single`, where the player may be connected to another host.
+- **Leaving without disconnecting**
+  - A player who sends `leave_game`, or joins another game on the same connection, is missing from this game like one who lost the connection: the window opens unless the game is still open in another tab.
 
 Client adapters such as `GameContext` track these events via:
 

@@ -208,10 +208,19 @@ export class GameSession {
   // AI request state machine for current/last AI turn
   private persistedMoveCount = 0;
   private restartClock: RestartClock | undefined;
+  /** What the saved game said about its age when this session loaded it. */
+  private savedAt?: { startedAt: Date | null; updatedAt: Date; loadedAt: number };
   private finalResult?: GameResult;
 
   public getFinalResult(): GameResult | undefined {
     return this.finalResult;
+  }
+
+  /** Started before `time`, and changed no longer than `maxAgeMs` before it was loaded. */
+  public wasUnderWay(time: number, maxAgeMs: number): boolean {
+    const { startedAt, updatedAt, loadedAt } = this.savedAt ?? {};
+    if (!startedAt || !updatedAt || loadedAt === undefined) return false;
+    return startedAt.getTime() < time && loadedAt - updatedAt.getTime() <= maxAgeMs;
   }
 
   private persistenceFailed = false;
@@ -325,6 +334,9 @@ export class GameSession {
     if (!game) {
       throw new Error('Game not found');
     }
+    // Read before this session changes the saved game itself.
+    const { startedAt, updatedAt } = game;
+    this.savedAt = { startedAt, updatedAt, loadedAt: Date.now() };
 
     // Optional AI opponents and per-game rules configuration (e.g., swap rule).
     // The gameState field is stored as JSON in Prisma and deserialized here.
