@@ -360,9 +360,10 @@ function buildSocketIOEvent(eventName, data) {
   return EIO_MESSAGE + SIO_EVENT + JSON.stringify([eventName, data]);
 }
 
+// The payload is the auth object itself; the server reads handshake.auth.token.
 function buildSocketIOConnect(auth) {
   if (auth) {
-    return EIO_MESSAGE + SIO_CONNECT + JSON.stringify({ auth });
+    return EIO_MESSAGE + SIO_CONNECT + JSON.stringify(auth);
   }
   return EIO_MESSAGE + SIO_CONNECT;
 }
@@ -371,7 +372,8 @@ function buildEnginePong(probe) {
   return EIO_PONG + (probe || '');
 }
 
-function buildSocketIoEndpoint(wsBase, token, vu) {
+// The token goes in the CONNECT message: the server refuses one in the address.
+function buildSocketIoEndpoint(wsBase, vu) {
   let origin = wsBase || '';
   if (origin.startsWith('http://') || origin.startsWith('https://')) {
     origin = origin.replace(/^http/, 'ws');
@@ -382,9 +384,6 @@ function buildSocketIoEndpoint(wsBase, token, vu) {
   const params = ['EIO=4', 'transport=websocket'];
   if (typeof vu !== 'undefined') {
     params.push('vu=' + String(vu));
-  }
-  if (token) {
-    params.push('token=' + encodeURIComponent(token));
   }
 
   const query = params.join('&');
@@ -449,7 +448,7 @@ function markGameInactive() {
 function runSpectatorSession({ wsUrl, gameId, token }) {
   wsSpectatorJoinAttempts.add(1);
 
-  const wsEndpoint = buildSocketIoEndpoint(wsUrl, token, __VU);
+  const wsEndpoint = buildSocketIoEndpoint(wsUrl, __VU);
   const sessionStart = Date.now();
   let connectionOpened = false;
   let handshakeComplete = false;
@@ -716,7 +715,7 @@ export default function (data) {
   }
 
   // Step 2: WebSocket connect and gameplay loop for current game.
-  const wsEndpoint = buildSocketIoEndpoint(wsUrl, token, __VU);
+  const wsEndpoint = buildSocketIoEndpoint(wsUrl, __VU);
 
   let connectionOpened = false;
   let handshakeComplete = false;

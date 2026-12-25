@@ -234,6 +234,7 @@ jobs:
             --out json=${RESULTS_FILE} \
             --env BASE_URL=${{ steps.config.outputs.target_url || 'http://localhost:3000' }} \
             --env THRESHOLD_ENV=${{ steps.config.outputs.environment }} \
+            --env K6_SUMMARY_DIR=tests/load/results \
             tests/load/scenarios/websocket-gameplay.js
 
       - name: Run load test (target-scale)
@@ -251,6 +252,7 @@ jobs:
             --out json=${RESULTS_FILE} \
             --env BASE_URL=${{ steps.config.outputs.target_url || 'http://localhost:3000' }} \
             --env THRESHOLD_ENV=${{ steps.config.outputs.environment }} \
+            --env K6_SUMMARY_DIR=tests/load/results \
             tests/load/scenarios/websocket-gameplay.js
 
       - name: Run load test (websocket-gameplay)
@@ -268,6 +270,7 @@ jobs:
             --out json=${RESULTS_FILE} \
             --env BASE_URL=${{ steps.config.outputs.target_url || 'http://localhost:3000' }} \
             --env THRESHOLD_ENV=${{ steps.config.outputs.environment }} \
+            --env K6_SUMMARY_DIR=tests/load/results \
             tests/load/scenarios/websocket-gameplay.js
 
       - name: Determine results file
