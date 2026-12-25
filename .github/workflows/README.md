@@ -278,13 +278,13 @@ Location: `.github/workflows/ci.yml`
 
 ### Node.js Version
 
-Workflows use Node.js 20. The package engine requires Node.js 20.19+, 22.12+, or 24+:
+Workflows use the version in `.nvmrc`, through the shared setup action. To change it, update
+`.nvmrc` and both `FROM node:` lines in the `Dockerfile` together. The package engine requires
+Node.js 22.12+ or 24+:
 
 ```yaml
-- name: Setup Node.js
-  uses: actions/setup-node@v4
-  with:
-    node-version: '20'
+- name: Setup Node toolchain
+  uses: ./.github/actions/setup-node
 ```
 
 ### Caching

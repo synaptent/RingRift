@@ -2417,6 +2417,9 @@ class JobManager(EventSubscriptionMixin):
             if use_policy:
                 cmd.extend(["--use-policy", "--use-heuristic"])
                 logger.info(f"GPU selfplay job {job_id}: enabling policy network guidance for mode '{effective_mode}'")
+            elif effective_mode in ("heuristic", "heuristic-only"):
+                # Without this option the simulator prefers moves near the centre and evaluates nothing
+                cmd.append("--use-heuristic")
 
         # December 29, 2025: Use helper for consistent env setup (includes RINGRIFT_ALLOW_PENDING_GATE)
         env = self._get_subprocess_env()
@@ -3306,17 +3309,20 @@ class JobManager(EventSubscriptionMixin):
     # Training Job Methods
     # =========================================================================
 
-    async def export_training_data(self, job_id: str) -> None:
+    async def export_training_data(self, job_id: str) -> str | None:
         """Export training data from selfplay games.
 
         Converts JSONL game records to training format (HDF5 or NPZ).
 
         Args:
             job_id: Job ID for the improvement loop
+
+        Returns:
+            Why this iteration has no training file, or None if it has one.
         """
         state = self.improvement_loop_state.get(job_id)
         if not state:
-            return
+            return "unknown job"
 
         logger.info(f"Exporting training data for job {job_id}, iteration {state.current_iteration}")
 
@@ -3340,12 +3346,12 @@ class JobManager(EventSubscriptionMixin):
                 "TASK_FAILED", job_id, "export",
                 error=f"disk_space_check_failed: {space_reason}",
             )
-            return
+            return f"no disk space for the export: {space_reason}"
 
         jsonl_files = list(Path(iteration_dir).glob("*.jsonl"))
         if not jsonl_files:
             logger.warning(f"No JSONL files found for export in {iteration_dir}")
-            return
+            return "no games"
 
         cmd = [
             sys.executable,
@@ -3388,8 +3394,12 @@ class JobManager(EventSubscriptionMixin):
             self._unregister_process(export_job_id)
 
             if proc.returncode == 0:
+                if not os.path.exists(output_file):
+                    logger.warning(f"The export of job {job_id} found no usable game in {iteration_dir}")
+                    return "no games"
                 logger.info(f"Exported training data to {output_file}")
                 state.training_data_path = output_file
+                return None
             else:
                 error_msg = stderr.decode()[:500] if stderr else "Unknown error"
                 logger.warning(f"Training data export failed: {error_msg}")
@@ -3416,6 +3426,7 @@ class JobManager(EventSubscriptionMixin):
             logger.warning(f"Training export interrupted: {type(e).__name__}: {e}")
             self._emit_task_event("TASK_FAILED", job_id, "export", error=str(e))
             raise
+        return "the export failed"
 
     async def run_training(self, job_id: str) -> None:
         """Run neural network training on GPU node.

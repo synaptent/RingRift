@@ -181,7 +181,9 @@ class TrainingPipelineMixin(P2PMixinBase):
 
                 # Phase 2: Export training data
                 state.phase = "export"
-                await self.job_manager.export_training_data(job_id)
+                if problem := await self.job_manager.export_training_data(job_id):
+                    # Without new data there is nothing to train on
+                    raise RuntimeError(f"{problem} in iteration {state.current_iteration}")
 
                 # Phase 3: Training
                 state.phase = "train"
@@ -202,7 +204,7 @@ class TrainingPipelineMixin(P2PMixinBase):
             logger.info(f"Improvement loop {job_id} completed after {state.current_iteration} iterations")
 
         except Exception as e:  # noqa: BLE001
-            logger.info(f"Improvement loop error: {e}")
+            logger.error(f"Improvement loop {job_id} stopped: {e}")
             if job_id in self.improvement_loop_state:
                 self.improvement_loop_state[job_id].status = f"error: {e}"
 
