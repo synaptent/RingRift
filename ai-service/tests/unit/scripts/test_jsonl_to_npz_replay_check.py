@@ -156,7 +156,8 @@ def test_the_loop_stops_before_its_first_game_if_training_would_refuse(tmp_path,
     extra = tmp_path / "extra"
     options = ("--supplemental-data-dir", str(extra), "--check-files")
     _loop(monkeypatch, tmp_path / "work", *options)
-    np.savez(extra / "old.npz", features=np.zeros((1, 2)))
+    # Isolate the missing replay mark from the loop's separate feature version check.
+    np.savez(extra / "old.npz", features=np.zeros((1, 2)), feature_version=2)
     with pytest.raises(SystemExit) as stopped:
         _loop(monkeypatch, tmp_path / "work", *options[:2])
     assert stopped.value.code == loop.REFUSED_FILES

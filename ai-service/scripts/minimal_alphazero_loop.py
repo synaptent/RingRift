@@ -421,7 +421,11 @@ def export_npz(jsonl: Path, npz: Path) -> bool:
     return True
 
 
-def _check_feature_versions(paths: list[Path]) -> None:
+class _FeatureVersionError(TrainingExclusion):
+    """An incompatible input version that the restart supervisor cannot fix."""
+
+
+def _check_feature_versions(paths: list[Path], *, upcoming_export: bool = False) -> None:
     """Check every shard before one file's metadata can label another file's rows."""
     unmarked = marked = None
     for path in paths:
@@ -431,17 +435,18 @@ def _check_feature_versions(paths: list[Path]) -> None:
             # Missing committed inputs remain a restart error, even on a second attempt.
             raise ValueError(f"Missing training input: {path}") from exc
         except (OSError, EOFError, ValueError, zipfile.BadZipFile) as exc:
-            raise TrainingExclusion(f"Cannot read feature version of {path}: {exc}") from exc
+            raise _FeatureVersionError(f"Cannot read feature version of {path}: {exc}") from exc
         if version is None:
             unmarked = path
         elif version != FEATURE_VERSION:
-            raise TrainingExclusion(f"{path} has feature version {version}, expected {FEATURE_VERSION}")
+            raise _FeatureVersionError(f"{path} has feature version {version}, expected {FEATURE_VERSION}")
         else:
             marked = path
 
     # Preserve all-legacy inputs without silently assigning a version to them.
-    if unmarked is not None and marked is not None:
-        raise TrainingExclusion(f"{unmarked} has no feature version and cannot be combined with {marked}")
+    if unmarked is not None and (marked is not None or upcoming_export):
+        other = marked if marked is not None else f"the upcoming version {FEATURE_VERSION} export"
+        raise _FeatureVersionError(f"{unmarked} has no feature version and cannot be combined with {other}")
 
 
 def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, int] | None:
@@ -1551,7 +1556,8 @@ def main() -> None:
         earlier += sorted(supplemental_data_dir.glob("*.npz"))[-train_window:]
     try:
         refuse_unchecked_files(earlier, args.allow_unchecked_games)
-        _check_feature_versions(earlier)
+        # export_npz always requests a labelled file, even for an otherwise unmarked window.
+        _check_feature_versions(earlier, upcoming_export=True)
     except TrainingExclusion as exc:
         logger.error(f"The loop can't go on with these files. {exc}. Or start with a new --work-dir")
         sys.exit(REFUSED_FILES)
@@ -2073,10 +2079,14 @@ def main() -> None:
     logger.info(f"  best_model={best}  metrics={logf}")
 
 
-if __name__ == "__main__":
+def _cli() -> None:
     try:
         main()
-    except TrainingExclusion as exc:
+    except _FeatureVersionError as exc:
         # A file produced or added after preflight can also be incompatible.
         logger.error("Refusing training files: %s", exc)
         sys.exit(REFUSED_FILES)
+
+
+if __name__ == "__main__":
+    _cli()

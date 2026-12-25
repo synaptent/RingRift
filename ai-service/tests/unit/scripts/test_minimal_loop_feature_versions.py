@@ -73,14 +73,22 @@ def test_preparation_refuses_one_incompatible_input_and_preserves_prior_result(t
 
 
 @pytest.mark.parametrize("override", [False, True])
-def test_preflight_refuses_v4_even_with_replay_override(tmp_path, monkeypatch, override):
+@pytest.mark.parametrize("version", [None, 4])
+@pytest.mark.parametrize("check_only", [False, True])
+def test_preflight_accounts_for_the_upcoming_export(tmp_path, monkeypatch, override, version, check_only):
     extra = tmp_path / "extra"
     extra.mkdir()
-    _shard(extra / "input.npz", 4, 0)
+    if override:
+        columns = {} if version is None else {"feature_version": version}
+        np.savez(extra / "input.npz", features=np.zeros((1, 2)), **columns)
+    else:
+        _shard(extra / "input.npz", version, 0)
     model = tmp_path / "seed.pth"
     model.write_bytes(b"synthetic")
     args = ["loop", "--model", str(model), "--work-dir", str(tmp_path / "work"),
-            "--supplemental-data-dir", str(extra), "--check-files"]
+            "--supplemental-data-dir", str(extra)]
+    if check_only:
+        args.append("--check-files")
     if override:
         args.append("--allow-unchecked-games")
     monkeypatch.setattr("sys.argv", args)
@@ -89,3 +97,24 @@ def test_preflight_refuses_v4_even_with_replay_override(tmp_path, monkeypatch, o
     with pytest.raises(SystemExit) as error:
         loop.main()
     assert error.value.code == loop.REFUSED_FILES
+
+
+def test_cli_stops_on_late_version_error(tmp_path, monkeypatch):
+    path = _shard(tmp_path / "late.npz", 4, 0)
+    monkeypatch.setattr(loop, "FEATURE_VERSION", 2)
+    monkeypatch.setattr(loop, "main", lambda: loop._check_feature_versions([path]))
+    with pytest.raises(SystemExit) as error:
+        loop._cli()
+    assert error.value.code == loop.REFUSED_FILES
+
+
+def test_cli_preserves_unrelated_training_exclusion(monkeypatch):
+    original = TrainingExclusion("reserved game")
+
+    def excluded():
+        raise original
+
+    monkeypatch.setattr(loop, "main", excluded)
+    with pytest.raises(TrainingExclusion) as error:
+        loop._cli()
+    assert error.value is original
