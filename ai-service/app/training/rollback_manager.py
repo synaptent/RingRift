@@ -32,6 +32,7 @@ import json
 import logging
 import math
 import os
+import sqlite3
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
@@ -776,18 +777,29 @@ class AutoRollbackHandler:
             if self.require_approval_for_severe:
                 # Log pending rollback for manual approval
                 version = event_details(event.to_dict())["regressed_version"]
-                if version is None:
-                    version = self.rollback_manager.version_in_production(model_id)
+                in_production = self._version_in_production(model_id)
+                named = version is not None
+                if not named:
+                    version = in_production
+                elif in_production not in (None, version):
+                    logger.warning(
+                        f"[AutoRollbackHandler] No rollback proposed for {model_id}: the regression "
+                        f"is about v{version}, but v{in_production} is in production"
+                    )
+                    return
+                about = f"v{version}" if named else f"no version named; in production: {version or 'unknown'}"
                 logger.warning(
-                    f"[AutoRollbackHandler] SEVERE regression detected for {model_id} v{version}. "
+                    f"[AutoRollbackHandler] SEVERE regression detected for {model_id} ({about}). "
                     f"Manual approval required. Use approve_pending_rollback({model_id!r}) to execute."
                 )
-                self._pending_rollbacks[model_id] = {
-                    "version": version,
-                    "event": event.to_dict(),
-                    "timestamp": event.timestamp,
-                    "reason": event.reason,
-                }
+                if version is not None or model_id not in self._pending_rollbacks:
+                    self._pending_rollbacks[model_id] = {
+                        "version": version,
+                        "version_named": named,
+                        "event": event.to_dict(),
+                        "timestamp": event.timestamp,
+                        "reason": event.reason,
+                    }
             else:
                 # Auto-rollback SEVERE if approval not required
                 logger.warning(
@@ -1046,17 +1058,26 @@ class AutoRollbackHandler:
                 f"{model_id} {elo_delta:.1f} Elo, monitoring for regression"
             )
             # Track for potential rollback consideration
-            version = self.rollback_manager.version_in_production(model_id)
+            version = self._version_in_production(model_id)
             waiting = self._pending_rollbacks.get(model_id)
-            if waiting is None or waiting.get("version") != version:
+            if waiting is None or version not in (None, waiting.get("version")):
                 self._pending_rollbacks[model_id] = {
                     "version": version,
+                    "version_named": False,  # It was in production when the drop was reported
                     "severity": "elo_drop",
                     "reason": f"Significant Elo drop: {elo_delta:.1f}",
                     "elo_delta": elo_delta,
                     "detected_at": payload.get("timestamp", ""),
                     "auto_approved": False,  # Requires confirmation for Elo-based rollback
                 }
+
+    def _version_in_production(self, model_id: str) -> int | None:
+        """Return the version in production, or None if there is none or it can't be read."""
+        try:
+            return self.rollback_manager.version_in_production(model_id)
+        except (OSError, ValueError, sqlite3.Error) as e:
+            logger.warning(f"[AutoRollbackHandler] Can't read which {model_id} is in production: {e}")
+            return None
 
     def _execute_rollback(self, model_id: str, reason: str, triggered_by: str, payload: Any) -> bool:
         """Execute a rollback via the RollbackManager."""
@@ -1164,8 +1185,9 @@ class AutoRollbackHandler:
             regressed_version=pending.get("version"),
         )
 
-        if result.get("success") or result.get("skipped"):
-            self._pending_rollbacks.pop(model_id, None)
+        done = result.get("success") or result.get("skipped")
+        if done and self._pending_rollbacks.get(model_id) is pending:  # Not a newer proposal
+            del self._pending_rollbacks[model_id]
 
         return result
 

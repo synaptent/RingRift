@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sqlite3
 import threading
 import time
 from datetime import datetime
@@ -340,12 +341,68 @@ def test_an_approval_leaves_a_version_promoted_since(tmp_path, registry, program
     assert handler.get_pending_rollbacks() == {}
 
 
-def test_a_proposal_keeps_the_version_the_event_names(registry, program):
+def test_a_proposal_keeps_the_version_the_event_names(tmp_path, registry, program):
     handler = AutoRollbackHandler(program())
+    _propose_after_regression(handler, version=3)
+    new = _promote(registry, tmp_path, 1700.0)
+
+    assert "proposed for v3" in handler.approve_pending_rollback(MODEL)["error"]
+    assert _in_production(registry) == [new]
+
+
+@pytest.mark.parametrize(
+    "version, text", [(3, "(v3)"), (None, "(no version named; in production: 3)")]
+)
+def test_a_proposal_says_whether_the_event_named_the_version(program, caplog, version, text):
+    handler = AutoRollbackHandler(program())
+    _propose_after_regression(handler, version=version)
+
+    assert text in caplog.text
+    assert handler.get_pending_rollbacks()[MODEL]["version_named"] is (version is not None)
+
+
+def test_a_late_event_leaves_the_valid_proposal(registry, program, caplog):
+    handler = AutoRollbackHandler(program())
+    _propose_after_regression(handler, version=3)
     _propose_after_regression(handler, version=2)
 
-    assert "proposed for v2" in handler.approve_pending_rollback(MODEL)["error"]
-    assert _in_production(registry) == [3]
+    assert "about v2, but v3 is in production" in caplog.text
+    assert handler.get_pending_rollbacks()[MODEL]["version"] == 3
+    assert handler.approve_pending_rollback(MODEL)["success"]
+
+
+def test_an_unreadable_registry_keeps_the_proposal(registry, program, propose, monkeypatch, caplog):
+    first, second = AutoRollbackHandler(program()), AutoRollbackHandler(program())
+    propose(first)
+    with monkeypatch.context() as patched:
+        locked = sqlite3.OperationalError("database is locked")
+        patched.setattr(registry, "list_models", lambda *a, **k: (_ for _ in ()).throw(locked))
+        propose(first)
+        propose(second)
+
+    assert "database is locked" in caplog.text
+    assert first.get_pending_rollbacks()[MODEL]["version"] == 3
+    assert second.get_pending_rollbacks()[MODEL]["version"] is None
+    assert "unknown version" in second.approve_pending_rollback(MODEL)["error"]
+    assert first.approve_pending_rollback(MODEL)["success"]
+
+
+def test_an_approval_keeps_a_newer_proposal(registry, program, monkeypatch):
+    manager = program()
+    handler = AutoRollbackHandler(manager)
+    _propose_after_regression(handler)
+    newer = {"version": 4, "reason": "newer"}
+    roll_back = manager.rollback_model
+
+    def and_a_newer_proposal(**kwargs):
+        result = roll_back(**kwargs)
+        handler._pending_rollbacks[MODEL] = newer
+        return result
+
+    monkeypatch.setattr(manager, "rollback_model", and_a_newer_proposal)
+
+    assert handler.approve_pending_rollback(MODEL)["success"]
+    assert handler.get_pending_rollbacks() == {MODEL: newer}
 
 
 def test_an_approval_without_a_known_version_does_nothing(registry, program):
