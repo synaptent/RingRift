@@ -20,12 +20,17 @@ December 28, 2025 - Post-selfplay data synchronization.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.coordination.database_downloads import FETCH_ERRORS, fetch_database, folder_below
 
 logging.basicConfig(
     level=logging.INFO,
@@ -84,7 +89,7 @@ def find_databases(node: str, config: str | None = None) -> list[str]:
 
     for remote_path in REMOTE_PATHS:
         # Find all .db files
-        cmd = ["ssh", node, f"find {remote_path} -name '*.db' -type f 2>/dev/null"]
+        cmd = ["ssh", node, f"find {remote_path} -name '*.db' ! -type d 2>/dev/null"]
         success, stdout, stderr = run_command(cmd, timeout=60)
 
         if success and stdout:
@@ -105,15 +110,16 @@ def sync_database(node: str, remote_path: str, dry_run: bool = False) -> SyncRes
     start_time = datetime.now()
     errors = []
 
-    # Determine local destination based on path
-    filename = Path(remote_path).name
-    if "selfplay" in remote_path:
-        local_dir = LOCAL_SELFPLAY_DIR / node
-    else:
-        local_dir = LOCAL_GAMES_DIR
-
-    local_dir.mkdir(parents=True, exist_ok=True)
-    local_path = local_dir / filename
+    # Determine local destination based on path. Files with the same name are different databases
+    # on two nodes or in two folders, so each keeps its own place here
+    try:
+        if "/data/selfplay/" in remote_path:
+            local_dir = LOCAL_SELFPLAY_DIR / node / folder_below(remote_path, "data/selfplay")
+        else:
+            local_dir = LOCAL_GAMES_DIR / "synced" / node / folder_below(remote_path, "data/games")
+    except OSError as e:
+        return SyncResult(node=node, files_synced=0, bytes_synced=0, errors=[str(e)], duration_seconds=0)
+    local_path = local_dir / Path(remote_path).name
 
     if dry_run:
         logger.info(f"[DRY RUN] Would sync: {node}:{remote_path} -> {local_path}")
@@ -125,21 +131,14 @@ def sync_database(node: str, remote_path: str, dry_run: bool = False) -> SyncRes
             duration_seconds=0,
         )
 
-    # Use rsync for efficient transfer
-    cmd = [
-        "rsync",
-        "-avz",
-        "--progress",
-        f"{node}:{remote_path}",
-        str(local_path),
-    ]
-
     logger.info(f"Syncing: {node}:{remote_path} -> {local_path}")
-    success, stdout, stderr = run_command(cmd, timeout=600)
-
-    if not success:
-        errors.append(f"rsync failed: {stderr}")
-        logger.error(f"Failed to sync {remote_path}: {stderr}")
+    success = True
+    try:
+        asyncio.run(fetch_database(node, remote_path, local_path, "ssh -o BatchMode=yes", 60))
+    except FETCH_ERRORS as e:
+        success = False
+        errors.append(f"copy failed: {e}")
+        logger.error(f"Failed to sync {remote_path}: {e}")
 
     duration = (datetime.now() - start_time).total_seconds()
 

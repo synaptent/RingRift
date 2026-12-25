@@ -316,12 +316,13 @@ def test_rsync_pull_database(remote_home, database, tmp_path, config, pull, name
     shutil.copytree(database.parent, remote_home / "games")
     folder = tmp_path / "pulled"
     folder.mkdir()
-    for _ in range(2):
+    for side_files in (["-shm", "-wal"], [] if name != "x.db.tmp" else ["-shm", "-wal"]):
         pulled = pull("node", 22, "~/games/x.db", folder / name, config)
         assert pulled.success, pulled.error
         assert pulled.method.endswith("rsync")
         expected = name or "x.db"
-        assert names_in(folder) == [expected, f"{expected}-shm", f"{expected}-wal"]
+        # A database that replaces another one arrives as a single file
+        assert names_in(folder) == [expected, *(f"{expected}{suffix}" for suffix in side_files)]
         assert list(folder.glob(".rsync*")) == []
     assert rows_in(folder / expected) == [("1",), ("7",)]
 
@@ -335,11 +336,11 @@ def test_rsync_pull_database_into_a_new_folder(remote_home, tmp_path, config):
 
 @needs_rsync
 def test_rsync_pull_drops_the_wal_file_of_a_replaced_database(remote_home, tmp_path, config):
-    (remote_home / "x.db").write_bytes(b"new")
-    (tmp_path / "copy.db").write_bytes(b"old")
+    new = _make_games_db(remote_home / "x.db", {"0": 10, "1": 10}).read_bytes()
+    _make_games_db(tmp_path / "copy.db", {"0": 10})
     (tmp_path / "copy.db-wal").write_bytes(b"old")
     assert rsync_pull("node", 22, "x.db", tmp_path / "copy.db", config)
-    assert (tmp_path / "copy.db").read_bytes() == b"new"
+    assert (tmp_path / "copy.db").read_bytes() == new
     assert not (tmp_path / "copy.db-wal").exists()
 
 

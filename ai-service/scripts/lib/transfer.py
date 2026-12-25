@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import inspect
 import logging
 import os
 import re
@@ -78,11 +79,13 @@ from typing import Optional, Union
 
 from app.utils.remote_database import (
     REPLACEMENT_REFUSED_PREFIX,
+    DatabaseReplacementRefusedError,
     has_side_files,
     install_command,
     is_staged_path,
     prepare_command,
     quote_remote_path,
+    replace_database,
     staged_path,
 )
 
@@ -107,6 +110,57 @@ def _whole_database(path: Path) -> Iterator[Path]:
         with closing(sqlite3.connect(path, timeout=30)) as source, closing(sqlite3.connect(copy)) as target:
             source.backup(target)
         yield copy
+
+
+# What received_database raises. The copy isn't in place then, and the old database is unchanged
+RECEIVE_ERRORS = (DatabaseReplacementRefusedError, sqlite3.Error, OSError)
+
+
+@contextmanager
+def received_database(target: Path) -> Iterator[Path]:
+    """Yield a path for a new copy of a local database, and let the copy replace it afterwards.
+
+    Raises one of RECEIVE_ERRORS if the copy is damaged or lacks games. Without a copy at that
+    path, nothing happens.
+    """
+    # Beside the database itself, as only a file on the same disk can take its place in one step
+    target = Path(os.path.realpath(target))
+    if not target.name.endswith(".db"):
+        raise OSError(f"{target} isn't named .db, so nothing would compare it")
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as folder:
+        copy = Path(folder, target.name)
+        yield copy
+        if copy.exists():
+            with _whole_database(copy) as whole:
+                replace_database(whole, target)
+
+
+def _keeps_games(pull: Callable[..., TransferResult]) -> Callable[..., TransferResult]:
+    """Make a function that writes a local file keep a ``.db`` file whose games the new one lacks."""
+    signature = inspect.signature(pull)
+    source, target = ("source", "destination") if "destination" in signature.parameters else ("remote_path", "local_path")
+
+    @wraps(pull)
+    def wrapper(*args, **kwargs) -> TransferResult:
+        call = signature.bind(*args, **kwargs)
+        local = Path(call.arguments[target])
+        if str(call.arguments[target]).endswith("/") or (local.is_dir() and not local.name.endswith(".db")):
+            local /= Path(call.arguments[source]).name
+        if not local.name.endswith(".db") or not local.is_file():
+            return pull(*args, **kwargs)
+        result = TransferResult(success=False, method=pull.__name__, source=str(call.arguments[source]))
+        try:
+            with received_database(local) as copy:
+                call.arguments[target] = copy
+                result = pull(*call.args, **call.kwargs)
+                if not result.success:
+                    copy.unlink(missing_ok=True)  # It may be incomplete
+        except RECEIVE_ERRORS as e:
+            result.success, result.error = False, f"Kept {local}, as the copy may not replace it: {e}"
+        result.destination = str(local)
+        return result
+
+    return wrapper
 
 
 # Default SSH options for robust transfers
@@ -559,6 +613,7 @@ def scp_push(
     )
 
 
+@_keeps_games
 def scp_pull(
     host: str,
     port: int,
@@ -798,6 +853,7 @@ def rsync_push(
     )
 
 
+@_keeps_games
 def rsync_pull(
     host: str,
     port: int,
@@ -898,6 +954,7 @@ def rsync_pull(
             if is_db_file:
                 remote_dir = str(Path(remote_path).parent) + "/"
                 cmd.extend([
+                    "--copy-links",  # A link would name a file of the node
                     f"--include={db_name}",
                     f"--include={db_name}-wal",
                     f"--include={db_name}-shm",
@@ -961,6 +1018,7 @@ def rsync_pull(
     )
 
 
+@_keeps_games
 def copy_local(
     source: str | Path,
     destination: str | Path,
@@ -1322,6 +1380,7 @@ def base64_push(
     )
 
 
+@_keeps_games
 def base64_pull(
     host: str,
     port: int,
@@ -1430,6 +1489,7 @@ def base64_pull(
 # HTTP-based file transfer using P2P orchestrator endpoints.
 # Works when SSH connections are unstable but P2P is running.
 
+@_keeps_games
 def http_pull(
     host: str,
     remote_path: str,
@@ -1583,6 +1643,7 @@ def http_pull(
         )
 
 
+@_keeps_games
 def robust_pull(
     host: str,
     port: int,

@@ -27,10 +27,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import re
 import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +41,7 @@ from typing import Any, Optional
 # Ensure ai-service root on path for scripts/lib imports
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.coordination.backup_databases import DatabaseBackups
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("vastai_termination_guard")
@@ -79,6 +82,7 @@ class VastaiTerminationGuard:
 
         # Track games that have been synced
         self._synced_games: set = set()
+        self._databases = DatabaseBackups()
 
         # Setup signal handlers
         signal.signal(signal.SIGTERM, self._handle_signal)
@@ -121,6 +125,31 @@ class VastaiTerminationGuard:
         if not data_dir.exists():
             return []
         return list(data_dir.glob("*.db"))
+
+    async def _sync_database(self, db_path: Path, timeout: float) -> bool:
+        """Copy a database to this instance's own folder at the target. Returns whether it is there.
+
+        If it lacks games of the earlier copy, as after a restart, both copies stay.
+        """
+        host, separator, folder = self.config.sync_target.partition(":")
+        if not separator or "/" in host:
+            host, folder = None, self.config.sync_target
+        instance = re.sub(r"[^A-Za-z0-9_-]+", "_", self.config.instance_id or os.uname().nodename)
+        target = f"{folder.rstrip('/') or '.'}/{instance}/{db_path.name}"
+        copied = await self._databases.push(db_path, target, host, "ssh -o BatchMode=yes", timeout)
+        return copied is not None
+
+    def _sync_database_blocking(self, db_path: Path, timeout: float) -> bool:
+        """The same for a signal handler, where the event loop of this thread may be running."""
+        done = []
+        thread = threading.Thread(
+            target=lambda: done.append(asyncio.run(self._sync_database(db_path, timeout))), daemon=True
+        )
+        thread.start()
+        thread.join(timeout)
+        if thread.is_alive():
+            raise TimeoutError
+        return bool(done and done[0])
 
     def _count_local_games(self) -> int:
         """Count total games in local databases."""
@@ -204,28 +233,14 @@ class VastaiTerminationGuard:
                 break
 
             try:
-                # Use rsync for robust transfer with shorter timeout
-                cmd = [
-                    "rsync", "-avz", "--timeout=20",
-                    str(db_path),
-                    self.config.sync_target,
-                ]
-
-                result = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=per_file_timeout,
-                )
-
-                if result.returncode == 0:
+                if self._sync_database_blocking(db_path, per_file_timeout):
                     logger.info(f"Synced {db_path.name}")
                     synced += 1
                 else:
-                    logger.error(f"Failed to sync {db_path.name}: {result.stderr}")
+                    logger.error(f"Failed to sync {db_path.name}")
                     errors += 1
 
-            except subprocess.TimeoutExpired:
+            except TimeoutError:
                 logger.error(f"Timeout syncing {db_path.name}")
                 errors += 1
             except Exception as e:
@@ -330,20 +345,7 @@ class VastaiTerminationGuard:
 
         for db_path in db_files:
             try:
-                # Use rsync with checksum for incremental sync
-                cmd = f'rsync -avz --checksum --timeout=60 {db_path} {self.config.sync_target}'
-
-                process = await asyncio.create_subprocess_shell(
-                    cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                _stdout, _stderr = await asyncio.wait_for(
-                    process.communicate(),
-                    timeout=120,
-                )
-
-                if process.returncode == 0:
+                if await self._sync_database(db_path, timeout=120):
                     # Count games in this DB
                     conn = sqlite3.connect(db_path)
                     cursor = conn.cursor()

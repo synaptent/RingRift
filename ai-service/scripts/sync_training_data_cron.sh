@@ -28,28 +28,8 @@ if python3 scripts/unified_data_sync.py --once >> "$LOG_FILE" 2>&1; then
   echo "[$TIMESTAMP] Unified sync succeeded" >> "$LOG_FILE"
   exit 0
 fi
-echo "[$TIMESTAMP] Unified sync failed, falling back to legacy rsync" >> "$LOG_FILE"
-
-# Try primary, then fallback
-sync_success=false
-for ssh_host in "$SYNC_PRIMARY_HOST" "$SYNC_FALLBACK_HOST"; do
-  [ -z "$ssh_host" ] && continue
-  if ssh -o ConnectTimeout=5 $ssh_host "test -f ~/ringrift/ai-service/data/games/jsonl_aggregated.db" 2>/dev/null; then
-    echo "[$TIMESTAMP] Using host $ssh_host for sync" >> "$LOG_FILE"
-    rsync -avz --checksum --timeout=120 $ssh_host:~/ringrift/ai-service/data/games/jsonl_aggregated.db \
-      data/games/cluster_synced.db >> "$LOG_FILE" 2>&1
-    sync_success=true
-    break
-  fi
-done
-
-if [ "$sync_success" = false ]; then
-  echo "[$TIMESTAMP] Sync failed - no accessible host" >> "$LOG_FILE"
-fi
-
-# Update symlinks
-ln -sf cluster_synced.db data/games/all_jsonl_training.db
-ln -sf cluster_synced.db data/games/jsonl_aggregated.db
+# No other way to copy databases here: rsync alone doesn't compare them with the ones we have
+echo "[$TIMESTAMP] Unified sync failed, no databases copied" >> "$LOG_FILE"
 
 # Sync MCTS data if available
 mkdir -p data/selfplay/mcts_cluster
