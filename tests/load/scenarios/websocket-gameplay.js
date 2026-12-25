@@ -52,6 +52,8 @@ const wsMoveRtt = new Trend('ws_move_rtt_ms');
 const wsMoveSuccess = new Rate('ws_move_success_rate');
 const wsMovesAttempted = new Counter('ws_moves_attempted_total');
 const wsMoveStalled = new Counter('ws_move_stalled_total');
+// Games given up because the server sent nothing for MOVE_RTT_TIMEOUT_MS.
+const wsServerSilent = new Counter('ws_server_silent_total');
 
 const wsConnectionSuccess = new Rate('ws_connection_success_rate');
 const wsHandshakeSuccess = new Rate('ws_handshake_success_rate');
@@ -249,6 +251,9 @@ export const options = {
     ws_move_success_rate: ['rate>0.95'],
     ws_move_stalled_total: ['count<10'],
     ws_moves_attempted_total: ['count>0'],
+    // One silence may be a hiccup. A server that stays silent is met again by the
+    // player's next game, even when the good moves before it hide it in the rates.
+    ws_server_silent_total: ['count<2'],
     ws_connection_success_rate: [
       `rate>${connectionStabilitySlo.connection_success_rate_percent / 100}`,
     ],
@@ -397,7 +402,7 @@ function buildSocketIoEndpoint(wsBase, vu) {
 export function setup() {
   // k6 writes nothing for a counter that stays untouched. Report a zero, so that
   // the SLO checks can tell "none happened" from "not measured".
-  for (const counter of [trueErrors, wsMoveStalled]) counter.add(0);
+  for (const counter of [trueErrors, wsMoveStalled, wsServerSilent]) counter.add(0);
   console.log('[websocket-gameplay] Starting WebSocket gameplay scenario');
   console.log(`[websocket-gameplay] Mode: ${MODE}`);
   console.log(`[websocket-gameplay] BASE_URL=${BASE_URL}, WS_URL=${WS_URL}`);
@@ -727,10 +732,12 @@ export default function (data) {
   let pendingMoveId = null;
   let myPlayerNumberInGame = null;
   let shouldRetireGame = false;
+  let serverWentSilent = false;
   let reconnectAttemptResolved = false;
   const isReconnectAttempt = pendingReconnect === true;
 
   const connectionStart = Date.now();
+  let lastGameEventAt = connectionStart;
 
   const res = ws.connect(
     wsEndpoint,
@@ -822,6 +829,7 @@ export default function (data) {
           const eventName = parsed.event;
           const eventArgs = parsed.data || [];
           const payload = eventArgs[0];
+          lastGameEventAt = Date.now();
 
           if (eventName === 'game_state') {
             const updated = handleGameStateMessage({
@@ -953,6 +961,31 @@ export default function (data) {
 
       // Lightweight interval to allow retirement once caps or terminal states are reached.
       socket.setInterval(() => {
+        // The opponent is the server's own AI, so a long silence is the server's
+        // fault whoever is to move, also before the first position. No message
+        // handler can notice it, and without this check a server that hangs would
+        // leave no trace in the results. A decision left open on purpose is exempt.
+        const silentSince = awaitingRttForMove ? lastSentAt : lastGameEventAt;
+        if (
+          !shouldRetireGame &&
+          !pendingDecisionTimeout &&
+          Date.now() - silentSince >= MOVE_RTT_TIMEOUT_MS
+        ) {
+          console.warn(
+            `VU ${__VU}: server silent in game ${myGameId} ` +
+              `(${awaitingRttForMove ? 'move not answered' : 'no new position'}), giving up on it`
+          );
+          wsServerSilent.add(1);
+          if (awaitingRttForMove) {
+            wsMoveSuccess.add(0);
+            wsMoveStalled.add(1);
+            awaitingRttForMove = false;
+            pendingMoveId = null;
+          }
+          serverWentSilent = true;
+          shouldRetireGame = true;
+        }
+
         if (shouldRetireGame && pendingReconnect) {
           wsReconnectSuccess.add(0);
           pendingReconnect = false;
@@ -1024,7 +1057,9 @@ export default function (data) {
     decisionTimeoutStartedAt = 0;
     decisionTimeoutBaselineMoves = 0;
     decisionTimeoutsForGame = 0;
-    gamesCompletedByVu += 1;
+    // A game given up on is not a completed one: try again, so that a lasting
+    // silence shows up more than once.
+    if (!serverWentSilent) gamesCompletedByVu += 1;
     sleep(1 + Math.random() * 2);
     return;
   }

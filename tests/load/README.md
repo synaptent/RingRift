@@ -355,6 +355,7 @@ k6 run \
   - `ws_moves_attempted_total`
   - `ws_move_success_rate`
   - `ws_move_stalled_total`
+  - `ws_server_silent_total` (games given up after 10 seconds without any message; two of them fail the run)
   - `ws_connection_success_rate`
   - `ws_handshake_success_rate`
   - `ws_reconnect_attempts_total`
