@@ -20,6 +20,8 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
+
 if TYPE_CHECKING:
     from scripts.p2p.managers.job_orchestration_manager import JobOrchestrationManager
 
@@ -144,7 +146,7 @@ async def push_stranded_candidates_to_s3(
     Mar 2026: Closes the gap where P2P restart between training completion and
     S3 push causes candidate models to be stranded on the worker node. This
     function runs at P2P startup and pushes any candidates that are newer or
-    different from the S3 version.
+    different from the S3 version. Without RINGRIFT_S3_ENABLED it does nothing.
 
     Args:
         models_dir: Path to the models directory. Defaults to auto-detection.
@@ -154,6 +156,10 @@ async def push_stranded_candidates_to_s3(
         candidates found or on error.
     """
     import time
+
+    if not s3_enabled():
+        logger.info(f"[StartupS3Push] Skipped: {S3_SWITCH} is off. All candidate models stay on this computer only")
+        return {}
 
     # Resolve models directory
     if models_dir is None:
@@ -1403,7 +1409,10 @@ async def execute_training_work(
             # Mar 2026: Push candidate model to S3 so coordinator can discover it.
             # Workers produce candidates locally but the coordinator needs them for
             # evaluation/promotion. S3 bridges the gap without direct SSH.
-            if candidate_path.exists():
+            if candidate_path.exists() and not s3_enabled():
+                work_item["result"]["candidate_s3_pushed"] = False
+                logger.info(f"S3 candidate push skipped for {config_key}: {S3_SWITCH} is off")
+            elif candidate_path.exists():
                 s3_pushed = await _try_push_candidate_to_s3(
                     str(candidate_path), model_filename, config_key
                 )

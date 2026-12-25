@@ -126,7 +126,7 @@ def daemon():
     return _Daemon()
 
 
-def _pull(daemon, tmp_path, download, node="node-a", names=(DB,)):
+def _pull(daemon, tmp_path, download, node="node-a", names=(DB,), version=None):
     """One round of pulling. download(path) puts the remote file there."""
 
     async def fake_pull(host, user, key, remote_path, name, local_dir, source_node=None):
@@ -136,7 +136,7 @@ def _pull(daemon, tmp_path, download, node="node-a", names=(DB,)):
     config.get_storage_path.return_value = "~/ringrift/ai-service/data/games"
     with (
         patch("app.config.cluster_config.get_cluster_nodes", return_value={node: config}),
-        patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=dict.fromkeys(names))),
+        patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=dict.fromkeys(names, version))),
         patch.object(daemon, "_rsync_pull", new=fake_pull),
     ):
         return asyncio.run(daemon._pull_from_node(node, base_dir=tmp_path))
@@ -301,6 +301,50 @@ def test_file_of_an_interrupted_pull_is_set_aside(daemon, tmp_path, games, make_
     assert _all_files(games / "pulled") == set()
 
 
+def test_stopped_pulls_are_named_by_sender(daemon, tmp_path, games, make_db):
+    """Two senders use the same file name. One pull is only stopped by what an interrupted one left."""
+    node_dir = games / "pulled" / "node-a"
+    names = [f"synced/rented-{number}/{DB}" for number in (1, 2)]
+    for name, folders in zip(names, (("older-1", "older-2", "older-3"), ("older-1", "older-2", "incoming")), strict=True):
+        for folder in folders:
+            make_db((node_dir / name).parent / folder / DB, {"running": -6})
+    download = MagicMock()
+
+    for _ in range(2):
+        _pull(daemon, tmp_path, download, names=names)
+        stopped = daemon.stopped_pulls()
+        assert set(stopped) == {f"node-a/{name}" for name in names}
+        assert all("3 older copies" in reason and "no finished game" in reason for reason in stopped.values())
+    download.assert_not_called()
+
+    _pull(daemon, tmp_path, download, names=names[1:])  # The node has deleted the first
+    assert set(daemon.stopped_pulls()) == {f"node-a/{names[1]}"}
+
+
+def test_an_unchanged_file_is_not_named_as_stopped_for_longer_than_it_is(daemon, tmp_path, games, make_db):
+    node_dir = games / "pulled" / "node-a"
+    remote = make_db(tmp_path / "remote" / DB, {"a": 8}).read_bytes()
+    version = f"{len(remote)} 1 0 0"
+
+    def download(path):
+        path.write_bytes(remote)
+        return path
+
+    assert _pull(daemon, tmp_path, download, version=version) == 1
+    # An interrupted pull left the last copy that is allowed
+    for folder in ("older-1", "older-2", "incoming"):
+        make_db(node_dir / folder / DB, {"running": -6})
+    download_again = MagicMock()
+    _pull(daemon, tmp_path, download_again, version=version)
+    assert set(daemon.stopped_pulls()) == {f"node-a/{DB}"}
+
+    for folder in node_dir.glob("older-*"):  # Somebody has looked at them
+        folder.rename(tmp_path / folder.name)
+    _pull(daemon, tmp_path, download_again, version=version)
+    assert daemon.stopped_pulls() == {}
+    download_again.assert_not_called()
+
+
 @pytest.mark.parametrize("has_canonical", [True, False])
 @pytest.mark.parametrize("fault", ["damaged", "incomplete"])
 def test_interrupted_download_is_checked_before_it_is_merged(
@@ -436,6 +480,18 @@ def test_files_of_one_name_in_two_folders_do_not_stop_each_other(daemon, tmp_pat
     assert pulled == [own_folder, sent_folder] * rounds
     assert _move_counts(node_dir / name) == {"own": 6}
     assert _move_counts(node_dir / "sent" / name) == {"sent": 6}
+
+    # What stops one of them doesn't stop the other
+    older = [make_db((node_dir / "sent" / name).parent / f"older-{n}" / DB, {f"lost{n}": -6}) for n in range(3)]
+    pulled.clear()
+    pull()
+    assert pulled == [own_folder]
+    assert set(daemon.stopped_pulls()) == {f"node-a/sent/{name}"}
+    for path in older:
+        path.unlink()
+        path.parent.rmdir()
+    pull()
+    assert daemon.stopped_pulls() == {}
 
     # Games that finish this late still arrive
     canonical = games / "canonical_hex8_2p.db"

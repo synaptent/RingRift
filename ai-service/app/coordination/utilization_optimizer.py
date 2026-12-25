@@ -42,6 +42,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
+from app.config.selfplay_autostart import may_autostart_selfplay
 from app.coordination.health_check_orchestrator import (
     HealthCheckOrchestrator,
     NodeHealthDetails,
@@ -610,6 +611,8 @@ echo "CPU_SELFPLAY_STOPPED"
         logger.info(
             f"[UtilizationOptimizer] Found {len(underutilized)} underutilized nodes"
         )
+        if not may_autostart_selfplay("The utilization optimizer"):
+            return results
 
         # Prioritize by data needs
         for node_id, health in underutilized:
