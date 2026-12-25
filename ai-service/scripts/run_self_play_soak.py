@@ -75,6 +75,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT not in sys.path:
     sys.path.append(ROOT)
 
+from app.ai.inference_evidence import observe_search
 from app.errors import NetworkRequiredError
 from app.game_engine import (  # type: ignore
     STRICT_NO_MOVE_INVARIANT,
@@ -687,6 +688,44 @@ def _require_descent_network(ai: Any, board_type: BoardType, num_players: int) -
     ai.require_neural_net = True
 
 
+def _require_minimax_network(ai: Any, board_type: BoardType, num_players: int) -> None:
+    """Load Minimax's small network before the game, and stop if there is none.
+
+    MinimaxAI by itself would load it on its first move, and play on without it.
+    """
+    from app.ai.nnue import NNUEEvaluator
+
+    if not ai._pending_nnue_init:
+        raise NetworkRequiredError("minimax has its network switched off here, so it cannot play in this mode")
+    ai.nnue_evaluator = NNUEEvaluator(
+        board_type=board_type, player_number=ai.player_number, num_players=num_players, allow_fresh=False
+    )
+    if not ai.nnue_evaluator.available:
+        raise NetworkRequiredError(
+            f"minimax cannot play in this mode without its network for {board_type.value} with {num_players} players"
+        )
+    ai.use_nnue = True
+    ai._pending_nnue_init = False
+
+
+def _stop_when_the_network_fails(ai: Any, name: str) -> None:
+    """Stop the run after a move for which the player's network failed.
+
+    Gumbel and Minimax catch such a failure and go on without the network, but
+    they report it. Running out of time is reported too, and is no failure.
+    """
+    select_move = ai.select_move
+
+    def checked_select_move(*args: Any, **kwargs: Any) -> Any:
+        with observe_search() as evidence:
+            move = select_move(*args, **kwargs)
+        if evidence.failure not in (None, "search_incomplete"):
+            raise NetworkRequiredError(f"{name} cannot go on in this mode, its network or search failed: {evidence.failure}")
+        return move
+
+    ai.select_move = checked_select_move
+
+
 def _build_mixed_ai_pool(
     game_index: int,
     player_numbers: list[int],
@@ -1178,6 +1217,10 @@ def _build_mixed_ai_pool(
             ai = _create_ai_instance(ai_type, pnum, cfg, board_type=board_type)
             if ai_type == AIType.DESCENT:
                 _require_descent_network(ai, board_type, num_players)
+            elif ai_type == AIType.MINIMAX:
+                _require_minimax_network(ai, board_type, num_players)
+            if ai_type in (AIType.GUMBEL_MCTS, AIType.MINIMAX, AIType.GPU_MINIMAX):
+                _stop_when_the_network_fails(ai, ai_type.value)
             ai_by_player[pnum] = ai
             ai_metadata[f"player_{pnum}_difficulty"] = difficulty
 
@@ -3288,7 +3331,7 @@ def _parse_args() -> argparse.Namespace:
             "(Gumbel 25%%, Descent 15%%, MCTS 12%%, Minimax on the GPU 12%%, "
             "Max-N 11%%, BRS 10%%, Heuristic 10%%, Random 5%%), "
             "'diverse-cpu' for the same mix with Minimax on the CPU. "
-            "Gumbel, Descent and Minimax on the GPU stop the run if their network is missing. "
+            "The run stops if the network of Gumbel, Descent or Minimax is missing or fails. "
             "Default: mixed."
         ),
     )
