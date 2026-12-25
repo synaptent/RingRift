@@ -1926,7 +1926,12 @@ def _game_names(path: str) -> set[str] | None:
             ids = f['game_ids'].asstr()[()] if 'game_ids' in f else None
     else:
         ids = load_game_ids(path)
-    if ids is None or len(ids) != get_sample_count(path):
+    return None if ids is None else different_games(ids, get_sample_count(path))
+
+
+def different_games(ids: np.ndarray, samples: int) -> set[str] | None:
+    """The different names in a file's game_ids, or None if they don't name the game of each sample."""
+    if len(ids) != samples:
         return None
     # np.unique can't sort objects if one of them is None
     rows = ids if ids.dtype == object else np.unique(ids)
