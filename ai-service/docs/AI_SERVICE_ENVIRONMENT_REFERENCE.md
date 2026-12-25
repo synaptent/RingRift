@@ -878,6 +878,19 @@ Sync lock timeout in seconds.
 Lets P2P upload candidate models to S3: after a training, and at its start those that S3 doesn't
 have yet. While it is off, they stay on the computer that trained them, and the log says so.
 
+The S3 daemons, `scripts/s3_backup.py`, `coordinator_s3_backup.py`, `owc_s3_mirror.py`,
+`data_aggregator.py` and the shell scripts for S3 need it too. Some other programs use S3 without
+asking it. The daemons that upload databases also need their own setting, and that is off by default
+as well:
+
+| Daemon                                                     | Its own setting              |
+| ---------------------------------------------------------- | ---------------------------- |
+| `s3_push_daemon.py`                                        | `RINGRIFT_S3_PUSH_ENABLED`   |
+| `s3_sync_daemon.py`                                        | `RINGRIFT_S3_SYNC_ENABLED`   |
+| `s3_node_sync_daemon.py`                                   | `RINGRIFT_S3_NODE_SYNC`      |
+| `unified_backup_daemon.py`, `unified_data_plane_daemon.py` | `RINGRIFT_S3_BACKUP_ENABLED` |
+| `selfplay_upload_daemon.py`                                | `RINGRIFT_S3_UPLOAD_ENABLED` |
+
 ### `RINGRIFT_S3_BUCKET`
 
 | Property | Default  | Description                |

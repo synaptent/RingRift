@@ -66,6 +66,7 @@ except ImportError:
     HAS_RESOURCE_GUARD = False
     resource_get_disk_usage = None
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("data_aggregator")
@@ -221,8 +222,8 @@ class DataAggregator:
         Returns dict with upload/delete counts.
         """
         s3_config = self.config.get('aggregator', {}).get('s3_storage', {})
-        if not s3_config.get('enabled', False):
-            logger.debug("S3 sync disabled")
+        if not (s3_enabled() and s3_config.get('enabled', False)):
+            logger.info(f"No S3 sync. It needs {S3_SWITCH} and s3_storage in the config file")
             return {'uploaded': 0, 'deleted': 0}
 
         bucket = s3_config.get('bucket', 'ringrift-models-20251214')

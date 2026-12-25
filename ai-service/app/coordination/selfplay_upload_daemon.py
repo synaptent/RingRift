@@ -12,7 +12,8 @@ Key features:
 - Event integration for coordination
 
 Configuration via environment variables:
-- RINGRIFT_S3_UPLOAD_ENABLED: Enable S3 upload (default: true)
+- RINGRIFT_S3_ENABLED: The switch for all of S3 (default: off)
+- RINGRIFT_S3_UPLOAD_ENABLED: Also needed for the S3 upload (default: false)
 - RINGRIFT_S3_BUCKET: S3 bucket name (default: ringrift-models-20251214)
 - RINGRIFT_S3_GAMES_PREFIX: S3 key prefix (default: consolidated/games/)
 - RINGRIFT_OWC_UPLOAD_ENABLED: Enable OWC upload (default: true)
@@ -57,6 +58,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from app.config.s3_switch import s3_enabled
+from app.coordination.backup_databases import DatabaseBackups
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 
 logger = logging.getLogger(__name__)
@@ -75,7 +78,8 @@ __all__ = [
 # =============================================================================
 
 # Environment variable defaults
-S3_UPLOAD_ENABLED = os.getenv("RINGRIFT_S3_UPLOAD_ENABLED", "true").lower() == "true"
+# Off by default, as databases are only copied by programs that compare them first
+S3_UPLOAD_ENABLED = os.getenv("RINGRIFT_S3_UPLOAD_ENABLED", "false").lower() == "true"
 S3_BUCKET = os.getenv("RINGRIFT_S3_BUCKET", "ringrift-models-20251214")
 S3_GAMES_PREFIX = os.getenv("RINGRIFT_S3_GAMES_PREFIX", "consolidated/games/")
 
@@ -99,7 +103,7 @@ class SelfplayUploadConfig:
     upload_interval_seconds: int = UPLOAD_INTERVAL
 
     # S3 configuration
-    upload_to_s3: bool = S3_UPLOAD_ENABLED
+    upload_to_s3: bool = field(default_factory=lambda: s3_enabled() and S3_UPLOAD_ENABLED)
     s3_bucket: str = S3_BUCKET
     s3_prefix: str = S3_GAMES_PREFIX
 
@@ -206,6 +210,7 @@ class SelfplayUploadDaemon(HandlerBase):
             cycle_interval=float(self._upload_config.upload_interval_seconds),
         )
         self._node_id = socket.gethostname()
+        self._database_copies = DatabaseBackups()
         self._stats = UploadStats()
         self._retry_task: asyncio.Task | None = None
 
@@ -275,7 +280,9 @@ class SelfplayUploadDaemon(HandlerBase):
 
     async def _run_cycle(self) -> None:
         """Run a single upload cycle (called by HandlerBase every cycle_interval)."""
-        if not self._upload_config.enabled:
+        config = self._upload_config
+        # Without a destination, databases would count as uploaded
+        if not config.enabled or not (config.upload_to_s3 or config.upload_to_owc):
             return
         await self._run_upload_cycle()
 
@@ -763,62 +770,21 @@ class SelfplayUploadDaemon(HandlerBase):
             dest_dir = f"{self._upload_config.owc_path}/{config_key}"
             dest_path = f"{self._upload_config.owc_user}@{self._upload_config.owc_host}:{dest_dir}/"
 
-            # Ensure destination directory exists
-            # Jan 2026: Use command list instead of shell=True for security
-            mkdir_cmd = [
-                "ssh",
-                "-i", str(ssh_key_path),
-                "-o", f"ConnectTimeout={self._upload_config.ssh_timeout}",
-                "-o", "BatchMode=yes",
+            # If this database lacks games of the one there, both stay
+            size = await self._database_copies.push(
+                db_path,
+                f"{dest_dir}/{db_path.name}",
                 f"{self._upload_config.owc_user}@{self._upload_config.owc_host}",
-                f"mkdir -p {shlex.quote(dest_dir)}",
-            ]
-
-            mkdir_result = await asyncio.to_thread(
-                subprocess.run,
-                mkdir_cmd,
-                capture_output=True,
-                text=True,
-                timeout=30,
+                f"ssh -i {shlex.quote(str(ssh_key_path))} "
+                f"-o ConnectTimeout={self._upload_config.ssh_timeout} -o BatchMode=yes",
+                self._upload_config.aws_timeout,  # Same timeout as S3
             )
-
-            if mkdir_result.returncode != 0:
-                logger.warning(
-                    f"[SelfplayUploadDaemon] Failed to create OWC dir: {mkdir_result.stderr}"
-                )
-                # Continue anyway, directory might exist
-
-            # Use rsync for upload with checksum verification
-            rsync_cmd = [
-                "rsync", "-avz", "--checksum",
-                "-e", f"ssh -i {ssh_key_path} -o ConnectTimeout={self._upload_config.ssh_timeout} -o BatchMode=yes",
-                str(db_path),
-                dest_path,
-            ]
-
-            result = await asyncio.to_thread(
-                subprocess.run,
-                rsync_cmd,
-                capture_output=True,
-                text=True,
-                timeout=self._upload_config.aws_timeout,  # Same timeout as S3
-            )
-
-            if result.returncode == 0:
-                logger.debug(
-                    f"[SelfplayUploadDaemon] OWC upload success: {dest_path}"
-                )
-                self._emit_upload_event("GAMES_UPLOADED_TO_OWC", db_path, dest_path, True)
-                return True
-            else:
-                logger.warning(
-                    f"[SelfplayUploadDaemon] OWC upload failed: {result.stderr}"
-                )
+            if size is None:
                 return False
+            logger.debug(f"[SelfplayUploadDaemon] OWC upload success: {dest_path}")
+            self._emit_upload_event("GAMES_UPLOADED_TO_OWC", db_path, dest_path, True)
+            return True
 
-        except subprocess.TimeoutExpired:
-            logger.error(f"[SelfplayUploadDaemon] OWC upload timeout for {db_path}")
-            return False
         except Exception as e:
             logger.error(f"[SelfplayUploadDaemon] OWC upload error: {e}")
             return False

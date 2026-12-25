@@ -23,6 +23,13 @@ cd ~/ringrift/ai-service
 export PYTHONPATH=.
 LOG_PREFIX="[gumbel-export $(date +%H:%M)]"
 
+source scripts/lib/s3_switch.sh
+if ! s3_enabled; then
+    # Without the file from S3, the result would lack all games of the coordinator
+    echo "$LOG_PREFIX Nothing to do, as RINGRIFT_S3_ENABLED is off"
+    exit 0
+fi
+
 # Max samples per config to prevent OOM during training (500K positions)
 MAX_SAMPLES=500000
 

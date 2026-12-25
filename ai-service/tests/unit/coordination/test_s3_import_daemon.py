@@ -30,8 +30,9 @@ from app.coordination.s3_import_daemon import (
 
 
 @pytest.fixture(autouse=True)
-def reset_singleton():
-    """Reset singleton before and after each test."""
+def reset_singleton(monkeypatch):
+    """Reset singleton before and after each test, with S3 switched on."""
+    monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
     S3ImportDaemon._instance = None
     yield
     S3ImportDaemon._instance = None
@@ -391,15 +392,14 @@ class TestDownloadFile:
         mock_result = MagicMock()
         mock_result.returncode = 0
 
-        # Create the file to simulate successful download
-        with patch("asyncio.to_thread", return_value=mock_result):
+        def download(run, command, **kwargs):
+            Path(command[4]).write_bytes(b"test data")
+            return mock_result
+
+        with patch("asyncio.to_thread", side_effect=download):
             # Mock the validation
             with patch.object(daemon, "_validate_import") as mock_validate:
                 mock_validate.return_value = MagicMock(valid=True)
-
-                # Create file to satisfy stat()
-                local_path.parent.mkdir(parents=True, exist_ok=True)
-                local_path.write_bytes(b"test data")
 
                 result = await daemon._download_file("test/key", local_path)
 
@@ -435,13 +435,13 @@ class TestDownloadFile:
         mock_result = MagicMock()
         mock_result.returncode = 0
 
-        with patch("asyncio.to_thread", return_value=mock_result):
+        def download(run, command, **kwargs):
+            Path(command[4]).write_bytes(b"corrupt data")
+            return mock_result
+
+        with patch("asyncio.to_thread", side_effect=download):
             with patch.object(daemon, "_validate_import") as mock_validate:
                 mock_validate.return_value = MagicMock(valid=False, error="Corrupt file")
-
-                # Create file to satisfy stat()
-                local_path.parent.mkdir(parents=True, exist_ok=True)
-                local_path.write_bytes(b"corrupt data")
 
                 result = await daemon._download_file("test/key", local_path)
 
