@@ -731,8 +731,7 @@ class GPUSelfPlayGenerator:
             "temperature": temperature,
             "temperature_mix": temperature_mix,
             "temperature_schedule": type(temperature_schedule).__name__ if temperature_schedule else None,
-            "noise_scale": noise_scale,
-            "weight_noise": weight_noise,
+            "weight_noise": 0.0,  # What a batch really used. noise_scale isn't here: nothing reads it
             "random_opening_moves": random_opening_moves,
         }
         self._games_by_move_selection: Counter[str] = Counter()
@@ -871,6 +870,9 @@ class GPUSelfPlayGenerator:
         else:
             self._current_batch_persona = None
             weights_list = [self.weights] * self.batch_size
+        # The simulator adds this noise only to weights it makes itself
+        makes_weights = weights_list is None and self.runner.move_selection == "heuristic-weights"
+        self._selection_settings["weight_noise"] = self.runner.weight_noise if makes_weights else 0.0
 
         # Clear pending snapshots and create callback if snapshot_interval enabled
         self._pending_snapshots.clear()

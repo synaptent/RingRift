@@ -108,11 +108,11 @@ def test_the_command_line_gives_true_names_too(tmp_path, monkeypatch, policy, op
 
 
 def test_name_and_settings_reach_the_database(tmp_path):
+    generator = _generator(use_heuristic_selection=True, temperature=0.7, random_opening_moves=4)
     settings = {
         "temperature": 0.7, "temperature_mix": None, "temperature_schedule": None,
-        "noise_scale": 0.2, "weight_noise": 0.3, "random_opening_moves": 4,
+        "weight_noise": 0.0, "random_opening_moves": 4,
     }
-    generator = _generator(use_heuristic_selection=True, **settings)
     (game,) = generator.generate_games(1)
     assert game["metadata"]["selection_settings"] == settings
     assert generator.get_statistics()["selection_settings"] == settings
@@ -128,6 +128,26 @@ def test_name_and_settings_reach_the_database(tmp_path):
         stored = json.loads(row["metadata_json"])
         assert stored["move_selection"] == name
         assert stored["selection_settings"] == stored_settings
+
+
+@pytest.mark.parametrize(("settings", "used"), [
+    ({"use_heuristic_selection": True, "engine_mode": "random-only"}, 0.3),
+    ({"use_heuristic_selection": True}, 0.0),  # The script passes its own weights, without noise
+    ({"engine_mode": "random-only"}, 0.0),  # No weights are used
+])
+def test_noise_that_was_not_used_is_not_stored(settings, used, monkeypatch):
+    calls = []
+    add_noise = ParallelGameRunner._apply_weight_noise
+    monkeypatch.setattr(
+        ParallelGameRunner, "_apply_weight_noise",
+        lambda self, weights: calls.append(1) or add_noise(self, weights),
+    )
+    (game,) = _generator(weight_noise=0.3, noise_scale=0.2, **settings).generate_games(1)
+    stored = game["metadata"]["selection_settings"]
+    assert stored["weight_noise"] == used
+    assert "noise_scale" not in stored
+    if used:
+        assert calls
 
 
 def test_a_game_stores_the_temperature_of_its_own_batch():
