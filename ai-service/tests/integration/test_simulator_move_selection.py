@@ -11,6 +11,7 @@ import torch
 import scripts.import_gpu_selfplay_to_db as importer
 from app.ai.gpu_parallel_games import ParallelGameRunner
 from app.db.game_replay import GameReplayDB
+from app.utils import resource_guard
 from scripts import run_gpu_selfplay as script
 
 
@@ -89,22 +90,78 @@ def test_a_network_that_failed_is_named_for_that_batch_only(policy, monkeypatch)
     }
 
 
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    """Start the script as from the command line. Returns its games and its statistics."""
+    def start(*options):
+        monkeypatch.setattr(script, "HAS_COORDINATION", False)
+        monkeypatch.setattr(resource_guard, "get_degradation_level", lambda: 0)  # A busy computer changes the count
+        monkeypatch.setattr(sys, "argv", [
+            "simulator", "--board", "square8", "--num-players", "2", "--num-games", "1", "--batch-size", "1",
+            "--output-dir", str(tmp_path), "--seed", "1", "--skip-resource-check", *options,
+        ])
+        script.main()
+        (file,) = tmp_path.glob("*.jsonl")
+        return (
+            [json.loads(line) for line in file.read_text().splitlines()],
+            json.loads((tmp_path / "stats.json").read_text()),
+        )
+    return start
+
+
 @pytest.mark.parametrize(("options", "expected"), [
     (["--engine-mode", "policy-only"], "center-random"),  # It doesn't switch the network on
     (["--engine-mode", "gumbel-mcts"], "policy-network"),  # Nor does this one search
     (["--persona", "aggressive"], "heuristic-weights"),
 ])
-def test_the_command_line_gives_true_names_too(tmp_path, monkeypatch, policy, options, expected):
-    monkeypatch.setattr(script, "HAS_COORDINATION", False)
-    monkeypatch.setattr(sys, "argv", [
-        "simulator", "--board", "square8", "--num-players", "2", "--num-games", "1", "--batch-size", "1",
-        "--output-dir", str(tmp_path), "--seed", "1", "--skip-resource-check", *options,
-    ])
-    script.main()
-    (file,) = tmp_path.glob("*.jsonl")
-    assert _names([json.loads(line) for line in file.read_text().splitlines()]) == [expected]
-    stats = json.loads((tmp_path / "stats.json").read_text())
+def test_the_command_line_gives_true_names_too(run, policy, options, expected):
+    games, stats = run(*options)
+    assert _names(games) == [expected]
     assert stats["games_by_move_selection"] == {expected: 1}
+
+
+@pytest.mark.parametrize(("name", "stored"), [
+    ("linear", {
+        "name": "LinearDecaySchedule",
+        "initial_temp": 1.0, "final_temp": 0.3, "decay_start": 15, "decay_end": 60,
+    }),
+    ("cosine", {
+        "name": "CosineAnnealingSchedule",
+        "initial_temp": 1.2, "final_temp": 0.1, "period_moves": 60, "num_cycles": 1,
+    }),
+])
+def test_a_schedule_sets_the_temperature_of_every_step(run, monkeypatch, name, stored):
+    used = []  # Moves recorded so far, and the temperature of the next step
+    step = ParallelGameRunner._step_games
+
+    def watch(runner, weights_list=None):
+        used.append((int(runner.state.move_count[0]), runner.temperature))
+        return step(runner, weights_list)
+
+    monkeypatch.setattr(ParallelGameRunner, "_step_games", watch)
+    games, stats = run("--use-heuristic", "--temperature", "3", "--temperature-schedule", name, "--num-games", "2")
+
+    schedule = script.TEMPERATURE_SCHEDULES[name]
+    assert used == [(moves, schedule.get_temperature(moves)) for moves, _ in used]
+    assert [temperature for moves, temperature in used if moves == 0].count(stored["initial_temp"]) >= 2
+    assert min(temperature for _, temperature in used) < 0.5
+    assert len(games) == 2
+    for settings in [stats["selection_settings"], *(game["metadata"]["selection_settings"] for game in games)]:
+        assert settings["temperature_schedule"] == stored
+        assert settings["temperature"] == stored["initial_temp"]
+
+
+@pytest.mark.parametrize("options", [
+    ["adaptive"], ["elo_adaptive"], ["curriculum"],
+    ["linear", "--temperature-mix", "uniform"],
+    ["linear", "--quality-tier", "hybrid"],
+    ["linear", "--quality-tier", "maxn"],
+])
+def test_a_schedule_that_would_not_work_is_refused(run, tmp_path, options):
+    with pytest.raises(SystemExit) as stopped:
+        run("--temperature-schedule", *options)
+    assert stopped.value.code == 2
+    assert not list(tmp_path.iterdir())
 
 
 def test_name_and_settings_reach_the_database(tmp_path):
