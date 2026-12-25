@@ -44,6 +44,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.utils.remote_database import quote_remote_path
+
 if TYPE_CHECKING:
     from app.distributed.hosts import HostConfig
 
@@ -218,8 +220,11 @@ def _fetch_remote_checksum(
             ssh_parts.extend(["-p", str(host.ssh_port)])
 
         ssh_parts.append(host.ssh_target)
-        quoted_path = shlex.quote(remote_path)
-        ssh_parts.append(f"sha256sum {quoted_path} 2>/dev/null | cut -d' ' -f1")
+        quoted_path = quote_remote_path(remote_path)
+        # Opened twice, as shasum would only get the rest if sha256sum broke off
+        ssh_parts.append(
+            f"{{ sha256sum < {quoted_path} || shasum -a 256 < {quoted_path}; }} 2>/dev/null | cut -d' ' -f1"
+        )
 
         result = subprocess.run(
             ssh_parts,
@@ -689,6 +694,7 @@ def rsync_file_verified(
     local_path: Path | str,
     expected_checksum: str | None = None,
     timeout: int = 120,
+    quarantine: bool = True,
 ) -> TransferVerificationResult:
     """Rsync a single file with mandatory post-transfer verification.
 
@@ -705,6 +711,7 @@ def rsync_file_verified(
         expected_checksum: Optional SHA256 checksum to verify against.
             If not provided, will fetch from remote before transfer.
         timeout: Timeout in seconds for the rsync operation
+        quarantine: If False, a corrupted file stays at local_path
 
     Returns:
         TransferVerificationResult with success/verification status
@@ -714,7 +721,10 @@ def rsync_file_verified(
     result = TransferVerificationResult(success=False)
 
     try:
-        # 1. Normalize or fetch expected checksum
+        # 1. Create parent directory. Not later: if the caller is cancelled and removes it, it must stay away
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # 2. Normalize or fetch expected checksum
         expected_checksum = _normalize_checksum(expected_checksum)
         if not expected_checksum:
             expected_checksum = _normalize_checksum(
@@ -725,9 +735,6 @@ def rsync_file_verified(
                     f"Could not fetch remote checksum for {host.name}:{remote_path}, "
                     "proceeding without pre-transfer verification"
                 )
-
-        # 2. Create parent directory
-        local_path.parent.mkdir(parents=True, exist_ok=True)
 
         # 3. Run rsync with --checksum flag
         rsync_args = ["rsync", "-az", "--partial", "--checksum", f"--timeout={timeout}"]
@@ -766,12 +773,12 @@ def rsync_file_verified(
                     f"({result.bytes_transferred} bytes, checksum OK)"
                 )
             else:
-                # Checksum mismatch - quarantine the file
+                # Checksum mismatch
                 result.error = (
                     f"Checksum mismatch: expected {expected_checksum[:16]}..., "
                     f"got {actual_checksum[:16]}..."
                 )
-                quarantine_path = _quarantine_file(local_path, "checksum_mismatch")
+                quarantine_path = _quarantine_file(local_path, "checksum_mismatch") if quarantine else None
                 if quarantine_path:
                     result.quarantined = True
                     result.quarantine_path = quarantine_path

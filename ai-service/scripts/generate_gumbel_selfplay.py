@@ -71,6 +71,7 @@ from app.models import AIConfig, AIType, BoardType, GamePhase, GameState, GameSt
 from app.rules.default_engine import DefaultRulesEngine
 from app.training.env import RingRiftEnv, TrainingEnvConfig, make_env
 from app.training.search_policy import action_policy
+from app.utils.program_version import program_version
 
 # Optional imports for advanced features
 try:
@@ -658,6 +659,7 @@ def _provenance(result: GameResult, config: GumbelSelfplayConfig | None) -> dict
         "random_move_probability": EXPLORATION_NOISE_PROB,
         "move_origins": result.move_origins,
         "stopped": result.stopped,
+        **program_version(),
     }
 
 
@@ -744,8 +746,9 @@ def save_game_to_db(
         "winner": result.winner,
     }
 
-    # Use incremental recording to properly store move_probs and search_stats
-    with GameRecorder(db, result.initial_state, result.game_id) as recorder:
+    # Use incremental recording to properly store move_probs and search_stats.
+    # The position before and after every move would take 30 times the space, and no program needs it.
+    with GameRecorder(db, result.initial_state, result.game_id, store_history_entries=False) as recorder:
         state = result.initial_state
         for idx, move_data in enumerate(result.moves):
             # Extract move_probs (MCTS policy) from the move data
@@ -781,6 +784,7 @@ def save_game_to_db(
 def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
     """Run Gumbel MCTS selfplay for specified configuration."""
     board_type_enum = parse_board_type(config.board_type)
+    program_version()  # Read when the run starts, not when its first game ends
 
     logger.info(
         f"Starting Gumbel MCTS selfplay: {config.board_type} {config.num_players}P, "

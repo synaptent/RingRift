@@ -6,13 +6,19 @@ Stand-ins only: no process, daemon or network is started, and no game is played.
 from __future__ import annotations
 
 import threading
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.queue_engine_modes import GUMBEL_MODES, STARTED_ENGINE_MODES, engine_mode_refusal
+from app.config.queue_engine_modes import (
+    GUMBEL_MODES,
+    STARTED_ENGINE_MODES,
+    engine_mode_refusal,
+    missing_network,
+)
 from app.coordination.queue_strategies.population_work import QueuePopulationWorkMixin
 from app.coordination.selfplay_engine_bandit import AVAILABLE_ENGINES
 from app.training.selfplay_config import EngineMode, parse_selfplay_args
@@ -78,6 +84,67 @@ async def test_the_script_accepts_a_mixed_job_and_stores_its_games(manager, star
     assert config.engine_mode is EngineMode.MIXED
     assert (config.board_type, config.num_players, config.num_games) == ("hex8", 3, 5)
     assert Path(config.record_db).parts[-3:] == ("hex8_3p", "job", "games.db")
+    assert not config.store_history_entries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("board, games, mode, started", [
+    ("square8", 500, "heuristic", True),
+    ("hexagonal", 50, "heuristic", True),
+    ("hexagonal", 500, "heuristic", False),
+    ("no-such-board", 500, "heuristic", False),
+    ("square8", 10, "mixed", True),
+    ("hexagonal", 50, "mixed", True),
+])
+async def test_a_job_starts_only_if_its_games_fit_on_the_disk(
+    manager, start, monkeypatch, board, games, mode, started,
+):
+    """12 GB are free, and 10 of them must stay free."""
+    monkeypatch.delenv("RINGRIFT_MIN_DISK_FREE_GB", raising=False)
+    manager._check_disk_space.side_effect = partial(JobManager._check_disk_space, manager)
+    monkeypatch.setattr("shutil.disk_usage", lambda _path: SimpleNamespace(free=12 * 1024**3))
+    monkeypatch.setattr("scripts.p2p.managers.job_manager.get_optimal_batch_size", lambda **_: 10)
+    done = await manager.run_gpu_selfplay_job(
+        job_id="job", board_type=board, num_players=3, num_games=games, engine_mode=mode
+    )
+    assert done is start.called is started
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", [None, "no network here"])
+async def test_a_gumbel_job_starts_only_with_a_network(manager, start, reason):
+    with (
+        patch.object(manager, "_check_yaml_gpu_config", return_value=True),
+        patch.object(manager, "_get_model_path_for_version", return_value=None),
+        patch("scripts.p2p.managers.job_manager.missing_network", return_value=reason),
+    ):
+        done = await manager.run_gpu_selfplay_job(job_id="job", engine_mode="gumbel-mcts", **JOB)
+    assert done is start.called is (reason is None)
+    if reason:
+        assert manager._emit_task_event.call_args.kwargs["error"] == reason
+
+
+@pytest.mark.parametrize("board, file, found", [
+    ("hex8", None, False),
+    ("hex8", "canonical_hex8_3p.pth", True),
+    ("hex8", "canonical_hex8_3p.pth.sha256", False),
+    ("hex8", "canonical_hex8_2p.pth", False),
+    ("hex8", "nnue/nnue_hex8_3p.pt", False),
+    ("hex", "canonical_hexagonal_3p_v5-heavy.pth", True),
+    ("square8", "ringrift_best_sq8_3p.pth", True),
+    ("square19", "canonical_square8_3p.pth", False),
+])
+def test_the_network_must_be_for_the_board_and_the_players(tmp_path, monkeypatch, board, file, found):
+    selector = "app.training.selfplay_model_selector"
+    monkeypatch.setattr("app.config.queue_engine_modes._MODELS_DIR", tmp_path)
+    monkeypatch.setattr(f"{selector}._MODELS_DIR", tmp_path)
+    monkeypatch.setattr(f"{selector}.SelfplayModelSelector._get_latest_checkpoint", lambda self: None)
+    if file:
+        (tmp_path / file).parent.mkdir(exist_ok=True)
+        (tmp_path / file).write_bytes(b"x")
+    reason = missing_network(board, 3)
+    assert (reason is None) is found
+    assert found or "no network for" in reason
 
 
 @pytest.mark.asyncio

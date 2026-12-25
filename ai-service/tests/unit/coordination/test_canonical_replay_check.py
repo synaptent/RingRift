@@ -9,7 +9,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -241,6 +241,64 @@ def test_a_mark_is_not_taken_over_and_old_games_have_none(tmp_path, canonical, g
 
 
 @pytest.mark.parametrize("way", WAYS)
+def test_a_marked_game_stays_out_until_the_mark_is_gone(tmp_path, canonical, game, way, replays):
+    marks = ["failed", "non_canonical_history"]
+    source = _make(tmp_path / "in" / "a.db", game, *marks, "pending", "none")
+    _sql(source, "UPDATE games SET parity_status = NULLIF(game_id, 'none')")
+    before = source.read_bytes()
+
+    assert _merge(way, canonical, source) == {"merged": 2, "left_out": 2, "waiting": 0}
+    assert set(_marks(canonical)) == {"pending", "none"}
+    assert _failures(canonical) == {mark: f"marked_{mark}" for mark in marks}
+    assert source.read_bytes() == before
+
+    _sql(source, "UPDATE games SET parity_status = 'passed'")
+    assert _merge(way, canonical, source) == {"merged": 2, "left_out": 0, "waiting": 0}
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_mark_counts_even_if_the_game_passed_before(tmp_path, canonical, game, way):
+    source = _make(tmp_path / "in" / "a.db", game, "g")
+    ensure_canonical_schema(canonical)
+    assert ReplayRound(canonical).check(source, ["g"]).passed
+    _sql(source, "UPDATE games SET parity_status = 'failed'")
+    assert _merge(way, canonical, source) == {"merged": 0, "left_out": 1, "waiting": 0}
+
+
+def test_a_copy_that_was_marked_since_is_kept(tmp_path, canonical, game):
+    source = _make(tmp_path / "in" / "a.db", game, "g")
+    assert pulled_databases.merge_pulled(source, canonical) == (1, None)
+    _sql(source, "UPDATE games SET parity_status = 'failed'")
+    merged, reason = pulled_databases.merge_pulled(source, canonical)
+    assert merged == 0 and "doesn't have game g as it is" in reason
+
+
+@pytest.mark.parametrize("older", [False, True])
+@pytest.mark.parametrize("way", WAYS)
+def test_a_merge_drops_no_column(tmp_path, canonical, game, way, older, monkeypatch, caplog):
+    if older:  # Made before canonical databases had all columns
+        with monkeypatch.context() as patched:
+            patched.setattr(canonical_schema, "_stored_columns", lambda: [("game_moves", "move_json TEXT")])
+            ensure_canonical_schema(canonical)
+    source = _make(tmp_path / "in" / "a.db", game, "g")
+    tables = ("games", "game_moves", "game_initial_state", "game_state_snapshots", "game_players")
+    columns = {table: [row[1] for row in _sql(source, f"PRAGMA table_info({table})")] for table in tables}
+    # So that a column that gets lost can't look like an empty one
+    for table in tables:
+        _sql(source, *(f"UPDATE {table} SET {c} = '7' WHERE {c} IS NULL" for c in columns[table]))
+    _sql(source, "UPDATE games SET parity_status = 'passed'", "ALTER TABLE games ADD COLUMN new_one TEXT")
+
+    assert _merge(way, canonical, source)["merged"] == 1
+
+    for table in tables:
+        query = f"SELECT {','.join(columns[table])} FROM {table} ORDER BY 1, 2"
+        rows = _sql(source, query)
+        assert rows and _sql(canonical, query) == rows
+    # One that no version knows doesn't get in, but not silently
+    assert f"{CANONICAL} has no column for games.new_one of {source}" in caplog.text
+
+
+@pytest.mark.parametrize("way", WAYS)
 def test_without_time_games_wait_and_get_in_later(tmp_path, canonical, game, way):
     sources = [_make(tmp_path / "in" / "a.db", game, "a", "other_winner"), _make(tmp_path / "in" / "b.db", game, "b")]
     assert _merge(way, canonical, *sources, seconds=0) == {"merged": 0, "left_out": 0, "waiting": 3}
@@ -413,8 +471,10 @@ def test_copies_with_failing_games_do_not_stop_the_pull(tmp_path, game, monkeypa
     kept = games_dir / "pulled" / "node-a" / "selfplay_hex8_2p.db"
     pulled_databases.check_kept(kept)
     disk.free = 5
-    with pytest.raises(pulled_databases.PulledDatabaseError, match="5 older copies"):
+    with pytest.raises(pulled_databases.PulledDatabaseError, match="5 older copies") as error:
         pulled_databases.check_kept(kept)
+    assert "The disk is 95% full" in str(error.value)
+    assert "and 2 more" in str(error.value)
     disk.free = 50
 
     # A copy that lacks more than failing games counts as before
@@ -424,6 +484,39 @@ def test_copies_with_failing_games_do_not_stop_the_pull(tmp_path, game, monkeypa
         assert "lost" in pulled_databases.merge_pulled(copy, games_dir / CANONICAL)[1]
     with pytest.raises(pulled_databases.PulledDatabaseError, match="5 older copies"):
         pulled_databases.check_kept(kept)
+
+
+def test_a_pull_that_kept_copies_have_stopped_is_reported(tmp_path, game, monkeypatch):
+    """Each copy has an unfinished game. That may still be finished, so the copy counts."""
+    monkeypatch.setattr(pulled_databases.shutil, "disk_usage", lambda path: SimpleNamespace(total=100, free=50))
+    daemon = _Daemon()
+
+    def pull(number, name="selfplay_hex8_2p.db"):
+        def download(path):
+            _make(path, game, f"good{number}", f"open{number}")
+            _sql(path, f"UPDATE games SET game_status = 'active' WHERE game_id = 'open{number}'")
+            return path
+
+        return _pull(daemon, tmp_path, download, names=(name,))
+
+    for number in range(4):
+        assert pull(number) == 1
+        assert not daemon.stopped_pulls()
+    copies = sorted((tmp_path / "data" / "games" / "pulled" / "node-a").glob("older-*/*.db"))
+    copies[0].write_bytes(b"not a database" * 1000)
+    assert pull(4) == 0
+    [(name, reason)] = daemon.stopped_pulls().items()
+    assert name == "node-a/selfplay_hex8_2p.db"
+    assert "3 older copies" in reason
+    assert f"{copies[0].parent.name}: " in reason
+    assert "not a database" in reason
+    assert reason.count("isn't finished") == 2
+    assert "disk" not in reason
+
+    for copy in copies:
+        copy.unlink()
+    assert pull(4) == 1
+    assert not daemon.stopped_pulls()
 
 
 @pytest.mark.parametrize("way", ["data", "cluster", "comprehensive"])
@@ -495,6 +588,35 @@ def test_a_damaged_file_is_only_read_completely_once(tmp_path, canonical, game, 
     _sql(source, "CREATE TABLE changed (x)")
     assert list(ReplayRound(canonical).check(source, ["a"]).passed) == ["a"]
     assert len(looks) == 3
+
+
+def test_a_long_look_for_damage_leaves_time_for_the_other_files(tmp_path, canonical, game, monkeypatch):
+    ensure_canonical_schema(canonical)
+    clock = [0.0]
+    monkeypatch.setattr(canonical_replay_check.time, "monotonic", lambda: clock[0])
+
+    def refuse_damaged_file(path):
+        clock[0] += 100
+
+    monkeypatch.setattr(canonical_replay_check, "refuse_damaged_file", refuse_damaged_file)
+    changing = tmp_path / "in" / "a.db"
+    other = _make(tmp_path / "in" / "b.db", game, "good")
+    for number in range(2):
+        _make(changing, game, f"new{number}")
+        replay = ReplayRound(canonical, 60)
+        assert list(replay.check(changing, [f"new{number}"]).passed) == [f"new{number}"]
+        assert list(replay.check(other, ["good"]).passed) == ["good"]
+
+
+def test_a_read_error_that_may_pass_is_not_remembered(tmp_path, canonical, game, monkeypatch):
+    ensure_canonical_schema(canonical)
+    source = _make(tmp_path / "in" / "a.db", game, "a")
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            canonical_replay_check, "_fingerprint", MagicMock(side_effect=sqlite3.OperationalError("disk I/O error"))
+        )
+        assert ReplayRound(canonical).check(source, ["a"]).failed == {"a": canonical_replay_check.CHECK_FAILED}
+    assert list(ReplayRound(canonical).check(source, ["a"]).passed) == ["a"]
 
 
 def test_a_round_does_not_read_on_when_its_time_is_up(tmp_path, canonical, game, monkeypatch):

@@ -203,27 +203,10 @@ def save_promotion_history(history: dict):
     PROMOTION_LOG.write_text(json.dumps(history, indent=2, default=str))
 
 
-def find_model_file(model_id: str) -> Path | None:
-    """Find model file for a given model ID."""
-    # Common patterns for model files
-    patterns = [
-        f"models/{model_id}.pt",
-        f"models/nnue/{model_id}.pt",
-        f"models/nnue_policy_{model_id}.pt",
-        f"models/config_specific/{model_id}.pt",
-    ]
-    
-    for pattern in patterns:
-        path = AI_SERVICE_ROOT / pattern
-        if path.exists():
-            return path
-    
-    # Search recursively
-    for pt_file in AI_SERVICE_ROOT.glob("models/**/*.pt"):
-        if model_id in pt_file.stem:
-            return pt_file
-    
-    return None
+def find_model_files(model_id: str) -> list[Path]:
+    """Find the files whose name is exactly the rated name, anywhere below models/."""
+    files = {p.resolve() for p in (AI_SERVICE_ROOT / "models").rglob("*.pt") if p.stem == model_id and p.is_file()}
+    return sorted(files)
 
 
 def get_production_candidates(db_path: Path) -> list[dict]:
@@ -257,13 +240,19 @@ def get_production_candidates(db_path: Path) -> list[dict]:
 
 
 def promote_model(model_id: str, rating: float, dry_run: bool = False) -> bool:
-    """Promote a model to production."""
-    model_path = find_model_file(model_id)
-    
-    if not model_path:
-        print(f"  Warning: Model file not found for {model_id}")
+    """Promote a model to production, if exactly one file has the rated name."""
+    files = find_model_files(model_id)
+
+    if not files:
+        print(f"  Not promoted: no file below models/ is named {model_id}.pt")
         return False
-    
+    if len(files) > 1:
+        print(f"  Not promoted: several files are named {model_id}.pt, so it is unclear which one was rated:")
+        for file in files:
+            print(f"    {file}")
+        return False
+    model_path = files[0]
+
     # Determine config from model name
     config = "default"
     for cfg in ["square8_2p", "square8_3p", "square8_4p", 
@@ -1228,7 +1217,7 @@ Examples:
     # Gauntlet-based promotion args
     parser.add_argument("--gauntlet", action="store_true",
                         help="Use gauntlet evaluation instead of ELO database")
-    parser.add_argument("--model", type=Path, help="Model file to evaluate (required for --gauntlet)")
+    parser.add_argument("--model", type=Path, help="Model file to evaluate (required for --gauntlet, refused without it)")
     parser.add_argument("--board-type", choices=["square8", "square19", "hex8", "hexagonal"],
                         help="Board type for gauntlet (required for --gauntlet)")
     parser.add_argument("--num-players", type=int, choices=[2, 3, 4],
@@ -1241,13 +1230,41 @@ Examples:
                         help="Sync promoted model to cluster nodes")
     parser.add_argument("--skip-resource-check", action="store_true",
                         help="Skip pre-execution resource checks (memory, CPU, concurrent gauntlets)")
-    parser.add_argument("--max-retries", type=int, default=3,
+    parser.add_argument("--max-retries", type=int, default=None,
                         help="Max retry attempts for gauntlet evaluation (default: 3)")
 
     args = parser.parse_args()
     from app.coordination.event_router import send_only
 
     send_only()  # PromotionController listens to evaluations, which is for the master loop
+
+    if args.model and not args.gauntlet:
+        parser.error(
+            "--model requires --gauntlet. Without --gauntlet, the ratings in the database decide "
+            "what is promoted, not the named model. Nothing was promoted."
+        )
+
+    if not args.gauntlet:
+        ignored = [
+            option
+            for option, value in (
+                ("--board-type", args.board_type),
+                ("--num-players", args.num_players),
+                ("--games", args.games),
+                ("--model-type", args.model_type),
+                ("--sync-to-cluster", args.sync_to_cluster or None),
+                ("--skip-resource-check", args.skip_resource_check or None),
+                ("--max-retries", args.max_retries),
+            )
+            if value is not None
+        ]
+        if ignored:
+            parser.error(
+                f"{', '.join(ignored)} only work with --gauntlet. Without it, the ratings in the "
+                "database decide what is promoted, on all boards. Nothing was promoted."
+            )
+    if args.max_retries is None:
+        args.max_retries = 3
 
     # Validate gauntlet args
     if args.gauntlet:

@@ -26,6 +26,10 @@ ADVERTISE_HOST=100.127.168.116
 # single-node smoke test. In production, include stable peer advertise hosts.
 PEER_LIST=100.121.230.110:8770,100.86.51.4:8770
 
+# Without this line, nothing on this node starts self-play by itself: not the P2P
+# service, and not the self-play and training services, which then stay stopped.
+# RINGRIFT_SELFPLAY_AUTOSTART=true
+
 # Trainer role example (/etc/ringrift/training.conf):
 # TRAINING_MODEL=models/canonical_square8_2p.pth
 # TRAINING_WORK_DIR=data/minimal_loop_square8_2p
