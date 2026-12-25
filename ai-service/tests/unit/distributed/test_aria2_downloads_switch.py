@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.coordination.unified_distribution_daemon import DataType, DistributionConfig, UnifiedDistributionDaemon
 from app.distributed.aria2_transport import BITTORRENT_OFF, DOWNLOADS_OFF, DOWNLOADS_SWITCH, Aria2Config, Aria2Transport
+from app.distributed.p2p_sync_client import P2PSyncClient, SyncResult
 from app.distributed.sync_coordinator import SyncCoordinator
+from app.distributed.sync_utils import rsync_directory_verified
 from scripts import aria2_data_sync, p2p_model_distribution
+from tests.unit.coordination.test_database_copies import FAKE_SSH
 
 URL = "http://192.0.2.1:8766/models/m.pth"  # Reserved for documentation
 
@@ -105,6 +111,60 @@ def test_no_other_way_starts_for_training_data_while_downloads_are_off(tmp_path)
     stats = asyncio.run(SyncCoordinator.sync_training_data(coordinator, ["a source"]))
     assert (stats.files_synced, stats.errors) == (0, [DOWNLOADS_OFF])
     assert not [call for call in coordinator.mock_calls if "ssh" in call[0] or "p2p" in call[0]]
+
+
+@pytest.mark.parametrize("sync", [SyncCoordinator.sync_training_data, SyncCoordinator.sync_models])
+@pytest.mark.parametrize("installed", [True, False])
+def test_what_follows_a_failed_download_keeps_our_files(sync, installed):
+    transport = transport_with(enabled=True)
+    failed = SimpleNamespace(success=False, files_synced=1, bytes_transferred=1, errors=["timeout"])
+    transport.sync_training_data = transport.sync_models = AsyncMock(return_value=failed)
+    coordinator = MagicMock()
+    coordinator._provider.has_shared_storage = False
+    chain = ["aria2", "ssh", "p2p"]
+    coordinator._config.fallback_chain = coordinator._config.get_fallback_chain_for_size.return_value = chain
+    coordinator._init_aria2.return_value = transport if installed else None
+    coordinator._sync_with_rsync = AsyncMock(return_value=(0, 0, ["no answer"]))
+    coordinator._sync_with_p2p = AsyncMock(return_value=(0, 0, ["no answer"]))
+    asyncio.run(sync(coordinator, sources=["a source"]))
+    calls = [*coordinator._sync_with_rsync.await_args_list, *coordinator._sync_with_p2p.await_args_list]
+    assert [call.kwargs["keep_existing"] for call in calls] == [installed] * 3
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="needs rsync")
+@pytest.mark.parametrize("keep_existing", [True, False])
+def test_ssh_can_fetch_only_what_is_missing(tmp_path, monkeypatch, keep_existing):
+    tools, theirs, ours = (tmp_path / name for name in ("tools", "theirs", "ours"))
+    for folder in (tools, theirs, ours):
+        folder.mkdir()
+    (tools / "ssh").write_text(FAKE_SSH)
+    (tools / "ssh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    (theirs / "new.npz").write_bytes(b"new")
+    (theirs / "same.npz").write_bytes(b"theirs, and longer")
+    (ours / "same.npz").write_bytes(b"ours")
+    host = SimpleNamespace(name="node", ssh_key=None, ssh_port=22, ssh_target="user@node")
+    result = rsync_directory_verified(host, str(theirs), ours, ["*.npz"], ["*"], keep_existing=keep_existing)
+    assert result.success, result.error
+    assert {path.name: path.read_bytes() for path in ours.iterdir()} == {
+        "new.npz": b"new",
+        "same.npz": b"ours" if keep_existing else b"theirs, and longer",
+    }
+
+
+@pytest.mark.parametrize("keep_existing", [True, False])
+def test_p2p_can_fetch_only_what_is_missing(tmp_path, keep_existing):
+    (tmp_path / "same.npz").write_bytes(b"ours")
+    client = P2PSyncClient()
+    client.check_peer_health = AsyncMock(return_value=True)
+    client.sync_file = AsyncMock(return_value=SyncResult(success=True, files_synced=1))
+    files = ["data/training/new.npz", "data/training/same.npz"]
+    result = asyncio.run(
+        client.sync_from_peer("node", 1, files=files, local_dir=tmp_path, keep_existing=keep_existing)
+    )
+    assert result.success
+    asked_for = [call.args[2] for call in client.sync_file.await_args_list]
+    assert asked_for == (files[:1] if keep_existing else files)
 
 
 @pytest.mark.parametrize(

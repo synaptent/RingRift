@@ -435,6 +435,7 @@ class SyncCoordinator:
         local_dir: Path,
         remote_subdir: str,
         include_patterns: list[str],
+        keep_existing: bool = False,
     ) -> tuple[int, int, list[str]]:
         # Mar 2026: Memory guard — rsync pulls can spike RAM on coordinator
         try:
@@ -497,6 +498,7 @@ class SyncCoordinator:
                         include_patterns=include_patterns,
                         exclude_patterns=["*"],
                         timeout=self._config.ssh_timeout,
+                        keep_existing=keep_existing,
                     ),
                 )
                 if not result.success:
@@ -599,6 +601,7 @@ class SyncCoordinator:
         local_dir: Path,
         pattern: str,
         folder_per_host: bool = False,
+        keep_existing: bool = False,
     ) -> tuple[int, int, list[str]]:
         p2p = self._init_p2p()
         if not p2p:
@@ -652,6 +655,7 @@ class SyncCoordinator:
                     peer_port=p2p_port,
                     pattern=pattern,
                     local_dir=local_dir / address_folder(peer_host, p2p_port) if folder_per_host else local_dir,
+                    keep_existing=keep_existing,
                 )
                 if result.success:
                     files_synced += result.files_synced
@@ -995,6 +999,8 @@ class SyncCoordinator:
             stats.duration_seconds = time.time() - start_time
             return stats
 
+        # What follows a download that failed only adds what is missing, as the download does
+        keep_existing = aria2 is not None
         for transport in fallback_chain:
             if transport == "aria2" and self._config.enable_aria2:
                 aria2 = self._init_aria2()
@@ -1050,6 +1056,7 @@ class SyncCoordinator:
                     self._provider.training_dir,
                     "data/training",
                     ["*.npz", "*.h5"],
+                    keep_existing=keep_existing,
                 )
                 # Dec 28, 2025: Accumulate files across transports
                 stats.files_synced += files
@@ -1078,10 +1085,12 @@ class SyncCoordinator:
                 files_npz, bytes_npz, errors_npz = await self._sync_with_p2p(
                     self._provider.training_dir,
                     "data/training/*.npz",
+                    keep_existing=keep_existing,
                 )
                 files_h5, bytes_h5, errors_h5 = await self._sync_with_p2p(
                     self._provider.training_dir,
                     "data/training/*.h5",
+                    keep_existing=keep_existing,
                 )
                 files = files_npz + files_h5
                 bytes_sent = bytes_npz + bytes_h5
@@ -1152,10 +1161,13 @@ class SyncCoordinator:
             logger.warning("No sources available for model sync")
             return stats
 
+        keep_existing = False
         for transport in self._config.fallback_chain:
             if transport == "aria2" and self._config.enable_aria2:
                 aria2 = self._init_aria2()
                 if aria2:
+                    # What follows a download that failed only adds what is missing, as the download does
+                    keep_existing = not aria2.why_not()
                     try:
                         patterns = None
                         if model_ids:
@@ -1216,6 +1228,7 @@ class SyncCoordinator:
                     self._provider.models_dir,
                     "models",
                     include_patterns,
+                    keep_existing=keep_existing,
                 )
                 # Dec 28, 2025: Accumulate files across transports
                 stats.files_synced += files
@@ -1253,6 +1266,7 @@ class SyncCoordinator:
                     files, bytes_sent, errors = await self._sync_with_p2p(
                         self._provider.models_dir,
                         pattern,
+                        keep_existing=keep_existing,
                     )
                     total_files += files
                     total_bytes += bytes_sent

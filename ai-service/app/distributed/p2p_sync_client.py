@@ -303,6 +303,7 @@ class P2PSyncClient:
         files: list[str] | None = None,
         pattern: str = "data/games/*.db",
         local_dir: Path | None = None,
+        keep_existing: bool = False,
     ) -> SyncResult:
         """Sync files from a peer.
 
@@ -312,6 +313,7 @@ class P2PSyncClient:
             files: Specific files to sync (if None, uses pattern)
             pattern: Glob pattern for files to sync
             local_dir: Local directory to sync to
+            keep_existing: Only fetch files that aren't here yet, whatever is in them
 
         Returns:
             SyncResult with sync statistics
@@ -352,6 +354,8 @@ class P2PSyncClient:
             # Determine local path
             filename = Path(remote_path).name
             local_path = local_dir / filename
+            if keep_existing and local_path.exists():
+                continue
 
             result = await self.sync_file(peer_host, peer_port, remote_path, local_path)
 
