@@ -181,7 +181,7 @@ Read‑side validator:
 CLIs:
 
 - `ai-service/scripts/check_canonical_phase_history.py` – checks one DB by replaying games via `GameEngine.apply_move` and enforcing invariants.
-- `ai-service/scripts/scan_canonical_phase_dbs.py` – scans many DBs, optionally deleting non‑canonical DBs and any models trained on them.
+- `ai-service/scripts/scan_canonical_phase_dbs.py` – scans many DBs and reports the non‑canonical ones; it can delete models trained on them, but never a DB.
 
 **Guidance for agents:**
 

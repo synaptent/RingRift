@@ -278,7 +278,7 @@ class ManifestCollectionLoop(BaseLoop):
         """
         try:
             async with session.post(
-                endpoint, headers=cluster_auth_headers(),
+                endpoint, headers=cluster_auth_headers(endpoint),
                 json=manifest_dict,
                 timeout=30.0,
             ) as response:

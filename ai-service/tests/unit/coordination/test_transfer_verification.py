@@ -15,9 +15,9 @@ from unittest.mock import patch
 
 import pytest
 
+import app.coordination.transfer_verification as transfer_verification_module
 from app.coordination.transfer_verification import (
     CHUNK_SIZE,
-    MAX_QUARANTINE_AGE_DAYS,
     BatchChecksum,
     QuarantineRecord,
     TransferRecord,
@@ -31,6 +31,21 @@ from app.coordination.transfer_verification import (
     verify_transfer,
     wire_transfer_verifier_events,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_verifier_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep verifier DB and quarantine directory inside tmp_path during tests."""
+    monkeypatch.setattr(
+        transfer_verification_module,
+        "DEFAULT_VERIFIER_DB",
+        tmp_path / "coordination" / "transfer_verification.db",
+    )
+    monkeypatch.setattr(
+        transfer_verification_module,
+        "QUARANTINE_DIR",
+        tmp_path / "quarantine",
+    )
 
 
 # =============================================================================
@@ -722,7 +737,8 @@ class TestConstants:
         assert CHUNK_SIZE > 0
         assert CHUNK_SIZE >= 1024  # At least 1KB
 
-    def test_max_quarantine_age(self):
-        """Test MAX_QUARANTINE_AGE_DAYS is reasonable."""
-        assert MAX_QUARANTINE_AGE_DAYS > 0
-        assert MAX_QUARANTINE_AGE_DAYS <= 365
+    def test_quarantine_cleanup_and_age_setting_removed(self):
+        """Quarantined files are never auto-deleted by age."""
+        assert not hasattr(TransferVerifier, "cleanup_old_quarantine")
+        assert not hasattr(transfer_verification_module, "MAX_QUARANTINE_AGE_DAYS")
+        assert "MAX_QUARANTINE_AGE_DAYS" not in transfer_verification_module.__all__

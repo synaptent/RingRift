@@ -7,7 +7,7 @@ import type { GameState } from '../../../src/shared/types/game';
 import type { SerializedGameState } from '../../../src/shared/engine/contracts/serialization';
 import * as statePersistence from '../../../src/client/sandbox/statePersistence';
 
-import { createTestGameState } from '../../utils/fixtures';
+import { addStack, createTestGameState, createTestMove } from '../../utils/fixtures';
 import {
   deleteCustomScenario,
   loadCustomScenarios,
@@ -102,6 +102,162 @@ describe('SaveStateDialog', () => {
     } finally {
       localStorage.removeItem(key);
     }
+  });
+
+  describe('saving while the live game advances', () => {
+    const start = createTestGameState({ currentPlayer: 1, rngSeed: 123 });
+    const later = createTestGameState({
+      currentPlayer: 2,
+      moveHistory: [{ ...createTestMove(1), type: 'place_ring' }],
+    });
+    addStack(later.board, { x: 3, y: 3 }, 1);
+    const another = createTestGameState({ id: 'different-game', currentPlayer: 2 });
+    const dialog = (gameState: GameState | null, isOpen = true) => (
+      <SaveStateDialog
+        isOpen={isOpen}
+        onClose={mockOnClose}
+        onSaved={mockOnSaved}
+        gameState={gameState}
+      />
+    );
+    function nameSave(name = 'Before reply') {
+      fireEvent.change(screen.getByLabelText(/Name/), { target: { value: name } });
+    }
+    function save() {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    }
+
+    it('stores and exports the live position selected before naming it', () => {
+      const real = jest.requireActual<typeof statePersistence>(
+        '../../../src/client/sandbox/statePersistence'
+      );
+      localStorage.removeItem(CUSTOM_SCENARIOS_STORAGE_KEY);
+      try {
+        mockSaveCurrentGameState.mockImplementationOnce(real.saveCurrentGameState);
+        const { rerender } = render(dialog(start));
+        nameSave();
+        fireEvent.click(screen.getByRole('checkbox'));
+        rerender(dialog(later));
+        save();
+        const [saved] = loadCustomScenarios();
+        expect(saved.name).toBe('Before reply');
+        expect(saved.state.currentPlayer).toBe(1);
+        expect(saved.state.moveHistory).toEqual([]);
+        expect(saved.state.board.stacks).toEqual({});
+        expect(saved.state.rngSeed).toBe(123);
+        expect(mockExportScenarioToFile).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: saved.id,
+            state: expect.objectContaining({ currentPlayer: 1 }),
+          })
+        );
+      } finally {
+        localStorage.removeItem(CUSTOM_SCENARIOS_STORAGE_KEY);
+      }
+    });
+
+    it('retains the position and notes through a failed local save', () => {
+      mockSaveCurrentGameState.mockImplementationOnce(() => {
+        throw new Error('No room');
+      });
+      const { rerender } = render(dialog(start));
+      nameSave();
+      fireEvent.change(screen.getByLabelText(/Description/), {
+        target: { value: 'Find a defense' },
+      });
+      save();
+      rerender(dialog(later));
+      expect(screen.getByRole('alert')).toHaveTextContent('No room');
+      save();
+      expect(mockSaveCurrentGameState).toHaveBeenLastCalledWith(start, {
+        name: 'Before reply',
+        description: 'Find a defense',
+      });
+      expect(mockOnSaved).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not carry an unfinished draft over to another game', () => {
+      mockSaveCurrentGameState.mockImplementationOnce(() => {
+        throw new Error('No room');
+      });
+      const { rerender } = render(dialog(start));
+      nameSave();
+      fireEvent.change(screen.getByLabelText(/Description/), { target: { value: 'First game' } });
+      fireEvent.click(screen.getByRole('checkbox'));
+      save();
+      rerender(dialog(another));
+      expect(screen.getByLabelText(/Name/)).toHaveValue('');
+      expect(screen.getByLabelText(/Description/)).toHaveValue('');
+      expect(screen.getByRole('checkbox')).not.toBeChecked();
+      expect(screen.queryByRole('alert')).toBeNull();
+      nameSave('Next puzzle');
+      save();
+      expect(mockSaveCurrentGameState).toHaveBeenLastCalledWith(another, { name: 'Next puzzle' });
+      expect(mockExportScenarioToFile).not.toHaveBeenCalled();
+    });
+
+    it('captures a new position when reopened in the same game', () => {
+      const { rerender } = render(dialog(start));
+      nameSave();
+      rerender(dialog(start, false));
+      rerender(dialog(later));
+      nameSave('After reply');
+      save();
+      expect(mockSaveCurrentGameState).toHaveBeenCalledWith(later, { name: 'After reply' });
+    });
+
+    it('keeps the original export retry even after another game starts', () => {
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('Blocked');
+      });
+      const { rerender } = render(dialog(start));
+      nameSave();
+      fireEvent.click(screen.getByRole('checkbox'));
+      save();
+      rerender(dialog(another));
+      fireEvent.click(screen.getByRole('button', { name: 'Retry export' }));
+      expect(mockExportScenarioToFile.mock.calls[1][0]).toBe(
+        mockExportScenarioToFile.mock.calls[0][0]
+      );
+      expect(mockSaveCurrentGameState).toHaveBeenCalledTimes(1);
+      expect(mockOnSaved).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepts the first available board and keeps it through another update', () => {
+      const { rerender } = render(dialog(null));
+      nameSave();
+      save();
+      expect(screen.getByRole('alert')).toHaveTextContent('No game state available');
+      rerender(dialog(start));
+      expect(screen.queryByRole('alert')).toBeNull();
+      rerender(dialog(later));
+      expect(screen.getByText(/as it was when you opened this window/)).toBeInTheDocument();
+      save();
+      expect(mockSaveCurrentGameState).toHaveBeenCalledWith(start, { name: 'Before reply' });
+    });
+
+    it('keeps the opening of the chosen game when the board changes or goes away', () => {
+      const openingOf = (gameId: string) => () => ({ gameId }) as SerializedGameState;
+      const saveDialog = (gameState: GameState | null, gameId: string) =>
+        React.cloneElement(dialog(gameState), { getOpening: openingOf(gameId) });
+      const { rerender } = render(saveDialog(start, 'first'));
+      rerender(saveDialog(another, 'second'));
+      nameSave();
+      rerender(saveDialog(null, 'none'));
+      save();
+      expect(mockSaveCurrentGameState).toHaveBeenCalledWith(another, {
+        name: 'Before reply',
+        opening: { gameId: 'second' },
+      });
+    });
+
+    it('keeps the chosen position when the live board goes away', () => {
+      const { rerender } = render(dialog(start));
+      nameSave();
+      rerender(dialog(null));
+      save();
+      expect(mockSaveCurrentGameState).toHaveBeenCalledWith(start, { name: 'Before reply' });
+    });
   });
 
   describe('visibility', () => {

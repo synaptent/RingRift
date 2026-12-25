@@ -126,9 +126,7 @@ if (isProduction) {
       problems.push('JWT secrets must be non-empty');
     }
     if (usingPlaceholder) {
-      problems.push(
-        'JWT secrets must not use placeholder values from .env.example or docker-compose.yml'
-      );
+      problems.push('JWT secrets must not use placeholder values from our example files or guides');
     }
     if (jwtTooShort) {
       problems.push(`JWT_SECRET must be at least ${minLength} characters`);

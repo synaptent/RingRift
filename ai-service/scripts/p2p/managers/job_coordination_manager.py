@@ -228,10 +228,10 @@ class JobCoordinationManager:
     # Helper Methods (delegate to orchestrator)
     # =========================================================================
 
-    def _auth_headers(self) -> dict[str, str]:
+    def _auth_headers(self, url: str) -> dict[str, str]:
         """Get auth headers from orchestrator."""
         if self._orchestrator and hasattr(self._orchestrator, "_auth_headers"):
-            return self._orchestrator._auth_headers()
+            return self._orchestrator._auth_headers(url)
         return {}
 
     def _url_for_peer(self, peer: Any, path: str) -> str:
@@ -740,7 +740,7 @@ class JobCoordinationManager:
                     logger.warning(f"Unknown work type: {work_type}")
                     return False
 
-                async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                     if resp.status == 200:
                         logger.info(f"Dispatched {work_type.value} work to {peer_node_id}")
                         self._stats.work_queue_dispatches += 1
@@ -877,7 +877,7 @@ class JobCoordinationManager:
                     "auto_scaled": True,
                     "job_type": job_type,
                 }
-                async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         logger.info(f"Started diverse selfplay on {node_id}: {board_type} {num_players}p")

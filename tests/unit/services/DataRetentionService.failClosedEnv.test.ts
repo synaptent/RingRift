@@ -17,14 +17,20 @@ jest.mock('../../../src/server/utils/logger', () => ({
 function makeMockPrisma() {
   return {
     user: {
-      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
-      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      // One unverified account past its date, none marked by an earlier version.
+      findMany: jest.fn(async ({ where }) => (where.deletedAt === null ? [{ id: 'u1' }] : [])),
     },
     refreshToken: {
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
   };
 }
+
+/** The search for accounts that were deleted long enough ago. */
+const EXPIRED = expect.objectContaining({
+  where: expect.objectContaining({ deletedAt: { not: null, lt: expect.any(Date) } }),
+});
 
 describe('DataRetentionService v3 fail-closed invalid env and large retention safety', () => {
   const originalEnv = process.env;
@@ -54,7 +60,7 @@ describe('DataRetentionService v3 fail-closed invalid env and large retention sa
     expect(logger.error).not.toHaveBeenCalled();
 
     await svc.runRetentionTasks();
-    expect(prisma.user.deleteMany).toHaveBeenCalledTimes(1);
+    expect(prisma.user.findMany).toHaveBeenCalledWith(EXPIRED);
     expect(prisma.refreshToken.deleteMany).toHaveBeenCalledTimes(1);
     expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
   });
@@ -88,7 +94,7 @@ describe('DataRetentionService v3 fail-closed invalid env and large retention sa
       expect(report.hardDeletedUsers).toBe(0);
       expect(report.deletedTokens).toBe(0);
       expect(report.deletedUnverified).toBe(0);
-      expect(prisma.user.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.user.findMany).not.toHaveBeenCalledWith(EXPIRED);
       expect(prisma.refreshToken.deleteMany).not.toHaveBeenCalled();
       expect(prisma.user.updateMany).not.toHaveBeenCalled();
 
@@ -118,7 +124,7 @@ describe('DataRetentionService v3 fail-closed invalid env and large retention sa
     await svc.runRetentionTasks();
 
     // Misconfigured deleted-user cleanup must NOT run
-    expect(prisma.user.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.user.findMany).not.toHaveBeenCalledWith(EXPIRED);
     expect(JSON.stringify((logger.error as jest.Mock).mock.calls)).toContain(
       'DATA_RETENTION_DELETED_USERS_DAYS'
     );

@@ -27,6 +27,7 @@ describe('metricsMiddleware Content-Length validation and safeMetricsMiddleware 
         body: undefined,
       } as unknown as Request;
       const res = {
+        on: jest.fn(),
         statusCode: 200,
         write: jest.fn().mockReturnValue(true),
         end: jest.fn().mockReturnThis(),
@@ -49,6 +50,7 @@ describe('metricsMiddleware Content-Length validation and safeMetricsMiddleware 
       body: undefined,
     } as unknown as Request;
     const res = {
+      on: jest.fn(),
       statusCode: 200,
       write: jest.fn().mockReturnValue(true),
       end: jest.fn().mockReturnThis(),

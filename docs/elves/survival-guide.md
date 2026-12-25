@@ -36,7 +36,7 @@ validate → review → document → commit → push → poll PR.
   `docs/planning/CMAES_ONLINE_NNUE_ADAPTATION_PLAN.md`. Stage specific files only.
 - TypeScript engine is rules source of truth. Never weaken canonical rules or parity gates.
 - Never merge the PR. Never force-push, reset --hard, or rebase pushed branches.
-- Python compatibility target: 3.10.
+- Python compatibility target: 3.11.
 - Databases may be READ for puzzle mining; never written.
 
 ## Current Phase

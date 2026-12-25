@@ -47,7 +47,7 @@ class PipelineHandlersMixin:
     - self.node_id
     - self._get_ai_service_path()
     - self._urls_for_peer()
-    - self._get_auth_headers()
+    - self._get_auth_headers(url)
     - self._enqueue_relay_command_for_peer()
     - self._pipeline_status
     """
@@ -170,7 +170,7 @@ class PipelineHandlersMixin:
                         async with get_client_session(ClientTimeout(total=30)) as session:
                             for url in self._urls_for_peer(node, "/pipeline/selfplay_worker"):
                                 try:
-                                    async with session.post(url, json=payload, headers=self._get_auth_headers()) as resp:
+                                    async with session.post(url, json=payload, headers=self._get_auth_headers(url)) as resp:
                                         if resp.status == 200:
                                             dispatched += 1
                                             break

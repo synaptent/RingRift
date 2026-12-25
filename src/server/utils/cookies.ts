@@ -10,11 +10,15 @@ import type { Request } from 'express';
  * otherwise parses the Cookie header.
  */
 export function readCookie(req: Request, name: string): string | undefined {
-  const parsed = (req as Request & { cookies?: Record<string, unknown> }).cookies?.[name];
-  if (typeof parsed === 'string' && parsed) return parsed;
+  const cookies = (req as Request & { cookies?: Record<string, unknown> }).cookies;
+  if (cookies && Object.prototype.hasOwnProperty.call(cookies, name)) {
+    const parsed = cookies[name];
+    if (typeof parsed === 'string' && parsed) return parsed;
+  }
 
-  const header = req.headers.cookie;
-  if (!header) return undefined;
+  const rawHeader = req.headers?.cookie;
+  const header = Array.isArray(rawHeader) ? rawHeader.join('; ') : rawHeader;
+  if (typeof header !== 'string' || !header) return undefined;
   for (const part of header.split(';')) {
     const eq = part.indexOf('=');
     if (eq < 0 || part.slice(0, eq).trim() !== name) continue;
@@ -22,7 +26,7 @@ export function readCookie(req: Request, name: string): string | undefined {
       .slice(eq + 1)
       .trim()
       .replace(/^"(.*)"$/, '$1');
-    if (!raw) return undefined;
+    if (!raw) continue;
     try {
       return decodeURIComponent(raw);
     } catch {

@@ -556,7 +556,7 @@ class SelfplayScheduler(
 
             async def send_selfplay_request(session: Any, payload: dict) -> bool:
                 """Send a single selfplay start request."""
-                async with session.post(url, json=payload, headers=self._orchestrator._auth_headers()) as resp:
+                async with session.post(url, json=payload, headers=self._orchestrator._auth_headers(url)) as resp:
                     if resp.status == 200:
                         return True
                     else:

@@ -16,7 +16,7 @@ import { computeProgressSnapshot, summarizeBoard, hashGameState } from './core';
  */
 export interface CreateHistoryEntryOptions {
   /**
-   * When true, normalize moveNumber to the current history length + 1.
+   * When true, continue numbering after the longest recorded action history.
    * This ensures contiguous 1..N sequence in the history.
    * Default: false (use action.moveNumber as-is)
    */
@@ -71,8 +71,12 @@ export function createHistoryEntry(
   const boardBeforeSummary = summarizeBoard(before.board);
   const boardAfterSummary = summarizeBoard(after.board);
 
-  // Determine move number
-  const moveNumber = normalizeMoveNumber ? (before.history?.length ?? 0) + 1 : action.moveNumber;
+  // Saved positions retain the full move log but rebuild structured history
+  // only from the point of resumption. Some callers record only structured
+  // entries. The two lists overlap, so count the longer one once.
+  const moveNumber = normalizeMoveNumber
+    ? Math.max(before.history?.length ?? 0, before.moveHistory?.length ?? 0) + 1
+    : action.moveNumber;
 
   // Create normalized action if moveNumber changed
   const normalizedAction: Move = normalizeMoveNumber ? { ...action, moveNumber } : action;

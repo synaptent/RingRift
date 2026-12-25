@@ -209,10 +209,8 @@ For day-to-day use, the replay/parity tooling is wired up as a small CLI suite:
 - **Classify and summarise DB health**
   - Script: `ai-service/scripts/cleanup_useless_replay_dbs.py`
   - Typical usage (from `ai-service/`):
-    - Dry-run + JSON summary:
-      - `PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py --summary-json db_health.before_cleanup.json`
-    - Delete structurally useless DBs and write a post-cleanup summary:
-      - `PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py --delete --summary-json db_health.after_cleanup.json`
+    - JSON summary (never deletes a DB):
+      - `PYTHONPATH=. python scripts/cleanup_useless_replay_dbs.py --summary-json db_health.json`
   - Summaries include per-DB structure classifications (`good`, `mid_snapshot`, etc.), board/players/source/termination distributions, and a `marked_useless` flag.
 
 - **Check TS↔Python replay parity**
@@ -439,7 +437,7 @@ from Python scripts.
         - `structure_counts` (good/mid_snapshot/invalid/internal_inconsistent).
         - `board_type_counts`, `num_players_counts`.
         - `source_counts`, `termination_reason_counts`.
-        - `marked_useless` (whether the DB would be / was deleted).
+        - `marked_useless` (no good games; never a reason to delete the DB).
 
 Other scripts (CMA‑ES, tournaments, training) follow a similar pattern
 and now get full metadata persistence “for free” via

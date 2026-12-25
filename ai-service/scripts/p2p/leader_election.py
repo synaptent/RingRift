@@ -1168,7 +1168,7 @@ class LeaderElectionMixin(P2PMixinBase):
                             "leader_id": self.node_id,
                             "epoch": lease_epoch,
                         },
-                        headers=self._auth_headers(),
+                        headers=self._auth_headers(url),
                     )
                     if resp.status == 200:
                         data = await resp.json()
@@ -1532,7 +1532,7 @@ class LeaderElectionMixin(P2PMixinBase):
                     resp = await session.post(
                         url,
                         json=payload,
-                        headers=self._auth_headers(),
+                        headers=self._auth_headers(url),
                     )
                     if resp.status == 200:
                         notified += 1

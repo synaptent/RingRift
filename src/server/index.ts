@@ -23,7 +23,7 @@ import {
 import client from 'prom-client';
 import { config, enforceAppTopology } from './config';
 import { parseTrustProxy } from './config/trustProxy';
-import { HealthCheckService, isServiceReady } from './services/HealthCheckService';
+import { HealthCheckService, isServiceReady, toProbeResponse } from './services/HealthCheckService';
 import { getMetricsService } from './services/MetricsService';
 import { getServiceStatusManager } from './services/ServiceStatusManager';
 
@@ -207,7 +207,7 @@ if (healthChecksEnabled) {
   app.get(['/ready', '/readyz'], async (_req: Request, res: Response) => {
     const status = await HealthCheckService.getReadinessStatus();
     const httpStatus = isServiceReady(status) ? 200 : 503;
-    res.status(httpStatus).json(status);
+    res.status(httpStatus).json(toProbeResponse(status));
   });
 }
 

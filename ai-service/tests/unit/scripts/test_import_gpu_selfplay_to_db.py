@@ -2,13 +2,19 @@
 
 Covers recorded ring payments for lines, territory regions named by any of their
 cells, explicit no-placement turns, and replays that end with another winner.
+Also covers which positions it stores, and that the training export needs no others.
 """
 
+import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
 import scripts.import_gpu_selfplay_to_db as importer
+from app.db.game_replay import GameReplayDB
 from app.game_engine import GameEngine
 from app.models import (
     BoardType,
@@ -21,8 +27,11 @@ from app.models import (
     RingStack,
 )
 from app.training.initial_state import create_initial_state
+from app.training.replay_filter import stored_game_problem
+from app.utils.numpy_utils import safe_load_npz
 
 NOW = datetime(2026, 1, 1)
+RECORDED_GAMES = Path(__file__).resolve().parents[4] / "tests/fixtures/py-differential/games.json"
 
 
 def _state(phase: GamePhase) -> GameState:
@@ -213,3 +222,75 @@ def test_reason_comes_from_the_finished_turn(monkeypatch, recorded, stored):
 
     assert importer.import_game(FakeDB(), {**record, **recorded}, "test")
     assert (saved["victory_type"], saved["termination_reason"]) == ("ring_elimination", stored)
+
+
+@pytest.fixture
+def imported(tmp_path, monkeypatch):
+    """A recorded whole game with 126 moves, stored by the importer in a new database."""
+    recorded = json.loads(RECORDED_GAMES.read_text())[0]
+    assert (recorded["board"], recorded["players"], len(recorded["moves"])) == ("square8", 2, 126)
+    final, moves = create_initial_state(board_type=BoardType.SQUARE8, num_players=2), []
+    for number, row in enumerate(recorded["moves"], 1):
+        # Without the phase, so that it has to be worked out while storing
+        details = {key: value for key, value in row.items() if key != "phase"}
+        moves.append(Move.model_validate({**details, "id": str(number), "timestamp": NOW, "thinkTime": 0}))
+        final = GameEngine.apply_move(final, moves[-1], trace_mode=True, recorded_replay=True)
+    monkeypatch.setattr(importer, "expand_gpu_jsonl_moves_to_canonical", lambda *a, **k: (moves, final))
+    path = tmp_path / "imported.db"
+    db = GameReplayDB(str(path))
+    record = {"game_id": "g", "board_type": "square8", "num_players": 2, "winner": 1, "moves": []}
+    assert importer.import_game(db, record, "test")
+    db.close()
+    return path, recorded
+
+
+def test_only_every_20th_and_the_last_position_are_stored(imported):
+    path, recorded = imported
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM game_history_entries").fetchone() == (0,)
+        stored = [row[0] for row in conn.execute("SELECT move_number FROM game_state_snapshots ORDER BY move_number")]
+    assert stored == [19, 39, 59, 79, 99, 119, 125]
+
+    db = GameReplayDB(str(path))
+    game = "gpu_square8_g"
+    # Without a replay while storing, the phase of some moves would be a guess
+    assert [move["phase"] for move in db.get_move_records(game)] == [move["phase"] for move in recorded["moves"]]
+    assert stored_game_problem(path, game, db.get_initial_state(game), db.get_moves(game)) is None
+    for number, (player, phase, status, *_) in enumerate(recorded["states"]):
+        state = db.get_state_at_move(game, number)
+        assert (state.current_player, state.current_phase.value, state.game_status.value) == (player, phase, status)
+    db.close()
+
+
+def test_the_training_export_needs_no_other_positions(imported, tmp_path, monkeypatch):
+    """The same game stored with the position before and after every move gives the same training data."""
+    from scripts.export_replay_dataset import main as export
+
+    def no_manifest():
+        raise RuntimeError("tests must not touch the real cluster manifest")
+
+    monkeypatch.setattr("app.distributed.cluster_manifest.get_cluster_manifest", no_manifest)
+    small, _ = imported
+    db, game = GameReplayDB(str(small)), "gpu_square8_g"
+    full = tmp_path / "full.db"
+    moves, meta = db.get_moves(game), db.get_game_metadata(game)
+    GameReplayDB(str(full)).store_game(
+        game_id=game, initial_state=db.get_initial_state(game), final_state=db.get_state_at_move(game, 125),
+        moves=moves, metadata=json.loads(meta["metadata_json"]), store_history_entries=True,
+    )
+    db.close()
+
+    files = []
+    for path in (small, full):
+        out = tmp_path / f"experimental_{path.stem}.npz"
+        assert export([
+            "--db", str(path), "--board-type", "square8", "--num-players", "2", "--output", str(out),
+            "--board-aware-encoding", "--allow-noncanonical", "--no-strict", "--min-moves", "2", "--single-threaded",
+        ]) == 0
+        with safe_load_npz(out) as data:
+            files.append({name: data[name].tolist() for name in data.files})
+    first, second = files
+    assert first.keys() == second.keys()
+    # These two hold the time of the export
+    assert {name for name in first if first[name] != second[name]} <= {"metadata", "data_checksums"}
+    assert len(first["values"]) == 126

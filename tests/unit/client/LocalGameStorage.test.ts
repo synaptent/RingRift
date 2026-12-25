@@ -944,6 +944,123 @@ describe('account recording recovery', () => {
     view.rerender(finishAs);
     return view;
   }
+  it('keeps the original account queue out of a different account at victory', async () => {
+    const view = await play(owner, 'another');
+    await waitFor(() => expect(view.result.current.gameSaveStatus).toBe('saved-local'));
+    await act(async () => {
+      expect(await getPendingCount(owner)).toBe(1);
+      expect(await getPendingCount('another')).toBe(0);
+    });
+    expect(held.size).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+    expect(view.result.current.pendingLocalGames).toBe(0);
+    expect(view.result.current.syncState?.pendingCount).toBe(0);
+  });
+
+  it('refreshes the original account count when a delayed save fails after A -> B -> A return', async () => {
+    let failInitial!: (err: Error) => void;
+    send
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            failInitial = reject;
+          })
+      )
+      .mockResolvedValueOnce(response());
+    const view = await play(owner, owner);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(held.size).toBe(1);
+
+    // Direct switch to empty B while A's initial upload still holds the lock.
+    await act(async () => {
+      view.rerender('another');
+      await getPendingCount('another');
+      await GameSyncService.triggerSync();
+    });
+    expect(view.result.current.pendingLocalGames).toBe(0);
+    expect(view.result.current.syncState?.pendingCount).toBe(0);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Return to A before A's delayed upload settles: lock still hides the row.
+    await act(async () => {
+      view.rerender(owner);
+      await getPendingCount(owner);
+    });
+    expect(view.result.current.pendingLocalGames).toBe(0);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Delayed upload fails and releases the lock: active owner A must immediately see count 1.
+    await act(async () => failInitial(new Error('network timeout')));
+    await waitFor(() => expect(view.result.current.gameSaveStatus).toBe('saved-local'));
+    await waitFor(() => expect(view.result.current.pendingLocalGames).toBe(1));
+    expect(view.result.current.syncState?.pendingCount).toBe(1);
+    expect(held.size).toBe(0);
+    expect(await getPendingCount('another')).toBe(0);
+
+    // Reconnect/sync uploads A's single copy once with identical payload.
+    await act(async () => GameSyncService.triggerSync());
+    await waitFor(() => expect(storeData.size).toBe(0));
+    expect(view.result.current.pendingLocalGames).toBe(0);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(send.mock.calls[1][1].body)).toEqual(JSON.parse(send.mock.calls[0][1].body));
+  });
+
+  it('recounts an unlocked pending game for A when an orphaned retry fails while offline after A -> B -> A', async () => {
+    let failRetry!: (err: Error) => void;
+    send.mockRejectedValueOnce(new Error('initial offline')).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          failRetry = reject;
+        })
+    );
+    const onLineDesc = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+    try {
+      const view = await play(owner, owner);
+      await waitFor(() => expect(view.result.current.gameSaveStatus).toBe('saved-local'));
+      expect(storeData.size).toBe(1);
+
+      // Start retry for A so GameSyncService holds the Web Lock.
+      void GameSyncService.triggerSync();
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(held.size).toBe(1);
+
+      // Switch A -> empty B -> A while retry still holds the lock.
+      await act(async () => {
+        view.rerender('another');
+        await getPendingCount('another');
+      });
+      expect(view.result.current.pendingLocalGames).toBe(0);
+      await act(async () => {
+        view.rerender(owner);
+        await getPendingCount(owner);
+      });
+      expect(view.result.current.pendingLocalGames).toBe(0);
+
+      // Drop offline and fail the orphaned retry (releasing the lock).
+      Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+      act(() => {
+        window.dispatchEvent(new Event('offline'));
+      });
+      await act(async () => failRetry(new Error('offline')));
+      await waitFor(() => expect(view.result.current.pendingLocalGames).toBe(1));
+      expect(view.result.current.syncState).toMatchObject({
+        status: 'offline',
+        pendingCount: 1,
+      });
+
+      // Negative control: empty B remains at 0 while offline.
+      await act(async () => {
+        view.rerender('another');
+        await getPendingCount('another');
+      });
+      expect(view.result.current.pendingLocalGames).toBe(0);
+      expect(view.result.current.syncState?.pendingCount).toBe(0);
+    } finally {
+      if (onLineDesc) Object.defineProperty(navigator, 'onLine', onLineDesc);
+      else Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+    }
+  });
+
   it('commits before dispatch, isolates a held row and retires it on receipt', async () => {
     let resolve!: (x: unknown) => void;
     send.mockImplementationOnce(
@@ -1336,4 +1453,57 @@ describe('account recording recovery', () => {
     expect(send).toHaveBeenCalledTimes(2);
     expect(storeData.size).toBe(0);
   });
+
+  it.each([owner, 'another'])(
+    'refreshes only the active owner after leaving a locked board (%s)',
+    async (account) => {
+      const online = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+      let rejectInitial!: (error: Error) => void;
+      send.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectInitial = reject;
+          })
+      );
+      const first = await play(owner);
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      expect(held.size).toBe(1);
+      first.unmount();
+      try {
+        Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+        const opening = createTestGameState({ id: 'second-board', moveHistory: [] });
+        const engine = {
+          getGameState: () => opening,
+          getVictoryResult: () => null,
+        } as unknown as ClientSandboxEngine;
+        const second = renderHook(() =>
+          useSandboxPersistence({
+            engine,
+            accountId: account,
+            serverPersistenceEnabled: true,
+            numPlayers: 2,
+            playerTypes: ['human', 'human'],
+          })
+        );
+        await act(async () => {
+          await GameSyncService.refreshPendingCount();
+        });
+        expect(second.result.current.pendingLocalGames).toBe(0);
+        expect(await getPendingCount(owner)).toBe(0);
+        await act(async () => rejectInitial(new Error('offline')));
+        await waitFor(() => expect(held.size).toBe(0));
+        expect(await getPendingCount(owner)).toBe(1);
+        expect(await getPendingCount('another')).toBe(0);
+        await waitFor(() =>
+          expect(second.result.current.pendingLocalGames).toBe(account === owner ? 1 : 0)
+        );
+        expect(second.result.current.gameSaveStatus).toBe('idle');
+        expect(send).toHaveBeenCalledTimes(1);
+        second.unmount();
+      } finally {
+        if (online) Object.defineProperty(navigator, 'onLine', online);
+        else Reflect.deleteProperty(navigator, 'onLine');
+      }
+    }
+  );
 });

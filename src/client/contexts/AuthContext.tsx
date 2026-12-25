@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { User } from '../../shared/types/user';
 import { authApi } from '../services/api';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
+import { tokenAccount } from '../utils/tokenAccount';
 
 interface AuthContextType {
   user: User | null;
@@ -50,9 +51,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
   // Monotonic session generation prevents stale startup getProfile() responses
   // from overwriting a newer login/register/logout/401 transition.
   const sessionVersionRef = useRef(0);
+  // Separate generation for explicit auth actions (login/register/logout) so
+  // a late prior-session 401 event does not discard an in-flight sign-in.
+  const authActionVersionRef = useRef(0);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
     let active = true;
+    mountedRef.current = true;
     const version = sessionVersionRef.current;
     // Check if user is already logged in (let denied storage propagate to root ErrorBoundary)
     const token = localStorage.getItem('token');
@@ -81,6 +87,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }
     return () => {
       active = false;
+      mountedRef.current = false;
     };
   }, []);
 
@@ -100,12 +107,49 @@ export function AuthProvider({ children }: AuthProviderProps) {
     return () => window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized);
   }, []);
 
+  // All tabs share one stored sign-in. When another tab ends or replaces it,
+  // this one must not go on showing the old account.
+  const shownUserId = user?.id;
+  useEffect(() => {
+    if (!shownUserId) return;
+
+    const handleStorage = (event: StorageEvent) => {
+      // clear() reports a null key.
+      if (event.key !== 'token' && event.key !== null) return;
+      const token = localStorage.getItem('token');
+      if (token && tokenAccount(token) === shownUserId) return;
+      const version = ++sessionVersionRef.current;
+      setUser(null);
+      if (!token) return;
+      authApi
+        .getProfile()
+        .then((userData) => {
+          if (sessionVersionRef.current === version) setUser(userData);
+        })
+        .catch(() => {
+          // Refused credentials are handled above. Otherwise a reload tries again.
+        });
+    };
+
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [shownUserId]);
+
   const login = async (email: string, password: string, rememberMe?: boolean) => {
     sessionVersionRef.current += 1;
-    const { user: userData, token } = await authApi.login(email, password, rememberMe);
-    writeStoredToken(token);
-    setUser(userData);
-    setIsLoading(false);
+    const actionVersion = ++authActionVersionRef.current;
+    try {
+      const { user: userData, token } = await authApi.login(email, password, rememberMe);
+      if (!mountedRef.current || authActionVersionRef.current !== actionVersion) {
+        return;
+      }
+      writeStoredToken(token);
+      setUser(userData);
+    } finally {
+      if (mountedRef.current && authActionVersionRef.current === actionVersion) {
+        setIsLoading(false);
+      }
+    }
   };
 
   const register = async (
@@ -115,22 +159,33 @@ export function AuthProvider({ children }: AuthProviderProps) {
     confirmPassword: string
   ) => {
     sessionVersionRef.current += 1;
-    const { user: userData, token } = await authApi.register(
-      email,
-      username,
-      password,
-      confirmPassword
-    );
-    writeStoredToken(token);
-    setUser(userData);
-    setIsLoading(false);
+    const actionVersion = ++authActionVersionRef.current;
+    try {
+      const { user: userData, token } = await authApi.register(
+        email,
+        username,
+        password,
+        confirmPassword
+      );
+      if (!mountedRef.current || authActionVersionRef.current !== actionVersion) {
+        return;
+      }
+      writeStoredToken(token);
+      setUser(userData);
+    } finally {
+      if (mountedRef.current && authActionVersionRef.current === actionVersion) {
+        setIsLoading(false);
+      }
+    }
   };
 
   const logout = () => {
     sessionVersionRef.current += 1;
+    authActionVersionRef.current += 1;
     clearStoredToken();
     setUser(null);
     setIsLoading(false);
+    void authApi.logout();
   };
 
   const updateUser = (userData: Partial<User>) => {

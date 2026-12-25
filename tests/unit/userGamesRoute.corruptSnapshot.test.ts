@@ -1,6 +1,7 @@
 import express, { Express, NextFunction, Request, Response } from 'express';
 import request from 'supertest';
 import { registerUserGamesRoute } from '../../src/server/routes/game/userGamesRoute';
+import { historyResult } from '../../src/client/utils/completedGames';
 import { errorHandler } from '../../src/server/middleware/errorHandler';
 
 const mockUserId = '11111111-1111-4111-8111-111111111111';
@@ -172,6 +173,46 @@ describe('GET /api/games/user/:userId corrupt snapshot resilience', () => {
       expect(game).not.toHaveProperty('outcome');
       expect(game).not.toHaveProperty('resultReason');
       expect(game).not.toHaveProperty('winnerSeat');
+    }
+  );
+
+  // The pages show "Unavailable" for a result that nothing proves, never a draw.
+  it.each([
+    ['Unavailable', null, 'draw'],
+    ['Unavailable', null, null],
+    ['Unavailable', null, 'ring_elimination'],
+    ['Win', mockUserId, 'ring_elimination'],
+    ['Loss', '22222222-2222-4222-8222-222222222222', 'draw'],
+  ])(
+    'shows %s for an unreadable finished game with winner %s and outcome %s',
+    async (expected, winnerId, outcome) => {
+      const now = new Date('2026-12-24T00:00:00Z');
+      mockGameFindMany.mockResolvedValue([
+        {
+          id: 'game-unreadable',
+          boardType: 'square8',
+          status: 'completed',
+          maxPlayers: 2,
+          player1Id: mockUserId,
+          player2Id: '22222222-2222-4222-8222-222222222222',
+          player3Id: null,
+          player4Id: null,
+          winnerId,
+          winner: null,
+          gameState: '{not-valid-json',
+          outcome,
+          isRated: false,
+          createdAt: now,
+          endedAt: now,
+          _count: { moves: 20 },
+        },
+      ]);
+      mockGameCount.mockResolvedValue(1);
+
+      const res = await request(buildApp()).get(`/api/games/user/${mockUserId}`);
+
+      expect(res.status).toBe(200);
+      expect(historyResult(res.body.data.games[0], mockUserId)).toBe(expected);
     }
   );
 });

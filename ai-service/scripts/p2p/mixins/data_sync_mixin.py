@@ -14,7 +14,6 @@ from typing import Any
 import aiohttp
 
 from scripts.p2p.constants import (
-    DISK_CLEANUP_THRESHOLD,
     DISK_CRITICAL_THRESHOLD,
     DISK_WARNING_THRESHOLD,
 )
@@ -124,7 +123,7 @@ class DataSyncMixin(P2PMixinBase):
             async with get_client_session(timeout) as session:
                 for url in self._urls_for_peer(peer_info, "/data_manifest"):
                     try:
-                        async with session.get(url, headers=self._auth_headers()) as resp:
+                        async with session.get(url, headers=self._auth_headers(url)) as resp:
                             if resp.status != 200:
                                 continue
                             data = await resp.json()
@@ -246,7 +245,7 @@ class DataSyncMixin(P2PMixinBase):
                     last_err: str | None = None
                     for url in self._urls_for_peer(target_peer, "/sync/pull"):
                         try:
-                            async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                            async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                                 if resp.status != 200:
                                     last_err = f"http_{resp.status}"
                                     continue
@@ -399,10 +398,8 @@ class DataSyncMixin(P2PMixinBase):
         result = await self.sync_planner.sync_selfplay_to_training_nodes(
             get_training_nodes=self._get_training_nodes_plus_coordinator,
             should_sync_to_node=self._should_sync_to_node,
-            should_cleanup_source=lambda node: node.disk_percent >= DISK_CLEANUP_THRESHOLD,
             collect_manifest=lambda: self.sync.collect_cluster_manifest(skip_external_storage=True),
             execute_sync_job=self._request_node_sync,
-            cleanup_synced_files=self.sync.cleanup_synced_files,
             get_sync_router=self._get_sync_router,
             cluster_manifest=manifest,
         )

@@ -132,7 +132,7 @@ def trigger_selfplay_via_p2p(
         req = urllib.request.Request(
             url,
             data=json.dumps(data).encode("utf-8"),
-            headers={"Content-Type": "application/json", **cluster_auth_headers()},
+            headers={"Content-Type": "application/json", **cluster_auth_headers(url)},
             method="POST",
         )
 

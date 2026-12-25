@@ -1,25 +1,32 @@
 #!/usr/bin/env python3
 """
-Validate game databases for phase/move invariant issues.
+Validate game databases for phase/move invariant issues (report-only).
 
 This script checks selfplay databases by:
 1. Verifying table structure
-2. Attempting to replay games to catch phase/move invariant violations
-3. Optionally deleting databases that fail validation
+2. Checking move data integrity and reporting failing databases
+
+Database deletion is disabled because failing or unreadable databases may still
+hold recoverable games.
 
 Usage:
-  python scripts/validate_databases.py data/games --replay
-  python scripts/validate_databases.py data/games --replay --delete --force
-  python scripts/validate_databases.py /path/to/specific.db --replay
+  python scripts/validate_databases.py data/games
+  python scripts/validate_databases.py data/games --check-structure
+  python scripts/validate_databases.py /path/to/specific.db --check-structure
 """
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sqlite3
 import sys
 from pathlib import Path
+
+_DELETE_REFUSAL_MSG = (
+    "Refused: --delete / --force database deletion is disabled because databases "
+    "that fail validation or read errors (including those missing move_json) may "
+    "still hold recoverable games. Omit --delete to run a read-only report."
+)
 
 # Add ai-service to path for imports
 SCRIPT_DIR = Path(__file__).parent
@@ -168,6 +175,9 @@ def scan_directory(
     If use_discovery=True, uses unified GameDiscovery to find all databases
     across all storage patterns (not just the specified path).
     """
+    if delete_failing:
+        raise ValueError(_DELETE_REFUSAL_MSG)
+
     results = []
     failing_dbs = []
     empty_dbs = []
@@ -210,7 +220,7 @@ def scan_directory(
             count, status = validate_db_basic(db_str)
             if count == 0:
                 empty_dbs.append(db_str)
-            elif status not in ["OK", "Empty"] and count is not None:
+            elif status not in ["OK", "Empty"]:
                 failing_dbs.append(db_str)
 
         results.append((db_str, count, status))
@@ -229,25 +239,12 @@ def scan_directory(
         for db in failing_dbs:
             print(f"  {db}")
 
-        if delete_failing:
-            if dry_run:
-                print(f"\n[DRY RUN] Would delete {len(failing_dbs)} databases")
-                print("Run with --force to actually delete")
-            else:
-                print(f"\nDeleting {len(failing_dbs)} failing databases...")
-                for db in failing_dbs:
-                    try:
-                        os.remove(db)
-                        print(f"  Deleted: {db}")
-                    except OSError as e:
-                        print(f"  Failed to delete {db}: {e}")
-
     return results, failing_dbs
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Validate game databases for structure and data integrity",
+        description="Validate game databases for structure and data integrity (report-only)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -257,16 +254,12 @@ Examples:
   # Full structure validation with move data check
   python scripts/validate_databases.py data/games --check-structure
 
-  # Find and delete failing databases (dry run)
-  python scripts/validate_databases.py data/games --check-structure --delete
-
-  # Actually delete failing databases
-  python scripts/validate_databases.py data/games --check-structure --delete --force
-
   # Validate a single database
   python scripts/validate_databases.py data/games/selfplay.db --check-structure
 
-Note: For full phase/move invariant validation (game replay), use the
+Note: Database deletion (--delete / --force) is disabled and refused because
+failing or unreadable databases may still hold recoverable games.
+For full phase/move invariant validation (game replay), use the
 TypeScript tools: npx ts-node scripts/selfplay-db-ts-replay.ts --db <path>
 """
     )
@@ -275,28 +268,30 @@ TypeScript tools: npx ts-node scripts/selfplay-db-ts-replay.ts --db <path>
     parser.add_argument("--check-structure", action="store_true",
                         help="Check database structure and move data integrity")
     parser.add_argument("--delete", action="store_true",
-                        help="Delete databases that fail validation")
+                        help="Disabled (refused): database deletion is not permitted")
     parser.add_argument("--force", action="store_true",
-                        help="Actually delete (without this, --delete is a dry run)")
+                        help="Disabled (refused): database deletion is not permitted")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Show status for all databases, not just failing ones")
     parser.add_argument("--use-discovery", action="store_true",
                         help="Use unified GameDiscovery to find all databases across all storage patterns")
     args = parser.parse_args()
 
-    dry_run = not args.force
+    if args.delete or args.force:
+        print(_DELETE_REFUSAL_MSG, file=sys.stderr)
+        sys.exit(2)
 
     _results, failing = scan_directory(
         args.path,
         check_structure=args.check_structure,
-        delete_failing=args.delete,
-        dry_run=dry_run,
+        delete_failing=False,
+        dry_run=True,
         verbose=args.verbose,
         use_discovery=args.use_discovery,
     )
 
     # Exit with error code if there are failing databases
-    if failing and not args.delete:
+    if failing:
         sys.exit(1)
 
 

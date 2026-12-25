@@ -22,8 +22,6 @@ import argparse
 import glob
 import os
 import shutil
-import sqlite3
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -49,6 +47,8 @@ except ImportError:
     DISK_CRITICAL = 85
     DISK_FATAL = 95
 
+from app.utils.game_files import may_hold_games
+
 # Unified resource guard - 80% utilization limits (enforced 2025-12-16)
 try:
     from app.utils.resource_guard import (
@@ -69,6 +69,10 @@ class CleanupResult:
     size_bytes: int
     deleted: bool
     reason: str
+
+
+TEMP_DIR = "/tmp"
+SYSTEM_LOG_DIR = "/var/log/ringrift"
 
 
 def get_disk_usage(path: str = "/") -> tuple[int, int, float]:
@@ -147,25 +151,38 @@ def find_large_files(directory: str, min_size_mb: int = 100) -> list[tuple[Path,
     return sorted(large_files, key=lambda x: x[1], reverse=True)
 
 
+def _is_ours_and_old(path: Path, min_age_seconds: float = 86400) -> bool:
+    """Whether path belongs to this user, is no link, and nothing in it changed for a day."""
+    for item in (path, *path.rglob("*")) if path.is_dir() and not path.is_symlink() else (path,):
+        info = item.lstat()
+        if info.st_uid != os.getuid() or time.time() - info.st_mtime < min_age_seconds:
+            return False
+    return not path.is_symlink()
+
+
 def cleanup_temp_files(dry_run: bool = False) -> list[CleanupResult]:
-    """Clean up temporary files."""
+    """Clean up temporary files that belong to this user and did not change for a day.
+
+    Links, and files that may hold games, stay. A program can still have an old
+    log open that it no longer writes to: such a log is deleted.
+    """
     results = []
 
     temp_patterns = [
-        "/tmp/*.db",
-        "/tmp/*.log",
-        "/tmp/*.jsonl",
-        "/tmp/selfplay_*",
-        "/tmp/pytest-*",
-        "/tmp/claude/*",
+        os.path.join(TEMP_DIR, "*.log"),
+        os.path.join(TEMP_DIR, "pytest-*"),
     ]
 
     for pattern in temp_patterns:
         for filepath in glob.glob(pattern):
             try:
                 path = Path(filepath)
+                if not _is_ours_and_old(path):
+                    continue
                 if path.is_file():
                     size = path.stat().st_size
+                    if may_hold_games(path):
+                        continue
                     if not dry_run:
                         path.unlink()
                     results.append(CleanupResult(
@@ -174,8 +191,10 @@ def cleanup_temp_files(dry_run: bool = False) -> list[CleanupResult]:
                         deleted=not dry_run,
                         reason="temp_file"
                     ))
-                elif path.is_dir() and time.time() - path.stat().st_mtime > 86400:
+                elif path.is_dir():
                     size = sum(f.stat().st_size for f in path.rglob('*') if f.is_file())
+                    if any(may_hold_games(f) for f in path.rglob("*")):
+                        continue
                     if not dry_run:
                         shutil.rmtree(path)
                     results.append(CleanupResult(
@@ -191,19 +210,20 @@ def cleanup_temp_files(dry_run: bool = False) -> list[CleanupResult]:
 
 
 def cleanup_old_logs(ringrift_path: str, max_age_days: int = 3, dry_run: bool = False) -> list[CleanupResult]:
-    """Clean up old log files."""
+    """Clean up old log files, except those that may hold games."""
     results = []
     log_dirs = [
         os.path.join(ringrift_path, "ai-service/logs"),
-        "/var/log/ringrift",
+        SYSTEM_LOG_DIR,
     ]
 
     for log_dir in log_dirs:
         if not os.path.exists(log_dir):
             continue
 
-        old_logs = find_old_files(log_dir, max_age_days, ["**/*.log", "**/*.jsonl"])
-        for path in old_logs:
+        for path in find_old_files(log_dir, max_age_days, ["**/*.log"]):
+            if may_hold_games(path):
+                continue
             try:
                 size = path.stat().st_size
                 if not dry_run:
@@ -220,367 +240,69 @@ def cleanup_old_logs(ringrift_path: str, max_age_days: int = 3, dry_run: bool = 
     return results
 
 
-def cleanup_selfplay_data(ringrift_path: str, max_age_days: int = 7,
-                          keep_min_gb: float = 1.0, dry_run: bool = False) -> list[CleanupResult]:
-    """Clean up old selfplay data, keeping minimum amount for training."""
-    results = []
-    selfplay_dir = os.path.join(ringrift_path, "ai-service/data/selfplay")
+def report_game_data(ringrift_path: str, limit: int = 20, max_seconds: float = 60) -> None:
+    """Print the largest files and folders with game data. They are never deleted here.
 
-    if not os.path.exists(selfplay_dir):
-        return results
-
-    # Find all selfplay files sorted by age (oldest first)
-    all_files = []
-    for pattern in ["**/*.jsonl", "**/*.db"]:
-        for filepath in glob.glob(os.path.join(selfplay_dir, pattern), recursive=True):
-            try:
-                path = Path(filepath)
-                mtime = path.stat().st_mtime
-                size = path.stat().st_size
-                all_files.append((path, mtime, size))
-            except (OSError, PermissionError):
-                continue
-
-    all_files.sort(key=lambda x: x[1])  # Sort by mtime, oldest first
-
-    # Calculate total size and keep threshold
-    total_size = sum(f[2] for f in all_files)
-    keep_bytes = int(keep_min_gb * 1024 * 1024 * 1024)
-
-    # Delete old files until we're under the age limit or at minimum data
-    cutoff = time.time() - (max_age_days * 86400)
-    deleted_size = 0
-
-    for path, mtime, size in all_files:
-        if mtime >= cutoff:
-            break  # Stop at files newer than cutoff
-
-        # Keep minimum amount of data
-        if total_size - deleted_size <= keep_bytes:
-            break
-
-        try:
-            if not dry_run:
-                path.unlink()
-            deleted_size += size
-            results.append(CleanupResult(
-                path=str(path),
-                size_bytes=size,
-                deleted=not dry_run,
-                reason="old_selfplay"
-            ))
-        except (OSError, PermissionError):
-            continue
-
-    return results
-
-
-def cleanup_large_noncanonical_game_dbs(
-    ringrift_path: str,
-    *,
-    dry_run: bool = False,
-    min_size_mb: int = 256,
-) -> list[CleanupResult]:
-    """Clean up large non-canonical SQLite DBs under ai-service/data/games.
-
-    This is specifically to protect small-disk nodes (e.g. Vast.ai 16GB overlay)
-    from being bricked by multi-GB scratch DBs like `selfplay.db`.
-
-    Safety rules:
-    - Never delete `canonical_*.db`
-    - Only deletes DBs matching selfplay-ish patterns
-    - Only deletes when size >= min_size_mb
+    Counting stops after max_seconds, because the callers stop the whole script after five minutes.
     """
-    results: list[CleanupResult] = []
-    games_dir = Path(ringrift_path) / "ai-service" / "data" / "games"
-    if not games_dir.exists():
-        return results
+    deadline = time.monotonic() + max_seconds
+    root = Path(ringrift_path)
+    data = root / "ai-service" / "data"
+    entries = [*data.glob("games/*"), *data.glob("selfplay/*"), *data.glob("deprecated*"), *data.glob("selfplay_old*")]
+    if (root / "data").is_dir():  # Old location
+        entries.append(root / "data")
 
-    patterns = [
-        "selfplay*.db",
-        "self_play*.db",
-        "*selfplay*.db",
-    ]
-    min_size = int(min_size_mb) * 1024 * 1024
-
-    seen: set[Path] = set()
-    for pattern in patterns:
-        for filepath in games_dir.glob(pattern):
-            path = filepath
-            if path in seen:
-                continue
-            seen.add(path)
-
-            name = path.name
-            if name.startswith("canonical_"):
-                continue
-            try:
-                size = path.stat().st_size
-            except (OSError, PermissionError):
-                continue
-            if size < min_size:
-                continue
-
-            # Remove the DB plus common SQLite sidecars if present.
-            sidecars = [path, path.with_name(f"{name}-wal"), path.with_name(f"{name}-shm")]
-            freed = 0
-            deleted_any = False
-            for candidate in sidecars:
-                try:
-                    if not candidate.exists():
-                        continue
-                    candidate_size = candidate.stat().st_size
-                    if not dry_run:
-                        candidate.unlink()
-                    freed += candidate_size
-                    deleted_any = True
-                except (OSError, PermissionError):
-                    continue
-
-            if deleted_any:
-                results.append(
-                    CleanupResult(
-                        path=str(path),
-                        size_bytes=freed,
-                        deleted=not dry_run,
-                        reason="large_noncanonical_game_db",
-                    )
-                )
-
-    return results
+    sizes = sorted(((_size_bytes(path, deadline), path) for path in entries), key=lambda entry: entry[0], reverse=True)
+    if not sizes:
+        return
+    at_least = "at least " if time.monotonic() > deadline else ""
+    print(f"Game data, left in place: {at_least}{format_size(sum(size for size, _ in sizes))}")
+    for size, path in sizes[:limit]:
+        print(f"  {format_size(size)}  {path}")
+    if len(sizes) > limit:
+        print(f"  and {len(sizes) - limit} smaller entries")
 
 
-def _dir_size_bytes(path: Path) -> int:
-    """Best-effort directory size (bytes) for reporting cleanup impact."""
-    try:
-        result = subprocess.run(
-            ["du", "-sk", str(path)],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        if result.returncode == 0 and (result.stdout or "").strip():
-            kb = int((result.stdout or "").strip().split()[0])
-            return kb * 1024
-    except (subprocess.SubprocessError, subprocess.TimeoutExpired, ValueError, IndexError):
-        pass
+def _size_bytes(path: Path, deadline: float) -> int:
+    """Size of a file, or of the files in a folder counted before the deadline."""
+    if not path.is_dir():
+        files = iter([path])
+    else:  # os.walk skips folders that vanish meanwhile
+        files = (Path(folder) / name for folder, _, names in os.walk(path) for name in names)
 
     total = 0
-    try:
-        for p in path.rglob("*"):
-            try:
-                if p.is_file():
-                    total += p.stat().st_size
-            except (OSError, PermissionError):
-                continue
-    except (OSError, PermissionError):
-        return 0
+    for file in files:
+        if time.monotonic() > deadline:
+            break
+        try:
+            total += file.stat().st_size
+        except OSError:
+            continue
     return total
 
 
-def _get_game_ids_from_db(db_path: Path) -> set:
-    """Get set of game_ids from a SQLite database."""
-    try:
-        conn = sqlite3.connect(str(db_path), timeout=5)
-        cur = conn.cursor()
-        cur.execute("SELECT game_id FROM games")
-        ids = {row[0] for row in cur.fetchall()}
-        conn.close()
-        return ids
-    except (sqlite3.Error, OSError):
-        return set()
+def cleanup_venv_cache(ringrift_path: str, dry_run: bool = False) -> list[CleanupResult]:
+    """Clean up Python cache folders, without following links out of ringrift_path."""
+    results = []
 
-
-def deduplicate_synced_databases(
-    ringrift_path: str,
-    *,
-    dry_run: bool = False,
-) -> list[CleanupResult]:
-    """Remove duplicate databases in synced/ that already exist in selfplay.db.
-
-    Strategy: Games that have been merged into selfplay.db are safe to remove
-    from the intermediate synced/ directories. This preserves unique data while
-    removing redundant copies.
-    """
-    results: list[CleanupResult] = []
-    games_dir = Path(ringrift_path) / "ai-service" / "data" / "games"
-    selfplay_db = games_dir / "selfplay.db"
-    synced_dir = games_dir / "synced"
-
-    if not synced_dir.exists() or not selfplay_db.exists():
-        return results
-
-    # Get all game_ids already in selfplay.db
-    print("  Checking selfplay.db for existing games...")
-    canonical_ids = _get_game_ids_from_db(selfplay_db)
-    print(f"  Found {len(canonical_ids)} games in selfplay.db")
-
-    # Scan synced/ subdirectories for duplicate databases
-    for host_dir in synced_dir.iterdir():
-        if not host_dir.is_dir():
+    for folder, subfolders, _ in os.walk(ringrift_path):
+        cache = Path(folder) / "__pycache__"
+        has_cache = "__pycache__" in subfolders and not cache.is_symlink()
+        subfolders[:] = [name for name in subfolders if name != "__pycache__" and not name.startswith(".")]
+        if not has_cache:
             continue
-
-        for db_file in host_dir.rglob("*.db"):
-            try:
-                db_ids = _get_game_ids_from_db(db_file)
-                if not db_ids:
-                    continue
-
-                # Check overlap with canonical DB
-                overlap = db_ids & canonical_ids
-                overlap_pct = len(overlap) / len(db_ids) * 100 if db_ids else 0
-
-                # If >90% of games already exist in selfplay.db, this is a duplicate
-                if overlap_pct >= 90:
-                    size = db_file.stat().st_size
-                    if not dry_run:
-                        db_file.unlink()
-                    results.append(CleanupResult(
-                        path=str(db_file),
-                        size_bytes=size,
-                        deleted=not dry_run,
-                        reason=f"duplicate_db_{overlap_pct:.0f}%_overlap",
-                    ))
-            except (OSError, PermissionError, sqlite3.Error):
-                continue
-
-    return results
-
-
-def cleanup_old_synced_game_bundles(
-    ringrift_path: str,
-    *,
-    keep_latest: int = 2,
-    dry_run: bool = False,
-) -> list[CleanupResult]:
-    """Prune large synced game bundle directories under ai-service/data/games.
-
-    Strategy:
-    1. First deduplicate - remove DBs whose games are already in selfplay.db
-    2. Then prune empty or old directories
-
-    This is safer than blindly deleting and preserves unique data.
-    """
-    results: list[CleanupResult] = []
-    games_dir = Path(ringrift_path) / "ai-service" / "data" / "games"
-    if not games_dir.exists():
-        return results
-
-    # Step 1: Deduplicate first
-    print("Deduplicating synced databases...")
-    results.extend(deduplicate_synced_databases(ringrift_path, dry_run=dry_run))
-
-    # Step 2: Remove empty directories after dedup
-    synced_dir = games_dir / "synced"
-    if synced_dir.exists() and synced_dir.is_dir():
-        for host_dir in list(synced_dir.iterdir()):
-            if not host_dir.is_dir():
-                continue
-            # Check if directory is now empty or nearly empty after dedup
-            remaining_files = list(host_dir.rglob("*"))
-            remaining_size = sum(f.stat().st_size for f in remaining_files if f.is_file())
-
-            # Remove if empty or <1MB remaining
-            if remaining_size < 1024 * 1024:
-                try:
-                    size = _dir_size_bytes(host_dir)
-                    if not dry_run:
-                        shutil.rmtree(host_dir)
-                    results.append(CleanupResult(
-                        path=str(host_dir),
-                        size_bytes=size,
-                        deleted=not dry_run,
-                        reason="empty_after_dedup",
-                    ))
-                except (OSError, PermissionError):
-                    continue
-
-    # Handle synced_* pattern directories (old style)
-    candidates = [
-        p for p in games_dir.glob("synced_*")
-        if p.is_dir()
-    ]
-
-    if not candidates:
-        return results
-
-    # Newest first; keep a small tail.
-    candidates.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
-    keep_latest = max(0, int(keep_latest))
-    to_delete = candidates[keep_latest:] if keep_latest else candidates
-
-    for path in to_delete:
         try:
-            size = _dir_size_bytes(path)
+            size = sum(f.stat().st_size for f in cache.rglob('*') if f.is_file())
             if not dry_run:
-                shutil.rmtree(path)
-            results.append(
-                CleanupResult(
-                    path=str(path),
-                    size_bytes=size,
-                    deleted=not dry_run,
-                    reason="synced_bundle_prune",
-                )
-            )
+                shutil.rmtree(cache)
+            results.append(CleanupResult(
+                path=str(cache),
+                size_bytes=size,
+                deleted=not dry_run,
+                reason="pycache"
+            ))
         except (OSError, PermissionError):
             continue
-
-    return results
-
-
-def cleanup_venv_cache(ringrift_path: str, dry_run: bool = False) -> list[CleanupResult]:
-    """Clean up Python cache in venv."""
-    results = []
-    cache_dirs = [
-        os.path.join(ringrift_path, "ai-service/venv/lib/python*/site-packages/*/__pycache__"),
-        os.path.join(ringrift_path, "**/__pycache__"),
-    ]
-
-    for pattern in cache_dirs:
-        for dirpath in glob.glob(pattern, recursive=True):
-            try:
-                path = Path(dirpath)
-                if path.is_dir():
-                    size = sum(f.stat().st_size for f in path.rglob('*') if f.is_file())
-                    if not dry_run:
-                        shutil.rmtree(path)
-                    results.append(CleanupResult(
-                        path=str(path),
-                        size_bytes=size,
-                        deleted=not dry_run,
-                        reason="pycache"
-                    ))
-            except (OSError, PermissionError):
-                continue
-
-    return results
-
-
-def cleanup_deprecated_data(ringrift_path: str, dry_run: bool = False) -> list[CleanupResult]:
-    """Clean up deprecated data directories."""
-    results = []
-    deprecated_dirs = [
-        os.path.join(ringrift_path, "ai-service/data/deprecated*"),
-        os.path.join(ringrift_path, "ai-service/data/selfplay_old*"),
-        os.path.join(ringrift_path, "data"),  # Old location
-    ]
-
-    for pattern in deprecated_dirs:
-        for dirpath in glob.glob(pattern):
-            try:
-                path = Path(dirpath)
-                if path.is_dir():
-                    size = sum(f.stat().st_size for f in path.rglob('*') if f.is_file())
-                    if not dry_run:
-                        shutil.rmtree(path)
-                    results.append(CleanupResult(
-                        path=str(path),
-                        size_bytes=size,
-                        deleted=not dry_run,
-                        reason="deprecated"
-                    ))
-            except (OSError, PermissionError):
-                continue
 
     return results
 
@@ -602,7 +324,6 @@ def run_cleanup(ringrift_path: str, threshold: int | None = None, force: bool = 
     # checkout/data. On macOS (APFS split volumes) and some container overlays,
     # checking "/" can under-report the real pressure where RingRift lives.
     used, total, percent = get_disk_usage(ringrift_path)
-    free_gb = (total - used) / (1024 ** 3) if total > 0 else 0.0
 
     print(f"Disk usage: {format_size(used)} / {format_size(total)} ({percent:.1f}%)")
     print(f"Thresholds: warning={DISK_WARNING}%, critical={DISK_CRITICAL}%, fatal={DISK_FATAL}%")
@@ -618,36 +339,10 @@ def run_cleanup(ringrift_path: str, threshold: int | None = None, force: bool = 
     # Run cleanup steps in order of aggressiveness
     all_results.extend(cleanup_temp_files(dry_run))
     all_results.extend(cleanup_old_logs(ringrift_path, max_age_days=3, dry_run=dry_run))
-    all_results.extend(cleanup_deprecated_data(ringrift_path, dry_run=dry_run))
     all_results.extend(cleanup_venv_cache(ringrift_path, dry_run=dry_run))
 
-    # Use centralized thresholds for aggressive cleanup triggers
     if aggressive or percent > DISK_CRITICAL:
-        print("Running aggressive cleanup (selfplay data)...")
-        all_results.extend(cleanup_selfplay_data(
-            ringrift_path,
-            max_age_days=3 if percent > DISK_FATAL else 7,
-            keep_min_gb=0.5 if percent > DISK_FATAL else 1.0,
-            dry_run=dry_run
-        ))
-        # Prune large derived sync bundles that frequently dominate disk usage.
-        all_results.extend(
-            cleanup_old_synced_game_bundles(
-                ringrift_path,
-                keep_latest=2 if percent < DISK_FATAL else 1,
-                dry_run=dry_run,
-            )
-        )
-        # Last-resort protection for tiny disks: delete multi-GB non-canonical DBs
-        # that can brick nodes (e.g. ai-service/data/games/selfplay.db).
-        if force or percent > DISK_FATAL or free_gb < 2.0:
-            all_results.extend(
-                cleanup_large_noncanonical_game_dbs(
-                    ringrift_path,
-                    dry_run=dry_run,
-                    min_size_mb=256 if free_gb < 2.0 else 512,
-                )
-            )
+        report_game_data(ringrift_path)
 
     # Summarize results
     total_freed = sum(r.size_bytes for r in all_results if r.deleted)
@@ -686,6 +381,7 @@ def main():
                         help="Path to RingRift directory")
 
     args = parser.parse_args()
+    threshold = DISK_WARNING if args.threshold is None else args.threshold
 
     # Log threshold source for debugging
     if HAS_THRESHOLDS:
@@ -695,14 +391,14 @@ def main():
 
     result = run_cleanup(
         ringrift_path=args.ringrift_path,
-        threshold=args.threshold,
+        threshold=threshold,
         force=args.force,
         dry_run=args.dry_run,
         aggressive=args.aggressive,
     )
 
     # Exit with error if still over threshold after cleanup
-    if result.get("new_percent", 0) > args.threshold and not args.dry_run:
+    if result.get("new_percent", 0) > threshold and not args.dry_run:
         print("\nWARNING: Still above threshold after cleanup!")
         sys.exit(1)
 

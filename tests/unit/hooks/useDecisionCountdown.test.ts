@@ -44,6 +44,109 @@ describe('useDecisionCountdown', () => {
       baseTimeRemainingMs: 20000,
     };
 
+    type Phase = DecisionPhaseTimeoutWarningPayload['data']['phase'];
+
+    function phaseWarning(phase: Phase, remainingMs = 2500) {
+      const warning = makeWarning({ phase, remainingMs, playerNumber: 3 });
+      delete warning.data.choiceId;
+      return warning;
+    }
+
+    const phases = ['line_processing', 'territory_processing', 'chain_capture'] as const;
+    const prompts: [string, Partial<PlayerChoice>, readonly Phase[]][] = [
+      ['line_order', { type: 'line_order' }, ['line_processing']],
+      ['line_reward_option', { type: 'line_reward_option' }, ['line_processing']],
+      ['region_order', { type: 'region_order' }, ['territory_processing']],
+      [
+        'ring_elimination (line)',
+        { type: 'ring_elimination', eliminationContext: 'line' } as Partial<PlayerChoice>,
+        ['line_processing'],
+      ],
+      [
+        'ring_elimination (territory)',
+        { type: 'ring_elimination', eliminationContext: 'territory' } as Partial<PlayerChoice>,
+        ['territory_processing'],
+      ],
+      [
+        'ring_elimination (recovery)',
+        { type: 'ring_elimination', eliminationContext: 'recovery' } as Partial<PlayerChoice>,
+        ['territory_processing'],
+      ],
+      [
+        'ring_elimination (forced)',
+        { type: 'ring_elimination', eliminationContext: 'forced' } as Partial<PlayerChoice>,
+        [],
+      ],
+      [
+        'ring_elimination (unspecified context)',
+        { type: 'ring_elimination' },
+        ['line_processing', 'territory_processing'],
+      ],
+      ['capture_direction', { type: 'capture_direction' }, ['chain_capture']],
+    ];
+
+    for (const [label, choiceOverrides, expectedPhases] of prompts) {
+      it.each(phases)('checks a %s warning against ' + label + ' for the third seat', (phase) => {
+        const props: UseDecisionCountdownArgs = {
+          ...initial,
+          pendingChoice: makeChoice({ ...choiceOverrides, playerNumber: 3 }),
+          timeoutWarning: phaseWarning(phase),
+        };
+        const capped: number[] = [];
+        const { result } = renderHook(() => {
+          const current = useDecisionCountdown(props);
+          if (current.isServerCapped) capped.push(current.effectiveTimeRemainingMs ?? -1);
+          return current;
+        });
+        if (expectedPhases.includes(phase)) {
+          expect(result.current.effectiveTimeRemainingMs).toBe(2500);
+          expect(result.current.isServerCapped).toBe(true);
+        } else {
+          expect(result.current).toEqual(baseline);
+          expect(capped).toEqual([]);
+        }
+      });
+    }
+
+    it('keeps a valid warning ticking when another phase reports a shorter deadline', () => {
+      const props: UseDecisionCountdownArgs = {
+        ...initial,
+        pendingChoice: makeChoice({ playerNumber: 3 }),
+        timeoutWarning: phaseWarning('line_processing', 5000),
+      };
+      const { result, rerender } = renderHook(useDecisionCountdown, { initialProps: props });
+      const late = phaseWarning('chain_capture', 100);
+      rerender({ ...props, baseTimeRemainingMs: 19000, timeoutWarning: late });
+      expect(result.current.effectiveTimeRemainingMs).toBe(4000);
+      rerender({ ...props, baseTimeRemainingMs: 18000, timeoutWarning: late });
+      expect(result.current.effectiveTimeRemainingMs).toBe(3000);
+    });
+
+    it('allows the matching prompt to consume a warning another phase rejected', () => {
+      const props: UseDecisionCountdownArgs = {
+        ...initial,
+        pendingChoice: makeChoice({ playerNumber: 3 }),
+        timeoutWarning: phaseWarning('territory_processing'),
+      };
+      const { result, rerender } = renderHook(useDecisionCountdown, { initialProps: props });
+      expect(result.current).toEqual(baseline);
+      rerender({
+        ...props,
+        pendingChoice: makeChoice({ id: 'territory', playerNumber: 3, type: 'region_order' }),
+      });
+      expect(result.current.effectiveTimeRemainingMs).toBe(2500);
+    });
+
+    it('still honors an exact matching choice id when the phase label differs', () => {
+      const { result } = renderHook(() =>
+        useDecisionCountdown({
+          ...initial,
+          timeoutWarning: makeWarning({ phase: 'chain_capture' }),
+        })
+      );
+      expect(result.current.effectiveTimeRemainingMs).toBe(2500);
+    });
+
     it.each([
       ['a different choice', makeChoice({ id: 'choice-2' })],
       ['a different player', makeChoice({ playerNumber: 2 })],

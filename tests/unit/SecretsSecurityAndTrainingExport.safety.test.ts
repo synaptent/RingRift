@@ -29,7 +29,7 @@ describe('secretsValidation safety regressions', () => {
   const baseEnv = {
     JWT_SECRET: secret,
     JWT_REFRESH_SECRET: `${secret}r`,
-    DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
+    DATABASE_URL: 'postgresql://user:own-db-password@localhost:5432/db',
     REDIS_URL: 'redis://localhost:6379',
     AI_SERVICE_URL: 'http://localhost:8001',
   };

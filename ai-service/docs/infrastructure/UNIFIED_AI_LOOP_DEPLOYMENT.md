@@ -40,7 +40,7 @@ python3 -c "from prometheus_client import Counter; print('OK')"
 
 ### Required on All Hosts
 
-- Python 3.10+
+- Python 3.11 or newer
 - SSH access configured (key-based auth)
 - Tailscale connected (for Tailscale-addressed hosts)
 - `rsync` installed

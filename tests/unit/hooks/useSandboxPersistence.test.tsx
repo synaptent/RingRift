@@ -35,6 +35,7 @@ jest.mock('../../../src/client/services/GameSyncService', () => ({
   GameSyncService: {
     start: jest.fn(),
     stop: jest.fn(),
+    refreshPendingCount: () => Promise.resolve(mockGetPendingCount()).catch(() => undefined),
     subscribe: jest.fn((callback: (state: { pendingCount: number }) => void) => {
       mockSubscribers.push(callback);
       return () => {

@@ -98,6 +98,7 @@ function GameCard({
   onSpectate,
   onReturn,
   onCancel,
+  leaving,
   currentUserId,
 }: {
   game: Game;
@@ -106,6 +107,7 @@ function GameCard({
   onSpectate: (gameId: string) => void;
   onReturn: (gameId: string) => void;
   onCancel: (gameId: string) => void;
+  leaving: boolean;
   currentUserId: string;
 }) {
   const isCreator =
@@ -168,7 +170,8 @@ function GameCard({
       </div>
 
       <div className="flex flex-wrap gap-2">
-        {seated && (
+        {leaving && <span role="status">Leaving game…</span>}
+        {seated && !leaving && (
           <Button type="button" size="sm" onClick={() => onReturn(game.id)}>
             Return to game
           </Button>
@@ -177,7 +180,7 @@ function GameCard({
           <Button
             type="button"
             className="flex-1"
-            disabled={joinDisabled}
+            disabled={joinDisabled || leaving}
             onClick={() => onJoin(game.id)}
           >
             Join Game
@@ -196,13 +199,13 @@ function GameCard({
           </Button>
         )}
 
-        {seated && game.status === 'waiting' && (
+        {seated && !leaving && game.status === 'waiting' && (
           <Button type="button" variant="danger" size="sm" onClick={() => onCancel(game.id)}>
             {isCreator && humanIds.length === 1 ? 'Cancel' : 'Leave game'}
           </Button>
         )}
 
-        {isCreator && game.status === 'waiting' && game.inviteCode && (
+        {isCreator && !leaving && game.status === 'waiting' && game.inviteCode && (
           <CopyInviteLinkButton inviteCode={game.inviteCode} />
         )}
 
@@ -507,10 +510,15 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   // A request may still succeed on the server after this player leaves.
   // Retire its local actions before another route or account takes over.
   const lobbyActive = useRef(false);
+  const leaveTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const [leavingRooms, setLeavingRooms] = useState<ReadonlySet<string>>(() => new Set());
   React.useLayoutEffect(() => {
+    const pending = leaveTimers.current;
     lobbyActive.current = true;
     return () => {
       lobbyActive.current = false;
+      for (const timer of pending.values()) clearTimeout(timer);
+      pending.clear();
       launch.cancel();
     };
   }, [launch]);
@@ -530,7 +538,6 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   const [sortBy, setSortBy] = useState<SortOption>('created');
   const [showDifficultyInfo, setShowDifficultyInfo] = useState(false);
   const difficultyInfoCloseButtonRef = useRef<HTMLButtonElement | null>(null);
-  const pendingCancelGamesRef = useRef<Set<string>>(new Set());
   const currentUserId = user?.id ?? '';
   const { availableGames, activeGames, isLoadingGames, fetchAvailableGames, removeGame } =
     useLobbyGames(currentUserId);
@@ -760,18 +767,41 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   };
 
   const handleCancelGame = async (gameId: string) => {
-    if (pendingCancelGamesRef.current.has(gameId)) return;
-    pendingCancelGamesRef.current.add(gameId);
+    // A render can lag the first click. Lock this room, leaving other rooms usable.
+    const pending = leaveTimers.current;
+    if (!lobbyActive.current || pending.has(gameId)) return;
+    const notice = {
+      message: 'Could not confirm you left the game. Check your games before trying again.',
+    };
+    const finish = () => {
+      if (pending.get(gameId) !== timer) return false;
+      clearTimeout(timer);
+      pending.delete(gameId);
+      setLeavingRooms(new Set(pending.keys()));
+      return true;
+    };
+    const timer = setTimeout(() => {
+      if (!finish()) return;
+      setJoinError(notice);
+      void fetchAvailableGames();
+    }, SEAT_CONFIRMATION_MS);
+    pending.set(gameId, timer);
+    setLeavingRooms(new Set(pending.keys()));
+    setJoinError(null);
     try {
-      setJoinError(null);
       await gameApi.leaveGame(gameId, 'waiting');
-      if (lobbyActive.current) removeGame(gameId);
-    } catch (error: unknown) {
       if (!lobbyActive.current) return;
-      setJoinError({ message: extractErrorMessage(error, 'Failed to cancel game') });
-      await fetchAvailableGames();
-    } finally {
-      pendingCancelGamesRef.current.delete(gameId);
+      if (finish()) {
+        removeGame(gameId);
+      } else {
+        // After the deadline the seat may already have been reclaimed.
+        setJoinError((current) => (current === notice ? null : current));
+        void fetchAvailableGames();
+      }
+    } catch (error: unknown) {
+      if (!finish()) return;
+      setJoinError({ message: extractErrorMessage(error, 'Failed to leave game') });
+      void fetchAvailableGames();
     }
   };
 
@@ -1379,6 +1409,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       onSpectate={handleSpectate}
                       onReturn={(id) => navigate('/game/' + id)}
                       onCancel={handleCancelGame}
+                      leaving={leavingRooms.has(game.id)}
                       currentUserId={currentUserId}
                     />
                   ))}

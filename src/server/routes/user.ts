@@ -17,7 +17,12 @@ import {
 } from '../middleware/rateLimiter';
 import { httpLogger } from '../utils/logger';
 import { p2002Target } from '../utils/prismaErrors';
-import { DELETED_USER_PREFIX, getDisplayUsername, withDisplayNames } from '../utils/deletedUsers';
+import {
+  deletedAccountData,
+  getDisplayUsername,
+  rememberDeletedUser,
+  withDisplayNames,
+} from '../utils/deletedUsers';
 import {
   UpdateProfileSchema,
   GameListingQuerySchema,
@@ -34,6 +39,7 @@ import { RatingService } from '../services/RatingService';
 import { config } from '../config';
 import { routeParam } from '../utils/routeParam';
 import type { WebSocketServer } from '../websocket/server';
+import { toGameReply } from './game/gameReply';
 
 export {
   DELETED_USER_DISPLAY_NAME,
@@ -625,7 +631,7 @@ router.get(
       throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
     }
 
-    const games = gamesResult.data.map(withDisplayNames);
+    const games = gamesResult.data.map(toGameReply);
 
     const totalResult = await withQueryTimeoutStrict(prisma.game.count({ where: whereClause }));
 
@@ -765,23 +771,6 @@ router.get(
     });
   })
 );
-
-function anonymizedEmail(user: { id: string; email: string }): string {
-  return `deleted+${user.id}@example.invalid`;
-}
-
-/**
- * Anonymised username for a deleted account: `DeletedPlayer_` + the last eight
- * characters of the user id.
- *
- * The tail is used, not the head, because ids are Prisma cuid values whose first
- * characters are a millisecond timestamp: accounts created within a few tens of
- * milliseconds share their first eight characters, and `User.username` is unique.
- * The tail is the random block, which differs between accounts.
- */
-function anonymizedUsername(user: { id: string; username: string }): string {
-  return `${DELETED_USER_PREFIX}${user.id.slice(-8)}`;
-}
 
 /**
  * Format a player object for display, handling deleted users.
@@ -1137,6 +1126,7 @@ router.get(
  *       If the recent games query times out or fails, recentGamesAvailable is false
  *       and recentGames is empty. Otherwise recentGamesAvailable is true.
  *       A game whose outcome cannot be determined has outcomeAvailable set to false.
+ *       A game abandoned without a winner has resultReason set to abandonment.
  *     tags: [Users]
  *     security:
  *       - bearerAuth: []
@@ -1210,7 +1200,10 @@ router.get(
           id: true,
           boardType: true,
           winnerId: true,
+          // Only the winner and the way a game ended leave this handler.
           gameState: true,
+          finalState: true,
+          outcome: true,
           endedAt: true,
           maxPlayers: true,
           player1: { select: { id: true, username: true } },
@@ -1262,12 +1255,14 @@ router.get(
         },
         recentGamesAvailable: recentGamesResult.success,
         recentGames: recentGamesResult.success
-          ? recentGamesResult.data.map(({ gameState, ...publicFields }) => {
+          ? recentGamesResult.data.map(({ gameState, finalState, outcome, ...publicFields }) => {
               // An unreadable snapshot cannot erase the rest of a public profile.
               // The winning account, if recorded, is independent of the final seat.
               try {
                 const metadata = replayMetadata({
                   gameState,
+                  finalState,
+                  outcome,
                   status: 'completed',
                   maxPlayers: publicFields.maxPlayers,
                 });
@@ -1275,6 +1270,9 @@ router.get(
                   const { winner, reason } = metadata.result;
                   if (winner != null) return { ...publicFields, winnerSeat: winner };
                   if (reason === 'draw' || reason === 'game_completed') return publicFields;
+                  // Nobody won, but it was not a draw either.
+                  if (reason === 'abandonment' && !publicFields.winnerId)
+                    return { ...publicFields, resultReason: reason };
                 }
               } catch {
                 httpLogger.warn(req, 'Public game result unavailable', { gameId: publicFields.id });
@@ -1373,24 +1371,15 @@ router.delete(
       // moves contain no PII (just game positions and actions).
       await tx.user.update({
         where: { id: userId },
-        data: {
-          isActive: false,
-          deletedAt: new Date(),
-          tokenVersion: {
-            increment: 1,
-          },
-          verificationToken: null,
-          verificationTokenExpires: null,
-          passwordResetToken: null,
-          passwordResetExpires: null,
-          email: anonymizedEmail(user),
-          username: anonymizedUsername(user),
-        },
+        data: { ...deletedAccountData(userId), deletedAt: new Date() },
       });
 
       // Best-effort cleanup of any persisted refresh tokens for this user.
       await tx.refreshToken.deleteMany({ where: { userId } });
     });
+
+    // Before the sockets close, because that sends the player's name to the opponents.
+    rememberDeletedUser(userId);
 
     // Terminate any active WebSocket connections for the deleted user.
     // This is done outside the transaction to ensure the DB changes are committed

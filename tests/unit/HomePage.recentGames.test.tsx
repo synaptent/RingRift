@@ -57,6 +57,16 @@ describe('HomePage recent games and welcome banner', () => {
     localStorage.clear();
   });
 
+  it('keeps a game link when its result is unavailable without showing a draw', async () => {
+    getUserGames.mockResolvedValue(
+      reply([{ ...makeGame('unknown'), winnerId: null, outcomeAvailable: false }])
+    );
+    renderPage();
+    const link = (await screen.findByText('10 moves')).closest('a');
+    expect(link).toHaveAttribute('href', '/game/unknown');
+    expect(link).toHaveTextContent('Unavailable');
+  });
+
   describe('welcome storage', () => {
     const key = 'ringrift:welcome-dismissed';
     beforeEach(() => {

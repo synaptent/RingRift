@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Cluster-wide cleanup of orphan games (games without move data).
 
-This script removes games that have metadata but no corresponding move data
-across all cluster nodes, S3 buckets, and the OWC external drive.
+For local and downloaded SQLite files, only completed games claiming moves
+without any recorded play are candidates. Short games with moves are kept.
+Files are not compacted. Every removed record is saved beside its database first.
+
+Games can be removed only on the computer that holds the database. The cluster,
+S3 and the OWC drive can only be previewed: a node may still have an older script
+that saves nothing, and a cleaned copy could overwrite games saved meanwhile.
 
 January 2026: Created as part of data integrity enforcement initiative.
 
@@ -10,17 +15,11 @@ Usage:
     # Preview what would be cleaned (recommended first step)
     python scripts/cluster_cleanup_orphan_games.py --dry-run
 
-    # Execute cleanup on all locations
-    python scripts/cluster_cleanup_orphan_games.py --execute
+    # Preview one location (local, cluster, s3 or owc)
+    python scripts/cluster_cleanup_orphan_games.py --location s3
 
-    # Clean specific locations only
+    # Clean the databases on this computer
     python scripts/cluster_cleanup_orphan_games.py --execute --location local
-    python scripts/cluster_cleanup_orphan_games.py --execute --location cluster
-    python scripts/cluster_cleanup_orphan_games.py --execute --location s3
-    python scripts/cluster_cleanup_orphan_games.py --execute --location owc
-
-    # Verbose output
-    python scripts/cluster_cleanup_orphan_games.py --execute --verbose
 
 Locations:
     - local: Local databases in data/games/
@@ -39,18 +38,19 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import os
+import posixpath
+import shlex
 import sqlite3
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from scripts.cleanup_games_without_moves import cleanup_orphan_games
 
 logging.basicConfig(
     level=logging.INFO,
@@ -58,9 +58,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger("cluster_cleanup")
 
-
-# Minimum moves required for a game to be useful
-MIN_MOVES_REQUIRED = 5
 
 # S3 bucket and prefix for game databases
 S3_BUCKET = "ringrift-training-data"
@@ -167,155 +164,67 @@ def find_local_databases(base_dir: Path) -> list[Path]:
     return list(set(databases))
 
 
+def _inspect(db_path: Path, dry_run: bool) -> tuple[int, int]:
+    """Return candidates and the pre-cleanup total from the same transaction."""
+    result = cleanup_orphan_games(db_path, dry_run=dry_run)
+    if result.error is not None or result.total_games is None:
+        raise sqlite3.DatabaseError(f"{db_path}: {result.error or 'missing game count'}")
+    return len(result.orphan_games), result.total_games
+
+
+def _count_copy(stats: CleanupStats, name: str, copy: Path) -> None:
+    """Preview a downloaded copy."""
+    candidates, total = _inspect(copy, dry_run=True)
+    if candidates:
+        logger.info(f"  {name}: {candidates}/{total} orphans")
+    stats.orphans_found += candidates
+    stats.games_preserved += total - candidates
+    stats.databases_processed += 1
+
+
 def count_orphan_games(db_path: Path) -> tuple[int, int]:
-    """Count orphan games and total games in a database.
-
-    Returns:
-        Tuple of (orphan_count, total_games)
-    """
-    try:
-        conn = sqlite3.connect(str(db_path))
-
-        # Check if tables exist
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
-        )
-        if not cursor.fetchone():
-            conn.close()
-            return 0, 0
-
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
-        )
-        has_moves = cursor.fetchone() is not None
-
-        # Count total games
-        total = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-
-        if not has_moves:
-            # All games are orphans if no moves table
-            conn.close()
-            return total, total
-
-        # Count orphan games (games with fewer than MIN_MOVES_REQUIRED moves)
-        orphan_count = conn.execute(f"""
-            SELECT COUNT(*) FROM games g
-            LEFT JOIN (
-                SELECT game_id, COUNT(*) as move_count
-                FROM game_moves
-                GROUP BY game_id
-            ) m ON g.game_id = m.game_id
-            WHERE m.move_count IS NULL OR m.move_count < {MIN_MOVES_REQUIRED}
-        """).fetchone()[0]
-
-        conn.close()
-        return orphan_count, total
-
-    except sqlite3.Error as e:
-        logger.debug(f"Error counting orphans in {db_path}: {e}")
-        return 0, 0
+    """Count candidates and all games without opening the database for writes."""
+    return _inspect(db_path, dry_run=True)
 
 
 def cleanup_database(db_path: Path, dry_run: bool = True) -> tuple[int, int]:
-    """Clean up orphan games from a database.
-
-    Args:
-        db_path: Path to the database
-        dry_run: If True, don't actually delete
-
-    Returns:
-        Tuple of (orphans_removed, games_remaining)
-    """
-    try:
-        conn = sqlite3.connect(str(db_path))
-
-        # Check if tables exist
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
-        )
-        if not cursor.fetchone():
-            conn.close()
-            return 0, 0
-
-        # Find orphan game IDs
-        cursor = conn.execute(f"""
-            SELECT g.game_id FROM games g
-            LEFT JOIN (
-                SELECT game_id, COUNT(*) as move_count
-                FROM game_moves
-                GROUP BY game_id
-            ) m ON g.game_id = m.game_id
-            WHERE m.move_count IS NULL OR m.move_count < {MIN_MOVES_REQUIRED}
-        """)
-        orphan_ids = [row[0] for row in cursor.fetchall()]
-
-        if not orphan_ids:
-            games_remaining = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-            conn.close()
-            return 0, games_remaining
-
-        if not dry_run:
-            # Delete in batches to avoid SQL variable limit
-            batch_size = 500
-            for i in range(0, len(orphan_ids), batch_size):
-                batch = orphan_ids[i:i + batch_size]
-                placeholders = ",".join("?" * len(batch))
-
-                # Delete from all related tables first
-                for table in ["game_moves", "game_initial_state", "game_state_snapshots",
-                              "game_players", "game_choices", "game_history_entries"]:
-                    try:
-                        conn.execute(f"DELETE FROM {table} WHERE game_id IN ({placeholders})", batch)
-                    except sqlite3.Error:
-                        pass  # Table might not exist
-
-                # Delete from games table
-                conn.execute(f"DELETE FROM games WHERE game_id IN ({placeholders})", batch)
-
-            conn.commit()
-
-            # VACUUM to reclaim space
-            try:
-                conn.execute("VACUUM")
-            except sqlite3.Error:
-                pass  # VACUUM might fail in some cases
-
-        games_remaining = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-        conn.close()
-
-        return len(orphan_ids), games_remaining
-
-    except sqlite3.Error as e:
-        logger.error(f"Error cleaning {db_path}: {e}")
-        return 0, 0
+    """Return actual deletions and games that would survive cleanup."""
+    candidates, total = _inspect(db_path, dry_run)
+    return (0 if dry_run else candidates), total - candidates
 
 
 def cleanup_local(base_dir: Path, dry_run: bool = True) -> CleanupStats:
     """Clean up orphan games from local databases."""
     stats = CleanupStats(location="local", dry_run=dry_run)
-
     databases = find_local_databases(base_dir)
     logger.info(f"Found {len(databases)} local databases")
 
     for db_path in databases:
-        orphan_count, total = count_orphan_games(db_path)
-        if orphan_count > 0:
-            logger.info(f"  {db_path.name}: {orphan_count}/{total} orphans")
-            removed, remaining = cleanup_database(db_path, dry_run)
-            stats.orphans_found += orphan_count
-            stats.orphans_removed += removed
-            stats.games_preserved += remaining
-            stats.databases_processed += 1
-        else:
-            stats.databases_processed += 1
-            stats.games_preserved += total
+        try:
+            candidates, total = _inspect(db_path, dry_run)
+        except sqlite3.DatabaseError as exc:
+            stats.errors.append(str(exc))
+            continue
+
+        if candidates:
+            logger.info(f"  {db_path.name}: {candidates}/{total} orphans")
+        stats.orphans_found += candidates
+        if not dry_run:
+            stats.orphans_removed += candidates
+        stats.games_preserved += total - candidates
+        stats.databases_processed += 1
 
     return stats
 
 
-async def cleanup_cluster_node(node: dict, dry_run: bool = True) -> CleanupStats:
-    """Clean up orphan games on a cluster node via SSH."""
-    stats = CleanupStats(location=node["id"], dry_run=dry_run)
+def _preview_only(dry_run: bool) -> None:
+    if not dry_run:
+        raise ValueError("Games can be removed only on the computer that holds the database")
+
+
+async def cleanup_cluster_node(node: dict) -> CleanupStats:
+    """Run a node's own preview via SSH. Its installed script may be an older one."""
+    stats = CleanupStats(location=node["id"])
 
     ssh_host = node["ssh_host"]
     ssh_port = node["ssh_port"]
@@ -326,9 +235,7 @@ async def cleanup_cluster_node(node: dict, dry_run: bool = True) -> CleanupStats
     ssh_cmd = ["ssh", "-p", str(ssh_port), "-o", "ConnectTimeout=10",
                "-o", "StrictHostKeyChecking=no", f"{ssh_user}@{ssh_host}"]
 
-    # Run the cleanup script on the remote node
-    mode = "--dry-run" if dry_run else "--execute"
-    remote_cmd = f"cd {remote_path} && python scripts/cleanup_games_without_moves.py {mode}"
+    remote_cmd = f"cd {remote_path} && python scripts/cleanup_games_without_moves.py --dry-run"
 
     try:
         result = await asyncio.to_thread(
@@ -340,23 +247,8 @@ async def cleanup_cluster_node(node: dict, dry_run: bool = True) -> CleanupStats
         )
 
         if result.returncode == 0:
-            # Parse output for stats
-            output = result.stdout
-            logger.info(f"  {node['id']}: cleanup completed")
+            logger.info(f"  {node['id']}: preview completed")
             stats.databases_processed = 1
-
-            # Try to extract numbers from output
-            for line in output.split("\n"):
-                if "orphan" in line.lower() and "removed" in line.lower():
-                    try:
-                        # Try to extract number before "removed"
-                        parts = line.split()
-                        for i, part in enumerate(parts):
-                            if part.isdigit():
-                                stats.orphans_removed += int(part)
-                                break
-                    except (ValueError, IndexError):
-                        pass
         else:
             stats.errors.append(f"SSH failed: {result.stderr[:100]}")
             logger.warning(f"  {node['id']}: SSH failed - {result.stderr[:50]}")
@@ -372,8 +264,9 @@ async def cleanup_cluster_node(node: dict, dry_run: bool = True) -> CleanupStats
 
 
 async def cleanup_cluster(dry_run: bool = True) -> CleanupStats:
-    """Clean up orphan games on all cluster nodes."""
-    total_stats = CleanupStats(location="cluster", dry_run=dry_run)
+    """Preview orphan games on all cluster nodes."""
+    _preview_only(dry_run)
+    total_stats = CleanupStats(location="cluster")
 
     nodes = get_cluster_nodes()
     logger.info(f"Found {len(nodes)} cluster nodes")
@@ -382,14 +275,12 @@ async def cleanup_cluster(dry_run: bool = True) -> CleanupStats:
         total_stats.errors.append("No cluster nodes found")
         return total_stats
 
-    # Run cleanup on all nodes concurrently
-    tasks = [cleanup_cluster_node(node, dry_run) for node in nodes]
+    tasks = [cleanup_cluster_node(node) for node in nodes]
     results = await asyncio.gather(*tasks)
 
     for result in results:
         total_stats.databases_processed += result.databases_processed
         total_stats.orphans_found += result.orphans_found
-        total_stats.orphans_removed += result.orphans_removed
         total_stats.games_preserved += result.games_preserved
         total_stats.errors.extend(result.errors)
 
@@ -397,57 +288,34 @@ async def cleanup_cluster(dry_run: bool = True) -> CleanupStats:
 
 
 def cleanup_s3(dry_run: bool = True) -> CleanupStats:
-    """Clean up orphan games from S3 databases."""
-    stats = CleanupStats(location="s3", dry_run=dry_run)
+    """Count orphan games in copies of the S3 databases. Never changes the bucket."""
+    _preview_only(dry_run)
+    stats = CleanupStats(location="s3")
 
     try:
         import boto3
         s3 = boto3.client("s3")
-
-        # List database files in S3
         response = s3.list_objects_v2(Bucket=S3_BUCKET, Prefix=S3_PREFIX)
-        db_keys = [
-            obj["Key"] for obj in response.get("Contents", [])
-            if obj["Key"].endswith(".db")
-        ]
+        db_objects = [obj for obj in response.get("Contents", []) if obj["Key"].endswith(".db")]
+        logger.info(f"Found {len(db_objects)} databases in S3")
 
-        logger.info(f"Found {len(db_keys)} databases in S3")
-
-        for key in db_keys:
+        for obj in db_objects:
+            key = obj["Key"]
             try:
-                # Download to temp file
-                with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-                    temp_path = Path(f.name)
-
-                s3.download_file(S3_BUCKET, key, str(temp_path))
-
-                # Clean up
-                orphan_count, total = count_orphan_games(temp_path)
-                if orphan_count > 0:
-                    logger.info(f"  s3://{S3_BUCKET}/{key}: {orphan_count}/{total} orphans")
-                    removed, remaining = cleanup_database(temp_path, dry_run)
-                    stats.orphans_found += orphan_count
-                    stats.orphans_removed += removed
-                    stats.games_preserved += remaining
-
-                    if not dry_run and removed > 0:
-                        # Re-upload cleaned database
-                        s3.upload_file(str(temp_path), S3_BUCKET, key)
-                        logger.info(f"    Uploaded cleaned {key}")
-
-                stats.databases_processed += 1
-
-                # Clean up temp file
-                temp_path.unlink()
-
-            except Exception as e:
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    temp_path = Path(temp_dir) / "copy.db"
+                    s3.download_file(S3_BUCKET, key, str(temp_path))
+                    if temp_path.stat().st_size != obj["Size"]:
+                        raise RuntimeError(f"download size mismatch: expected {obj['Size']}, got {temp_path.stat().st_size}")
+                    _count_copy(stats, f"s3://{S3_BUCKET}/{key}", temp_path)
+            except Exception as e:  # noqa: BLE001
                 stats.errors.append(f"{key}: {e}")
                 logger.warning(f"  Error processing {key}: {e}")
 
     except ImportError:
         stats.errors.append("boto3 not installed - skipping S3")
         logger.warning("boto3 not installed - skipping S3 cleanup")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         stats.errors.append(str(e))
         logger.error(f"S3 error: {e}")
 
@@ -455,95 +323,87 @@ def cleanup_s3(dry_run: bool = True) -> CleanupStats:
 
 
 def cleanup_owc(dry_run: bool = True) -> CleanupStats:
-    """Clean up orphan games from OWC drive on mac-studio."""
-    stats = CleanupStats(location="owc", dry_run=dry_run)
-
-    # Find databases on OWC via SSH
+    """Count orphan games in copies of the OWC databases. Never changes the drive."""
+    _preview_only(dry_run)
+    stats = CleanupStats(location="owc")
     ssh_cmd = ["ssh", "-o", "ConnectTimeout=10", f"armand@{OWC_HOST}"]
-    find_cmd = f"find {OWC_PATH} -name '*.db' -type f 2>/dev/null"
+    find_cmd = f"find {shlex.quote(OWC_PATH)} -name '*.db' -type f 2>/dev/null"
+    size_py = (
+        "import os,sys; p=sys.argv[1]; "
+        "print(*(os.path.getsize(p+s) if os.path.exists(p+s) else 0 for s in ('','-wal','-journal')))"
+    )
 
     try:
-        result = subprocess.run(
-            ssh_cmd + [find_cmd],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-
+        result = subprocess.run([*ssh_cmd, find_cmd], capture_output=True, text=True, timeout=60)
         if result.returncode != 0:
             stats.errors.append(f"SSH to {OWC_HOST} failed")
             logger.warning(f"Cannot reach OWC drive on {OWC_HOST}")
             return stats
 
-        db_paths = [p.strip() for p in result.stdout.strip().split("\n") if p.strip()]
+        db_paths = [p for p in result.stdout.splitlines() if p.strip()]
         logger.info(f"Found {len(db_paths)} databases on OWC")
 
         for remote_path in db_paths:
             try:
-                # Download to temp file
-                with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-                    temp_path = Path(f.name)
+                remote = shlex.quote(remote_path)
+                probe = subprocess.run(
+                    [*ssh_cmd, f"python3 -c {shlex.quote(size_py)} {remote}"], capture_output=True, text=True, timeout=30
+                )
+                if probe.returncode != 0:
+                    raise RuntimeError(f"cannot read the file size: {probe.stderr.strip() or probe.returncode}")
+                size, wal, journal = map(int, probe.stdout.split())
+                if wal or journal:
+                    raise RuntimeError("the newest games may still be in a -wal or -journal file")
 
-                scp_cmd = ["scp", f"armand@{OWC_HOST}:{remote_path}", str(temp_path)]
-                subprocess.run(scp_cmd, capture_output=True, timeout=120)
-
-                # Clean up
-                orphan_count, total = count_orphan_games(temp_path)
-                if orphan_count > 0:
-                    db_name = Path(remote_path).name
-                    logger.info(f"  owc:{db_name}: {orphan_count}/{total} orphans")
-                    removed, remaining = cleanup_database(temp_path, dry_run)
-                    stats.orphans_found += orphan_count
-                    stats.orphans_removed += removed
-                    stats.games_preserved += remaining
-
-                    if not dry_run and removed > 0:
-                        # Re-upload cleaned database
-                        upload_cmd = ["scp", str(temp_path), f"armand@{OWC_HOST}:{remote_path}"]
-                        subprocess.run(upload_cmd, capture_output=True, timeout=120)
-                        logger.info(f"    Uploaded cleaned {db_name}")
-
-                stats.databases_processed += 1
-
-                # Clean up temp file
-                temp_path.unlink()
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    temp_path = Path(temp_dir) / "copy.db"
+                    # Newer versions of scp take quotes in a remote name literally, older ones need them.
+                    with open(temp_path, "wb") as f:
+                        dl = subprocess.run([*ssh_cmd, f"cat {remote}"], stdout=f, stderr=subprocess.PIPE, timeout=120)
+                    if dl.returncode != 0:
+                        raise RuntimeError(f"download failed (rc={dl.returncode})")
+                    if temp_path.stat().st_size != size:
+                        raise RuntimeError(f"download size mismatch: expected {size}, got {temp_path.stat().st_size}")
+                    _count_copy(stats, f"owc:{posixpath.basename(remote_path)}", temp_path)
 
             except subprocess.TimeoutExpired:
                 stats.errors.append(f"{remote_path}: timeout")
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, sqlite3.DatabaseError, subprocess.SubprocessError) as e:
                 stats.errors.append(f"{remote_path}: {e}")
 
     except subprocess.TimeoutExpired:
         stats.errors.append("SSH timeout")
         logger.warning(f"SSH timeout to {OWC_HOST}")
-    except Exception as e:
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
         stats.errors.append(str(e))
         logger.error(f"OWC error: {e}")
 
     return stats
 
 
-async def main():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Cluster-wide cleanup of orphan games",
+        allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--dry-run",
         action="store_true",
         help="Preview what would be cleaned (default)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--execute",
         action="store_true",
-        help="Actually perform cleanup (required to modify data)",
+        help="Actually perform cleanup; needs --location local",
     )
     parser.add_argument(
         "--location",
         choices=["local", "cluster", "s3", "owc", "all"],
         default="all",
-        help="Location to clean (default: all)",
+        help="Location to preview or clean (default: all)",
     )
     parser.add_argument(
         "--verbose",
@@ -551,7 +411,17 @@ async def main():
         action="store_true",
         help="Verbose output",
     )
+    return parser
+
+
+async def main():
+    parser = build_parser()
     args = parser.parse_args()
+    if args.execute and args.location != "local":
+        parser.error(
+            "--execute works only with --location local. Other locations can only be previewed; "
+            "to clean a node, update its scripts and run them there."
+        )
 
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
@@ -607,6 +477,11 @@ async def main():
         print(f"  Games preserved: {stats.games_preserved}")
         if stats.errors:
             print(f"  Errors: {len(stats.errors)}")
+            # Identify local files that need review. Remote exceptions may
+            # contain service details or raw command output.
+            if stats.location == "local":
+                for error in stats.errors:
+                    print(f"    {error!r}")
 
         total_orphans_found += stats.orphans_found
         total_orphans_removed += stats.orphans_removed
@@ -623,9 +498,16 @@ async def main():
     print(f"  Games preserved: {total_preserved}")
     print(f"  Errors: {total_errors}")
 
+    if total_errors:
+        if dry_run:
+            print("Preview incomplete. Resolve the errors before cleanup.")
+        else:
+            print("Cleanup incomplete. Review the errors and any changes already made.")
+        sys.exit(1)
+
     if dry_run and total_orphans_found > 0:
         print("\n" + "=" * 60)
-        print("To actually perform cleanup, run with --execute flag")
+        print("To clean the databases on this computer, run with --execute --location local")
         print("=" * 60)
 
 

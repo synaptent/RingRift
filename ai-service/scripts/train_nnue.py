@@ -255,10 +255,11 @@ def report_training_metrics(
         ]
 
         # Try to post to orchestrator
+        url = f"http://{orchestrator_host}:{orchestrator_port}/metrics/record"
         for metric in metrics:
             try:
                 resp = requests.post(
-                    f"http://{orchestrator_host}:{orchestrator_port}/metrics/record", headers=cluster_auth_headers(),
+                    url, headers=cluster_auth_headers(url),
                     json=metric,
                     timeout=2,
                 )

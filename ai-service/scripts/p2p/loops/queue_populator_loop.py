@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from app.utils.disk_utils import is_enospc_error
 from scripts.p2p.loop_executors import LoopExecutors
 
 from .base import BackoffConfig, BaseLoop
@@ -104,56 +105,24 @@ class QueuePopulatorLoop(BaseLoop):
         # followers to take over during brief heartbeat gaps and add duplicate
         # items to their local (non-authoritative) work queues.
         self._leader_unreachable_threshold: float = 120.0  # seconds before follower takes over
+        self._disk_full_logged = False
 
     async def _on_start(self) -> None:
         """Initialize the QueuePopulator on loop start."""
         import asyncio
         await asyncio.sleep(INITIAL_DELAY)
         logger.info(f"[{self.name}] Starting with {INITIAL_DELAY}s initial delay")
-        self._disk_full_recovery_triggered = False
 
     async def _on_error(self, error: Exception) -> None:
-        """Detect disk-full errors and trigger automatic OWC cleanup.
-
-        Mar 18, 2026: OWC filling to 100% caused queue_populator to enter a
-        crash loop with 742+ consecutive "disk I/O error" errors, stalling the
-        pipeline for 7 days. This callback detects the pattern and triggers
-        the owc_lifecycle_manager to free space automatically.
-        """
-        error_msg = str(error).lower()
-        is_disk_error = "disk i/o error" in error_msg or "no space left" in error_msg
-
-        if is_disk_error and self._stats.consecutive_errors >= 3:
-            if not self._disk_full_recovery_triggered:
-                self._disk_full_recovery_triggered = True
-                logger.error(
-                    f"[{self.name}] DISK FULL DETECTED after "
-                    f"{self._stats.consecutive_errors} errors. "
-                    f"Triggering automatic OWC cleanup..."
-                )
-                try:
-                    import subprocess
-                    # Run lifecycle manager to free space (non-blocking).
-                    # DO NOT use --skip-s3-verify — that bypasses S3 backup
-                    # and can cause data loss. The lifecycle manager will
-                    # back up to S3 before deleting, or skip items it can't
-                    # back up. Safe items (journal files, .bak files) don't
-                    # need S3 backup and will be cleaned regardless.
-                    subprocess.Popen(
-                        ["python3", "scripts/owc_lifecycle_manager.py",
-                         "--target-free-gb", "500"],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    logger.info(
-                        f"[{self.name}] OWC lifecycle manager launched. "
-                        f"Queue populator will recover once disk space is freed."
-                    )
-                except Exception as e:
-                    logger.error(f"[{self.name}] Failed to launch OWC cleanup: {e}")
-        elif not is_disk_error:
-            # Reset flag when errors are not disk-related
-            self._disk_full_recovery_triggered = False
+        """Say once what to do when the disk is full. Nothing is deleted automatically."""
+        if self._stats.consecutive_errors == 1:  # The last run was fine
+            self._disk_full_logged = False
+        if is_enospc_error(error) and self._stats.consecutive_errors >= 3 and not self._disk_full_logged:
+            self._disk_full_logged = True
+            logger.error(
+                f"[{self.name}] The disk seems to be full. The queue continues once there is space. "
+                f"See what takes it with: python scripts/owc_lifecycle_manager.py --status"
+            )
 
     async def _run_once(self) -> None:
         """Execute one iteration of the queue population loop.
