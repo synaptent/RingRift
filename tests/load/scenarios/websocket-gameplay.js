@@ -848,6 +848,20 @@ export default function (data) {
             return;
           }
 
+          // Some moves end in a question to the player, such as which ring to
+          // remove. Without an answer the server waits 30 seconds.
+          if (eventName === 'player_choice_required' && payload) {
+            socket.send(
+              buildSocketIOEvent('player_choice_response', {
+                choiceId: payload.id,
+                playerNumber: payload.playerNumber,
+                choiceType: payload.type,
+                selectedOption: payload.options[0],
+              })
+            );
+            return;
+          }
+
           if (eventName === 'game_over') {
             handleGameOverMessage({ socket, payload });
             shouldRetireGame = true;
