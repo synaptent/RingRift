@@ -99,7 +99,7 @@ def test_an_endless_run_is_refused(run, capsys):
     assert "never be stored" in capsys.readouterr().err
 
 
-async def _job_queue(root: Path) -> list[str]:
+async def _job_queue(root: Path, board: str) -> list[str]:
     manager = JobManager(
         ringrift_path=str(root), node_id="node", peers={}, peers_lock=threading.Lock(),
         active_jobs={}, jobs_lock=threading.Lock(),
@@ -112,12 +112,12 @@ async def _job_queue(root: Path) -> list[str]:
         patch("asyncio.create_subprocess_exec", AsyncMock(return_value=process)) as start,
     ):
         assert await manager.run_gpu_selfplay_job(
-            job_id="job", board_type="hex8", num_players=3, num_games=5, engine_mode="heuristic-only"
+            job_id="job", board_type=board, num_players=3, num_games=5, engine_mode="heuristic-only"
         )
     return list(start.call_args.args)
 
 
-async def _spawner(root: Path) -> list[str]:
+async def _spawner(root: Path, board: str) -> list[str]:
     p2p = MagicMock(node_id="node", ringrift_path=str(root), job_coordination_manager=None)
     spawner = ProcessSpawnerOrchestrator(p2p)
     with (
@@ -125,37 +125,38 @@ async def _spawner(root: Path) -> list[str]:
         patch.object(spawner, "_spawn_and_track_job", return_value=(SimpleNamespace(), MagicMock())) as start,
         patch.object(spawner, "_watch_selfplay_start", AsyncMock()),
     ):
-        assert await spawner._start_gpu_selfplay_job("job", "gpu_selfplay", "hex8", 3, "0")
+        assert await spawner._start_gpu_selfplay_job("job", "gpu_selfplay", board, 3, "0")
     options = start.call_args.kwargs
     assert str(options["output_dir"]) in options["cmd"]
     return options["cmd"]
 
 
-async def _slurm(_root: Path) -> list[str]:
+async def _slurm(_root: Path, board: str) -> list[str]:
     backend = MagicMock(submit_job=AsyncMock(return_value=1))
     with patch.object(slurm_backend, "get_slurm_backend", return_value=backend):
-        await slurm_backend.submit_gpu_selfplay_job("hex8", 3, 5)
+        await slurm_backend.submit_gpu_selfplay_job(board, 3, 5)
     return shlex.split(backend.submit_job.call_args.args[0].command)
 
 
-async def _scheduler(root: Path) -> list[str]:
+async def _scheduler(root: Path, board: str) -> list[str]:
     scheduler = UnifiedScheduler(
         db_path=str(root / "jobs.db"), enable_slurm=False, enable_vast=False, enable_p2p=False
     )
-    job = UnifiedJob(name="job", job_type=JobType.GPU_SELFPLAY, config={"board_type": "hex8", "num_players": 3})
+    job = UnifiedJob(name="job", job_type=JobType.GPU_SELFPLAY, config={"board_type": board, "num_players": 3})
     return shlex.split(scheduler._build_command(job))
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("board", ["hex8", "hexagonal"])
 @pytest.mark.parametrize("starter", [_job_queue, _spawner, _slurm, _scheduler])
-async def test_every_starter_stores_the_games_where_the_export_looks(starter, tmp_path):
+async def test_every_starter_stores_the_games_where_the_export_looks(starter, board, tmp_path):
     selfplay_pauses.clear()
-    _python, started, *options = await starter(tmp_path)
+    _python, started, *options = await starter(tmp_path, board)
     assert Path(started).name == SCRIPT.name
     assert SCRIPT.with_name(Path(started).name).is_file()
 
     config, _simulator_only = create_argument_parser(include_gpu=True).parse_known_args(options)
-    assert (config.board, config.num_players) == ("hex8", 3)
+    assert (config.board, config.num_players) == (board, 3)
     database = tmp_path / config.output_dir / "games.db"  # An absolute folder stays as it is
     database.parent.mkdir(parents=True, exist_ok=True)
     with GameReplayDB(str(database)):
@@ -163,10 +164,10 @@ async def test_every_starter_stores_the_games_where_the_export_looks(starter, tm
     root = tmp_path / "ai-service" if tmp_path / "ai-service" in database.parents else tmp_path
     (found,) = GameDiscovery(root).find_all_databases()
     assert found.path == database
-    assert found.is_central or (found.board_type, found.num_players) == ("hex8", 3)
+    assert found.is_central or (found.board_type, found.num_players) == (board, 3)
 
 
 @pytest.mark.asyncio
 async def test_two_slurm_jobs_never_share_a_folder(tmp_path):
     with patch.object(slurm_backend.time, "time", return_value=1.0):
-        assert await _slurm(tmp_path) != await _slurm(tmp_path)
+        assert await _slurm(tmp_path, "hex8") != await _slurm(tmp_path, "hex8")
