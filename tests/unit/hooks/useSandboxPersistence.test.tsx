@@ -700,7 +700,9 @@ describe('useSandboxPersistence', () => {
           localOnly: true,
           skipServerSync: true,
           syncPolicy: 'local_only',
-        })
+        }),
+        undefined,
+        expect.any(AbortSignal)
       );
       expect(result.current.pendingLocalGames).toBe(0);
     });

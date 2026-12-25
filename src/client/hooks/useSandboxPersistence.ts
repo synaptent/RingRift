@@ -392,31 +392,46 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
       };
 
       const saveGuestGame = async () => {
-        try {
-          const result = await storeGameLocally(
-            initialState,
-            finalState,
-            finalState.moveHistory as unknown[],
-            {
-              ...metadata,
-              localOnly: true,
-              skipServerSync: true,
-              syncPolicy: 'local_only',
+        // A guest copy becomes readable by anyone using the browser. Stop a
+        // pending write on opt-out, without removing an already committed save.
+        while (!recordingDisabled.has(engine)) {
+          const controller = new AbortController();
+          recording.discard = () => controller.abort();
+          try {
+            const result = await storeGameLocally(
+              initialState,
+              finalState,
+              finalState.moveHistory as unknown[],
+              {
+                ...metadata,
+                localOnly: true,
+                skipServerSync: true,
+                syncPolicy: 'local_only',
+              },
+              undefined,
+              controller.signal
+            );
+            if (result.success) {
+              setRecordingStatus(recording, 'saved-local');
+              await showLocalSave(true);
+              return;
             }
-          );
-          if (result.success) {
-            setRecordingStatus(recording, 'saved-local');
-            await showLocalSave(true);
-          } else {
+            // Retry only if the player turned saving back on during rollback.
+            if (controller.signal.aborted) continue;
             setRecordingStatus(recording, 'error');
             notify('error', 'Failed to save game');
+            return;
+          } catch (localError) {
+            setRecordingStatus(recording, 'error');
+            if (!isCurrent()) return;
+            console.error('[useSandboxPersistence] Local storage also failed:', localError);
+            notify('error', 'Failed to save game (storage unavailable)');
+            return;
+          } finally {
+            delete recording.discard;
           }
-        } catch (localError) {
-          setRecordingStatus(recording, 'error');
-          if (!isCurrent()) return;
-          console.error('[useSandboxPersistence] Local storage also failed:', localError);
-          notify('error', 'Failed to save game (storage unavailable)');
         }
+        setRecordingStatus(recording, 'idle');
       };
 
       // A later retry must never promote a guest recording to a server upload.
