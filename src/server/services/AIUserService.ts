@@ -1,7 +1,8 @@
 import { getDatabaseClient } from '../database/connection';
 import { logger } from '../utils/logger';
+import { INTERNAL_EMAIL_DOMAIN } from '../../shared/validation/schemas';
 
-const AI_USER_EMAIL = 'ai@ringrift.internal';
+const AI_USER_EMAIL = `ai${INTERNAL_EMAIL_DOMAIN}`;
 const AI_USERNAME = 'RingRift AI';
 const AI_PASSWORD_PLACEHOLDER = 'AI_USER_NO_LOGIN';
 

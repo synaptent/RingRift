@@ -944,7 +944,8 @@ class SyncPushMixin(SyncMixinBase):
                 f"mkdir -p {folder} && {{ "
                 + remote_curl_command(
                     "-sS --fail --retry 2 --max-time 1800 "
-                    f"-o {staged} '{pull_url}'"
+                    f"-o {staged} '{pull_url}'",
+                    url=pull_url,
                 )
                 + "} && " + install_command(remote_dest, digest)
             )

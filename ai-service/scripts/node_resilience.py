@@ -85,6 +85,7 @@ DIVERSE_ENGINE_PROFILES = [
 # Add project root to path for scripts.lib imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.config.cluster_auth import cluster_auth_headers
 from scripts.lib.logging_config import setup_script_logging
 
 _log_file = (os.environ.get("RINGRIFT_NODE_RESILIENCE_LOG_FILE") or "").strip() or None
@@ -440,9 +441,7 @@ class NodeResilience:
         headers: dict[str, str] = {}
         if json_body:
             headers["Content-Type"] = "application/json"
-        token = _load_cluster_auth_token()
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        headers.update(cluster_auth_headers(self._local_orchestrator_url("/"), _load_cluster_auth_token()))
         return headers
 
     def _local_orchestrator_get_json(self, path: str, *, timeout: int = 5) -> dict[str, Any] | None:
@@ -551,10 +550,7 @@ class NodeResilience:
         if tailscale_ip:
             payload["tailscale_ip"] = tailscale_ip
         data = json.dumps(payload).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
         token = _load_cluster_auth_token()
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
 
         for base in self._coordinator_urls():
             try:
@@ -562,7 +558,7 @@ class NodeResilience:
                 request = urllib.request.Request(
                     url,
                     data=data,
-                    headers=headers,
+                    headers={"Content-Type": "application/json", **cluster_auth_headers(url, token)},
                     method="POST",
                 )
                 with urllib.request.urlopen(request, timeout=10) as response:

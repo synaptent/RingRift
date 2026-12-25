@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 import warnings
 
+import numpy as np
 import pytest
 import torch
 
@@ -18,6 +19,7 @@ import app.ai.nnue_search_ai as nsa
 from app.ai import turn_guard
 from app.ai.improved_mcts_ai import ImprovedMCTSAI, RingRiftNNAdapter
 from app.ai.mcts_tree import _move_key
+from app.ai.neural_net import get_policy_size_for_board
 from app.ai.nnue import RingRiftNNUE
 from app.ai.turn_budget import selection_deadline
 from app.mcts import MCTSConfig
@@ -61,14 +63,24 @@ def make(monkeypatch, state):
         if name == "hybrid cnn-gnn":
             from app.ai.hybrid_ai import HybridAI
 
-            return HybridAI(me, config)
+            ai = HybridAI(me, config)
+            scores = torch.linspace(3.0, 0.0, get_policy_size_for_board(BoardType.SQUARE8)).unsqueeze(0)
+            ai.model = lambda *_: (scores, torch.zeros((1, 2)))
+            monkeypatch.setattr(ai, "_encode_state", lambda _: (np.zeros((40, 9, 9)), np.zeros(20)))
+            return ai
         import app.ai.neural_net as nets
         from app.ai.hybrid_gpu import HybridNNAI
 
-        def no_network(*_, **__):
-            raise RuntimeError("no network in this test")
+        class EvenNetwork:
+            per_player_value_heads_trained = False
 
-        monkeypatch.setattr(nets, "NeuralNetAI", no_network)
+            def __init__(self, *_, **__):
+                pass
+
+            def evaluate_batch(self, states, value_head=None):
+                return [0.1 * i for i in range(len(states))], None
+
+        monkeypatch.setattr(nets, "NeuralNetAI", EvenNetwork)
         return HybridNNAI(me, config)
 
     return build

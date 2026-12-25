@@ -1,5 +1,6 @@
 import { RematchRequest as PrismaRematchRequest, RematchRequestStatus } from '@prisma/client';
 import { getDatabaseClient, type TransactionClient } from '../database/connection';
+import { getDisplayUsername } from '../routes/user';
 import { logger } from '../utils/logger';
 
 /**
@@ -431,7 +432,7 @@ export class RematchService {
       id: request.id,
       gameId: request.gameId,
       requesterId: request.requesterId,
-      requesterUsername: request.requester?.username || 'Deleted Player',
+      requesterUsername: getDisplayUsername(request.requester?.username),
       status: request.status,
       expiresAt: request.expiresAt,
       createdAt: request.createdAt,

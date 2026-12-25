@@ -45,6 +45,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import time
 import warnings
 from dataclasses import dataclass
 from datetime import datetime
@@ -5893,11 +5894,17 @@ class NeuralNetAI(BaseAI):
 
         return history_mode(self.config, state.board_type, len(state.players))
 
-    def begin_search(self, state: GameState) -> None:
-        """Note the position a search starts from (app/ai/position_history.py)."""
-        if self._history_mode(state) == "real":
-            self._ensure_model_initialized(state.board.type, num_players=infer_num_players(state))
-            self._history().begin(state)
+    def begin_search(self, state: GameState) -> float:
+        """Note the position a search starts from (app/ai/position_history.py).
+
+        Returns the seconds this took, without loading the network.
+        """
+        if self._history_mode(state) != "real":
+            return 0.0
+        self._ensure_model_initialized(state.board.type, num_players=infer_num_players(state))
+        started = time.perf_counter()
+        self._history().begin(state)
+        return time.perf_counter() - started
 
     def _history(self) -> Any:
         if self._position_history is None:

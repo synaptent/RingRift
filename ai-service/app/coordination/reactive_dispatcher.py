@@ -374,7 +374,7 @@ class ReactiveDispatcher(HandlerBase):
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url, headers=cluster_auth_headers(),
+                    url, headers=cluster_auth_headers(url),
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=self._dispatcher_config.dispatch_timeout_seconds),
                 ) as response:

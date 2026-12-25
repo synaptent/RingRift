@@ -5,6 +5,7 @@ import {
   runWithContext,
   getRequestContext,
 } from '../utils/logger';
+import { redactInvitePath } from '../utils/redactInvite';
 
 /**
  * Lightweight per-request context middleware.
@@ -69,7 +70,7 @@ export const requestContext = (req: RequestWithId, res: Response, next: NextFunc
   const context: LoggerRequestContext = {
     requestId,
     method: req.method,
-    path: req.path,
+    path: redactInvitePath(req.path ?? ''),
     startTime: Date.now(),
     // userId will be populated by auth middleware after authentication
   };

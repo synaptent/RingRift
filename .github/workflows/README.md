@@ -306,7 +306,8 @@ needs, so none waits for another.
   spec files are included automatically. The latency machine needs no AI service
   and no extra fonts, so it skips both installs. Its limits are in
   `tests/e2e/helpers/moveLatency.ts`: one slow move in 36 passes, a delay on
-  every move does not.
+  every move does not. If the first 36 moves break a limit, 36 more are measured
+  and decide; the first result then shows as a warning on the run.
 - `python-unit` runs the `ai-service` tests that no other job covers, split across
   five machines by `scripts/run-python-unit-tests.sh`. The script finds the files,
   so new ones are included automatically, and runs each in its own process with an

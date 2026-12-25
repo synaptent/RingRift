@@ -48,6 +48,7 @@ from app.ai.factory import (
     create_tournament_ai,
     create_mcts,
 )
+from app.errors import NetworkRequiredError
 from app.models.core import AIConfig, AIType
 
 
@@ -437,14 +438,11 @@ class TestAIFactoryCreate:
         AIFactory.create(AIType.RANDOM, player_number=1, config=config)
         assert AIType.RANDOM in AIFactory._class_cache
 
-    def test_neural_demo_fallback_without_env(self):
-        """NEURAL_DEMO falls back to HEURISTIC without env var."""
+    def test_neural_demo_refuses_without_env(self):
+        """NEURAL_DEMO refuses without env var; no other player stands in."""
         config = AIConfig(difficulty=5, think_time=1000)
-        with patch.dict(os.environ, {}, clear=True):
-            ai = AIFactory.create(AIType.NEURAL_DEMO, player_number=1, config=config)
-            # Should fall back to HeuristicAI
-            from app.ai.heuristic_ai import HeuristicAI
-            assert isinstance(ai, HeuristicAI)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(NetworkRequiredError, match="neural_demo"):
+            AIFactory.create(AIType.NEURAL_DEMO, player_number=1, config=config)
 
     def test_unsupported_ai_type_raises(self):
         """Unsupported AI type raises ValueError."""

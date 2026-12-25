@@ -225,16 +225,9 @@ class TestRulesetDriftWinnerGuard:
         assert res.error is not None
         assert "winner_mismatch" in res.error
 
-    @pytest.mark.parametrize("drifted_winner", [None, "other_seat", "out_of_range"])
-    def test_single_threaded_export_labels_undecided_replays_and_skips_bad_winners(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-        drifted_winner: str | None,
+    def test_single_threaded_export_leaves_out_undecided_games_and_wrong_winners(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """The sequential exporter uses the stored winner of a 2p game, unless it is wrong."""
-
         def no_manifest():
             raise RuntimeError("tests must not touch the real cluster manifest")
 
@@ -245,34 +238,18 @@ class TestRulesetDriftWinnerGuard:
         out_npz = tmp_path / "experimental_drift_hex8_2p.npz"
         db = GameReplayDB(str(db_path))
 
-        # Two cut-off games: the replay stays active, so only the DB knows the winner.
-        for game_id, seed, winner in (("p1_win", 101, 1), ("p2_win", 202, 2)):
+        # Only the first game is played to its end and has the right winner
+        for game_id, seed, max_moves, wrong in (
+            ("good", 5, 2000, False), ("cut_off", 101, 10, False), ("drifted", 42, 2000, True)
+        ):
             initial, moves, final = _play_real_bounded_game(
-                BoardType.HEX8, num_players=2, seed=seed, max_moves=10
+                BoardType.HEX8, num_players=2, seed=seed, max_moves=max_moves
             )
-            assert final.winner is None
+            winner = final.winner or 1
             _store_synthetic_decided_game(
-                db, game_id, BoardType.HEX8, 2, initial, moves, final, winner=winner
+                db, game_id, BoardType.HEX8, 2, initial, moves, final,
+                winner=winner % 2 + 1 if wrong else winner,
             )
-
-        if drifted_winner == "other_seat":
-            initial, moves, final = _play_real_bounded_game(
-                BoardType.HEX8, num_players=2, seed=5, max_moves=2000
-            )
-            assert final.winner is not None
-            wrong = final.winner % 2 + 1
-            _store_synthetic_decided_game(
-                db, "drifted", BoardType.HEX8, 2, initial, moves, final, winner=wrong
-            )
-        elif drifted_winner == "out_of_range":
-            initial, moves, final = _play_real_bounded_game(
-                BoardType.HEX8, num_players=2, seed=303, max_moves=10
-            )
-            _store_synthetic_decided_game(
-                db, "bad_seat", BoardType.HEX8, 2, initial, moves, final, winner=2
-            )
-            with sqlite3.connect(str(db_path)) as conn:
-                conn.execute("UPDATE games SET winner = 7 WHERE game_id = 'bad_seat'")
 
         assert (
             export_main(
@@ -291,15 +268,9 @@ class TestRulesetDriftWinnerGuard:
             )
             == 0
         )
-        assert ("Winner mismatch: 1 games" in capsys.readouterr().out) == (
-            drifted_winner == "other_seat"
-        )
-
+        assert "left out 2 of 3 games" in capsys.readouterr().out
         with safe_load_npz(out_npz) as data:
-            values_mp = data["values_mp"][:, :4]
-        # Only the two good games are exported, 10 positions each.
-        assert np.bincount(np.argmax(values_mp, axis=1) + 1, minlength=5).tolist() == [0, 10, 10, 0, 0]
-        assert np.allclose(np.max(values_mp, axis=1), 1.0)
+            assert set(data["game_ids"]) == {"good"}
 
 
 # =============================================================================

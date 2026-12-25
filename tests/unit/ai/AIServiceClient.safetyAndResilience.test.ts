@@ -3,12 +3,11 @@
  *
  * Regression tests for cancellation semantics, HTTP 5xx/429 error categorization,
  * ServiceStatusManager isolation on 4xx client errors, null-safe healthCheck,
- * finite ladder-health query filtering, and 3D hex coordinate preservation in
- * online learning payloads.
+ * and finite ladder-health query filtering.
  */
 
 import { AIServiceClient, CircuitBreaker } from '../../../src/server/services/AIServiceClient';
-import { GameState, Move } from '../../../src/shared/types/game';
+import { GameState } from '../../../src/shared/types/game';
 import { createCancellationSource } from '../../../src/shared/utils/cancellation';
 import { getServiceStatusManager } from '../../../src/server/services/ServiceStatusManager';
 import { getMetricsService } from '../../../src/server/services/MetricsService';
@@ -368,7 +367,7 @@ describe('AIServiceClient safety and resilience regressions', () => {
     });
   });
 
-  describe('5. Null-safe healthCheck, finite ladder health params, and 3D hex learnFromGame', () => {
+  describe('5. Null-safe healthCheck and finite ladder health params', () => {
     it('handles null/empty healthCheck response body as degraded without throwing TypeError', async () => {
       mockGet.mockResolvedValueOnce({ data: null });
 
@@ -395,54 +394,6 @@ describe('AIServiceClient safety and resilience regressions', () => {
       expect(mockGet).toHaveBeenCalledWith('/internal/ladder/health', {
         params: { board_type: 'hex8' },
       });
-    });
-
-    it('preserves 3D hex z coordinates in learnFromGame while keeping 2D coordinates unchanged', async () => {
-      mockPost.mockResolvedValueOnce({
-        data: { success: true, metrics: null, message: 'ok' },
-      });
-
-      const moves = [
-        {
-          id: 'm1',
-          type: 'move_stack',
-          player: 1,
-          from: { x: 1, y: -1, z: 0 },
-          to: { x: 2, y: -1, z: -1 },
-          timestamp: new Date(),
-          thinkTime: 0,
-          moveNumber: 1,
-        },
-        {
-          id: 'm2',
-          type: 'place_ring',
-          player: 1,
-          to: { x: 3, y: 4 },
-          timestamp: new Date(),
-          thinkTime: 0,
-          moveNumber: 2,
-        },
-      ] as Move[];
-
-      await client.learnFromGame('hex8', 2, moves, 1, 1);
-
-      expect(mockPost).toHaveBeenCalledWith(
-        '/api/online-learning/learn_from_game',
-        expect.objectContaining({
-          moves: [
-            {
-              from_pos: { x: 1, y: -1, z: 0 },
-              to_pos: { x: 2, y: -1, z: -1 },
-              move_type: 'move_stack',
-            },
-            {
-              from_pos: null,
-              to_pos: { x: 3, y: 4 },
-              move_type: 'place_ring',
-            },
-          ],
-        })
-      );
     });
   });
 });

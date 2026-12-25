@@ -385,8 +385,8 @@ def get_local_memory_gb() -> tuple[int, int]:
 
         return total_gb, available_gb
 
-    except (subprocess.SubprocessError, ValueError, IndexError):
-        pass
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        pass  # Linux has no vm_stat
 
     try:
         # Linux: read /proc/meminfo
@@ -1309,8 +1309,8 @@ def main():
         type=str,
         choices=[
             "mixed",
-            "diverse",           # GPU-optimized diverse AI (all 11 types)
-            "diverse-cpu",       # CPU-optimized diverse AI
+            "diverse",           # Mix of eight players, Minimax on the GPU
+            "diverse-cpu",       # The same mix, Minimax on the CPU
             "descent-only",
             "heuristic-only",
             "minimax-only",

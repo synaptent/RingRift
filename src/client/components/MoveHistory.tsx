@@ -83,7 +83,6 @@ function getMoveTypeSymbol(move: Move): string {
     case 'choose_line_option':
       return '━'; // Line
     case 'choose_territory_option':
-    case 'eliminate_rings_from_stack':
       return '◼'; // Territory
     default:
       return '•';
@@ -154,8 +153,21 @@ function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
     case 'choose_line_option':
       return `${typeSymbol} Line`;
     case 'choose_territory_option':
-    case 'eliminate_rings_from_stack':
       return `${typeSymbol} Territory`;
+    case 'eliminate_rings_from_stack': {
+      // Line and territory payments both have their own recorded stack choice.
+      const stack = safeFormatPosition(move.to, options);
+      const payment = move.eliminatedRings?.length === 1 ? move.eliminatedRings[0] : undefined;
+      if (
+        !payment ||
+        payment.player !== move.player ||
+        !Number.isSafeInteger(payment.count) ||
+        payment.count < 1
+      ) {
+        return `${stack} · Remove rings`;
+      }
+      return `${stack} · Remove ${payment.count} ${payment.count === 1 ? 'ring' : 'rings'}`;
+    }
     default:
       try {
         return formatMove(move, options);
@@ -188,13 +200,17 @@ function MoveItem({
   notationOptions: explicitOptions,
 }: MoveItemProps) {
   // Merge explicit notation options with boardType fallback
-  const notationOptions: MoveNotationOptions = explicitOptions ?? { boardType };
+  const notationOptions: MoveNotationOptions = {
+    ...explicitOptions,
+    boardType: explicitOptions?.boardType ?? boardType,
+  };
   const action = positionlessMoveLabel(move.type);
   const notation = action
     ? `${getMoveTypeSymbol(move)} ${action}`
     : formatMoveCompact(move, notationOptions);
-  const description = action
-    ? `P${move.player}: ${action}`
+  const label = move.type === 'eliminate_rings_from_stack' ? notation : action;
+  const description = label
+    ? `P${move.player}: ${label}`
     : (() => {
         try {
           return formatMove(move, notationOptions);

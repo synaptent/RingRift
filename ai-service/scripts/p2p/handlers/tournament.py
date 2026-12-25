@@ -105,7 +105,7 @@ class TournamentHandlersMixin(BaseP2PHandler):
                         try:
                             async with aiohttp.ClientSession() as session:
                                 async with session.post(
-                                    f"{leader_url.rstrip('/')}/tournament/start", headers=cluster_auth_headers(),
+                                    f"{leader_url.rstrip('/')}/tournament/start", headers=cluster_auth_headers(leader_url),
                                     json=data,
                                     timeout=aiohttp.ClientTimeout(total=30)
                                 ) as resp:

@@ -1,5 +1,9 @@
 import { Router, Request, Response } from 'express';
-import { HealthCheckService, isServiceReady } from '../services/HealthCheckService';
+import {
+  HealthCheckService,
+  isServiceReady,
+  toProbeResponse,
+} from '../services/HealthCheckService';
 import { httpLogger } from '../utils/logger';
 import { internalHealthRateLimiter, alertWebhookRateLimiter } from '../middleware/rateLimiter';
 import { config } from '../config';
@@ -46,7 +50,7 @@ if (config.healthChecks?.enabled) {
     try {
       const status = await HealthCheckService.getReadinessStatus();
       const httpStatus = isServiceReady(status) ? 200 : 503;
-      res.status(httpStatus).json(status);
+      res.status(httpStatus).json(toProbeResponse(status));
     } catch (error: unknown) {
       httpLogger.error(req, 'Readiness probe threw an unexpected error', {
         error: error instanceof Error ? error.message : String(error),

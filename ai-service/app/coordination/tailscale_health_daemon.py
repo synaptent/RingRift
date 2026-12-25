@@ -496,7 +496,7 @@ class TailscaleHealthDaemon(HandlerBase):
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    self._ts_config.p2p_status_endpoint, headers=cluster_auth_headers(),
+                    self._ts_config.p2p_status_endpoint, headers=cluster_auth_headers(self._ts_config.p2p_status_endpoint),
                     json=status_data,
                     timeout=aiohttp.ClientTimeout(total=5),
                 ) as resp:

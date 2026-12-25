@@ -10,6 +10,7 @@
 import type { GameState, Move, Position, RingStack } from '../../shared/types/game';
 import { positionToString, stringToPosition } from '../../shared/types/game';
 import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator';
+import { moveMatchKey } from '../../shared/engine/serviceMove';
 import type { MoveAnimationData } from '../components/BoardView';
 import { positionlessMoveLabel } from './moveTypeLabels';
 
@@ -619,10 +620,25 @@ function withPace(playback: Playback, { rate }: Pace): Playback {
   return { ...playback, scale };
 }
 
-const sameMove = (a: Move | undefined, b: Move | undefined) =>
-  a?.type === b?.type &&
-  a?.player === b?.player &&
-  (a?.to && positionToString(a.to)) === (b?.to && positionToString(b.to));
+// Reconnects can replace earlier actions while keeping the same last landing
+// or bookkeeping move. Only animate a continuation of the displayed history.
+function continuesHistory(previous: readonly Move[], next: readonly Move[]): boolean {
+  if (next === previous) return true;
+  if (next.length < previous.length) return false;
+  try {
+    for (let i = previous.length - 1; i >= 0; i--) {
+      const a = previous[i];
+      const b = next[i];
+      if (!a || !b) return false;
+      if (a === b) continue;
+      if (a.type !== b.type || moveMatchKey(a) !== moveMatchKey(b)) return false;
+    }
+    return true;
+  } catch {
+    // If an old action cannot be compared, show the current board immediately.
+    return false;
+  }
+}
 
 /** Take in a new state. Anything but the same game going forward starts over. */
 export function receive(
@@ -636,11 +652,7 @@ export function receive(
   const settled: Playback = { ...IDLE, latest: state, over };
   if (!state || !latest || state.id !== latest.id || (playback.over && !over)) return settled;
   const count = latest.moveHistory.length;
-  if (
-    playback.away ||
-    state.moveHistory.length < count ||
-    !sameMove(latest.moveHistory[count - 1], state.moveHistory[count - 1])
-  ) {
+  if (playback.away || !continuesHistory(latest.moveHistory, state.moveHistory)) {
     return settled;
   }
 

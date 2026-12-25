@@ -69,6 +69,10 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.config.nnue_cluster_training import (
+    NNUE_CLUSTER_TRAINING_BLOCKED,
+    report_nnue_training_blocked,
+)
 from scripts.p2p.p2p_mixin_base import P2PMixinBase
 
 if TYPE_CHECKING:
@@ -260,6 +264,11 @@ class TrainingPipelineMixin(P2PMixinBase):
             self.last_leader_seen = time.time()  # Update leader seen time
             return
 
+        # This fallback only starts small (NNUE) networks
+        if NNUE_CLUSTER_TRAINING_BLOCKED:
+            report_nnue_training_blocked(logger, "Leaderless training fallback")
+            return
+
         current_time = time.time()
         leaderless_duration = current_time - self.last_leader_seen
 
@@ -394,8 +403,12 @@ class TrainingPipelineMixin(P2PMixinBase):
 
         self.last_improvement_cycle_check = current_time
 
-        # Check which cycles are ready for training
-        training_ready = self.improvement_cycle_manager.check_training_needed()
+        # Check which cycles are ready for training (they train small NNUE networks)
+        if NNUE_CLUSTER_TRAINING_BLOCKED:
+            report_nnue_training_blocked(logger, "Improvement cycles")
+            training_ready = []
+        else:
+            training_ready = self.improvement_cycle_manager.check_training_needed()
 
         # Convert to job configs
         jobs_to_start = []
@@ -520,7 +533,7 @@ class TrainingPipelineMixin(P2PMixinBase):
                 last_err: str | None = None
                 for url in self._urls_for_peer(worker_node, "/training/nnue/start"):
                     try:
-                        async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                        async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                             if resp.status != 200:
                                 last_err = f"http_{resp.status}"
                                 continue
@@ -615,7 +628,7 @@ class TrainingPipelineMixin(P2PMixinBase):
                             http_timeout = ClientTimeout(total=30)
                             async with get_client_session(http_timeout) as session:
                                 url = self._url_for_peer(leader, "/training/update")
-                                resp = await session.post(url, json=payload, headers=self._auth_headers())
+                                resp = await session.post(url, json=payload, headers=self._auth_headers(url))
                                 if resp.status < 400:
                                     logger.info(f"Training completion reported to leader (attempt {attempt + 1})")
                                     break

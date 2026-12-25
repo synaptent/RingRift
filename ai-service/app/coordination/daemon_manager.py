@@ -498,11 +498,22 @@ class DaemonManager(DaemonManagerLifecycleMixin, SingletonMixin["DaemonManager"]
             True if lock was acquired, False if timeout expired.
         """
         timeout = _validate_positive_float(timeout, "timeout")
+        # Not asyncio.wait_for: before Python 3.12 it swallows a cancel that
+        # arrives just as the lock is acquired, and the health loop then runs on.
+        acquire = asyncio.ensure_future(self._lock.acquire())
         try:
-            return await asyncio.wait_for(self._lock.acquire(), timeout=timeout)
-        except asyncio.TimeoutError:
-            logger.warning(f"DaemonManager lock acquisition timed out after {timeout}s")
-            return False
+            await asyncio.wait({acquire}, timeout=timeout)
+        except asyncio.CancelledError:
+            if acquire.done() and not acquire.cancelled() and acquire.exception() is None:
+                self._lock.release()  # Got it, but nobody will use it
+            else:
+                acquire.cancel()
+            raise
+        if acquire.done():
+            return acquire.result()
+        acquire.cancel()
+        logger.warning(f"DaemonManager lock acquisition timed out after {timeout}s")
+        return False
 
     @contextlib.asynccontextmanager
     async def _with_lock_timeout(

@@ -49,11 +49,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Quarantine directory for corrupted files
+# Quarantine directory for corrupted files. This module never deletes files from it:
+# one that failed a check may still hold games that can be recovered.
 QUARANTINE_DIR = Path("data/quarantine")
-
-# Maximum age for quarantined files before cleanup (30 days)
-QUARANTINE_MAX_AGE_DAYS = 30
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _SAFE_REASON_RE = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -147,80 +145,50 @@ def _compute_checksum(path: Path, algorithm: str = "sha256") -> str:
         return ""
 
 
+def _unused_path(path: Path) -> Path:
+    """This path, or if it is taken, the first of path.1, path.2, ... that isn't."""
+    free, suffix = path, 1
+    while free.exists():
+        free = path.with_name(f"{path.name}.{suffix}")
+        suffix += 1
+    return free
+
+
 def _quarantine_file(path: Path | str, reason: str = "checksum_mismatch") -> Path | None:
     """Move a corrupted file to quarantine directory.
+
+    If that fails, it is renamed where it is. It is never deleted, as it may hold games.
 
     Args:
         path: Path to the corrupted file
         reason: Reason for quarantine (used in filename)
 
     Returns:
-        Path to quarantined file, or None if quarantine failed
+        New path of the file, or None if it could not even be renamed
     """
     path = Path(path)
     if not path.exists():
         return None
 
+    # Sanitize reason against path separators / traversal and avoid same-second collisions
+    safe_reason = _SAFE_REASON_RE.sub("_", str(reason)).strip("._") or "corrupted"
+    base_name = f"{path.name}.{safe_reason}.{int(time.time())}"
     try:
         QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
-
-        # Sanitize reason against path separators / traversal and avoid same-second collisions
-        safe_reason = _SAFE_REASON_RE.sub("_", str(reason)).strip("._") or "corrupted"
-        timestamp = int(time.time())
-        base_name = f"{path.name}.{safe_reason}.{timestamp}"
-        quarantine_path = QUARANTINE_DIR / base_name
-        suffix = 1
-        while quarantine_path.exists():
-            quarantine_path = QUARANTINE_DIR / f"{base_name}.{suffix}"
-            suffix += 1
-
+        quarantine_path = _unused_path(QUARANTINE_DIR / base_name)
         shutil.move(str(path), str(quarantine_path))
         logger.warning(f"Quarantined corrupted file: {path} -> {quarantine_path}")
 
         return quarantine_path
     except OSError as e:
         logger.error(f"Failed to quarantine {path}: {e}")
-        # If quarantine fails, delete the corrupted file
         try:
-            path.unlink()
-            logger.warning(f"Deleted corrupted file (quarantine failed): {path}")
-        except OSError as delete_err:
-            logger.debug(f"Could not delete corrupted file {path}: {delete_err}")
-        return None
-
-
-def cleanup_quarantine(max_age_days: int = QUARANTINE_MAX_AGE_DAYS) -> int:
-    """Remove old files from quarantine directory.
-
-    Args:
-        max_age_days: Maximum age of files to keep
-
-    Returns:
-        Number of files removed
-    """
-    if isinstance(max_age_days, bool) or max_age_days < 0:
-        raise ValueError(f"max_age_days must be >= 0, got {max_age_days}")
-
-    if not QUARANTINE_DIR.exists():
-        return 0
-
-    cutoff = time.time() - (max_age_days * 86400)
-    removed = 0
-
-    for path in QUARANTINE_DIR.iterdir():
-        try:
-            if path.is_file() and path.stat().st_mtime < cutoff:
-                path.unlink()
-                removed += 1
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            logger.warning(f"Failed to clean up quarantine file {path}: {e}")
-
-    if removed > 0:
-        logger.info(f"Cleaned up {removed} old files from quarantine")
-
-    return removed
+            renamed = path.rename(_unused_path(path.with_name(base_name)))
+            logger.warning(f"Renamed corrupted file (quarantine failed): {path} -> {renamed}")
+            return renamed
+        except OSError as rename_err:
+            logger.error(f"Corrupted file stays under its name: {path}: {rename_err}")
+            return None
 
 
 def _fetch_remote_checksum(

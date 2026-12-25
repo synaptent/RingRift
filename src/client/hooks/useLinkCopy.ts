@@ -14,7 +14,6 @@ export function useLinkCopy(path: string, { share, fallback }: CopyOptions = {})
   const [manualLink, setManualLink] = useState<string | null>(null);
   const latest = useRef(0);
   const timer = useRef<number | undefined>(undefined);
-  const slow = useRef(false);
 
   useEffect(
     () => () => {
@@ -42,8 +41,10 @@ export function useLinkCopy(path: string, { share, fallback }: CopyOptions = {})
       }
     }
 
+    let attemptSlow = false;
     timer.current = window.setTimeout(() => {
-      slow.current = true;
+      if (attempt !== latest.current) return;
+      attemptSlow = true;
       setManualLink(url);
     }, MANUAL_LINK_DELAY_MS);
     try {
@@ -53,14 +54,14 @@ export function useLinkCopy(path: string, { share, fallback }: CopyOptions = {})
       window.clearTimeout(timer.current);
       // Once the player may be copying manually, never change their selection
       // or launch a second clipboard operation on a late refusal.
-      if (slow.current || !fallback?.(url)) {
+      if (attemptSlow || !fallback?.(url)) {
         setManualLink(url);
         return;
       }
     }
     if (attempt !== latest.current) return;
     window.clearTimeout(timer.current);
-    if (!slow.current) setManualLink(null);
+    if (!attemptSlow) setManualLink(null);
     setCopied(true);
     timer.current = window.setTimeout(() => setCopied(false), 2000);
   }

@@ -32,12 +32,22 @@ export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTa
     colorVisionMode
   );
 
+  // R171 needs both the minimum and more than everyone else together.
+  // Count even players who left (R185), using the scores currently shown
+  // so an animation cannot reveal the next claim early.
+  const minimum = victoryProgress?.territory.threshold ?? 0;
+  const total = players.reduce((sum, player) => sum + player.territorySpaces, 0);
+
   const panel = (player: PlayerViewModel) => (
     <PlayerPanel
       key={player.playerNumber}
       player={player}
       ringGoal={victoryProgress?.ringElimination.threshold ?? 0}
-      territoryGoal={victoryProgress?.territory.threshold ?? 0}
+      territoryGoal={
+        players.length > 2 && minimum > 0 && !player.departure
+          ? Math.max(minimum, total - player.territorySpaces + 1)
+          : minimum
+      }
       compact={compact}
       aloneRounds={
         lpsTracking?.consecutiveExclusivePlayer === player.playerNumber

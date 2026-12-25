@@ -272,7 +272,8 @@ def test_merge_counts_it_as_an_error(damaged, tmp_path):
 
 def test_strict_export_refuses_it(damaged):
     args = {"db_paths": [str(damaged)], "board_type": BoardType.SQUARE8, "num_players": 2}
-    assert len(load_games_from_db(**args)) == 2
+    (game,) = load_games_from_db(**args)  # All three have the same moves
+    assert {copy.game_id for copy in game["copies"]} == {"a", "c"}
     with pytest.raises(ValueError, match="1 games have moves that can't be read"):
         load_games_from_db(**args, strict_sources=True)
 

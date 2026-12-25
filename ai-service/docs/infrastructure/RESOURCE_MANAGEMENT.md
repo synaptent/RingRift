@@ -379,4 +379,29 @@ distributed SyncCoordinator (aria2/SSH/P2P + NFS-aware) for model collection.
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+### Elo Database Sync
+
+`EloSyncManager` brings matches together in both directions. `app/training/elo_merge.py` does the work. A node keeps the matches that were only recorded there. Only `scripts/production_elo_sync.py` still replaces a file: the copy on the web server.
+
+- **Pull:** the coordinator adds the matches it does not have yet and rates each one once.
+- **Push:** the coordinator sends a copy of its database to a separate file on the node (`unified_elo.db.incoming`). The node adds the matches it lacks, takes over the ratings and rates its own newer matches on top. Its Elo services can stay open. If anything fails, its database stays as it was.
+
+**Update the nodes before pushing.** The node runs `python3 -m app.training.elo_merge` from its own checkout. A node with older code refuses the push: the coordinator logs a warning, and the node keeps its database and its old ratings until it is updated. The file that was sent stays there until the next push. The other way round, a coordinator with older code still replaces the database file of a newer node, which loses the matches recorded there since the last pull.
+
+`scripts/elo_db_sync.py` does the same from the node's side:
+
+- **`--mode push`** and **`--mode worker`** send new matches to the coordinator, which adds and rates them.
+- **`--mode pull`** downloads the coordinator's database and does what a push does. It saves the node's database from before as `unified_elo.db.backup`, which lasts until the next pull. It says how many matches the coordinator does not have yet, and which ratings were dropped or lost games. Nodes with older code still replace their file. It downloads from the coordinator only.
+
+`POST /elo/sync/upload` adds the matches of the database that is sent, and leaves other ratings alone.
+
+After a push or a pull:
+
+- A rating that the coordinator lacks is gone from the node, also one that was set by hand or imported there. Set ratings by hand on the coordinator only. Ratings of `candidate_*` names stay.
+- Games that a gauntlet counted on the node without saving matches are gone too. Ratings that went or have fewer games than before are listed. A rating that was set by hand and has played matches since is not: it starts again at 1500 with the same number of games.
+- If a name holds another model on the node, it shows the rating of that model. If the coordinator has no rating for that model, it shows the coordinator's rating for the name.
+- A match that cannot be rated is kept, with the reason under `elo_unrated` in its `metadata`.
+
+**Two models in one rating.** If a database has no model file or link for a name, all results under the name count for one rating, even if the matches say that different models played. The merge logs a warning with the name and the number of matches of each model, such as "champion has one rating for 2 models (12 and 3 matches)". Don't compare such a rating with others. To get one that can be trusted, register the model on the coordinator under a name of its own.
+
 Consolidation enforced starting 2025-12-16.

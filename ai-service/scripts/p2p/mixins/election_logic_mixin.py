@@ -210,7 +210,7 @@ class ElectionLogicMixin(P2PMixinBase):
                 }
                 for url in self._tailscale_urls_for_voter(voter, "/election/lease"):
                     try:
-                        async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                        async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                             if resp.status != 200:
                                 continue
                             data, json_error = await safe_json_response(resp, default={}, log_errors=False)
@@ -295,7 +295,7 @@ class ElectionLogicMixin(P2PMixinBase):
                     continue
                 for url in self._tailscale_urls_for_voter(voter, "/election/grant"):
                     try:
-                        async with session.get(url, headers=self._auth_headers()) as resp:
+                        async with session.get(url, headers=self._auth_headers(url)) as resp:
                             if resp.status != 200:
                                 continue
                             data = await resp.json()
@@ -348,7 +348,7 @@ class ElectionLogicMixin(P2PMixinBase):
                 for url in urls_to_try:
                     try:
                         base_url = url.rstrip("/")
-                        async with session.get(f"{base_url}/election/grant", headers=self._auth_headers()) as resp:
+                        async with session.get(f"{base_url}/election/grant", headers=self._auth_headers(base_url)) as resp:
                             if resp.status == 200:
                                 data = await resp.json()
                                 leader_id = str((data or {}).get("leader_id") or "")
@@ -516,7 +516,7 @@ class ElectionLogicMixin(P2PMixinBase):
                 for peer in higher_nodes:
                     try:
                         url = self._url_for_peer(peer, "/election")
-                        async with session.post(url, json={"candidate_id": self.node_id}, headers=self._auth_headers()) as resp:
+                        async with session.post(url, json={"candidate_id": self.node_id}, headers=self._auth_headers(url)) as resp:
                             if resp.status == 200:
                                 data = await resp.json()
                                 if data.get("response") == "ALIVE":
@@ -603,7 +603,7 @@ class ElectionLogicMixin(P2PMixinBase):
                                 "lease_epoch": self._lease_epoch,
                                 "fence_token": self._fence_token,
                             },
-                            headers=self._auth_headers(),
+                            headers=self._auth_headers(url),
                         )
                     except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, AttributeError):
                         pass
@@ -694,7 +694,7 @@ class ElectionLogicMixin(P2PMixinBase):
                     async with session.post(
                         url,
                         json={"claimant_id": self.node_id, "lease_id": provisional_lease_id, "claimed_at": now},
-                        headers=self._auth_headers(),
+                        headers=self._auth_headers(url),
                     ) as resp:
                         if resp.status == 200:
                             data = await resp.json()
@@ -809,7 +809,7 @@ class ElectionLogicMixin(P2PMixinBase):
                                 "lease_epoch": self._lease_epoch,
                                 "fence_token": self._fence_token,
                             },
-                            headers=self._auth_headers(),
+                            headers=self._auth_headers(url),
                         )
                     except (aiohttp.ClientError, asyncio.TimeoutError, AttributeError):
                         pass
@@ -909,7 +909,7 @@ class ElectionLogicMixin(P2PMixinBase):
                                 "lease_expires": self.leader_lease_expires,
                                 "emergency": True,
                             },
-                            headers=self._auth_headers(),
+                            headers=self._auth_headers(url),
                         )
                     except (aiohttp.ClientError, asyncio.TimeoutError, AttributeError):
                         pass
@@ -1025,7 +1025,7 @@ class ElectionLogicMixin(P2PMixinBase):
                                     "lease_renewal": True,
                                     "voter_node_ids": list(getattr(self, "voter_node_ids", []) or []),
                                 },
-                                headers=self._auth_headers(),
+                                headers=self._auth_headers(url),
                             )
                         except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, AttributeError):
                             pass

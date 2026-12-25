@@ -26,6 +26,10 @@ if TYPE_CHECKING:
     from aiohttp import ClientTimeout, web
     from ..models import TrainingJob, TrainingThresholds, NodeInfo
 
+from app.config.nnue_cluster_training import (
+    NNUE_CLUSTER_TRAINING_BLOCKED,
+    report_nnue_training_blocked,
+)
 from scripts.p2p.db_helpers import p2p_db_connection
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 
@@ -260,7 +264,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
             games_at_last_nnue_train: Dict tracking game counts at last NNUE training
             games_at_last_cmaes_train: Dict tracking game counts at last CMA-ES training
             improvement_cycle_manager: Optional improvement cycle manager
-            auth_headers: Callable that returns auth headers dict
+            auth_headers: Callable that returns the auth headers dict for a URL
             urls_for_peer: Callable that returns list of URLs for a peer
             save_state_callback: Callable to save orchestrator state
             has_voter_quorum: Callable that returns True if voter quorum is met
@@ -276,7 +280,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
         self.games_at_last_nnue_train = games_at_last_nnue_train or {}
         self.games_at_last_cmaes_train = games_at_last_cmaes_train or {}
         self.improvement_cycle_manager = improvement_cycle_manager
-        self.auth_headers = auth_headers or (lambda: {})
+        self.auth_headers = auth_headers or (lambda _url: {})
         self.urls_for_peer = urls_for_peer or (lambda peer, endpoint: [])
         self.save_state_callback = save_state_callback or (lambda: None)
         self.get_quorum_health_level = has_voter_quorum  # Now expects QuorumHealthLevel getter, default None allows training
@@ -547,7 +551,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
             total_games = config_data.get("total_games", 0)
 
             # Check NNUE training threshold (using adaptive thresholds)
-            if thresholds.auto_nnue_enabled:
+            if thresholds.auto_nnue_enabled and not NNUE_CLUSTER_TRAINING_BLOCKED:
                 last_nnue_games = self.games_at_last_nnue_train.get(config_key, 0)
                 min_games = thresholds.get_effective_min_games("nnue")
                 incremental = thresholds.get_effective_incremental("nnue")
@@ -681,6 +685,10 @@ class TrainingCoordinator(EventSubscriptionMixin):
         December 2025: Added quorum validation before critical training dispatch
         to prevent operations during cluster instability.
         """
+        if job_config["job_type"] == "nnue" and NNUE_CLUSTER_TRAINING_BLOCKED:
+            report_nnue_training_blocked(logger, "Training dispatch")
+            return None
+
         # Critical operation: Check quorum health before dispatching training
         # Block only when quorum is LOST - allow degraded-mode operation for resilience
         if self.get_quorum_health_level:
@@ -871,7 +879,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
                     last_err: str | None = None
                     for url in self.urls_for_peer(worker_node, endpoint):
                         try:
-                            async with session.post(url, json=payload, headers=self.auth_headers()) as resp:
+                            async with session.post(url, json=payload, headers=self.auth_headers(url)) as resp:
                                 if resp.status != 200:
                                     last_err = f"http_{resp.status}"
                                     continue
@@ -1092,7 +1100,8 @@ class TrainingCoordinator(EventSubscriptionMixin):
 
         This method bridges the training completion with the improvement cycle:
         1. Runs immediate gauntlet evaluation against median model
-        2. Archives model if gauntlet fails (< 50% win rate vs median)
+        2. Archives model if gauntlet fails (< 50% win rate vs median); a gauntlet
+           that could not be played is only reported, and nothing follows
         3. Notifies improvement_cycle_manager of training completion
         4. Schedules a model comparison tournament
         """
@@ -1150,6 +1159,13 @@ class TrainingCoordinator(EventSubscriptionMixin):
 
             # Run immediate gauntlet evaluation
             passed = await self._run_post_training_gauntlet(job)
+
+            if passed is None:
+                logger.error(
+                    f"Model {job.output_model_path} was not measured (reason above). "
+                    "It stays where it is, unarchived, and goes no further"
+                )
+                return
 
             if not passed:
                 # Archive model that failed gauntlet
@@ -1314,13 +1330,14 @@ class TrainingCoordinator(EventSubscriptionMixin):
             logger.error(f"getting model path for {participant_id}: {e}")
             return None
 
-    async def _run_post_training_gauntlet(self, job: Any) -> bool:
+    async def _run_post_training_gauntlet(self, job: Any) -> bool | None:
         """Run quick gauntlet evaluation for newly trained model.
 
         Model must beat the median-rated model with 50%+ win rate to pass.
         Runs 8 games total (4 as player 1, 4 as player 2) for fairness.
 
-        Returns True if model passes, False if it should be archived.
+        Returns True if model passes, False if it lost and should be archived, and
+        None if too few games could be played, which says nothing about its strength.
         """
         # Check for skip flag
         if os.environ.get("RINGRIFT_SKIP_POST_TRAINING_GAUNTLET", "0") == "1":
@@ -1359,6 +1376,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
             from app.ai.universal_ai import UniversalAI
             from app.models import BoardType
             from app.training.elo_service import get_elo_service
+            from app.training.initial_state import create_initial_state
 
             # Get EloService for recording matches
             elo_service = get_elo_service()
@@ -1376,6 +1394,24 @@ class TrainingCoordinator(EventSubscriptionMixin):
                 return True
 
             num_players = job.num_players
+
+            # A model that cannot be loaded, or cannot choose a move, must not play:
+            # random weights or the heuristic used to play under its name.
+            def try_out(path: str) -> None:
+                ai = UniversalAI.from_checkpoint(path, player_number=1, board_type=board_type, num_players=num_players)
+                ai.select_move(create_initial_state(board_type, num_players))
+
+            try:
+                await asyncio.to_thread(try_out, median_model_path)
+            except Exception as e:  # noqa: BLE001 - any reason counts
+                logger.error(f"Median model {median_model_id} cannot play, skipping gauntlet: {e}")
+                return True  # As above: no baseline to compare against
+            try:
+                await asyncio.to_thread(try_out, model_path)
+            except Exception as e:  # noqa: BLE001 - any reason counts
+                logger.error(f"New model {model_id} cannot play, no gauntlet: {e}")
+                return None
+
             # 16 games per side = 32 total for ~95% statistical confidence
             # (Previously 4 per side = 8 total, only ~65% confidence)
             games_per_side = 16
@@ -1383,7 +1419,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
             # Run games in executor to not block event loop
             loop = asyncio.get_event_loop()
             wins = 0
-            total_games = 0
+            finished = {1: 0, 2: 0}  # games per seat of the new model
 
             for candidate_player in [1, 2]:
                 for game_num in range(games_per_side):
@@ -1416,7 +1452,7 @@ class TrainingCoordinator(EventSubscriptionMixin):
                         )
                         result = await loop.run_in_executor(None, game_func)
 
-                        total_games += 1
+                        finished[candidate_player] += 1
                         if result.winner == candidate_player:
                             wins += 1
                         elif result.winner == 0:
@@ -1447,12 +1483,13 @@ class TrainingCoordinator(EventSubscriptionMixin):
                         logger.warning(f"Game {game_num} failed: {e}")
                         continue
 
-            if total_games == 0:
-                # Mar 30, 2026: 0-game gauntlet MUST fail, not pass.
+            total_games = sum(finished.values())
+            if min(finished.values()) < games_per_side / 2:
+                # Mar 30, 2026: 0-game gauntlet MUST NOT pass.
                 # Previously returned True, silently promoting broken models
                 # that couldn't complete a single evaluation game.
-                logger.error("No games completed in gauntlet — FAILING (was: pass by default)")
-                return False
+                logger.error(f"Too few of the {games_per_side} gauntlet games per seat completed: {finished}")
+                return None
 
             win_rate = wins / total_games
             passed = win_rate >= 0.5
@@ -1466,10 +1503,10 @@ class TrainingCoordinator(EventSubscriptionMixin):
 
         except ImportError as e:
             logger.warning(f"Could not import game gauntlet modules: {e}, skipping gauntlet")
-            return False
+            return None
         except Exception as e:
             logger.error(f"Gauntlet evaluation failed: {e}", exc_info=True)
-            return False
+            return None
 
     async def _archive_failed_model(self, model_path: str, board_type: str,
                                      num_players: int, reason: str) -> None:

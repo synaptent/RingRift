@@ -16,6 +16,8 @@
  */
 
 import axios from 'axios';
+import { createTestGameState } from '../utils/fixtures';
+import { serializeBoardState } from '../../src/shared/engine/contracts/serialization';
 import { refreshAccessToken } from '../../src/client/services/api';
 import { SocketGameConnection } from '../../src/client/services/GameConnection';
 import type { GameEventHandlers } from '../../src/client/domain/GameAPI';
@@ -262,6 +264,10 @@ describe('GameConnection - Reconnection', () => {
       expect(post).toHaveBeenCalledTimes(1);
       expect(handlers.onError).toHaveBeenCalledTimes(1);
       expect(mockSocket.connect).not.toHaveBeenCalled();
+      // The failed renewal may have used up the cookie. Only a new sign-in brings another.
+      await expect(refreshAccessToken()).resolves.toBeNull();
+      expect(post).toHaveBeenCalledTimes(1);
+      localStorage.setItem('token', 'next sign-in');
       await expect(refreshAccessToken()).resolves.toEqual('second');
       expect(post).toHaveBeenCalledTimes(2);
     });
@@ -462,37 +468,58 @@ describe('GameConnection - Reconnection', () => {
   });
 
   describe('State Recovery', () => {
-    it('should receive game state on successful connection/reconnection', async () => {
-      await connection.connect('game-1');
+    it.each(['square8', 'hex8', 'square19', 'hexagonal'] as const)(
+      'waits for a full %s board before forwarding game state',
+      async (boardType) => {
+        await connection.connect('game-1');
+        eventListeners.get('connect')?.(undefined);
+        const gameState = createTestGameState({ id: 'game-1', boardType });
+        const update: GameStateUpdateMessage = {
+          type: 'game_update',
+          data: { gameId: 'game-1', gameState, validMoves: [] },
+          timestamp: new Date().toISOString(),
+        };
+        const deliver = eventListeners.get('game_state');
+        const partial = {
+          id: 'game-1',
+          boardType,
+          currentPlayer: 1,
+          currentPhase: 'ring_placement',
+        };
+        deliver?.({ ...update, data: { ...update.data, gameState: partial } });
+        expect(handlers.onGameState).not.toHaveBeenCalled();
 
-      const connectHandler = eventListeners.get('connect');
-      if (connectHandler) {
-        connectHandler(undefined);
+        const wire = {
+          ...update,
+          data: {
+            ...update.data,
+            gameState: { ...gameState, board: serializeBoardState(gameState.board) },
+          },
+        };
+        deliver?.(wire);
+        expect(handlers.onGameState).toHaveBeenCalledWith(wire);
+        expect(handlers.onConnectionStatusChange).toHaveBeenCalledWith('connected');
       }
+    );
 
-      const gameStatePayload: GameStateUpdateMessage = {
-        type: 'game_update',
-        data: {
-          gameId: 'game-1',
-          gameState: {
-            id: 'game-1',
-            boardType: 'square8',
-            currentPlayer: 1,
-            currentPhase: 'ring_placement',
-          } as any,
-          validMoves: [],
-        },
-        timestamp: new Date().toISOString(),
-      };
-
-      const gameStateHandler = eventListeners.get('game_state');
-      if (gameStateHandler) {
-        gameStateHandler(gameStatePayload);
+    it.each(['abandoned', 'completed', 'finished'])(
+      'rejects stale play on a board marked %s while allowing a new rematch room',
+      async (gameStatus) => {
+        await connection.connect('game-1');
+        eventListeners.get('connect')?.(undefined);
+        const active = createTestGameState({ id: 'game-1' });
+        const deliver = eventListeners.get('game_state');
+        deliver?.({ data: { gameId: 'game-1', gameState: { ...active, gameStatus } } });
+        deliver?.({ data: { gameId: 'game-1', gameState: active } });
+        expect(handlers.onGameState).toHaveBeenCalledTimes(1);
+        await connection.connect('game-2');
+        eventListeners.get('connect')?.(undefined);
+        const next = { data: { gameId: 'game-2', gameState: { ...active, id: 'game-2' } } };
+        eventListeners.get('game_state')?.(next);
+        expect(handlers.onGameState).toHaveBeenCalledTimes(2);
+        expect(handlers.onGameState).toHaveBeenLastCalledWith(next);
       }
-
-      expect(handlers.onGameState).toHaveBeenCalledWith(gameStatePayload);
-      expect(handlers.onConnectionStatusChange).toHaveBeenCalledWith('connected');
-    });
+    );
 
     it('should receive game over notification', async () => {
       await connection.connect('game-1');
@@ -502,11 +529,16 @@ describe('GameConnection - Reconnection', () => {
         connectHandler(undefined);
       }
 
+      const state = createTestGameState({ id: 'game-1' });
       const gameOverPayload = {
         type: 'game_over',
         data: {
           gameId: 'game-1',
-          gameState: {},
+          gameState: {
+            ...state,
+            gameStatus: 'completed',
+            board: serializeBoardState(state.board),
+          },
           gameResult: {
             winner: 1,
             reason: 'ring_elimination',
@@ -517,11 +549,15 @@ describe('GameConnection - Reconnection', () => {
       } as unknown as GameOverMessage;
 
       const gameOverHandler = eventListeners.get('game_over');
-      if (gameOverHandler) {
-        gameOverHandler(gameOverPayload);
-      }
-
+      gameOverHandler?.({ ...gameOverPayload, data: { ...gameOverPayload.data, gameState: {} } });
+      gameOverHandler?.({ ...gameOverPayload, data: { ...gameOverPayload.data, gameId: 'other' } });
+      expect(handlers.onGameOver).not.toHaveBeenCalled();
+      gameOverHandler?.(gameOverPayload);
       expect(handlers.onGameOver).toHaveBeenCalledWith(gameOverPayload);
+
+      connection.disconnect();
+      gameOverHandler?.(gameOverPayload);
+      expect(handlers.onGameOver).toHaveBeenCalledTimes(1);
     });
   });
 });
@@ -1091,6 +1127,25 @@ describe('GameConnection - Event Handlers', () => {
   });
 
   describe('Player Disconnect/Reconnect Events', () => {
+    it('forwards an ordinary join only for the current room and socket', async () => {
+      handlers.onPlayerJoined = jest.fn();
+      handlers.onPlayerReconnected = jest.fn();
+      await connection.connect('game-1');
+      const notify = eventListeners.get('player_joined');
+      const event = {
+        type: 'player_joined',
+        data: { gameId: 'game-1', player: { id: 'user-2', username: 'Player2' } },
+        timestamp: new Date().toISOString(),
+      };
+      notify?.({ ...event, data: { ...event.data, gameId: 'old-room' } });
+      notify?.(event);
+      connection.disconnect();
+      notify?.(event);
+      expect(handlers.onPlayerJoined).toHaveBeenCalledTimes(1);
+      expect(handlers.onPlayerJoined).toHaveBeenCalledWith(event);
+      expect(handlers.onPlayerReconnected).not.toHaveBeenCalled();
+    });
+
     it('should call onPlayerDisconnected for player_disconnected event', async () => {
       (handlers as any).onPlayerDisconnected = jest.fn();
 

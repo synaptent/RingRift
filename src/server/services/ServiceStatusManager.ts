@@ -142,6 +142,7 @@ export class ServiceStatusManager extends EventEmitter {
   private config: HealthCheckConfig;
   private pollingInterval: NodeJS.Timeout | null = null;
   private pollingInFlight = false;
+  private currentPoll: object | null = null;
   private healthCheckCallbacks: Map<ServiceName, () => Promise<HealthCheckResult>> = new Map();
 
   constructor(config: Partial<HealthCheckConfig> = {}) {
@@ -464,6 +465,8 @@ export class ServiceStatusManager extends EventEmitter {
       if (this.pollingInFlight) {
         return;
       }
+      const poll = {};
+      this.currentPoll = poll;
       this.pollingInFlight = true;
       void this.runHealthChecks()
         .catch((error) => {
@@ -472,7 +475,10 @@ export class ServiceStatusManager extends EventEmitter {
           });
         })
         .finally(() => {
-          this.pollingInFlight = false;
+          if (this.currentPoll === poll) {
+            this.currentPoll = null;
+            this.pollingInFlight = false;
+          }
         });
     }, intervalMs);
     this.pollingInterval.unref?.();
@@ -487,6 +493,8 @@ export class ServiceStatusManager extends EventEmitter {
    * Stop automatic health check polling.
    */
   stopPolling(): void {
+    this.currentPoll = null;
+    this.pollingInFlight = false;
     if (this.pollingInterval) {
       clearInterval(this.pollingInterval);
       this.pollingInterval = null;
@@ -531,6 +539,7 @@ export class ServiceStatusManager extends EventEmitter {
    */
   reset(): void {
     this.retireHealthChecks();
+    this.currentPoll = null;
     this.pollingInFlight = false;
     this.initializeServices();
     this.currentDegradationLevel = DegradationLevel.FULL;

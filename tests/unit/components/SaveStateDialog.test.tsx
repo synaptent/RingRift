@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { SaveStateDialog } from '../../../src/client/components/SaveStateDialog';
 import type { GameState } from '../../../src/shared/types/game';
+import type { SerializedGameState } from '../../../src/shared/engine/contracts/serialization';
 import * as statePersistence from '../../../src/client/sandbox/statePersistence';
 
 import { addStack, createTestGameState, createTestMove } from '../../utils/fixtures';
@@ -235,6 +236,21 @@ describe('SaveStateDialog', () => {
       expect(mockSaveCurrentGameState).toHaveBeenCalledWith(start, { name: 'Before reply' });
     });
 
+    it('keeps the opening of the chosen game when the board changes or goes away', () => {
+      const openingOf = (gameId: string) => () => ({ gameId }) as SerializedGameState;
+      const saveDialog = (gameState: GameState | null, gameId: string) =>
+        React.cloneElement(dialog(gameState), { getOpening: openingOf(gameId) });
+      const { rerender } = render(saveDialog(start, 'first'));
+      rerender(saveDialog(another, 'second'));
+      nameSave();
+      rerender(saveDialog(null, 'none'));
+      save();
+      expect(mockSaveCurrentGameState).toHaveBeenCalledWith(another, {
+        name: 'Before reply',
+        opening: { gameId: 'second' },
+      });
+    });
+
     it('keeps the chosen position when the live board goes away', () => {
       const { rerender } = render(dialog(start));
       nameSave();
@@ -367,6 +383,25 @@ describe('SaveStateDialog', () => {
         name: 'Test Save',
         description: undefined,
       });
+    });
+
+    it('saves the opening position with the game', async () => {
+      const user = userEvent.setup();
+      const opening = { gameId: 'opening' } as SerializedGameState; // only passed on
+      render(
+        <SaveStateDialog
+          isOpen={true}
+          onClose={mockOnClose}
+          gameState={mockGameState}
+          getOpening={() => opening}
+        />
+      );
+      await user.type(screen.getByLabelText(/Name/), 'Test Save');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      expect(mockSaveCurrentGameState).toHaveBeenCalledWith(
+        mockGameState,
+        expect.objectContaining({ opening })
+      );
     });
 
     it('should call onSaved callback after saving', async () => {
