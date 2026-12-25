@@ -1598,20 +1598,18 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
             # Feb 2026: Emit TRAINING_COMPLETED for training work completions
             # from GPU nodes. Now includes actual training results (final_loss,
             # training_samples, model_path) from the awaited subprocess.
-            if success and work_type == WorkType.TRAINING:
+            if success and work_type == WorkType.TRAINING and not result.get("model_path"):
+                logger.warning(
+                    f"Training {work_id} ({config.get('board_type')} {config.get('num_players')}p) named no model file "
+                    "in its result. No model is fetched or evaluated"
+                )
+            elif success and work_type == WorkType.TRAINING:
                 board_type = config.get("board_type", "")
                 num_players = config.get("num_players", 0)
                 config_key = f"{board_type}_{num_players}p"
                 model_version = config.get("model_version", "v2")
-                # Use result data from GPU node if available, else reconstruct
+                # The result names the file. Every attempt has its own, so it can't be guessed.
                 result_model_path = result.get("model_path", "")
-                if not result_model_path:
-                    # Feb 2026: Fallback uses candidate_ (training now saves there)
-                    if model_version and model_version != "v2":
-                        model_filename = f"candidate_{config_key}_{model_version}.pth"
-                    else:
-                        model_filename = f"candidate_{config_key}.pth"
-                    result_model_path = f"models/{model_filename}"
                 final_loss = result.get("final_loss", 0.0)
                 training_samples = result.get("training_samples", 0)
                 training_games = result.get("training_games", 0)

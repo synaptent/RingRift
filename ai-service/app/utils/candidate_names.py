@@ -1,0 +1,57 @@
+"""File names of candidate models: candidate_<board>_<n>p[_<version>][_<attempt>].pth
+
+Every attempt at a training has a name of its own, so a second attempt never overwrites the
+model of the first. Older files have no attempt in their name and were reused.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from collections import Counter
+from pathlib import Path
+
+_CONFIG = re.compile(r"candidate_([a-z]+\d*_[2-4]p)(?=[_.]|$)")
+_VERSION = re.compile(r"_v\d")
+
+
+def new_candidate_name(config_key: str, model_version: str = "", work_id: str = "") -> str:
+    """The file name for one attempt at a training. No two calls return the same one."""
+    parts = ["candidate", config_key]
+    if model_version and model_version != "v2":
+        parts.append(model_version)
+    job = re.sub(r"[^A-Za-z0-9]+", "-", work_id).strip("-")[:40]
+    parts.append("-".join(filter(None, ("job", job, uuid.uuid4().hex[:8]))))
+    return "_".join(parts) + ".pth"
+
+
+def candidate_config(name: str | Path) -> str | None:
+    """The board and number of players of a candidate, like "hex8_2p". None for other files."""
+    match = _CONFIG.match(Path(name).name)
+    return match.group(1) if match else None
+
+
+def has_default_version(name: str | Path) -> bool:
+    """Whether the name of a candidate gives no version."""
+    match = _CONFIG.match(Path(name).name)
+    return bool(match) and not _VERSION.match(Path(name).name, match.end())
+
+
+def newest_candidates(listing: str, per_config: int) -> list[tuple[str, int]]:
+    """Name and size of the newest candidates for each board and number of players.
+
+    listing is the output of "aws s3 ls": lines of date, time, size and name.
+    """
+    files = []
+    for line in listing.splitlines():
+        parts = line.split()
+        if len(parts) == 4 and parts[3].endswith(".pth") and parts[3] == Path(parts[3]).name and parts[2].isdigit():
+            files.append((parts[0], parts[1], int(parts[2]), parts[3]))
+    found: list[tuple[str, int]] = []
+    count: Counter[str] = Counter()
+    for _date, _time, size, name in sorted(files, reverse=True):
+        config_key = candidate_config(name)
+        if config_key and count[config_key] < per_config:
+            count[config_key] += 1
+            found.append((name, size))
+    return found

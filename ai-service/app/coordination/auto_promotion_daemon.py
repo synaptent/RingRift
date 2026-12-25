@@ -51,6 +51,7 @@ from app.coordination.promotion_value_guards import (
     _is_valid_win_rate,
     _sanitize_json_value,
 )
+from app.utils.candidate_names import candidate_config, newest_candidates
 from app.utils.game_discovery import count_games_for_config
 
 logger = logging.getLogger(__name__)
@@ -273,13 +274,13 @@ class AutoPromotionDaemon(HandlerBase):
             # after training. Closes the worker→coordinator model sync gap.
             await self._fetch_candidates_from_s3(models_dir)
 
-            for candidate_path in models_dir.glob("candidate_*.pth"):
-                stem = candidate_path.stem  # e.g., "candidate_square8_2p"
-                parts = stem.split("_", 1)  # ["candidate", "square8_2p"]
-                if len(parts) < 2:
+            # The best candidate of a config comes first. If it is the canonical model already,
+            # a weaker one must not replace it.
+            settled: set[str] = set()
+            rated = await asyncio.to_thread(self._rated_candidates, models_dir, MIN_GAMES)
+            for candidate_path, config_key, cand_elo_val, candidate_games in rated:
+                if config_key in settled:
                     continue
-
-                config_key = parts[1]  # "square8_2p"
 
                 # Skip if candidate is identical to canonical (already promoted)
                 # Mar 2026: Use SHA256 hash instead of file size — different models
@@ -290,6 +291,7 @@ class AutoPromotionDaemon(HandlerBase):
                         cand_hash = _file_sha256(candidate_path)
                         canon_hash = _file_sha256(canonical_path)
                         if cand_hash == canon_hash:
+                            settled.add(config_key)
                             continue  # Identical content → already promoted
                     except OSError:
                         pass
@@ -300,11 +302,8 @@ class AutoPromotionDaemon(HandlerBase):
                     if time.time() - cand.last_promotion_time < self.config.promotion_cooldown_seconds:
                         continue
 
-                # Look up Elo ratings for candidate and canonical
+                # Look up the Elo rating of the canonical model
                 try:
-                    candidate_elo, candidate_games = await asyncio.to_thread(
-                        self._get_best_elo_for_model, stem
-                    )
                     # Feb 2026: Only compare against canonical_ prefix.
                     # ringrift_best_ entries include historical gauntlet results and
                     # heuristic baselines with inflated Elo (e.g., 1910 for heuristic
@@ -314,10 +313,6 @@ class AutoPromotionDaemon(HandlerBase):
                     )
                 except Exception as e:  # noqa: BLE001
                     logger.debug(f"[AutoPromotion] Elo lookup failed for {config_key}: {e}")
-                    continue
-
-                cand_elo_val = _coerce_finite_float(candidate_elo)
-                if cand_elo_val is None or candidate_games < MIN_GAMES:
                     continue
 
                 # Use 1500 default if canonical has no rating; block if canonical Elo is non-finite
@@ -438,6 +433,19 @@ class AutoPromotionDaemon(HandlerBase):
         except Exception as e:  # noqa: BLE001
             logger.error(f"[AutoPromotion] Elo scan failed: {e}")
 
+    def _rated_candidates(self, models_dir: Path, min_games: int) -> list[tuple[Path, str, float, int]]:
+        """File, config, Elo and games of the candidates with enough games, the best first."""
+        rated = []
+        for path in sorted(models_dir.glob("candidate_*.pth")):
+            config_key = candidate_config(path)
+            if config_key is None:
+                continue
+            raw_elo, games = self._get_best_elo_for_model(path.stem)
+            elo = _coerce_finite_float(raw_elo)
+            if elo is not None and games >= min_games:
+                rated.append((path, config_key, elo, games))
+        return sorted(rated, key=lambda candidate: candidate[2], reverse=True)
+
     async def _fetch_candidates_from_s3(self, models_dir: Path) -> int:
         """Download candidate models from S3, replacing stale local copies.
 
@@ -449,6 +457,9 @@ class AutoPromotionDaemon(HandlerBase):
         so new candidates from training were never fetched. Also archives stale
         Elo entries when the candidate model changes, preventing old terrible
         candidates from permanently dragging down the Elo rating.
+
+        Every training has a file of its own, so only the newest ones of each config are fetched:
+        as many as the disk space manager keeps.
         """
         bucket = os.environ.get("RINGRIFT_S3_BUCKET", "ringrift-models-20251214")
         region = os.environ.get("AWS_REGION", "us-east-1")
@@ -465,15 +476,7 @@ class AutoPromotionDaemon(HandlerBase):
                 return 0
 
             fetched = 0
-            for line in result.stdout.strip().split("\n"):
-                if not line.strip():
-                    continue
-                parts = line.split()
-                if len(parts) < 4:
-                    continue
-                filename = parts[-1]
-                if not filename.startswith("candidate_") or not filename.endswith(".pth"):
-                    continue
+            for filename, s3_size in newest_candidates(result.stdout, per_config=5):
                 # Reject path traversal or nested paths from untrusted S3 listings
                 if (
                     "/" in filename
@@ -483,12 +486,6 @@ class AutoPromotionDaemon(HandlerBase):
                 ):
                     logger.warning(f"[AutoPromotion] Skipping unsafe S3 filename: {filename!r}")
                     continue
-
-                # Parse S3 file size from listing (format: "date time size filename")
-                try:
-                    s3_size = int(parts[2])
-                except (ValueError, IndexError):
-                    s3_size = -1
 
                 local_path = models_dir / filename
                 try:
@@ -622,26 +619,12 @@ class AutoPromotionDaemon(HandlerBase):
         try:
             from app.coordination.evaluation_queue import get_evaluation_queue
 
-            stem = candidate_path.stem  # "candidate_square8_4p"
-            parts = stem.split("_", 1)
-            if len(parts) < 2:
+            stem = candidate_path.stem  # "candidate_square8_4p_job-1a2b3c4d"
+            config_key = candidate_config(candidate_path)  # "square8_4p"
+            if config_key is None:
                 return
-
-            config_key = parts[1]  # "square8_4p"
-            # Parse board_type and num_players from config_key
-            # e.g. "square8_4p" → board_type="square8", num_players=4
-            if config_key.endswith("p"):
-                last_underscore = config_key.rfind("_")
-                if last_underscore > 0:
-                    board_type = config_key[:last_underscore]
-                    try:
-                        num_players = int(config_key[last_underscore + 1:-1])
-                    except ValueError:
-                        return
-                else:
-                    return
-            else:
-                return
+            board_type, players = config_key.split("_")
+            num_players = int(players[:-1])
 
             queue = get_evaluation_queue()
             request_id = queue.add_request(

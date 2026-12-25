@@ -506,6 +506,33 @@ class TestHandleWorkComplete:
             assert len(handler._queue_populator._games_increments) >= 1
 
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("result, fetched", [
+        ({"model_path": "models/candidate_hex8_2p_job-a.pth"}, ["models/candidate_hex8_2p_job-a.pth"]),
+        ({}, []),
+    ])
+    async def test_only_the_model_that_the_result_names_is_fetched(self, handler, mock_work_queue, result, fetched):
+        """Without a name the model of an earlier training was fetched and counted as the new one."""
+        from app.coordination.work_queue import WorkType
+
+        mock_work_queue.items["work-123"] = MagicMock(
+            work_type=WorkType.TRAINING, config={"board_type": "hex8", "num_players": 2}, claimed_by="worker-1"
+        )
+        fetch = AsyncMock()
+        with (
+            patch("scripts.p2p.handlers.work_queue.get_work_queue", return_value=mock_work_queue),
+            patch.object(handler, "_write_training_marker", MagicMock()) as marker,
+            patch.object(handler, "_sync_then_emit_training_completed", fetch),
+        ):
+            request = MagicMock()
+            request.json = AsyncMock(return_value={"work_id": "work-123", "result": result})
+            response = await handler.handle_work_complete(request)
+
+        assert response.status == 200
+        assert [call.kwargs["model_path"] for call in fetch.call_args_list] == fetched
+        assert marker.call_count == len(fetched)
+
+
 class TestHandleWorkFail:
     """Tests for POST /work/fail handler."""
 

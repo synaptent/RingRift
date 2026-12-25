@@ -498,6 +498,68 @@ class TestEloScanSqlAndS3Safety:
         assert existing_local.read_bytes() == b"ORIGINAL_VALID_WEIGHTS"
 
 
+class TestSeveralCandidatesPerConfig:
+    """Every training has a file of its own, so a config can have several candidates."""
+
+    @pytest.fixture
+    def scan(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        """Scan models with these contents and ratings. Returns the names of the promoted ones."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "models").mkdir()
+
+        async def run(models: dict[str, tuple[bytes, float, int]]) -> list[tuple[str, str]]:
+            for name, (content, _elo, _games) in models.items():
+                (tmp_path / "models" / f"{name}.pth").write_bytes(content)
+            daemon = AutoPromotionDaemon(config=AutoPromotionConfig(enabled=True))
+            daemon._fetch_candidates_from_s3 = AsyncMock(return_value=0)
+            controller = MagicMock()
+            with (
+                patch.object(
+                    daemon, "_get_best_elo_for_model", side_effect=lambda stem: models.get(stem, (b"", None, 0))[1:]
+                ),
+                patch("torch.load", return_value={f"w{i}": i for i in range(6)}),
+                patch("app.training.promotion_controller.PromotionController", return_value=controller),
+                patch("app.coordination.event_emission_helpers.safe_emit_event"),
+            ):
+                await daemon._scan_candidates_for_elo_promotion()
+            decisions = [call.args[0] for call in controller.execute_promotion.call_args_list]
+            return [(decision.model_id, Path(decision.model_path).stem) for decision in decisions]
+
+        return run
+
+    @pytest.mark.asyncio
+    async def test_only_the_best_one_is_promoted_for_its_config(self, scan) -> None:
+        promoted = await scan({
+            "canonical_hex8_2p": (b"now", 1500.0, 100),
+            "candidate_hex8_2p_job-a": (b"a", 1600.0, 100),
+            "candidate_hex8_2p_v4_job-b": (b"b", 1700.0, 100),
+            "candidate_hex8_2p_job-c": (b"c", 1900.0, 3),
+            "candidate_square8_4p_job-d": (b"d", 1600.0, 100),
+        })
+        assert sorted(promoted) == [
+            ("hex8_2p", "candidate_hex8_2p_v4_job-b"),
+            ("square8_4p", "candidate_square8_4p_job-d"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_weaker_one_does_not_replace_the_one_that_was_promoted(self, scan) -> None:
+        """The rating of the canonical model may still be the one of its predecessor."""
+        assert await scan({
+            "canonical_hex8_2p": (b"b", 1500.0, 100),
+            "candidate_hex8_2p_job-a": (b"a", 1600.0, 100),
+            "candidate_hex8_2p_job-b": (b"b", 1700.0, 100),
+        }) == []
+
+    @pytest.mark.asyncio
+    async def test_a_fetched_one_is_evaluated_for_its_config(self) -> None:
+        queue = MagicMock()
+        with patch("app.coordination.evaluation_queue.get_evaluation_queue", return_value=queue):
+            await AutoPromotionDaemon()._queue_candidate_evaluation(Path("models/candidate_square8_4p_v4_job-a.pth"))
+        request = queue.add_request.call_args.kwargs
+        assert (request["board_type"], request["num_players"]) == ("square8", 4)
+        assert request["model_path"] == "models/candidate_square8_4p_v4_job-a.pth"
+
+
 class TestPayloadPersistenceAndLineageHygiene:
     """Tests for malformed payloads, strict JSON persistence, bounded history, and lineage."""
 
