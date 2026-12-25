@@ -226,7 +226,6 @@ jobs:
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
         with:
-          node-version: '22'
           run-prisma-generate: 'true'
 
       - name: Start a database with a few made-up rows
