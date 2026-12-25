@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.ai.factory import create_mcts
 from app.ai.harness import ModelType
 from app.ai.inference_evidence import observe_search, record_fallback
 from app.ai.policy_only_ai import PolicyOnlyAI
@@ -23,12 +24,19 @@ def _runner(*opponents: str) -> MixedOpponentSelfplayRunner:
     return MixedOpponentSelfplayRunner(config, opponent_mix=dict.fromkeys(opponents, 1.0 / len(opponents)))
 
 
-def _run(runner: MixedOpponentSelfplayRunner, model_path: str | None, **more):
+def _mcts(path: str | None = "models/some.pth", made_for: int = 2) -> SimpleNamespace:
+    """A search player whose network came from this file and was made for so many players."""
+    return SimpleNamespace(
+        neural_net=MagicMock(loaded_checkpoint_path=path, model=SimpleNamespace(num_players=made_for))
+    )
+
+
+def _run(runner: MixedOpponentSelfplayRunner, model_path: str | None, player_1: object = None):
     """Start a run whose games are counted, not played. Return the counter and the cleanup."""
     with (
         patch("app.training.selfplay_runner.SelfplayRunner.setup"),
         patch("app.training.selfplay_runner.SelfplayRunner.teardown") as teardown,
-        patch("app.ai.factory.create_mcts", **more),
+        patch("app.ai.factory.create_mcts", return_value=player_1 or _mcts()),
         patch.object(runner, "_get_model_path", return_value=model_path),
         patch.object(runner, "run_game") as run_game,
         pytest.raises(RuntimeError, match="can't") as refusal,
@@ -42,7 +50,7 @@ def test_a_network_does_not_keep_the_search_opponents_out():
     runner = _runner("minimax", "maxn", "brs")
     with (
         patch("app.training.selfplay_runner.SelfplayRunner.setup"),
-        patch("app.ai.factory.create_mcts"),
+        patch("app.ai.factory.create_mcts", return_value=_mcts()),
         patch.object(runner, "_get_model_path", return_value="models/canonical_hex8_2p.pth"),
     ):
         runner.setup()
@@ -60,11 +68,70 @@ def test_no_game_starts_if_an_opponents_network_is_missing(name, tmp_path):
 
 
 def test_no_game_starts_if_player_1_has_random_weights():
-    network = MagicMock(loaded_checkpoint_path=None)
-    player = SimpleNamespace(neural_net=network)
-    run_game, _, message = _run(_runner("heuristic"), None, return_value=player)
+    run_game, _, message = _run(_runner("heuristic"), None, _mcts(path=None))
     assert "player 1" in message
     run_game.assert_not_called()
+
+
+@pytest.mark.parametrize("made_for", [3, 4])
+def test_no_game_starts_with_a_network_for_another_number_of_players(made_for):
+    run_game, _, message = _run(_runner("heuristic"), None, _mcts("models/other.pth", made_for))
+    assert f"models/other.pth has {made_for} value outputs, but the game has 2 players" in message
+    run_game.assert_not_called()
+
+
+def _load(runner: MixedOpponentSelfplayRunner):
+    """Load the players. Return the networks that the MCTS players and the other opponents were asked to use."""
+    opponent = MagicMock()
+    opponent._create_underlying_ai.return_value = SimpleNamespace(neural_net=_mcts().neural_net)
+    with (
+        patch("app.training.selfplay_runner.SelfplayRunner.setup"),
+        patch("app.ai.factory.create_mcts", return_value=_mcts()) as mcts,
+        patch("app.ai.harness.create_harness", return_value=opponent) as harness,
+    ):
+        runner.setup()
+    asked = {call.args[0].value: call.kwargs.get("model_path") for call in harness.call_args_list}
+    return [call.kwargs["nn_model_id"] for call in mcts.call_args_list], asked
+
+
+def test_a_named_network_is_the_one_that_plays(tmp_path):
+    network = tmp_path / "chosen.pth"
+    network.write_bytes(b"x")
+    for named in (str(network), str(network.with_suffix(""))):
+        runner = _runner("mcts", "policy_only", "descent", "minimax")
+        runner.config.nn_model_id = named
+        searching, others = _load(runner)
+        assert searching == [str(network), str(network)]  # Player 1 and the mcts opponent
+        assert others == {"policy_only": str(network), "descent": str(network), "minimax": None}
+
+
+def test_without_a_named_network_the_search_finds_the_default_one():
+    assert _load(_runner("mcts"))[0] == [None, None]
+
+
+def test_no_game_starts_if_the_named_network_is_not_there(tmp_path):
+    runner = _runner("heuristic")
+    runner.config.nn_model_id = str(tmp_path / "missing.pth")
+    with pytest.raises(RuntimeError, match=r"missing\.pth can't be found"):
+        _load(runner)
+
+
+def test_policy_only_does_not_take_its_nnue_instead_of_the_named_network():
+    runner = _runner("policy_only")
+    player = SimpleNamespace(nnue_policy=object(), neural_net=None)
+    runner._require_network("policy_only", player, None)
+    runner.config.nn_model_id = "chosen"
+    with pytest.raises(RuntimeError, match="NNUE instead of chosen"):
+        runner._require_network("policy_only", player, None)
+
+
+def test_the_factory_hands_the_named_network_on_or_refuses_it():
+    with patch("app.ai.gumbel_mcts_ai.GumbelMCTSAI") as player:
+        create_mcts("hex8", nn_model_id="models/chosen.pth")
+    assert player.call_args.args[1].nn_model_id == "models/chosen.pth"
+    for ignored in ({"mode": "tensor"}, {"neural_net": object()}):
+        with pytest.raises(ValueError, match="nn_model_id"):
+            create_mcts("hex8", nn_model_id="models/chosen.pth", **ignored)
 
 
 def _play(runner: MixedOpponentSelfplayRunner):
@@ -103,7 +170,7 @@ def test_an_opponent_that_plays_keeps_its_name():
     runner._policy_only_ai = _harness(return_value=("m2", None))
     result, record = _play(runner)
     assert result.metadata["opponent_type"] == "policy_only"
-    assert result.metadata["move_origins"] == ["search", "search"]
+    assert result.metadata["move_origins"] == ["search", "drawn"]
     assert result.move_probs == [{"m1": 1.0}, None]
     record.assert_called_once()
 

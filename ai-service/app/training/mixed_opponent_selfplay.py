@@ -293,6 +293,8 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
 
         # Get model path for neural network-based opponents
         model_path = self._get_model_path()
+        # MCTS finds the default network itself, but has to be told of another one
+        named_network = model_path if self.config.nn_model_id else None
 
         # Respect explicit device, otherwise honor use_gpu flag (auto vs cpu)
         device = self.config.device or (
@@ -312,6 +314,7 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             mode="standard",
             simulation_budget=budget,
             device=device,
+            nn_model_id=named_network,
         )
         self._require_network("player 1 (mcts)", self._player1_mcts, board_type)
         logger.info(f"  Initialized Player 1 MCTS (budget={budget}) for move_probs generation")
@@ -352,19 +355,18 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                 mode="standard",
                 simulation_budget=budget,
                 device=device,
+                nn_model_id=named_network,
             )
             self._require_network("mcts", self._mcts_ai, board_type)
 
-        # Minimax, MaxN and BRS search with an NNUE or with the hand-written evaluation.
-        # create_harness() refuses any other network for them.
-        search_model = model_path if model_path and "nnue" in model_path.lower() else None
+        # Minimax, MaxN and BRS get no network, so they search with the hand-written evaluation.
+        # create_harness() refuses the network of the other players for them.
 
         # Initialize Minimax AI (2-4 players via Paranoid algorithm)
         if self.opponent_mix.get("minimax", 0) > 0:
             self._minimax_ai = self._load_harness(
                 HarnessType.MINIMAX,
                 board_type,
-                model_path=search_model,
                 # Use shallower depth for 3-4p (Paranoid has higher branching)
                 depth=4 if self.config.num_players == 2 else 3,
                 difficulty=6,
@@ -375,7 +377,6 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             self._maxn_ai = self._load_harness(
                 HarnessType.MAXN,
                 board_type,
-                model_path=search_model,
                 # Shallower depth for multiplayer (exponential branching)
                 depth=3 if self.config.num_players >= 3 else 4,
                 difficulty=5,
@@ -386,7 +387,6 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
             self._brs_ai = self._load_harness(
                 HarnessType.BRS,
                 board_type,
-                model_path=search_model,
                 depth=4,  # BRS is faster, can go deeper
                 difficulty=5,
             )
@@ -437,20 +437,28 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
         return harness
 
     def _require_network(self, name: str, ai: Any, board_type: Any) -> None:
-        """Raise unless this AI plays with a trained network."""
-        if getattr(ai, "nnue_policy", None) is not None:
-            return  # policy_only can use this one instead
+        """Raise unless this AI plays with a trained network made for this number of players."""
         network = getattr(ai, "neural_net", None)
         reason = "it has no network"
-        if network is not None:
+        if getattr(ai, "nnue_policy", None) is not None:
+            if not self.config.nn_model_id:
+                return  # policy_only can use this one instead
+            reason = f"it would play with its NNUE instead of {self.config.nn_model_id}"
+        elif network is not None:
             try:
                 # Descent would only load the file at its first move, and go on without it
                 network._ensure_model_initialized(board_type, self.config.num_players)
             except Exception as e:
                 raise RuntimeError(f"The network of {name} can't be loaded, so no games are played: {e}") from e
-            if network.loaded_checkpoint_path is not None:
-                return
             reason = "its network has no trained weights"
+            if network.loaded_checkpoint_path is not None:
+                outputs = getattr(getattr(network, "model", None), "num_players", None)
+                if outputs == self.config.num_players:
+                    return
+                reason = (
+                    f"the network {network.loaded_checkpoint_path} has {outputs} value outputs, "
+                    f"but the game has {self.config.num_players} players"
+                )
         raise RuntimeError(f"{name} can't play as itself, so no games are played: {reason}")
 
     def _get_model_path(self) -> str | None:
@@ -458,16 +466,24 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
 
         Returns:
             Path to model checkpoint, or None if not available.
+
+        Raises:
+            RuntimeError: The config names a network (nn_model_id) that isn't there.
         """
         from pathlib import Path
 
-        # Check config for explicit model path
-        if hasattr(self.config, 'model_path') and self.config.model_path:
-            return self.config.model_path
+        model_dir = Path(__file__).parent.parent.parent / "models"
+
+        # A network named in the config: a file, or a name in models/
+        if named := self.config.nn_model_id:
+            file = Path(named if named.endswith(".pth") else f"{named}.pth").expanduser()
+            for path in (Path.cwd() / file, model_dir.parent / file, model_dir / file):
+                if path.is_file():
+                    return str(path)
+            raise RuntimeError(f"The network {named} can't be found, so no games are played")
 
         # Try to find canonical model for this config
         config_key = f"{self.config.board_type}_{self.config.num_players}p"
-        model_dir = Path(__file__).parent.parent.parent / "models"
 
         # Check for canonical model
         canonical_path = model_dir / f"canonical_{config_key}.pth"
@@ -560,6 +576,8 @@ class MixedOpponentSelfplayRunner(SelfplayRunner):
                 origin = "forced"
             elif evidence.no_search == "random move" or (current_player != 1 and opponent_type == "random"):
                 origin = "random"
+            elif current_player != 1 and opponent_type == "policy_only":
+                origin = "drawn"  # By lot, with the network's probabilities
             else:
                 origin = "search"
             move_origins.append(origin)
