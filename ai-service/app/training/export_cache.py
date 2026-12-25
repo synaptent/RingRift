@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.training.checked_games import MARKS, joined_marks
+from app.training.checked_games import MARKS, JoinedGames
 from app.utils.checksum_utils import compute_string_checksum
 
 # Cache directory
@@ -914,6 +914,9 @@ def merge_npz_files(
                 if (key in existing.files) != (key in new.files):
                     raise ValueError(f"Incomplete per-sample column: {key}")
             lengths = len(existing["features"]), len(new["features"])
+            joined = JoinedGames()
+            joined.add(existing_path.name, existing, lengths[0])
+            use = joined.add(new_samples_path.name, new, lengths[1])
 
             for key in existing.files:
                 existing_arr = existing[key]
@@ -932,8 +935,9 @@ def merge_npz_files(
                                     f"Feature shapes don't match: "
                                     f"{existing_arr.shape} vs {new_arr.shape}"
                                 )
-                            new_sample_count = len(new_arr)
+                            new_sample_count = int(use.sum())
 
+                        new_arr = new_arr[use]
                         merged[key] = np.concatenate([existing_arr, new_arr], axis=0)
                         logger.debug(
                             f"Merged {key}: {len(existing_arr)} + {len(new_arr)} = "
@@ -953,7 +957,7 @@ def merge_npz_files(
 
             for name in MARKS:
                 merged.pop(name, None)
-            merged.update(joined_marks((existing, new)))
+            merged.update(joined.marks())
 
             # Save merged result
             output_path.parent.mkdir(parents=True, exist_ok=True)

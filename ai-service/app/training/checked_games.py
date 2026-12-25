@@ -11,6 +11,8 @@ so no program may pass it on by itself.
 
 from __future__ import annotations
 
+import functools
+import json
 import logging
 import os
 import sqlite3
@@ -33,7 +35,10 @@ logger = logging.getLogger(__name__)
 
 OPTION = "--allow-unchecked-games"
 VERSION = "replay_filter_version"
-MARKS = (VERSION, "games_left_out", "copies_left_out")
+COUNTS = ("games_left_out", "copies_left_out", "learn_from_left_out")
+KEYS = "game_keys"  # Which games the file has, see equal_games.py
+RULES = ("learn_from", "policy_target_rule")  # Which moves it has. Without it, all of them
+MARKS = (VERSION, *COUNTS, KEYS, *RULES)
 
 # What the check found in games of databases, by id and record, as training reads them more than once
 _results: dict[tuple[str, str], str | None] = {}
@@ -86,24 +91,73 @@ def refuse_unchecked_files(paths: Iterable[str | os.PathLike[str]], allow: bool 
         return
     raise TrainingExclusion(
         f"Not used for training. {text}. Make the file again with scripts/export_replay_dataset.py, "
-        f"or add {OPTION} to train on it as it is"
+        f"or from JSONL with scripts/jsonl_to_npz.py. For a joined file, do that with its parts and join them again. "
+        f"For HDF5, do it with the .npz file and use scripts/convert_npz_to_hdf5.py. "
+        f"Or add {OPTION} to train on it as it is"
     )
 
 
-def joined_marks(files: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """The marks of a file that is made from these. It gets none unless all of them passed the same version."""
-    files = list(files)
-    versions = {checked_version(arrays) for arrays in files}
-    if len(versions) != 1 or None in versions:
-        return {}
-    marks: dict[str, Any] = {VERSION: np.asarray(versions.pop())}
-    for name in MARKS[1:]:
-        total = "{}"
-        for arrays in files:
-            if name in arrays:
-                total = add_left_out(total, str(np.asarray(arrays[name]).item()))
-        marks[name] = np.asarray(total)
-    return marks
+def copied_marks(arrays: Mapping[str, Any]) -> dict[str, Any]:
+    """The marks of a file that is made from this one, with some or all of its rows."""
+    return {name: arrays[name] for name in MARKS if name in arrays}
+
+
+class JoinedGames:
+    """Finds games that are in more than one of the files that are joined, and makes the marks of the result.
+
+    Files say in game_keys which games they have, and in game_ids which one each row is from.
+    A game that an earlier file has is left out as a whole.
+    """
+
+    def __init__(self) -> None:
+        self.parts: list[dict[str, Any]] = []
+        self.problems: list[str] = []  # Why nobody can tell whether each game is there once
+        self._ids: set[str] = set()
+        self._keys: set[str] = set()
+
+    def add(self, name: str, arrays: Mapping[str, Any], rows: int) -> np.ndarray:
+        """Take the next file. Return which of its rows to use."""
+        marks = {key: np.asarray(value).item() for key, value in copied_marks(arrays).items()}
+        self.parts.append(marks)
+        use = np.ones(rows, dtype=bool)
+        row_ids = np.asarray(arrays["game_ids"]).astype(str) if "game_ids" in arrays else np.empty(0)
+        if KEYS not in marks or len(row_ids) != rows:
+            self.problems.append(f"{name} doesn't name its games")
+            return use
+        keys, ids = set(json.loads(marks[KEYS])), set(row_ids.tolist())
+        again, same_ids = keys & self._keys, ids & self._ids
+        if again and len(again) == len(same_ids):
+            use = ~np.isin(row_ids, sorted(same_ids))
+            logger.info(f"Left out {len(again)} of {len(keys)} games of {name}, as an earlier file has them")
+        elif again:
+            self.problems.append(f"{len(again)} games of {name} are in an earlier file too, some under another id")
+        self._keys |= keys
+        self._ids |= ids
+        return use
+
+    def marks(self) -> dict[str, Any]:
+        """The marks of the joined file. It says that its games passed the check only if that is known."""
+        marks: dict[str, Any] = {}
+        for name in RULES:
+            rules = sorted({str(part.get(name, "all")) for part in self.parts})
+            if len(rules) > 1:
+                logger.warning(f"The joined files don't have the same moves of a game ({name}): {'; '.join(rules)}")
+            if rules not in ([], ["all"]):
+                marks[name] = np.asarray(rules[0] if len(rules) == 1 else f"mixed: {json.dumps(rules)}")
+        versions = {part.get(VERSION) for part in self.parts}
+        if len(versions) != 1 or None in versions:
+            return marks
+        if self.problems and len(self.parts) > 1:
+            logger.warning(
+                f"Training will refuse the joined file, as a game may be in it twice: {'; '.join(self.problems)}. "
+                "Export the games together instead"
+            )
+            return marks
+        for name in COUNTS:
+            counts = [part[name] for part in self.parts if name in part]
+            if counts:
+                marks[name] = np.asarray(functools.reduce(add_left_out, counts, "{}"))
+        return {VERSION: np.asarray(versions.pop()), KEYS: np.asarray(json.dumps(sorted(self._keys))), **marks}
 
 
 def game_problem(conn: sqlite3.Connection, game_id: str) -> str | None:

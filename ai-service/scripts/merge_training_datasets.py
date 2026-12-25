@@ -22,7 +22,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.training.checked_games import MARKS, joined_marks
+from app.training.checked_games import MARKS, JoinedGames
 
 
 def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = True) -> int:
@@ -37,7 +37,7 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
     arrays_by_key: dict[str, list] = {}
     metadata_keys = set()
     total_samples = 0
-    marks = []
+    joined = JoinedGames()
 
     for path in input_paths:
         if verbose:
@@ -46,8 +46,8 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
         data = np.load(path, allow_pickle=True)
         keys = list(data.keys())
         n_samples = len(data['features'])
-        total_samples += n_samples
-        marks.append({name: data[name] for name in MARKS if name in keys})
+        use = joined.add(path.name, data, n_samples)
+        total_samples += int(use.sum())
 
         if verbose:
             print(f"  {n_samples} samples, keys: {keys}")
@@ -70,7 +70,7 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
             else:
                 if key not in arrays_by_key:
                     arrays_by_key[key] = []
-                arrays_by_key[key].append(arr)
+                arrays_by_key[key].append(arr[use])
 
     if verbose:
         print(f"\nMerging arrays...")
@@ -96,7 +96,7 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
 
     for name in MARKS:  # So far those of the first file that has any
         merged.pop(name, None)
-    merged.update(joined_marks(marks))
+    merged.update(joined.marks())
 
     # Verify sample counts match
     n_merged = len(merged['features'])

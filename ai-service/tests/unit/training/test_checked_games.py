@@ -16,9 +16,9 @@ from app.training import checked_games, train_cli
 from app.training.checked_games import (
     OPTION,
     VERSION,
+    JoinedGames,
     add_option,
     file_problem,
-    joined_marks,
     refuse_unchecked_files,
 )
 from app.training.config import TrainConfig
@@ -34,14 +34,18 @@ from app.training.npz_combiner import NPZCombinerConfig, combine_npz_files, disc
 from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks
 from app.training.train import train_model
 from app.training.training_exclusions import TrainingExclusion
-from scripts import merge_balanced_values, merge_training_datasets, minimal_alphazero_loop, train_all_nnue_models
+from scripts import (
+    merge_balanced_values,
+    merge_training_datasets,
+    minimal_alphazero_loop,
+    train_all_nnue_models,
+)
 from tests.unit.coordination.test_canonical_replay_check import (  # game is a fixture
     CANONICAL,
     DAMAGE,
     _make,
     _merge,
     _sql,
-    game,
 )
 
 NOT_MARKED = "it doesn't say that its games passed the replay check"
@@ -132,13 +136,61 @@ def test_training_picks_the_newest_file_it_accepts(tmp_path, monkeypatch):
     assert pick("square8", 2, "none.npz").endswith("newest.npz")
 
 
-def test_joined_marks():
-    assert joined_marks([CHECKED, {}]) == joined_marks([{}, CHECKED]) == joined_marks([CHECKED, OLDER]) == {}
-    assert joined_marks([]) == {}
-    marks = joined_marks([CHECKED, CHECKED])
-    assert marks[VERSION] == REPLAY_FILTER_VERSION
-    assert json.loads(marks["games_left_out"].item()) == {"illegal_move": 4}
-    assert json.loads(marks["copies_left_out"].item()) == {"same_id": 2}
+def _marked(*keys, **more):
+    return {**CHECKED, "game_keys": np.asarray(json.dumps(keys)), **{key: np.asarray(text) for key, text in more.items()}}
+
+
+def _join(*files):
+    """Join files, each with its marks and the ids of its rows. Return the rows used and the marks."""
+    joined = JoinedGames()
+    rows = [
+        joined.add(f"{i}.npz", {**marks, "game_ids": np.array(ids)}, len(ids)).tolist()
+        for i, (marks, ids) in enumerate(files)
+    ]
+    return rows, {name: value.item() for name, value in joined.marks().items()}
+
+
+def test_a_joined_file_has_each_game_once(caplog):
+    caplog.set_level("INFO")
+    first, second = (_marked("a", "b"), ["1", "1", "2"]), (_marked("b", "c"), ["3", "2", "2"])
+    rows, marks = _join(first, second)
+    assert rows == [[True] * 3, [True, False, False]]
+    assert json.loads(marks["game_keys"]) == ["a", "b", "c"] and marks[VERSION] == REPLAY_FILTER_VERSION
+    assert json.loads(marks["games_left_out"]) == {"illegal_move": 4}
+    assert json.loads(marks["copies_left_out"]) == {"same_id": 2}
+    assert "Left out 1 of 2 games of 1.npz" in caplog.text
+
+
+@pytest.mark.parametrize(("second", "why"), [
+    ((_marked("b", "c"), ["9", "3"]), "1 games of 1.npz are in an earlier file too, some under another id"),
+    ((CHECKED, ["3", "3"]), "1.npz doesn't name its games"),
+])
+def test_no_mark_if_nobody_can_tell(caplog, second, why):
+    rows, marks = _join((_marked("a", "b"), ["1", "2"]), second)
+    assert rows == [[True, True]] * 2 and marks == {}
+    assert why in caplog.text
+
+
+def test_different_games_with_the_same_id_are_both_used():
+    rows, marks = _join((_marked("a"), ["1"]), (_marked("b"), ["1"]))
+    assert rows == [[True], [True]] and json.loads(marks["game_keys"]) == ["a", "b"]
+
+
+def test_joined_files_of_other_versions():
+    checked = (_marked("a"), ["1"])
+    for other in ({}, OLDER):
+        assert _join(checked, (other, ["2"]))[1] == _join((other, ["2"]), checked)[1] == {}
+
+
+def test_joined_files_with_different_moves_say_so(caplog):
+    measured = {"learn_from": "measured", "learn_from_left_out": '{"not_listed": 3}'}
+    same = _join((_marked("a", **measured), ["1"]), (_marked("b", **measured), ["2"]))[1]
+    assert same["learn_from"] == "measured" and json.loads(same["learn_from_left_out"]) == {"not_listed": 6}
+    assert not caplog.records
+    mixed = _join((_marked("a", **measured), ["1"]), (_marked("b"), ["2"]))[1]
+    assert mixed["learn_from"] == 'mixed: ["all", "measured"]'
+    assert json.loads(mixed["learn_from_left_out"]) == {"not_listed": 3}
+    assert "don't have the same moves of a game (learn_from)" in caplog.text
 
 
 def _combine(files, output):
@@ -154,16 +206,34 @@ WAYS = {
 }
 
 
+def _named(path, *games, checked=True):
+    """A file with two rows for each game."""
+    marks = _marked(*games) if checked else {}
+    return _file(path, {**marks, "game_ids": np.repeat(np.array(games), 2)}, 2 * len(games))
+
+
 @pytest.mark.parametrize("way", WAYS)
 @pytest.mark.parametrize("unchecked", [None, 0, 1])
 def test_a_joined_file_is_only_marked_if_all_its_parts_are(tmp_path, way, unchecked):
-    files = [_file(tmp_path / f"{i}.npz", None if i == unchecked else CHECKED) for i in range(2)]
+    files = [_named(tmp_path / f"{i}.npz", f"a{i}", f"b{i}", checked=i != unchecked) for i in range(2)]
     output = tmp_path / "joined.npz"
     WAYS[way](files, output)
     with np.load(output, allow_pickle=True) as joined:
         assert len(joined["features"]) == 8
-        assert ("games_left_out" in joined) == (unchecked is None)
+        assert ("games_left_out" in joined) == ("game_keys" in joined) == (unchecked is None)
     assert file_problem(output) == (None if unchecked is None else NOT_MARKED)
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_every_way_to_join_leaves_out_games_that_are_there(tmp_path, way):
+    files = [_named(tmp_path / "0.npz", "a", "b"), _named(tmp_path / "1.npz", "b", "c")]
+    output = tmp_path / "joined.npz"
+    WAYS[way](files, output)
+    with np.load(output, allow_pickle=True) as joined:
+        assert joined["game_ids"].tolist() == ["a", "a", "b", "b", "c", "c"]
+        assert len(joined["features"]) == len(joined["policy_values"]) == 6
+        assert json.loads(joined["game_keys"].item()) == ["a", "b", "c"]
+    assert file_problem(output) is None
 
 
 @pytest.mark.parametrize("marks", [CHECKED, None])
@@ -175,11 +245,11 @@ def test_a_balanced_file_keeps_the_mark(tmp_path, monkeypatch, marks):
 
 
 def test_files_found_in_the_folders_are_joined_without_the_unchecked(tmp_path, caplog):
-    good = [_file(tmp_path / f"square8_2p_{i}.npz", CHECKED) for i in range(2)]
+    good = [_named(tmp_path / f"square8_2p_{i}.npz", f"a{i}", "both") for i in range(2)]
     _file(tmp_path / "square8_2p_old.npz")
     result = discover_and_combine_for_config("square8_2p", tmp_path / "out" / "all.npz", [tmp_path])
     assert result.success and set(result.samples_by_source) == {path.name for path in good}
-    assert file_problem(result.output_path) is None
+    assert file_problem(result.output_path) is None and result.total_samples == 6
     assert "Left out 1 of 3 files" in caplog.text
     for path in good:
         path.unlink()

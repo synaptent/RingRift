@@ -109,6 +109,7 @@ def test_each_game_is_used_once(tmp_path, record, files, checkpoint):
     data = _convert(tmp_path, *records, files=files, **options)
     assert set(data["game_ids"].tolist()) == {"good"}
     assert _left_out(data) == ({}, {"same_id": 1, "other_id": 2})
+    assert len(json.loads(str(data["game_keys"]))) == 1
     assert len(data["features"]) == len(range(0, len(record["moves"]), 10))
 
 

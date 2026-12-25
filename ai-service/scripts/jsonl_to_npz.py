@@ -1315,6 +1315,7 @@ class ConversionStats:
     # Reason -> count, as in the files of export_replay_dataset.py
     games_left_out: dict[str, int] = field(default_factory=dict)
     copies_left_out: dict[str, int] = field(default_factory=dict)
+    game_keys: list[str] = field(default_factory=list)  # Of the games that are used
 
     def leave_out(self, reason: str, *, copy: bool) -> None:
         counts = self.copies_left_out if copy else self.games_left_out
@@ -1748,6 +1749,7 @@ class Selection:
         # Line of a file -> why it isn't used, and whether another record of the game is
         self.left_out: dict[tuple[Path, int], tuple[str, bool]] = {}
         self.passed: set[tuple[Path, int]] = set()
+        self.keys: dict[tuple[Path, int], str] = {}
         groups: dict[str, list[tuple[Copy, int]]] = {}
         evaluation = set()
         for path in inputs:
@@ -1764,7 +1766,7 @@ class Selection:
                     game = _read_game(record)
                     if isinstance(game, str) or not game[1]:
                         continue
-                    key = game_key(*game)
+                    key = self.keys[path, number] = game_key(*game)
                     if _split_facts(record)[1]:
                         evaluation.add(key)
                     policies = sum(1 for move in record["moves"] if move.get("mcts_policy"))
@@ -1939,6 +1941,8 @@ def process_jsonl_file(
 
                     if row_game_ids is not None:
                         row_game_ids.extend([_game_id(record)] * extracted)
+                    if selection:
+                        stats.game_keys.append(selection.keys[here])
                     stats.positions_extracted += extracted
                     games_in_file += 1
                     stats.games_processed += 1
@@ -2068,6 +2072,8 @@ def process_jsonl_file(
                     raise ValueError("Selected game has no sampled policy targets")
                 if row_game_ids is not None:
                     row_game_ids.extend([_game_id(record)] * (stats.positions_extracted - previous_count))
+                if selection:
+                    stats.game_keys.append(selection.keys[here])
                 games_in_file += 1
                 stats.games_processed += 1
 
@@ -2250,6 +2256,7 @@ def convert_jsonl_to_npz(
         total_stats.positions_extracted += stats.positions_extracted
         total_stats.games_left_out = dict(Counter(total_stats.games_left_out) + Counter(stats.games_left_out))
         total_stats.copies_left_out = dict(Counter(total_stats.copies_left_out) + Counter(stats.copies_left_out))
+        total_stats.game_keys += stats.game_keys
 
         lost = stats.games_skipped_error + stats.games_skipped_no_data
         if lost:
@@ -2306,6 +2313,7 @@ def convert_jsonl_to_npz(
 
     logger.info(total_stats.left_out_report())
     marks = filter_marks(total_stats.games_left_out, total_stats.copies_left_out)
+    marks["game_keys"] = np.asarray(json.dumps(sorted(total_stats.game_keys)))
 
     # Merge chunks or save directly
     if checkpoint_mgr.enabled and checkpoint_mgr.chunk_count > 0:

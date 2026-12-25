@@ -42,7 +42,7 @@ from typing import Any
 
 import numpy as np
 
-from app.training.checked_games import MARKS, file_problem, joined_marks
+from app.training.checked_games import MARKS, JoinedGames, file_problem
 
 # Session 17.24: Default parallelism for NPZ loading
 NPZ_LOAD_PARALLELISM = 4
@@ -464,6 +464,7 @@ def combine_npz_files(
     samples_by_source: dict[str, int] = {}
     samples_excluded = 0
     seen_game_ids: set[str] = set()
+    joined = JoinedGames()
 
     # Prepare loading tasks
     load_tasks = [
@@ -528,7 +529,7 @@ def combine_npz_files(
         n_samples = npz_data.n_samples
 
         # Build mask for samples to include
-        include_mask = np.ones(n_samples, dtype=bool)
+        include_mask = joined.add(path.name, arrays, n_samples)
 
         # Filter by quality
         if quality_scores is not None and config.min_quality_score > 0:
@@ -621,7 +622,7 @@ def combine_npz_files(
 
     for name in MARKS:  # So far those of the first file
         save_kwargs.pop(name, None)
-    save_kwargs.update(joined_marks(npz_data.arrays for npz_data in loaded_data))
+    save_kwargs.update(joined.marks())
 
     # Update metadata (serialize newest_game_time as ISO-8601 UTC string for clean round-trips)
     first_meta = metadata_list[0]

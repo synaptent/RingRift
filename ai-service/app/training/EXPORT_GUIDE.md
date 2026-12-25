@@ -93,11 +93,19 @@ under another id), `damaged` (fails the check, but another record of the game is
 
 Training refuses a file that doesn't say its games passed this version of the check
 (`checked_games.py`). Make the file again with `export_replay_dataset.py`, or from JSONL with
-`jsonl_to_npz.py`, which runs the same check. The other JSONL converters don't. For an old file that can't be made again, add
-`--allow-unchecked-games`. That is a person's decision: no program may add it by itself.
+`jsonl_to_npz.py`, which runs the same check. The other JSONL converters don't. For an old file
+that can't be made again, add `--allow-unchecked-games`. That is a person's decision: no program
+may add it by itself. For HDF5, convert the new `.npz` file with
+`scripts/convert_npz_to_hdf5.py`, which keeps the mark. For a joined file, make its parts again
+and join them again.
 
-- A file joined from several gets the mark only if all of them have it. The search for files to
-  join (`discover_and_combine_for_config`) leaves out those without.
+- A file joined from several gets the mark only if all of them have it. The files say in
+  `game_keys` which games they have. A game that an earlier file has is left out as a whole, and
+  the log says how many and from which file. If a file doesn't say which games it has, or the same
+  game is there under another id, the joined file gets no mark, and the log says why. The search
+  for files to join (`discover_and_combine_for_config`) leaves out those without the mark.
+- If the parts were made with different `--learn-from` or policy target rules, the joined file says
+  `mixed` and the log warns.
 - If training looks for its file itself, it takes the newest one with the mark.
 - The NNUE programs read databases instead. They use the games that a canonical database has as
   checked, check the others first and leave out those that fail. That takes from 1 minute (square8,

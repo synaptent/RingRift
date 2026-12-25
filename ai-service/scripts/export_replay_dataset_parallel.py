@@ -56,7 +56,7 @@ logger = setup_script_logging("export_replay_dataset_parallel")
 
 from app.db import GameReplayDB
 from app.models import BoardType
-from app.training.equal_games import Tally
+from app.training.equal_games import Tally, keys_of_rows
 from app.training.export_cache import get_export_cache
 from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks, left_out_report
 from scripts.lib.cli import BOARD_TYPE_MAP
@@ -179,6 +179,7 @@ def load_games_from_db(
                 # IMPORTANT: Pass winner from DB metadata so workers can set it on final_state
                 # (GameEngine.apply_move doesn't detect game end and set winner automatically)
                 loaded[key] = {
+                    "key": key,
                     "game_id": game_id,
                     "initial_state": initial_state,
                     "moves": moves,
@@ -416,6 +417,7 @@ def export_parallel(
     arrays["in_channels"] = np.asarray(int(arrays["features"].shape[1]))
     arrays["export_version"] = np.asarray("2.1")
     arrays.update(filter_marks(games_left_out, copies_left_out))
+    arrays["game_keys"] = np.asarray(keys_of_rows(games, arrays["game_ids"]))
 
     # Heuristic metadata (Dec 2025 - v5_heavy training)
     if include_heuristics and "heuristics" in arrays:

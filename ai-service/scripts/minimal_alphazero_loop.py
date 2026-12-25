@@ -31,7 +31,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.models import AIConfig, BoardType, GameStatus, Move
-from app.training.checked_games import MARKS, OPTION, add_option, joined_marks, refuse_unchecked_files
+from app.training.checked_games import MARKS, OPTION, JoinedGames, add_option, refuse_unchecked_files
 from app.training.env import TrainingEnvConfig, get_theoretical_max_moves, make_env
 from app.training.training_exclusions import TrainingExclusion
 from app.utils.file_utils import atomic_write, write_atomic
@@ -431,20 +431,20 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
     check_original(output_path)
     arrays: dict[str, list[np.ndarray]] = {}
     scalars: dict[str, np.ndarray] = {}
-    marks = []
+    joined = JoinedGames()
     sample_count = 0
     for npz_file in npz_files:
         check_training_input(npz_file)
         with np.load(str(npz_file), allow_pickle=True) as data:  # trusted local training data
             rows = len(data["features"])
-            sample_count += rows
-            marks.append({name: data[name] for name in MARKS if name in data.files})
+            use = joined.add(npz_file.name, data, rows)
+            sample_count += int(use.sum())
             for key in data.files:
                 value = data[key]
                 if key == "game_ids" and (value.ndim != 1 or len(value) != rows):
                     raise ValueError("Incomplete game IDs in combined training data")
                 if hasattr(value, "shape") and len(value.shape) > 0:
-                    arrays.setdefault(key, []).append(value)
+                    arrays.setdefault(key, []).append(value[use] if len(value) == rows else value)
                 else:
                     scalars[key] = value
 
@@ -458,7 +458,7 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
             merged[key] = value
     for name in MARKS:  # So far those of any file
         merged.pop(name, None)
-    merged.update(joined_marks(marks))
+    merged.update(joined.marks())
 
     np.savez_compressed(str(output_path), **merged)
     n_samples = int(len(merged.get("features", [])))

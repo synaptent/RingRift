@@ -270,7 +270,7 @@ def parallel(publication, monkeypatch):
 
     import numpy as np
 
-    from app.training.equal_games import Tally
+    from app.training.equal_games import Tally, keys_of_rows
     from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks, left_out_report
 
     # The games here are plain objects, each another one
@@ -278,7 +278,10 @@ def parallel(publication, monkeypatch):
     monkeypatch.setattr("app.training.replay_filter.with_right_board_size", lambda state: state)
     source = (ROOT / "scripts/export_replay_dataset_parallel.py").read_text()
     (function,) = [node for node in ast.parse(source).body if getattr(node, "name", "") == "export_parallel"]
-    arrays = {"features": np.ones((2, 3, 4, 4), dtype=np.float32), "values": np.array([1, -1])}
+    arrays = {
+        "features": np.ones((2, 3, 4, 4), dtype=np.float32), "values": np.array([1, -1]),
+        "game_ids": np.array(["one", "one"]),
+    }
     encoder = MagicMock()
     encode = encoder.return_value.__enter__.return_value.encode_games_batch
     encode.return_value = ([object(), object()], [])
@@ -287,7 +290,9 @@ def parallel(publication, monkeypatch):
     monkeypatch.setitem(sys.modules, "app.utils.npz_publication", publication)
     cache = Mock()
     cache.needs_export.return_value = True
-    load = Mock(return_value=[object()])
+    load = Mock(return_value=[
+        {"key": f"key of {name}", "copies": [SimpleNamespace(game_id=name)]} for name in ("one", "without_rows")
+    ])
     scope = {
         "os": os,
         "np": np,
@@ -298,6 +303,7 @@ def parallel(publication, monkeypatch):
         "get_export_cache": lambda: cache,
         "REPLAY_FILTER_VERSION": REPLAY_FILTER_VERSION,
         "Tally": Tally,
+        "keys_of_rows": keys_of_rows,
         "filter_marks": filter_marks,
         "left_out_report": left_out_report,
     }
@@ -328,6 +334,7 @@ def test_parallel_published_before_cache(parallel, tmp_path, name, actual):
             assert data["board_type"].item() == "square8"
             assert data["in_channels"].item() == 3
             assert data["export_version"].item() == "2.1"
+            assert data["game_keys"].item() == '["key of one"]'
             assert data["board_size"].item() == 4
 
     parallel.cache.record_export.side_effect = inspect
