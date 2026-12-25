@@ -84,6 +84,15 @@ describe('SLO gate check', () => {
     expect(report.slos.true_error_rate).toMatchObject({ status: 'passed', actual: 0 });
   });
 
+  it('counts how many games ran at the same time', () => {
+    const starts = (n: number, value: number) =>
+      Array.from({ length: n }, (): Sample => ['concurrent_active_games', value]);
+    const oneByOne = grade([...signInOnly, ...starts(1, 1), ...starts(1, -1), ...starts(1, 1)]);
+    expect(oneByOne.slos.concurrent_games).toMatchObject({ status: 'breached', actual: 1 });
+    const together = grade([...signInOnly, ...starts(20, 1), ...starts(20, -1)]);
+    expect(together.slos.concurrent_games).toMatchObject({ status: 'passed', actual: 20 });
+  });
+
   it('adds up stalled moves and failed connections', () => {
     const report = grade([
       ...goodGame,
@@ -133,6 +142,16 @@ describe('verify-slos.js', () => {
       actual: null,
     });
     expect(report.slos.latency_move_e2e.status).toBe('passed');
+  });
+
+  it('counts how many games ran at the same time', () => {
+    const { report } = verify([
+      ...goodGame.filter(([m]) => m !== 'concurrent_active_games'),
+      ['concurrent_active_games', 1],
+      ['concurrent_active_games', 1],
+      ['concurrent_active_games', -1],
+    ]);
+    expect(report.slos.concurrent_games).toMatchObject({ status: 'breached', actual: 2 });
   });
 
   it('fails on a breach, and when nothing was measured', () => {

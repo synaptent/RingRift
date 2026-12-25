@@ -20,7 +20,7 @@
  *
  * Exit Codes:
  *   0 - No critical SLO breached (or --fail-on-breach not given)
- *   1 - Critical SLO breached with --fail-on-breach, or no game was played
+ *   1 - Critical SLO breached with --fail-on-breach, or no game data
  *   2 - Error (file not found, parse error, etc.)
  *
  * An SLO without data is reported as "not measured": it counts neither as
@@ -189,7 +189,7 @@ export const getSLODefinitions = (env: string): Record<string, SLODefinition> =>
       target: isProduction ? 100 : 20,
       unit: 'games',
       priority: 'high',
-      measurement: 'max concurrent_active_games',
+      measurement: 'highest running sum of concurrent_active_games',
       operator: '>=',
     },
     concurrent_players: {
@@ -316,6 +316,7 @@ export function extractMetrics(results: unknown[]): ExtractedMetrics {
     ws_connection_successes: 0,
     ws_connection_attempts: 0,
   };
+  let activeGames = 0;
 
   for (const entry of results) {
     const e = entry as Record<string, unknown>;
@@ -369,7 +370,9 @@ export function extractMetrics(results: unknown[]): ExtractedMetrics {
           break;
         case 'concurrent_active_games':
         case 'concurrent_games':
-          metrics.concurrent_games_max = Math.max(metrics.concurrent_games_max ?? 0, value);
+          // The load tests report +1 when a game starts and -1 when it ends.
+          activeGames += value;
+          metrics.concurrent_games_max = Math.max(metrics.concurrent_games_max ?? 0, activeGames);
           break;
         case 'ws_connection_success_rate':
         case 'websocket_connection_success_rate':
@@ -566,7 +569,7 @@ export function generateReport(
 
   if (!gamePlayed) {
     gateStatus = 'BLOCKED';
-    reason = 'No game was played - the trial measured nothing';
+    reason = 'No game data in these results - the trial measured no play';
     recommendations.push('Check why the load test could not start or join a game');
   } else if (criticalBreaches > 0) {
     gateStatus = 'BLOCKED';
@@ -726,7 +729,7 @@ Options:
 
 Exit Codes:
   0 - No critical SLO breached (or --fail-on-breach not given)
-  1 - Critical SLO breached with --fail-on-breach, or no game was played
+  1 - Critical SLO breached with --fail-on-breach, or no game data
   2 - Error (file not found, parse error, etc.)
 
 Examples:

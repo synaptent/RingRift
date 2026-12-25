@@ -91,10 +91,10 @@ An SLO without data is reported as "not measured". It never counts as passed.
 
 ### What the Nightly Check Cannot Measure
 
-The nightly `baseline` test plays with at most two players and starts no AI service, so:
+The nightly `baseline` test has at most two players, each in a game against the server's own AI, so:
 
 - **Concurrent Games** and **Concurrent Players** are measured, but two players can never reach the targets of 20 games and 60 players. The best possible result is therefore `CONDITIONAL`.
-- **AI Response Time**, **Contract Failures** and **Lifecycle Mismatches** are not measured.
+- **AI Response Time**, **Contract Failures** and **Lifecycle Mismatches** are not measured. No load test writes an AI response time yet, so more AI games alone would not change that.
 
 ---
 

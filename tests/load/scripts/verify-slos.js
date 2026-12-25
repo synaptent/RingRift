@@ -129,6 +129,7 @@ function extractMetrics(results) {
     has_auth_expired_metric: false,
     has_rate_limit_metric: false
   };
+  let activeGames = 0;
 
   for (const entry of results) {
     // Handle k6 Point metrics
@@ -196,7 +197,9 @@ function extractMetrics(results) {
           break;
         case 'concurrent_active_games':
         case 'concurrent_games':
-          metrics.concurrent_games_max = Math.max(metrics.concurrent_games_max ?? 0, value);
+          // The load tests report +1 when a game starts and -1 when it ends.
+          activeGames += value;
+          metrics.concurrent_games_max = Math.max(metrics.concurrent_games_max ?? 0, activeGames);
           break;
         case 'websocket_connection_success_rate':
         case 'ws_connection_success_rate':
