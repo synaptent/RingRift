@@ -13,6 +13,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from app.utils.candidate_names import candidate_config
+
 logger = logging.getLogger("p2p_orchestrator")
 
 
@@ -54,14 +56,16 @@ async def execute_gauntlet_work(
         work_item["error"] = f"no_model_path:{work_id}"
         return False
 
-    # Check model exists locally, with S3 fallback
+    # Check model exists locally, with S3 fallback. A job that names a candidate gets exactly
+    # that file: another one's games would count for the candidate.
     if not Path(model_path).exists():
         config_key_check = f"{board_type}_{num_players}p"
         candidate_path = f"models/candidate_{config_key_check}.pth"
         canonical_path = f"models/canonical_{config_key_check}.pth"
-        if Path(candidate_path).exists():
+        names_candidate = candidate_config(model_path) is not None
+        if not names_candidate and Path(candidate_path).exists():
             model_path = candidate_path
-        elif Path(canonical_path).exists():
+        elif not names_candidate and Path(canonical_path).exists():
             model_path = canonical_path
         else:
             # Mar 3, 2026: Try fetching from S3 before giving up

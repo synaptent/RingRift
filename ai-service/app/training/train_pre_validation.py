@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -37,24 +37,23 @@ def run_pre_training_validation(
     check_freshness_sync: Any | None = None,
     validate_npz_structure_fn: Any | None = None,
     validate_npz_file_fn: Any | None = None,
-    verify_npz_checksums_fn: Any | None = None,
     should_allow_stale_training_fn: Any | None = None,
     # Feature flags
     HAS_FRESHNESS_CHECK: bool = False,
     HAS_NPZ_STRUCTURE_VALIDATION: bool = True,
     HAS_DATA_VALIDATION: bool = True,
-    HAS_CHECKSUM_VERIFICATION: bool = True,
     HAS_STALE_FALLBACK: bool = True,
     # DataEventType reference for event emission
     DataEventType: Any | None = None,
 ) -> None:
     """Run all pre-training validation checks.
 
-    This function performs four sequential validation steps:
+    This function performs three sequential validation steps:
     1. Training data freshness check
     2. NPZ structure validation (corruption detection)
     3. Data content validation (policy sums, value ranges)
-    4. Checksum verification (file integrity)
+
+    The checksums are verified in prepare_training_data_pipeline, which knows all files that are used.
 
     Args:
         data_path: Path(s) to training data (.npz file or list of files).
@@ -74,12 +73,10 @@ def run_pre_training_validation(
         check_freshness_sync: Function to check data freshness (or None).
         validate_npz_structure_fn: Function to validate NPZ structure (or None).
         validate_npz_file_fn: Function to validate NPZ file contents (or None).
-        verify_npz_checksums_fn: Function to verify NPZ checksums (or None).
         should_allow_stale_training_fn: Function to check stale fallback (or None).
         HAS_FRESHNESS_CHECK: Whether freshness check module is available.
         HAS_NPZ_STRUCTURE_VALIDATION: Whether NPZ structure validation is available.
         HAS_DATA_VALIDATION: Whether data validation module is available.
-        HAS_CHECKSUM_VERIFICATION: Whether checksum verification is available.
         HAS_STALE_FALLBACK: Whether stale fallback controller is available.
         DataEventType: DataEventType enum reference for event emission (or None).
 
@@ -125,17 +122,6 @@ def run_pre_training_validation(
         use_streaming=use_streaming,
         validate_npz_file_fn=validate_npz_file_fn,
         HAS_DATA_VALIDATION=HAS_DATA_VALIDATION,
-    )
-
-    _verify_checksums(
-        data_path=data_path,
-        distributed=distributed,
-        is_main=is_main,
-        validate_data=validate_data,
-        fail_on_invalid_data=fail_on_invalid_data,
-        use_streaming=use_streaming,
-        verify_npz_checksums_fn=verify_npz_checksums_fn,
-        HAS_CHECKSUM_VERIFICATION=HAS_CHECKSUM_VERIFICATION,
     )
 
 
@@ -441,69 +427,3 @@ def _validate_data_content(
     elif validate_data and not HAS_DATA_VALIDATION:
         if not distributed or is_main:
             logger.warning("Data validation requested but module not available")
-
-
-def _verify_checksums(
-    *,
-    data_path: str | list[str],
-    distributed: bool,
-    is_main: bool,
-    validate_data: bool,
-    fail_on_invalid_data: bool,
-    use_streaming: bool,
-    verify_npz_checksums_fn: Any | None,
-    HAS_CHECKSUM_VERIFICATION: bool,
-) -> None:
-    """Checksum Verification (December 2025).
-
-    Verify embedded checksums to detect file corruption.
-    Skip checksum verification for large files (>500MB) to avoid memory issues.
-    """
-    CHECKSUM_SIZE_LIMIT_MB = 500
-
-    if not (validate_data and HAS_CHECKSUM_VERIFICATION and not use_streaming):
-        return
-
-    checksum_paths = _resolve_data_paths(data_path)
-    if not checksum_paths:
-        return
-
-    if not distributed or is_main:
-        logger.info("Verifying data checksums...")
-
-    checksum_failed = False
-    for path in checksum_paths:
-        # Skip checksum verification for large files (>500MB)
-        file_size_mb = os.path.getsize(path) / (1024 * 1024)
-        if file_size_mb > CHECKSUM_SIZE_LIMIT_MB:
-            if not distributed or is_main:
-                logger.info(f"  \u25cb {path}: skipping checksum (file size {file_size_mb:.0f}MB > {CHECKSUM_SIZE_LIMIT_MB}MB limit)")
-            continue
-        all_valid, computed, errors = verify_npz_checksums_fn(path)
-        if not distributed or is_main:
-            if all_valid and not errors:
-                if computed:
-                    logger.info(f"  \u2713 {path}: checksums verified ({len(computed)} arrays)")
-                else:
-                    logger.debug(f"  \u25cb {path}: no embedded checksums (legacy file)")
-            else:
-                logger.warning(f"  \u2717 {path}: checksum verification failed")
-                for error in errors[:3]:
-                    logger.warning(f"    - {error}")
-                if len(errors) > 3:
-                    logger.warning(f"    ... and {len(errors) - 3} more errors")
-                checksum_failed = True
-
-    if checksum_failed:
-        if fail_on_invalid_data:
-            raise ValueError(
-                "Checksum verification failed - data may be corrupted. "
-                "Re-export the training data or set fail_on_invalid_data=False "
-                "to proceed despite checksum issues (not recommended)."
-            )
-        else:
-            if not distributed or is_main:
-                logger.warning(
-                    "Proceeding with training despite checksum issues. "
-                    "Data may be corrupted - consider re-exporting."
-                )
