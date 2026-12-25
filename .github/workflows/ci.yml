@@ -621,8 +621,6 @@ jobs:
       # The parity tests compare the Python rules with the TypeScript ones.
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
-        with:
-          node-version: '20'
 
       - name: Setup Python AI toolchain
         uses: ./.github/actions/setup-python-ai
