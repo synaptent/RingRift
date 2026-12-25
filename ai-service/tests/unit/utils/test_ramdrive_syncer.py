@@ -536,6 +536,123 @@ def test_symlinks_in_source_are_ignored_and_target_escape_is_refused(
     assert secret.read_bytes() == b'{"game_id": "secret"}\n'
 
 
+@pytest.fixture
+def linked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
+    """A RAM disk with a database in games/deep, a real disk, and a storage drive."""
+    ram, disk, drive = (tmp_path / name for name in ("ram", "disk", "drive"))
+    for folder in (ram / "games" / "deep", disk, drive / "stored"):
+        folder.mkdir(parents=True)
+    _make_games(ram / "games" / "deep" / "x.db", 1)
+    monkeypatch.setenv("OWC_BASE_PATH", str(drive))
+    return ram, disk, drive
+
+
+def _make_games(path: Path, count: int) -> None:
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS games (game_id INTEGER PRIMARY KEY)")
+        conn.executemany("INSERT OR IGNORE INTO games VALUES (?)", [(number,) for number in range(count)])
+        conn.commit()
+
+
+def _count_games(path: Path) -> int:
+    with closing(sqlite3.connect(path)) as conn:
+        return conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
+
+
+def test_linked_folder_on_the_storage_drive_is_used(linked: tuple[Path, Path, Path]) -> None:
+    ram, disk, drive = linked
+    (disk / "games").symlink_to(drive / "stored")
+    syncer = RamdriveSyncer(source_dir=ram, target_dir=disk, patterns=["*.db"])
+    assert syncer.sync_now() is True
+    copy = drive / "stored" / "deep" / "x.db"
+    assert _count_games(copy) == 1
+
+    _make_games(ram / "games" / "deep" / "x.db", 3)
+    assert syncer.sync_now() is True
+    assert _count_games(copy) == 3
+    assert [path.name for path in copy.parent.glob("*.db")] == ["x.db"]
+    assert (disk / "games").is_symlink()
+
+
+def test_file_that_is_on_the_storage_drive_already_stays(linked: tuple[Path, Path, Path]) -> None:
+    ram, disk, drive = linked
+    (disk / "games").symlink_to(drive / "stored")
+    (drive / "stored" / "deep").mkdir()
+    _make_games(drive / "stored" / "deep" / "x.db", 5)
+    assert RamdriveSyncer(source_dir=ram, target_dir=disk, patterns=["*.db"]).sync_now() is True
+    assert sorted(map(_count_games, (drive / "stored" / "deep").glob("*.db"))) == [1, 5]
+
+
+@pytest.mark.parametrize("place", ["outside", "ram", "ram/games", "drive/missing", "drive/out"])
+def test_other_linked_folders_are_refused(linked: tuple[Path, Path, Path], tmp_path: Path, place: str) -> None:
+    ram, disk, drive = linked
+    (tmp_path / "outside").mkdir()
+    (drive / "out").symlink_to(tmp_path / "outside")
+    (disk / "games").symlink_to(tmp_path / place)
+    assert RamdriveSyncer(source_dir=ram, target_dir=disk, patterns=["*.db"]).sync_now() is False
+    assert [path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*.db")] == ["ram/games/deep/x.db"]
+    assert not (drive / "missing").exists()
+
+
+def test_a_link_that_leads_somewhere_else_now_replaces_nothing_there(linked: tuple[Path, Path, Path]) -> None:
+    ram, disk, drive = linked
+    link = disk / "games"
+    link.symlink_to(drive / "stored")
+    (ram / "games" / "result.json").write_text("first")
+    syncer = RamdriveSyncer(source_dir=ram, target_dir=disk, patterns=["*.json"])
+    assert syncer.sync_now() is True
+
+    (drive / "other").mkdir()
+    (drive / "other" / "result.json").write_text("not ours")
+    link.unlink()
+    link.symlink_to(drive / "other")
+    (ram / "games" / "result.json").write_text("second")
+    assert syncer.sync_now() is True
+    assert (drive / "stored" / "result.json").read_text() == "first"
+    assert sorted(path.read_text() for path in (drive / "other").iterdir()) == ["not ours", "second"]
+
+
+@pytest.mark.parametrize("name", ["x.json", "x.jsonl", "x.db"])
+def test_two_links_to_one_folder_keep_both_files(linked: tuple[Path, Path, Path], name: str) -> None:
+    ram, disk, drive = linked
+    for number, folder in enumerate(("a", "b"), start=1):
+        (ram / folder).mkdir()
+        (disk / folder).symlink_to(drive / "stored")
+        if name.endswith(".db"):
+            _make_games(ram / folder / name, number)
+        else:
+            (ram / folder / name).write_text(f'{{"game_id": "{folder}"}}\n')
+    syncer = RamdriveSyncer(source_dir=ram, target_dir=disk, patterns=[f"[ab]/{name}"])
+    kept = []
+    for _ in range(3):
+        for folder in ("a", "b"):
+            os.utime(ram / folder / name)  # Or an unchanged file would be skipped
+        assert syncer.sync_now() is True
+        kept.append({path.name: path.read_bytes() for path in (drive / "stored").iterdir()})
+    assert len(set(kept[0].values())) == 2
+    assert kept[0] == kept[1] == kept[2]
+
+
+def test_ram_disk_further_down_in_a_linked_folder_is_refused(linked: tuple[Path, Path, Path]) -> None:
+    _, disk, drive = linked
+    ram = drive / "stored" / "ram"
+    (ram / "games" / "ram" / "new").mkdir(parents=True)
+    _make_games(ram / "games" / "ram" / "new" / "x.db", 1)
+    (disk / "games").symlink_to(drive / "stored")
+    assert RamdriveSyncer(source_dir=ram, target_dir=disk, patterns=["*.db"]).sync_now() is False
+    assert not (ram / "new").exists()
+
+
+def test_ram_disk_on_the_storage_drive_is_refused(
+    linked: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ram, disk, _ = linked
+    monkeypatch.setenv("OWC_BASE_PATH", str(tmp_path))
+    (disk / "games").symlink_to(ram)
+    assert RamdriveSyncer(source_dir=ram, target_dir=disk, patterns=["*.db"]).sync_now() is False
+    assert _count_games(ram / "games" / "deep" / "x.db") == 1
+
+
 def test_unreadable_marker_treats_disk_files_as_not_written_by_us(
     tmp_path: Path,
 ) -> None:

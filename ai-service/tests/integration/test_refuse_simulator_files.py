@@ -41,7 +41,7 @@ def simulator_files(tmp_path_factory) -> dict[str, Path]:
         files[name] = folder / f"{name}.jsonl"
         GPUSelfPlayGenerator(
             board_size=8, board_type="square8", num_players=2, batch_size=1, max_moves=400,
-            device=torch.device("cpu"), canonical_export=translate,
+            device=torch.device("cpu"), canonical_export=translate, engine_mode="random-only",
         ).generate_games(1, output_file=str(files[name]))
     return files
 

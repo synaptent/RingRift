@@ -84,6 +84,18 @@ class TestComputeArrayChecksum:
         checksum = compute_array_checksum(arr)
         assert len(checksum) == 64
 
+    def test_rows_of_python_objects(self):
+        """The checksum depends on the numbers, not on where they are in memory."""
+
+        def column(last):
+            rows = np.empty(2, dtype=object)
+            rows[0] = np.array([1, 2], dtype=np.int32)
+            rows[1] = np.array([int(str(last))], dtype=object)  # A new object each time
+            return rows
+
+        assert compute_array_checksum(column(70_000)) == compute_array_checksum(column(70_000))
+        assert compute_array_checksum(column(70_000)) != compute_array_checksum(column(70_001))
+
 
 class TestComputeNpzChecksums:
     """Tests for compute_npz_checksums function."""
