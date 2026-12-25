@@ -213,6 +213,145 @@ describe('User account deletion HTTP route', () => {
     }
   });
 
+  describe('open games', () => {
+    const server = {
+      terminateUserSessions: jest.fn(() => 1),
+      refreshSeatsAfterLeave: jest.fn(async (): Promise<void> => undefined),
+      broadcastLobbyEvent: jest.fn(),
+      notifyLobbyPlayers: jest.fn(),
+    };
+    const me = 'auth-user-1';
+    const seats = (...ids: string[]) =>
+      Object.fromEntries([0, 1, 2, 3].map((i) => [`player${i + 1}Id`, ids[i] ?? null]));
+    const waiting = (id: string, ...ids: string[]) => ({
+      id,
+      allowSpectators: true,
+      maxPlayers: 3,
+      gameState: {},
+      ...seats(...ids),
+    });
+    /** Answers the search for waiting games, one list per call, and the one for started games. */
+    const openGames = (waitingGames: unknown[][], started: unknown[] = []) =>
+      prismaStub.game.findMany.mockImplementation(async ({ where }) => {
+        // The account is deleted first, whatever happens to its games.
+        expect((mockDb.users[0] as any).deletedAt).toBeInstanceOf(Date);
+        return where.status === 'waiting' ? (waitingGames.shift() ?? []) : started;
+      });
+    const deleteAccount = async () => {
+      await request(createTestApp()).delete('/api/users/me').send({}).expect(200);
+      await new Promise(setImmediate); // the messages do not hold up the answer
+    };
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      setWebSocketServer(server as never);
+      mockDb.users.push({ id: me, username: 'user1', tokenVersion: 0 } as any);
+    });
+    afterEach(() => {
+      setWebSocketServer(null);
+      prismaStub.game.findMany.mockImplementation(async () => []);
+    });
+
+    it('gives up the seats in waiting games, like the Leave button', async () => {
+      openGames([
+        [
+          waiting('alone', me),
+          waiting('hosted', me, 'bob'),
+          { ...waiting('private', 'bob', me), allowSpectators: false },
+        ],
+      ]);
+
+      await deleteAccount();
+
+      const updatedAt = expect.any(Date);
+      expect(prismaStub.game.update.mock.calls.map(([call]) => call)).toEqual([
+        {
+          where: { id: 'alone', status: 'waiting', ...seats(me) },
+          data: { ...seats(), status: 'abandoned', endedAt: expect.any(Date), updatedAt },
+        },
+        {
+          where: { id: 'hosted', status: 'waiting', ...seats(me, 'bob') },
+          data: { ...seats('bob'), updatedAt },
+        },
+        {
+          where: { id: 'private', status: 'waiting', ...seats('bob', me) },
+          data: { ...seats('bob'), updatedAt },
+        },
+      ]);
+      expect(server.refreshSeatsAfterLeave.mock.calls).toEqual([
+        ['alone', me, true],
+        ['hosted', me, false],
+        ['private', me, false],
+      ]);
+      expect(server.broadcastLobbyEvent.mock.calls).toEqual([
+        ['lobby:game_cancelled', { gameId: 'alone' }],
+        ['lobby:game_joined', { gameId: 'hosted', playerCount: 1 }],
+      ]);
+      expect(server.notifyLobbyPlayers.mock.calls).toEqual([[['bob', me]]]);
+    });
+
+    it('looks again if someone joins a waiting game at that moment', async () => {
+      openGames([[waiting('g1', me)], [waiting('g1', me, 'bob')]]);
+      prismaStub.game.update.mockRejectedValueOnce(
+        Object.assign(new Error('changed'), { code: 'P2025' })
+      );
+
+      await deleteAccount();
+
+      expect(prismaStub.game.update).toHaveBeenCalledTimes(2);
+      expect(server.refreshSeatsAfterLeave.mock.calls).toEqual([['g1', me, false]]);
+    });
+
+    it('closes started games that nobody else plays in', async () => {
+      const deletedAt = new Date();
+      const started = (id: string, allowSpectators: boolean, player2: unknown = null) => ({
+        id,
+        allowSpectators,
+        player1: { deletedAt },
+        player2,
+        player3: null,
+        player4: null,
+      });
+      openGames(
+        [],
+        [
+          started('public', true),
+          started('private', false, { deletedAt }),
+          started('just-ended', true),
+          started('with-bob', true, { deletedAt: null }),
+        ]
+      );
+      for (const count of [1, 1, 0]) prismaStub.game.updateMany.mockResolvedValueOnce({ count });
+      // The answer does not wait for a computer player that is still thinking.
+      server.refreshSeatsAfterLeave.mockReturnValueOnce(new Promise(() => {}));
+
+      await deleteAccount();
+
+      expect(prismaStub.game.updateMany.mock.calls.map(([call]) => call)).toEqual(
+        ['public', 'private', 'just-ended'].map((id) => ({
+          where: { id, status: { in: ['active', 'paused'] } },
+          data: { status: 'abandoned', endedAt: expect.any(Date) },
+        }))
+      );
+      expect(server.refreshSeatsAfterLeave.mock.calls).toEqual([
+        ['public', me, true],
+        ['private', me, true],
+      ]);
+      expect(server.broadcastLobbyEvent.mock.calls).toEqual([
+        ['lobby:game_cancelled', { gameId: 'public' }],
+      ]);
+    });
+
+    it('still reports the account as deleted if that fails', async () => {
+      prismaStub.game.findMany.mockRejectedValueOnce(new Error('connection lost'));
+
+      await deleteAccount();
+
+      expect((mockDb.users[0] as any).deletedAt).toBeInstanceOf(Date);
+      expect(server.broadcastLobbyEvent).not.toHaveBeenCalled();
+    });
+  });
+
   it('is idempotent when deleting an already-deleted account', async () => {
     const now = new Date();
 

@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { deletedAccountData, rememberDeletedUser, REPLACED_EMAIL } from '../utils/deletedUsers';
 import { logger } from '../utils/logger';
+import { closeGamesWithoutPeople, leaveWaitingGames } from './openGames';
 import { withoutPlayerName } from './replayMetadata';
 
 // ============================================================================
@@ -249,10 +250,11 @@ export class DataRetentionService {
    * points to the account that made it. So an account with moves keeps an empty,
    * anonymous record. Any other account is removed completely.
    *
-   * In finished games the person's name becomes "Deleted Player". The server would
-   * write the old name back into a game that is still under way. So an account in such
-   * a game keeps its empty record, and every run looks at it again until the game has
-   * ended. The same goes for a finished game that cannot be read.
+   * In finished games the person's name becomes "Deleted Player". Games that nobody
+   * else plays in are closed first, and seats in waiting games given up. The server
+   * would write the old name back into a game that is still under way. So an account in
+   * such a game keeps its empty record, and every run looks at it again until the game
+   * has ended. The same goes for a finished game that cannot be read.
    *
    * Accounts are handled one at a time, so one that fails does not stop the
    * others. The next run tries it again.
@@ -330,6 +332,10 @@ export class DataRetentionService {
         data: EMPTY_ACCOUNT,
       });
       if (count === 0) return 'skipped';
+
+      // Normally done when the account was deleted, but that can have failed.
+      await leaveWaitingGames(tx, id);
+      await closeGamesWithoutPeople(tx, id);
 
       // Look for games under way first. One that ends just now is then seen here, or
       // among the finished ones, or both.

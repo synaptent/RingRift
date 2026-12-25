@@ -254,7 +254,7 @@ export class GameSessionManager {
    * "Game is not active". A waiting session is rebuilt from the database,
    * which starts the game once all seats are filled, and the new state is
    * sent to everyone already in the room. Sessions of started games are left
-   * alone.
+   * alone, unless the game was closed in the database.
    */
   public async refreshSeatsAfterJoin(
     gameId: string,
@@ -269,7 +269,7 @@ export class GameSessionManager {
       if (!existing) {
         return undefined;
       }
-      if (existing.session.getGameState().gameStatus !== 'waiting') {
+      if (!closed && existing.session.getGameState().gameStatus !== 'waiting') {
         return existing.session;
       }
       existing.session.terminate('session_cleanup');
