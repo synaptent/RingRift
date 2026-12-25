@@ -301,11 +301,19 @@ class StaleEvaluationDaemon(HandlerBase):
             logger.debug("[StaleEval] No stale ratings found")
             return
 
-        # Queue up to max_models_per_cycle for re-evaluation
+        # Queue up to max_models_per_cycle for re-evaluation. Only queued requests count:
+        # the oldest ratings may belong to names that can't be evaluated, now or ever.
         queue = self._get_eval_queue()
         queued_count = 0
 
-        for model in stale_models[: self._daemon_config.max_models_per_cycle]:
+        for model in stale_models:
+            if queued_count >= self._daemon_config.max_models_per_cycle:
+                break
+
+            # Skip old entries of a player's games against itself: no evaluation renews them
+            if model.participant_id.endswith((":p0", ":p1")):
+                continue
+
             # Skip if no model path (can't evaluate)
             if not model.model_path:
                 self._stats.models_skipped_no_path += 1
