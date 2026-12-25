@@ -332,11 +332,22 @@ class SyncPullMixin(SyncMixinBase):
         import os
         ssh_key = os.path.expanduser(ssh_key)
 
-        # List remote databases
-        remote_games_path = self._get_remote_games_path(source_node)
-        remote_dbs = await self._list_remote_databases(
-            ssh_host, ssh_user, ssh_key, remote_games_path
-        )
+        # List remote databases. Other nodes send theirs to the folder in the config, which may be another
+        # one than where this node saves its own games. Outside its code folder, on an external drive for
+        # example, may be old archives too, so only what was sent is taken from there
+        own_folder = self._get_remote_games_path(source_node)
+        sent_folder = node.get_storage_path("games").rstrip("/")
+        remote_dbs: list[tuple[str, str, str | None]] = []
+        for folder in dict.fromkeys((own_folder, sent_folder)):
+            found = await self._list_remote_databases(ssh_host, ssh_user, ssh_key, folder)
+            is_code_folder = folder == own_folder or folder.startswith(f"{node.ringrift_path}/")
+            listed = {(path, version) for _, path, version in remote_dbs if version}
+            remote_dbs += [
+                (folder, path, version)
+                for path, version in found.items()
+                if (is_code_folder or path.startswith("synced/"))
+                and (path, version) not in listed  # Both may be the same folder, such as ~/x and /root/x
+            ]
 
         if not remote_dbs:
             logger.debug(f"[AutoSyncDaemon] No databases found on {source_node}")
@@ -346,7 +357,7 @@ class SyncPullMixin(SyncMixinBase):
             f"[AutoSyncDaemon] Found {len(remote_dbs)} databases on {source_node}"
         )
 
-        for remote_path, remote_version in remote_dbs.items():
+        for remote_games_path, remote_path, remote_version in remote_dbs:
             try:
                 *folders, remote_db = remote_path.split("/")
                 is_known = not folders or (len(folders) == 2 and folders[0] == "synced")
@@ -361,7 +372,7 @@ class SyncPullMixin(SyncMixinBase):
                 incoming_dir = local_dir / "incoming"
 
                 canonical = games_dir / self._get_canonical_name(remote_db)
-                remote_key = (source_node, remote_path)
+                remote_key = (source_node, f"{remote_games_path}/{remote_path}")
                 merged_version, merged_at = self._get_merged(canonical).get(remote_key, (None, 0.0))
                 if (
                     remote_version

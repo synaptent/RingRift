@@ -133,6 +133,7 @@ def _pull(daemon, tmp_path, download, node="node-a", names=(DB,)):
         return download(local_dir / name)
 
     config = MagicMock(best_ip="192.0.2.10", ssh_user="tester", ssh_key="/nonexistent/key")
+    config.get_storage_path.return_value = "~/ringrift/ai-service/data/games"
     with (
         patch("app.config.cluster_config.get_cluster_nodes", return_value={node: config}),
         patch.object(daemon, "_list_remote_databases", new=AsyncMock(return_value=dict.fromkeys(names))),
@@ -352,6 +353,7 @@ def test_games_that_a_rented_node_sent_to_another_node_are_merged(daemon, tmp_pa
             return make_db(local_dir / name, remote[f"{remote_path}/{name}".removeprefix("/games/")])
 
         config = MagicMock(best_ip="192.0.2.10", ssh_user="tester", ssh_key="/nonexistent/key")
+        config.get_storage_path.return_value = "/games"
         with (
             patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-a": config}),
             patch.object(daemon, "_get_remote_games_path", return_value="/games"),
@@ -368,6 +370,39 @@ def test_games_that_a_rented_node_sent_to_another_node_are_merged(daemon, tmp_pa
     sent[f"synced/rented-1/{DB}"] = {"first": 8, "unfinished": 7}
     assert pull() == 1
     assert _move_counts(canonical)["unfinished"] == 7
+
+
+@pytest.mark.parametrize("sent_folder", ["/drive/games", "~/other/data/games", "/home/tester/ringrift/ai-service/data/games"])
+def test_games_are_pulled_from_the_folder_that_they_are_sent_to(daemon, tmp_path, games, make_db, sent_folder):
+    """The config may name another folder than the one where the node saves its own games."""
+    own_folder = "~/ringrift/ai-service/data/games"
+    sent = f"synced/rented-1/{DB}"
+    folders = {own_folder: {DB: "1 1 0 0"}, sent_folder: {DB: "2 2 0 0", sent: "3 3 0 0"}}
+    same_folder = sent_folder.startswith("/home")  # Only another name of it
+    if same_folder:
+        folders = dict.fromkeys(folders, {DB: "1 1 0 0", sent: "3 3 0 0"})
+    pulled = []
+
+    async def fake_list(host, user, key, folder):
+        return folders[folder]
+
+    async def fake_pull(host, user, key, remote_path, name, local_dir, source_node=None):
+        pulled.append(f"{remote_path}/{name}")
+        return make_db(local_dir / name, {f"game{len(pulled)}": 8})
+
+    config = MagicMock(best_ip="192.0.2.10", ssh_user="tester", ssh_key="/nonexistent/key", ringrift_path="~/other")
+    config.get_storage_path.return_value = sent_folder
+    with (
+        patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-a": config}),
+        patch.object(daemon, "_list_remote_databases", new=fake_list),
+        patch.object(daemon, "_rsync_pull", new=fake_pull),
+    ):
+        asyncio.run(daemon._pull_from_node("node-a", base_dir=tmp_path))
+
+    expected = [f"{own_folder}/{DB}", f"{own_folder if same_folder else sent_folder}/{sent}"]
+    if sent_folder.startswith("~/other"):  # Its code folder, so its own games may be there
+        expected.insert(1, f"{sent_folder}/{DB}")
+    assert pulled == expected
 
 
 def test_copy_of_a_sender_is_merged_later_even_if_the_node_is_gone(daemon, tmp_path, games, make_db):
