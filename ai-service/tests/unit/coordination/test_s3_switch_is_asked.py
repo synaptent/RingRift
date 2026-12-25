@@ -25,7 +25,6 @@ from app.coordination.sync_router import SyncRouter
 from app.coordination.training_data_manifest import DataSource, TrainingDataEntry, TrainingDataManifest
 from app.coordination.training_data_sync_daemon import sync_from_s3
 from scripts import export_replay_dataset
-from scripts.lib import loop_self_healing
 from scripts.p2p.managers.data_sync_coordinator import DataSyncCoordinator
 
 S3_FILE = TrainingDataEntry(
@@ -84,7 +83,6 @@ USES = {
     "missing data": _find_sources,
     "router": lambda: _router().is_s3_primary_for("game"),
     "P2P listing": lambda: DataSyncCoordinator().scan_s3_metadata(),
-    "self-healing": lambda: loop_self_healing._download_canonical_from_s3("hex8_2p", "best.pth"),
 }
 
 

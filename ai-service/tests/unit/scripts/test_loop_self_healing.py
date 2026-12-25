@@ -466,7 +466,6 @@ class TestS3DownloadEdgeCases:
         expected = "s3://ringrift-models-20251214/consolidated/models"
         assert S3_MODELS_PREFIX == expected
 
-    @patch.dict("os.environ", {"RINGRIFT_S3_ENABLED": "1"})
     @patch("scripts.lib.loop_self_healing.subprocess.run")
     def test_s3_download_timeout_handled(self, mock_run):
         """S3 download timeout should return False, not crash."""
@@ -477,7 +476,6 @@ class TestS3DownloadEdgeCases:
         result = _download_canonical_from_s3("hex8_2p", "/tmp/test.pth")
         assert result is False
 
-    @patch.dict("os.environ", {"RINGRIFT_S3_ENABLED": "1"})
     @patch("scripts.lib.loop_self_healing.subprocess.run")
     def test_s3_download_nonzero_exit(self, mock_run):
         """S3 download with non-zero exit code should return False."""
