@@ -243,7 +243,12 @@ class ReplayBatchQueriesMixin:
         self,
         game_ids: list[str],
     ) -> dict[str, dict[int, dict[str, float]]]:
-        """Get soft policy targets for multiple games in a single query."""
+        """Get soft policy targets for multiple games in a single query.
+
+        Raises:
+            ValueError: If those of a game can't be read. An export stops there, so the
+                message names the database and the game.
+        """
         if not game_ids:
             return {}
 
@@ -276,12 +281,15 @@ class ReplayBatchQueriesMixin:
                     try:
                         policy = json.loads(row["move_probs"])
                     except (json.JSONDecodeError, TypeError) as exc:
-                        raise ValueError("Malformed move_probs JSON") from exc
+                        raise ValueError(f"{self._db_path}: game {game_id}: Malformed move_probs JSON at move {number}") from exc
                     if not isinstance(policy, dict) or not policy:
-                        raise ValueError("Expected nonempty move_probs object")
+                        raise ValueError(f"{self._db_path}: game {game_id}: Expected nonempty move_probs object at move {number}")
                     results.setdefault(game_id, {})[number] = policy
-                if bad_numbers.intersection(results):
-                    raise ValueError("Non-contiguous move numbers for move_probs")
+                if refused := sorted(bad_numbers.intersection(results)):
+                    others = f" (and {len(refused) - 1} more)" if len(refused) > 1 else ""
+                    raise ValueError(
+                        f"{self._db_path}: game {refused[0]}{others}: Non-contiguous move numbers for move_probs"
+                    )
 
         return results
 

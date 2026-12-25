@@ -23,6 +23,7 @@ from app.training.env import TrainingEnvConfig, make_env
 from app.training.model_versioning import ModelVersionManager
 from app.training.replay_filter import stored_game_problem
 from app.training.search_policy import policy_moves, policy_slots, search_key
+from app.utils.program_version import program_version
 from scripts import generate_gumbel_selfplay as program
 
 AUTOMATIC = {"no_placement_action", "no_movement_action", "no_line_action", "no_territory_action", "forced_elimination"}
@@ -76,9 +77,11 @@ def test_saved_game_passes_the_export_check(board, tmp_path, monkeypatch):
     assert (metadata["model_path"], metadata["model_sha"]) == ("models/other.pth", "abc")
     assert metadata["stopped"] is None
     assert metadata["move_selection"] == "gumbel-search"
+    assert program_version().items() <= metadata.items()
     program.save_game_to_jsonl(result, tmp_path / "games.jsonl", config=config)
     stored = json.loads((tmp_path / "games.jsonl").read_text())
     assert stored["provenance"]["move_selection"] == "gumbel-search"
+    assert program_version().items() <= stored["provenance"].items()
     initial, moves = db.get_initial_state(result.game_id), db.get_moves(result.game_id)
     assert len(moves) == len(result.moves) == result.num_moves == len(metadata["move_origins"])
     assert stored_game_problem(path, result.game_id, initial, moves) is None

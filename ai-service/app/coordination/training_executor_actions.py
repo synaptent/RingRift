@@ -75,6 +75,7 @@ from app.coordination.training_trigger_types import (
     MultiArchitectureConfig,
     TrainingDecision,
 )
+from app.utils.candidate_names import new_candidate_name
 
 logger = logging.getLogger(__name__)
 
@@ -1519,8 +1520,9 @@ class TrainingExecutorActionsMixin:
                 npz_path = state.npz_path or f"data/training/{config_key}.npz"
 
                 # Candidate artifacts must be evaluated and promoted before they
-                # become canonical models.
-                model_filename = f"candidate_{config_key}_{arch.name}.pth"
+                # become canonical models. Each has a name of its own, so that the next training
+                # doesn't overwrite a model that is being evaluated.
+                model_filename = new_candidate_name(config_key, arch.name)
                 model_path = str(base_dir / "models" / model_filename)
 
                 cmd = [

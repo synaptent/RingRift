@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -96,7 +97,7 @@ def classify_structural_mismatches(
             path = dump_dir / f"{db_path.name}__{game_id}__k{ts_k}.ts_state.json"
             ts_state = json.loads(path.read_text())
             structural, reason = structural_diff(py_state, ts_state)
-        except (ValueError, KeyError, RuntimeError, OSError) as exc:
+        except (ValueError, KeyError, RuntimeError, OSError, sqlite3.Error) as exc:
             structural, reason = True, f"Comparison failed: {exc}"
         results.append(
             StructuralClassification(

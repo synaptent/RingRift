@@ -366,7 +366,7 @@ class TestDistributedSelfplay:
             ),
             patch("scripts.p2p.managers.job_manager.check_peer_transport_circuit", return_value=False),
             patch.object(manager, "validate_node_for_job", AsyncMock(return_value=(True, "ok"))),
-            patch.object(manager, "_check_disk_space_async", AsyncMock(return_value=(True, "ok"))),
+            patch.object(manager, "_check_disk_space_async", AsyncMock(return_value=(True, "ok"))) as disk,
             patch("app.core.ssh.run_ssh_command_async", AsyncMock()) as ssh,
             patch("scripts.p2p.managers.job_manager.logger.error") as log,
             patch.object(manager, "_register_spawn") as register,
@@ -377,6 +377,7 @@ class TestDistributedSelfplay:
                 board_type="hex8", num_players=2, model_path=None, output_dir="unused",
             )
 
+        assert disk.call_args.kwargs["min_free_gb"] > 10  # The space for the games comes on top
         result = results["node-2"]
         assert (result["success"], result["games"], result["error"]) == (False, 0, "circuit_open")
         assert "not started over SSH" in log.call_args_list[0].args[0]

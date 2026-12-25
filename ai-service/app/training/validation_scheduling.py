@@ -517,14 +517,19 @@ class EnhancedEarlyStopping:
         current_elo: float | None = None,
         model: nn.Module | None = None,
         epoch: int = 0,
+        rated_weights: dict[str, Any] | None = None,
     ) -> bool:
         """Check if training should stop.
+
+        A better rating keeps rated_weights as the best state, not the model, which has trained on since.
+        Without them it keeps nothing. A better loss alone keeps the model.
 
         Args:
             val_loss: Validation loss.
             current_elo: Current Elo rating.
             model: Model to save best state from.
             epoch: Current epoch number.
+            rated_weights: The weights that current_elo was measured with.
 
         Returns:
             True if training should stop.
@@ -557,16 +562,20 @@ class EnhancedEarlyStopping:
             else:
                 self.elo_counter += 1
 
-        improved = loss_improved or elo_improved
+        best_weights = None
+        if elo_improved and rated_weights is not None:
+            best_weights = rated_weights
+        elif loss_improved and model is not None:
+            best_weights = model.state_dict()
 
-        # Always update best_epoch on improvement (even if model is None)
-        if improved:
+        # best_epoch goes with best_state. Without a model it follows every improvement
+        if best_weights is not None or (model is None and (loss_improved or elo_improved)):
             self.best_epoch = epoch
-            if model is not None:
-                self.best_state = {
-                    k: v.detach().clone() if isinstance(v, torch.Tensor) else copy.deepcopy(v)
-                    for k, v in model.state_dict().items()
-                }
+        if best_weights is not None:
+            self.best_state = {
+                k: v.detach().clone() if isinstance(v, torch.Tensor) else copy.deepcopy(v)
+                for k, v in best_weights.items()
+            }
 
         # Check and emit plateau warnings (emit even during min_epochs for feedback)
         self._check_and_emit_plateau_warnings(val_loss, current_elo)

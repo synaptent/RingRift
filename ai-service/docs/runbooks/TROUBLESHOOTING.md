@@ -201,9 +201,9 @@ for m in models:
    registry.promote_model("hex8", 2, "<version>")
    ```
 
-3. **Sync to cluster:**
+3. **Evaluate, promote if it passes, and sync to cluster:**
    ```bash
-   python scripts/auto_promote.py --sync-to-cluster --model models/hex8_2p/best.pth
+   python scripts/auto_promote.py --gauntlet --model models/hex8_2p/best.pth --board-type hex8 --num-players 2 --sync-to-cluster
    ```
 
 **Gauntlet progress events:**

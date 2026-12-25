@@ -937,15 +937,16 @@ class PostEpochHandler:
 
         # Check standard early stopper
         if context.early_stopper is not None:
-            current_elo = None
+            current_elo = rated_weights = None
             if context.enhancements_manager is not None:
-                current_elo = context.enhancements_manager.get_current_elo()
+                current_elo, rated_weights = context.enhancements_manager.get_rating()
 
             should_stop = context.early_stopper.should_stop(
                 val_loss=metrics.avg_val_loss,
                 current_elo=current_elo,
                 model=model_to_save,
                 epoch=metrics.epoch,
+                rated_weights=rated_weights,
             )
 
             # Enforce minimum epochs
