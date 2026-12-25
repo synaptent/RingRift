@@ -586,50 +586,48 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         return (0, 0)
 
     def _init_schema(self) -> None:
-        """Initialize database schema with migration support."""
+        """Create the tables of a new database, or upgrade an older one.
+
+        Either is one transaction that takes the write lock first. So another thread or
+        program that opens the same file sees none of it or all of it, and after an error
+        the file is as it was.
+        """
         with self._get_conn() as conn:
-            # Check if schema_metadata table exists (indicates v2+ schema)
-            has_metadata = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_metadata'"
-            ).fetchone() is not None
-
-            if not has_metadata:
-                # Check if games table exists (indicates v1 schema needing migration)
-                has_games = conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
-                ).fetchone() is not None
-
-                if has_games:
-                    # Existing v1 database - needs migration from v1
-                    logger.info("Detected v1 schema, running migration to v2")
-                    self._migrate_v1_to_v2(conn)
-                    # Continue with further migrations if needed (v2->v3, v3->v4, etc.)
-                    current_version = self._get_schema_version(conn)
-                    if current_version < SCHEMA_VERSION:
-                        logger.info(
-                            f"Continuing migrations from v{current_version} to v{SCHEMA_VERSION}"
-                        )
-                        self._run_migrations(conn, current_version, SCHEMA_VERSION)
-                else:
-                    # Fresh database - create current schema directly
+            version = self._find_schema_version(conn)
+            if version < SCHEMA_VERSION:
+                conn.execute("BEGIN IMMEDIATE")
+                version = self._find_schema_version(conn)  # Somebody else may have done it meanwhile
+                if version == 0:
                     logger.info(f"Creating fresh v{SCHEMA_VERSION} schema")
-                    conn.executescript(SCHEMA_SQL)
+                    self._create_tables(conn)
                     self._set_schema_version(conn, SCHEMA_VERSION)
-            else:
-                # Has metadata table - check version
-                current_version = self._get_schema_version(conn)
-                if current_version < SCHEMA_VERSION:
-                    logger.info(
-                        f"Schema version {current_version} < {SCHEMA_VERSION}, running migrations"
-                    )
-                    self._run_migrations(conn, current_version, SCHEMA_VERSION)
-                elif current_version > SCHEMA_VERSION:
-                    raise ValueError(
-                        f"Database schema version {current_version} is newer than "
-                        f"supported version {SCHEMA_VERSION}. Please upgrade the application."
-                    )
+                elif version < SCHEMA_VERSION:
+                    logger.info(f"Schema version {version} < {SCHEMA_VERSION}, running migrations")
+                    self._run_migrations(conn, version, SCHEMA_VERSION)
+            if version > SCHEMA_VERSION:
+                raise ValueError(
+                    f"Database schema version {version} is newer than "
+                    f"supported version {SCHEMA_VERSION}. Please upgrade the application."
+                )
 
             self._cache_table_columns(conn)
+
+    def _find_schema_version(self, conn: sqlite3.Connection) -> int:
+        """Return the schema version: 0 for a new file, 1 for tables without a version."""
+        has_tables = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('games', 'schema_metadata')"
+        ).fetchone()
+        return self._get_schema_version(conn) if has_tables else 0
+
+    @staticmethod
+    def _create_tables(conn: sqlite3.Connection) -> None:
+        """Run SCHEMA_SQL in the open transaction, which executescript() would commit first."""
+        statement = ""
+        for line in SCHEMA_SQL.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
 
     def _get_schema_version(self, conn: sqlite3.Connection) -> int:
         """Get current schema version from database."""

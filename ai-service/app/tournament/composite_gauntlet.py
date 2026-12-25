@@ -33,7 +33,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-import sqlite3
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -631,12 +630,17 @@ class CompositeGauntlet:
 
             # Initialize recorder if config provided (Dec 2025 - composite gauntlet recording)
             recorder = None
+            storing_failed = False  # Then nothing more is stored, and __exit__() removes the game
             if recording_config is not None:
                 try:
                     from app.db.unified_recording import UnifiedGameRecorder, is_recording_enabled
                     if is_recording_enabled():
                         recorder = UnifiedGameRecorder(recording_config, game_state, game_id=str(uuid.uuid4()))
-                        recorder.__enter__()
+                        try:
+                            recorder.__enter__()
+                        except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
+                            storing_failed = True
+                            logger.warning(f"[composite-gauntlet] The result counts, but the game isn't stored: {type(e).__name__}: {e}")
                 except ImportError:
                     pass
 
@@ -659,7 +663,7 @@ class CompositeGauntlet:
                     move_count += 1
 
                     # Record move if recorder active
-                    if recorder is not None:
+                    if recorder is not None and not storing_failed:
                         try:
                             recorder.add_move(
                                 move,
@@ -667,8 +671,9 @@ class CompositeGauntlet:
                                 state_before=state_before,
                                 available_moves_count=0,
                             )
-                        except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
-                            logger.debug(f"Move recording failed: {e}")
+                        except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
+                            storing_failed = True
+                            logger.warning(f"[composite-gauntlet] The result counts, but the game isn't stored: {type(e).__name__}: {e}")
 
                 duration = max(0.0, time.time() - start_time)
 
@@ -681,7 +686,7 @@ class CompositeGauntlet:
                         winner = "baseline"
 
                 # Finalize recording
-                if recorder is not None:
+                if recorder is not None and not storing_failed:
                     try:
                         recorder.finalize(game_state, extra_metadata={
                             "source": "composite_gauntlet",
@@ -690,13 +695,13 @@ class CompositeGauntlet:
                             "ai_type": ai_type,
                             "winner": winner,
                         })
-                    except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
-                        logger.debug(f"Game recording finalization failed: {e}")
+                    except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
+                        logger.warning(f"Game recording finalization failed: {e}")
             finally:
                 if recorder is not None:
                     try:
                         recorder.__exit__(None, None, None)
-                    except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
+                    except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
                         logger.debug(f"Game recorder exit failed: {e}")
 
             return {

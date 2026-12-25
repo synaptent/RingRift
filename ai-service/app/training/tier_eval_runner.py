@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 import math
-import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -355,6 +354,7 @@ def _play_matchup(
 
         # Initialize recorder if config provided (Dec 2025 - tier eval recording)
         recorder = None
+        storing_failed = False  # Then nothing more is stored, and __exit__() removes the game
         if recording_config is not None:
             try:
                 from app.db.unified_recording import (
@@ -366,7 +366,11 @@ def _play_matchup(
                     recorder = UnifiedGameRecorder(
                         recording_config, game_state, game_id=str(uuid.uuid4())
                     )
-                    recorder.__enter__()
+                    try:
+                        recorder.__enter__()
+                    except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
+                        storing_failed = True
+                        logger.warning(f"[tier-gate] The result counts, but the game isn't stored: {type(e).__name__}: {e}")
             except ImportError:
                 pass
 
@@ -412,7 +416,7 @@ def _play_matchup(
                 moves_played = info.get("move_count", moves_played + 1)
 
                 # Record move if recorder active
-                if recorder is not None:
+                if recorder is not None and not storing_failed:
                     try:
                         recorder.add_move(
                             move,
@@ -420,8 +424,9 @@ def _play_matchup(
                             state_before=state_before,
                             available_moves_count=0,
                         )
-                    except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
-                        logger.debug(f"Move recording failed: {e}")
+                    except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
+                        storing_failed = True
+                        logger.warning(f"[tier-gate] The result counts, but the game isn't stored: {type(e).__name__}: {e}")
 
             if (
                 not last_info
@@ -467,7 +472,7 @@ def _play_matchup(
                 )
 
                 # Finalize recording
-                if recorder is not None:
+                if recorder is not None and not storing_failed:
                     try:
                         recorder.finalize(game_state, extra_metadata={
                             "source": "tier_eval",
@@ -477,13 +482,13 @@ def _play_matchup(
                             "result": result_str,
                             "victory_reason": victory_reason,
                         })
-                    except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
-                        logger.debug(f"Game recording finalization failed: {e}")
+                    except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
+                        logger.warning(f"Game recording finalization failed: {e}")
         finally:
             if recorder is not None:
                 try:
                     recorder.__exit__(None, None, None)
-                except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
+                except Exception as e:  # noqa: BLE001 - no error in storing may cost the result
                     logger.debug(f"Game recording close failed: {e}")
 
     elapsed = time.time() - matchup_start

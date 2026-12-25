@@ -124,7 +124,7 @@ def validate_database(
                     "error": str(pve),
                 })
 
-        except (ValueError, RuntimeError, OSError, sqlite3.Error):
+        except (ValueError, RuntimeError, OSError):
             results["games_with_replay_errors"] += 1
 
         results["total_games_checked"] += 1
