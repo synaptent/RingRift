@@ -146,6 +146,14 @@ def test_a_pull_makes_no_file_or_folder_with_such_a_name(tmp_path, name):
     assert not list((tmp_path / "data").iterdir())
 
 
+def test_unfinished_copies_are_not_offered_to_other_nodes(tmp_path):
+    for name in ("games/a.db", "games/.a.db.x1y2/a.db", "selfplay/b/b.db", "selfplay/b/.b.db.x1y2/b.db"):
+        make(tmp_path / name, "one")
+    planner = SyncPlanner("node", tmp_path, dict, MagicMock(), threading.Lock(), lambda: False)
+    manifest = planner.collect_local_manifest(use_cache=False)
+    assert sorted(file.path for file in manifest.files) == ["games/a.db", "selfplay/b/b.db"]
+
+
 def test_database_with_a_slash_at_its_end_is_compared_too(receiver, tmp_path):
     target, source = tmp_path / "data" / "games" / "a.db", tmp_path / "source.db"
     make(target, "one", "two")

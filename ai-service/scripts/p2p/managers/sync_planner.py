@@ -391,10 +391,12 @@ class SyncPlanner(EventSubscriptionMixin):
                         continue
                     if is_pulled_copy(file_path, self.data_directory / "games"):
                         continue  # Its node has it already
+                    rel_path = str(file_path.relative_to(self.data_directory))
+                    if uses_reserved_name(rel_path):
+                        continue  # An unfinished copy, maybe left by a program that was killed. No node takes it
 
                     try:
                         stat = file_path.stat()
-                        rel_path = str(file_path.relative_to(self.data_directory))
 
                         # Parse board_type and num_players from filename/path
                         board_type, num_players = self._parse_board_config(rel_path)
