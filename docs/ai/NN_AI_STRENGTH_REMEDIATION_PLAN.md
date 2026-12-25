@@ -43,7 +43,7 @@ RingRift currently has no strong Neural Network (NN) based AI despite having sub
 | Data Loading        | [`datasets.py`](../../ai-service/app/training/datasets.py)           | NPZ dataset loading       | ✅ Complete |
 | Training Loop       | [`train.py`](../../ai-service/app/training/train.py)                 | Supervised learning       | ✅ Complete |
 | Self-Play Data Gen  | [`generate_data.py`](../../ai-service/app/training/generate_data.py) | MCTS/Descent self-play    | ✅ Complete |
-| Curriculum Training | [`curriculum.py`](../../ai-service/app/training/curriculum.py)       | Multi-generation loop     | ✅ Complete |
+| Curriculum Training | [`curriculum.py`](../../ai-service/app/training/curriculum.py)       | Multi-generation loop     | Not usable  |
 | Gumbel MCTS         | [`gumbel_mcts_ai.py`](../../ai-service/app/ai/gumbel_mcts_ai.py)     | Soft policy targets       | ✅ Complete |
 | Policy-only AI      | [`policy_only_ai.py`](../../ai-service/app/ai/policy_only_ai.py)     | Direct NN policy use      | ✅ Complete |
 
@@ -255,7 +255,7 @@ python -m app.training.generate_data \
 
 #### 3.2.3 Curriculum Training Setup
 
-Configure the curriculum training loop:
+Configure the curriculum training loop. **It refuses to start for now:** its training and evaluation steps are not written yet.
 
 ```python
 # curriculum_config.py
