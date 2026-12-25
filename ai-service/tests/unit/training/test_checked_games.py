@@ -23,6 +23,7 @@ from app.training.checked_games import (
     refuse_unchecked_files,
 )
 from app.training.config import TrainConfig
+from app.training.data_quality import embed_checksums_in_save_kwargs, verify_npz_checksums
 from app.training.export_cache import merge_npz_files
 from app.training.nnue_dataset import (
     NNUEDatasetConfig,
@@ -34,6 +35,7 @@ from app.training.nnue_dataset import (
 from app.training.npz_combiner import NPZCombinerConfig, combine_npz_files, discover_and_combine_for_config
 from app.training.replay_filter import REPLAY_FILTER_VERSION, filter_marks
 from app.training.train import train_model
+from app.training.train_validation import validate_data_checksums
 from app.training.training_entrypoints import train_from_file
 from app.training.training_exclusions import TrainingExclusion
 from scripts import (
@@ -277,6 +279,34 @@ def test_every_way_to_join_leaves_out_games_that_are_there(tmp_path, way):
         assert len(joined["features"]) == len(joined["policy_values"]) == 6
         assert json.loads(joined["game_keys"].item()) == {"a": "a", "b": "b", "c": "c"}
     assert file_problem(output) is None
+
+
+def _with_checksums(path):
+    with np.load(path, allow_pickle=True) as data:
+        np.savez(path, **embed_checksums_in_save_kwargs({name: data[name] for name in data.files}))
+    return path
+
+
+@pytest.mark.parametrize("way", [way for way in WAYS if way != "export_cache"])  # It refuses files with checksums
+def test_the_checksums_of_a_joined_file_cover_its_marks(tmp_path, way):
+    files = [_with_checksums(_named(tmp_path / f"{i}.npz", *games)) for i, games in enumerate(["ab", "bc"])]
+    output = tmp_path / "joined.npz"
+    WAYS[way](files, output)
+    assert file_problem(output) is None
+    validate_data_checksums([str(output)])  # As training does. It raises an error if they don't fit
+    valid, computed, errors = verify_npz_checksums(output)
+    assert valid, errors
+    assert {VERSION, "game_keys", "features"} <= set(computed)
+
+
+def test_the_loop_joins_no_damaged_file(tmp_path):
+    files = [_with_checksums(_named(tmp_path / f"{i}.npz", f"a{i}")) for i in range(2)]
+    with np.load(files[1], allow_pickle=True) as data:
+        damaged = {name: data[name] for name in data.files}
+    np.savez(files[1], **{**damaged, "values": -damaged["values"]})
+    with pytest.raises(ValueError, match="Checksum mismatch for values"):
+        minimal_alphazero_loop._combine_npz_files(files, tmp_path / "joined.npz")
+    assert not (tmp_path / "joined.npz").exists()
 
 
 @pytest.mark.parametrize("marks", [CHECKED, None])

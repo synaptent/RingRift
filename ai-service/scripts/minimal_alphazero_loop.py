@@ -32,6 +32,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.models import AIConfig, BoardType, GameStatus, Move
 from app.training.checked_games import MARKS, OPTION, JoinedGames, add_option, refuse_unchecked_files
+from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums
 from app.training.env import TrainingEnvConfig, get_theoretical_max_moves, make_env
 from app.training.training_exclusions import TrainingExclusion
 from app.utils.file_utils import atomic_write, write_atomic
@@ -430,21 +431,23 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
     arrays: dict[str, list[np.ndarray]] = {}
     scalars: dict[str, np.ndarray] = {}
     joined = JoinedGames()
+    has_checksums = False
     sample_count = 0
     for npz_file in npz_files:
         check_training_input(npz_file)
-        with np.load(str(npz_file), allow_pickle=True) as data:  # trusted local training data
-            rows = len(data["features"])
-            use = joined.add(npz_file.name, data, rows)
-            sample_count += int(use.sum())
-            for key in data.files:
-                value = data[key]
-                if key == "game_ids" and (value.ndim != 1 or len(value) != rows):
-                    raise ValueError("Incomplete game IDs in combined training data")
-                if hasattr(value, "shape") and len(value.shape) > 0:
-                    arrays.setdefault(key, []).append(value[use] if len(value) == rows else value)
-                else:
-                    scalars[key] = value
+        with np.load(str(npz_file), allow_pickle=True) as loaded:  # trusted local training data
+            data = {key: loaded[key] for key in loaded.files}
+        has_checksums |= take_checksums(data, npz_file)
+        rows = len(data["features"])
+        use = joined.add(npz_file.name, data, rows)
+        sample_count += int(use.sum())
+        for key, value in data.items():
+            if key == "game_ids" and (value.ndim != 1 or len(value) != rows):
+                raise ValueError("Incomplete game IDs in combined training data")
+            if hasattr(value, "shape") and len(value.shape) > 0:
+                arrays.setdefault(key, []).append(value[use] if len(value) == rows else value)
+            else:
+                scalars[key] = value
 
     merged: dict[str, np.ndarray] = {}
     for key, values in arrays.items():
@@ -457,6 +460,8 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
     for name in MARKS:  # So far those of any file
         merged.pop(name, None)
     merged.update(joined.marks())
+    if has_checksums:
+        merged = embed_checksums_in_save_kwargs(merged)
 
     np.savez_compressed(str(output_path), **merged)
     n_samples = int(len(merged.get("features", [])))

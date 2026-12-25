@@ -13,6 +13,7 @@ import pytest
 from app.models import BoardType
 from app.rules.serialization import serialize_game_state, serialize_move
 from app.training.checked_games import file_problem
+from app.training.data_quality import verify_npz_checksums
 from app.training.replay_filter import REPLAY_FILTER_VERSION
 from scripts import (
     jsonl_to_npz as converter,
@@ -111,6 +112,9 @@ def test_each_game_is_used_once(tmp_path, record, files, checkpoint):
     assert _left_out(data) == ({}, {"same_id": 1, "other_id": 2})
     assert list(json.loads(str(data["game_keys"])).values()) == ["good"]
     assert len(data["features"]) == len(range(0, len(record["moves"]), 10))
+    valid, computed, errors = verify_npz_checksums(tmp_path / "out.npz")
+    assert valid, errors
+    assert {"replay_filter_version", "game_keys", "features"} <= set(computed)
 
 
 def test_the_same_game_as_an_evaluation_game_is_not_used(tmp_path, record, game):  # noqa: F811

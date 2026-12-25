@@ -96,6 +96,7 @@ from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GameState, GameStatus, LineInfo, Move, MoveType, Position, Territory
 from app.rules.global_actions import apply_forced_elimination_for_player
 from app.rules.serialization import deserialize_game_state
+from app.training.data_quality import embed_checksums_in_save_kwargs
 from app.training.encoding import HexStateEncoder, HexStateEncoderV3
 from app.training.export_core import compute_multi_player_values as replay_values
 from app.training.equal_games import EQUALS_EVALUATION, OTHER_ID, SAME_ID, Copy, game_key
@@ -1350,6 +1351,7 @@ def _publish(output: Path, columns: dict[str, Any]) -> None:
             raise ConversionError(f"Misaligned {name} rows")
     if not rows or columns["features"].shape[-2:] != (int(columns["spatial_size"]),) * 2:
         raise ConversionError("Empty dataset or inconsistent spatial dimensions")
+    columns = embed_checksums_in_save_kwargs(dict(columns))  # Last, as they cover every column
 
     def write(path: Path) -> None:
         with path.open("wb") as stream:
