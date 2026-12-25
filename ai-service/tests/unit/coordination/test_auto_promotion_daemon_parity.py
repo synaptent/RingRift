@@ -507,12 +507,13 @@ class TestSeveralCandidatesPerConfig:
         monkeypatch.chdir(tmp_path)
         (tmp_path / "models").mkdir()
 
-        async def run(models: dict[str, tuple[bytes, float, int]]) -> list[tuple[str, str]]:
+        async def run(models: dict[str, tuple[bytes, float, int]], outcome=None) -> list[tuple[str, str]]:
             for name, (content, _elo, _games) in models.items():
                 (tmp_path / "models" / f"{name}.pth").write_bytes(content)
             daemon = AutoPromotionDaemon(config=AutoPromotionConfig(enabled=True))
             daemon._fetch_candidates_from_s3 = AsyncMock(return_value=0)
             controller = MagicMock()
+            controller.execute_promotion.side_effect = outcome
             with (
                 patch.object(
                     daemon, "_get_best_elo_for_model", side_effect=lambda stem: models.get(stem, (b"", None, 0))[1:]
@@ -549,6 +550,16 @@ class TestSeveralCandidatesPerConfig:
             "candidate_hex8_2p_job-a": (b"a", 1600.0, 100),
             "candidate_hex8_2p_job-b": (b"b", 1700.0, 100),
         }) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("outcome", [[False, True], [RuntimeError("no lock"), True]])
+    async def test_a_weaker_one_is_not_tried_after_the_best_one_failed(self, scan, outcome) -> None:
+        """Another program may have been promoting the best one at that moment."""
+        assert await scan({
+            "canonical_hex8_2p": (b"now", 1500.0, 100),
+            "candidate_hex8_2p_job-a": (b"a", 1600.0, 100),
+            "candidate_hex8_2p_job-b": (b"b", 1700.0, 100),
+        }, outcome) == [("hex8_2p", "candidate_hex8_2p_job-b")]
 
     @pytest.mark.asyncio
     async def test_a_fetched_one_is_evaluated_for_its_config(self) -> None:
