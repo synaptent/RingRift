@@ -755,17 +755,17 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         help='Number of players for curriculum games'
     )
     parser.add_argument(
-        '--curriculum-engine', type=str, default='descent',
-        choices=['descent', 'mcts', 'heuristic', 'neural', 'mix'],
-        help='Engine type for self-play generation'
+        '--curriculum-engine', type=str, default='heuristic',
+        choices=['heuristic', 'random'],
+        help='What the GPU simulator plays for the curriculum (it has no search and no network player)'
     )
     parser.add_argument(
         '--curriculum-engine-mix', type=str, default=None,
-        help='Comma-separated engine:weight pairs for mix mode (e.g., "descent:0.5,mcts:0.3,heuristic:0.2")'
+        help='Refused: the GPU simulator cannot mix engines'
     )
     parser.add_argument(
         '--curriculum-engine-ratio', type=float, default=0.8,
-        help='Ratio of games using primary engine (rest use random opponent)'
+        help='Without effect: only for a mix of engines, which is refused'
     )
     parser.add_argument(
         '--curriculum-output-dir', type=str, default='curriculum_runs',

@@ -52,6 +52,10 @@ SELFPLAY_CONFIGS=(
     "square8:3:800"
 )
 
+# The simulator's hand-written evaluation. Without --use-heuristic it prefers moves
+# near the centre and evaluates nothing, whatever the engine mode is called.
+SELFPLAY_ENGINE="--engine-mode heuristic-only --use-heuristic"
+
 # Check Tailscale connectivity
 check_tailscale() {
     log_info "Checking Tailscale connectivity..."
@@ -182,7 +186,7 @@ start_selfplay() {
         IFS=':' read -r board players max_moves <<< "$config"
 
         if $DRY_RUN; then
-            echo "  ssh root@$node '... run_gpu_selfplay.py --board $board --num-players $players --max-moves $max_moves'"
+            echo "  ssh root@$node '... run_gpu_selfplay.py --board $board --num-players $players $SELFPLAY_ENGINE'"
             config_idx=$(( (config_idx + 1) % ${#SELFPLAY_CONFIGS[@]} ))
             continue
         fi
@@ -199,7 +203,7 @@ start_selfplay() {
             log_info "  Selfplay $board ${players}p already running on $node"
         else
             local logfile="logs/selfplay_${board}_${players}p.log"
-            ssh root@$node "cd $remote_path/ai-service && mkdir -p logs data/games && nohup python3 scripts/run_gpu_selfplay.py --board $board --num-players $players --engine-mode nnue-guided --num-games 50000 --batch-size 64 --output-dir data/games > $logfile 2>&1 &" 2>/dev/null || true
+            ssh root@$node "cd $remote_path/ai-service && mkdir -p logs data/games && nohup python3 scripts/run_gpu_selfplay.py --board $board --num-players $players $SELFPLAY_ENGINE --num-games 50000 --batch-size 64 --output-dir data/games > $logfile 2>&1 &" 2>/dev/null || true
             log_info "  Started $board ${players}p selfplay on $node"
         fi
 
