@@ -116,6 +116,7 @@ class TransferResult:
         retries: Number of retries performed
         checksum: SHA256 checksum of transferred file
         not_checked: The file has the right checksum, but its content could not be checked in time
+        unavailable: True when the transport cannot run at all and should not be retried
     """
 
     success: bool
@@ -126,6 +127,7 @@ class TransferResult:
     retries: int = 0
     checksum: str = ""
     not_checked: bool = False
+    unavailable: bool = False
 
 
 class ResilientTransfer:
@@ -291,7 +293,7 @@ class ResilientTransfer:
                         result = await self._transfer_via_chunked(request)
                     else:
                         result = TransferResult(
-                            success=False, error=f"Unknown transport: {transport}"
+                            success=False, error=f"Unknown transport: {transport}", unavailable=True
                         )
 
                     if result.success:
@@ -300,6 +302,10 @@ class ResilientTransfer:
                         return result
 
                     last_result = result
+
+                    if result.unavailable:
+                        logger.debug(f"Skipping unavailable transport {transport}: {result.error}")
+                        break
 
                     if "mismatch" in result.error.lower():
                         request.target_path.unlink(missing_ok=True)
@@ -369,6 +375,7 @@ class ResilientTransfer:
             transport = await self._get_aria2_transport()
             if not transport:
                 result.error = "aria2 transport not available"
+                result.unavailable = True
                 return result
 
             # Check if torrent exists for this file
@@ -377,6 +384,7 @@ class ResilientTransfer:
 
             if not torrent_info:
                 result.error = "No torrent available for this file"
+                result.unavailable = True
                 return result
 
             # Create parent directory
@@ -420,12 +428,14 @@ class ResilientTransfer:
             transport = await self._get_aria2_transport()
             if not transport:
                 result.error = "aria2 transport not available"
+                result.unavailable = True
                 return result
 
             # Build URL for the source
             source_url = await self._get_source_url(request)
             if not source_url:
                 result.error = "Could not determine source URL"
+                result.unavailable = True
                 return result
 
             # Create parent directory
@@ -475,6 +485,7 @@ class ResilientTransfer:
             host = await self._get_host_config(request.source_node)
             if not host:
                 result.error = f"Unknown host: {request.source_node}"
+                result.unavailable = True
                 return result
 
             from app.distributed.sync_utils import rsync_file_verified
@@ -529,6 +540,7 @@ class ResilientTransfer:
             host = await self._get_host_config(request.source_node)
             if not host:
                 result.error = f"Unknown host: {request.source_node}"
+                result.unavailable = True
                 return result
 
             # Warn for large files
@@ -636,6 +648,7 @@ class ResilientTransfer:
             host = await self._get_host_config(request.source_node)
             if not host:
                 result.error = f"Unknown host: {request.source_node}"
+                result.unavailable = True
                 return result
 
             # Get file size if not known
