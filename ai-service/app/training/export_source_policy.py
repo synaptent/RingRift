@@ -113,4 +113,5 @@ def needs_serial_options(args: Any) -> bool:
         or args.min_elo is not None
         or args.quality_weighted
         or args.quality_tier not in (None, "bootstrap")
+        or getattr(args, "policy_targets", "all") != "all"
     )

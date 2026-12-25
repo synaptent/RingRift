@@ -859,6 +859,7 @@ def export_replay_dataset_multi(
     quality_weighted: bool = False,  # Use quality-weighted sample weights
     # Quality tier filtering (January 2026 - Training Quality Fix)
     quality_tier: str | None = None,  # Filter by engine mode: bootstrap, standard, quality, ultimate
+    policy_targets: str = "all",  # "all" (legacy) or "search" (only search-backed move targets)
     on_published: Callable[[os.stat_result], None] | None = None,
 ) -> bool:
     """
@@ -896,7 +897,21 @@ def export_replay_dataset_multi(
     Raises:
         MoveDataValidationError: If fail_on_orphans=True and orphan games are found.
     """
+    from app.training.move_targets import (
+        POLICY_TARGETS_ALL,
+        POLICY_TARGETS_CHOICES,
+        POLICY_TARGETS_SEARCH,
+        USE_PLAYED_MOVE,
+        USE_SEARCH_PROBS,
+        move_targets_report,
+        resolve_bad_move_origins,
+        select_move_target,
+        validate_move_origins,
+    )
     from app.training.training_exclusions import analysis_output, check_export_path, reserved_in_sources
+
+    if policy_targets not in POLICY_TARGETS_CHOICES:
+        raise ValueError(f"Invalid policy_targets={policy_targets!r}; expected one of {POLICY_TARGETS_CHOICES}")
 
     check_export_path(output_path, noncanonical=False)
     if not analysis_output(output_path):
@@ -972,6 +987,9 @@ def export_replay_dataset_multi(
     games_skipped_recovery = 0
     unusable_games: Counter[str] = Counter()  # 3p/4p games without a usable result, by reason
     soft_target_hits = 0  # Moves where MCTS soft targets were successfully matched
+    policy_target_counts: Counter[str] = Counter()
+    move_targets_kept = 0
+    bad_move_origins_rejected: dict[str, list[tuple[str, str]]] = {}
     newest_game_time: str | None = None  # Track newest game timestamp for freshness metadata
 
     # Build query filters
@@ -1027,12 +1045,20 @@ def export_replay_dataset_multi(
         filter_desc.append(f"min generator Elo {min_elo:.0f}")
     if quality_tier is not None and quality_tier != "bootstrap":
         filter_desc.append(f"quality tier: {quality_tier}")
+    if policy_targets != POLICY_TARGETS_ALL:
+        filter_desc.append(f"policy targets: {policy_targets}")
     if filter_desc:
         print(f"Quality filters: {', '.join(filter_desc)}")
     print(f"Value targets: {'rank-aware' if use_rank_aware_values else 'binary winner/loser'}")
     print(f"Processing {len(db_paths)} database(s), each game once")
 
-    def selection(meta: dict, metadata_dict: dict, move_count: int) -> tuple[float, float] | None:
+    def selection(
+        meta: dict,
+        metadata_dict: dict,
+        move_count: int,
+        *,
+        reject_reason: list[str] | None = None,
+    ) -> tuple[float, float] | None:
         """The quality score and generator Elo of a game, or None if the options leave it out."""
         # Quality tier filtering (January 2026 - Training Quality Fix)
         # Filter games by engine mode to exclude low-quality heuristic-only data
@@ -1121,6 +1147,13 @@ def export_replay_dataset_multi(
             # Skip games from weak models (below min_elo threshold)
             if game_generator_elo < min_elo:
                 return None
+
+        if policy_targets == POLICY_TARGETS_SEARCH:
+            _, origin_problem = validate_move_origins(metadata_dict, move_count)
+            if origin_problem is not None:
+                if reject_reason is not None:
+                    reject_reason.append(origin_problem)
+                return None
         return game_quality_score, game_generator_elo
 
     # Read every database once, to find all copies of each game
@@ -1183,8 +1216,12 @@ def export_replay_dataset_multi(
                 games_skipped += 1
                 refused.add(game_id)
                 continue
-            if selection(meta, metadata_dict, len(moves or ())) is None:
+            reject_reason: list[str] = []
+            if selection(meta, metadata_dict, len(moves or ()), reject_reason=reject_reason) is None:
                 games_skipped += 1
+                if reject_reason:
+                    key = game_key(with_right_board_size(initial_state), moves or [])
+                    bad_move_origins_rejected.setdefault(key, []).append((game_id, reject_reason[0]))
                 continue
             key = game_key(with_right_board_size(initial_state), moves)
             keys[str(db_path), game_id] = key
@@ -1205,6 +1242,15 @@ def export_replay_dataset_multi(
             tally.left_out(copies, EQUALS_EVALUATION if key in kept_out else IN_FILE)
             copies = []
         copies_by_key[key] = copies
+
+    bad_move_origins_counts: Counter[str] = Counter()
+    if policy_targets == POLICY_TARGETS_SEARCH:
+        for key, entries in bad_move_origins_rejected.items():
+            if copies_by_key.get(key) or key in kept_out or key in keys_in_file:
+                continue
+            active_reasons = {reason for gid, reason in entries if gid not in refused}
+            if active_reasons:
+                bad_move_origins_counts[resolve_bad_move_origins(active_reasons)] += 1
 
     # Encode each game once, from its best copy that passes the replay filter
     for db_path, db in databases.items():
@@ -1247,10 +1293,19 @@ def export_replay_dataset_multi(
                 game_move_probs = source_db.get_move_probs_batch([game_id]).get(game_id, {})
             else:
                 source_db = db
-            selected = selection(meta, _metadata_dict_from_game_meta(meta), len(moves))
+            chosen_metadata = _metadata_dict_from_game_meta(meta)
+            selected = selection(meta, chosen_metadata, len(moves))
             if selected is None:
                 raise ValueError(f"{chosen.db_path}: game {game_id} changed during the export")
             game_quality_score, game_generator_elo = selected
+            game_move_origins: tuple[str, ...] | None = None
+            game_move_selection: str = ""
+            if policy_targets == POLICY_TARGETS_SEARCH:
+                game_move_origins, origin_problem = validate_move_origins(chosen_metadata, len(moves))
+                if origin_problem is not None:
+                    raise ValueError(f"{chosen.db_path}: game {game_id} changed during the export")
+                raw_selection = chosen_metadata.get("move_selection")
+                game_move_selection = raw_selection.strip() if isinstance(raw_selection, str) else ""
 
             # Extract victory type for balanced sampling (normalize to standard categories)
             victory_type_raw = str(meta.get("victory_type", meta.get("termination_reason", "unknown")))
@@ -1575,8 +1630,29 @@ def export_replay_dataset_multi(
                 globals_list.append(globals_vec)
                 values_list.append(float(value))
 
-                # Use soft targets from move_probs if available, otherwise 1-hot
-                if move_index in soft_targets:
+                # Policy target selection
+                if policy_targets == POLICY_TARGETS_SEARCH:
+                    origin = game_move_origins[move_index] if game_move_origins is not None else None
+                    target_action, target_reason = select_move_target(
+                        origin,
+                        has_search_probs=move_index in soft_targets,
+                        move_selection=game_move_selection,
+                    )
+                    policy_target_counts[target_reason] += 1
+                    if target_action == USE_SEARCH_PROBS:
+                        slot_indices, slot_values = soft_targets[move_index]
+                        policy_indices_list.append(slot_indices)
+                        policy_values_list.append(slot_values)
+                        soft_target_hits += 1
+                        move_targets_kept += 1
+                    elif target_action == USE_PLAYED_MOVE:
+                        policy_indices_list.append(np.array([idx], dtype=np.int32))
+                        policy_values_list.append(np.array([1.0], dtype=np.float32))
+                        move_targets_kept += 1
+                    else:
+                        policy_indices_list.append(np.array([], dtype=np.int32))
+                        policy_values_list.append(np.array([], dtype=np.float32))
+                elif move_index in soft_targets:
                     slot_indices, slot_values = soft_targets[move_index]
                     policy_indices_list.append(slot_indices)
                     policy_values_list.append(slot_values)
@@ -1656,10 +1732,19 @@ def export_replay_dataset_multi(
     print(f"  {left_out_report(games_left_out, tally.games_used + games_left_out.total(), copies_left_out)}")
     if unusable_games:
         print(f"  No usable result: {sum(unusable_games.values())} multiplayer games skipped {dict(unusable_games)}")
+    if policy_targets == POLICY_TARGETS_SEARCH:
+        print(f"  {move_targets_report(policy_target_counts, bad_move_origins_counts)}")
 
     if not features_list:
         print(f"No samples generated from {len(db_paths)} database(s) "
               f"(board={board_type}, players={num_players}).")
+        return False
+
+    if policy_targets == POLICY_TARGETS_SEARCH and move_targets_kept == 0:
+        print(
+            f"No move targets left under --policy-targets search across {len(features_list)} positions "
+            f"({dict(policy_target_counts)}). Existing output (if any) left unchanged."
+        )
         return False
 
     # Stack into arrays
@@ -1830,6 +1915,8 @@ def export_replay_dataset_multi(
     })
     save_kwargs.update(filter_marks(games_left_out, copies_left_out))
     save_kwargs["game_keys"] = np.asarray(json.dumps(sorted(keys_used)))
+    if policy_targets != POLICY_TARGETS_ALL:
+        save_kwargs["policy_targets"] = np.asarray(policy_targets)
 
     if analysis_output(output_path):
         save_kwargs["analysis_only"] = np.asarray(True)
@@ -1982,6 +2069,7 @@ def export_replay_dataset(
     min_elo: float | None = None,  # January 2026: Elo-gated training
     fail_on_orphans: bool = True,
     quality_tier: str | None = None,  # January 2026: Quality tier filtering
+    policy_targets: str = "all",
 ) -> None:
     """
     Export training samples from a single GameReplayDB into an NPZ dataset.
@@ -2016,6 +2104,7 @@ def export_replay_dataset(
         min_elo=min_elo,
         fail_on_orphans=fail_on_orphans,
         quality_tier=quality_tier,
+        policy_targets=policy_targets,
     )
 
 
@@ -2321,6 +2410,19 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "standard: Exclude gpu_heuristic and heuristic-only (no tree search). "
             "quality: Only mcts/gumbel-mcts/mixed games (tree search enabled). "
             "ultimate: Only gumbel-mcts games (highest quality data)."
+        ),
+    )
+    parser.add_argument(
+        "--policy-targets",
+        type=str,
+        choices=["all", "search"],
+        default="all",
+        help=(
+            "Which stored moves provide a policy target (default: all, unchanged). "
+            "'search' teaches move targets only from search probabilities or search-chosen "
+            "moves, storing empty policy targets on other positions so they still teach value. "
+            "Note: with --filter-empty-policies, and in loaders whose own default filters "
+            "empty policies, positions with empty targets disappear for the value too."
         ),
     )
     parser.add_argument(
@@ -2919,6 +3021,8 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         # Quality tier filtering (January 2026 - Training Quality Fix)
         "quality_tier": args.quality_tier,
     }
+    if getattr(args, "policy_targets", "all") != "all":
+        options["policy_targets"] = args.policy_targets
 
     # Check cache if enabled
     if args.use_cache:
