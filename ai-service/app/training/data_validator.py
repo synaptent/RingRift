@@ -72,8 +72,7 @@ class DataValidationConfig:
 
     # Checksum validation
     validate_checksums: bool = True
-    fail_on_checksum_mismatch: bool = False
-    checksum_size_limit_mb: float = 500.0
+    fail_on_checksum_mismatch: bool = True
 
     # Event emission
     emit_events: bool = True
@@ -245,13 +244,10 @@ class DataValidator:
 
         # Phase 4: Checksum verification
         if self.config.validate_checksums:
-            # Only validate checksums for files under size limit
-            paths_to_check = self._filter_by_size(valid_paths)
-
-            if paths_to_check:
+            if valid_paths:
                 try:
                     checksum_results = validate_data_checksums(
-                        data_paths=paths_to_check,
+                        data_paths=valid_paths,
                         fail_on_mismatch=self.config.fail_on_checksum_mismatch,
                     )
 
@@ -380,33 +376,6 @@ class DataValidator:
     def reset_sync_state(self) -> None:
         """Reset sync state (e.g., after successful sync)."""
         self._stale_fallback_state = StaleFallbackState()
-
-    def _filter_by_size(self, paths: list[str]) -> list[str]:
-        """Filter paths to only those under size limit.
-
-        Args:
-            paths: List of file paths
-
-        Returns:
-            Filtered list of paths under size limit
-        """
-        size_limit_bytes = self.config.checksum_size_limit_mb * 1024 * 1024
-        filtered = []
-
-        for path in paths:
-            try:
-                size = os.path.getsize(path)
-                if size <= size_limit_bytes:
-                    filtered.append(path)
-                else:
-                    logger.debug(
-                        f"Skipping checksum for large file: {path} "
-                        f"({size / 1024 / 1024:.1f}MB > {self.config.checksum_size_limit_mb}MB)"
-                    )
-            except OSError:
-                filtered.append(path)  # Include on error, let checksum handle it
-
-        return filtered
 
     def emit_blocked_event(
         self,
