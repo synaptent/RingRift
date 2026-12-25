@@ -47,7 +47,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -3022,10 +3022,11 @@ class ClusterManifest:
         max_age_hours: float = 24.0,
         data_dir: Path | None = None,
     ) -> list[Path]:
-        """Get files that haven't been synced anywhere yet.
+        """Get files that no other node has confirmed to have as they are now.
 
-        Scans the local data directory and returns files that have no
-        sync receipts. Used by SyncPushDaemon to find files to push.
+        Scans the local data directory and returns files without a verified
+        sync receipt, and those changed since. Used by SyncPushDaemon to find
+        files to push.
 
         Args:
             max_age_hours: Only return files older than this (to avoid
@@ -3044,11 +3045,11 @@ class ClusterManifest:
         now = time.time()
         min_age_seconds = max_age_hours * 3600
 
-        # Get all known synced files
+        # When another node last confirmed each file
         with self._connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT DISTINCT file_path FROM sync_receipts")
-            synced_files = {row[0] for row in cursor.fetchall()}
+            cursor.execute("SELECT file_path, MAX(synced_at) FROM sync_receipts WHERE verified = 1 GROUP BY file_path")
+            confirmed_at = dict(cursor.fetchall())
 
         # Scan for database files
         if data_dir.exists():
@@ -3064,9 +3065,13 @@ class ClusterManifest:
                 except OSError:
                     continue
 
-                # Check if already synced
-                rel_path = str(db_path)
-                if rel_path not in synced_files:
+                # The newest games may only be in the -wal file
+                changed_at = stat.st_mtime
+                with suppress(OSError):
+                    wal = db_path.with_name(f"{db_path.name}-wal").stat()
+                    if wal.st_size:
+                        changed_at = max(changed_at, wal.st_mtime)
+                if changed_at >= confirmed_at.get(str(db_path), 0.0):
                     pending.append(db_path)
 
         return pending
