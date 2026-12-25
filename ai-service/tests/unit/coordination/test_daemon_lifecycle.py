@@ -13,6 +13,7 @@ Coverage includes:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -406,6 +407,33 @@ class TestStartStopAll:
         await lifecycle_manager.start_all(on_started_callback=callback)
 
         callback.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("start_fails", [False, True])
+    async def test_start_all_holds_waiting_events_until_all_receivers_are_ready(
+        self, lifecycle_manager, monkeypatch, start_fails
+    ):
+        """If the start fails, the events stay in the queue for the next one."""
+        steps = []
+
+        async def start(_daemon_type):
+            steps.append("daemon")
+            return True
+
+        async def register_receivers():
+            steps.append("receivers")
+            if start_fails:
+                raise RuntimeError("made up")
+
+        monkeypatch.setattr(lifecycle_manager, "start", start)
+        module = "app.coordination.daemon_lifecycle"
+        monkeypatch.setattr(f"{module}.hold_waiting_events", lambda _: steps.append("hold"))
+        monkeypatch.setattr(f"{module}.release_waiting_events", lambda _: steps.append("release"))
+
+        with pytest.raises(RuntimeError) if start_fails else contextlib.nullcontext():
+            await lifecycle_manager.start_all([DaemonType.EVENT_ROUTER], register_receivers)
+
+        assert steps == ["hold", "daemon", "receivers"] + ([] if start_fails else ["release"])
 
     @pytest.mark.asyncio
     async def test_stop_all_stops_all_daemons(self, lifecycle_manager):

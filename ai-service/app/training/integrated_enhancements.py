@@ -889,6 +889,12 @@ class IntegratedTrainingManager:
             return self._background_evaluator.get_current_elo()
         return None
 
+    def get_rating(self) -> tuple[float | None, dict[str, Any] | None]:
+        """The latest rating and the weights that played for it, each None if there is none."""
+        if self._background_evaluator is not None:
+            return self._background_evaluator.get_rating()
+        return None, None
+
     def get_baseline_gating_status(self) -> tuple[bool, list[str], int]:
         """Get baseline gating status from background evaluator.
 
