@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 os.chdir(str(Path(__file__).parent.parent))
 
+from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.utils.candidate_names import candidate_config
 from app.utils.torch_utils import compute_model_checksum
 
@@ -253,6 +254,10 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Show what would be promoted")
     parser.add_argument("--interval", type=int, default=POLL_INTERVAL, help="Poll interval (s)")
     args = parser.parse_args()
+
+    if not s3_enabled():
+        logger.info(f"Nothing to do, as {S3_SWITCH} is off")
+        return
 
     logger.info("S3 gauntlet promoter starting...")
     MODELS_DIR.mkdir(exist_ok=True)
