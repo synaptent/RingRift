@@ -7,7 +7,7 @@
  *
  * View models derived:
  * - boardViewModel: For BoardView component
- * - hudViewModel: For GameHUD/MobileGameHUD components
+ * - hudViewModel: For the game table
  * - victoryViewModel: For VictoryModal component
  * - eventLogViewModel: For GameEventLog component
  *
@@ -57,7 +57,7 @@ export interface GamePlayViewModelOptions {
 export interface GamePlayViewModels {
   /** Board view model for BoardView */
   boardViewModel: BoardViewModel | null;
-  /** HUD view model for GameHUD/MobileGameHUD */
+  /** HUD view model for the game table */
   hudViewModel: HUDViewModel | null;
   /** Victory view model for VictoryModal */
   victoryViewModel: VictoryViewModel | null;
@@ -121,7 +121,8 @@ export function useGamePlayViewModels(
       return undefined;
     }
 
-    const captureMoves = facade.validMoves.filter((m) => m.type === 'overtaking_capture');
+    const validMoves = facade.validMoves ?? [];
+    const captureMoves = validMoves.filter((m) => m.type === 'overtaking_capture');
     if (captureMoves.length === 0) {
       return undefined;
     }
@@ -168,17 +169,25 @@ export function useGamePlayViewModels(
 
   // Check for optional capture availability
   const hasOptionalCapture = useMemo(() => {
-    if (!facade?.gameState || facade.gameState.currentPhase !== 'capture') {
+    if (
+      !facade?.gameState ||
+      facade.gameState.gameStatus !== 'active' ||
+      facade.gameState.currentPhase !== 'capture'
+    ) {
       return false;
     }
-    return facade.validMoves.some((m) => m.type === 'overtaking_capture');
+    return (facade.validMoves ?? []).some((m) => m.type === 'overtaking_capture');
   }, [facade?.gameState, facade?.validMoves]);
 
   const hasSkipCapture = useMemo(() => {
-    if (!facade?.gameState || facade.gameState.currentPhase !== 'capture') {
+    if (
+      !facade?.gameState ||
+      facade.gameState.gameStatus !== 'active' ||
+      facade.gameState.currentPhase !== 'capture'
+    ) {
       return false;
     }
-    return facade.validMoves.some((m) => m.type === 'skip_capture');
+    return (facade.validMoves ?? []).some((m) => m.type === 'skip_capture');
   }, [facade?.gameState, facade?.validMoves]);
 
   // Board view model
@@ -230,7 +239,7 @@ export function useGamePlayViewModels(
       const { currentPlayer, players } = facade.gameState;
       const actingPlayer = players.find((p) => p.playerNumber === currentPlayer);
       const actingPlayerName =
-        actingPlayer?.username || `Player ${actingPlayer?.playerNumber ?? currentPlayer}`;
+        actingPlayer?.username?.trim() || `Player ${actingPlayer?.playerNumber ?? currentPlayer}`;
 
       return {
         ...baseHudVM,
@@ -289,13 +298,11 @@ export function useGamePlayViewModels(
       currentUserId: facade.currentUserId,
       isDismissed: isVictoryModalDismissed,
       colorVisionMode,
-      gameEndExplanation: facade.gameEndExplanation,
     });
   }, [
     facade?.gameState,
     facade?.victoryState,
     facade?.currentUserId,
-    facade?.gameEndExplanation,
     isVictoryModalDismissed,
     colorVisionMode,
   ]);
@@ -349,13 +356,16 @@ export function useInstructionText(facade: GameFacade | null): string | undefine
 
     const { gameState, isPlayer, isMyTurn } = facade;
     const currentPlayer = gameState.players.find((p) => p.playerNumber === gameState.currentPlayer);
+    const currentPlayerName =
+      currentPlayer?.username?.trim() ||
+      `Player ${currentPlayer?.playerNumber ?? gameState.currentPlayer}`;
 
     if (!isPlayer) {
-      return `Spectating: ${currentPlayer?.username || `Player ${currentPlayer?.playerNumber}`}'s turn`;
+      return `Spectating: ${currentPlayerName}'s turn`;
     }
 
     if (!isMyTurn) {
-      return `Waiting for ${currentPlayer?.username || `Player ${currentPlayer?.playerNumber}`}...`;
+      return `Waiting for ${currentPlayerName}...`;
     }
 
     switch (gameState.currentPhase) {

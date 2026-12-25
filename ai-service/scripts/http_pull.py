@@ -42,6 +42,8 @@ from urllib.parse import urljoin
 # Add ai-service to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -93,7 +95,7 @@ def download_file_urllib(url: str, dest_path: Path, verify_sha256: Optional[str]
         dest_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Stream download with progress
-        req = urllib.request.Request(url)
+        req = urllib.request.Request(url, headers=cluster_auth_headers(url))
         with urllib.request.urlopen(req, timeout=300) as resp:
             total_size = int(resp.headers.get("Content-Length", 0))
             downloaded = 0
@@ -151,7 +153,7 @@ async def download_file_aiohttp(url: str, dest_path: Path, verify_sha256: Option
         dest_path.parent.mkdir(parents=True, exist_ok=True)
 
         async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=600)) as resp:
+            async with session.get(url, headers=cluster_auth_headers(url), timeout=aiohttp.ClientTimeout(total=600)) as resp:
                 if resp.status != 200:
                     logger.error(f"HTTP {resp.status}: {await resp.text()}")
                     return False
@@ -207,7 +209,8 @@ def list_files(source: str, file_type: str = "all") -> list[dict]:
 
     url = f"http://{source}/files/list?type={file_type}"
     try:
-        with urllib.request.urlopen(url, timeout=30) as resp:
+        req = urllib.request.Request(url, headers=cluster_auth_headers(url))
+        with urllib.request.urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read().decode())
             return data.get("files", [])
     except Exception as e:
@@ -222,7 +225,8 @@ def get_file_info(source: str, path: str, file_type: str) -> Optional[dict]:
 
     url = f"http://{source}/files/info?path={path}&type={file_type}"
     try:
-        with urllib.request.urlopen(url, timeout=30) as resp:
+        req = urllib.request.Request(url, headers=cluster_auth_headers(url))
+        with urllib.request.urlopen(req, timeout=30) as resp:
             return json.loads(resp.read().decode())
     except Exception as e:
         logger.error(f"Failed to get file info: {e}")

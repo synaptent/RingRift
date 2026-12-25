@@ -89,13 +89,15 @@ export function markDisconnectedPendingReconnect(
         : now
       : now;
 
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
+
   return {
     kind: 'disconnected_pending_reconnect',
     gameId,
     userId,
     playerNumber,
     disconnectedAt,
-    deadlineAt: now + timeoutMs,
+    deadlineAt: now + safeTimeoutMs,
   };
 }
 

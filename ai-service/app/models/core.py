@@ -7,9 +7,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Annotated, Any, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, model_validator
+
+from app.rules.lps_counts import LpsCount
 
 
 class BoardType(str, Enum):
@@ -350,6 +352,8 @@ class Move(BaseModel):
     # Recovery mode: which success criterion was met (RR-CANON-R112)
     # "line" (a), "fallback" (b1), or "stack_strike" (b2)
     recovery_mode: Optional[str] = Field(None, alias="recoveryMode")
+    # Option 2: the markers to collapse. Option 1: the whole chosen line, only when
+    # the slide completes several (RR-CANON-R112).
     collapse_positions: Optional[tuple[Position, ...]] = Field(
         default=None, alias="collapsePositions"
     )
@@ -472,7 +476,9 @@ class GameState(BaseModel):
         rows = self.turn_evidence
         error = "Invalid turn evidence in saved game"
         if "departureProtocol" in options and (
-            options["departureProtocol"] != "r185-v1" or options.get("turnProtocol") != "explicit-v2"
+            (options["departureProtocol"], options.get("turnProtocol"))
+            not in (("r185-v1", "explicit-v2"), ("play-on-v1", None))
+            or (options["departureProtocol"] == "play-on-v1" and len(self.players) < 3)
         ):
             raise ValueError(error)
         if "turnProtocol" not in options:
@@ -574,6 +580,10 @@ class GameState(BaseModel):
         None,
         alias="lpsConsecutiveExclusivePlayer",
     )
+    # One count of last-player-standing rounds per starting seat (RR-CANON-R172):
+    # seat -> app.rules.lps_counts.LpsCount. The single-value lps_* fields above
+    # report one of them.
+    lps_counts: dict[int, LpsCount] = Field(default_factory=dict, alias="lpsCounts")
     # RR-CANON-R172 evidence, present only in explicit-v2 recordings.
     turn_evidence: Optional[list[tuple[StrictInt, StrictInt, StrictInt, StrictInt, StrictInt, StrictInt]]] = Field(
         None, alias="turnEvidence"
@@ -723,6 +733,32 @@ class AIConfig(BaseModel):
         "default - minimax, descent and MCTS use apply_move (equal-time wins "
         "against make/unmake, Dec 2026: level 4 76-44, level 6 15-6, level 7 "
         "36-21)."
+    )
+    turn_guard: Optional[Literal["win", "full"]] = Field(
+        None,
+        alias="turnGuard",
+        description="Whole-turn checks in front of any method "
+        "(app/ai/turn_guard.py). win: play a win that needs the rest of this "
+        "turn. full: also leave out moves that let the opponent win next turn. "
+        "None: off.",
+    )
+    race_scoring: bool = Field(
+        False,
+        alias="raceScoring",
+        description="MinimaxAI and DescentAI, two players on square8 and hex8. "
+        "True: value positions by the ring race (static_value in "
+        "app/ai/turn_race.py) and load no value network. Positions the "
+        "compiled turn search does not cover get the hand evaluation. Off for "
+        "every level.",
+    )
+    network_history: Optional[Literal["blank", "copies", "real"]] = Field(
+        None,
+        alias="networkHistory",
+        description="What fills the three earlier positions in the main "
+        "network's input (app/ai/position_history.py). real: the positions "
+        "before this one, as in training. None: the network's entry in "
+        "NETWORK_HISTORY, or else each player's old filling (blank; copies of "
+        "the position now for MCTS on hex boards).",
     )
     turn_tactics: Optional[bool] = Field(
         default=None,
@@ -900,6 +936,17 @@ class AIConfig(BaseModel):
             "'heuristic' (fastest, ~100ms), 'nn' (most accurate, ~1-2s), "
             "'hybrid' (heuristic for phases + NN for final selection, ~300ms). "
             "Only used when use_gpu_tree=True."
+        ),
+    )
+    gumbel_network_tree: bool = Field(
+        default=False,
+        description=(
+            "Gumbel MCTS with use_gpu_tree and a network only. True: search a "
+            "real-rules tree below every root move and plan enough simulations "
+            "to use the whole think time, whatever RINGRIFT_GUMBEL_TREE_SEARCH, "
+            "_TREE_PRIOR, _ROOT_WIDTH, _SIGMA and _RANK_NOISE say. Hex8 "
+            "2-player levels 9-10 use it with gpu_tree_eval_mode 'nn'. False: "
+            "those settings and their defaults apply."
         ),
     )
 

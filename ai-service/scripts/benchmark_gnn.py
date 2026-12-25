@@ -107,6 +107,10 @@ def play_gnn_vs_opponent(
             current = state.current_player
             ai = players.get(current, opponent_ai)
 
+            for observer in (gnn_ai, opponent_ai):
+                if hasattr(observer, "observe_position"):
+                    observer.observe_position(state)
+
             # Get move from appropriate AI
             if hasattr(ai, 'select_move'):
                 move = ai.select_move(state)

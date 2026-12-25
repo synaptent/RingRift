@@ -23,6 +23,19 @@ export const PLACEHOLDER_SECRETS = new Set<string>([
   'change-this-refresh-secret',
   'changeme',
   'CHANGEME',
+  // JWT placeholders from .env.production.example and .env.staging.example
+  'REPLACE_WITH_48_CHAR_MINIMUM_SECRET',
+  'REPLACE_WITH_DIFFERENT_48_CHAR_SECRET',
+  '<STAGING_JWT_SECRET_REPLACE_ME>',
+  '<STAGING_JWT_REFRESH_SECRET_REPLACE_ME>',
+  // Values that our demo script and load test guide once gave for local .env files
+  'dev-jwt-secret-for-local-demo-only-32chars',
+  'dev-refresh-secret-for-local-demo-32chars',
+  'dev-jwt-secret-for-local-testing-only-32chars',
+  'dev-refresh-secret-for-local-testing-32chars',
+  // Example that our deployment guide once gave, as printed and without the dots
+  'Tg7k3X9p2Qm8Yw6Rh4Bv1Fn5Jc0LdSeAiUo...',
+  'Tg7k3X9p2Qm8Yw6Rh4Bv1Fn5Jc0LdSeAiUo',
   // Common dev defaults
   'dev-access-token-secret',
   'dev-refresh-token-secret',
@@ -33,6 +46,38 @@ export const PLACEHOLDER_SECRETS = new Set<string>([
   'test',
   'testing',
 ]);
+
+/**
+ * Database and Redis passwords from our example files, guides and tests. A
+ * production server refuses them, also inside DATABASE_URL and REDIS_URL.
+ * The default of docker-compose.staging.yml is left out on purpose: that stack
+ * runs in production mode and must start with it.
+ */
+export const SAMPLE_SERVICE_PASSWORDS: ReadonlySet<string> = new Set([
+  'REPLACE_WITH_SECURE_PASSWORD',
+  '<STAGING_DB_PASSWORD>',
+  '<STAGING_REDIS_PASSWORD>',
+  '<real-database-password>',
+  'PASSWORD',
+  'changeme',
+  'new_secure_password',
+  'newpassword',
+  'pass',
+  'password',
+  'postgres',
+  'redis',
+  'ringrift',
+  'super-secret-pwd',
+  'test',
+]);
+
+function passwordOf(url: URL): string {
+  try {
+    return decodeURIComponent(url.password);
+  } catch {
+    return url.password;
+  }
+}
 
 /**
  * Minimum length requirements for secrets in production.
@@ -148,7 +193,7 @@ export interface SecretValidationResult {
  * Check if a value is a known placeholder secret.
  */
 export function isPlaceholderSecret(value: string | undefined | null): boolean {
-  if (!value) return false;
+  if (typeof value !== 'string' || !value) return false;
   const normalized = value.trim().toLowerCase();
   if (!normalized) return false;
 
@@ -190,7 +235,11 @@ export function validateSecret(
   const trimmedValue = (value ?? '').trim();
 
   // Check placeholder values (only in production)
-  if (isProduction && definition.checkPlaceholder && isPlaceholderSecret(trimmedValue)) {
+  if (
+    isProduction &&
+    definition.checkPlaceholder &&
+    (isPlaceholderSecret(trimmedValue) || SAMPLE_SERVICE_PASSWORDS.has(trimmedValue))
+  ) {
     return {
       valid: false,
       error: `${definition.name} must not use a placeholder value in production`,
@@ -251,6 +300,35 @@ export function validateAllSecrets(
     if (result.warning) {
       warnings.push(result.warning);
     }
+  }
+
+  // Refuse sample passwords. Other settings that look wrong but start today only
+  // get a warning. Never print the value.
+  for (const name of ['DATABASE_URL', 'REDIS_URL', 'AI_SERVICE_URL']) {
+    const value = env[name]?.trim();
+    if (!value) continue;
+    try {
+      const parsed = new URL(value);
+      if (
+        isProduction &&
+        name !== 'AI_SERVICE_URL' &&
+        SAMPLE_SERVICE_PASSWORDS.has(passwordOf(parsed))
+      ) {
+        errors.push(`${name} must not contain a sample password in production`);
+      }
+      if (!parsed.hostname) {
+        warnings.push(`${name}: URL has no hostname`);
+      } else if (name === 'AI_SERVICE_URL' && !['http:', 'https:'].includes(parsed.protocol)) {
+        warnings.push(`${name}: should use http:// or https://`);
+      }
+    } catch {
+      warnings.push(`${name}: is not a standard URL`);
+    }
+  }
+
+  const jwtSecret = env.JWT_SECRET?.trim();
+  if (isProduction && jwtSecret && jwtSecret === env.JWT_REFRESH_SECRET?.trim()) {
+    warnings.push('JWT_REFRESH_SECRET should be distinct from JWT_SECRET in production');
   }
 
   return {

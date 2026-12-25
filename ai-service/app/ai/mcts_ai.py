@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import psutil  # Backward-compatible test patch target.
 
-from .inference_evidence import checked_values, record_cnn_forward, record_fallback
+from .inference_evidence import checked_values, record_cnn_forward, record_fallback, record_no_search
 from .legal_priors import (
     MIN_LEGAL_POLICY_MASS as _MIN_LEGAL_POLICY_MASS,
     PolicyError,
@@ -42,10 +42,13 @@ from ..models import AIConfig, BoardType, GameState, Move, MoveType
 from ..rules.legacy.move_type_aliases import convert_legacy_move_type
 from ..rules.mutable_state import MoveUndo, MutableGameState
 from ..utils.memory_config import MemoryConfig
-from .bounded_transposition_table import BoundedTranspositionTable
+from ..utils.torch_utils import ModelCorruptionError
+from .bounded_transposition_table import MCTS_TABLES, SharedLimitTable
+from .finished_trees import tree_cleaner
 from .game_state_utils import infer_num_players
 from .multiplayer_value import mover_value_reference, root_value_from_mover_value
 from .heuristic_ai import HeuristicAI
+from .position_history import begin_search, earlier_frames, search_key, time_left
 from .tt_key import tt_key
 from .mcts_tree import (
     MCTSNode,
@@ -292,6 +295,9 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     f"MCTSAI(player={player_number}, difficulty={config.difficulty}): "
                     "neural evaluation enabled"
                 )
+            except ModelCorruptionError:
+                # Never play on as if the wrong file were only missing.
+                raise
             except Exception as e:
                 if self.require_neural_net:
                     raise
@@ -407,11 +413,11 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
         # Transposition table to cache neural network evaluations
         # Key: state_hash, Value: (value, policy)
-        # Entry size estimate: ~400 bytes (MCTS stores larger policies)
-        tt_limit = self.memory_config.get_transposition_table_limit_bytes()
-        self.transposition_table = BoundedTranspositionTable.from_memory_limit(
-            tt_limit,
-            entry_size_estimate=400,
+        # A policy covers every move the board can have (27 KB on square8 with
+        # 4 players), so the limits count what the entries really take: one for
+        # this player and one for all MCTS players of the process.
+        self.transposition_table = SharedLimitTable(
+            self.memory_config.get_transposition_table_limit_bytes(), MCTS_TABLES,
         )
 
         # Dynamic batch sizing (optional)
@@ -423,7 +429,8 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         else:
             self.dynamic_sizer = dynamic_sizer
 
-        # Lightweight tree root for incremental search
+        # The branch of the move played, per search mode: the next move can go on from it
+        self.last_root: MCTSNode | None = None
         self.last_root_lite: MCTSNodeLite | None = None
         self._search_session: tuple | None = None
 
@@ -431,6 +438,9 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # This allows extraction of visit count distributions for soft policy targets
         self._training_root: MCTSNode | None = None
         self._training_root_lite: MCTSNodeLite | None = None
+        # False only in the live service, where nothing reads the finished tree
+        # (get_visit_distribution and get_last_search_root then find none).
+        self.keep_finished_tree: bool = True
 
         # Self-play exploration controls (AlphaZero-style).
         # These are enabled only when AIConfig.self_play is True.
@@ -438,8 +448,9 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         self.root_dirichlet_alpha: float | None = getattr(
             config, "root_dirichlet_alpha", None
         )
-        self.root_noise_fraction: float = float(
-            getattr(config, "root_noise_fraction", None) or 0.25
+        _root_noise_fraction = getattr(config, "root_noise_fraction", None)
+        self.root_noise_fraction: float = (
+            0.25 if _root_noise_fraction is None else float(_root_noise_fraction)
         )
         self.temperature_override: float | None = getattr(
             config, "temperature", None
@@ -453,6 +464,8 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # Similar to MinimaxAI's policy ordering but integrated into MCTS priors
         self.nnue_policy_model: RingRiftNNUEWithPolicy | None = None
         self._pending_nnue_policy_init: bool = False
+        # Its file name, once looked for and found unusable.
+        self.optional_network_missing: str | None = None
 
         # Policy temperature for NNUE priors - higher values flatten the distribution
         # to reduce the influence of low-confidence policy predictions.
@@ -495,6 +508,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         self._mp_value_ref: float = 0.0
         self._mp_num_players: int | None = None
         self._mp_reuse_ok: bool = True
+        self._history_seconds: float = 0.0  # of this move, spent before the search
 
     def get_last_search_root(self) -> MCTSNode | None:
         """Return the root node from the most recent legacy search.
@@ -563,6 +577,8 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
         # Use cached model loading to avoid repeated disk I/O
         self.nnue_policy_model = _get_cached_nnue_policy(board_type, num_players)
+        if self.nnue_policy_model is None:
+            self.optional_network_missing = f"nnue_policy_{board_type.value}_{num_players}p.pt"
 
     def _compute_nnue_policy(
         self,
@@ -588,12 +604,17 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
         features = extract_features_from_gamestate(state, current_player)
         features_tensor = torch.from_numpy(features[None, ...]).float()
+        try:
+            model_device = next(self.nnue_policy_model.parameters()).device
+            features_tensor = features_tensor.to(model_device)
+        except (AttributeError, StopIteration):
+            pass
 
         # Get policy logits
         with torch.no_grad():
             _, from_logits, to_logits = self.nnue_policy_model(features_tensor, return_policy=True)
-            from_logits = from_logits[0].numpy()  # Shape: (H*W,)
-            to_logits = to_logits[0].numpy()  # Shape: (H*W,)
+            from_logits = from_logits[0].detach().cpu().numpy()  # Shape: (H*W,)
+            to_logits = to_logits[0].detach().cpu().numpy()  # Shape: (H*W,)
 
         # Score each move
         center = board_size // 2
@@ -629,18 +650,24 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # This reduces the influence of low-confidence policy predictions
         temperature = self.policy_temperature
 
-        # Subtract max for numerical stability then softmax with temperature
-        exp_scores = {}
-        total_exp = 0.0
-        for key, score in move_scores.items():
-            exp_val = math.exp((score - max_score) / temperature)
-            exp_scores[key] = exp_val
-            total_exp += exp_val
+        exp_scores: dict[str, float] = {}
+        if temperature <= 0:
+            best_keys = [k for k, s in move_scores.items() if s == max_score]
+            share = 1.0 / len(best_keys)
+            for key in move_scores:
+                exp_scores[key] = share if key in best_keys else 0.0
+        else:
+            # Subtract max for numerical stability then softmax with temperature
+            total_exp = 0.0
+            for key, score in move_scores.items():
+                exp_val = math.exp((score - max_score) / temperature)
+                exp_scores[key] = exp_val
+                total_exp += exp_val
 
-        # Normalize
-        if total_exp > 0:
-            for key in exp_scores:
-                exp_scores[key] /= total_exp
+            # Normalize
+            if total_exp > 0:
+                for key in exp_scores:
+                    exp_scores[key] /= total_exp
 
         # Mix with uniform distribution to hedge against low-accuracy policy
         mix = self.prior_uniform_mix
@@ -680,8 +707,24 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
     def select_move(self, game_state: GameState) -> Move | None:
         """Select the best move using MCTS."""
+        if self.keep_finished_tree:
+            move, _ = self.select_move_and_policy(game_state)
+            return move
+        before = [self.last_root, self.last_root_lite]
         move, _ = self.select_move_and_policy(game_state)
+        self._release_finished_tree(before)
         return move
+
+    def _release_finished_tree(self, before: list[Any]) -> None:
+        """Free all but the branch that the next move can go on from.
+
+        ``before``: what the search just done could go on from. Its other
+        branches are of no use any more either.
+        """
+        finished = [*before, self._training_root, self._training_root_lite]
+        self._training_root = self._training_root_lite = None
+        if any(root is not None for root in finished):
+            tree_cleaner.add(finished, [self.last_root, self.last_root_lite])
 
     def select_move_and_policy(
         self,
@@ -725,14 +768,21 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         # One legal move (often a forced no_*_action step): nothing to decide.
         # Searching it used the whole think time (7-14 s on large boards).
         if len(valid_moves) == 1:
+            record_no_search("only move")
+            self._training_root = None
+            self._training_root_lite = None
+            self.move_count += 1
             return valid_moves[0], {str(valid_moves[0]): 1.0}
 
         # Check if should pick random move based on randomness setting
         if self.should_pick_random_move():
+            self._training_root = None
+            self._training_root_lite = None
             selected = self.get_random_element(valid_moves)
             policy = {
                 str(m): (1.0 if m == selected else 0.0) for m in valid_moves
             }
+            self.move_count += 1
             return selected, policy
 
         self._mp_reuse_ok = self._begin_mp_search(game_state)
@@ -754,6 +804,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         """
         num_players = infer_num_players(game_state)
         self._mp_num_players = num_players
+        self._history_seconds = begin_search(self.neural_net, game_state)
         if num_players <= 2 or self.neural_net is None:
             return True
         use_hex_nn = (
@@ -878,7 +929,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         root.to_move_is_root = game_state.current_player == self.player_number
 
         board_type = game_state.board.type
-        end_time = time.monotonic() + time_limit
+        end_time = time.monotonic() + time_left(time_limit, self._history_seconds)
         cutoff = active_deadline()
         if cutoff is not None:
             end_time = min(end_time, cutoff)
@@ -1127,6 +1178,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             "lps_current_round_first_player",
             "lps_consecutive_exclusive_rounds",
             "lps_consecutive_exclusive_player",
+            "lps_counts",
         )
         if any(getattr(a, f) != getattr(b, f) for f in lps_fields):
             return False
@@ -1273,7 +1325,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
         for state, index, value, policy in zip(states, indices, scores, rows, strict=True):
             values[index], policies[index] = value, policy
-            self.transposition_table.put(tt_key(state, state.zobrist_hash or 0), (value, policy))
+            self.transposition_table.put(self._search_key(state), (value, policy))
 
     def _evaluate_leaves_legacy(
         self,
@@ -1293,7 +1345,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                 uncached_states: list[GameState] = []
 
                 for i, state in enumerate(states):
-                    state_hash = tt_key(state, state.zobrist_hash or 0)
+                    state_hash = self._search_key(state)
                     cached = self.transposition_table.get(state_hash)
                     if cached is not None:
                         cached_results.append((i, cached[0], cached[1]))
@@ -1459,7 +1511,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         uncached_states: list[GameState] = []
 
         for i, state in enumerate(states):
-            state_hash = tt_key(state, state.zobrist_hash or 0)
+            state_hash = self._search_key(state)
             cached = self.transposition_table.get(state_hash)
             if cached is not None:
                 cached_results.append((i, cached[0], cached[1]))
@@ -1650,7 +1702,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         uncached_states: list[GameState] = []
 
         for i, state in enumerate(states):
-            state_hash = tt_key(state, state.zobrist_hash or 0)
+            state_hash = self._search_key(state)
             cached = self.transposition_table.get(state_hash)
             if cached is not None:
                 cached_results.append((i, cached[0], cached[1]))
@@ -1826,63 +1878,39 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     curr_node = parent
                     depth_idx = parent_depth
 
+    def _search_key(self, state: GameState) -> int:
+        """``tt_key``, plus the earlier positions when the network is given them."""
+        return search_key(self.neural_net, state, tt_key(state, state.zobrist_hash or 0))
+
     def _evaluate_hex_batch(
         self, states: list[GameState]
     ) -> tuple[list[float], list[Any]]:
         """Evaluate a batch of hex board states.
 
-        Uses the correct encoder based on self._hex_encoder_channels to match
-        the loaded model's expected input format (Jan 2026 fix).
+        The network's own wrapper builds the inputs, so they always have the
+        feature version the checkpoint was trained with.
         """
         import torch  # Lazy import
 
         from .neural_net import HexNeuralNet_v2  # Lazy import for cast
-        from .neural_net.architecture_registry import get_encoder_class_for_channels
 
-        # Select encoder based on model's expected channels
-        expected_channels = getattr(self, '_hex_encoder_channels', 40)
-        encoder_class = get_encoder_class_for_channels(expected_channels)
-
+        nn = self.neural_net
+        assert nn is not None
         feature_batches = []
         globals_batches = []
+        for s in states:
+            # with_frame_stacking=True to produce model-expected channel count
+            feats, globs = nn._extract_features(s, with_frame_stacking=True)
+            feature_batches.append(feats)
+            globals_batches.append(globs)
 
-        if encoder_class is not None:
-            # Use the architecture-appropriate encoder
-            try:
-                # Get board parameters from first state
-                if states:
-                    first_state = states[0]
-                    board_size = first_state.board.size if hasattr(first_state.board, 'size') else 25
-                    num_players = infer_num_players(first_state)
-                    encoder = encoder_class(board_size=board_size, num_players=num_players)
-
-                    for s in states:
-                        # encode() should return (features, global_features)
-                        encoded = encoder.encode(s)
-                        if isinstance(encoded, tuple) and len(encoded) == 2:
-                            feats, globs = encoded
-                        else:
-                            # Single tensor output - need to extract global features separately
-                            feats = encoded
-                            globs = self._extract_global_features(s) if self.neural_net else np.zeros(20)
-                        feature_batches.append(feats)
-                        globals_batches.append(globs)
-            except Exception as e:
-                logger.debug(f"Encoder {encoder_class.__name__} failed: {e}, falling back")
-                # Retry every row with the same encoder. A partial batch
-                # would silently drop the remaining leaves during backup.
-                feature_batches.clear()
-                globals_batches.clear()
-
-        # Fallback to neural_net._extract_features if encoder failed or unavailable
-        if not feature_batches:
-            nn = self.neural_net
-            assert nn is not None
-            for s in states:
-                # with_frame_stacking=True to produce model-expected channel count
-                feats, globs = nn._extract_features(s, with_frame_stacking=True)
-                feature_batches.append(feats)
-                globals_batches.append(globs)
+        # The encoder repeats the position now in the earlier frames.
+        frames = getattr(self.neural_net, "history_length", 3) + 1
+        for i, s in enumerate(states):
+            now = np.array(feature_batches[i][: feature_batches[i].shape[0] // frames])
+            earlier = earlier_frames(self.neural_net, s, now)
+            if earlier is not None:
+                feature_batches[i] = np.concatenate([now, *earlier], axis=0)
 
         hex_model = cast(HexNeuralNet_v2, self.hex_model)
         # Inputs must match the model's device and dtype: production hex models
@@ -1919,12 +1947,23 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         features = np.zeros(20, dtype=np.float32)
         try:
             num_players = infer_num_players(state)
-            # Rings in hand per player
-            for i in range(min(num_players, 4)):
-                if hasattr(state, 'rings_in_hand') and i < len(state.rings_in_hand):
-                    features[i] = state.rings_in_hand[i] / 10.0
-            # Current player indicator
-            features[16] = state.current_player / (num_players - 1) if num_players > 1 else 0
+            # Rings in hand per player (read from state.players if available)
+            players = getattr(state, "players", None) or []
+            if players:
+                for p in players:
+                    idx = getattr(p, "player_number", 0) - 1
+                    if 0 <= idx < min(num_players, 4):
+                        features[idx] = getattr(p, "rings_in_hand", 0) / 10.0
+            elif hasattr(state, 'rings_in_hand'):
+                for i in range(min(num_players, 4)):
+                    if i < len(state.rings_in_hand):
+                        features[i] = state.rings_in_hand[i] / 10.0
+            # Current player indicator (normalized to [0, 1] from 1-indexed seat)
+            features[16] = (
+                (state.current_player - 1) / (num_players - 1)
+                if num_players > 1
+                else 0.0
+            )
         except Exception:
             pass
         return features
@@ -1961,6 +2000,12 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         )
         node.policy_map = {}
 
+        can_defer_leaf = (
+            isinstance(node, MCTSNodeLite)
+            and node.parent is not None
+            and not node.children
+        )
+
         prior = None
         if use_hex_nn or self.neural_net is not None:
             prior = project_policy(
@@ -1969,6 +2014,12 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                 hex_encoder=use_hex_nn,
             )
         if prior is not None and prior.source == "network":
+            if can_defer_leaf:
+                node.defer_priors(
+                    valid_moves_state,
+                    [float(p) for p in prior.probabilities],
+                )
+                return
             node.policy_map = {
                 str(move): float(prob)
                 for move, prob in zip(valid_moves_state, prior.probabilities, strict=True)
@@ -1978,10 +2029,18 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             nnue_policy = self._compute_nnue_policy(valid_moves_state, state)
             if nnue_policy:
                 node.policy_map = nnue_policy
+            elif can_defer_leaf:
+                uniform = 1.0 / len(valid_moves_state)
+                node.defer_priors(valid_moves_state, [uniform] * len(valid_moves_state))
+                return
             else:
                 uniform = 1.0 / len(valid_moves_state)
                 for move in valid_moves_state:
                     node.policy_map[str(move)] = uniform
+        elif can_defer_leaf:
+            uniform = 1.0 / len(valid_moves_state)
+            node.defer_priors(valid_moves_state, [uniform] * len(valid_moves_state))
+            return
         else:
             uniform = 1.0 / len(valid_moves_state)
             for move in valid_moves_state:
@@ -2179,6 +2238,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     self.last_root = None  # Discard stale tree
         else:
             record_fallback("search_incomplete")
+            self.last_root = None
             selected = self.get_random_element(valid_moves)
             policy = {
                 str(m): (1.0 if m == selected else 0.0)
@@ -2280,7 +2340,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         self._maybe_seed_root_priors(root, game_state)
         root.to_move_is_root = game_state.current_player == self.player_number
 
-        end_time = time.monotonic() + time_limit
+        end_time = time.monotonic() + time_left(time_limit, self._history_seconds)
         cutoff = active_deadline()
         if cutoff is not None:
             end_time = min(end_time, cutoff)
@@ -2472,7 +2532,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                 uncached_states: list[GameState] = []
 
                 for i, state in enumerate(states):
-                    state_hash = tt_key(state, state.zobrist_hash or 0)
+                    state_hash = self._search_key(state)
                     cached = self.transposition_table.get(state_hash)
                     if cached is not None:
                         cached_results.append((i, cached[0], cached[1]))
@@ -2816,6 +2876,11 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         ]
 
         if valid_children:
+            legal_by_key = {_move_key(m): m for m in valid_moves}
+
+            def legal(child: MCTSNodeLite) -> Move:
+                return legal_by_key[_move_key(cast(Move, child.move))]
+
             total_visits = sum(c.visits for c in valid_children)
             if not total_visits:
                 record_fallback("search_incomplete")
@@ -2823,12 +2888,12 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             if total_visits > 0:
                 for child in valid_children:
                     if child.move is not None:
-                        policy[str(child.move)] = child.visits / total_visits
+                        policy[str(legal(child))] = child.visits / total_visits
             else:
                 uniform = 1.0 / len(valid_children)
                 for child in valid_children:
                     if child.move is not None:
-                        policy[str(child.move)] = uniform
+                        policy[str(legal(child))] = uniform
 
             best_child = max(valid_children, key=lambda c: c.visits)
             selected_child = best_child
@@ -2837,7 +2902,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                 selected_child = self._sample_child_by_temperature(
                     valid_children, temperature
                 )
-            selected = selected_child.move
+            selected = legal(selected_child)
 
             self.last_root_lite = selected_child
             self.last_root_lite.parent = None
@@ -2862,6 +2927,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     self.last_root_lite = None  # Discard stale tree
         else:
             record_fallback("search_incomplete")
+            self.last_root_lite = None
             selected = self.get_random_element(valid_moves)
             policy = {
                 str(m): (1.0 if m == selected else 0.0)

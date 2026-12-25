@@ -1634,7 +1634,7 @@ describe('Durable opponent offers', () => {
     expect(db.game.update).not.toHaveBeenCalled();
   });
   it.each([
-    ['persistent rollback', { code: 'P2034' }, 3],
+    ['persistent rollback', { code: 'P2034' }, 8],
     ['connection lost', { code: 'P1017' }, 1],
     ['unrelated message', new Error('TransactionWriteConflict'), 1],
     [

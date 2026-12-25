@@ -26,6 +26,7 @@ import {
   SafeStringSchema,
   PositionSchema,
   MoveSchema,
+  PASS_MOVE_TYPES,
   PaginationSchema,
   SearchSchema,
   FileUploadSchema,
@@ -44,6 +45,7 @@ import {
   type MoveInput,
 } from '../../src/shared/validation/schemas';
 import type { MoveType } from '../../src/shared/types/game';
+import { NO_ACTION_MOVE_TYPES } from '../../src/client/hooks/useAutoAdvancePhases';
 import {
   DecisionAutoResolvedMetaSchema,
   GameStateUpdateMetaSchema,
@@ -321,16 +323,7 @@ describe('Validation Schemas', () => {
 
     it('accepts all supported aiOpponents mode and aiType options', () => {
       const modes = ['local_heuristic', 'service'] as const;
-      const aiTypes = [
-        'random',
-        'heuristic',
-        'minimax',
-        'mcts',
-        'descent',
-        'policy_only',
-        'gumbel_mcts',
-        'ig_gmo',
-      ] as const;
+      const aiTypes = ['random', 'heuristic', 'minimax', 'mcts', 'descent', 'gumbel_mcts'] as const;
 
       for (const mode of modes) {
         const result = CreateGameSchema.safeParse({
@@ -397,6 +390,14 @@ describe('Validation Schemas', () => {
           to: { x: 0, y: 1 },
         });
       }
+    });
+
+    // Without these a player with no rings left to place could not move online.
+    it.each([
+      ...new Set([...PASS_MOVE_TYPES, ...NO_ACTION_MOVE_TYPES, 'skip_placement', 'skip_recovery']),
+    ])('accepts %s, which the page sends without coordinates', (moveType) => {
+      const move = { moveType, position: '{"to":{"x":0,"y":0}}', moveNumber: 40 };
+      expect(MoveSchema.safeParse(move).success).toBe(true);
     });
 
     it('rejects moves with missing position', () => {

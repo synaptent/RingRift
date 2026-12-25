@@ -690,7 +690,8 @@ The resulting `db_health.current.json` summarises, per DB:
 - `termination_reason_counts`
 
 Databases with **zero good games** or structurally inconsistent games are
-reported as “useless” and can be safely regenerated. When promoting a replay
+reported as “useless” for replay debugging. The tool never deletes them: their
+results or positions may be the only copy. When promoting a replay
 set to “golden”, we typically:
 
 1. Regenerate the RandomAI matrix (run `scripts/run_self_play_soak.py` in

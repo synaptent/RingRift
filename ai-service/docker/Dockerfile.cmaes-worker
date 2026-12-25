@@ -5,10 +5,20 @@
 #   docker build -f docker/Dockerfile.cmaes-worker -t ringrift-cmaes-worker .
 #
 # Run as worker:
-#   docker run -p 8765:8765 -e WORKER_ID=worker-1 ringrift-cmaes-worker
+#   docker run -p 127.0.0.1:8765:8765 -e WORKER_ID=worker-1 -e WORKER_CONTAINER=1 \
+#     -v /etc/ringrift/cluster_auth_token:/run/secrets/cluster_auth_token:ro \
+#     ringrift-cmaes-worker
 #
-# Run with state pool mount:
-#   docker run -p 8765:8765 -v ./data/eval_pools:/app/data/eval_pools ringrift-cmaes-worker
+#   -p: publish on 127.0.0.1, or on the host's Tailscale address for other nodes.
+#       Without an address, Docker publishes on every interface.
+#   WORKER_CONTAINER=1: also listen on the container's own address, which -p forwards
+#       to. Leave out both with --network host: the worker then finds the host's
+#       Tailscale address itself.
+#   The worker refuses all work without the cluster token. Mount it as a file, so that
+#   it is neither in the image nor in "docker inspect".
+#
+# Run with state pool mount: add
+#   -v ./data/eval_pools:/app/data/eval_pools
 
 FROM python:3.11-slim AS builder
 
@@ -23,10 +33,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 
 # Create a minimal requirements file for workers
-RUN cat requirements.txt | grep -E '^(uvicorn|pydantic|numpy|scipy|aiohttp|httpx|requests|cma|msgpack|lz4)' > requirements-worker.txt || true
+RUN cat requirements.txt | grep -E '^(uvicorn|pydantic|numpy|scipy|aiohttp|httpx|requests|cma|msgpack|lz4|psutil|torch==)' > requirements-worker.txt || true
 RUN echo "fastapi==0.122.0" >> requirements-worker.txt
-RUN echo "uvicorn[standard]==0.38.0" >> requirements-worker.txt
-RUN echo "pydantic==2.10.5" >> requirements-worker.txt
+RUN echo "uvicorn[standard]==0.58.0" >> requirements-worker.txt
+RUN echo "pydantic==2.14.4" >> requirements-worker.txt
 RUN echo "numpy>=1.26.0" >> requirements-worker.txt
 RUN echo "scipy>=1.12.0" >> requirements-worker.txt
 RUN echo "aiohttp>=3.9.0" >> requirements-worker.txt
@@ -36,10 +46,11 @@ RUN echo "msgpack>=1.0.0" >> requirements-worker.txt
 RUN echo "lz4>=4.3.0" >> requirements-worker.txt
 RUN sort -u requirements-worker.txt -o requirements-worker.txt
 
-# Install dependencies to a virtual env
+# Install dependencies to a virtual env. The extra index has the smaller CPU-only torch
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
-RUN pip install --no-cache-dir -r requirements-worker.txt
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu \
+    -r requirements-worker.txt
 
 # ============================================================================
 # Production stage - minimal runtime
@@ -49,24 +60,18 @@ FROM python:3.11-slim AS worker
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:$PATH" \
-    WORKER_PORT=8765
+    WORKER_PORT=8765 \
+    RINGRIFT_CLUSTER_AUTH_TOKEN_FILE=/run/secrets/cluster_auth_token
 
 WORKDIR /app
 
 # Copy virtual environment from builder
 COPY --from=builder /opt/venv /opt/venv
 
-# Copy only necessary application code
-COPY app/__init__.py ./app/
-COPY app/models/ ./app/models/
-COPY app/rules/ ./app/rules/
-COPY app/ai/ ./app/ai/
-COPY app/db/ ./app/db/
-COPY app/training/ ./app/training/
-COPY app/utils/ ./app/utils/
-COPY app/game_engine.py ./app/
-COPY app/board_manager.py ./app/
-COPY app/distributed/ ./app/distributed/
+# Copy the application code. The worker's imports reach most of app/, so it is copied whole
+COPY app/ ./app/
+# app/_game_engine_legacy.py and app/ai/_neural_net_legacy.py are symlinks into here
+COPY archive/deprecated_ai/ ./archive/deprecated_ai/
 COPY scripts/__init__.py ./scripts/
 COPY scripts/lib/ ./scripts/lib/
 COPY scripts/run_cmaes_optimization.py ./scripts/

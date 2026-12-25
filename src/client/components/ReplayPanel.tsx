@@ -1,7 +1,11 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useId, useRef } from 'react';
+import { isReplayPage, recordedReason } from '../utils/completedGames';
+import { readWithDeadline } from '../utils/replayRead';
+import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
 import type { MoveAnimationData } from './BoardView';
 import { MoveHistory } from './MoveHistory';
+import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { GameFilters } from './ReplayPanel/GameFilters';
 import { GameList } from './ReplayPanel/GameList';
 import { PlaybackControls } from './ReplayPanel/PlaybackControls';
@@ -34,6 +38,10 @@ export interface ReplayPanelProps {
   onStateChange: (state: GameState | null) => void;
   /** Callback when entering/exiting replay mode */
   onReplayModeChange: (inReplayMode: boolean) => void;
+  /** The sandbox can also end replay after a successful fork or scenario load. */
+  hostInReplayMode?: boolean;
+  /** Stable identity of the live sandbox, even when a scenario reuses a game ID. */
+  hostSession?: object | null;
   /** Callback when forking from current position */
   onForkFromPosition: (state: GameState) => void;
   /** Callback for move animations */
@@ -46,6 +54,7 @@ export interface ReplayPanelProps {
 
 // Number of games to show per page in the list
 const DEFAULT_PAGE_SIZE = 10;
+const REPLAY_BATCH_SIZE = 100;
 
 // Base delay between moves (ms) - divided by playback speed
 const BASE_DELAY_MS = 1000;
@@ -64,8 +73,7 @@ const MIN_DELAY_MS = 200;
  */
 function mapSummaryToReplayMetadata(summary: GameSummary): ReplayGameMetadata {
   const numPlayers = summary.numPlayers ?? summary.playerCount;
-  const terminationReason =
-    (summary.outcome as string | undefined) ?? (summary.resultReason as string | undefined) ?? null;
+  const terminationReason = recordedReason(summary);
 
   return {
     gameId: summary.id,
@@ -83,6 +91,26 @@ function mapSummaryToReplayMetadata(summary: GameSummary): ReplayGameMetadata {
   };
 }
 
+function replayResultLabel(record: GameRecord, result: GameHistoryResponse['result']): string {
+  if (record.metadata?.tags?.includes('result_unavailable')) return 'Result unavailable';
+
+  const winner = record.winner ? `P${record.winner} won` : '';
+  // The replay adapter groups structural stalemates under draw, even with a winner.
+  if (result?.reason === 'game_completed') return winner ? `${winner} · Stalemate` : 'Stalemate';
+  if (winner && record.outcome === 'draw') return winner;
+  return (
+    [winner, record.outcome?.replace(/_/g, ' ')].filter(Boolean).join(' · ') || 'Result unavailable'
+  );
+}
+
+// Normalize only for matching. The saved outcome stays intact for replay.
+function outcomeFilter(reason: string | null) {
+  if (reason === 'territory_control') return 'territory';
+  if (reason === 'game_completed') return 'stalemate';
+  if (reason === 'lps') return 'last_player_standing';
+  return reason;
+}
+
 /**
  * Apply simple client-side filters over the user's games. This keeps the backend
  * route cheap (status + pagination only) while giving a useful browsing UX.
@@ -98,11 +126,17 @@ function applyFilters(games: GameSummary[], filters: ReplayGameQueryParams): Gam
       return false;
     }
 
-    const outcome: string | null =
-      (game.outcome as string | undefined) ?? (game.resultReason as string | undefined) ?? null;
-
-    if (filters.termination_reason && outcome !== filters.termination_reason) {
-      return false;
+    if (filters.termination_reason) {
+      const filter = outcomeFilter(filters.termination_reason);
+      const reason = outcomeFilter(recordedReason(game));
+      if (filter === 'draw') {
+        if (
+          (game.outcome ?? game.resultReason) !== 'draw' ||
+          game.winnerId ||
+          game.winnerSeat != null
+        )
+          return false;
+      } else if (reason !== filter) return false;
     }
 
     if (filters.source && game.source !== filters.source) {
@@ -189,16 +223,23 @@ function getAnimationTypeFromMove(move: Move): MoveAnimationData['type'] {
  * The panel is read-only: it never submits moves, only drives the board via
  * onStateChange callbacks as the user scrubs through recorded moves.
  */
-export function ReplayPanel({
+export function ReplayPanel(props: ReplayPanelProps) {
+  const userId = useAuth().user?.id;
+  // The list, selected history and playback position belong to this account.
+  return <AccountReplayPanel key={userId ?? null} {...props} userId={userId} />;
+}
+
+function AccountReplayPanel({
+  userId,
   onStateChange,
   onReplayModeChange,
+  hostInReplayMode,
+  hostSession,
   onForkFromPosition,
   onAnimationChange,
   defaultCollapsed = true,
   className = '',
-}: ReplayPanelProps) {
-  const { user } = useAuth();
-
+}: ReplayPanelProps & { userId: string | undefined }) {
   // UI state
   const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed);
 
@@ -208,15 +249,20 @@ export function ReplayPanel({
     offset: 0,
   });
   const [userGames, setUserGames] = useState<GameSummary[]>([]);
-  const [isLoadingGames, setIsLoadingGames] = useState(false);
+  const [isLoadingGames, setIsLoadingGames] = useState(true);
   const [gamesError, setGamesError] = useState<string | null>(null);
+  const [listRetry, setListRetry] = useState(0);
+
+  const [nextBatch, setNextBatch] = useState<{ offset: number; total: number } | null>(null);
+  const [requestedBatch, setRequestedBatch] = useState<number | null>(null);
 
   // Selected game for replay
   const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
   const [selectedGameSource, setSelectedGameSource] = useState<string | undefined>(undefined);
 
   // Backend replay state (canonical record + local reconstruction)
-  const [record, setRecord] = useState<GameRecord | null>(null);
+  const [replay, setReplay] = useState<{ record: GameRecord; resultLabel: string } | null>(null);
+  const record = replay?.record ?? null;
   const [movesForDisplay, setMovesForDisplay] = useState<Move[]>([]);
   const [replayMoves, setReplayMoves] = useState<ReplayMoveRecord[]>([]);
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
@@ -226,18 +272,22 @@ export function ReplayPanel({
   const [isLoadingReplay, setIsLoadingReplay] = useState(false);
   const [replayError, setReplayError] = useState<string | null>(null);
 
+  // The board remembers completed animation IDs across seeks and panel remounts.
+  const panelId = useId();
+  const animationSequence = useRef(0);
+
   // Timer for auto-play
   const playTimerRef = useRef<number | null>(null);
 
   // Derived state
   const inReplayMode = record !== null;
-  const loadId = useRef(0);
-  useEffect(
-    () => () => {
-      loadId.current += 1;
-    },
-    []
-  );
+  const activeRead = useRef<AbortController | null>(null);
+  const retireRead = useCallback(() => {
+    const request = activeRead.current;
+    activeRead.current = null;
+    request?.abort();
+  }, []);
+  useEffect(() => retireRead, [retireRead]);
   const totalMoves = record?.moves.length ?? 0;
   const canStepBack = currentMoveIndex > 0;
   const canStepForward = currentMoveIndex < totalMoves;
@@ -246,29 +296,56 @@ export function ReplayPanel({
   // Data loading
   // ═══════════════════════════════════════════════════════════════════════════
 
-  // Load user's completed games when panel is expanded.
+  // Loading is an output of this effect. Depending on it cancels the request
+  // as soon as the spinner appears. Retry empty or failed reads on reopen.
+  const hasGames = userGames.length > 0;
+  const batchOffset = hasGames ? requestedBatch : 0;
   useEffect(() => {
-    if (isCollapsed) return;
-    if (!user) return;
-    if (userGames.length > 0 || isLoadingGames) return;
-
-    const userId = user.id;
+    if (isCollapsed) {
+      setRequestedBatch(null);
+      return;
+    }
+    if (!userId || batchOffset === null) return;
+    const account = userId;
+    const offset = batchOffset;
     let cancelled = false;
+    const controller = new AbortController();
 
     async function loadUserGames() {
       try {
-        setIsLoadingGames(true);
+        setIsLoadingGames(offset === 0);
         setGamesError(null);
 
-        const response = await gameApi.getUserGames(userId, {
-          limit: 100,
-          offset: 0,
-          status: 'completed',
-        });
+        const response = await readWithDeadline(
+          controller,
+          'The completed games request timed out.',
+          (signal) =>
+            gameApi.getUserGames(account, {
+              limit: REPLAY_BATCH_SIZE,
+              offset,
+              status: 'completed',
+              signal,
+            })
+        );
 
-        if (!cancelled) {
-          setUserGames(response.games);
+        if (cancelled) return;
+        if (!isReplayPage(response, REPLAY_BATCH_SIZE, offset)) {
+          throw new Error('The game list changed. Please try again.');
         }
+        const { games, pagination } = response;
+
+        // New results can shift the server offsets between requests. Use
+        // the raw page boundary for the next read, but show each game once.
+        setNextBatch(
+          pagination.hasMore ? { offset: offset + games.length, total: pagination.total } : null
+        );
+        setUserGames((previous) => {
+          const byId = new Map(previous.map((game) => [game.id, game]));
+          for (const game of games) {
+            if (!byId.has(game.id)) byId.set(game.id, game);
+          }
+          return [...byId.values()];
+        });
       } catch (err) {
         if (!cancelled) {
           const message =
@@ -278,6 +355,7 @@ export function ReplayPanel({
       } finally {
         if (!cancelled) {
           setIsLoadingGames(false);
+          setRequestedBatch(null);
         }
       }
     }
@@ -286,8 +364,9 @@ export function ReplayPanel({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [isCollapsed, user, userGames.length, isLoadingGames]);
+  }, [isCollapsed, userId, batchOffset, listRetry]);
 
   // Update parent with current GameState when it changes.
   useEffect(() => {
@@ -321,10 +400,10 @@ export function ReplayPanel({
   }, []);
 
   const exitReplay = useCallback(() => {
-    loadId.current += 1;
+    retireRead();
     clearPlaybackTimer();
 
-    setRecord(null);
+    setReplay(null);
     setMovesForDisplay([]);
     setReplayMoves([]);
     setCurrentMoveIndex(0);
@@ -337,30 +416,43 @@ export function ReplayPanel({
     onStateChange(null);
     onReplayModeChange(false);
     onAnimationChange?.(null);
-  }, [clearPlaybackTimer, onStateChange, onReplayModeChange, onAnimationChange]);
+  }, [retireRead, clearPlaybackTimer, onStateChange, onReplayModeChange, onAnimationChange]);
+
+  // The sidebar can stay mounted when the host takes the board back. Only
+  // react to an actual exit, not the initial render while a replay opens.
+  const previousHostMode = useRef(hostInReplayMode);
+  useEffect(() => {
+    const hostExited = previousHostMode.current && hostInReplayMode === false;
+    previousHostMode.current = hostInReplayMode;
+    if (hostExited && inReplayMode) exitReplay();
+  }, [hostInReplayMode, inReplayMode, exitReplay]);
 
   /**
    * Recompute GameState for a given move index using canonical replay helper.
    */
-  const updateStateForIndex = useCallback((nextRecord: GameRecord, targetIndex: number) => {
-    const clamped = Math.max(0, Math.min(targetIndex, nextRecord.moves.length));
-    try {
-      const nextState = reconstructStateAtMove(nextRecord, clamped);
-      setCurrentState(nextState);
-      setReplayError(null);
-    } catch (err) {
-      // Log for developers and surface a compact error to the user.
-
-      console.error('ReplayPanel: failed to reconstruct state from GameRecord', err);
-      setCurrentState(null);
-      setIsPlaying(false);
-      setReplayError(
-        err instanceof Error && err.message.startsWith('Cannot replay move')
-          ? err.message
-          : 'Failed to reconstruct game state for this replay.'
-      );
-    }
-  }, []);
+  const updateStateForIndex = useCallback(
+    (nextRecord: GameRecord, targetIndex: number) => {
+      const clamped = Math.max(0, Math.min(targetIndex, nextRecord.moves.length));
+      try {
+        const nextState = reconstructStateAtMove(nextRecord, clamped);
+        setCurrentState(nextState);
+        setReplayError(null);
+        return true;
+      } catch (err) {
+        // A missing board cannot be played or forked. Release replay mode and
+        // keep the error visible alongside the list so the player can retry.
+        console.error('ReplayPanel: failed to reconstruct state from GameRecord', err);
+        exitReplay();
+        setReplayError(
+          err instanceof Error && err.message.startsWith('Cannot replay move')
+            ? err.message
+            : 'Failed to reconstruct game state for this replay.'
+        );
+        return false;
+      }
+    },
+    [exitReplay]
+  );
 
   /**
    * Trigger a simple move animation based on the canonical Move[] used for
@@ -368,49 +460,55 @@ export function ReplayPanel({
    * animations without depending on the AI replay database.
    */
   const triggerAnimationForIndex = useCallback(
-    (targetIndex: number) => {
+    (moves: readonly Move[], targetIndex: number, hopMs?: number) => {
       if (!onAnimationChange) return;
 
-      if (targetIndex <= 0 || targetIndex > movesForDisplay.length) {
-        onAnimationChange(null);
+      // Recorded passes can have placeholder coordinates. Keep the latest
+      // real target in the displayed prefix without replaying its flight.
+      for (let i = targetIndex - 1; i >= 0; i--) {
+        const move = moves[i];
+        if (!move?.to || positionlessMoveLabel(move.type)) continue;
+
+        onAnimationChange({
+          type: getAnimationTypeFromMove(move),
+          ...(move.from ? { from: move.from } : {}),
+          to: move.to,
+          playerNumber: move.player,
+          id: `backend-replay-${targetIndex}-${panelId}-${++animationSequence.current}`,
+          ...(i < targetIndex - 1 ? { settled: true } : {}),
+          ...(hopMs !== undefined && i === targetIndex - 1 && move.from ? { hopMs } : {}),
+        });
         return;
       }
-
-      const move = movesForDisplay[targetIndex - 1] as Move;
-      const from = move.from;
-      const to = move.to;
-
-      if (!to) {
-        onAnimationChange(null);
-        return;
-      }
-
-      const animation: MoveAnimationData = {
-        type: getAnimationTypeFromMove(move),
-        ...(from ? { from } : {}),
-        to,
-        playerNumber: move.player,
-        id: `backend-replay-${targetIndex}`,
-      };
-
-      onAnimationChange(animation);
+      onAnimationChange(null);
     },
-    [movesForDisplay, onAnimationChange]
+    [onAnimationChange, panelId]
   );
 
   /**
    * Jump to a specific move index (0..totalMoves) and recompute state/animation.
    */
-  const jumpToMove = useCallback(
-    (target: number) => {
-      if (!record) return;
+  const showMove = useCallback(
+    (target: number, hopMs?: number) => {
+      if (!record) return false;
 
       const clamped = Math.max(0, Math.min(target, record.moves.length));
+      if (!updateStateForIndex(record, clamped)) return false;
       setCurrentMoveIndex(clamped);
-      updateStateForIndex(record, clamped);
-      triggerAnimationForIndex(clamped);
+      triggerAnimationForIndex(movesForDisplay, clamped, hopMs);
+      return true;
     },
-    [record, updateStateForIndex, triggerAnimationForIndex]
+    [record, movesForDisplay, updateStateForIndex, triggerAnimationForIndex]
+  );
+
+  // A manual seek holds the chosen position, even if the same row was selected.
+  const jumpToMove = useCallback(
+    (target: number) => {
+      clearPlaybackTimer();
+      setIsPlaying(false);
+      showMove(target);
+    },
+    [clearPlaybackTimer, showMove]
   );
 
   const stepBack = useCallback(() => {
@@ -431,34 +529,25 @@ export function ReplayPanel({
   }, [record, jumpToMove]);
 
   const goToEnd = useCallback(() => {
-    if (!record) return;
+    if (!record || currentMoveIndex >= record.moves.length) return;
     jumpToMove(record.moves.length);
-  }, [record, jumpToMove]);
+  }, [record, currentMoveIndex, jumpToMove]);
 
   const changeSpeed = useCallback((speed: PlaybackSpeed) => {
     setPlaybackSpeed(speed);
   }, []);
 
   const togglePlay = useCallback(() => {
-    if (!record) return;
+    if (!record || record.moves.length === 0) return;
 
-    setIsPlaying((prev) => {
-      const next = !prev;
-
-      if (!next) {
-        // Turning off playback
-        clearPlaybackTimer();
-        return false;
-      }
-
-      // Starting playback from the beginning if at the end
-      if (currentMoveIndex >= record.moves.length) {
-        jumpToMove(0);
-      }
-
-      return true;
-    });
-  }, [record, currentMoveIndex, clearPlaybackTimer, jumpToMove]);
+    if (isPlaying) {
+      clearPlaybackTimer();
+      setIsPlaying(false);
+      return;
+    }
+    if (currentMoveIndex >= record.moves.length && !showMove(0)) return;
+    setIsPlaying(true);
+  }, [record, isPlaying, currentMoveIndex, clearPlaybackTimer, showMove]);
 
   // Auto-play timer
   useEffect(() => {
@@ -477,9 +566,9 @@ export function ReplayPanel({
       if (!record) return;
 
       const nextIndex = Math.min(currentMoveIndex + 1, record.moves.length);
-      setCurrentMoveIndex(nextIndex);
-      updateStateForIndex(record, nextIndex);
-      triggerAnimationForIndex(nextIndex);
+      // At 4x the next step replaces the carrier after 250 ms. Leave 50 ms
+      // for the first and last animation frames of this recorded slide.
+      if (!showMove(nextIndex, playbackSpeed === 4 ? delay - 50 : undefined)) return;
 
       if (nextIndex >= record.moves.length) {
         setIsPlaying(false);
@@ -494,26 +583,14 @@ export function ReplayPanel({
         playTimerRef.current = null;
       }
     };
-  }, [
-    isPlaying,
-    playbackSpeed,
-    currentMoveIndex,
-    record,
-    updateStateForIndex,
-    triggerAnimationForIndex,
-  ]);
+  }, [isPlaying, playbackSpeed, currentMoveIndex, record, showMove]);
 
   // Keyboard shortcuts (only when a replay is active)
   useEffect(() => {
     if (!inReplayMode) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target) return;
-
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
-        return;
-      }
+      if (!shouldHandlePlaybackKey(e, 'sidebar')) return;
 
       switch (e.key) {
         case 'ArrowLeft':
@@ -556,57 +633,91 @@ export function ReplayPanel({
     async (gameId: string) => {
       clearPlaybackTimer();
 
-      const request = ++loadId.current;
+      retireRead();
+      const request = new AbortController();
+      activeRead.current = request;
       setIsLoadingReplay(true);
       setReplayError(null);
 
       try {
-        const [history, details]: [GameHistoryResponse, GameDetailsResponse] = await Promise.all([
-          gameApi.getGameHistory(gameId),
-          gameApi.getGameDetails(gameId),
-        ]);
+        const [history, details]: [GameHistoryResponse, GameDetailsResponse] =
+          await readWithDeadline(
+            request,
+            'The replay request timed out. Select the game to try again.',
+            (signal) =>
+              Promise.all([
+                gameApi.getGameHistory(gameId, signal),
+                gameApi.getGameDetails(gameId, signal),
+              ])
+          );
 
-        if (request !== loadId.current) return;
+        if (request !== activeRead.current) return;
+        if (history.gameId !== gameId || details.id !== gameId) {
+          throw new Error('The recording does not match the selected game. Please try again.');
+        }
         const { record: nextRecord, movesForDisplay: nextMoves } = adaptHistoryToGameRecord(
           history,
           details
         );
         const replayMoveRecords = buildReplayMoveRecords(nextRecord, history);
 
-        setRecord(nextRecord);
+        const initialIndex = nextRecord.moves.length;
+        if (!updateStateForIndex(nextRecord, initialIndex)) return;
+
+        setReplay({
+          record: nextRecord,
+          resultLabel: replayResultLabel(nextRecord, history.result),
+        });
         setMovesForDisplay(nextMoves);
         setReplayMoves(replayMoveRecords);
 
-        const initialIndex = nextRecord.moves.length;
         setCurrentMoveIndex(initialIndex);
-        updateStateForIndex(nextRecord, initialIndex);
-        triggerAnimationForIndex(initialIndex);
+        // The new move list is not in React state until the next render.
+        triggerAnimationForIndex(nextMoves, initialIndex);
         setIsPlaying(false);
 
         onReplayModeChange(true);
       } catch (err) {
-        if (request !== loadId.current) return;
+        if (request !== activeRead.current) return;
         const message =
           err instanceof Error ? err.message : 'Failed to load replay data for this game.';
         setReplayError(message);
-        setRecord(null);
+        setReplay(null);
         setMovesForDisplay([]);
         setReplayMoves([]);
         setCurrentState(null);
         onStateChange(null);
         onReplayModeChange(false);
       } finally {
-        if (request === loadId.current) setIsLoadingReplay(false);
+        if (request === activeRead.current) {
+          // A failed read may leave its sibling running.
+          retireRead();
+          setIsLoadingReplay(false);
+        }
       }
     },
     [
       clearPlaybackTimer,
+      retireRead,
       updateStateForIndex,
       triggerAnimationForIndex,
       onReplayModeChange,
       onStateChange,
     ]
   );
+
+  const cancelReplayLoad = useCallback(() => {
+    retireRead();
+    setIsLoadingReplay(false);
+    setSelectedGameId(null);
+    setSelectedGameSource(undefined);
+  }, [retireRead]);
+
+  // A pending request has not yet entered replay mode. Replacing the sandbox
+  // must retire it before its response can take over the new board.
+  useLayoutEffect(() => {
+    if (activeRead.current) cancelReplayLoad();
+  }, [hostSession, cancelReplayLoad]);
 
   // Select a game from the list
   const handleSelectGame = useCallback(
@@ -630,9 +741,12 @@ export function ReplayPanel({
   // Fork from current position into a new sandbox game.
   const handleFork = useCallback(() => {
     if (currentState?.gameStatus === 'active' && currentState.currentPhase !== 'game_over') {
+      // Keep the chosen position available if the opponent check is declined.
+      clearPlaybackTimer();
+      setIsPlaying(false);
       onForkFromPosition(currentState);
     }
-  }, [currentState, onForkFromPosition]);
+  }, [currentState, clearPlaybackTimer, onForkFromPosition]);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Derived collections for GameList & MoveInfo
@@ -654,6 +768,10 @@ export function ReplayPanel({
 
   // Convert canonical Move list into the compact MoveHistory surface.
   const movesForHistory: Move[] = movesForDisplay;
+  // Match SandboxBoardSection using the recording's board, even when the live board differs.
+  const notationOptions = record
+    ? { boardType: record.boardType, squareRankFromBottom: true }
+    : undefined;
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Render
@@ -667,7 +785,10 @@ export function ReplayPanel({
       {/* Header - always visible */}
       <button
         type="button"
-        onClick={() => setIsCollapsed(!isCollapsed)}
+        onClick={() => {
+          if (isLoadingReplay) cancelReplayLoad();
+          setIsCollapsed(!isCollapsed);
+        }}
         className="w-full flex items-center justify-between p-3 hover:bg-slate-800/50 transition-colors"
       >
         <h2 className="font-semibold text-sm flex items-center gap-2">
@@ -701,6 +822,20 @@ export function ReplayPanel({
       {/* Content - collapsible */}
       {!isCollapsed && (
         <div className="px-3 pb-3 space-y-3">
+          {isLoadingReplay && (
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+              <span role="status">Preparing replay…</span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={cancelReplayLoad}
+                aria-label="Cancel loading replay"
+              >
+                Cancel
+              </Button>
+            </div>
+          )}
           {replayError && !isLoadingReplay && (
             <InlineAlert
               variant="error"
@@ -721,14 +856,19 @@ export function ReplayPanel({
                 records.
               </p>
 
-              {!user ? (
+              {!userId ? (
                 <div className="text-xs text-slate-400 bg-slate-800/60 rounded px-2 py-2">
                   Log in to view and replay your completed games.
                 </div>
               ) : (
                 <>
                   {/* Filters */}
-                  <GameFilters filters={filters} onFilterChange={setFilters} className="mt-1" />
+                  <GameFilters
+                    filters={filters}
+                    sources={userGames.map((game) => game.source)}
+                    onFilterChange={setFilters}
+                    className="mt-1"
+                  />
 
                   {/* Game list */}
                   <GameList
@@ -736,13 +876,45 @@ export function ReplayPanel({
                     selectedGameId={selectedGameId}
                     onSelectGame={handleSelectGame}
                     isLoading={isLoadingGames}
-                    error={gamesError}
+                    error={hasGames ? null : gamesError}
                     total={totalFiltered}
                     offset={pageOffset}
                     limit={pageLimit}
                     hasMore={hasMore}
                     onPageChange={handlePageChange}
                   />
+                  {!hasGames && gamesError && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setListRetry((n) => n + 1)}
+                    >
+                      Retry
+                    </Button>
+                  )}
+                  {nextBatch && (
+                    <div className="space-y-2 text-xs text-slate-400">
+                      <p>
+                        Filters cover {userGames.length} of {nextBatch.total} completed games.
+                      </p>
+                      {gamesError && (
+                        <p role="alert" className="text-red-400">
+                          Could not load older games. Please try again.
+                        </p>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={requestedBatch !== null}
+                        aria-busy={requestedBatch !== null}
+                        onClick={() => setRequestedBatch(nextBatch.offset)}
+                      >
+                        Load older games
+                      </Button>
+                    </div>
+                  )}
                 </>
               )}
             </>
@@ -756,25 +928,9 @@ export function ReplayPanel({
                     {record.boardType} • {record.numPlayers}p
                   </span>
                   <span className="mx-2">|</span>
-                  <span>
-                    {record.metadata?.tags?.includes('result_unavailable')
-                      ? 'Result unavailable'
-                      : [
-                          record.winner ? `P${record.winner} won` : '',
-                          record.outcome?.replace(/_/g, ' '),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ') || 'Result unavailable'}
-                  </span>
+                  <span>{replay?.resultLabel}</span>
                   <span className="mx-2">|</span>
                   <span>{selectedGameSource ?? 'online_game'}</span>
-                </div>
-              )}
-
-              {/* Replay loading / error state */}
-              {isLoadingReplay && (
-                <div className="text-xs text-slate-400 bg-slate-900/60 rounded px-2 py-1.5">
-                  Preparing replay…
                 </div>
               )}
 
@@ -787,6 +943,7 @@ export function ReplayPanel({
                     playbackSpeed={playbackSpeed}
                     isLoading={false}
                     canStepForward={canStepForward}
+                    canRestart={totalMoves > 0 && currentMoveIndex === totalMoves}
                     canStepBackward={canStepBack}
                     onStepForward={stepForward}
                     onStepBackward={stepBack}
@@ -800,15 +957,20 @@ export function ReplayPanel({
 
                   {/* Current move info */}
                   <div className="p-2 rounded-lg bg-slate-800/60 border border-slate-700">
-                    <MoveInfo move={currentReplayMove} moveNumber={currentMoveIndex} />
+                    <MoveInfo
+                      move={currentReplayMove}
+                      moveNumber={currentMoveIndex}
+                      notationOptions={notationOptions}
+                    />
                   </div>
 
                   {/* Move history */}
                   {movesForHistory.length > 0 && (
                     <MoveHistory
                       moves={movesForHistory}
-                      boardType={record.boardType as BoardType}
-                      currentMoveIndex={currentMoveIndex > 0 ? currentMoveIndex - 1 : undefined}
+                      boardType={record.boardType}
+                      notationOptions={notationOptions}
+                      currentMoveIndex={currentMoveIndex - 1}
                       onMoveClick={(index) => jumpToMove(index + 1)}
                       maxHeight="max-h-32"
                     />

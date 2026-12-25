@@ -79,6 +79,8 @@ AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from tests import coordination_guard  # isort: skip  # Before any app module
+
 from app.models import (
     AIConfig,
     BoardState,
@@ -346,6 +348,35 @@ def ai_config_hard() -> AIConfig:
 # =============================================================================
 
 
+def _report_shared_folder() -> None:
+    used = list(dict.fromkeys(coordination_guard.refused))
+    coordination_guard.refused.clear()
+    if used:
+        pytest.fail(
+            "Used the coordination folder of the daemons on this machine: "
+            + ", ".join(used)
+            + ". Give the code a path in tmp_path instead.",
+            pytrace=False,
+        )
+
+
+@pytest.fixture(autouse=True)
+def no_shared_coordination_folder():
+    """Fail a test that uses the coordination folder of the daemons on this machine.
+
+    The use is refused with a PermissionError, but the code may catch that.
+    """
+    yield
+    _report_shared_folder()
+
+
+def pytest_sessionfinish(session):
+    """Also catch a use outside of any test, such as while importing."""
+    if coordination_guard.refused:
+        print("\nUsed the shared coordination folder outside of a test:", *coordination_guard.refused, sep="\n  ")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 @pytest.fixture(autouse=True)
 def clear_caches():
     """Clear AI move caches before each test to ensure isolation."""
@@ -353,6 +384,14 @@ def clear_caches():
     clear_move_cache()
     yield
     clear_move_cache()
+
+
+@pytest.fixture(autouse=True)
+def clear_selfplay_pauses():
+    """Forget self-play paused by a test, so that it can start in the next one."""
+    yield
+    if pauses := sys.modules.get("scripts.p2p.selfplay_pauses"):
+        pauses.selfplay_pauses.clear()
 
 
 @pytest.fixture

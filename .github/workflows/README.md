@@ -298,11 +298,33 @@ with:
 
 ### Parallelization
 
-Jobs run in parallel when possible:
+Every job in `ci.yml` starts at once. Each one checks out and builds what it
+needs, so none waits for another.
 
-- `lint` and `typecheck` run simultaneously
-- `test` runs independently
-- `build` runs after lint, typecheck, and test complete
+- `e2e-tests` splits the functional browser tests across three machines and runs
+  the move latency contract on a fourth. Playwright divides the tests, so new
+  spec files are included automatically. The latency machine needs no AI service
+  and no extra fonts, so it skips both installs. Its limits are in
+  `tests/e2e/helpers/moveLatency.ts`: one slow move in 36 passes, a delay on
+  every move does not. If the first 36 moves break a limit, 36 more are measured
+  and decide; the first result then shows as a warning on the run.
+- `python-unit` runs the `ai-service` tests that no other job covers, split across
+  five machines by `scripts/run-python-unit-tests.sh`. The script finds the files,
+  so new ones are included automatically, and runs each in its own process with an
+  empty `/tmp`, a clean checkout and no outside network. A file that
+  fails runs once more by itself and must then pass, which gives a warning. Tests
+  that already fail are listed, with the reason, in
+  `ai-service/tests/known_failures.txt`; to take one off, fix it and delete its line. A change
+  that adds a line gets a warning naming the test. A file whose tests were not all
+  reached, or a part without files, fails the job. Tests marked `slow`,
+  `integration`, `gpu` or `mcts`, and `tests/benchmarks`, are not run.
+- `all-checks` waits for every other job in `ci.yml` and fails if any of them did
+  not succeed. Add each new job to its `needs` list; a contract test checks this.
+- A newer push to a pull request cancels that pull request's older run. Runs on
+  `main`, `develop` and the merge queue are never cancelled this way.
+- `ci.yml`, `supported-path.yml`, `parity-ci.yml` and `validate-config.yml` also
+  accept `merge_group`, so a GitHub merge queue can use them. Turning a queue on, and choosing which
+  checks are required, are repository settings.
 
 ## Environment Variables
 
@@ -362,7 +384,7 @@ View build status:
 
 ### Purpose
 
-Automatically verifies TS↔Python engine parity on PRs that modify rules/engine code. Blocks merges when semantic divergences are detected.
+Automatically verifies TS↔Python engine parity on every PR. Fails when semantic divergences are detected.
 
 ### What Gets Verified
 
@@ -372,15 +394,9 @@ Automatically verifies TS↔Python engine parity on PRs that modify rules/engine
 
 ### Trigger Conditions
 
-The workflow runs when PRs modify:
-
-- `src/shared/engine/**` - TypeScript engine
-- `src/client/sandbox/**` - TypeScript sandbox adapter
-- `ai-service/app/rules/**` - Python rules implementation
-- `ai-service/app/game_engine/**` and `ai-service/archive/deprecated_ai/_game_engine_legacy.py` - Python GameEngine
-- Shared types, replay readers, parity tests, snapshots and reference generator listed in the workflow
-- `ai-service/app/db/game_replay.py` - Python replay DB
-- Parity scripts and canonical databases
+The workflow runs on every PR to `main` or `develop`, and in a merge queue. It has
+no paths filter, so its results can be required: GitHub blocks a PR for as long as
+a required check has not reported.
 
 ### Running Locally
 

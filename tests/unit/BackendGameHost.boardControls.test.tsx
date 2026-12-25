@@ -38,41 +38,6 @@ jest.mock('../../src/client/components/VictoryModal', () => ({
   VictoryModal: () => null,
 }));
 
-// Mock GameHUD so we can drive the onShowBoardControls callback directly via
-// a small test button instead of relying on internal layout details.
-jest.mock('../../src/client/components/GameHUD', () => {
-  // Use require inside the factory so we do not reference the top-level React
-  // import, which Jest forbids in mock factories.
-
-  const React = require('react');
-
-  const GameHUDMock = ({ onShowBoardControls }: { onShowBoardControls?: () => void }) =>
-    React.createElement(
-      'div',
-      { 'data-testid': 'game-hud-mock' },
-      React.createElement(
-        'button',
-        {
-          type: 'button',
-          'data-testid': 'board-controls-button',
-          onClick: onShowBoardControls,
-        },
-        'Help'
-      )
-    );
-
-  // VictoryConditionsPanel is also imported from GameHUD by BackendBoardSection
-  const VictoryConditionsPanelMock = () =>
-    React.createElement('div', { 'data-testid': 'victory-conditions-mock' }, 'VictoryConditions');
-
-  return {
-    __esModule: true,
-    GameHUD: GameHUDMock,
-    PlayerClockRow: jest.requireActual('../../src/client/components/GameHUD').PlayerClockRow,
-    VictoryConditionsPanel: VictoryConditionsPanelMock,
-  };
-});
-
 // Keep the real BoardControlsOverlay API but simplify its rendering so we can
 // assert mode wiring without depending on copy/layout.
 jest.mock('../../src/client/components/BoardControlsOverlay', () => ({
@@ -160,6 +125,7 @@ describe('BackendGameHost board controls overlay wiring', () => {
     const gameState = createTestGameState();
 
     mockedUseGame.mockReturnValue({
+      boardSession: new AbortController().signal,
       gameId: gameState.id,
       gameState,
       validMoves: [],
@@ -223,5 +189,44 @@ describe('BackendGameHost board controls overlay wiring', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
 
     expect(screen.queryByText('BoardControlsOverlay-backend')).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])('offers Resign until you have left (left: %s)', (left) => {
+    const gameState = createTestGameState();
+    gameState.players.push({ ...gameState.players[1], id: 'user-3', playerNumber: 3 });
+    gameState.maxPlayers = 3;
+    gameState.currentPlayer = 2;
+    gameState.rulesOptions = { departureProtocol: 'play-on-v1' };
+    if (left) {
+      gameState.moveHistory = [
+        { id: 'r', type: 'resign', player: 1, to: { x: 0, y: 0 }, moveNumber: 1 } as any,
+      ];
+    }
+    mockedUseGame.mockReturnValue({ ...mockedUseGame(), gameState });
+    renderHost();
+    expect(screen.queryAllByTestId('resign-button').length > 0).toBe(!left);
+    if (!left) {
+      fireEvent.click(screen.getAllByTestId('resign-button')[0]);
+      expect(screen.getByRole('alertdialog')).toHaveTextContent('the others play on');
+    }
+  });
+
+  it.each([false, true])('waits for a lost connection until they have left (left: %s)', (left) => {
+    const gameState = createTestGameState();
+    gameState.players.push({ ...gameState.players[1], id: 'user-3', playerNumber: 3 });
+    gameState.maxPlayers = 3;
+    gameState.rulesOptions = { departureProtocol: 'play-on-v1' };
+    if (left) {
+      gameState.moveHistory = [
+        { id: 'r', type: 'resign', player: 2, to: { x: 0, y: 0 }, moveNumber: 1 } as any,
+      ];
+    }
+    mockedUseGame.mockReturnValue({
+      ...mockedUseGame(),
+      gameState,
+      disconnectedOpponents: [{ id: 'user-2', username: 'Bob', disconnectedAt: 0 }],
+    });
+    renderHost();
+    expect(screen.queryAllByText(/Bob has lost their connection/).length > 0).toBe(!left);
   });
 });

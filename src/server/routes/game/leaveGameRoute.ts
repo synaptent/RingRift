@@ -5,11 +5,12 @@ import { AuthenticatedRequest, getAuthUserId } from '../../middleware/auth';
 import { createError, asyncHandler } from '../../middleware/errorHandler';
 import { GameIdParamSchema } from '../../../shared/validation/schemas';
 import { validateParams } from '../../middleware/validateRequest';
-import { readGameSnapshot } from '../../services/replayMetadata';
+import { giveUpWaitingSeat } from '../../services/openGames';
 import { httpLogger, logger } from '../../utils/logger';
 import type { GameRouteContext } from './routeContext';
 import { assertUserIsGameParticipant } from './accessControl';
-import { refreshSeatsBestEffort } from './seatRefresh';
+import { announceWaitingLeave } from './announceWaitingLeave';
+import { routeParam } from '../../utils/routeParam';
 
 /**
  * @openapi
@@ -25,8 +26,11 @@ import { refreshSeatsBestEffort } from './seatRefresh';
  *
  *       If the game is **active**:
  *       - This counts as a resignation
- *       - The game ends immediately
- *       - Rating changes are applied (if rated)
+ *       - With two players the game ends immediately
+ *       - With three or four players the others play on, and the game ends at once
+ *         only when one player has not left. A resignation during another player's
+ *         turn takes effect when that turn ends
+ *       - Rating changes are applied when the game ends (if rated)
  *
  *       Leaving an ended game is a no-op. A paused game keeps its seats.
  *     tags: [Games]
@@ -100,7 +104,7 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
     '/:gameId/leave',
     validateParams(GameIdParamSchema),
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-      const { gameId } = req.params;
+      const gameId = routeParam(req, 'gameId');
       const userId = getAuthUserId(req);
 
       const prisma = getDatabaseClient();
@@ -172,14 +176,39 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
           });
         if (!accepted)
           throw createError('Game changed. Refresh to see the result.', 409, 'GAME_NOT_ACTIVE');
-        const updated = await prisma.game.findUnique({
-          where: { id: gameId },
-          select: { winnerId: true },
+        let winnerId: string | null = null;
+        let playsOn = false;
+        try {
+          const updated = await prisma.game.findUnique({
+            where: { id: gameId },
+            select: { winnerId: true, status: true },
+          });
+          winnerId = updated?.winnerId ?? null;
+          playsOn = updated?.status === PrismaGameStatus.active;
+        } catch (lookupErr: unknown) {
+          logger.warn('Failed to fetch winnerId after committed resignation', {
+            gameId,
+            userId,
+            error: lookupErr instanceof Error ? lookupErr.message : String(lookupErr),
+          });
+        }
+        if (game.allowSpectators && !playsOn) {
+          try {
+            wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
+          } catch (wsErr: unknown) {
+            logger.warn('Failed to broadcast lobby cancellation after committed resignation', {
+              gameId,
+              userId,
+              error: wsErr instanceof Error ? wsErr.message : String(wsErr),
+            });
+          }
+        }
+        httpLogger.info(req, 'Player resigned from game', { gameId, userId, winnerId, playsOn });
+        res.json({
+          success: true,
+          message: 'Resigned from game',
+          data: { winnerId, ...(playsOn && { playsOn }) },
         });
-        const winnerId = updated?.winnerId ?? null;
-        if (game.allowSpectators) wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
-        httpLogger.info(req, 'Player resigned from game', { gameId, userId, winnerId });
-        res.json({ success: true, message: 'Resigned from game', data: { winnerId } });
         return;
       }
 
@@ -196,59 +225,15 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
         return;
       }
 
-      const remaining = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
-        (id): id is string => !!id && id !== userId
-      );
-      const empty = remaining.length === 0;
-      const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: number } | undefined;
-      const reserved = ai?.count ?? 0;
-      // Close gaps only before play begins. A leaving host must not strand
-      // the lobby with an empty first seat or move a bot into a human seat.
-      await prisma.game
-        .update({
-          where: {
-            id: gameId,
-            status: PrismaGameStatus.waiting,
-            player1Id: game.player1Id,
-            player2Id: game.player2Id,
-            player3Id: game.player3Id,
-            player4Id: game.player4Id,
-          },
-          data: {
-            player1Id: remaining[0] ?? null,
-            player2Id: remaining[1] ?? null,
-            player3Id: remaining[2] ?? null,
-            player4Id: null,
-            updatedAt: new Date(),
-            ...(empty && { status: PrismaGameStatus.abandoned, endedAt: new Date() }),
-          },
-        })
-        .catch((error: unknown) => {
-          if (error && typeof error === 'object' && 'code' in error && error.code === 'P2025') {
-            throw createError(
-              'The seats changed. Refresh the game and try again.',
-              409,
-              'GAME_SEATS_CHANGED'
-            );
-          }
-          throw error;
-        });
-      // The departure is already committed: a 500 here made clients retry into 403.
-      await refreshSeatsBestEffort(
-        async () => wsServer?.refreshSeatsAfterLeave?.(gameId, userId, empty),
-        'Seat refresh failed after a committed leave',
-        gameId,
-        userId
-      );
-      if (wsServer && !game.allowSpectators) wsServer.notifyLobbyPlayers([...remaining, userId]);
-      if (wsServer && game.allowSpectators) {
-        if (empty) wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
-        else
-          wsServer.broadcastLobbyEvent('lobby:game_joined', {
-            gameId,
-            playerCount: remaining.length + reserved,
-          });
+      const remaining = await giveUpWaitingSeat(prisma, game, userId);
+      if (!remaining) {
+        throw createError(
+          'The seats changed. Refresh the game and try again.',
+          409,
+          'GAME_SEATS_CHANGED'
+        );
       }
+      await announceWaitingLeave(wsServer, game, userId, remaining);
 
       httpLogger.info(req, 'Player left game', { gameId, userId });
 

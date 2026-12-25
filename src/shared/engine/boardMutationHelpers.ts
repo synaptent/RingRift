@@ -24,6 +24,9 @@ import type { BoardState } from '../types/game';
  * @param source - The Map to copy entries from
  */
 export function replaceMapContents<K, V>(target: Map<K, V>, source: Map<K, V>): void {
+  if (target === source) {
+    return;
+  }
   target.clear();
   for (const [key, value] of source) {
     target.set(key, value);
@@ -39,8 +42,13 @@ export function replaceMapContents<K, V>(target: Map<K, V>, source: Map<K, V>): 
  * @param source - The array to copy elements from
  */
 export function replaceArrayContents<T>(target: T[], source: T[]): void {
+  if (target === source) {
+    return;
+  }
   target.length = 0;
-  target.push(...source);
+  for (let i = 0; i < source.length; i++) {
+    target.push(source[i]);
+  }
 }
 
 /**
@@ -56,6 +64,9 @@ export function replaceObjectContents<T extends Record<string | number, unknown>
   target: T,
   source: T
 ): void {
+  if (target === source) {
+    return;
+  }
   for (const key of Object.keys(target)) {
     delete target[key as keyof T];
   }
@@ -78,6 +89,10 @@ export function replaceObjectContents<T extends Record<string | number, unknown>
  * @param source - The BoardState to copy values from
  */
 export function copyBoardStateInPlace(target: BoardState, source: BoardState): void {
+  if (target === source) {
+    return;
+  }
+
   // Copy Map contents
   replaceMapContents(target.stacks, source.stacks);
   replaceMapContents(target.markers, source.markers);
@@ -91,5 +106,6 @@ export function copyBoardStateInPlace(target: BoardState, source: BoardState): v
   replaceObjectContents(target.eliminatedRings, source.eliminatedRings);
 
   // Copy primitive values
+  target.type = source.type;
   target.size = source.size;
 }

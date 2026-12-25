@@ -1,7 +1,7 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { BackendGameHost } from '../../src/client/pages/BackendGameHost';
 import { useGame } from '../../src/client/contexts/GameContext';
 import { useAuth } from '../../src/client/contexts/AuthContext';
@@ -18,6 +18,10 @@ const mockedUseGame = useGame as jest.MockedFunction<typeof useGame>;
 const mockedUseAuth = useAuth as jest.MockedFunction<typeof useAuth>;
 
 describe('BackendGameHost', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
 
@@ -29,6 +33,56 @@ describe('BackendGameHost', () => {
       logout: jest.fn(),
       updateUser: jest.fn(),
     });
+  });
+
+  describe('join recovery', () => {
+    it.each(['connecting', 'reconnecting', 'disconnected', 'connected'] as const)(
+      'can leave while %s and manually retry only an idle join',
+      (status) => {
+        const connectToGame = jest.fn().mockResolvedValue(undefined);
+        const disconnect = jest.fn();
+        if (status === 'connected') jest.useFakeTimers();
+        const pending = status === 'connecting' || status === 'reconnecting';
+        mockedUseGame.mockReturnValue({
+          gameId: null,
+          gameState: null,
+          connectionStatus: status,
+          isConnecting: pending,
+          error: status === 'disconnected' ? 'Could not join' : null,
+          validMoves: null,
+          victoryState: null,
+          pendingChoice: null,
+          chatMessages: [],
+          disconnect,
+          connectToGame,
+        } as unknown as ReturnType<typeof useGame>);
+
+        render(
+          <MemoryRouter initialEntries={['/game/try-again']}>
+            <Routes>
+              <Route path="/game/:id" element={<BackendGameHost gameId="try-again" />} />
+              <Route path="/lobby" element={<h1>Lobby reached</h1>} />
+            </Routes>
+          </MemoryRouter>
+        );
+        expect(connectToGame).toHaveBeenCalledTimes(1);
+        if (status === 'connected')
+          act(() => {
+            jest.advanceTimersByTime(10_000);
+          });
+        if (pending) {
+          expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+        } else {
+          fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+          expect(connectToGame).toHaveBeenCalledTimes(2);
+          expect(connectToGame).toHaveBeenLastCalledWith('try-again');
+        }
+        expect(disconnect).toHaveBeenCalledTimes(status === 'connected' ? 1 : 0);
+        fireEvent.click(screen.getByRole('button', { name: 'Lobby' }));
+        expect(screen.getByRole('heading', { name: 'Lobby reached' })).toBeInTheDocument();
+        expect(disconnect).toHaveBeenCalledTimes(status === 'connected' ? 2 : 1);
+      }
+    );
   });
 
   it('connects to backend game and shows connecting state when game is loading', async () => {
@@ -61,7 +115,6 @@ describe('BackendGameHost', () => {
     );
 
     expect(screen.getByText(/Connecting to game…/i)).toBeInTheDocument();
-    expect(screen.getByText(/Game ID: game-123/i)).toBeInTheDocument();
 
     await waitFor(() => {
       expect(connectToGame).toHaveBeenCalledWith('game-123');
@@ -103,11 +156,11 @@ describe('BackendGameHost', () => {
 
     expect(screen.getByText(/Unable to load game/i)).toBeInTheDocument();
     expect(screen.getByText(/Backend error loading game/i)).toBeInTheDocument();
-    expect(screen.getByText(/Game ID: game-err/i)).toBeInTheDocument();
     expect(connectToGame).toHaveBeenCalledWith('game-err');
   });
 
-  it('shows generic fallback when no gameState is available and no error', () => {
+  it('first board status waits before offering a manual retry and restarts on click', () => {
+    jest.useFakeTimers();
     const connectToGame = jest.fn();
     const disconnect = jest.fn();
 
@@ -136,8 +189,27 @@ describe('BackendGameHost', () => {
       </MemoryRouter>
     );
 
+    expect(screen.getByText(/Connecting to game/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Lobby' })).toBeInTheDocument();
+    act(() => {
+      jest.advanceTimersByTime(9_999);
+    });
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByText(/Game not available/i)).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
     expect(screen.getByText(/Game not available/i)).toBeInTheDocument();
-    expect(screen.getByText(/No game state received from server/i)).toBeInTheDocument();
+    expect(screen.getByText(/the link may be wrong/i)).toBeInTheDocument();
     expect(connectToGame).toHaveBeenCalledWith('game-missing');
+    expect(connectToGame).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(connectToGame).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/Connecting to game/i)).toBeInTheDocument();
+    act(() => {
+      jest.advanceTimersByTime(10_000);
+    });
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(connectToGame).toHaveBeenCalledTimes(2);
   });
 });

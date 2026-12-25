@@ -8,9 +8,25 @@ import { ErrorCodes } from '../../errors';
 import { DatabaseIdSchema } from '../../../shared/validation/schemas';
 import { BoardType, GameStatus } from '../../../shared/types/game';
 import { getDisplayUsername } from '../user';
+import { httpLogger } from '../../utils/logger';
+import { routeParam } from '../../utils/routeParam';
 
 // Largest value a 32-bit signed integer column (Prisma `skip`) accepts.
 const MAX_OFFSET = 2147483647;
+
+function toIsoTimestamp(value: Date | string | null | undefined): string | null {
+  if (value == null) {
+    return null;
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (typeof value === 'string') {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+  }
+  return null;
+}
 
 /**
  * @openapi
@@ -80,6 +96,9 @@ const MAX_OFFSET = 2147483647;
  *                             type: integer
  *                           maxPlayers:
  *                             type: integer
+ *                           outcomeAvailable:
+ *                             type: boolean
+ *                             description: False when the completed game lacks a recorded result.
  *                           winnerId:
  *                             type: string
  *                             nullable: true
@@ -112,7 +131,7 @@ export function registerUserGamesRoute(router: Router): void {
   router.get(
     '/user/:userId',
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-      const { userId } = req.params;
+      const userId = routeParam(req, 'userId');
 
       const userIdResult = DatabaseIdSchema.safeParse(userId);
       if (!userIdResult.success) {
@@ -167,7 +186,8 @@ export function registerUserGamesRoute(router: Router): void {
         withQueryTimeoutStrict(
           prisma.game.findMany({
             where: whereClause,
-            orderBy: { createdAt: 'desc' },
+            // Equal creation times must have the same order on both sides of a page boundary.
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             take: limit,
             skip: offset,
             include: {
@@ -195,26 +215,47 @@ export function registerUserGamesRoute(router: Router): void {
           game.player3Id,
           game.player4Id,
         ].filter(Boolean);
-        const snapshot = readGameSnapshot(game.gameState);
+        // An unreadable snapshot in one row must not erase the rest of a user's game history.
+        let snapshot: Record<string, unknown> = {};
+        let metadata: ReturnType<typeof replayMetadata> | undefined;
+        try {
+          snapshot = readGameSnapshot(game.gameState);
+          metadata = replayMetadata({ ...game, gameState: snapshot });
+        } catch {
+          httpLogger.warn(req, 'User game history metadata unavailable', { gameId: game.id });
+        }
         const ai = (snapshot.aiOpponents as { count?: number } | undefined)?.count;
         const playerCount = Math.min(
           game.maxPlayers,
           participantIds.length +
             (typeof ai === 'number' && Number.isInteger(ai) && ai > 0 ? ai : 0)
         );
-        const metadata = replayMetadata({ ...game, gameState: snapshot });
-        const result = 'result' in metadata ? metadata.result : undefined;
+        const result = metadata && 'result' in metadata ? metadata.result : undefined;
         const resultReason = result?.reason;
         const winnerSeat = result?.winner;
+        // An AI may win without a winning account,
+        // and missing result evidence alone does not establish a draw.
+        const unavailable =
+          game.status === 'completed' &&
+          !game.winnerId &&
+          winnerSeat == null &&
+          resultReason !== 'draw' &&
+          resultReason !== 'game_completed' &&
+          resultReason !== 'abandonment';
         const gameRecord = game as typeof game & { recordMetadata?: Prisma.JsonObject | null };
         const recordMetadata = gameRecord.recordMetadata;
         const source =
-          recordMetadata && typeof recordMetadata.source === 'string'
-            ? recordMetadata.source
+          recordMetadata &&
+          typeof recordMetadata.source === 'string' &&
+          recordMetadata.source.trim().length > 0
+            ? recordMetadata.source.trim()
             : 'online_game';
 
         const rawOutcome = gameRecord.outcome;
-        const outcome = typeof rawOutcome === 'string' ? rawOutcome : resultReason;
+        const outcome =
+          typeof rawOutcome === 'string' && rawOutcome.trim().length > 0
+            ? rawOutcome.trim()
+            : resultReason;
 
         return {
           id: game.id,
@@ -225,13 +266,15 @@ export function registerUserGamesRoute(router: Router): void {
           maxPlayers: game.maxPlayers,
           winnerId: game.winnerId,
           ...(winnerSeat != null && { winnerSeat }),
+          ...(unavailable && { outcomeAvailable: false }),
           winnerName: game.winner ? getDisplayUsername(game.winner.username) : null,
-          createdAt: game.createdAt.toISOString(),
-          endedAt: game.endedAt?.toISOString() || null,
+          createdAt: toIsoTimestamp(game.createdAt) ?? new Date(0).toISOString(),
+          endedAt: toIsoTimestamp(game.endedAt),
           moveCount: game._count.moves,
           isRated: gameRecord.isRated === true,
           source,
-          ...(outcome && { outcome }),
+          // The draw category also holds tiebreak wins, so alone it does not show a draw.
+          ...(outcome && (metadata || outcome !== 'draw') && { outcome }),
           ...(resultReason && { resultReason }),
         };
       });

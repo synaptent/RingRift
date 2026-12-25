@@ -1,0 +1,31 @@
+const REPLAY_READ_TIMEOUT_MS = 15_000;
+
+// Register before starting the transport. A stalled adapter may ignore abort.
+export async function readWithDeadline<T>(
+  controller: AbortController,
+  message: string,
+  read: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const { signal } = controller;
+  if (signal.aborted) {
+    throw new Error(message);
+  }
+  const timer = setTimeout(() => controller.abort(), REPLAY_READ_TIMEOUT_MS);
+  let onAbort: (() => void) | undefined;
+  const stopped = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      // Dispose of the timer during unmount, before the next promise turn.
+      clearTimeout(timer);
+      reject(new Error(message));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([read(signal), stopped]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}

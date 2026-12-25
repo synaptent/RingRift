@@ -23,6 +23,9 @@ from app.board_manager import BoardManager
 from app.models import GameState, Move, MoveType, Position, Territory
 from app.rules.elimination import EliminationContext, get_rings_to_eliminate, is_stack_eligible_for_elimination
 from app.rules.interfaces import Generator
+from app.rules.turn_history import did_current_turn_include_recovery_slide
+
+_DEFAULT_FIND_DISCONNECTED_REGIONS = BoardManager.find_disconnected_regions
 
 
 class TerritoryGenerator(Generator):
@@ -101,7 +104,9 @@ class TerritoryGenerator(Generator):
         elimination_moves: list[Move] = []
 
         for pos_key, stack in board.stacks.items():
-            if pos_key in processed_region_keys:
+            if stack.stack_height <= 0:
+                continue
+            if pos_key in processed_region_keys or stack.position.to_key() in processed_region_keys:
                 continue
 
             if elimination_context == "recovery":
@@ -147,14 +152,46 @@ class TerritoryGenerator(Generator):
         as long as they satisfy the self-elimination prerequisite.
         """
         board = state.board
+        did_recovery = self._did_current_turn_include_recovery_slide(state, player)
+
+        # Sound fast pre-filters when BoardManager.find_disconnected_regions is unpatched:
+        # 1. A connected board cannot have any disconnected region with <2 border cells.
+        # 2. Without an eligible self-elimination stack anywhere on the board, no region
+        #    can satisfy RR-CANON-R143/R114.
+        if BoardManager.find_disconnected_regions is _DEFAULT_FIND_DISCONNECTED_REGIONS:
+            if len(board.collapsed_spaces) + len(board.markers) < 2:
+                return []
+            if not board.stacks:
+                return []
+            if did_recovery:
+                if not any(
+                    s.stack_height > 1 and player in s.rings[:-1]
+                    for s in board.stacks.values()
+                ):
+                    return []
+            elif not any(
+                s.controlling_player == player and s.stack_height > 0
+                for s in board.stacks.values()
+            ):
+                return []
+
         regions = BoardManager.find_disconnected_regions(board, player)
+        if not regions:
+            return []
 
         # Empty physically isolated regions satisfy R142. Require the
         # outside payment under R143 even if there are no markers left.
+        player_stacks = None if did_recovery else BoardManager.get_player_stacks(board, player)
         eligible_regions = [
             region
-            for region in (regions or [])
-            if self._can_process_region(state, region, player)
+            for region in regions
+            if self._can_process_region(
+                state,
+                region,
+                player,
+                did_recovery=did_recovery,
+                player_stacks=player_stacks,
+            )
         ]
 
         moves: list[Move] = []
@@ -210,6 +247,9 @@ class TerritoryGenerator(Generator):
         state: GameState,
         region: Territory,
         player: int,
+        *,
+        did_recovery: bool | None = None,
+        player_stacks: list | None = None,
     ) -> bool:
         """Check self-elimination prerequisite for territory processing.
 
@@ -220,7 +260,10 @@ class TerritoryGenerator(Generator):
         board = state.board
         region_keys = {p.to_key() for p in region.spaces}
 
-        if self._did_current_turn_include_recovery_slide(state, player):
+        if did_recovery is None:
+            did_recovery = self._did_current_turn_include_recovery_slide(state, player)
+
+        if did_recovery:
             # Recovery context: look for buried rings outside region
             for stack in board.stacks.values():
                 if stack.position.to_key() in region_keys:
@@ -236,16 +279,12 @@ class TerritoryGenerator(Generator):
             return False
 
         # Normal context: look for controlled stacks outside region
-        player_stacks = BoardManager.get_player_stacks(board, player)
-        stacks_outside = [
-            stack for stack in player_stacks
-            if stack.position.to_key() not in region_keys
-        ]
+        if player_stacks is None:
+            player_stacks = BoardManager.get_player_stacks(board, player)
 
-        if not stacks_outside:
-            return False
-
-        for stack in stacks_outside:
+        for stack in player_stacks:
+            if stack.position.to_key() in region_keys:
+                continue
             eligibility = is_stack_eligible_for_elimination(
                 rings=stack.rings,
                 controlling_player=stack.controlling_player,
@@ -267,9 +306,4 @@ class TerritoryGenerator(Generator):
         Used to determine whether territory processing should use the
         recovery self-elimination context (RR-CANON-R114).
         """
-        for move in reversed(state.move_history):
-            if move.player != player:
-                break
-            if move.type == MoveType.RECOVERY_SLIDE:
-                return True
-        return False
+        return did_current_turn_include_recovery_slide(state, player)

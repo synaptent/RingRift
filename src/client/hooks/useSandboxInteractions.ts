@@ -19,10 +19,11 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
 import { positionsEqual } from '../../shared/types/game';
 import { useSandbox } from '../contexts/SandboxContext';
-import { useInvalidMoveFeedback } from './useInvalidMoveFeedback';
+import { missedDropReason, useInvalidMoveFeedback } from './useInvalidMoveFeedback';
 import { useSandboxAILoop } from './useSandboxAILoop';
 import { useSandboxDecisionHandlers } from './useSandboxDecisionHandlers';
 import { useSandboxRingPlacement } from './useSandboxRingPlacement';
@@ -36,6 +37,11 @@ interface UseSandboxInteractionsOptions {
   choiceResolverRef: React.MutableRefObject<
     ((response: PlayerChoiceResponseFor<PlayerChoice>) => void) | null
   >;
+  /** Hold the computers, and how long each of their moves stays up. */
+  aiPaused?: boolean;
+  aiMinMoveMs?: number;
+  /** Resolves once the board has shown that many moves. */
+  whenShown?: ((moves: number) => Promise<void>) | undefined;
 }
 
 export function useSandboxInteractions({
@@ -44,16 +50,43 @@ export function useSandboxInteractions({
   validTargets,
   setValidTargets,
   choiceResolverRef,
+  aiPaused = false,
+  aiMinMoveMs = 0,
+  whenShown,
 }: UseSandboxInteractionsOptions) {
-  const { sandboxEngine, setSandboxStateVersion } = useSandbox();
+  const { sandboxEngine, setSandboxStateVersion, sandboxPendingChoice, setSandboxPendingChoice } =
+    useSandbox();
+
+  const applyingPayment = useRef<PlayerChoice | null>(null);
+  const activeEngine = useRef(sandboxEngine);
+  useLayoutEffect(() => {
+    activeEngine.current = sandboxEngine;
+    return () => {
+      activeEngine.current = null;
+    };
+  }, [sandboxEngine]);
 
   // Invalid move feedback
-  const { shakingCellKey, triggerInvalidMove, analyzeInvalidMove } = useInvalidMoveFeedback();
+  const {
+    shakingCellKey,
+    invalidMoveMessage,
+    clearInvalidMoveMessage,
+    triggerInvalidMove,
+    analyzeInvalidMove,
+  } = useInvalidMoveFeedback({ showToast: false });
+
+  // A reason belongs to the position it was given for.
+  const position = sandboxEngine?.getGameState();
+  const step = position && `${position.moveHistory.length}:${position.currentPhase}`;
+  useEffect(clearInvalidMoveMessage, [step, clearInvalidMoveMessage]);
 
   // AI turn management
-  const { bumpSandboxTurn, maybeRunSandboxAiIfNeeded } = useSandboxAILoop({
+  const { bumpSandboxTurn, maybeRunSandboxAiIfNeeded, runSandboxAiTurnLoop } = useSandboxAILoop({
     setSelected,
     setValidTargets,
+    paused: aiPaused,
+    minMoveMs: aiMinMoveMs,
+    whenShown,
   });
 
   // Decision handlers
@@ -66,6 +99,7 @@ export function useSandboxInteractions({
     resolveRecoveryChoice,
     requestRecoveryChoice,
     handleDecisionClick,
+    scheduleFollowUp,
   } = useSandboxDecisionHandlers({
     choiceResolverRef,
     maybeRunSandboxAiIfNeeded,
@@ -115,6 +149,10 @@ export function useSandboxInteractions({
     // Block clicks when prompts are open
     if (ringPlacementCountPrompt || recoveryChoicePromptOpen || territoryRegionPrompt) return;
 
+    // Applying a payment can advance the engine before React retires its
+    // highlight. Do not turn a double click into the next player's placement.
+    if (sandboxPendingChoice && applyingPayment.current === sandboxPendingChoice) return;
+
     // Check if this is a decision click
     if (handleDecisionClick(pos)) return;
 
@@ -144,9 +182,23 @@ export function useSandboxInteractions({
         validMoves.length === 1 && validMoves[0].type === 'no_placement_action';
 
       if (hasOnlyNoPlacementAction) {
-        // Auto-apply the no_placement_action move to advance the game
+        // A loaded game may still need the empty placement step. Keep the
+        // press for movement only if that step left the same person to play.
         void (async () => {
           await engine.applyCanonicalMove(validMoves[0]);
+          if (activeEngine.current !== engine) return;
+          const after = engine.getGameState();
+          if (
+            current?.ringsInHand === 0 &&
+            after.id === stateBefore.id &&
+            after.gameStatus === 'active' &&
+            after.currentPlayer === stateBefore.currentPlayer &&
+            after.currentPhase === 'movement' &&
+            after.moveHistory.length === stateBefore.moveHistory.length + 1 &&
+            after.moveHistory[after.moveHistory.length - 1]?.type === 'no_placement_action'
+          ) {
+            handleFirstClick(pos);
+          }
           bumpSandboxTurn();
           setSandboxStateVersion((v) => v + 1);
           maybeRunSandboxAiIfNeeded();
@@ -233,11 +285,21 @@ export function useSandboxInteractions({
       if (eliminationMoves.length > 0) {
         const matchingElim = eliminationMoves.find((m) => m.to && positionsEqual(m.to, pos));
         if (matchingElim) {
+          const payment =
+            sandboxPendingChoice?.type === 'ring_elimination' ? sandboxPendingChoice : null;
+          applyingPayment.current = payment;
           void (async () => {
-            await engine.applyCanonicalMove(matchingElim);
-            bumpSandboxTurn();
-            setSandboxStateVersion((v) => v + 1);
-            maybeRunSandboxAiIfNeeded();
+            try {
+              await engine.applyCanonicalMove(matchingElim);
+              if (payment) {
+                setSandboxPendingChoice((pending) => (pending === payment ? null : pending));
+              }
+              bumpSandboxTurn();
+              setSandboxStateVersion((v) => v + 1);
+              maybeRunSandboxAiIfNeeded();
+            } finally {
+              if (applyingPayment.current === payment) applyingPayment.current = null;
+            }
           })();
           return;
         }
@@ -370,12 +432,20 @@ export function useSandboxInteractions({
     }
   };
 
+  /** A dragged stack was let go over a space it cannot land on. */
+  const handleMissedDrop = (pos: Position) => {
+    if (position) triggerInvalidMove(pos, missedDropReason(position.currentPhase, validTargets));
+  };
+
   return {
     shakingCellKey,
+    invalidMoveMessage,
     handleCellClick,
+    handleMissedDrop,
     handleCellDoubleClick,
     handleCellContextMenu,
     maybeRunSandboxAiIfNeeded,
+    runSandboxAiTurnLoop,
     clearSelection,
     ringPlacementCountPrompt,
     closeRingPlacementCountPrompt,
@@ -386,5 +456,6 @@ export function useSandboxInteractions({
     territoryRegionPrompt,
     closeTerritoryRegionPrompt,
     confirmTerritoryRegionPrompt,
+    scheduleFollowUp,
   };
 }

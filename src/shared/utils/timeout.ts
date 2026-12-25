@@ -12,9 +12,13 @@
 
 import type { CancellationReason, CancellationToken } from './cancellation';
 
+/** Private symbol marking timeout errors created by runWithTimeout itself. */
+const OWN_TIMEOUT_SYMBOL = Symbol('runWithTimeout.ownTimeout');
+
 /** Error type augmented with timeout marker */
 interface TimeoutError extends Error {
   isTimeout: true;
+  [OWN_TIMEOUT_SYMBOL]: true;
 }
 
 /** Error type augmented with cancellation info */
@@ -23,11 +27,13 @@ interface CancellationError extends Error {
 }
 
 function isTimeoutError(error: unknown): error is TimeoutError {
-  return error instanceof Error && (error as TimeoutError).isTimeout === true;
+  return error instanceof Error && (error as Partial<TimeoutError>)[OWN_TIMEOUT_SYMBOL] === true;
 }
 
 function isCancellationError(error: unknown): error is CancellationError {
-  return error instanceof Error && (error as CancellationError).cancellationReason !== undefined;
+  return (
+    error instanceof Error && Object.prototype.hasOwnProperty.call(error, 'cancellationReason')
+  );
 }
 
 export type TimedOperationOutcome = 'ok' | 'timeout' | 'canceled';
@@ -84,27 +90,50 @@ export async function runWithTimeout<T>(
     };
   }
 
+  // Node.js setTimeout overflows delays > 2^31 - 1 ms (or Infinity) to 1 ms.
+  const MAX_SET_TIMEOUT_MS = 2_147_483_647;
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
 
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutHandle = setTimeout(() => {
-      const error: TimeoutError = Object.assign(new Error('Timed operation exceeded timeoutMs'), {
-        isTimeout: true as const,
-      });
-      reject(error);
-    }, timeoutMs);
-  });
+  const racePromises: Promise<T>[] = [];
+
+  if (timeoutMs !== Number.POSITIVE_INFINITY) {
+    const normalizedMs = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 0;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      const schedule = (remaining: number) => {
+        if (remaining > MAX_SET_TIMEOUT_MS) {
+          timeoutHandle = setTimeout(
+            () => schedule(remaining - MAX_SET_TIMEOUT_MS),
+            MAX_SET_TIMEOUT_MS
+          );
+          return;
+        }
+        timeoutHandle = setTimeout(() => {
+          const error: TimeoutError = Object.assign(
+            new Error('Timed operation exceeded timeoutMs'),
+            {
+              isTimeout: true as const,
+              [OWN_TIMEOUT_SYMBOL]: true as const,
+            }
+          );
+          reject(error);
+        }, remaining);
+      };
+      schedule(normalizedMs);
+    });
+    racePromises.push(timeoutPromise);
+  }
 
   try {
-    const result = await Promise.race([operation(), timeoutPromise]);
-    const durationMs = now() - start;
+    racePromises.unshift(operation());
+    const result = await Promise.race(racePromises);
+    const durationMs = Math.max(0, now() - start);
     return {
       kind: 'ok',
       durationMs,
       value: result as T,
     };
   } catch (error) {
-    const durationMs = now() - start;
+    const durationMs = Math.max(0, now() - start);
 
     // Timeout: marked by our internal isTimeout flag.
     if (isTimeoutError(error)) {

@@ -24,6 +24,9 @@ Usage (Worker):
         --board square8
 
 Workers can also be started via SSH from coordinator using --auto-start.
+
+Workers listen on loopback and their Tailscale addresses, and both sides need the
+cluster token (see docs/infrastructure/P2P_ORCHESTRATOR_AUTH.md).
 """
 
 from __future__ import annotations
@@ -49,11 +52,15 @@ from app.ai.gpu_parallel_games import (
     benchmark_parallel_games,
     evaluate_candidate_fitness_gpu,
 )
+from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS, GPU_TUNING_RANGE
 from app.ai.multi_opponent_fitness import (
     evaluate_multi_opponent,
     MultiOpponentResult,
     BASELINE_OPPONENTS,
 )
+from app.config.cluster_auth import require_cluster_auth_token
+from app.config.cluster_listener import run_private_asgi
+from app.distributed.aria2_transport import data_server_headers
 
 # Optional FastAPI/Pydantic imports for worker mode
 try:
@@ -111,16 +118,8 @@ logger = setup_script_logging("run_distributed_gpu_cmaes")
 # Default Configuration
 # =============================================================================
 
-DEFAULT_WEIGHTS = {
-    "material_weight": 1.0,
-    "ring_count_weight": 0.5,
-    "stack_height_weight": 0.3,
-    "center_control_weight": 0.4,
-    "territory_weight": 0.8,
-    "mobility_weight": 0.2,
-    "line_potential_weight": 0.6,
-    "defensive_weight": 0.3,
-}
+# Tune only what the GPU games read: other weights would have no effect
+DEFAULT_WEIGHTS = dict(GPU_TUNABLE_WEIGHTS)
 
 WEIGHT_NAMES = list(DEFAULT_WEIGHTS.keys())
 
@@ -222,7 +221,7 @@ class GPUWorker:
 def run_worker_server(port: int, board_size: int, num_players: int):
     """Run HTTP worker server for remote evaluation."""
     try:
-        import uvicorn
+        import uvicorn  # run_private_asgi needs it
         from fastapi import FastAPI
     except ImportError:
         logger.error("FastAPI/uvicorn not installed. Run: pip install fastapi uvicorn")
@@ -316,7 +315,7 @@ def run_worker_server(port: int, board_size: int, num_players: int):
         }
 
     logger.info(f"Starting worker server on port {port}")
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
+    run_private_asgi("GPU CMA-ES worker", port, app, log_level="warning")
 
 
 # =============================================================================
@@ -336,6 +335,8 @@ class DistributedCoordinator:
         max_moves: int = 2000,
         baseline_weights: dict[str, float] | None = None,
     ):
+        # Workers may be given as host:port
+        worker_urls = [url if "://" in url else f"http://{url}" for url in worker_urls]
         self.worker_urls = worker_urls
         self.board_size = board_size
         self.num_players = num_players
@@ -393,10 +394,12 @@ class DistributedCoordinator:
         def evaluate_on_worker(args):
             idx, task, url = args
             try:
-                resp = requests.post(f"{url}/evaluate", json=task, timeout=300)
+                resp = requests.post(
+                    f"{url}/evaluate", json=task, headers=data_server_headers(url), timeout=300
+                )
                 if resp.ok:
                     result = resp.json()
-                    return idx, result["fitness"], None
+                    return idx, result["fitness"], result.get("error")
                 return idx, 0.0, f"HTTP {resp.status_code}"
             except Exception as e:
                 return idx, 0.0, str(e)
@@ -408,13 +411,17 @@ class DistributedCoordinator:
         ]
 
         # Execute in parallel
+        errors = []
         with ThreadPoolExecutor(max_workers=len(self.worker_urls)) as executor:
             futures = [executor.submit(evaluate_on_worker, item) for item in work_items]
             for future in as_completed(futures):
                 idx, fitness, error = future.result()
                 if error:
                     logger.warning(f"Task {idx} failed: {error}")
+                    errors.append(error)
                 fitness_scores[idx] = fitness
+        if errors and len(errors) == len(population):
+            raise RuntimeError(f"All {len(errors)} evaluations failed, the last with: {errors[-1]}")
 
         elapsed = time.time() - start
         total_games = len(population) * self.games_per_eval
@@ -449,6 +456,8 @@ def run_distributed_cmaes(
     seed: int = 42,
 ) -> dict[str, Any]:
     """Run distributed CMA-ES optimization."""
+    require_cluster_auth_token()  # Without it every candidate would score 0
+
     try:
         import cma
     except ImportError:
@@ -499,7 +508,7 @@ def run_distributed_cmaes(
             "popsize": population_size,
             "seed": seed,
             "verbose": -1,
-            "bounds": [0.0, 5.0],
+            "bounds": list(GPU_TUNING_RANGE),
         },
     )
 
@@ -618,7 +627,7 @@ def main():
     parser.add_argument(
         "--workers",
         type=str,
-        help="Comma-separated worker URLs (e.g., http://host1:8766,http://host2:8766)",
+        help="Comma-separated workers, as host:port or http://host:port",
     )
     parser.add_argument(
         "--generations",

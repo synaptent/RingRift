@@ -653,11 +653,9 @@ class TestTrainingDataSyncDaemon:
             daemon._syncs_completed = 0
             daemon._syncs_failed = 0
             daemon._bytes_transferred = 0
-            try:
-                # Jan 2026: _run_loop renamed to _run_cycle after HandlerBase migration
-                await asyncio.wait_for(daemon._run_cycle(), timeout=0.5)
-            except asyncio.TimeoutError:
-                pass
+            # Jan 2026: _run_loop renamed to _run_cycle after HandlerBase migration.
+            # One cycle ends by itself; cutting it short loses the counts below.
+            await daemon._run_cycle()
 
         assert len(sync_results) == 2
         # Jan 2026: _stats dict replaced with individual attributes after HandlerBase migration

@@ -4,15 +4,83 @@ import { toHUDViewModel } from '../../../src/client/adapters/gameViewModels';
 import type { SandboxOpponents } from '../../../src/client/utils/aiOpponent';
 
 const handler = { requestChoice: jest.fn() };
-function makeGame() {
+function makeGame(aiDifficulties = [9, 8]) {
   return new ClientSandboxEngine({
-    config: { boardType: 'hex8', numPlayers: 2, playerKinds: ['ai', 'ai'], aiDifficulties: [9, 8] },
+    config: { boardType: 'hex8', numPlayers: 2, playerKinds: ['ai', 'ai'], aiDifficulties },
     interactionHandler: handler,
   });
 }
 
 describe('consent and displayed sandbox opponent identity', () => {
   afterEach(() => jest.restoreAllMocks());
+  function equalOpponents() {
+    const game = makeGame([9, 9]);
+    game.configureOpponents(false);
+    const { players } = game.getGameState();
+    const policy = (game as unknown as { opponents: SandboxOpponents }).opponents;
+    const ask = (id: string) =>
+      policy.request(
+        id,
+        9,
+        async () => null,
+        () => false
+      );
+    return { game, players, ask };
+  }
+
+  it('distinguishes equal levels in native confirmation without showing internal IDs', async () => {
+    const { players, ask } = equalOpponents();
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    await ask(players[1].id);
+    await ask(players[0].id);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm.mock.calls[0][0]).toContain('Player 2 (level 9) is not answering');
+    expect(confirm.mock.calls[1][0]).toContain('Player 1 (level 9) is not answering');
+    expect(JSON.stringify(confirm.mock.calls)).not.toContain('sandbox-');
+  });
+
+  it('resolves the current seat after a swap while preserving consent by identity', async () => {
+    const { game, players, ask } = equalOpponents();
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    await ask(players[0].id);
+    const state = (game as unknown as { gameState: ReturnType<typeof game.getGameState> })
+      .gameState;
+    state.currentPlayer = 2;
+    state.rulesOptions = { swapRuleEnabled: true };
+    state.moveHistory.push({ type: 'place_ring', player: 1 } as (typeof state.moveHistory)[number]);
+    expect(game.applySwapSidesForCurrentPlayer()).toBe(true);
+    const current = game.getGameState().players;
+    expect(current[1].id).toBe(players[0].id);
+    expect(current[1].aiProfile?.mode).toBe('local_heuristic');
+    expect(current[0].aiProfile?.mode).toBe('service');
+    await ask(players[0].id);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await ask(players[1].id);
+    expect(confirm.mock.calls[1][0]).toContain('Player 1 (level 9) is not answering');
+  });
+
+  it('identifies the affected seat in the modal before accepting a substitution', async () => {
+    const { game, players, ask } = equalOpponents();
+    const proto = HTMLDialogElement.prototype;
+    const original = Object.getOwnPropertyDescriptor(proto, 'showModal');
+    Object.defineProperty(proto, 'showModal', { configurable: true, value: jest.fn() });
+    try {
+      const pending = ask(players[1].id);
+      await Promise.resolve();
+      const dialog = document.querySelector('dialog');
+      const message = dialog?.textContent;
+      game.cancelPendingAI();
+      await expect(pending).rejects.toThrow();
+      expect(dialog).not.toBeNull();
+      expect(message).toContain('Player 2 (level 9) is not answering');
+      expect(message).not.toContain(players[1].id);
+      expect(game.getGameState().players[1].aiProfile?.mode).toBe('service');
+    } finally {
+      if (original) Object.defineProperty(proto, 'showModal', original);
+      else Reflect.deleteProperty(proto, 'showModal');
+    }
+  });
+
   it('keeps the requested level separate from the agreed local opponent', () => {
     const game = makeGame();
     game.configureOpponents(true);
@@ -35,7 +103,7 @@ describe('consent and displayed sandbox opponent identity', () => {
       lastHeartbeatAt: null,
       isSpectator: false,
     });
-    expect(players[0].aiInfo.aiTypeLabel).toBe('Weaker local AI');
+    expect(players[0].aiInfo.aiTypeLabel).toBe('Weaker opponent');
     expect(players[0].aiInfo.difficulty).toBeUndefined();
     expect(players[0].aiInfo.difficultyLabel).toBeUndefined();
     expect(players[1].aiInfo.difficulty).toBe(8);

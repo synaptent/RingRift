@@ -72,6 +72,12 @@ OWC_MOUNT_PATHS = [
 ]
 
 
+def _is_in_storage(path: Path, data_dir: Path) -> bool:
+    """Whether a path leads into the data folder or a storage drive, links included."""
+    real = path.resolve()
+    return any(real.is_relative_to(folder.resolve()) for folder in (data_dir, *OWC_MOUNT_PATHS))
+
+
 class SyncHandlersMixin(BaseP2PHandler):
     """Mixin providing data sync HTTP handlers.
 
@@ -322,6 +328,11 @@ class SyncHandlersMixin(BaseP2PHandler):
                     local_path = Path(rel_path)
                 else:
                     local_path = local_data_dir / rel_path
+
+            if ".." in Path(rel_path).parts or (
+                storage_tier != "s3" and not _is_in_storage(local_path, Path("data"))
+            ):
+                return self.error_response("Invalid path", status=400)
 
             # Ensure parent directory exists
             local_path.parent.mkdir(parents=True, exist_ok=True)
@@ -643,7 +654,8 @@ class SyncHandlersMixin(BaseP2PHandler):
         """GET /sync/file?path=<relative_path> - Stream a data file to a peer.
 
         Security:
-        - Only serves files within `ai-service/data/**`.
+        - Only serves files within `ai-service/data/**`. A link there may lead to a
+          storage drive (OWC_MOUNT_PATHS), and nowhere else.
         - Requires auth when RINGRIFT_CLUSTER_AUTH_TOKEN is set (even though it's a GET).
         """
         try:
@@ -664,6 +676,10 @@ class SyncHandlersMixin(BaseP2PHandler):
                 return self.error_response("Invalid path", status=400)
 
             if not full_path.exists() or not full_path.is_file():
+                return self.json_response({"error": "Not found"}, status=404)
+
+            if not _is_in_storage(full_path, data_dir):
+                logger.warning(f"Not sending {rel_path}: it links to a folder outside the data storage")
                 return self.json_response({"error": "Not found"}, status=404)
 
             resolved = full_path.resolve()

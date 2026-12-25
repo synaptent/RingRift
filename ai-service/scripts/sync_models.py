@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import hashlib
 import json
 import logging
@@ -86,6 +87,7 @@ from app.coordination.helpers import (
     release_sync_lock_safe,
     request_bandwidth_safe,
 )
+from app.utils.file_names import SAFE_FILE_NAME
 
 HAS_SYNC_LOCK = has_sync_lock()
 HAS_BANDWIDTH_MANAGER = has_bandwidth_manager()
@@ -135,8 +137,10 @@ from scripts.lib.logging_config import setup_script_logging
 try:
     from scripts.lib.transfer import (
         TransferConfig,
-        robust_push,
         chunked_push_progressive,
+        quote_remote_path,
+        robust_push,
+        verify_transfer,
     )
     HAS_ROBUST_TRANSFER = True
 except ImportError:
@@ -663,6 +667,50 @@ def scan_cluster(hosts: dict[str, HostConfig], max_workers: int = 10) -> Cluster
 # Model Sync Operations
 # ============================================
 
+def _push_model_fallback(
+    host: HostConfig,
+    local_path: Path,
+    remote_file: str,
+    timeout: int,
+    bandwidth_kbs: int,
+) -> str | None:
+    """Push a model with robust_push after rsync failed.
+
+    The model gets its real name only once it is complete. A partial copy under that
+    name would count as already synced.
+
+    Returns:
+        The transfer method that worked, or None
+    """
+    user, _, address = host.ssh_target.rpartition("@")
+    config = TransferConfig(
+        ssh_key=os.path.expanduser(host.ssh_key) if host.ssh_key else None,
+        ssh_user=user or getpass.getuser(),  # As ssh does when no user is set
+        ssh_port=int(host.ssh_port or 22),
+        transfer_timeout=timeout,
+        max_retries=1,  # Failed syncs are retried from the queue
+        bandwidth_limit=bandwidth_kbs,
+    )
+    temp_file = f"{remote_file}.tmp"
+    result = robust_push(local_path, address, config.ssh_port, temp_file, config)
+    if not result.success:
+        logger.warning(f"{host.name}: robust_push also failed: {result.error}")
+        return None
+    if not verify_transfer(local_path, address, temp_file, config):
+        logger.warning(f"{host.name}: robust_push copy does not match the local model")
+        return None
+
+    renamed = SSHExecutor(host).run(
+        f"mv -f {quote_remote_path(temp_file)} {quote_remote_path(remote_file)}",
+        cwd="~",  # Where the transfer methods start too
+    )
+    if renamed.returncode != 0:
+        logger.warning(f"{host.name}: could not put the model in place: {renamed.stderr}")
+        return None
+    logger.info(f"{host.name}: robust_push succeeded via {result.method}")
+    return result.method
+
+
 def sync_model_to_host(
     host: HostConfig,
     model_name: str,
@@ -675,6 +723,10 @@ def sync_model_to_host(
     Dec 2025: Added retry queue - failed syncs are automatically queued for retry
     with exponential backoff (10s, 20s, 40s). Use skip_retry_queue=True to disable.
     """
+    # The name becomes part of a command on the host, and models can come from any node
+    if not SAFE_FILE_NAME.fullmatch(model_name):
+        return False, f"Unsafe file name: {model_name!r}"
+
     if HAS_STORAGE_PROVIDER and not should_sync_to_node(host.name):
         record_nfs_skip("models")
         return True, f"Skipped sync to {host.name} (shared NFS storage)"
@@ -777,25 +829,11 @@ def sync_model_to_host(
             if is_connection_error and HAS_ROBUST_TRANSFER and robust_push is not None:
                 logger.info(f"{host.name}: rsync failed with connection error, trying robust_push fallback")
                 try:
-                    ssh_port = int(host.ssh_port) if host.ssh_port else 22
-                    remote_file = f"{remote_dir}{model_name}"
-                    config = TransferConfig(
-                        ssh_key=os.path.expanduser(host.ssh_key) if host.ssh_key else None,
-                        timeout=dynamic_timeout,
-                        bandwidth_kbps=bwlimit_kbs,
+                    method = _push_model_fallback(
+                        host, local_path, f"{remote_dir}{model_name}", dynamic_timeout, bwlimit_kbs
                     )
-                    transfer_result = robust_push(
-                        str(local_path),
-                        host.ssh_host if hasattr(host, 'ssh_host') else host.name,
-                        ssh_port,
-                        remote_file,
-                        config,
-                    )
-                    if transfer_result.success:
-                        logger.info(f"{host.name}: robust_push succeeded via {transfer_result.method}")
-                        return True, f"Synced {model_name} to {host.name} (via {transfer_result.method})"
-                    else:
-                        logger.warning(f"{host.name}: robust_push also failed: {transfer_result.error}")
+                    if method:
+                        return True, f"Synced {model_name} to {host.name} (via {method})"
                 except Exception as fallback_err:
                     logger.warning(f"{host.name}: robust_push fallback failed: {fallback_err}")
 
@@ -808,25 +846,11 @@ def sync_model_to_host(
             if HAS_ROBUST_TRANSFER and robust_push is not None:
                 logger.info(f"{host.name}: rsync timeout, trying robust_push fallback")
                 try:
-                    ssh_port = int(host.ssh_port) if host.ssh_port else 22
-                    remote_file = f"{remote_dir}{model_name}"
-                    config = TransferConfig(
-                        ssh_key=os.path.expanduser(host.ssh_key) if host.ssh_key else None,
-                        timeout=dynamic_timeout,
-                        bandwidth_kbps=bwlimit_kbs,
+                    method = _push_model_fallback(
+                        host, local_path, f"{remote_dir}{model_name}", dynamic_timeout, bwlimit_kbs
                     )
-                    transfer_result = robust_push(
-                        str(local_path),
-                        host.ssh_host if hasattr(host, 'ssh_host') else host.name,
-                        ssh_port,
-                        remote_file,
-                        config,
-                    )
-                    if transfer_result.success:
-                        logger.info(f"{host.name}: robust_push succeeded via {transfer_result.method}")
-                        return True, f"Synced {model_name} to {host.name} (via {transfer_result.method})"
-                    else:
-                        logger.warning(f"{host.name}: robust_push also failed: {transfer_result.error}")
+                    if method:
+                        return True, f"Synced {model_name} to {host.name} (via {method})"
                 except Exception as fallback_err:
                     logger.warning(f"{host.name}: robust_push fallback failed: {fallback_err}")
 
@@ -857,6 +881,10 @@ def collect_model_from_host(
     dry_run: bool = False,
 ) -> tuple[bool, str]:
     """Collect a model from a remote host to local."""
+    # The host chose this name, and it becomes part of a local path
+    if not SAFE_FILE_NAME.fullmatch(model_name):
+        return False, f"Unsafe file name: {model_name!r}"
+
     if HAS_STORAGE_PROVIDER and not should_sync_to_node(host.name):
         record_nfs_skip("models")
         return True, f"Skipped collection from {host.name} (shared NFS storage)"

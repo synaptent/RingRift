@@ -3,25 +3,29 @@ Tournament system for evaluating AI models
 """
 from __future__ import annotations
 
-
 import logging
 import os
 import sys
 import time
+from collections.abc import Callable
 from datetime import datetime
+from typing import Any
 
 from app.ai.descent_ai import DescentAI
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardState, BoardType, GamePhase, GameState, GameStatus, Player, TimeControl
+from app.rules.core import effective_move_cap
 from app.utils.progress_reporter import SoakProgressReporter
 
 # Model cache for memory-efficient model sharing (2025-12)
+clear_model_cache: Callable[[], Any] | None
 try:
-    from app.ai.model_cache import clear_model_cache
+    from app.ai.model_cache import clear_model_cache as _clear_model_cache
     HAS_MODEL_CACHE = True
+    clear_model_cache = _clear_model_cache
 except ImportError:
     HAS_MODEL_CACHE = False
-    clear_model_cache = None  # type: ignore
+    clear_model_cache = None
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -79,7 +83,7 @@ def infer_victory_reason(game_state: GameState) -> str:
     )
     if eliminated_for_winner <= 0:
         elim_rings = game_state.board.eliminated_rings
-        eliminated_for_winner = elim_rings.get(str(winner), 0)
+        eliminated_for_winner = elim_rings.get(str(winner), elim_rings.get(winner, 0))
     if eliminated_for_winner >= game_state.victory_threshold:
         return "ring_elimination"
 
@@ -118,13 +122,15 @@ class Tournament:
         board_type: BoardType = BoardType.SQUARE8,
         num_players: int = 2,
         max_moves: int = 10000,
+        seed: int | None = None,
     ):
         self.model_path_a = model_path_a
         self.model_path_b = model_path_b
-        self.num_games = num_games
+        self.num_games = max(0, num_games)
         self.board_type = board_type
-        self.num_players = num_players
-        self.max_moves = max_moves
+        self.num_players = max(2, min(4, num_players))
+        self.max_moves = max(1, max_moves)
+        self.seed = seed
         self.results = {"A": 0, "B": 0, "Draw": 0}
         # Simple Elo-like rating system for candidate (A) vs best (B).
         self.k_elo = k_elo
@@ -132,6 +138,7 @@ class Tournament:
         # Victory reason statistics: counts by reason for analysis.
         # Tracks R172 LPS wins separately from elimination/territory.
         self.victory_reasons: dict[str, int] = dict.fromkeys(VICTORY_REASONS, 0)
+        self.game_lengths: list[int] = []
 
     def _create_ai(self, player_number: int, model_path: str, game_idx: int = 0) -> DescentAI:
         """Create an AI instance with specific model weights.
@@ -148,8 +155,9 @@ class Tournament:
             model_path: Path to the model weights
             game_idx: Game index for seed derivation (ensures varied games)
         """
-        # Derive unique seed per (game, player) for varied but reproducible games
-        game_seed = (game_idx * 1_000_003 + player_number * 97_911) & 0xFFFFFFFF
+        # Derive unique seed per (base seed, game, player) for varied but reproducible games
+        seed_offset = (self.seed or 0) * 1_000_033
+        game_seed = (seed_offset + game_idx * 1_000_003 + player_number * 97_911) & 0xFFFFFFFF
         # Pass full path - NeuralNetAI detects .pth suffix and loads directly
         config = AIConfig(
             difficulty=10,
@@ -241,8 +249,9 @@ class Tournament:
 
             # Record game completion for progress reporting
             game_duration = time.time() - game_start_time
+            last_moves = self.game_lengths[-1] if self.game_lengths else 0
             progress_reporter.record_game(
-                moves=0,  # Move count tracked in _play_game but not returned
+                moves=last_moves,
                 duration_sec=game_duration,
             )
 
@@ -291,7 +300,8 @@ class Tournament:
         move_count = 0
         termination_reason = None
 
-        while state.game_status == GameStatus.ACTIVE and move_count < self.max_moves:
+        move_cap = effective_move_cap(self.max_moves, state)
+        while state.game_status == GameStatus.ACTIVE and move_count < move_cap:
             current_player = state.current_player
             ai = ais.get(current_player)
 
@@ -316,7 +326,7 @@ class Tournament:
         winner = state.winner
         if winner is None and state.game_status == GameStatus.ACTIVE:
             # Game exited without natural completion - determine winner by tiebreaker
-            if move_count >= self.max_moves:
+            if move_count >= move_cap:
                 termination_reason = "max_moves"
 
             # Use ring count + territory as tiebreaker
@@ -324,6 +334,7 @@ class Tournament:
             if winner is not None:
                 logger.info(f"Determined winner P{winner} via tiebreaker ({termination_reason})")
 
+        self.game_lengths.append(move_count)
         return winner, state
 
     def _determine_winner_by_tiebreaker(self, state: GameState) -> int | None:
@@ -349,10 +360,17 @@ class Tournament:
         all_players = sorted(player.player_number for player in players)
 
         def eliminated_score(player) -> int:
-            if hasattr(player, "eliminated_rings") and isinstance(player.eliminated_rings, int):
-                score = player.eliminated_rings
-            else:
-                score = state.board.eliminated_rings.get(str(player.player_number), 0)
+            player_elim = (
+                player.eliminated_rings
+                if hasattr(player, "eliminated_rings")
+                and isinstance(player.eliminated_rings, int)
+                else 0
+            )
+            board_elim = state.board.eliminated_rings.get(
+                str(player.player_number),
+                state.board.eliminated_rings.get(player.player_number, 0),
+            )
+            score = player_elim if player_elim > 0 else board_elim
             if no_stacks_remaining:
                 score += getattr(player, "rings_in_hand", 0)
             return score
@@ -378,7 +396,7 @@ class Tournament:
         if elimination_leader is not None:
             return elimination_leader
 
-        marker_counts: dict[int, int] = {pid: 0 for pid in all_players}
+        marker_counts: dict[int, int] = dict.fromkeys(all_players, 0)
         for marker in getattr(state.board, "markers", {}).values():
             owner = getattr(marker, "player", None)
             if owner in marker_counts:
@@ -396,11 +414,20 @@ class Tournament:
         return min(all_players)
 
     def _update_elo(self, winner_label: str | None) -> None:
-        """Update Elo-like ratings for candidate (A) and best (B)."""
+        """Update Elo-like ratings for candidate (A) vs baseline (B).
+
+        Uses exact Bradley-Terry 1-vs-(N-1) expectation so that equal-strength
+        models in 3p/4p games have expected win rate 1/N (0.0 net Elo drift)
+        while remaining identical to standard 2p Elo when num_players == 2.
+        """
         ra = self.ratings["A"]
         rb = self.ratings["B"]
-        # Expected scores
-        ea = 1.0 / (1.0 + 10 ** ((rb - ra) / 400.0))
+        n_players = max(2, self.num_players)
+        n_opponents = n_players - 1
+
+        # Clamp rating gap before exponentiation to prevent OverflowError
+        clamped_diff = max(-4000.0, min(4000.0, rb - ra))
+        ea = 1.0 / (1.0 + n_opponents * (10.0 ** (clamped_diff / 400.0)))
         eb = 1.0 - ea
 
         if winner_label == "A":
@@ -408,8 +435,9 @@ class Tournament:
         elif winner_label == "B":
             sa, sb = 0.0, 1.0
         else:
-            # Draw
-            sa = sb = 0.5
+            # Draw: neutral expectation for equal-strength players (0.5 in 2p, 1/N in Np)
+            sa = 1.0 / n_players
+            sb = 1.0 - sa
 
         self.ratings["A"] = ra + self.k_elo * (sa - ea)
         self.ratings["B"] = rb + self.k_elo * (sb - eb)
@@ -461,8 +489,9 @@ class Tournament:
         victory_threshold = get_victory_threshold(self.board_type, self.num_players)
         territory_threshold = get_territory_victory_threshold(self.board_type)
 
-        # Derive unique seed per game for varied initial states
-        state_seed = (game_idx * 1_000_003 + 12345) & 0xFFFFFFFF
+        # Derive unique seed per (base seed, game) for varied initial states
+        seed_offset = (self.seed or 0) * 1_000_033
+        state_seed = (seed_offset + game_idx * 1_000_003 + 12345) & 0xFFFFFFFF
 
         return GameState(
             id="tournament",
@@ -511,7 +540,7 @@ def run_tournament(
     num_players: int = 2,
     max_moves: int = 10000,
     seed: int | None = None,
-) -> dict[str, any]:
+) -> dict[str, Any]:
     """
     Convenience function to run a tournament between two models.
 
@@ -534,7 +563,7 @@ def run_tournament(
 
     Returns
     -------
-    Dict[str, any]
+    Dict[str, Any]
         Results dictionary with keys:
         - model_a_wins: Number of wins for model A
         - model_b_wins: Number of wins for model B
@@ -545,29 +574,40 @@ def run_tournament(
         - board_type: Board type used
         - num_players: Number of players
     """
-    # Validate player count
+    # Validate player count and game count
     if num_players < 2:
         num_players = 2
     if num_players > 4:
         num_players = 4
+    num_games = max(0, num_games)
 
-    tournament = Tournament(
-        model_path_a=model_a_path,
-        model_path_b=model_b_path,
-        num_games=num_games,
-        board_type=board_type,
-        num_players=num_players,
-        max_moves=max_moves,
-    )
+    tournament_kwargs: dict[str, Any] = {
+        "model_path_a": model_a_path,
+        "model_path_b": model_b_path,
+        "num_games": num_games,
+        "board_type": board_type,
+        "num_players": num_players,
+        "max_moves": max_moves,
+    }
+    if seed is not None:
+        tournament_kwargs["seed"] = seed
+
+    tournament = Tournament(**tournament_kwargs)
 
     results = tournament.run()
+    game_lengths = getattr(tournament, "game_lengths", None)
+    avg_game_length = (
+        sum(game_lengths) / len(game_lengths)
+        if isinstance(game_lengths, list) and game_lengths
+        else 0
+    )
 
     return {
         "model_a_wins": results.get("A", 0),
         "model_b_wins": results.get("B", 0),
         "draws": results.get("Draw", 0),
         "total_games": num_games,
-        "avg_game_length": 0,  # Not tracked by Tournament class currently
+        "avg_game_length": avg_game_length,
         "victory_reasons": tournament.victory_reasons,
         "board_type": board_type.value,
         "num_players": num_players,
@@ -588,7 +628,7 @@ def run_tournament_adaptive(
     num_players: int = 2,
     max_moves: int = 10000,
     seed: int | None = None,
-) -> dict[str, any]:
+) -> dict[str, Any]:
     """
     Run an adaptive tournament that stops early when statistically decisive.
 
@@ -647,11 +687,13 @@ def run_tournament_adaptive(
     """
     from app.training.significance import wilson_score_interval
 
-    # Validate player count
+    # Validate player count and loop bounds to prevent infinite loops
     if num_players < 2:
         num_players = 2
     if num_players > 4:
         num_players = 4
+    batch_size = max(1, batch_size)
+    max_games = max(0, max_games)
 
     total_wins = 0
     total_losses = 0
@@ -668,7 +710,9 @@ def run_tournament_adaptive(
         remaining = max_games - games_played
         current_batch = min(batch_size, remaining)
 
-        # Run a batch of games
+        # Run a batch of games with a distinct seed per batch
+        batch_seed = current_seed
+        current_seed += current_batch
         tournament = Tournament(
             model_path_a=model_a_path,
             model_path_b=model_b_path,
@@ -676,12 +720,8 @@ def run_tournament_adaptive(
             board_type=board_type,
             num_players=num_players,
             max_moves=max_moves,
+            seed=batch_seed,
         )
-
-        # Set seed for reproducibility
-        if seed is not None:
-            tournament.seed = current_seed
-            current_seed += current_batch
 
         results = tournament.run()
 

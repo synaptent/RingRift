@@ -20,7 +20,7 @@ Single-page reference for RingRift AI Service coordination infrastructure.
 | `MODEL_SYNC`                 | Model file synchronization                   | EVENT_ROUTER                               |
 | `MODEL_DISTRIBUTION`         | Auto-distribute models after promotion       | EVENT_ROUTER, AUTO_PROMOTION               |
 | `NPZ_DISTRIBUTION`           | Training data distribution                   | EVENT_ROUTER, DATA_PIPELINE                |
-| `SYNC_PUSH`                  | GPU nodes push data before cleanup           | EVENT_ROUTER                               |
+| `SYNC_PUSH`                  | GPU nodes push data as the disk fills        | EVENT_ROUTER                               |
 | **Queue & Resources**        |
 | `QUEUE_POPULATOR`            | Maintains work queue until Elo targets       | EVENT_ROUTER                               |
 | `WORK_QUEUE_MONITOR`         | Queue depth, latency, backpressure           | EVENT_ROUTER, QUEUE_POPULATOR              |
@@ -151,6 +151,10 @@ Single-page reference for RingRift AI Service coordination infrastructure.
 | `/metrics` | 8790 | Prometheus-style metrics                            |
 | `/status`  | 8770 | P2P cluster status (leader, peers, jobs)            |
 | `/health`  | 8770 | P2P node health                                     |
+
+Port 8790 listens on loopback and Tailscale only. `/health` and `/ready` are open;
+everything else needs the cluster token (`Authorization: Bearer <token>`, see
+[P2P_ORCHESTRATOR_AUTH.md](infrastructure/P2P_ORCHESTRATOR_AUTH.md)).
 
 **Environment variables:**
 

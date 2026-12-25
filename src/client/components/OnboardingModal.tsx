@@ -87,11 +87,7 @@ function PhasesStep(_: StepProps) {
   return (
     <div className="space-y-4">
       <div className="space-y-1 text-center">
-        <h2 className="text-xl font-bold text-slate-100">Three Core Phases</h2>
-        <p className="text-sm text-slate-400">
-          Other phases (chain captures, line/territory processing, forced elimination) appear when
-          triggered.
-        </p>
+        <h2 className="text-xl font-bold text-slate-100">How a turn goes</h2>
       </div>
       <div className="space-y-3">
         {phases.map((phase) => (
@@ -99,7 +95,9 @@ function PhasesStep(_: StepProps) {
             {getPhaseIllustration(phase.id)}
             <div>
               <div className="font-semibold text-slate-100">{phase.title}</div>
-              <div className="text-sm text-slate-400">{phase.body}</div>
+              <div className="text-sm text-slate-400">
+                {PHASE_SHORT_DESCRIPTIONS[phase.id] ?? phase.body}
+              </div>
             </div>
           </div>
         ))}
@@ -111,13 +109,21 @@ function PhasesStep(_: StepProps) {
 /**
  * Victory conditions step
  */
+const PHASE_SHORT_DESCRIPTIONS: Record<string, string> = {
+  'sandbox.phase.ring_placement':
+    'Put one to three rings on an empty space, or add one to any stack.',
+  'sandbox.phase.movement':
+    'Slide that stack in a straight line, at least as far as it is tall. It leaves a marker behind.',
+  'sandbox.phase.capture':
+    'Jump a stack to take its top ring. Keep jumping while another capture is possible.',
+};
+
 const VICTORY_SHORT_DESCRIPTIONS: Record<string, string> = {
   'onboarding.victory.elimination':
-    'Eliminate enough of your opponents\u2019 rings to hit the elimination threshold and win instantly.',
+    'Knock enough rings out of the game. With two players on a small board, that is 18.',
   'onboarding.victory.territory':
-    'Control more territory than all opponents combined by collapsing lines and claiming regions.',
-  'onboarding.victory.lps':
-    'Be the last player who can still make moves for three consecutive rounds.',
+    'Own enough of the board. With two players, that is more than half. Four of your markers in a row become your ground, and so does any area you seal off.',
+  'onboarding.victory.lps': 'Be the only player who can still move for three rounds in a row.',
 };
 
 function VictoryStep({ onVictoryConceptClick }: StepProps) {
@@ -138,7 +144,7 @@ function VictoryStep({ onVictoryConceptClick }: StepProps) {
 
   return (
     <div className="space-y-4">
-      <h2 className="text-xl font-bold text-slate-100 text-center">Ways to Win</h2>
+      <h2 className="text-xl font-bold text-slate-100 text-center">Three ways to win</h2>
       <div className="space-y-3">
         {concepts.map((concept) => (
           <button
@@ -151,7 +157,9 @@ function VictoryStep({ onVictoryConceptClick }: StepProps) {
             <div>
               <div className="font-semibold text-slate-100">{concept.title}</div>
               <div className="text-sm text-slate-400">
-                {VICTORY_SHORT_DESCRIPTIONS[concept.id] ?? concept.body}
+                {Object.prototype.hasOwnProperty.call(VICTORY_SHORT_DESCRIPTIONS, concept.id)
+                  ? VICTORY_SHORT_DESCRIPTIONS[concept.id]
+                  : concept.body}
               </div>
             </div>
           </button>
@@ -168,11 +176,9 @@ function ReadyStep(_: StepProps) {
   return (
     <div className="text-center space-y-4">
       <ReadyToPlayIllustration />
-      <h2 className="text-2xl font-bold text-slate-100">Ready to Play!</h2>
+      <h2 className="text-2xl font-bold text-slate-100">Ready to play</h2>
       <p className="text-slate-300 max-w-md mx-auto">
-        We recommend starting with{' '}
-        <span className="text-emerald-400 font-semibold">"Learn the Basics"</span> — a quick game
-        against a beginner-friendly AI on a compact board.
+        In the guided game you play an easy computer, and each step is explained as you reach it.
       </p>
       <div className="bg-emerald-900/30 border border-emerald-700/50 rounded-lg p-4 mt-4">
         <p className="text-sm text-emerald-200">
@@ -251,7 +257,7 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
     } else if (!isOpen && prev && openedAtRef.current != null) {
       const openedAt = openedAtRef.current;
       openedAtRef.current = null;
-      const msSinceOpen = Date.now() - openedAt;
+      const msSinceOpen = Math.max(0, Date.now() - openedAt);
       const boardType = ONBOARDING_BOARD_TYPE;
       const numPlayers = ONBOARDING_NUM_PLAYERS;
       const helpSessionId = helpSessionIdRef.current ?? newHelpSessionId();
@@ -283,7 +289,19 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
   // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isOpen) return;
+      if (!isOpen || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+
+      if (e.key === 'Enter') {
+        // Do not hijack Enter when focus is on an interactive control (button/link/input);
+        // otherwise pressing Enter on Skip/Back/Next double-fires or overrides the button.
+        const target = e.target;
+        if (
+          target instanceof HTMLElement &&
+          target.closest('button, a, input, select, textarea, [role="button"]')
+        ) {
+          return;
+        }
+      }
 
       if (e.key === 'ArrowRight' || e.key === 'Enter') {
         if (isLastStep) {
@@ -383,7 +401,7 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
             onClick={onStartTutorial}
             className="px-6 py-2.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-semibold transition-all duration-200 hover:scale-105 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 focus:ring-offset-slate-900"
           >
-            Start Playing
+            Start the guided game
           </button>
         ) : (
           <button

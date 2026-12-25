@@ -24,6 +24,7 @@ import type {
   CuratedScenarioBundle,
 } from './scenarioTypes';
 import { CUSTOM_SCENARIOS_STORAGE_KEY, MAX_CUSTOM_SCENARIOS } from './scenarioTypes';
+import { scenarioDisplayMetadata } from './scenarioMetadata';
 import type { BoardType } from '../../shared/types/game';
 
 /**
@@ -83,6 +84,31 @@ export function vectorToScenario(vector: ContractTestVector): LoadableScenario {
   };
 }
 
+// The picker waits for both remote catalogs before reading device saves.
+// Bound the full response even if the transport ignores cancellation.
+const CATALOG_TIMEOUT_MS = 8_000;
+
+async function readCatalog<T>(url: string): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Scenario download timed out.'));
+      controller.abort();
+    }, CATALOG_TIMEOUT_MS);
+  });
+  try {
+    const download = fetch(url, { signal: controller.signal }).then((response) => {
+      if (!response.ok) throw new Error(`Scenario download failed (${response.status}).`);
+      return response.json() as Promise<T>;
+    });
+    void download.catch(() => undefined);
+    return await Promise.race([download, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Load scenario bundles from vector files.
  * Fetches from /scenarios/vectors/ directory.
@@ -92,20 +118,45 @@ export function vectorToScenario(vector: ContractTestVector): LoadableScenario {
 export async function loadVectorScenarios(): Promise<LoadableScenario[]> {
   const scenarios: LoadableScenario[] = [];
 
-  for (const filename of VECTOR_FILES) {
-    try {
-      const response = await fetch(`/scenarios/vectors/${filename}`);
-      if (!response.ok) {
-        console.warn(`Vector file not found: ${filename}`);
+  // Start the fixed set together so delays do not add up. Settled results
+  // are in catalog order even if a later file arrives first.
+  const files = await Promise.allSettled(
+    VECTOR_FILES.map((filename) => readCatalog<VectorBundle>(`/scenarios/vectors/${filename}`))
+  );
+  for (const [index, file] of files.entries()) {
+    const filename = VECTOR_FILES[index];
+    if (file.status === 'rejected') {
+      console.warn(`Failed to load vector file: ${filename}`, file.reason);
+      continue;
+    }
+    const bundle = file.value;
+    if (!Array.isArray(bundle?.vectors)) {
+      console.warn(`Missing or invalid vector list in ${filename}`);
+      continue;
+    }
+
+    let skipped = 0;
+    for (const vector of bundle.vectors) {
+      // Check the fields used by conversion, search and rendering here.
+      // Position validation still happens when a scenario is selected.
+      const state = vector?.input?.state;
+      if (
+        typeof vector?.id !== 'string' ||
+        !vector.id.trim() ||
+        typeof state?.board?.type !== 'string' ||
+        !Array.isArray(state.players) ||
+        typeof vector.description !== 'string' ||
+        typeof vector.category !== 'string' ||
+        vector.category in Object.prototype ||
+        (vector.tags != null &&
+          (!Array.isArray(vector.tags) || !vector.tags.every((tag) => typeof tag === 'string')))
+      ) {
+        skipped++;
         continue;
       }
-
-      const bundle: VectorBundle = await response.json();
-      const vectorScenarios = bundle.vectors.map(vectorToScenario);
-      scenarios.push(...vectorScenarios);
-    } catch (err) {
-      console.warn(`Failed to load vector file: ${filename}`, err);
+      scenarios.push(vectorToScenario(vector));
     }
+    if (skipped) console.warn(`Skipped ${skipped} invalid vectors in ${filename}`);
   }
 
   return scenarios;
@@ -119,14 +170,32 @@ export async function loadVectorScenarios(): Promise<LoadableScenario[]> {
  */
 export async function loadCuratedScenarios(): Promise<LoadableScenario[]> {
   try {
-    const response = await fetch('/scenarios/curated.json');
-    if (!response.ok) {
-      console.warn('Curated scenarios file not found');
+    const bundle = await readCatalog<CuratedScenarioBundle>('/scenarios/curated.json');
+    if (!Array.isArray(bundle?.scenarios)) {
+      console.warn('Curated scenario list is missing or invalid');
       return [];
     }
 
-    const bundle: CuratedScenarioBundle = await response.json();
-    return bundle.scenarios;
+    const cards = bundle.scenarios.filter(hasScenarioCard);
+    const skipped = bundle.scenarios.length - cards.length;
+    if (skipped) console.warn(`Skipped ${skipped} invalid curated scenario cards`);
+
+    return cards.map(({ rulesSnippet, ...scenario }) => {
+      const display = scenarioDisplayMetadata(scenario);
+      // Shipped cards include extra text categories such as ai_battle.
+      // Keep those labels, but never read an inherited category as JSX.
+      const category = scenario.category;
+      return {
+        ...scenario,
+        ...display,
+        name: typeof scenario.name === 'string' ? scenario.name : scenario.id,
+        category:
+          typeof category === 'string' && !(category in Object.prototype)
+            ? category
+            : display.category,
+        ...(typeof rulesSnippet === 'string' ? { rulesSnippet } : {}),
+      };
+    });
   } catch (err) {
     console.warn('Failed to load curated scenarios', err);
     return [];
@@ -140,47 +209,95 @@ export async function loadCuratedScenarios(): Promise<LoadableScenario[]> {
  */
 export function loadCustomScenarios(): LoadableScenario[] {
   try {
-    const stored = localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY);
-    if (!stored) return [];
-
-    const parsed: unknown = JSON.parse(stored);
-    if (!Array.isArray(parsed)) {
-      console.warn('Ignoring custom scenarios in localStorage: stored value is not an array');
-      return [];
-    }
-    // Keep only entries callers can use: `id` for lookups/replace/delete, and
-    // `tags` because the picker's card render and search call array methods on it.
-    return parsed.filter(
-      (s): s is LoadableScenario =>
-        typeof s === 'object' && s !== null && typeof s.id === 'string' && Array.isArray(s.tags)
-    );
+    // Repair only the picker's copy. An unrelated save must not rewrite a
+    // position's original metadata or discard an entry we cannot display.
+    return readCustomScenarios('display')
+      .filter(hasScenarioCard)
+      .map((s) => ({
+        ...s,
+        name: typeof s.name === 'string' ? s.name : s.id,
+        ...scenarioDisplayMetadata(s),
+      }));
   } catch (err) {
     console.warn('Failed to load custom scenarios from localStorage', err);
     return [];
   }
 }
 
+function hasScenarioId(row: unknown): row is { id: string } {
+  return typeof row === 'object' && row !== null && 'id' in row && typeof row.id === 'string';
+}
+
+// Only screen fields needed for the card. The position itself is validated
+// separately when the player chooses it.
+function hasScenarioCard(row: unknown): row is LoadableScenario {
+  if (!hasScenarioId(row)) return false;
+  const card = row as Partial<LoadableScenario>;
+  return (
+    Array.isArray(card.tags) &&
+    typeof card.boardType === 'string' &&
+    typeof card.playerCount === 'number' &&
+    Number.isFinite(card.playerCount)
+  );
+}
+
+// A storage access error must always reach the caller. A fresh save can
+// recover a broken list, but a delete needs to know exactly what it removes.
+function readCustomScenarios(operation: 'display' | 'save' | 'delete'): unknown[] {
+  const stored = localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY);
+  if (stored === null) return [];
+
+  try {
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) throw new Error('Stored scenario list is not an array.');
+    return parsed;
+  } catch (err) {
+    if (operation === 'delete') throw err;
+    console.warn('Failed to parse custom scenarios from localStorage', err);
+    return [];
+  }
+}
+
+class ScenarioLimitError extends Error {}
+
+// A picker action names exactly one position. Count even unreadable cards
+// before dropping the old row so a shared ID cannot destroy both saves.
+function readWithoutScenario(id: string, operation: 'save' | 'delete'): unknown[] {
+  const existing = readCustomScenarios(operation);
+  const retained = existing.filter((row) => !hasScenarioId(row) || row.id !== id);
+  if (existing.length - retained.length > 1) {
+    throw new Error('More than one saved position has this scenario ID.');
+  }
+  // Only a new visible position needs a free slot. A replacement must
+  // preserve the rest of the list, even for older saves above today's cap.
+  if (
+    operation === 'save' &&
+    !existing.some((row) => hasScenarioCard(row) && row.id === id) &&
+    retained.filter(hasScenarioCard).length >= MAX_CUSTOM_SCENARIOS
+  ) {
+    throw new ScenarioLimitError(
+      `The limit is ${MAX_CUSTOM_SCENARIOS} saved positions. Nothing was removed. ` +
+        'In Debug mode, open Load Scenario → My Scenarios. Export any position you want to keep, then delete one and try again.'
+    );
+  }
+  return retained;
+}
+
 /**
  * Save a custom scenario to localStorage.
- * If a scenario with the same ID exists, it will be replaced.
- * Limits total stored scenarios to MAX_CUSTOM_SCENARIOS.
+ * Replaces a unique matching ID. Ambiguous updates leave storage untouched.
+ * Refuses new positions at the limit without evicting older saves.
  *
  * @param scenario - The scenario to save
  */
 export function saveCustomScenario(scenario: LoadableScenario): void {
   try {
-    const existing = loadCustomScenarios();
-
-    // Remove existing scenario with same ID, add new one at front
-    const updated = [scenario, ...existing.filter((s) => s.id !== scenario.id)];
-
-    // Limit to max scenarios
-    const trimmed = updated.slice(0, MAX_CUSTOM_SCENARIOS);
-
-    localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify(trimmed));
+    const retained = readWithoutScenario(scenario.id, 'save');
+    localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify([scenario, ...retained]));
   } catch (err) {
+    if (err instanceof ScenarioLimitError) throw err;
     console.error('Failed to save custom scenario to localStorage', err);
-    throw new Error('Failed to save scenario. LocalStorage may be full.');
+    throw new Error('Failed to save scenario. Check browser storage access and available space.');
   }
 }
 
@@ -188,14 +305,16 @@ export function saveCustomScenario(scenario: LoadableScenario): void {
  * Delete a custom scenario from localStorage.
  *
  * @param id - ID of the scenario to delete
+ * @returns True once the updated list has been written, including when the ID was absent.
  */
-export function deleteCustomScenario(id: string): void {
+export function deleteCustomScenario(id: string): boolean {
   try {
-    const existing = loadCustomScenarios();
-    const filtered = existing.filter((s) => s.id !== id);
+    const filtered = readWithoutScenario(id, 'delete');
     localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify(filtered));
+    return true;
   } catch (err) {
     console.error('Failed to delete custom scenario from localStorage', err);
+    return false;
   }
 }
 
@@ -240,9 +359,12 @@ export function filterScenarios(
     // Search query filter
     if (filters.searchQuery) {
       const query = filters.searchQuery.toLowerCase();
-      const matchesName = s.name.toLowerCase().includes(query);
-      const matchesDescription = s.description.toLowerCase().includes(query);
-      const matchesTags = s.tags.some((t) => t.toLowerCase().includes(query));
+      const matchesName = typeof s.name === 'string' && s.name.toLowerCase().includes(query);
+      const matchesDescription =
+        typeof s.description === 'string' && s.description.toLowerCase().includes(query);
+      const matchesTags =
+        Array.isArray(s.tags) &&
+        s.tags.some((t) => typeof t === 'string' && t.toLowerCase().includes(query));
       if (!matchesName && !matchesDescription && !matchesTags) {
         return false;
       }

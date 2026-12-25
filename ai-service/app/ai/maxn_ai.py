@@ -27,13 +27,18 @@ from __future__ import annotations
 
 
 import logging
+import math
 import os
 import time
+from collections.abc import Iterable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..errors import NetworkRequiredError
 from ..models import AIConfig, BoardType, GameState, Move
 from ..core.zobrist import ZobristHash
 from ..rules.mutable_state import MutableGameState
+from ..rules.recorded_departure import departed_seats
 from .search_state import RulesSearchState
 from .bounded_transposition_table import BoundedTranspositionTable
 from .heuristic_ai import HeuristicAI
@@ -47,6 +52,105 @@ logger = logging.getLogger(__name__)
 # Most consecutive single-move positions searched without spending depth;
 # chains of forced moves can cycle and recursed until RecursionError.
 MAX_FORCED_EXTENSIONS = 8
+# Most consecutive same-player moves searched without spending depth when
+# turn_based_depth=True; prevents RecursionError on cyclic multi-move chains.
+MAX_SAME_PLAYER_EXTENSIONS = 16
+
+
+def _is_non_scalar_sequence(val: Any) -> bool:
+    """Return True if val is a 1D+ sequence/tensor (not a 0-d tensor or scalar)."""
+    if isinstance(val, (int, float, bool, str, bytes)):
+        return False
+    ndim = getattr(val, "ndim", None)
+    if ndim is not None:
+        return int(ndim) > 0
+    return hasattr(val, "__iter__") and hasattr(val, "__len__")
+
+
+def _load_trained_network(
+    player_number: int, config: AIConfig, board_type: BoardType | None, num_players: int
+) -> tuple[Any, Any]:
+    """Load the network a player asked for: (MultiPlayerNNUE, None) or (None, NeuralNetAI).
+
+    ``config.nn_model_id`` names it: an NNUE file or id has "nnue" in its name,
+    everything else is a full network. Without a name, 3 and 4 players get the
+    board's trained NNUE and 2 players the board's full network.
+    """
+    wanted = str(getattr(config, "nn_model_id", None) or "").strip()
+    is_nnue = "nnue" in os.path.basename(wanted).lower() if wanted else num_players >= 3
+    label = wanted or ("the trained NNUE" if is_nnue else "the default network")
+    try:
+        if board_type is None:
+            raise ValueError("the board is unknown")
+        if is_nnue:
+            return _load_trained_nnue(wanted, board_type, num_players), None
+
+        from .neural_net import NeuralNetAI
+
+        config = config.model_copy(update={"allow_fresh_weights": False})
+        return None, NeuralNetAI(player_number, config, board_type=board_type, num_players=num_players)
+    except Exception as e:
+        board = board_type.value if board_type is not None else "unknown board"
+        raise NetworkRequiredError(
+            f"MaxN/BRS asked for a network ({label}, {board}, {num_players} players) "
+            f"and cannot play without it: {e}. Name a trained network with nn_model_id, "
+            "or set use_neural_net=False for the hand-written evaluation."
+        ) from e
+
+
+def _load_trained_nnue(wanted: str, board_type: BoardType, num_players: int) -> Any:
+    from .nnue import MultiPlayerNNUE, get_nnue_model_path
+    from .serving_checkpoint import checkpoint_digest, checkpoint_permitted
+
+    if num_players < 3:
+        raise ValueError("the NNUE for MaxN and BRS is for 3 or 4 players")
+    path = Path(wanted) if wanted else get_nnue_model_path(board_type, num_players)
+    if wanted and not path.exists() and path.name == wanted:
+        path = get_nnue_model_path(board_type, num_players, wanted)
+    digest = checkpoint_digest(path)
+    if digest is None:
+        raise FileNotFoundError(f"no such file, or an empty one: {path}")
+    if not checkpoint_permitted(path, digest):
+        raise ValueError(f"{path} is blocked or does not match its checksum")
+    model = MultiPlayerNNUE.from_checkpoint(str(path), board_type=board_type, num_players=num_players)
+    if model.num_players != num_players:
+        raise ValueError(f"{path} is for {model.num_players} players")
+    logger.info("Loaded trained MultiPlayerNNUE from %s", path)
+    return model
+
+
+class _SeatValues:
+    """Ask a network for the value of each seat separately."""
+
+    _neural_net: Any
+    _multi_player_nnue: Any
+
+    def _nnue_seat_values(self, state: GameState, seats: Iterable[int]) -> dict[int, float] | None:
+        """One pass of the 3 or 4 player NNUE per seat, all in one batch.
+
+        Its outputs are not "seat 1, seat 2, ...": training gave them all the same
+        target, so each says how good the position is for the seat it was encoded
+        for. Minimax averages them as well (nnue._collapse_multiplayer_output).
+        A player who left the game has lost (R185). One without rings has not: they
+        can still win, for example by territory.
+        """
+        scores = dict.fromkeys(seats, -100000.0)
+        gone = departed_seats(state)
+        playing = [seat for seat in scores if seat not in gone]
+        if playing:
+            values = self._multi_player_nnue.evaluate_batch([state] * len(playing), playing)
+            scores.update(zip(playing, (values.mean(dim=1) * 100.0).tolist(), strict=True))
+        return scores if all(math.isfinite(v) for v in scores.values()) else None
+
+    def _has_seat_values(self) -> bool:
+        return getattr(self._neural_net, "per_player_value_heads_trained", False) is True
+
+    def _seat_values(self, state: GameState, seats: Any) -> dict[int, float] | None:
+        scores = {}
+        for seat in seats:
+            values, _ = self._neural_net.evaluate_batch([state], value_head=seat - 1)
+            scores[seat] = float(values[0]) * 100.0
+        return scores if all(math.isfinite(v) for v in scores.values()) else None
 
 
 def _env_int(name: str, default: int) -> int:
@@ -64,7 +168,7 @@ _GPU_MAXN_SHADOW_VALIDATE = os.environ.get("RINGRIFT_GPU_MAXN_SHADOW_VALIDATE", 
 )
 
 
-class MaxNAI(HeuristicAI):
+class MaxNAI(_SeatValues, HeuristicAI):
     """AI using Max-N search for multiplayer games.
 
     Max-N assumes each player maximizes their own score independently,
@@ -84,9 +188,14 @@ class MaxNAI(HeuristicAI):
     Neural Network Evaluation (optional, Dec 2025):
         - Set use_neural_net=True in AIConfig to enable
         - Uses per-player value heads from full NN or NNUE
-        - Falls back to heuristic if NN unavailable
+        - Stops with NetworkRequiredError if the network is unavailable; only the
+          live service plays on without it (require_trained_network = False)
         - Control: RINGRIFT_MAXN_USE_NEURAL_NET=1 to force enable
     """
+
+    # A player that asks for a network gets trained weights or stops. The live
+    # service alone switches this off (app.main._create_ai_for_request).
+    require_trained_network: bool = True
 
     def __init__(self, player_number: int, config: AIConfig) -> None:
         super().__init__(player_number, config)
@@ -239,6 +348,7 @@ class MaxNAI(HeuristicAI):
         # Map board type to size
         board_size_map = {
             BoardType.SQUARE8: 8,
+            BoardType.HEX8: 9,
             BoardType.SQUARE19: 19,
             BoardType.HEXAGONAL: 25,
         }
@@ -383,12 +493,13 @@ class MaxNAI(HeuristicAI):
         scores = {}
         original_player = self.player_number
 
-        for p in range(1, (self._num_players or 2) + 1):
-            self.player_number = p
-            scores[p] = self.evaluate_position(immutable)
-
-        # Restore original player
-        self.player_number = original_player
+        try:
+            for p in range(1, (self._num_players or 2) + 1):
+                self.player_number = p
+                scores[p] = self.evaluate_position(immutable)
+        finally:
+            # Always restore original player even if evaluation raises
+            self.player_number = original_player
         return scores
 
     def _ensure_nn_initialized(self) -> bool:
@@ -406,6 +517,16 @@ class MaxNAI(HeuristicAI):
             return False
 
         num_players = self._num_players or 2
+        if self.require_trained_network:
+            try:
+                self._multi_player_nnue, self._neural_net = _load_trained_network(
+                    self.player_number, self.config, self._board_type, num_players
+                )
+            except NetworkRequiredError:
+                self._nn_initialized = False  # the next move must stop as well
+                raise
+            return True
+
         load_trained_nnue = os.environ.get("RINGRIFT_MAXN_LOAD_TRAINED_NNUE") == "1"
 
         # For multiplayer (3+), prefer MultiPlayerNNUE for true per-player scores
@@ -486,7 +607,7 @@ class MaxNAI(HeuristicAI):
         Returns None if NN not available (caller should fall back to heuristic).
 
         Evaluation priority:
-            1. MultiPlayerNNUE - true per-player values (best for MaxN/BRS)
+            1. MultiPlayerNNUE - asked once per seat
             2. Full NN - per-player value head
             3. NNUE - single value converted to per-player perspective
         """
@@ -496,27 +617,36 @@ class MaxNAI(HeuristicAI):
         immutable = state.to_immutable()
         num_players = self._num_players or 2
 
-        # MultiPlayerNNUE: Direct per-player scores (best quality)
         if self._multi_player_nnue is not None:
             try:
+                if self.require_trained_network:
+                    return self._nnue_seat_values(immutable, range(1, num_players + 1))
+                # Live service only: hands out one pass for the player to move
                 from .nnue import extract_features_from_gamestate
                 features = extract_features_from_gamestate(immutable, state.current_player)
                 per_player_values = self._multi_player_nnue.forward_single(features)
                 scores = {}
                 for p in range(1, num_players + 1):
                     if p - 1 < len(per_player_values):
+                        v = float(per_player_values[p - 1])
+                        if not math.isfinite(v):
+                            return None
                         # Scale from [-1, 1] to heuristic range [-100, 100]
-                        scores[p] = float(per_player_values[p - 1]) * 100.0
+                        scores[p] = v * 100.0
                     else:
                         scores[p] = 0.0
                 return scores
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
+                if self.require_trained_network:
+                    raise NetworkRequiredError(f"MaxNAI: the network failed on a position: {e}") from e
                 logger.debug(f"MaxNAI: MultiPlayerNNUE evaluation failed: {e}")
                 # Fall through to other NN types
 
         if self._neural_net is not None:
             # Full NN: Get per-player value estimates
             try:
+                if self.require_trained_network and self._has_seat_values():
+                    return self._seat_values(immutable, range(1, num_players + 1))
                 # Use vector value head for multiplayer
                 values, _ = self._neural_net.evaluate_batch(
                     [immutable],
@@ -524,27 +654,35 @@ class MaxNAI(HeuristicAI):
                 )
                 if values is not None and len(values) > 0:
                     val = values[0]
-                    # If val is a vector (multiplayer), extract per-player
-                    if hasattr(val, '__iter__') and not isinstance(val, (int, float)):
+                    # If val is a 1D+ vector (multiplayer), extract per-player
+                    if _is_non_scalar_sequence(val):
                         scores = {}
                         for p in range(1, num_players + 1):
                             if p - 1 < len(val):
-                                scores[p] = float(val[p - 1]) * 100.0  # Scale to heuristic range
+                                v = float(val[p - 1])
+                                if not math.isfinite(v):
+                                    return None
+                                scores[p] = v * 100.0  # Scale to heuristic range
                             else:
                                 scores[p] = 0.0
                         return scores
                     else:
-                        # Scalar value - convert to per-player
-                        v = float(val)
+                        # Scalar value (including 0-d tensor) - convert to per-player
+                        v = float(val.item() if hasattr(val, "item") else val)
+                        if not math.isfinite(v):
+                            return None
                         scores = {}
                         current_player = state.current_player
+                        denom = max(1, num_players - 1)
                         for p in range(1, num_players + 1):
                             if p == current_player:
                                 scores[p] = v * 100.0
                             else:
-                                scores[p] = -v * 100.0 / (num_players - 1)
+                                scores[p] = -v * 100.0 / denom
                         return scores
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
+                if self.require_trained_network:
+                    raise NetworkRequiredError(f"MaxNAI: the network failed on a position: {e}") from e
                 logger.debug(f"MaxNAI: NN evaluation failed: {e}")
                 return None
 
@@ -553,14 +691,19 @@ class MaxNAI(HeuristicAI):
             try:
                 # NNUE evaluates from current player's perspective
                 val = self._nnue_evaluator.evaluate(immutable)
-                v = float(val) if val is not None else 0.0
+                if val is None:
+                    return None
+                v = float(val.item() if hasattr(val, "item") else val)
+                if not math.isfinite(v):
+                    return None
                 scores = {}
                 current_player = state.current_player
+                denom = max(1, num_players - 1)
                 for p in range(1, num_players + 1):
                     if p == current_player:
                         scores[p] = v * 100.0
                     else:
-                        scores[p] = -v * 100.0 / (num_players - 1)
+                        scores[p] = -v * 100.0 / denom
                 return scores
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.debug(f"MaxNAI: NNUE evaluation failed: {e}")
@@ -587,6 +730,10 @@ class MaxNAI(HeuristicAI):
         if self._num_players is None:
             self._num_players = len(game_state.players)
 
+        # Before the clock starts, and before any move is chosen.
+        if self.use_neural_net and self.require_trained_network:
+            self._ensure_nn_initialized()
+
         # Initialize GPU on first use (after board config detected)
         if self._gpu_enabled and self._gpu_available is None:
             self._ensure_gpu_initialized()
@@ -607,7 +754,6 @@ class MaxNAI(HeuristicAI):
         mutable_state = RulesSearchState.from_immutable(game_state, self.rules_engine)
 
         best_move = valid_moves[0]
-        float('-inf')
 
         completed_only = self.completed_depth_only
         if completed_only:
@@ -635,7 +781,11 @@ class MaxNAI(HeuristicAI):
             root_order = list(range(len(valid_moves)))
             if completed_only and prev_scores is not None:
                 # Stable sort: best previous score first, ties keep original order.
-                root_order.sort(key=lambda i: -prev_scores.get(i, float('-inf')))
+                def _sort_key(i: int) -> float:
+                    sc = prev_scores.get(i, float('-inf'))
+                    return -sc if math.isfinite(sc) else float('inf')
+
+                root_order.sort(key=_sort_key)
                 if depth >= 3:
                     root_order = root_order[: max(1, self.ply_root_r)]
                 elif depth == 2 and self.ply_root_r2 > 0:
@@ -652,11 +802,13 @@ class MaxNAI(HeuristicAI):
                 move = valid_moves[idx]
 
                 undo = mutable_state.make_move(move)
-                score_vector = self._maxn_search(mutable_state, depth - 1)
-                mutable_state.unmake_move(undo)
+                try:
+                    score_vector = self._maxn_search(mutable_state, depth - 1)
+                finally:
+                    mutable_state.unmake_move(undo)
 
                 # Extract our score from the vector
-                my_score = score_vector[self.player_number]
+                my_score = score_vector.get(self.player_number, 0.0)
                 searched += 1
                 depth_scores[idx] = my_score
                 if self._root_trace is not None:
@@ -664,7 +816,7 @@ class MaxNAI(HeuristicAI):
                         (depth, idx, my_score, self.nodes_visited, self._time_aborted)
                     )
 
-                if my_score > current_best_score:
+                if math.isfinite(my_score) and my_score > current_best_score:
                     current_best_score = my_score
                     current_best_move = move
                     if completed_only:
@@ -747,7 +899,7 @@ class MaxNAI(HeuristicAI):
             return self._evaluate_all_players(state)
 
         # Terminal conditions
-        if state.is_game_over() or depth == 0:
+        if state.is_game_over() or depth <= 0:
             return self._evaluate_all_players(state)
 
         # Transposition table lookup
@@ -777,13 +929,17 @@ class MaxNAI(HeuristicAI):
                 result = self._maxn_search(state, depth)  # Don't decrement depth
             finally:
                 self._forced_ext_chain -= 1
-            state.unmake_move(undo)
+                state.unmake_move(undo)
             return result
 
         # Apply max branching factor limit (Dec 2025)
         # On large boards with chain captures, there can be 100,000+ moves.
         # Use heuristic ordering to sample the most promising moves.
-        if self.max_branching_factor is not None and len(valid_moves) > self.max_branching_factor:
+        if (
+            self.max_branching_factor is not None
+            and self.max_branching_factor > 0
+            and len(valid_moves) > self.max_branching_factor
+        ):
             valid_moves = self._order_moves_for_branching(valid_moves, self.max_branching_factor)
 
         # Current player picks move that maximizes their own score
@@ -799,28 +955,41 @@ class MaxNAI(HeuristicAI):
             undo = state.make_move(move)
             player_after = state.current_player
 
-            # Turn-based depth (Dec 2025): Only decrement when player changes
-            if self.turn_based_depth:
-                next_depth = depth if player_after == player_before else depth - 1
+            # Turn-based depth (Dec 2025): Only decrement when player changes,
+            # with a bounded cap so cyclic same-player multi-move chains cannot RecursionError.
+            same_player_extended = False
+            if (
+                self.turn_based_depth
+                and player_after == player_before
+                and getattr(self, "_same_player_ext_chain", 0) < MAX_SAME_PLAYER_EXTENSIONS
+            ):
+                next_depth = depth
+                same_player_extended = True
+                self._same_player_ext_chain = getattr(self, "_same_player_ext_chain", 0) + 1
             else:
                 next_depth = depth - 1
 
-            child_scores = self._maxn_search(state, next_depth)
-            state.unmake_move(undo)
+            try:
+                child_scores = self._maxn_search(state, next_depth)
+            finally:
+                if same_player_extended:
+                    self._same_player_ext_chain -= 1
+                state.unmake_move(undo)
 
             my_score = child_scores.get(current_player, 0.0)
-            if my_score > best_my_score:
+            if math.isfinite(my_score) and my_score > best_my_score:
                 best_my_score = my_score
                 best_scores = child_scores
 
         if best_scores is None:
             best_scores = self._evaluate_all_players(state)
 
-        # Cache result
-        self.transposition_table.put(state_hash, {
-            'scores': best_scores,
-            'depth': depth
-        })
+        # Cache result only if search completed without time abort
+        if not self._time_aborted:
+            self.transposition_table.put(state_hash, {
+                'scores': best_scores,
+                'depth': depth
+            })
 
         return best_scores
 
@@ -860,7 +1029,7 @@ class MaxNAI(HeuristicAI):
             self._time_aborted = True
             return self._ply_eval(state)
 
-        if state.is_game_over() or depth == 0:
+        if state.is_game_over() or depth <= 0:
             return self._ply_eval(state)
 
         state_hash = tt_key(state, state.zobrist_hash)
@@ -896,11 +1065,15 @@ class MaxNAI(HeuristicAI):
                 result = self._maxn_search_ply(state, depth)
             finally:
                 self._forced_ext_chain -= 1
-            state.unmake_move(undo)
+                state.unmake_move(undo)
             self._ply_line = ((forced_mover, True),) + self._ply_line
             return result
 
-        if self.max_branching_factor is not None and len(valid_moves) > self.max_branching_factor:
+        if (
+            self.max_branching_factor is not None
+            and self.max_branching_factor > 0
+            and len(valid_moves) > self.max_branching_factor
+        ):
             valid_moves = self._order_moves_for_branching(valid_moves, self.max_branching_factor)
 
         k = self.ply_interior_k
@@ -911,9 +1084,11 @@ class MaxNAI(HeuristicAI):
                     self._time_aborted = True
                     break
                 u = state.make_move(mv)
-                sc = self._ply_static_eval(state).get(current_player, 0.0)
-                state.unmake_move(u)
-                ranked.append((-sc, i))
+                try:
+                    sc = self._ply_static_eval(state).get(current_player, 0.0)
+                finally:
+                    state.unmake_move(u)
+                ranked.append((-sc if math.isfinite(sc) else float('inf'), i))
             if self._time_aborted:
                 self._ply_line = ()
                 return self._ply_eval(state)
@@ -929,10 +1104,12 @@ class MaxNAI(HeuristicAI):
                 self._time_aborted = True
                 break
             undo = state.make_move(move)
-            child_scores = self._maxn_search_ply(state, depth - 1)
-            state.unmake_move(undo)
+            try:
+                child_scores = self._maxn_search_ply(state, depth - 1)
+            finally:
+                state.unmake_move(undo)
             my_score = child_scores.get(current_player, 0.0)
-            if my_score > best_my_score:
+            if math.isfinite(my_score) and my_score > best_my_score:
                 best_my_score = my_score
                 best_scores = child_scores
                 best_move = move
@@ -1044,6 +1221,10 @@ class MaxNAI(HeuristicAI):
             nn_result = self._evaluate_all_players_nn(state)
             if nn_result is not None:
                 return nn_result
+            if self.require_trained_network:
+                raise NetworkRequiredError(
+                    f"{type(self).__name__}: the network gave no usable value for a position"
+                )
             # Fall through to heuristic if NN unavailable
 
         # GPU path: buffer for batch evaluation
@@ -1067,7 +1248,7 @@ class MaxNAI(HeuristicAI):
         return self._evaluate_all_players_cpu(state)
 
 
-class BRSAI(HeuristicAI):
+class BRSAI(_SeatValues, HeuristicAI):
     """AI using Best-Reply Search (BRS) for multiplayer games.
 
     BRS is a simplified multi-player search where each player
@@ -1079,9 +1260,14 @@ class BRSAI(HeuristicAI):
     Neural Network Evaluation (optional, Dec 2025):
         - Set use_neural_net=True in AIConfig to enable
         - Uses Full NN or NNUE for position evaluation
-        - Falls back to heuristic if NN unavailable
+        - Stops with NetworkRequiredError if the network is unavailable; only the
+          live service plays on without it (require_trained_network = False)
         - Control: RINGRIFT_BRS_USE_NEURAL_NET=1 to force enable
     """
+
+    # A player that asks for a network gets trained weights or stops. The live
+    # service alone switches this off (app.main._create_ai_for_request).
+    require_trained_network: bool = True
 
     def __init__(self, player_number: int, config: AIConfig) -> None:
         super().__init__(player_number, config)
@@ -1138,6 +1324,16 @@ class BRSAI(HeuristicAI):
             return False
 
         num_players = self._num_players or 2
+        if self.require_trained_network:
+            try:
+                self._multi_player_nnue, self._neural_net = _load_trained_network(
+                    self.player_number, self.config, self._board_type, num_players
+                )
+            except NetworkRequiredError:
+                self._nn_initialized = False  # the next move must stop as well
+                raise
+            return True
+
         load_trained_nnue = os.environ.get("RINGRIFT_MAXN_LOAD_TRAINED_NNUE") == "1"
 
         # For multiplayer (3+), prefer MultiPlayerNNUE for true per-player scores
@@ -1216,7 +1412,7 @@ class BRSAI(HeuristicAI):
         """Evaluate position using neural network. Returns None if unavailable.
 
         Evaluation priority:
-            1. MultiPlayerNNUE - true per-player values (best for BRS)
+            1. MultiPlayerNNUE - asked for this seat
             2. Full NN - per-player value head
             3. NNUE - single value (current player perspective)
         """
@@ -1225,37 +1421,69 @@ class BRSAI(HeuristicAI):
 
         immutable = state.to_immutable()
 
-        # MultiPlayerNNUE: Direct per-player scores (best quality)
         if self._multi_player_nnue is not None:
             try:
+                if self.require_trained_network:
+                    scores = self._nnue_seat_values(immutable, [self.player_number])
+                    return None if scores is None else scores[self.player_number]
+                # Live service only: hands out one pass for the player to move
                 from .nnue import extract_features_from_gamestate
                 features = extract_features_from_gamestate(immutable, state.current_player)
                 # Use evaluate_for_player to get this player's score directly
-                score = self._multi_player_nnue.evaluate_for_player(features, self.player_number)
+                score = float(self._multi_player_nnue.evaluate_for_player(features, self.player_number))
+                if not math.isfinite(score):
+                    return None
                 # Scale from [-1, 1] to heuristic range [-100, 100]
                 return score * 100.0
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
+                if self.require_trained_network:
+                    raise NetworkRequiredError(f"BRSAI: the network failed on a position: {e}") from e
                 logger.debug(f"BRSAI: MultiPlayerNNUE evaluation failed: {e}")
                 # Fall through to other NN types
 
         if self._neural_net is not None:
             try:
+                if self.require_trained_network and self._has_seat_values():
+                    return self._seat_values(immutable, [self.player_number])[self.player_number]
                 values, _ = self._neural_net.evaluate_batch([immutable])
                 if values is not None and len(values) > 0:
                     val = values[0]
-                    # For multiplayer, extract this player's value
-                    if hasattr(val, '__iter__') and not isinstance(val, (int, float)):
-                        if self.player_number - 1 < len(val):
-                            return float(val[self.player_number - 1]) * 100.0
-                    return float(val) * 100.0
+                    # For multiplayer 1D+ vectors, extract this player's value
+                    if _is_non_scalar_sequence(val):
+                        idx = self.player_number - 1
+                        if 0 <= idx < len(val):
+                            v = float(val[idx])
+                            if not math.isfinite(v):
+                                return None
+                            return v * 100.0
+                        return None
+                    # Scalar value (including 0-d tensor) is from state.current_player's perspective
+                    v = float(val.item() if hasattr(val, "item") else val)
+                    if not math.isfinite(v):
+                        return None
+                    if state.current_player == self.player_number:
+                        return v * 100.0
+                    num_players = self._num_players or 2
+                    return -v * 100.0 / max(1, num_players - 1)
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
+                if self.require_trained_network:
+                    raise NetworkRequiredError(f"BRSAI: the network failed on a position: {e}") from e
                 logger.debug(f"BRSAI: NN evaluation failed: {e}")
                 return None
 
         if self._nnue_evaluator is not None:
             try:
                 val = self._nnue_evaluator.evaluate(immutable)
-                return float(val) * 100.0 if val is not None else None
+                if val is None:
+                    return None
+                # NNUE evaluates from state.current_player's perspective
+                v = float(val.item() if hasattr(val, "item") else val)
+                if not math.isfinite(v):
+                    return None
+                if state.current_player == self.player_number:
+                    return v * 100.0
+                num_players = self._num_players or 2
+                return -v * 100.0 / max(1, num_players - 1)
             except (RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.debug(f"BRSAI: NNUE evaluation failed: {e}")
                 return None
@@ -1278,8 +1506,14 @@ class BRSAI(HeuristicAI):
         # Detect number of players and board type
         if self._num_players is None:
             self._num_players = len(game_state.players)
-        if self._board_type is None and hasattr(game_state.board, 'board_type'):
-            self._board_type = game_state.board.board_type
+        if self._board_type is None:
+            self._board_type = getattr(game_state, 'board_type', None) or getattr(
+                game_state.board, 'type', None
+            )
+
+        # Before the clock starts, and before any move is chosen.
+        if self.use_neural_net and self.require_trained_network:
+            self._ensure_nn_initialized()
 
         # Initialize search parameters
         self.start_time = time.time()
@@ -1301,13 +1535,13 @@ class BRSAI(HeuristicAI):
 
             # Apply my move
             undo = mutable_state.make_move(move)
+            try:
+                # Simulate future rounds with greedy best replies
+                final_score = self._simulate_brs_rounds(mutable_state, rounds - 1)
+            finally:
+                mutable_state.unmake_move(undo)
 
-            # Simulate future rounds with greedy best replies
-            final_score = self._simulate_brs_rounds(mutable_state, rounds - 1)
-
-            mutable_state.unmake_move(undo)
-
-            if final_score > best_score:
+            if math.isfinite(final_score) and final_score > best_score:
                 best_score = final_score
                 best_move = move
 
@@ -1334,7 +1568,7 @@ class BRSAI(HeuristicAI):
         """
         self.nodes_visited += 1
 
-        if remaining_rounds == 0 or state.is_game_over():
+        if remaining_rounds <= 0 or state.is_game_over():
             return self._evaluate_for_me(state)
 
         # Each player plays their best reply in turn order
@@ -1362,14 +1596,18 @@ class BRSAI(HeuristicAI):
                 result = self._simulate_brs_rounds(state, next_rounds)
             finally:
                 self._forced_ext_chain -= 1
-            state.unmake_move(undo)
+                state.unmake_move(undo)
             return result
 
         # Apply max branching factor limit (Dec 2025)
         # On large boards with chain captures, there can be 100,000+ moves.
         # We sample the most promising moves based on quick heuristic ordering.
         moves_to_evaluate = valid_moves
-        if self.max_branching_factor is not None and len(valid_moves) > self.max_branching_factor:
+        if (
+            self.max_branching_factor is not None
+            and self.max_branching_factor > 0
+            and len(valid_moves) > self.max_branching_factor
+        ):
             # Order moves by quick heuristic (captures first, then by type)
             moves_to_evaluate = self._order_moves_for_sampling(
                 valid_moves, state, self.max_branching_factor
@@ -1385,28 +1623,41 @@ class BRSAI(HeuristicAI):
 
             undo = state.make_move(move)
 
-            # Evaluate from current player's perspective
+            # Evaluate from current player's perspective (always restore state & player_number)
             temp_player = self.player_number
-            self.player_number = current_player
-            score = self._evaluate_for_me(state)
-            self.player_number = temp_player
+            try:
+                self.player_number = current_player
+                score = self._evaluate_for_me(state)
+            finally:
+                self.player_number = temp_player
+                state.unmake_move(undo)
 
-            state.unmake_move(undo)
-
-            if score > best_score:
+            if math.isfinite(score) and score > best_score:
                 best_score = score
                 best_move = move
 
         if best_move is None:
             return self._evaluate_for_me(state)
 
-        # Apply best reply and continue
+        # Apply best reply and continue (cap same-player extensions against RecursionError)
         undo = state.make_move(best_move)
         player_after = state.current_player
-        # Turn-based round counting: only decrement when player changes
-        next_rounds = remaining_rounds if player_after == current_player else remaining_rounds - 1
-        result = self._simulate_brs_rounds(state, next_rounds)
-        state.unmake_move(undo)
+        same_player_extended = False
+        if (
+            player_after == current_player
+            and getattr(self, "_same_player_ext_chain", 0) < MAX_SAME_PLAYER_EXTENSIONS
+        ):
+            next_rounds = remaining_rounds
+            same_player_extended = True
+            self._same_player_ext_chain = getattr(self, "_same_player_ext_chain", 0) + 1
+        else:
+            next_rounds = remaining_rounds - 1
+        try:
+            result = self._simulate_brs_rounds(state, next_rounds)
+        finally:
+            if same_player_extended:
+                self._same_player_ext_chain -= 1
+            state.unmake_move(undo)
 
         return result
 
@@ -1474,6 +1725,10 @@ class BRSAI(HeuristicAI):
             nn_result = self._evaluate_for_me_nn(state)
             if nn_result is not None:
                 return nn_result
+            if self.require_trained_network:
+                raise NetworkRequiredError(
+                    f"{type(self).__name__}: the network gave no usable value for a position"
+                )
             # Fall through to heuristic if NN unavailable
 
         immutable = state.to_immutable()

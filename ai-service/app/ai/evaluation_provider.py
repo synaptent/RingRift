@@ -404,12 +404,10 @@ class HeuristicEvaluator:
 
         board_config = BOARD_CONFIGS.get(game_state.board.type)
         total_spaces = board_config.total_spaces if board_config else 64
-        num_players = len(game_state.players)
-        territory_minimum = getattr(
-            game_state,
-            "territory_victory_minimum",
-            (total_spaces // num_players) + 1,
-        )
+        num_players = max(1, len(game_state.players))
+        territory_minimum = getattr(game_state, "territory_victory_minimum", None)
+        if territory_minimum is None:
+            territory_minimum = (total_spaces // num_players) + 1
 
         # Calculate opponent territory sum
         player_number = getattr(player, "player_number", None)
@@ -671,7 +669,7 @@ class HeuristicEvaluator:
         score = 0.0
         board = game_state.board
         markers = board.markers
-        num_directions = 8 if board.type != BoardType.HEXAGONAL else 6
+        num_directions = 6 if board.type in (BoardType.HEXAGONAL, BoardType.HEX8) else 8
 
         my_markers = [m for m in markers.values() if m.player == self.player_number]
 
@@ -748,6 +746,9 @@ class HeuristicEvaluator:
         # Sample pairs to estimate clustering
         markers_to_check = my_markers[:10] if len(my_markers) > 10 else my_markers
 
+        from ..models import BoardType
+
+        is_hex = game_state.board.type in (BoardType.HEXAGONAL, BoardType.HEX8)
         total_dist = 0.0
         count = 0
 
@@ -756,7 +757,11 @@ class HeuristicEvaluator:
                 dist = abs(m1.position.x - m2.position.x) + abs(
                     m1.position.y - m2.position.y
                 )
-                if m1.position.z is not None and m2.position.z is not None:
+                if is_hex:
+                    z1 = m1.position.z if m1.position.z is not None else -m1.position.x - m1.position.y
+                    z2 = m2.position.z if m2.position.z is not None else -m2.position.x - m2.position.y
+                    dist += abs(z1 - z2)
+                elif m1.position.z is not None and m2.position.z is not None:
                     dist += abs(m1.position.z - m2.position.z)
                 total_dist += dist
                 count += 1
@@ -779,7 +784,7 @@ class HeuristicEvaluator:
         markers = board.markers
         collapsed = board.collapsed_spaces
         stacks = board.stacks
-        num_directions = 8 if board.type != BoardType.HEXAGONAL else 6
+        num_directions = 6 if board.type in (BoardType.HEXAGONAL, BoardType.HEX8) else 8
 
         my_markers = [m for m in markers.values() if m.player == self.player_number]
 
@@ -824,13 +829,21 @@ class HeuristicEvaluator:
         if not my_markers or not opponent_stacks:
             return 0.0
 
+        from ..models import BoardType
+
+        is_hex = board.type in (BoardType.HEXAGONAL, BoardType.HEX8)
+
         for marker in my_markers:
             min_dist = float("inf")
             for stack in opponent_stacks:
                 dist = abs(marker.position.x - stack.position.x) + abs(
                     marker.position.y - stack.position.y
                 )
-                if marker.position.z is not None and stack.position.z is not None:
+                if is_hex:
+                    z1 = marker.position.z if marker.position.z is not None else -marker.position.x - marker.position.y
+                    z2 = stack.position.z if stack.position.z is not None else -stack.position.x - stack.position.y
+                    dist += abs(z1 - z2)
+                elif marker.position.z is not None and stack.position.z is not None:
                     dist += abs(marker.position.z - stack.position.z)
                 min_dist = min(min_dist, dist)
 
@@ -959,8 +972,12 @@ class HeuristicEvaluator:
 
         is_hex = board.type in (BoardType.HEXAGONAL, BoardType.HEX8)
         if is_hex:
-            board_size = int(getattr(board, "size", 13) or 13)
-            limit = board_size - 1
+            if board.type == BoardType.HEX8:
+                board_size = int(getattr(board, "size", 9) or 9)
+                limit = (board_size - 1) // 2 if board_size >= 9 else max(0, board_size - 1)
+            else:
+                board_size = int(getattr(board, "size", 25) or 25)
+                limit = (board_size - 1) // 2 if board_size >= 25 else max(0, board_size - 1)
         else:
             limit = int(getattr(board, "size", 8) or 8)
 

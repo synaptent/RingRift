@@ -10,7 +10,9 @@ import pytest
 import torch
 
 from app.ai.gpu_game_types import MoveType
-from app.ai.gpu_selection import select_moves_heuristic, select_moves_vectorized
+from app.ai.gpu_move_generation import generate_capture_moves_batch
+from app.ai.gpu_parallel_games import BatchGameState
+from app.ai.gpu_selection import captured_stack_heights, select_moves_heuristic, select_moves_vectorized
 
 
 def _assert_selected_indices_in_range(
@@ -441,23 +443,22 @@ class TestSelectMovesHeuristic:
         batch_size = 1
         center = board_size // 2
 
-        # Create two capture moves: one to tall stack, one to short stack
-        positions = [
-            (0, center, center),      # Tall stack location
-            (0, center + 1, center),  # Short stack location
-        ]
-
-        # Create moves as captures
+        # Two captures from the center, over a stack two cells away in each direction.
+        # Both land three cells away, equally far from the center.
         moves = MockBatchMoves.create_with_positions(
-            batch_size, positions, device, move_type=MoveType.CAPTURE
+            batch_size,
+            [(0, center - 3, center), (0, center, center - 3)],
+            device,
+            move_type=MoveType.CAPTURE,
         )
+        moves.from_y[:] = center
+        moves.from_x[:] = center
 
-        # Set up state with stacks at destinations
         state = MockBatchGameState.create(batch_size, board_size, device)
-        state.stack_owner[0, center, center] = 2  # Opponent stack
-        state.stack_height[0, center, center] = 5  # Tall stack
-        state.stack_owner[0, center + 1, center] = 2  # Opponent stack
-        state.stack_height[0, center + 1, center] = 1  # Short stack
+        state.stack_owner[0, center - 2, center] = 2
+        state.stack_height[0, center - 2, center] = 5  # Tall stack
+        state.stack_owner[0, center, center - 2] = 2
+        state.stack_height[0, center, center - 2] = 1  # Short stack
 
         active_mask = torch.ones(batch_size, dtype=torch.bool, device=device)
 
@@ -482,6 +483,44 @@ class TestSelectMovesHeuristic:
         assert tall_stack_count > num_trials * 0.6, (
             f"Tall stack captured {tall_stack_count}/{num_trials}"
         )
+
+    @pytest.mark.parametrize("size", [8, 9])  # square8 and hex8
+    def test_captured_heights_match_generated_captures(self, size):
+        """Every generated capture is scored by the stack it jumps over."""
+        cpu = torch.device("cpu")
+        state = BatchGameState.create_batch(batch_size=2, board_size=size, num_players=2, device=cpu)
+        attacker = (4, 4)
+        # Neighbours on lines that both board types share, each with its own height.
+        targets = [{(3, 4): 2, (4, 3): 3, (3, 5): 4}, {(4, 5): 5, (5, 4): 6, (5, 3): 7}]
+        for g, stacks in enumerate(targets):
+            state.current_player[g] = 1
+            for (y, x), height, owner in [(attacker, 1, 1), *((cell, h, 2) for cell, h in stacks.items())]:
+                state.stack_owner[g, y, x] = owner
+                state.stack_height[g, y, x] = height
+                state.cap_height[g, y, x] = 1
+
+        moves = generate_capture_moves_batch(state)
+        heights = captured_stack_heights(moves, state)
+
+        seen = [set(), set()]
+        for m in range(moves.total_moves):
+            g = int(moves.game_idx[m])
+            start = (int(moves.from_y[m]), int(moves.from_x[m]))
+            if start != attacker:
+                continue
+            dy, dx = int(moves.to_y[m]) - 4, int(moves.to_x[m]) - 4
+            target = (4 + (dy > 0) - (dy < 0), 4 + (dx > 0) - (dx < 0))
+            assert heights[m] == targets[g][target]
+            seen[g].add(target)
+        assert seen == [set(stacks) for stacks in targets]
+
+    def test_other_moves_have_no_captured_height(self, device, board_size):
+        """Only captures jump over a stack."""
+        moves = MockBatchMoves.create_with_positions(1, [(0, 0, 4)], device, move_type=MoveType.MOVEMENT)
+        moves.from_x[:] = 0
+        state = MockBatchGameState.create(1, board_size, device)
+        state.stack_height[0, 0, 2] = 5
+        assert captured_stack_heights(moves, state).tolist() == [0.0]
 
     def test_adjacency_scoring(self, device, board_size):
         """Moves adjacent to own stacks should be preferred."""

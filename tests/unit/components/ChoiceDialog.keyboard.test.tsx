@@ -1,5 +1,5 @@
-import React from 'react';
-import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { ChoiceDialog } from '../../../src/client/components/ChoiceDialog';
 import type { LineOrderChoice } from '../../../src/shared/types/game';
@@ -34,6 +34,95 @@ const lineOrderChoice: LineOrderChoice = {
 };
 
 describe('ChoiceDialog keyboard + cancel interactions', () => {
+  it.each([
+    ['reordered', 'choice-line-order'],
+    ['renumbered', 'choice-line-order'],
+    ['new', 'replacement'],
+  ])('does not send a press started before a %s prompt replaced the options', async (kind, id) => {
+    const user = userEvent.setup();
+    const onSelectOption = jest.fn();
+    const show = (choice: LineOrderChoice) => (
+      <ChoiceDialog choice={choice} onSelectOption={onSelectOption} />
+    );
+    const { rerender } = render(show(lineOrderChoice));
+    const [pressed] = screen.getAllByRole('option');
+    await user.pointer({ target: pressed, keys: '[MouseLeft>]' });
+
+    const options = [...lineOrderChoice.options].reverse();
+    if (kind === 'renumbered') {
+      options[0] = { ...options[0], lineId: 'line-a' };
+      options[1] = { ...options[1], lineId: 'line-b' };
+    }
+    const replacement = { ...lineOrderChoice, id, options };
+    rerender(show(replacement));
+    const [first] = screen.getAllByRole('option');
+    await user.pointer({ target: first, keys: '[/MouseLeft]' });
+    expect(onSelectOption).not.toHaveBeenCalled();
+    expect(first).toBeEnabled();
+
+    await user.click(first);
+    expect(onSelectOption).toHaveBeenCalledTimes(1);
+    expect(onSelectOption).toHaveBeenCalledWith(replacement, replacement.options[0]);
+  });
+
+  it('prevents a held Enter from confirming the next prompt but accepts a fresh keypress', async () => {
+    const user = userEvent.setup();
+    const onSelectOption = jest.fn();
+    const { rerender } = render(
+      <ChoiceDialog choice={lineOrderChoice} onSelectOption={onSelectOption} />
+    );
+    await user.keyboard('{Enter>}');
+    expect(onSelectOption).toHaveBeenCalledTimes(1);
+    const replacement = { ...lineOrderChoice, id: 'next' };
+    rerender(<ChoiceDialog choice={replacement} onSelectOption={onSelectOption} />);
+    const [first] = screen.getAllByRole('option');
+    expect(first).toHaveFocus();
+    expect(fireEvent.keyDown(first, { key: 'Enter', repeat: true })).toBe(false);
+    await user.keyboard('{/Enter}');
+    expect(onSelectOption).toHaveBeenCalledTimes(1);
+    await user.keyboard('{Enter}');
+    expect(onSelectOption).toHaveBeenLastCalledWith(replacement, replacement.options[0]);
+    expect(onSelectOption).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a press on the same option across a countdown tick', async () => {
+    const user = userEvent.setup();
+    const onSelectOption = jest.fn();
+    const show = (ms: number) => (
+      <ChoiceDialog choice={lineOrderChoice} timeRemainingMs={ms} onSelectOption={onSelectOption} />
+    );
+    const { rerender } = render(show(12000));
+    const [, second] = screen.getAllByRole('option');
+    await user.pointer({ target: second, keys: '[MouseLeft>]' });
+    rerender(show(11750));
+    await user.pointer({ target: screen.getAllByRole('option')[1], keys: '[/MouseLeft]' });
+    expect(onSelectOption).toHaveBeenCalledTimes(1);
+    expect(onSelectOption).toHaveBeenCalledWith(lineOrderChoice, lineOrderChoice.options[1]);
+  });
+
+  it('keeps the selected line under the keyboard when the countdown updates', async () => {
+    const user = userEvent.setup();
+    const onSelectOption = jest.fn();
+    const deadline = Date.now() + 12000;
+    const choice = (remaining: number) => (
+      <ChoiceDialog
+        choice={lineOrderChoice}
+        deadline={deadline}
+        timeRemainingMs={remaining}
+        onSelectOption={onSelectOption}
+      />
+    );
+    const { rerender } = render(choice(12000));
+    const [, second] = screen.getAllByRole('option');
+    await user.keyboard('{ArrowDown}');
+    rerender(choice(11750));
+    expect(second).toHaveFocus();
+    expect(second).toHaveAttribute('aria-selected', 'true');
+    await user.keyboard('{Enter}');
+    expect(onSelectOption).toHaveBeenCalledTimes(1);
+    expect(onSelectOption).toHaveBeenCalledWith(lineOrderChoice, lineOrderChoice.options[1]);
+  });
+
   it('cycles option focus with arrow keys and respects Escape to cancel', async () => {
     const onSelectOption = jest.fn();
     const onCancel = jest.fn();
@@ -199,7 +288,7 @@ describe('ChoiceDialog keyboard + cancel interactions', () => {
       />
     );
 
-    const dialog = screen.getByRole('dialog');
+    expect(screen.getByRole('dialog')).toBeVisible();
     const options = screen.getAllByRole('option');
 
     // Move focus to the second option via focus event (invokes onFocus handler).

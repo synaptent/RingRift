@@ -160,13 +160,6 @@ jest.mock('../../src/client/hooks/useDecisionCountdown', () => ({
   })),
 }));
 
-jest.mock('../../src/client/hooks/useMoveAnimation', () => ({
-  useAutoMoveAnimation: jest.fn(() => ({
-    pendingAnimation: null,
-    clearAnimation: jest.fn(),
-  })),
-}));
-
 jest.mock('../../src/client/hooks/useInvalidMoveFeedback', () => ({
   useInvalidMoveFeedback: jest.fn(() => ({
     shakingCellKey: null,
@@ -183,17 +176,6 @@ jest.mock('../../src/client/hooks/useIsMobile', () => ({
 jest.mock('../../src/client/components/BoardView', () => ({
   __esModule: true,
   BoardView: () => null,
-}));
-
-jest.mock('../../src/client/components/GameHUD', () => ({
-  __esModule: true,
-  GameHUD: () => null,
-  VictoryConditionsPanel: () => null,
-}));
-
-jest.mock('../../src/client/components/MobileGameHUD', () => ({
-  __esModule: true,
-  MobileGameHUD: () => null,
 }));
 
 jest.mock('../../src/client/components/GameEventLog', () => ({

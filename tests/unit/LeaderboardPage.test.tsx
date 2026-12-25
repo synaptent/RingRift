@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import '@testing-library/jest-dom';
 
@@ -153,6 +153,172 @@ describe('LeaderboardPage', () => {
     consoleSpy.mockRestore();
   });
 
+  describe('leaderboard load recovery', () => {
+    beforeEach(() => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    const retry = () => screen.getByRole('button', { name: 'Try Again' });
+    const expectLoaded = () => {
+      expect(screen.queryByText('Failed to load leaderboard data')).not.toBeInTheDocument();
+      expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+    };
+
+    it.each([1, 2])(
+      'shows the rankings after %i failed attempts and a successful retry',
+      async (attempts) => {
+        for (let i = 0; i < attempts; i++) {
+          mockGetLeaderboard.mockRejectedValueOnce(new Error('unavailable'));
+        }
+        mockGetLeaderboard.mockResolvedValueOnce({ users: mockUsers });
+        await act(async () => {
+          render(
+            <MemoryRouter>
+              <LeaderboardPage />
+            </MemoryRouter>
+          );
+        });
+        for (let i = 0; i < attempts; i++) {
+          expect(screen.getByText('Failed to load leaderboard data')).toBeInTheDocument();
+          await act(async () => {
+            fireEvent.click(retry());
+          });
+        }
+        expect(mockGetLeaderboard).toHaveBeenCalledTimes(attempts + 1);
+        expectLoaded();
+      }
+    );
+
+    const pendingLoad = () => {
+      let resolve!: (result: { users: typeof mockUsers }) => void;
+      let reject!: (reason: Error) => void;
+      mockGetLeaderboard.mockReturnValueOnce(
+        new Promise<{ users: typeof mockUsers }>((ok, fail) => {
+          resolve = ok;
+          reject = fail;
+        })
+      );
+      return {
+        success: () => resolve({ users: mockUsers }),
+        failure: () => reject(new Error('server unavailable')),
+      };
+    };
+
+    it('offers retry after a stalled load and ignores its late result', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+      try {
+        const old = pendingLoad();
+        render(
+          <MemoryRouter>
+            <LeaderboardPage />
+          </MemoryRouter>
+        );
+        await act(async () => jest.advanceTimersByTimeAsync(14_999));
+        expect(document.querySelector('.animate-pulse')).toBeInTheDocument();
+        await act(async () => jest.advanceTimersByTimeAsync(1));
+        expect(screen.getByText('Failed to load leaderboard data')).toBeInTheDocument();
+        expect(mockGetLeaderboard.mock.calls[0][1].aborted).toBe(true);
+        mockGetLeaderboard.mockResolvedValueOnce({ users: mockUsers.slice(1) });
+        await act(async () => {
+          fireEvent.click(retry());
+        });
+        expect(mockGetLeaderboard.mock.calls[1][1].aborted).toBe(false);
+        await act(async () => {
+          old.success();
+        });
+        expect(screen.getByText('SecondBest')).toBeInTheDocument();
+        expect(screen.queryByText('TopPlayer')).not.toBeInTheDocument();
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('aborts only retired loads on StrictMode cleanup and unmount', async () => {
+      pendingLoad();
+      pendingLoad();
+      const view = render(
+        <React.StrictMode>
+          <MemoryRouter>
+            <LeaderboardPage />
+          </MemoryRouter>
+        </React.StrictMode>
+      );
+      expect(mockGetLeaderboard.mock.calls.map(([, signal]) => signal?.aborted)).toEqual([
+        true,
+        false,
+      ]);
+      await act(async () => {
+        view.unmount();
+      });
+      expect(mockGetLeaderboard.mock.calls[1][1].aborted).toBe(true);
+      expect(console.error).not.toHaveBeenCalledWith(
+        'Failed to fetch leaderboard:',
+        expect.anything()
+      );
+    });
+
+    const overlappingLoads = () => {
+      const discarded = pendingLoad();
+      const current = pendingLoad();
+      render(
+        <React.StrictMode>
+          <MemoryRouter>
+            <LeaderboardPage />
+          </MemoryRouter>
+        </React.StrictMode>
+      );
+      expect(mockGetLeaderboard).toHaveBeenCalledTimes(2);
+      return { discarded, current };
+    };
+
+    it.each(['success', 'failure'] as const)(
+      'keeps loading when the discarded request finishes first (%s)',
+      async (outcome) => {
+        const { discarded, current } = overlappingLoads();
+        await act(async () => {
+          discarded[outcome]();
+        });
+        expect(document.querySelector('.animate-pulse')).toBeInTheDocument();
+        await act(async () => {
+          current.success();
+        });
+        expectLoaded();
+      }
+    );
+
+    it('ignores a discarded failure after the current load succeeds', async () => {
+      const { discarded, current } = overlappingLoads();
+      await act(async () => {
+        current.success();
+      });
+      expectLoaded();
+      await act(async () => {
+        discarded.failure();
+      });
+      expectLoaded();
+      expect(console.error).not.toHaveBeenCalledWith(
+        'Failed to fetch leaderboard:',
+        expect.anything()
+      );
+    });
+
+    it('keeps retry available when an old success follows the current failure', async () => {
+      const { discarded, current } = overlappingLoads();
+      await act(async () => {
+        current.failure();
+      });
+      await act(async () => {
+        discarded.success();
+      });
+      expect(retry()).toBeInTheDocument();
+      expect(screen.queryByText('TopPlayer')).not.toBeInTheDocument();
+    });
+  });
+
   it('renders page header with title', async () => {
     mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
 
@@ -219,7 +385,7 @@ describe('LeaderboardPage', () => {
     );
 
     await waitFor(() => {
-      expect(mockGetLeaderboard).toHaveBeenCalledWith({ limit: 50 });
+      expect(mockGetLeaderboard).toHaveBeenCalledWith({ limit: 50 }, expect.any(AbortSignal));
     });
   });
 
@@ -306,6 +472,139 @@ describe('LeaderboardPage', () => {
       fireEvent.change(input, { target: { value: text } });
       return input;
     };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    describe('overlapping searches', () => {
+      const advanceSearch = async () => {
+        await act(async () => {
+          jest.advanceTimersByTime(300);
+        });
+      };
+
+      it('bounds the actual search after the debounce and lets the viewer search again', async () => {
+        mockSearchUsers.mockReturnValueOnce(new Promise(() => {}));
+        const input = await renderAndType('first');
+        await advanceSearch();
+        await act(async () => jest.advanceTimersByTimeAsync(14_999));
+        expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument();
+        await act(async () => jest.advanceTimersByTimeAsync(1));
+        expect(screen.getByRole('alert')).toHaveTextContent('Search failed. Please try again.');
+        expect(mockSearchUsers.mock.calls[0][2].aborted).toBe(true);
+        expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+        mockSearchUsers.mockResolvedValueOnce({ users: [mockUsers[1]] });
+        fireEvent.change(input, { target: { value: 'second' } });
+        await advanceSearch();
+        expect(screen.getByText('1 player found')).toBeInTheDocument();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      });
+
+      it.each(['second', 'a', ''])(
+        'cancels an active search immediately on change to "%s"',
+        async (value) => {
+          mockSearchUsers.mockReturnValueOnce(new Promise(() => {}));
+          const input = await renderAndType('first');
+          await advanceSearch();
+          const signal = mockSearchUsers.mock.calls[0][2];
+          expect(signal?.aborted).toBe(false);
+          await act(async () => {
+            fireEvent.change(input, { target: { value } });
+          });
+          expect(signal.aborted).toBe(true);
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        }
+      );
+
+      it('cancels the current search when leaving the page', async () => {
+        mockSearchUsers.mockReturnValueOnce(new Promise(() => {}));
+        mockGetLeaderboard.mockResolvedValue({ users: mockUsers });
+        const view = render(
+          <MemoryRouter>
+            <LeaderboardPage />
+          </MemoryRouter>
+        );
+        const input = await screen.findByPlaceholderText('Search players...');
+        fireEvent.change(input, { target: { value: 'first' } });
+        await advanceSearch();
+        view.unmount();
+        expect(mockSearchUsers.mock.calls[0][2]?.aborted).toBe(true);
+      });
+
+      const startSearch = async () => {
+        let resolve!: (result: { users: typeof mockUsers }) => void;
+        let reject!: (reason: Error) => void;
+        const pending = new Promise<{ users: typeof mockUsers }>((ok, fail) => {
+          resolve = ok;
+          reject = fail;
+        });
+        mockSearchUsers.mockReturnValueOnce(pending);
+        const input = await renderAndType('first');
+        await advanceSearch();
+        expect(mockSearchUsers).toHaveBeenCalledWith('first', 10, expect.any(AbortSignal));
+        return {
+          change: (value: string) => fireEvent.change(input, { target: { value } }),
+          succeed: () => resolve({ users: [{ ...mockUsers[0], username: 'OldMatch' }] }),
+          fail: () => reject(new Error('superseded request')),
+        };
+      };
+
+      it.each(['succeed', 'fail'] as const)(
+        'keeps the latest matches when the old request settles (%s)',
+        async (outcome) => {
+          const first = await startSearch();
+          mockSearchUsers.mockResolvedValueOnce({
+            users: [{ ...mockUsers[0], username: 'NewMatch' }],
+          });
+          first.change('second');
+          await advanceSearch();
+          expect(screen.getByText('NewMatch')).toBeInTheDocument();
+          await act(async () => {
+            first[outcome]();
+          });
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+          expect(screen.getByText('NewMatch')).toBeInTheDocument();
+        }
+      );
+
+      it.each(['', 'a'])('keeps the rankings after shortening the input to "%s"', async (value) => {
+        const first = await startSearch();
+        first.change(value);
+        await act(async () => {
+          first.succeed();
+        });
+        expect(screen.getByText('TopPlayer')).toBeInTheDocument();
+        expect(screen.queryByText('OldMatch')).not.toBeInTheDocument();
+      });
+
+      it('keeps the spinner during the new debounce when an earlier reply arrives', async () => {
+        const first = await startSearch();
+        first.change('second');
+        await act(async () => {
+          first.succeed();
+        });
+        expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument();
+        expect(screen.queryByText('OldMatch')).not.toBeInTheDocument();
+        await advanceSearch();
+        expect(screen.queryByRole('status', { name: 'Loading' })).not.toBeInTheDocument();
+      });
+
+      it('removes already displayed matches when the query changes', async () => {
+        const first = await startSearch();
+        await act(async () => {
+          first.succeed();
+        });
+        expect(screen.getByText('OldMatch')).toBeInTheDocument();
+        first.change('second');
+        expect(screen.queryByText('OldMatch')).not.toBeInTheDocument();
+        expect(screen.queryByText('1 player found')).not.toBeInTheDocument();
+      });
+    });
 
     it('says the search failed, not "No players found", when the search request fails', async () => {
       mockSearchUsers.mockRejectedValueOnce(new Error('Network error'));

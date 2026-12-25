@@ -264,7 +264,7 @@ The following are **proposed implementation tasks** to be tracked as separate Co
    - Wire the builder into the backend game host, sandbox host, and any replay/export paths so that HUD, VictoryModal, and sandbox/debug surfaces can consume the explanation payload.
 
 2. **Update HUD and VictoryModal to consume [`GameEndExplanation`](../UX_RULES_EXPLANATION_MODEL_SPEC.md) for the three concepts**
-   - Refactor end‑of‑game UI in [`GameHUD.tsx`](../../../src/client/components/GameHUD.tsx) and [`VictoryModal.tsx`](../../../src/client/components/VictoryModal.tsx) so that:
+   - Refactor end‑of‑game UI in `GameHUD.tsx` and [`VictoryModal.tsx`](../../../src/client/components/VictoryModal.tsx) so that:
      - concept‑aligned explanations use `primaryConceptId`, `uxCopy` keys, and `tiebreakSteps` from `GameEndExplanation`;
      - weird‑state banners and “What happened?” affordances use `weirdStateContext` and `rulesReferences` instead of ad‑hoc conditions.
 

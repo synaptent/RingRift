@@ -35,6 +35,7 @@ from app.coordination.event_handler_utils import extract_config_key
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.p2p_integration import get_p2p_leader_url
 from app.core.async_context import safe_create_task
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -373,7 +374,7 @@ class ReactiveDispatcher(HandlerBase):
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url,
+                    url, headers=cluster_auth_headers(url),
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=self._dispatcher_config.dispatch_timeout_seconds),
                 ) as response:

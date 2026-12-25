@@ -20,6 +20,7 @@ December 2025: Created for Unified AI Evaluation Architecture.
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +28,7 @@ import numpy as np
 
 from app.ai.base import BaseAI
 from app.ai.nnue_adapter import NNUEMCTSAdapter
+from app.ai.turn_budget import active_deadline
 from app.models import AIConfig, BoardType, GameState, Move
 
 if TYPE_CHECKING:
@@ -44,7 +46,9 @@ def _as_board_type(board_type: BoardType | str) -> BoardType:
     """Accept a BoardType or its string value / name."""
     if isinstance(board_type, BoardType):
         return board_type
-    text = str(board_type).lower()
+    text = str(board_type).strip().lower()
+    if text == "hex":
+        return BoardType.HEXAGONAL
     for bt in BoardType:
         if text in (str(bt.value).lower(), bt.name.lower()):
             return bt
@@ -233,15 +237,22 @@ class _NNUEValueAdapter(NNUEMCTSAdapter):
             # Score children from the mover's seat (the parent value is the
             # mover's); a child's own side to move may be the next player.
             child_values = self._evaluate_values(
-                child_states, value_head or state.current_player
+                child_states,
+                state.current_player if value_head is None else value_head,
             )
+            temperature = cfg.temperature if cfg.temperature > 0 else 1.0
             logits = np.clip(
-                (np.asarray(child_values, dtype=np.float64) - parent_value) / cfg.temperature,
+                (np.asarray(child_values, dtype=np.float64) - parent_value) / temperature,
                 cfg.min_logit,
                 cfg.max_logit,
             )
             probs = np.exp(logits - logits.max())
-            probs /= probs.sum()
+            prob_sum = float(probs.sum())
+            if prob_sum > 0.0 and np.isfinite(prob_sum):
+                probs /= prob_sum
+            else:
+                logger.warning("NNUE child values are not finite; using a uniform prior")
+                probs = np.full(len(slots), 1.0 / len(slots), dtype=np.float64)
             for idx, prob in zip(slots, probs, strict=True):
                 policies[row, idx] += prob  # moves sharing an index share its mass
         return policies
@@ -281,6 +292,8 @@ class NNUEScorer:
 
     def scores(self, state: GameState, players: list[int]) -> dict[int, float]:
         """Value of ``state`` for each seat in ``players`` (heuristic scale)."""
+        if not players:
+            return {}
         import torch
 
         from app.ai.nnue import extract_features_from_gamestate
@@ -303,7 +316,7 @@ def _make_nnue_maxn(player_number: int, config: AIConfig, scorer: NNUEScorer | N
     from app.ai.maxn_ai import MaxNAI
 
     if scorer is None:
-        return MaxNAI(player_number, config)
+        return MaxNAI(player_number, config.model_copy(update={"use_neural_net": False}))
 
     class _NNUEMaxN(MaxNAI):
         """MaxNAI whose leaf evaluation is the NNUE value of every seat."""
@@ -326,7 +339,7 @@ def _make_nnue_brs(player_number: int, config: AIConfig, scorer: NNUEScorer | No
     from app.ai.maxn_ai import BRSAI
 
     if scorer is None:
-        return BRSAI(player_number, config)
+        return BRSAI(player_number, config.model_copy(update={"use_neural_net": False}))
 
     class _NNUEBRS(BRSAI):
         """BRSAI whose leaf evaluation is the NNUE value for this seat."""
@@ -462,6 +475,27 @@ class _NNUESearchBase(BaseAI):
 
         return HeuristicAI(self.player_number, self.config)
 
+    def _limits(self, started: float) -> dict[str, Any]:
+        """Config for the engine that searches: the think time left since ``started``."""
+        think = self.config.think_time
+        if think:
+            think = max(1, int(think - 1000 * (time.monotonic() - started)))
+        return {"think_time": think}
+
+    def _choose(self, engine: BaseAI, game_state: GameState, started: float) -> Move | None:
+        """``engine``'s move, held to this player's moves and time.
+
+        The engine keeps the config it was built with, and turn_guard sets both
+        the allowed moves and the time that is left on this player only.
+        """
+        built_with = engine.config
+        engine.config = built_with.model_copy(update=self._limits(started))
+        engine.root_choice = self.root_choice
+        try:
+            return engine.select_move(game_state)
+        finally:
+            engine.config, engine.root_choice = built_with, None
+
     def evaluate_position(self, game_state: GameState) -> float:
         """Evaluate position using NNUE (heuristic if running on fallback)."""
         self._ensure_initialized(game_state)
@@ -472,7 +506,7 @@ class _NNUESearchBase(BaseAI):
         values, _ = self._nnue_adapter.evaluate_batch(
             [game_state], value_head=self.player_number
         )
-        return values[0] if values else 0.0
+        return float(values[0]) if values is not None and len(values) > 0 else 0.0
 
 
 # =============================================================================
@@ -575,12 +609,18 @@ class NNUEGumbelAI(_NNUESearchBase):
 
     def select_move(self, game_state: GameState) -> Move:
         """Select the best move using NNUE + Gumbel MCTS."""
+        started = time.monotonic()
         self._ensure_initialized(game_state)
+        return self._choose(self._gumbel_ai or self._heuristic(), game_state, started)
 
-        if self._gumbel_ai is None:
-            return self._heuristic().select_move(game_state)
-
-        return self._gumbel_ai.select_move(game_state)
+    def _limits(self, started: float) -> dict[str, Any]:
+        # Gumbel search counts simulations; only hard_deadline_ms stops it on time.
+        update = super()._limits(started)
+        limits = [self.config.hard_deadline_ms, update["think_time"] or None]
+        if (cutoff := active_deadline()) is not None:
+            limits.append(max(1, int(1000 * (cutoff - time.monotonic()))))
+        update["hard_deadline_ms"] = min((ms for ms in limits if ms is not None), default=None)
+        return update
 
     def select_move_with_details(
         self, game_state: GameState
@@ -592,7 +632,16 @@ class NNUEGumbelAI(_NNUESearchBase):
             move = self.select_move(game_state)
             return move, {"fallback": True}
 
-        return self._gumbel_ai.select_move_with_details(game_state)
+        if hasattr(self._gumbel_ai, "select_move_with_details"):
+            return self._gumbel_ai.select_move_with_details(game_state)
+
+        move = self._gumbel_ai.select_move(game_state)
+        return move, {
+            "fallback": False,
+            "has_nnue": self._nnue_adapter is not None,
+            "board_type": self._board_type.value if self._board_type else None,
+            "simulation_budget": getattr(self._gumbel_ai, "simulation_budget", None),
+        }
 
 
 # =============================================================================
@@ -647,8 +696,9 @@ class NNUEMCTSAI(_NNUESearchBase):
         return {"_nnue_adapter": None, "_mcts_ai": mcts}
 
     def select_move(self, game_state: GameState) -> Move:
+        started = time.monotonic()
         self._ensure_initialized(game_state)
-        return self._mcts_ai.select_move(game_state)
+        return self._choose(self._mcts_ai, game_state, started)
 
 
 # =============================================================================
@@ -697,8 +747,9 @@ class NNUEBRSAI(_NNUESearchBase):
         return self._scorer.scores(game_state, [self.player_number])[self.player_number] / NNUEScorer.SCALE
 
     def select_move(self, game_state: GameState) -> Move:
+        started = time.monotonic()
         self._ensure_initialized(game_state)
-        return self._brs_ai.select_move(game_state)
+        return self._choose(self._brs_ai, game_state, started)
 
 
 # =============================================================================
@@ -748,5 +799,6 @@ class NNUEMaxNAI(_NNUESearchBase):
         return self._scorer.scores(game_state, [self.player_number])[self.player_number] / NNUEScorer.SCALE
 
     def select_move(self, game_state: GameState) -> Move:
+        started = time.monotonic()
         self._ensure_initialized(game_state)
-        return self._maxn_ai.select_move(game_state)
+        return self._choose(self._maxn_ai, game_state, started)

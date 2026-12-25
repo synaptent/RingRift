@@ -521,34 +521,42 @@ class StrategicEvaluator:
         board_type = board.type
         stacks = board.stacks
         collapsed = board.collapsed_spaces
+        stacks_get = stacks.get
         approx_moves = 0
 
-        for stack in stacks.values():
-            if stack.controlling_player != player_number:
-                continue
-
-            # Use fast key-based adjacency lookup
-            pos_key = stack.position.to_key()
-            adjacent_keys = self.fast_geo.get_adjacent_keys(pos_key, board_type)
-            stack_has_any_move = False
-            for key in adjacent_keys:
-                if key in collapsed:
+        adj_dict = self._get_adj_dict(board_type)
+        if adj_dict is not None:
+            adj_get = adj_dict.get
+            for pos_key, stack in stacks.items():
+                if stack.controlling_player != player_number:
                     continue
-
-                if key in stacks:
-                    target = stacks[key]
-                    if (
+                my_cap = stack.cap_height
+                for key in adj_get(pos_key, ()):
+                    if key in collapsed:
+                        continue
+                    target = stacks_get(key)
+                    if target is None or (
                         target.controlling_player != player_number
-                        and stack.cap_height >= target.cap_height
+                        and my_cap >= target.cap_height
                     ):
-                        stack_has_any_move = True
+                        approx_moves += 1
                         break
-                else:
-                    stack_has_any_move = True
-                    break
-
-            if stack_has_any_move:
-                approx_moves += 1
+        else:
+            get_adj = self.fast_geo.get_adjacent_keys
+            for pos_key, stack in stacks.items():
+                if stack.controlling_player != player_number:
+                    continue
+                my_cap = stack.cap_height
+                for key in get_adj(pos_key, board_type):
+                    if key in collapsed:
+                        continue
+                    target = stacks_get(key)
+                    if target is None or (
+                        target.controlling_player != player_number
+                        and my_cap >= target.cap_height
+                    ):
+                        approx_moves += 1
+                        break
 
         approx_placement = 0
         player = next(
@@ -560,15 +568,28 @@ class StrategicEvaluator:
             None,
         )
         if player and player.rings_in_hand > 0:
-            # Check if there's at least one empty space
-            has_empty = any(
-                key not in board.stacks and key not in board.collapsed_spaces
-                for key in self._iterate_board_keys(board)
-            )
-            if has_empty:
+            all_keys = self._iterate_board_keys(board)
+            # Pigeonhole fast path: if |stacks| + |collapsed| < |board|, an empty cell must exist.
+            if len(stacks) + len(collapsed) < len(all_keys) or any(
+                key not in stacks and key not in collapsed for key in all_keys
+            ):
                 approx_placement = 1
 
         return approx_moves + approx_placement
+
+    def _get_adj_dict(self, board_type) -> dict[str, list[str]] | None:
+        """Return direct FastGeometry adjacency dict when safe, else None."""
+        fg = self.fast_geo
+        bt_str = getattr(board_type, "value", None)
+        if bt_str == "square8":
+            return getattr(fg, "_adjacency_square8", None)
+        if bt_str == "square19":
+            return getattr(fg, "_adjacency_square19", None)
+        if bt_str == "hexagonal":
+            return getattr(fg, "_adjacency_hex", None)
+        if bt_str == "hex8":
+            return getattr(fg, "_adjacency_hex8", None)
+        return None
     
     def _iterate_board_keys(self, board) -> list[str]:
         """
@@ -591,26 +612,100 @@ class StrategicEvaluator:
 
         Made symmetric by computing (my_risk - max_opponent_risk) to ensure
         P1+P2 evaluations sum to 0.
-
-        Args:
-            state: Current game state.
-            player_idx: Player number.
-
-        Returns:
-            Forced elimination risk penalty (symmetric).
         """
-        my_risk = self._compute_fe_risk_for_player(state, player_idx)
+        board = state.board
+        stacks = board.stacks
+        if not stacks:
+            return 0.0
 
-        # Compute max opponent risk for symmetric evaluation
-        opp_risks = [
-            self._compute_fe_risk_for_player(state, p.player_number)
-            for p in state.players
-            if p.player_number != player_idx
-        ]
-        max_opp_risk = max(opp_risks) if opp_risks else 0.0
+        board_type = board.type
+        collapsed = board.collapsed_spaces
+        stacks_get = stacks.get
 
-        # Symmetric: my risk minus opponent risk
-        # If I'm at more risk than opponent, this is negative (bad for me)
+        # Single pass over stacks.items() to compute controlled stack counts and
+        # movable stack counts for ALL players simultaneously.
+        stack_counts: dict[int, int] = {}
+        move_counts: dict[int, int] = {}
+
+        adj_dict = self._get_adj_dict(board_type)
+        if adj_dict is not None:
+            adj_get = adj_dict.get
+            for pos_key, stack in stacks.items():
+                owner = stack.controlling_player
+                stack_counts[owner] = stack_counts.get(owner, 0) + 1
+                my_cap = stack.cap_height
+                for key in adj_get(pos_key, ()):
+                    if key in collapsed:
+                        continue
+                    target = stacks_get(key)
+                    if target is None or (
+                        target.controlling_player != owner
+                        and my_cap >= target.cap_height
+                    ):
+                        move_counts[owner] = move_counts.get(owner, 0) + 1
+                        break
+        else:
+            get_adj = self.fast_geo.get_adjacent_keys
+            for pos_key, stack in stacks.items():
+                owner = stack.controlling_player
+                stack_counts[owner] = stack_counts.get(owner, 0) + 1
+                my_cap = stack.cap_height
+                for key in get_adj(pos_key, board_type):
+                    if key in collapsed:
+                        continue
+                    target = stacks_get(key)
+                    if target is None or (
+                        target.controlling_player != owner
+                        and my_cap >= target.cap_height
+                    ):
+                        move_counts[owner] = move_counts.get(owner, 0) + 1
+                        break
+
+        # Compute has_empty at most once across all players
+        has_empty: bool | None = None
+
+        def _risk_for_player(p_num: int, rings_in_hand: int) -> float:
+            nonlocal has_empty
+            controlled = stack_counts.get(p_num, 0)
+            if controlled == 0:
+                return 0.0
+            approx_actions = move_counts.get(p_num, 0)
+            if rings_in_hand > 0:
+                if has_empty is None:
+                    all_keys = self._iterate_board_keys(board)
+                    if len(stacks) + len(collapsed) < len(all_keys):
+                        has_empty = True
+                    else:
+                        has_empty = any(
+                            k not in stacks and k not in collapsed for k in all_keys
+                        )
+                if has_empty:
+                    approx_actions += 1
+            ratio = approx_actions / controlled
+            if ratio >= 2.0:
+                return 0.0
+            if ratio >= 1.0:
+                return 2.0 - ratio
+            return 1.0 + (1.0 - ratio)
+
+        my_rings = 0
+        for p in state.players:
+            if p.player_number == player_idx:
+                my_rings = p.rings_in_hand
+                break
+        my_risk = _risk_for_player(player_idx, my_rings)
+
+        has_opp = False
+        max_opp_risk = 0.0
+        for p in state.players:
+            pn = p.player_number
+            if pn == player_idx:
+                continue
+            r = _risk_for_player(pn, p.rings_in_hand)
+            if not has_opp or r > max_opp_risk:
+                max_opp_risk = r
+                has_opp = True
+
         relative_risk = my_risk - max_opp_risk
         return -relative_risk * self.weights.forced_elimination_risk
 

@@ -8,6 +8,9 @@ the Thrift Jaeger adapter used in tracing. The obsolete combined exporter pulls
 in an incompatible gRPC adapter. The standard install omits the optional p2pd
 transport. Keep the dependency audit exception ledger empty.
 
+`requirements.txt` holds what the service needs to run, for the Docker images and the web
+server. Development, GitHub's checks and training machines install `requirements-dev.txt`,
+which adds the test and check tools.
 
 > **Doc Status (2025-12-14): Active (AI service dependency audit, non-semantics)**
 >
@@ -18,6 +21,26 @@ transport. Keep the dependency audit exception ledger empty.
 ## Overview
 
 Updated all dependencies to be compatible with **NumPy 2.2.1** and **Python 3.13**.
+
+### Dependabot refresh (2026-12-24)
+
+FastAPI, Starlette, Uvicorn, Pydantic and most other pins move to their current minor versions.
+`docker/Dockerfile.inference`, `docker/Dockerfile.cmaes-worker` and the pin contract test repeat
+some of these versions, so update them together. NumPy, SciPy, Torch and TorchVision do not move.
+
+Two updates are held back:
+
+- `safety` 3.2.4 and later need filelock 3, which conflicts with our filelock 4.
+- `mutmut` 3 is a rewrite, and our mutation testing setup is for 2.x.
+
+### Tooling refresh (2026-12-24)
+
+mypy moves from `1.13.0` to `1.19.1` in both requirements files. The `test` extra in
+`pyproject.toml` now matches the `pytest==9.0.3` pin. Resolving the requirements for Python 3.11
+changes nothing else except a new mypy helper, `librt`. Torch, TorchVision, NumPy and SciPy are
+unchanged, because a new version could change how a network is evaluated. They need their own
+strength and parity check. The Intel macOS file keeps `opentelemetry-instrumentation-fastapi`
+`0.50b0`, the release that matches its OpenTelemetry `1.29.0` pins.
 
 ### E10 audit credibility refresh (2026-07-17)
 
@@ -65,7 +88,7 @@ cd ai-service
 python3.13 -m venv ../.venv        # or python -m venv ../.venv on systems where 3.13 is default
 source ../.venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 ```
 
 All commands and versions in this document assume this shared repo‑root `.venv` is active.

@@ -62,6 +62,7 @@ References:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
 import os
@@ -72,7 +73,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -131,6 +131,9 @@ PERSONA_WEIGHTS = {
     "territorial": dict(HEURISTIC_V1_TERRITORIAL),
     "defensive": dict(HEURISTIC_V1_DEFENSIVE),
 }
+from app.config.cluster_auth import require_cluster_auth_token
+from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
+from app.distributed.aria2_transport import data_server_headers
 from app.rules.core import BOARD_CONFIGS, BoardType
 
 try:
@@ -139,6 +142,7 @@ try:
         evaluate_candidate_fitness_gpu,
     )
     from app.ai.gpu_batch import clear_gpu_memory, get_device
+    from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
     GPU_GAMES_AVAILABLE = True
 except ImportError:
     GPU_GAMES_AVAILABLE = False
@@ -222,11 +226,6 @@ def tensor_to_weights(tensor: "torch.Tensor") -> HeuristicWeights:
     return {k: float(values[i]) for i, k in enumerate(HEURISTIC_WEIGHT_KEYS)}
 
 
-def weights_to_gpu_format(weights: HeuristicWeights) -> dict[str, float]:
-    """Convert to format expected by GPU evaluator (lowercase, no WEIGHT_ prefix)."""
-    return {k.replace("WEIGHT_", "").lower(): v for k, v in weights.items()}
-
-
 def load_weights_from_file(path: str) -> HeuristicWeights:
     """Load weights from JSON file."""
     with open(path) as f:
@@ -281,14 +280,10 @@ def evaluate_fitness_gpu(
 
     board_size = BOARD_CONFIGS[board_enum].size
 
-    # Convert weights to GPU format
-    candidate_gpu = weights_to_gpu_format(candidate_weights)
-    baseline_gpu = weights_to_gpu_format(baseline_weights)
-
     # Use the existing evaluate_candidate_fitness_gpu function
     win_rate = evaluate_candidate_fitness_gpu(
-        candidate_weights=candidate_gpu,
-        opponent_weights=baseline_gpu,
+        candidate_weights=candidate_weights,
+        opponent_weights=baseline_weights,
         num_games=games_per_eval,
         board_size=board_size,
         num_players=num_players,
@@ -315,10 +310,15 @@ def evaluate_fitness_cpu(
     max_moves: int = 200,
 ) -> tuple[float, dict[str, Any]]:
     """Evaluate fitness using CPU game simulation."""
-    from app.ai.heuristic_ai import HeuristicAI
+    from app.models import GameStatus
     from app.rules.default_engine import DefaultRulesEngine
+    from app.training.env import TRAINING_HEURISTIC_EVAL_MODE_BY_BOARD
+    from app.training.initial_state import create_initial_state
+    from scripts.run_cmaes_optimization import create_heuristic_ai_with_weights
 
-    board_enum = BOARD_TYPE_MAP.get(board_type.lower())
+    board_enum = BOARD_TYPE_MAP[board_type.lower()]
+    eval_mode = TRAINING_HEURISTIC_EVAL_MODE_BY_BOARD.get(board_enum, "full")
+    engine = DefaultRulesEngine()
 
     candidate_wins = 0
     baseline_wins = 0
@@ -327,29 +327,26 @@ def evaluate_fitness_cpu(
 
     for game_idx in range(games_per_eval):
         # Create game state
-        game_state = DefaultRulesEngine.create_initial_state(
-            board_type=board_enum,
-            num_players=num_players,
-        )
+        game_state = create_initial_state(board_type=board_enum, num_players=num_players)
 
-        # Create AIs
-        ais = []
-        for p in range(num_players):
-            ai = HeuristicAI(player_number=p + 1)
-            if (game_idx + p) % 2 == 0:
-                ai.apply_weights(candidate_weights)
-            else:
-                ai.apply_weights(baseline_weights)
-            ais.append(ai)
+        # Create AIs. Both games of a pair use the same seeds with the sides swapped
+        ais = [
+            create_heuristic_ai_with_weights(
+                p + 1,
+                candidate_weights if (game_idx + p) % 2 == 0 else baseline_weights,
+                rng_seed=game_idx // 2 * num_players + p,
+                heuristic_eval_mode=eval_mode,
+            )
+            for p in range(num_players)
+        ]
 
         # Play game
         moves = 0
-        while not game_state.is_terminal and moves < max_moves:
-            current_player = game_state.current_player
-            ai = ais[current_player - 1]
-            move = ai.select_move(game_state)
-            if move:
-                game_state = DefaultRulesEngine.apply_move(game_state, move)
+        while game_state.game_status == GameStatus.ACTIVE and moves < max_moves:
+            move = ais[game_state.current_player - 1].select_move(game_state)
+            if not move:
+                raise RuntimeError(f"No move for player {game_state.current_player} in an active game")
+            game_state = engine.apply_move(game_state, move)
             moves += 1
 
         total_moves += moves
@@ -855,7 +852,9 @@ class DistributedCoordinator:
         def evaluate_on_worker(args):
             idx, task, url = args
             try:
-                resp = requests.post(f"{url}/evaluate", json=task, timeout=300)
+                resp = requests.post(
+                    f"{url}/evaluate", json=task, headers=data_server_headers(url), timeout=300
+                )
                 if resp.ok:
                     result = resp.json()
                     return idx, result["fitness"], None
@@ -870,13 +869,17 @@ class DistributedCoordinator:
         ]
 
         # Execute in parallel
+        errors = []
         with ThreadPoolExecutor(max_workers=len(self.worker_urls)) as executor:
             futures = [executor.submit(evaluate_on_worker, item) for item in work_items]
             for future in as_completed(futures):
                 idx, fitness, error = future.result()
                 if error:
                     logger.warning(f"Task {idx} failed: {error}")
+                    errors.append(error)
                 fitness_scores[idx] = fitness
+        if errors and len(errors) == len(candidates):
+            raise RuntimeError(f"All {len(errors)} evaluations failed, the last with: {errors[-1]}")
 
         elapsed = time.time() - start
         total_games = len(candidates) * self.config.games_per_eval
@@ -895,6 +898,7 @@ def run_distributed_cmaes(config: "CMAESConfig") -> tuple[HeuristicWeights, floa
     """Run CMA-ES with distributed workers for evaluation."""
     if not config.workers:
         raise ValueError("Distributed mode requires --workers")
+    require_cluster_auth_token()  # Without it every candidate would score 0
 
     logger.info("=" * 70)
     logger.info("Distributed CMA-ES")
@@ -1213,10 +1217,11 @@ def run_worker_mode(config: "CMAESConfig"):
 
 
 def run_http_worker(config: "CMAESConfig"):
-    """Run HTTP worker for distributed evaluation."""
+    """Run HTTP worker for distributed evaluation on loopback and Tailscale."""
     logger.info(f"Starting HTTP worker on port {config.worker_port}")
+    one_at_a_time = threading.Lock()  # Requests arrive on separate threads
 
-    class WorkerHandler(BaseHTTPRequestHandler):
+    class WorkerHandler(ClusterTokenHandler):
         def do_POST(self):
             if self.path == "/evaluate":
                 content_length = int(self.headers["Content-Length"])
@@ -1226,11 +1231,12 @@ def run_http_worker(config: "CMAESConfig"):
                 weights = task["weights"]
                 baseline = task.get("baseline", config.baseline_weights)
 
-                fitness, stats = evaluate_fitness(
-                    candidate_weights=weights,
-                    baseline_weights=baseline,
-                    config=config,
-                )
+                with one_at_a_time:
+                    fitness, stats = evaluate_fitness(
+                        candidate_weights=weights,
+                        baseline_weights=baseline,
+                        config=config,
+                    )
 
                 response = {"fitness": fitness, "stats": stats}
 
@@ -1243,15 +1249,25 @@ def run_http_worker(config: "CMAESConfig"):
 
         def do_GET(self):
             if self.path == "/health":
+                health = {
+                    "status": "healthy",
+                    "board_type": config.board_type,
+                    "num_players": config.num_players,
+                }
                 self.send_response(200)
+                self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b"OK")
+                self.wfile.write(json.dumps(health).encode())
             else:
                 self.send_error(404)
 
-    server = HTTPServer(("0.0.0.0", config.worker_port), WorkerHandler)
-    logger.info(f"Worker listening on port {config.worker_port}")
-    server.serve_forever()
+    def report(hosts: list[str]) -> None:
+        logger.info(f"Worker listening on port {config.worker_port} of {', '.join(hosts)}")
+
+    try:
+        asyncio.run(serve_private_http("CMA-ES worker", config.worker_port, WorkerHandler, report))
+    except KeyboardInterrupt:
+        logger.info("Worker stopped")
 
 
 def run_queue_worker(config: "CMAESConfig"):
@@ -1518,6 +1534,12 @@ Examples:
         eval_boards=eval_boards,
         multi_board=args.multi_board or bool(eval_boards),
     )
+
+    if config.use_gpu and GPU_GAMES_AVAILABLE and CUDA_AVAILABLE:
+        logger.warning(
+            f"GPU games read only {', '.join(GPU_TUNABLE_WEIGHTS)}. Results for the other "
+            f"{NUM_WEIGHTS - len(GPU_TUNABLE_WEIGHTS)} weights mean nothing; use --no-gpu to tune them."
+        )
 
     # Worker mode doesn't need CMA-ES backend - run immediately
     if config.mode == "worker":

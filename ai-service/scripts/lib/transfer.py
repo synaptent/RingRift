@@ -61,79 +61,52 @@ import gzip
 import hashlib
 import logging
 import os
+import re
+import secrets
+import shlex
 import shutil
 import sqlite3
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
 from typing import Optional, Union
+
+from app.utils.remote_database import (
+    has_side_files,
+    install_command,
+    is_staged_path,
+    prepare_command,
+    quote_remote_path,
+    staged_path,
+)
 
 logger = logging.getLogger(__name__)
 
 
 # =============================================================================
-# WAL File Handling (December 2025)
+# SQLite databases
 # =============================================================================
-# SQLite databases using WAL mode have companion files (.db-wal, .db-shm)
-# that MUST be synced together with the main .db file to prevent data loss.
+# In WAL mode, the newest rows are in x.db-wal and not yet in x.db.
 
 
-def checkpoint_database(db_path: str | Path) -> bool:
-    """Force WAL checkpoint to flush pending transactions to main database.
+@contextmanager
+def _whole_database(path: Path) -> Iterator[Path]:
+    """Yield a single file with everything in the database, also what is in its WAL file."""
+    if not has_side_files(path):
+        yield path
+        return
+    # In the same folder, because the default one may be too small for a database
+    with tempfile.TemporaryDirectory(prefix=".push_", dir=path.parent) as folder:
+        copy = Path(folder) / "database"
+        with closing(sqlite3.connect(path, timeout=30)) as source, closing(sqlite3.connect(copy)) as target:
+            source.backup(target)
+        yield copy
 
-    Call this BEFORE syncing a database to minimize WAL size and ensure
-    all transactions are in the main .db file.
-
-    Args:
-        db_path: Path to the database file
-
-    Returns:
-        True if checkpoint succeeded, False otherwise
-    """
-    db_path = Path(db_path)
-    if not db_path.exists():
-        return False
-
-    try:
-        with sqlite3.connect(str(db_path), timeout=30.0) as conn:
-            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
-            if mode.upper() == "WAL":
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            return True
-    except Exception as e:
-        logger.warning(f"WAL checkpoint failed for {db_path}: {e}")
-        return False
-
-
-def get_db_with_wal_files(db_path: str | Path) -> list[Path]:
-    """Get database file along with any WAL files that should be synced.
-
-    Args:
-        db_path: Path to the .db file
-
-    Returns:
-        List of paths: [.db-wal, .db-shm, .db] (existing files only)
-    """
-    db_path = Path(db_path)
-    files = []
-
-    # Add WAL files first (order matters for consistency)
-    wal_path = db_path.with_suffix(db_path.suffix + "-wal")
-    if wal_path.exists():
-        files.append(wal_path)
-
-    shm_path = db_path.with_suffix(db_path.suffix + "-shm")
-    if shm_path.exists():
-        files.append(shm_path)
-
-    # Add main database last
-    if db_path.exists():
-        files.append(db_path)
-
-    return files
 
 # Default SSH options for robust transfers
 DEFAULT_SSH_OPTIONS = [
@@ -220,6 +193,165 @@ class TransferResult:
         return 0.0
 
 
+def _is_plain_remote_path(path: str) -> bool:
+    """Check that a path means the same to scp and rsync whether or not a shell reads it.
+
+    Older versions of both pass the path to a remote shell, and newer ones take it
+    literally, so no quoting is right for every node.
+    """
+    return not path.startswith("-") and bool(
+        re.fullmatch(r"~?[A-Za-z0-9_@%+=:,./-]*", path)
+    )
+
+
+def _split_remote_target(remote_path: str, default_name: str) -> tuple[str, str]:
+    """Split a remote target into its folder, ending in "/", and a file name.
+
+    A target that ends in "/" is a folder, where the file is called ``default_name``.
+    """
+    folder, slash, name = remote_path.rpartition("/")
+    if name in ("", ".", "..", "~"):
+        return (remote_path or ".").rstrip("/") + "/", default_name
+    return folder + slash or "./", name
+
+
+def _run_on_node(host: str, port: int, command: str, config: TransferConfig) -> tuple[bool, str]:
+    """Run a command on the node. Returns whether it worked, and its output or error."""
+    try:
+        result = subprocess.run(
+            ["ssh", *config.get_ssh_options(), "-p", str(port), f"{config.ssh_user}@{host}", command],
+            capture_output=True,
+            text=True,
+            timeout=config.transfer_timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    if result.returncode == 0:
+        return True, result.stdout.strip()
+    return False, result.stderr.strip() or f"Exit code {result.returncode}"
+
+
+def _replaces_databases(method: str, plain_paths_only: bool = False) -> Callable:
+    """Make a push function safe for ``.db`` files. Other files are pushed as before.
+
+    The database arrives as one file that includes its WAL file, and the node never opens
+    it together with side files of an older one. See app/utils/remote_database.py.
+    """
+
+    def decorate(push: Callable[..., TransferResult]) -> Callable[..., TransferResult]:
+        @wraps(push)
+        def wrapper(
+            local_path: str | Path,
+            host: str,
+            port: int,
+            remote_path: str,
+            config: TransferConfig,
+            *args,
+            **kwargs,
+        ) -> TransferResult:
+            local = Path(local_path).absolute()
+            folder, name = _split_remote_target(remote_path, local.name)
+            if (
+                not (local.name.endswith(".db") or name.endswith(".db"))
+                or not local.is_file()
+                or is_staged_path(remote_path)  # Called by a push that does the rest
+                or (plain_paths_only and not _is_plain_remote_path(remote_path))
+            ):
+                return push(local_path, host, port, remote_path, config, *args, **kwargs)
+
+            target = folder + name
+            result = TransferResult(success=False, method=method)
+            try:
+                with _whole_database(local.resolve()) as file:
+                    digest = compute_checksum(file)
+                    _, state = _run_on_node(host, port, prepare_command(target, digest), config)
+                    if state == "folder":
+                        result.error = f"Remote path is a folder, not a database: {target}"
+                    elif state == "unchanged":
+                        result.success = True
+                    else:
+                        staged = staged_path(target, digest)
+                        result = push(file, host, port, staged, config, *args, **kwargs)
+                        if result.success:
+                            result.success, result.error = _install(host, port, target, digest, config)
+            except (OSError, sqlite3.Error) as e:
+                result = TransferResult(success=False, method=method, error=f"Cannot read the database: {e}")
+            result.checksum_verified = result.success
+            result.source = str(local)
+            result.destination = f"{host}:{remote_path}"
+            return result
+
+        return wrapper
+
+    return decorate
+
+
+def _install(host: str, port: int, target: str, digest: str, config: TransferConfig) -> tuple[bool, str]:
+    """Put a pushed database in place. Returns whether it worked, and the error if not."""
+    error = ""
+    for attempt in range(config.max_retries):
+        if attempt:
+            time.sleep(config.retry_delay)
+        success, error = _run_on_node(host, port, install_command(target, digest), config)
+        if success:
+            return True, ""
+    return False, f"The database was copied but could not be put in place: {error}"
+
+
+def _temp_name(name: str) -> str:
+    """Reduce a file name to characters that are safe in a temporary remote path."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
+def _remote_temp_dir(name: str) -> str:
+    """Name a temporary remote folder; the random part keeps parallel pushes apart."""
+    return f"/tmp/chunked_{_temp_name(name)}_{int(time.time())}_{secrets.token_hex(4)}"
+
+
+# Joins the chunks on the remote node. The paths arrive as arguments, so they are
+# never part of the code.
+_REASSEMBLE_SCRIPT = """
+import hashlib
+import json
+import os
+import sys
+
+chunk_dir, manifest_path, output_path = sys.argv[1:]
+with open(manifest_path) as f:
+    manifest = json.load(f)
+
+os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+
+with open(output_path, "wb") as out:
+    for chunk in manifest["chunks"]:
+        with open(os.path.join(chunk_dir, chunk["name"]), "rb") as cf:
+            out.write(cf.read())
+
+# Verify checksum
+hasher = hashlib.md5()
+with open(output_path, "rb") as f:
+    for block in iter(lambda: f.read(8192), b""):
+        hasher.update(block)
+
+if hasher.hexdigest() == manifest["checksum"]:
+    print("OK")
+else:
+    print("CHECKSUM_MISMATCH")
+    os.remove(output_path)
+"""
+
+
+def _reassemble_command(chunk_dir: str, manifest_name: str, output_path: str) -> str:
+    """Build the remote command that joins uploaded chunks into output_path."""
+    return " ".join([
+        "python3 -c",
+        shlex.quote(_REASSEMBLE_SCRIPT),
+        quote_remote_path(chunk_dir),
+        quote_remote_path(f"{chunk_dir}/{manifest_name}"),
+        quote_remote_path(output_path),
+    ])
+
+
 def compute_checksum(
     filepath: str | Path,
     algorithm: str = "md5",
@@ -288,7 +420,7 @@ def get_remote_checksum(
         *ssh_opts,
         "-p", str(config.ssh_port),
         f"{config.ssh_user}@{host}",
-        f"{cmd} {remote_path} 2>/dev/null | cut -d' ' -f1",
+        f"{cmd} 2>/dev/null < {quote_remote_path(remote_path)} | cut -d' ' -f1",
     ]
 
     try:
@@ -306,6 +438,7 @@ def get_remote_checksum(
     return None
 
 
+@_replaces_databases("scp", plain_paths_only=True)
 def scp_push(
     local_path: str | Path,
     host: str,
@@ -327,11 +460,21 @@ def scp_push(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
     if not local_path.exists():
         return TransferResult(
             success=False,
             error=f"Local file not found: {local_path}",
+            method="scp",
+            source=str(local_path),
+            destination=f"{host}:{remote_path}",
+        )
+
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for scp: {remote_path!r}",
             method="scp",
             source=str(local_path),
             destination=f"{host}:{remote_path}",
@@ -351,7 +494,7 @@ def scp_push(
             if config.compress:
                 cmd.append("-C")
             if config.bandwidth_limit > 0:
-                cmd.extend(["-l", str(config.bandwidth_limit)])
+                cmd.extend(["-l", str(config.bandwidth_limit * 8)])  # scp takes Kbit/s
 
             cmd.extend(ssh_opts)
             cmd.extend(["-P", str(port)])
@@ -432,7 +575,17 @@ def scp_pull(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for scp: {remote_path!r}",
+            method="scp",
+            source=f"{host}:{remote_path}",
+            destination=str(local_path),
+        )
+
     start_time = time.time()
     last_error = ""
     attempts = 0
@@ -449,7 +602,7 @@ def scp_pull(
             if config.compress:
                 cmd.append("-C")
             if config.bandwidth_limit > 0:
-                cmd.extend(["-l", str(config.bandwidth_limit)])
+                cmd.extend(["-l", str(config.bandwidth_limit * 8)])  # scp takes Kbit/s
 
             cmd.extend(ssh_opts)
             cmd.extend(["-P", str(port)])
@@ -508,6 +661,7 @@ def scp_pull(
     )
 
 
+@_replaces_databases("rsync", plain_paths_only=True)
 def rsync_push(
     local_path: str | Path,
     host: str,
@@ -519,11 +673,14 @@ def rsync_push(
 ) -> TransferResult:
     """Push files to remote using rsync.
 
+    A ``.db`` file arrives as one file that includes its WAL file.
+
     Args:
         local_path: Local file or directory path
         host: Remote hostname
         port: SSH port
-        remote_path: Destination path on remote
+        remote_path: Destination path on remote. For a ``.db`` file this is the
+            full file path, or a folder if it ends in "/"
         config: Transfer configuration
         delete: Delete files on remote not in source
         exclude: Patterns to exclude
@@ -531,11 +688,21 @@ def rsync_push(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
     if not local_path.exists():
         return TransferResult(
             success=False,
             error=f"Local path not found: {local_path}",
+            method="rsync",
+            source=str(local_path),
+            destination=f"{host}:{remote_path}",
+        )
+
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for rsync: {remote_path!r}",
             method="rsync",
             source=str(local_path),
             destination=f"{host}:{remote_path}",
@@ -565,25 +732,8 @@ def rsync_push(
                 for pattern in exclude:
                     cmd.extend(["--exclude", pattern])
 
-            # Dec 2025: Handle database files with WAL
             source = str(local_path)
-            is_db_file = local_path.is_file() and source.endswith(".db")
-
-            if is_db_file:
-                # Checkpoint WAL before sync to ensure data integrity
-                checkpoint_database(source)
-
-                # Use include patterns to sync .db and WAL files together
-                db_name = local_path.name
-                parent_dir = str(local_path.parent) + "/"
-                cmd.extend([
-                    f"--include={db_name}",
-                    f"--include={db_name}-wal",
-                    f"--include={db_name}-shm",
-                    "--exclude=*",
-                ])
-                source = parent_dir
-            elif local_path.is_dir() and not source.endswith("/"):
+            if local_path.is_dir():
                 # Ensure trailing slash for directory sync
                 source += "/"
 
@@ -656,11 +806,15 @@ def rsync_pull(
 ) -> TransferResult:
     """Pull files from remote using rsync.
 
+    A ``.db`` file brings its ``-wal`` and ``-shm`` files along. If ``local_path``
+    gives it another name, they are renamed to match.
+
     Args:
         host: Remote hostname
         port: SSH port
         remote_path: Source path on remote
-        local_path: Local destination path
+        local_path: Local destination path. For a ``.db`` file this is the full file
+            path, or a folder if it ends in "/" or is an existing folder not named .db
         config: Transfer configuration
         delete: Delete local files not on remote
         exclude: Patterns to exclude
@@ -668,7 +822,33 @@ def rsync_pull(
     Returns:
         TransferResult with operation details
     """
-    local_path = Path(local_path)
+    is_folder = str(local_path).endswith("/")
+    # Absolute, so a name with ":" or a leading "-" is not read as a host or an option
+    local_path = Path(local_path).absolute()
+    if not _is_plain_remote_path(remote_path):
+        return TransferResult(
+            success=False,
+            error=f"Remote path not safe for rsync: {remote_path!r}",
+            method="rsync",
+            source=f"{host}:{remote_path}",
+            destination=str(local_path),
+        )
+
+    # Dec 2025: Handle database files with WAL
+    is_db_file = remote_path.endswith(".db")
+    if is_db_file:
+        db_name = Path(remote_path).name
+        if is_folder or (local_path.is_dir() and not local_path.name.endswith(".db")):
+            local_path = local_path / db_name
+        if local_path.is_dir():
+            return TransferResult(
+                success=False,
+                error=f"Local path is a folder, not a database: {local_path}",
+                method="rsync",
+                source=f"{host}:{remote_path}",
+                destination=str(local_path),
+            )
+
     start_time = time.time()
     last_error = ""
     attempts = 0
@@ -676,8 +856,20 @@ def rsync_pull(
     # Ensure parent directory exists
     local_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Dec 2025: Handle database files with WAL
-    is_db_file = remote_path.endswith(".db")
+    if is_db_file and local_path.name != db_name:
+        # rsync cannot rename a group of files, so they are renamed after the copy
+        with tempfile.TemporaryDirectory(prefix=".rsync_db_", dir=local_path.parent) as folder:
+            pulled = Path(folder) / db_name
+            result = rsync_pull(host, port, remote_path, pulled, config, delete, exclude)
+            if result.success:
+                for suffix in ("-wal", "-shm", ""):
+                    if Path(f"{pulled}{suffix}").exists():
+                        os.replace(f"{pulled}{suffix}", f"{local_path}{suffix}")
+                    else:
+                        # A WAL file of the old database would corrupt the new one
+                        Path(f"{local_path}{suffix}").unlink(missing_ok=True)
+        result.destination = str(local_path)
+        return result
 
     for attempt in range(config.max_retries):
         attempts = attempt + 1
@@ -701,7 +893,6 @@ def rsync_pull(
 
             # Dec 2025: For database files, include WAL files
             if is_db_file:
-                db_name = Path(remote_path).name
                 remote_dir = str(Path(remote_path).parent) + "/"
                 cmd.extend([
                     f"--include={db_name}",
@@ -720,7 +911,10 @@ def rsync_pull(
                 timeout=config.transfer_timeout,
             )
 
-            if result.returncode == 0:
+            if result.returncode == 0 and is_db_file and not local_path.is_file():
+                # The include patterns make rsync succeed even if nothing matches
+                last_error = f"Remote file not found: {remote_path}"
+            elif result.returncode == 0:
                 duration = time.time() - start_time
 
                 # Calculate bytes transferred
@@ -741,8 +935,8 @@ def rsync_pull(
                     destination=str(local_path),
                     attempts=attempts,
                 )
-
-            last_error = result.stderr.strip() or f"Exit code {result.returncode}"
+            else:
+                last_error = result.stderr.strip() or f"Exit code {result.returncode}"
 
         except subprocess.TimeoutExpired:
             last_error = "Transfer timed out"
@@ -927,6 +1121,7 @@ def verify_transfer(
     return local_checksum == remote_checksum
 
 
+@_replaces_databases("base64_push")
 def base64_push(
     local_path: str | Path,
     host: str,
@@ -1037,7 +1232,8 @@ def base64_push(
 
             # Ensure remote directory exists and decode file
             remote_dir = str(Path(remote_path).parent)
-            decode_cmd = f"mkdir -p '{remote_dir}' && base64 -d > '{remote_path}'"
+            quoted_path = quote_remote_path(remote_path)
+            decode_cmd = f"mkdir -p {quote_remote_path(remote_dir)} && base64 -d > {quoted_path}"
 
             ssh_cmd = [
                 "ssh",
@@ -1063,7 +1259,7 @@ def base64_push(
                     *ssh_opts,
                     "-p", str(port),
                     f"{config.ssh_user}@{host}",
-                    f"stat -c%s '{remote_path}' 2>/dev/null || stat -f%z '{remote_path}'",
+                    f"stat -c%s {quoted_path} 2>/dev/null || stat -f%z {quoted_path}",
                 ]
                 verify_result = subprocess.run(
                     verify_cmd,
@@ -1172,7 +1368,7 @@ def base64_pull(
                 *ssh_opts,
                 "-p", str(port),
                 f"{config.ssh_user}@{host}",
-                f"base64 '{remote_path}'",
+                f"base64 < {quote_remote_path(remote_path)}",
             ]
 
             result = subprocess.run(
@@ -1277,6 +1473,8 @@ def http_pull(
     import urllib.request
     import urllib.error
 
+    from app.config.cluster_auth import cluster_auth_headers
+
     local_path = Path(local_path)
     start_time = time.time()
 
@@ -1313,7 +1511,7 @@ def http_pull(
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Stream download
-        req = urllib.request.Request(url)
+        req = urllib.request.Request(url, headers=cluster_auth_headers(url))
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             total_size = int(resp.headers.get("Content-Length", 0))
             downloaded = 0
@@ -1410,6 +1608,15 @@ def robust_pull(
         TransferResult with operation details
     """
     local_path = Path(local_path)
+    if remote_path.endswith(".db") and local_path.name.endswith(".db") and local_path.is_dir():
+        # scp would copy into the folder and report success
+        return TransferResult(
+            success=False,
+            method="robust_pull",
+            source=f"{host}:{remote_path}",
+            destination=str(local_path),
+            error=f"Local path is a folder, not a database: {local_path}",
+        )
 
     # Try methods in order
     methods = [
@@ -1438,6 +1645,7 @@ def robust_pull(
     )
 
 
+@_replaces_databases("robust_push")
 def robust_push(
     local_path: str | Path,
     host: str,
@@ -1530,6 +1738,22 @@ def robust_push(
     )
 
 
+def _push_single(
+    local_path: Path,
+    host: str,
+    port: int,
+    remote_path: str,
+    config: TransferConfig,
+) -> TransferResult:
+    """Push a file too small to split: with SCP, or base64 for paths SCP cannot take."""
+    if _is_plain_remote_path(remote_path):
+        return scp_push(local_path, host, port, remote_path, config)
+    if remote_path.endswith("/"):
+        remote_path += local_path.name
+    return base64_push(local_path, host, port, remote_path, config)
+
+
+@_replaces_databases("chunked_push")
 def chunked_push(
     local_path: str | Path,
     host: str,
@@ -1596,9 +1820,8 @@ def chunked_push(
     chunk_size = chunk_size_mb * 1024 * 1024
     start_time = time.time()
 
-    # For small files, just use regular SCP
     if file_size <= chunk_size:
-        result = scp_push(local_path, host, port, remote_path, config)
+        result = _push_single(local_path, host, port, remote_path, config)
         result.method = "chunked_push (single)"
         return result
 
@@ -1614,7 +1837,7 @@ def chunked_push(
         # Split file into chunks
         with open(local_path, "rb") as f:
             for i in range(num_chunks):
-                chunk_name = f"{local_path.stem}.chunk{i:04d}"
+                chunk_name = f"{_temp_name(local_path.stem)}.chunk{i:04d}"
                 chunk_path = temp_path / chunk_name
                 chunk_data = f.read(chunk_size)
                 with open(chunk_path, "wb") as cf:
@@ -1640,18 +1863,18 @@ def chunked_push(
             })
 
         # Write manifest
-        manifest_path = temp_path / f"{local_path.stem}.manifest"
+        manifest_path = temp_path / f"{_temp_name(local_path.stem)}.manifest"
         import json
         with open(manifest_path, "w") as mf:
             json.dump(manifest, mf, indent=2)
 
         # Determine remote temp directory
         remote_basename = Path(remote_path.rstrip("/")).name if not remote_path.endswith("/") else local_path.name
-        remote_temp_dir = f"/tmp/chunked_{remote_basename}_{int(time.time())}"
+        remote_temp_dir = _remote_temp_dir(remote_basename)
 
         # Create remote temp directory
         ssh_opts = config.get_ssh_options()
-        ssh_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"mkdir -p {remote_temp_dir}"]
+        ssh_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"mkdir -p {quote_remote_path(remote_temp_dir)}"]
         try:
             subprocess.run(ssh_cmd, capture_output=True, timeout=30)
         except Exception as e:
@@ -1701,7 +1924,7 @@ def chunked_push(
                 ] + ssh_opts + [
                     "-p", str(port),
                     f"{config.ssh_user}@{host}",
-                    f"md5sum {remote_temp_dir}/{chunk_path.name} | cut -d' ' -f1"
+                    f"md5sum {quote_remote_path(f'{remote_temp_dir}/{chunk_path.name}')} | cut -d' ' -f1"
                 ]
                 try:
                     verify_result = subprocess.run(
@@ -1726,7 +1949,7 @@ def chunked_push(
                         delete_cmd = ["ssh"] + ssh_opts + [
                             "-p", str(port),
                             f"{config.ssh_user}@{host}",
-                            f"rm -f {remote_temp_dir}/{chunk_path.name}"
+                            f"rm -f {quote_remote_path(f'{remote_temp_dir}/{chunk_path.name}')}"
                         ]
                         subprocess.run(delete_cmd, capture_output=True, timeout=30)
                         time.sleep(2 ** retry)  # Exponential backoff
@@ -1740,7 +1963,7 @@ def chunked_push(
 
             if not chunk_verified:
                 # Clean up remote temp dir
-                cleanup_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"rm -rf {remote_temp_dir}"]
+                cleanup_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"rm -rf {quote_remote_path(remote_temp_dir)}"]
                 subprocess.run(cleanup_cmd, capture_output=True, timeout=30)
 
                 return TransferResult(
@@ -1754,43 +1977,12 @@ def chunked_push(
 
         # Reassemble on remote
         final_remote_path = remote_path if not remote_path.endswith("/") else f"{remote_path}{local_path.name}"
-        reassemble_script = f'''
-import json
-import os
-import hashlib
-
-manifest_path = "{remote_temp_dir}/{local_path.stem}.manifest"
-with open(manifest_path) as f:
-    manifest = json.load(f)
-
-output_path = "{final_remote_path}"
-os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-
-with open(output_path, "wb") as out:
-    for chunk in manifest["chunks"]:
-        chunk_path = "{remote_temp_dir}/" + chunk["name"]
-        with open(chunk_path, "rb") as cf:
-            out.write(cf.read())
-
-# Verify checksum
-hasher = hashlib.md5()
-with open(output_path, "rb") as f:
-    for chunk in iter(lambda: f.read(8192), b""):
-        hasher.update(chunk)
-
-if hasher.hexdigest() == manifest["checksum"]:
-    print("OK")
-else:
-    print("CHECKSUM_MISMATCH")
-    os.remove(output_path)
-'''
-
-        reassemble_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"python3 -c '{reassemble_script}'"]
+        reassemble_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", _reassemble_command(remote_temp_dir, manifest_path.name, final_remote_path)]
         try:
             result = subprocess.run(reassemble_cmd, capture_output=True, text=True, timeout=120)
             if "OK" in result.stdout:
                 # Clean up remote temp dir
-                cleanup_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"rm -rf {remote_temp_dir}"]
+                cleanup_cmd = ["ssh"] + ssh_opts + ["-p", str(port), f"{config.ssh_user}@{host}", f"rm -rf {quote_remote_path(remote_temp_dir)}"]
                 subprocess.run(cleanup_cmd, capture_output=True, timeout=30)
 
                 duration = time.time() - start_time
@@ -1830,6 +2022,7 @@ else:
     )
 
 
+@_replaces_databases("chunked_push_progressive")
 def chunked_push_progressive(
     local_path: str | Path,
     host: str,
@@ -1897,9 +2090,8 @@ def chunked_push_progressive(
     chunk_size = chunk_size_mb * 1024 * 1024
     start_time = time.time()
 
-    # For small files, just use regular SCP
     if file_size <= chunk_size:
-        result = scp_push(local_path, host, port, remote_path, config)
+        result = _push_single(local_path, host, port, remote_path, config)
         result.method = "chunked_push_progressive (single)"
         return result
 
@@ -1944,12 +2136,12 @@ def chunked_push_progressive(
             if not remote_path.endswith("/")
             else local_path.name
         )
-        remote_temp_dir = f"/tmp/chunked_{remote_basename}_{int(time.time())}"
+        remote_temp_dir = _remote_temp_dir(remote_basename)
 
         ssh_cmd = (
             ["ssh"]
             + ssh_opts
-            + ["-p", str(port), f"{config.ssh_user}@{host}", f"mkdir -p {remote_temp_dir}"]
+            + ["-p", str(port), f"{config.ssh_user}@{host}", f"mkdir -p {quote_remote_path(remote_temp_dir)}"]
         )
         try:
             subprocess.run(ssh_cmd, capture_output=True, timeout=30, check=True)
@@ -1989,7 +2181,7 @@ def chunked_push_progressive(
                 "-p",
                 str(port),
                 f"{config.ssh_user}@{host}",
-                f"md5sum '{remote_temp_dir}/{chunk_name}' 2>/dev/null | cut -d' ' -f1",
+                f"md5sum {quote_remote_path(f'{remote_temp_dir}/{chunk_name}')} 2>/dev/null | cut -d' ' -f1",
             ]
         )
         try:
@@ -2020,7 +2212,7 @@ def chunked_push_progressive(
 
         with open(local_path, "rb") as f:
             for i in range(num_chunks):
-                chunk_name = f"{local_path.stem}.chunk{i:04d}"
+                chunk_name = f"{_temp_name(local_path.stem)}.chunk{i:04d}"
                 chunk_path = temp_path / chunk_name
 
                 # Read chunk data
@@ -2099,7 +2291,7 @@ def chunked_push_progressive(
             )
 
         # All chunks verified - write manifest and reassemble
-        manifest_path = temp_path / f"{local_path.stem}.manifest"
+        manifest_path = temp_path / f"{_temp_name(local_path.stem)}.manifest"
         with open(manifest_path, "w") as mf:
             json.dump(manifest, mf, indent=2)
 
@@ -2123,37 +2315,6 @@ def chunked_push_progressive(
             if not remote_path.endswith("/")
             else f"{remote_path}{local_path.name}"
         )
-        reassemble_script = f'''
-import json
-import os
-import hashlib
-
-manifest_path = "{remote_temp_dir}/{local_path.stem}.manifest"
-with open(manifest_path) as f:
-    manifest = json.load(f)
-
-output_path = "{final_remote_path}"
-os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-
-with open(output_path, "wb") as out:
-    for chunk in manifest["chunks"]:
-        chunk_path = "{remote_temp_dir}/" + chunk["name"]
-        with open(chunk_path, "rb") as cf:
-            out.write(cf.read())
-
-# Verify final checksum
-hasher = hashlib.md5()
-with open(output_path, "rb") as f:
-    for block in iter(lambda: f.read(8192), b""):
-        hasher.update(block)
-
-if hasher.hexdigest() == manifest["checksum"]:
-    print("OK")
-else:
-    print("CHECKSUM_MISMATCH")
-    os.remove(output_path)
-'''
-
         reassemble_cmd = (
             ["ssh"]
             + ssh_opts
@@ -2161,7 +2322,7 @@ else:
                 "-p",
                 str(port),
                 f"{config.ssh_user}@{host}",
-                f"python3 -c '{reassemble_script}'",
+                _reassemble_command(remote_temp_dir, manifest_path.name, final_remote_path),
             ]
         )
         try:
@@ -2177,7 +2338,7 @@ else:
                         "-p",
                         str(port),
                         f"{config.ssh_user}@{host}",
-                        f"rm -rf {remote_temp_dir}",
+                        f"rm -rf {quote_remote_path(remote_temp_dir)}",
                     ]
                 )
                 subprocess.run(cleanup_cmd, capture_output=True, timeout=30)

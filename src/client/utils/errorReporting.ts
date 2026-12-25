@@ -30,7 +30,34 @@ const env = getClientEnv();
 const ERROR_REPORTING_ENABLED: boolean = env.VITE_ERROR_REPORTING_ENABLED === 'true';
 const ERROR_REPORTING_ENDPOINT: string =
   (env.VITE_ERROR_REPORTING_ENDPOINT as string | undefined) || '/api/client-errors';
-const MAX_REPORTS_PER_SESSION: number = Number(env.VITE_ERROR_REPORTING_MAX_EVENTS ?? 50);
+
+function parseMaxReportsPerSession(raw: unknown): number {
+  if (raw === undefined || raw === null) return 50;
+  if (typeof raw === 'string' && raw.trim() === '') return 50;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return 50;
+  return Math.floor(parsed);
+}
+
+const MAX_REPORTS_PER_SESSION: number = parseMaxReportsPerSession(
+  env.VITE_ERROR_REPORTING_MAX_EVENTS
+);
+
+function safeSerializePayload(payload: ClientErrorPayload): string {
+  const seen = new WeakSet<object>();
+  return JSON.stringify(payload, (_key, value: unknown) => {
+    if (typeof value === 'bigint') {
+      return value.toString();
+    }
+    if (typeof value === 'object' && value !== null) {
+      if (seen.has(value)) {
+        return '[Circular]';
+      }
+      seen.add(value);
+    }
+    return value;
+  });
+}
 
 let reportsSent = 0;
 let globalHandlersInstalled = false;
@@ -62,18 +89,27 @@ function normalizeError(error: unknown): NormalizedError {
     };
   }
 
-  try {
-    const serialized = JSON.stringify(error);
-    return {
-      name: 'Error',
-      message: serialized,
-    };
-  } catch {
-    return {
-      name: 'Error',
-      message: String(error),
-    };
+  // Unhandled rejections can contain the entire request or board. Read only
+  // own string data properties, without invoking getters or JSON serializers.
+  const kind = error === null ? 'null' : typeof error;
+  const fallback = `Non-Error rejection (${kind})`;
+  if (error === null || typeof error !== 'object') {
+    return { name: 'Error', message: fallback };
   }
+
+  function field(key: string, limit: number): string {
+    const value: unknown = Object.getOwnPropertyDescriptor(error, key)?.value;
+    return typeof value === 'string' ? value.slice(0, limit) : '';
+  }
+
+  // Match the receiver's name and message limits. Leave room for the message
+  // even if a producer uses a long code.
+  const code = field('code', 100);
+  const message = field('message', 500) || fallback;
+  return {
+    name: field('name', 200) || 'Error',
+    message: code ? `[${code}] ${message}`.slice(0, 500) : message,
+  };
 }
 
 function buildPayload(error: unknown, context?: ClientErrorContext): ClientErrorPayload {
@@ -82,8 +118,16 @@ function buildPayload(error: unknown, context?: ClientErrorContext): ClientError
   let url: string | undefined;
   let userAgent: string | undefined;
 
-  if (typeof window !== 'undefined') {
-    url = window.location?.href;
+  // Search and hash may contain account or replay data. Check the decoded
+  // route for invitation links, but keep ordinary paths in their encoded form.
+  if (typeof window !== 'undefined' && window.location) {
+    const { origin, pathname } = window.location;
+    try {
+      const invite = /\/(join|invite)\//i.exec(decodeURIComponent(pathname));
+      url = origin + (invite ? `/${invite[1].toLowerCase()}/:code` : pathname);
+    } catch {
+      // Omit an undecodable address without losing the report.
+    }
   }
 
   if (typeof navigator !== 'undefined') {
@@ -123,7 +167,9 @@ export async function reportClientError(
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(payload),
+      // A same-origin request would otherwise send the page URL again.
+      referrerPolicy: 'no-referrer',
+      body: safeSerializePayload(payload),
       keepalive: true,
     }).catch((e: unknown) => {
       // A failed report must not raise unhandledrejection, which would be reported again.
@@ -159,7 +205,7 @@ export function extractErrorMessage(error: unknown, defaultMessage: string): str
       if (data) {
         // Nested error object: { error: { message: "..." } }
         const errorObj = data.error as Record<string, unknown> | undefined;
-        if (typeof errorObj?.message === 'string') {
+        if (typeof errorObj?.message === 'string' && errorObj.message.trim().length > 0) {
           return errorObj.message;
         }
         // Check for error.code for special handling
@@ -167,20 +213,20 @@ export function extractErrorMessage(error: unknown, defaultMessage: string): str
           // Return both code and message for caller to handle
         }
         // Direct message on data: { message: "..." }
-        if (typeof data.message === 'string') {
+        if (typeof data.message === 'string' && data.message.trim().length > 0) {
           return data.message;
         }
       }
     }
 
     // Standard Error.message
-    if (typeof e.message === 'string') {
+    if (typeof e.message === 'string' && e.message.trim().length > 0) {
       return e.message;
     }
   }
 
   // String errors
-  if (typeof error === 'string') {
+  if (typeof error === 'string' && error.trim().length > 0) {
     return error;
   }
 
@@ -202,6 +248,15 @@ export function extractErrorCode(error: unknown): string | undefined {
     }
   }
   return undefined;
+}
+
+/** No clear answer: the server may have acted on the request. */
+export function isUnconfirmed(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { code, response } = error as { code?: unknown; response?: { status?: unknown } };
+  // A gateway sends 502 or 504 when it gets no usable answer from the server.
+  if (response) return response.status === 502 || response.status === 504;
+  return code === 'ECONNABORTED' || code === 'ETIMEDOUT' || code === 'ERR_NETWORK';
 }
 
 export function setupGlobalErrorHandlers(): void {

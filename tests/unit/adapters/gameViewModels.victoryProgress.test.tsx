@@ -5,11 +5,12 @@
  * targets: GameState.victoryThreshold for ring elimination (RR-CANON-R061)
  * and territoryVictoryMinimum for territory (RR-CANON-R062-v2).
  */
-import React from 'react';
-import { render, screen } from '@testing-library/react';
-import '@testing-library/jest-dom';
 import { toHUDViewModel } from '../../../src/client/adapters/gameViewModels';
-import { GameHUD } from '../../../src/client/components/GameHUD';
+import { getTerritoryCount } from '../../../src/shared/engine/aggregates/VictoryAggregate';
+import {
+  deserializeGameState,
+  serializeGameState,
+} from '../../../src/shared/engine/contracts/serialization';
 import { createInitialGameState } from '../../../src/shared/engine/initialState';
 import type { GameState, Player } from '../../../src/shared/types/game';
 
@@ -71,6 +72,29 @@ function progressOf(state: GameState) {
 }
 
 describe('toHUDViewModel victoryProgress', () => {
+  it('shows the territory on the restored board even when every seat counter is stale', () => {
+    const stored = serializeGameState(withProgress(makeState(3)));
+    stored.players.forEach((player, index) => {
+      player.territorySpaces = [0, 20, 22][index];
+    });
+    const state = deserializeGameState(stored);
+    const hud = toHUDViewModel(state, hudOptions);
+    const scores = state.players.map((seat) => getTerritoryCount(state, seat.playerNumber));
+    expect(scores).toEqual([9, 1, 0]);
+    expect(hud.victoryProgress?.territory.leader).toMatchObject({ playerNumber: 1, spaces: 9 });
+    expect(hud.players.map((seat) => seat.territorySpaces)).toEqual(scores);
+    expect(state.players.map((seat) => seat.territorySpaces)).toEqual([0, 20, 22]);
+  });
+
+  it('clears the previous totals when a new snapshot has no claimed spaces', () => {
+    const state = withProgress(makeState(4));
+    expect(toHUDViewModel(state, hudOptions).players[0].territorySpaces).toBe(9);
+    state.board.collapsedSpaces.clear();
+    const hud = toHUDViewModel(state, hudOptions);
+    expect(hud.victoryProgress?.territory.leader).toBeUndefined();
+    expect(hud.players.map((seat) => seat.territorySpaces)).toEqual([0, 0, 0, 0]);
+  });
+
   it('uses the 2-player square8 targets (18 rings, 33 territory)', () => {
     const vp = progressOf(withProgress(makeState(2)));
 
@@ -108,23 +132,5 @@ describe('toHUDViewModel victoryProgress', () => {
     // No one has progress yet, so there is no leader.
     expect(vp.ringElimination.leader).toBeUndefined();
     expect(vp.territory.leader).toBeUndefined();
-  });
-});
-
-describe('GameHUD score summary shows the real targets', () => {
-  it('shows x/24 rings and x/22 territory in a 3-player game', () => {
-    const state = withProgress(makeState(3));
-    const vm = toHUDViewModel(state, hudOptions);
-    render(<GameHUD viewModel={vm} timeControl={state.timeControl} />);
-
-    const ringChips = screen.getAllByTestId('hud-score-rings').map((el) => el.textContent);
-    expect(ringChips).toEqual(['2/24', '6/24', '0/24']);
-    const territoryChips = screen.getAllByTestId('hud-score-territory').map((el) => el.textContent);
-    expect(territoryChips).toEqual(['9/22', '1/22', '0/22']);
-
-    // Progress panel is populated and names the real targets.
-    const progress = screen.getByTestId('hud-victory-progress');
-    expect(progress).toHaveTextContent('6/24');
-    expect(progress).toHaveTextContent('9/22');
   });
 });

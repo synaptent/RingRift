@@ -36,18 +36,24 @@ CMA-ES optimizes heuristic evaluation weights for the AI engine using evolutiona
 
 ### Heuristic Weights
 
-The optimizer tunes these evaluation weights:
+The GPU scripts (`run_gpu_cmaes.py`, `run_distributed_gpu_cmaes.py` and `run_evotorch_cmaes.py`)
+tune the four weights that the simulated games read when they choose a move:
 
-| Weight                  | Default | Description                   |
-| ----------------------- | ------- | ----------------------------- |
-| `material_weight`       | 1.0     | Value of pieces on board      |
-| `ring_count_weight`     | 0.5     | Importance of ring structures |
-| `stack_height_weight`   | 0.3     | Value of tall stacks          |
-| `center_control_weight` | 0.4     | Board center control value    |
-| `territory_weight`      | 0.8     | Territorial influence         |
-| `mobility_weight`       | 0.2     | Movement options value        |
-| `line_potential_weight` | 0.6     | Potential winning line value  |
-| `defensive_weight`      | 0.3     | Defensive positioning value   |
+| Weight                      | Default | Description                          |
+| --------------------------- | ------- | ------------------------------------ |
+| `WEIGHT_CENTER_CONTROL`     | 3.0     | Moving towards the centre            |
+| `WEIGHT_OVERTAKE_POTENTIAL` | 5.0     | Capturing tall stacks                |
+| `WEIGHT_ADJACENCY`          | 2.0     | Landing next to your own stacks      |
+| `WEIGHT_LINE_POTENTIAL`     | 1.5     | Landing in line with your own stacks |
+
+The list lives in `GPU_TUNABLE_WEIGHTS` in `app/ai/gpu_selection.py`. `run_unified_cmaes.py` tunes
+every heuristic weight, but its GPU games read only these four. Use `--no-gpu` to tune the others.
+
+The scripts search from -10 to 10 (`GPU_TUNING_RANGE`). A negative weight makes the games avoid
+that feature. For example, avoiding the centre beats the default on hex8.
+
+GPU results from before 23 December 2026 are not usable: the candidate's weights had no effect.
+The capture weight had no effect until 24 December 2026.
 
 ### GPU-Accelerated CMA-ES
 
@@ -75,13 +81,14 @@ python scripts/run_gpu_cmaes.py \
 ```
 
 **Parameters:**
-| Parameter | Default | Description |
-|----------------------|---------|--------------------------------|
-| `--generations` | 50 | Number of CMA-ES generations |
-| `--population-size` | 20 | Population size per generation |
-| `--games-per-eval` | 50 | Games for fitness evaluation |
-| `--sigma` | 0.5 | Initial step size |
-| `--opponent-mode` | baseline| Opponent selection strategy |
+
+| Parameter           | Default  | Description                    |
+| ------------------- | -------- | ------------------------------ |
+| `--generations`     | 50       | Number of CMA-ES generations   |
+| `--population-size` | 20       | Population size per generation |
+| `--games-per-eval`  | 50       | Games for fitness evaluation   |
+| `--sigma`           | 0.5      | Initial step size              |
+| `--opponent-mode`   | baseline | Opponent selection strategy    |
 
 ### Distributed CMA-ES
 

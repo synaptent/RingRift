@@ -600,7 +600,8 @@ class DaemonManagerLifecycleMixin:
                     health_check_count = 0
                     await self._decay_old_circuit_breakers()
 
-                await asyncio.sleep(self.config.health_check_interval)
+                if not self._shutdown_event.is_set():  # A check can swallow shutdown()'s cancel
+                    await asyncio.sleep(self.config.health_check_interval)
             except asyncio.CancelledError:
                 break
             except (RuntimeError, OSError) as e:
@@ -902,8 +903,8 @@ class DaemonManagerLifecycleMixin:
         # Handle restarts outside lock to prevent deadlock (start() also acquires lock)
         # Dec 30, 2025: Use hierarchical circuit breaker with per-daemon checks
         # Critical daemons and exempt categories can restart even when others are blocked
-        if not daemons_to_restart:
-            return  # Nothing to restart
+        if not daemons_to_restart or self._shutdown_event.is_set():
+            return  # Nothing to restart, or about to stop everything
 
         # Also cascade restart to dependent daemons when a dependency fails
         all_to_restart: set[DaemonType] = set(daemons_to_restart)
@@ -924,6 +925,8 @@ class DaemonManagerLifecycleMixin:
         blocked_daemons: list[str] = []
 
         for daemon_type in sorted_restarts:
+            if self._shutdown_event.is_set():
+                return  # shutdown() came during this round and stops every daemon
             # Dec 30, 2025: Per-daemon circuit breaker check
             # Critical daemons bypass all breakers, others check their category
             allowed, reason = self._cascade_breaker.can_restart(daemon_type)
@@ -937,12 +940,10 @@ class DaemonManagerLifecycleMixin:
             # First stop the daemon if it's still running (unhealthy but not crashed)
             info = self._daemons.get(daemon_type)
             if info and info.state == DaemonState.RUNNING:
-                logger.info(
-                    f"Stopping unhealthy daemon {daemon_type.value} before restart"
-                )
+                logger.info(f"Stopping unhealthy daemon {daemon_type.value} before restart")
                 await self.stop(daemon_type)
-            # Now start (or restart) the daemon
-            await self.start(daemon_type)
+            if not self._shutdown_event.is_set():  # stop() can swallow shutdown()'s cancel
+                await self.start(daemon_type)
 
         # Log blocked daemons summary
         if blocked_daemons:
@@ -1474,8 +1475,12 @@ class DaemonManagerLifecycleMixin:
         - GET /ready: Readiness probe
         - GET /metrics: Prometheus-style metrics
         - GET /status: Detailed daemon status
+        - POST /event: Events forwarded from P2P nodes
 
         Default port: 8790 (configurable via RINGRIFT_HEALTH_PORT env var)
+
+        December 2026: Listens on loopback and Tailscale only. Everything but
+        /health and /ready needs the cluster token.
 
         January 2026: Runs in a separate thread with its own event loop to isolate
         from main loop blocking. This ensures health endpoints always respond even
@@ -1488,6 +1493,8 @@ class DaemonManagerLifecycleMixin:
         except ImportError:
             logger.warning("aiohttp not available for health server: pip install aiohttp")
             return
+
+        from app.config.cluster_listener import PrivateListener, cluster_token_middleware
 
         port = int(os.environ.get("RINGRIFT_HEALTH_PORT", "8790"))
 
@@ -1589,7 +1596,7 @@ daemon_manager_running_daemons {sum(1 for d in manager._daemons.values() if d.st
             async def run_server() -> None:
                 """Set up and run the aiohttp server."""
                 try:
-                    app = web.Application()
+                    app = web.Application(middlewares=[cluster_token_middleware()])
                     app.router.add_get('/health', handle_health)
                     app.router.add_get('/ready', handle_ready)
                     app.router.add_get('/metrics', handle_metrics)
@@ -1599,21 +1606,23 @@ daemon_manager_running_daemons {sum(1 for d in manager._daemons.values() if d.st
                     runner = web.AppRunner(app)
                     await runner.setup()
 
-                    # Try dual-stack IPv6 first, fall back to IPv4
                     try:
-                        site = web.TCPSite(runner, '::', port)
-                        await site.start()
-                        logger.info(f"Health server listening on http://[::]:{port} (dual-stack, isolated thread)")
-                    except OSError:
-                        site = web.TCPSite(runner, '0.0.0.0', port)
-                        await site.start()
-                        logger.info(f"Health server listening on http://0.0.0.0:{port} (IPv4-only, isolated thread)")
+                        listener = PrivateListener(
+                            "Health server",
+                            lambda host: web.TCPSite(runner, host, port).start(),
+                        )
+                        await listener.bind()
+                        logger.info(f"Health server listening on {listener.hosts}, port {port} (isolated thread)")
 
-                    # Keep running
-                    while manager._running:
-                        await thread_asyncio.sleep(1)
-
-                    await runner.cleanup()
+                        # Keep running. Tailscale may come up after this process.
+                        seconds = 0
+                        while manager._running:
+                            await thread_asyncio.sleep(1)
+                            seconds += 1
+                            if seconds % 60 == 0:
+                                await listener.bind()
+                    finally:
+                        await runner.cleanup()
 
                 except OSError as e:
                     if "address already in use" in str(e).lower():

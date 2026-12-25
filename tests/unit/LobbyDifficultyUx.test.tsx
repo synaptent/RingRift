@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BrowserRouter } from 'react-router-dom';
@@ -56,6 +55,8 @@ const mockSocket = {
 
 function setupLobbyWithNoGames(openForm = true) {
   (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+  (gameApi.getGames as jest.Mock).mockResolvedValue({ games: [] });
+  (gameApi.getUserGames as jest.Mock).mockResolvedValue({ games: [] });
   (gameApi.createGame as jest.Mock).mockResolvedValue({
     id: 'calibration-game-1',
     boardType: 'square8',
@@ -149,7 +150,9 @@ describe('Lobby difficulty UX and calibration integration', () => {
       (globalThis.fetch as jest.Mock).mockResolvedValueOnce({ ok: false });
       setupLobbyWithNoGames();
       fireEvent.click(screen.getByRole('button', { name: /Guided Intro vs AI/i }));
-      expect(await screen.findByText(/Calibration requires the full engine/i)).toBeInTheDocument();
+      expect(
+        await screen.findByText(/needs the chosen level at full strength/)
+      ).toBeInTheDocument();
       expect(gameApi.createGame).not.toHaveBeenCalled();
       expect(mockStoreDifficultyCalibrationSession).not.toHaveBeenCalled();
       expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
@@ -159,7 +162,7 @@ describe('Lobby difficulty UX and calibration integration', () => {
       (globalThis.fetch as jest.Mock).mockResolvedValueOnce({ ok: false });
       setupLobbyWithNoGames(false);
       fireEvent.click(screen.getByRole('button', { name: /Guided Intro vs AI/i }));
-      await screen.findByText(/Calibration requires the full engine/i);
+      await screen.findByText(/needs the chosen level at full strength/);
       fireEvent.change(screen.getByRole('combobox', { name: 'AI difficulty' }), {
         target: { value: '6' },
       });
@@ -204,6 +207,10 @@ describe('Lobby difficulty UX and calibration integration', () => {
         expect(screen.getByRole('button', { name: /Find Match/ })).toBeDisabled();
         expect(screen.getByText(/checking.*opponent/i)).toBeInTheDocument();
         resolve({ ok: false });
+        expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument();
+        expect(gameApi.createGame).not.toHaveBeenCalled();
+        expect(confirm).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Back to setup' }));
         await screen.findByText(/Game not started/i);
         expect(gameApi.createGame).not.toHaveBeenCalled();
         expect(screen.getByRole('button', { name: /Guided Intro vs AI/i })).toBeEnabled();

@@ -27,7 +27,9 @@ function verifyHostedResult(
   game: Header,
   saved: Record<string, unknown>,
   swapped: boolean,
-  empty: boolean
+  empty: boolean,
+  recordedTimeoutPlayer?: number,
+  earlierDepartures?: ReadonlySet<number>
 ) {
   const { status } = game;
   if (!status || !['completed', 'abandoned', 'finished'].includes(status) || saved.result == null)
@@ -46,18 +48,44 @@ function verifyHostedResult(
   if (
     winner !== savedResult.winner ||
     ('winner' in final && final.winner !== winner) ||
-    (winner === undefined && !['draw', 'abandonment', 'game_completed'].includes(result.reason))
+    (winner == null && !['draw', 'abandonment', 'game_completed'].includes(result.reason))
   ) {
     throw new HostedHistoryConflict('Saved winner disagrees with result');
   }
   const seats = [game.player1Id, game.player2Id, game.player3Id, game.player4Id];
-  const owner = winner === undefined ? null : seats[(swapped ? 3 - winner : winner) - 1];
+  const owner = winner == null ? null : seats[(swapped ? 3 - winner : winner) - 1];
   if (game.winnerId !== undefined && game.winnerId !== owner)
     throw new HostedHistoryConflict('Saved winner disagrees with account');
   // A timeout is external to the board. Unlike a resignation it must
   // belong to the active clock. Only the first seat can expire on turn zero.
-  if (result.reason === 'timeout' && (empty ? 1 : final.currentPlayer) === winner)
+  // Only where departures are recorded moves (play-on-v1, or explicit-v2 +
+  // r185-v1, using replayMetadata's effective rules) do canonical recorded
+  // timeout states advance final.currentPlayer to winner.
+  const rules = 'rulesOptions' in inputs ? inputs.rulesOptions : undefined;
+  const recordedTimeout =
+    rules?.departureProtocol === 'play-on-v1' ||
+    (rules?.turnProtocol === 'explicit-v2' && rules.departureProtocol === 'r185-v1');
+  const expiredSeat =
+    recordedTimeout && recordedTimeoutPlayer !== undefined
+      ? recordedTimeoutPlayer
+      : empty
+        ? 1
+        : final.currentPlayer;
+  if (result.reason === 'timeout' && expiredSeat === winner)
     throw new HostedHistoryConflict('Timeout winner owned the expired clock');
+  // In multiplayer the last clock is only the last departure. Earlier
+  // recorded leavers are also ineligible, even if all winner fields agree.
+  if (
+    result.reason === 'timeout' &&
+    recordedTimeout &&
+    recordedTimeoutPlayer !== undefined &&
+    winner != null &&
+    earlierDepartures?.has(winner)
+  )
+    throw new HostedHistoryConflict('Timeout winner had already departed');
+  // When the others play on, nobody who left can win, however the game ends.
+  if (rules?.departureProtocol === 'play-on-v1' && winner != null && earlierDepartures?.has(winner))
+    throw new HostedHistoryConflict('Winner had already departed');
 }
 
 /** Only the hosted writer saves the checkpoint and state hash together.
@@ -67,9 +95,18 @@ export async function verifyHostedHistory(game: Header, rows: readonly SavedMove
   const saved = readGameSnapshot(game.gameState);
   const tracked = saved._checkpoint !== undefined || saved._stateHash !== undefined;
   if (!tracked && rows.length) return;
-  const swapped = tracked ? await checkHostedRows(game, rows, saved) : false;
+  const rowCheck = tracked
+    ? await checkHostedRows(game, rows, saved)
+    : { swapped: false, recordedTimeoutPlayer: undefined, earlierDepartures: undefined };
   try {
-    verifyHostedResult(game, saved, swapped, rows.length === 0);
+    verifyHostedResult(
+      game,
+      saved,
+      rowCheck.swapped,
+      rows.length === 0,
+      rowCheck.recordedTimeoutPlayer,
+      rowCheck.earlierDepartures
+    );
   } catch (error) {
     if (error instanceof HostedHistoryConflict) throw error;
     throw new HostedHistoryConflict('Invalid saved result or score');
@@ -96,20 +133,45 @@ async function checkHostedRows(
     throw new HostedHistoryConflict('Invalid hosted checkpoint roster');
   let system: string | undefined;
   let swapped = false;
+  let recordedTimeoutPlayer: number | undefined;
+  const earlierDepartures = new Set<number>();
   for (const [index, row] of rows.entries()) {
     const n = index + 1;
     const fail = () => new HostedHistoryConflict('Inconsistent hosted checkpoint at move ' + n);
-    const data = typeof row.moveData === 'string' ? JSON.parse(row.moveData) : row.moveData;
-    const position = typeof row.position === 'string' ? JSON.parse(row.position) : row.position;
+    let data: Record<string, unknown> | null;
+    let position: Record<string, unknown> | null;
+    let rowIso: string;
+    try {
+      const parsedData = typeof row.moveData === 'string' ? JSON.parse(row.moveData) : row.moveData;
+      const parsedPos = typeof row.position === 'string' ? JSON.parse(row.position) : row.position;
+      data =
+        parsedData && typeof parsedData === 'object' && !Array.isArray(parsedData)
+          ? (parsedData as Record<string, unknown>)
+          : null;
+      position =
+        parsedPos && typeof parsedPos === 'object' && !Array.isArray(parsedPos)
+          ? (parsedPos as Record<string, unknown>)
+          : null;
+      rowIso =
+        row.timestamp instanceof Date
+          ? row.timestamp.toISOString()
+          : typeof row.timestamp === 'string'
+            ? row.timestamp
+            : '';
+    } catch {
+      throw fail();
+    }
     if (
       !data ||
       data.type !== row.moveType ||
       data.moveNumber !== n ||
       row.moveNumber !== n ||
+      typeof data.player !== 'number' ||
       !Number.isInteger(data.player) ||
       data.player < 1 ||
       data.player > game.maxPlayers ||
-      data.timestamp !== row.timestamp.toISOString() ||
+      !rowIso ||
+      data.timestamp !== rowIso ||
       !isDeepStrictEqual(
         { from: data.from, to: data.to },
         { from: position?.from, to: position?.to }
@@ -123,11 +185,12 @@ async function checkHostedRows(
     }
     if (Array.isArray(mirror)) {
       // Prior releases replaced empty action IDs with the row key on reload.
-      const expected = mirror[index];
+      const expected = mirror[index] as Record<string, unknown> | undefined;
       const normalized = data.id === '' && expected?.id === row.id ? { ...data, id: row.id } : data;
       if (!isDeepStrictEqual(expected, normalized)) throw fail();
     }
-    const seat = swapped ? 3 - data.player : data.player;
+    const movePlayer = data.player as number;
+    const seat = swapped ? 3 - movePlayer : movePlayer;
     const owner = seats[seat - 1];
     if (seat > game.maxPlayers - bots) {
       if (owner) throw fail();
@@ -135,9 +198,15 @@ async function checkHostedRows(
       if (!system || row.playerId !== system) throw fail();
     } else if (!owner || owner !== row.playerId) throw fail();
     if (data.type === 'swap_sides') {
-      if (swapped || game.maxPlayers !== 2 || data.player !== 2) throw fail();
+      if (swapped || game.maxPlayers !== 2 || movePlayer !== 2) throw fail();
       swapped = true;
     }
+    if (index < rows.length - 1 && (data.type === 'resign' || data.type === 'timeout')) {
+      earlierDepartures.add(movePlayer);
+    }
+    if (index === rows.length - 1 && data.type === 'timeout') {
+      recordedTimeoutPlayer = movePlayer;
+    }
   }
-  return swapped;
+  return { swapped, recordedTimeoutPlayer, earlierDepartures };
 }

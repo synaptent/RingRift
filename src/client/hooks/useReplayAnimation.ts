@@ -1,13 +1,14 @@
 /**
  * useReplayAnimation - Hook for triggering move animations during replay playback.
  *
- * Unlike useAutoMoveAnimation which watches for new moves being appended,
+ * Unlike useBoardPlayback which watches for new moves being appended,
  * this hook tracks move number changes and triggers animations based on
  * the move records from the replay database.
  */
 
 import { useEffect, useRef, useCallback, useState } from 'react';
-import type { Position } from '../../shared/types/game';
+import type { MoveType, Position } from '../../shared/types/game';
+import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import type { MoveAnimationData } from '../components/BoardView';
 import type { ReplayMoveRecord } from '../types/replay';
 
@@ -87,6 +88,7 @@ export function useReplayAnimation({
    * Trigger animation for a move.
    */
   const triggerAnimation = useCallback((move: ReplayMoveRecord) => {
+    if (positionlessMoveLabel(move.moveType as MoveType)) return;
     const moveData = move.move;
 
     // Extract from/to positions from move data

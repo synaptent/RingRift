@@ -28,6 +28,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -45,6 +46,24 @@ if TYPE_CHECKING:
     from app.training.train_context import TrainContext
 
 logger = logging.getLogger(__name__)
+
+
+def _append_path_suffix(save_path: str, suffix: str) -> str:
+    """Append a suffix before the file extension without touching parent directories."""
+    path = Path(save_path)
+    ext = path.suffix or ".pth"
+    return str(path.with_name(f"{path.stem}{suffix}{ext}"))
+
+
+def _finite_float_or_none(value: Any) -> float | None:
+    """Return a finite float or None for non-numeric/boolean/non-finite inputs."""
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    ):
+        return float(value)
+    return None
 
 # Feature flags for optional event emission
 try:
@@ -261,7 +280,7 @@ class PostEpochHandler:
             )
 
         # Best model saving
-        if metrics.avg_val_loss < self._best_val_loss:
+        if math.isfinite(metrics.avg_val_loss) and metrics.avg_val_loss < self._best_val_loss:
             self._best_val_loss = metrics.avg_val_loss
             result.best_model_saved = self._save_best_model(context, metrics)
 
@@ -382,18 +401,24 @@ class PostEpochHandler:
         if not HAS_REGRESSION_DETECTOR:
             return False
 
-        if metrics.epoch < 2 or not context.is_main_process:
+        if metrics.epoch < 2 or not context.is_main_process or not math.isfinite(metrics.avg_val_loss):
             return False
 
         try:
             regression_detector = get_regression_detector(connect_event_bus=True)
-            model_id = f"{context.config.board_type.value}_{context.resolved.num_players}p"
+            board_str = getattr(context.config.board_type, "value", str(context.config.board_type))
+            model_id = f"{board_str}_{context.resolved.num_players}p"
 
             # Set baseline on first check
             if metrics.epoch == 2:
+                baseline_loss = (
+                    self._best_val_loss
+                    if math.isfinite(self._best_val_loss)
+                    else metrics.avg_val_loss
+                )
                 regression_detector.set_baseline(
                     model_id=model_id,
-                    elo=self._best_val_loss * -1000,  # Convert loss to pseudo-Elo
+                    elo=baseline_loss * -1000,  # Convert loss to pseudo-Elo
                 )
 
             # Check for regression
@@ -432,7 +457,10 @@ class PostEpochHandler:
         if context.calibration_tracker is None:
             return
 
-        if (metrics.epoch + 1) % self.config.calibration_interval != 0:
+        if (
+            self.config.calibration_interval <= 0
+            or (metrics.epoch + 1) % self.config.calibration_interval != 0
+        ):
             return
 
         calibration_report = context.calibration_tracker.compute_current_calibration()
@@ -482,7 +510,10 @@ class PostEpochHandler:
                         f"mean_loss={facade_stats.get('mean_per_sample_loss', 0):.4f}, "
                         f"lr_scale={facade_stats.get('curriculum_lr_scale', 1.0):.3f}"
                     )
-                epoch_record["facade_mean_loss"] = facade_stats.get("mean_loss", 0)
+                epoch_record["facade_mean_loss"] = facade_stats.get(
+                    "mean_loss",
+                    facade_stats.get("mean_per_sample_loss", 0),
+                )
                 epoch_record["facade_hard_fraction"] = facade_stats.get("hard_examples_fraction", 0)
                 epoch_record["facade_curriculum_lr_scale"] = facade_stats.get("curriculum_lr_scale", 1.0)
                 epoch_record["facade_mining_active"] = facade_stats.get("mining_active", False)
@@ -554,11 +585,13 @@ class PostEpochHandler:
         try:
             config_key = f"{context.config.board_type.value}_{context.resolved.num_players}p"
 
-            # Calculate average loss over recent epochs
+            # Calculate average loss over recent epochs (finite values only)
             recent_losses = [
-                e.get("val_loss", e.get("train_loss", 0.0))
+                val
                 for e in metrics.epoch_losses[-5:]
                 if e
+                for val in (_finite_float_or_none(e.get("val_loss", e.get("train_loss", 0.0))),)
+                if val is not None
             ]
 
             if not recent_losses:
@@ -568,7 +601,8 @@ class PostEpochHandler:
 
             # Anomaly detection
             if (
-                metrics.avg_val_loss > avg_recent_loss * self.config.anomaly_threshold
+                math.isfinite(metrics.avg_val_loss)
+                and metrics.avg_val_loss > avg_recent_loss * self.config.anomaly_threshold
                 and len(metrics.epoch_losses) > 2
             ):
                 anomaly_detected = True
@@ -597,14 +631,16 @@ class PostEpochHandler:
 
             # Trend analysis every N epochs
             if (
-                (metrics.epoch + 1) % self.config.trend_interval == 0
+                self.config.trend_interval > 0
+                and (metrics.epoch + 1) % self.config.trend_interval == 0
                 and len(metrics.epoch_losses) >= 5
             ):
                 self._emit_trend_event(context, metrics, config_key, recent_losses)
 
             # Plateau detection every M epochs
             if (
-                (metrics.epoch + 1) % self.config.plateau_interval == 0
+                self.config.plateau_interval > 0
+                and (metrics.epoch + 1) % self.config.plateau_interval == 0
                 and len(metrics.epoch_losses) >= 10
             ):
                 plateau_detected = self._check_and_emit_plateau(
@@ -949,11 +985,8 @@ class PostEpochHandler:
         model_to_save = context.model_to_save
         checkpoint_dir = Path(context.resolved.checkpoint_dir)
 
-        elo_info = (
-            f", best Elo: {early_stopper.best_elo:.1f}"
-            if early_stopper.best_elo > float("-inf")
-            else ""
-        )
+        best_elo = _finite_float_or_none(getattr(early_stopper, "best_elo", None))
+        elo_info = f", best Elo: {best_elo:.1f}" if best_elo is not None else ""
         logger.info(
             f"Early stopping triggered at epoch {metrics.epoch + 1} "
             f"(best loss: {early_stopper.best_loss:.4f}{elo_info})"
@@ -1024,12 +1057,9 @@ class PostEpochHandler:
             return
 
         try:
-            config_key = f"{context.config.board_type}_{context.resolved.num_players}p"
-            best_elo = (
-                early_stopper.best_elo
-                if early_stopper.best_elo > float("-inf")
-                else None
-            )
+            board_str = getattr(context.config.board_type, "value", str(context.config.board_type))
+            config_key = f"{board_str}_{context.resolved.num_players}p"
+            best_elo = _finite_float_or_none(getattr(early_stopper, "best_elo", None))
             epochs_without_improvement = (
                 early_stopper.counter
                 if hasattr(early_stopper, "counter")
@@ -1138,7 +1168,12 @@ class PostEpochHandler:
             return False
 
         model_to_save = context.model_to_save
-        train_size = len(context.train_loader.dataset) if hasattr(context.train_loader, "dataset") else 0
+        train_size = 0
+        if hasattr(context.train_loader, "dataset"):
+            try:
+                train_size = len(context.train_loader.dataset)
+            except TypeError:
+                train_size = 0
 
         # Save with versioning metadata
         save_model_checkpoint(
@@ -1165,7 +1200,7 @@ class PostEpochHandler:
         # Save timestamped checkpoint
         from datetime import datetime as dt
         timestamp = dt.now().strftime("%Y%m%d_%H%M%S")
-        version_path = context.save_path.replace(".pth", f"_{timestamp}.pth")
+        version_path = _append_path_suffix(context.save_path, f"_{timestamp}")
 
         save_model_checkpoint(
             model_to_save,
@@ -1258,7 +1293,7 @@ class PostEpochHandler:
             averaged_state_dict = context.checkpoint_averager.get_averaged_state_dict()
 
             # Save averaged model separately
-            averaged_path = context.save_path.replace(".pth", "_averaged.pth")
+            averaged_path = _append_path_suffix(context.save_path, "_averaged")
             model_to_save.load_state_dict(averaged_state_dict)
             save_model_checkpoint(
                 model_to_save,

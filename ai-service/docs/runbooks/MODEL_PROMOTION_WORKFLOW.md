@@ -87,6 +87,17 @@ Auto-promotion includes additional gates beyond win rates:
 If canonical DBs live under `data/selfplay/`, ensure a copy or symlink exists at
 `data/games/` for parity/quality checks.
 
+**Rejected promotions:** the daemon appends one JSON line per rejection to
+`data/promotion_rejections.jsonl`: `config_key` (board and player count, e.g.
+`hex8_2p`), `gate` (the check that rejected the model), `reason`, `model_path`,
+`estimated_elo`, `timestamp` (Unix seconds) and, for some gates, `actual` and
+`threshold`. Count the rejections by board, player count and gate, skipping
+lines that are not valid JSON:
+
+```bash
+jq -rR 'fromjson? | "\(.config_key) \(.gate)"' data/promotion_rejections.jsonl | sort | uniq -c | sort -rn
+```
+
 ## Events
 
 ### Emitters

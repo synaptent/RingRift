@@ -1,6 +1,7 @@
 #!/bin/bash
 # RingRift Cluster Update Script
-# Updates all AWS and local cluster machines to latest code from GitHub
+# Updates AWS/Lambda hosts via git and syncs ai-service code to local cluster
+# hosts via rsync (without --delete, leaving remote game data and extra files intact).
 #
 # Usage: ./scripts/cluster-update.sh [--dry-run] [--aws-only] [--local-only]
 
@@ -132,7 +133,7 @@ update_host() {
     fi
 }
 
-# Sync from local to remote (for machines without git access)
+# Sync from local to remote without deleting remote files (for machines without git access)
 sync_host() {
     local host=$1
     local remote_dir=$2
@@ -149,16 +150,29 @@ sync_host() {
         return 0
     fi
 
-    # Sync ai-service directory (most important for selfplay/training)
-    rsync -avz --delete \
+    # Sync ai-service code only: never pass --delete and exclude game data so
+    # remote databases, WAL/SHM sidecars, JSONL records, backups, and quarantine
+    # folders are never deleted or overwritten.
+    rsync -avz \
         --exclude='*.pyc' \
         --exclude='__pycache__' \
         --exclude='.git' \
         --exclude='venv' \
         --exclude='*.db' \
+        --exclude='*.db-wal' \
+        --exclude='*.db-shm' \
+        --exclude='*.db-journal' \
+        --exclude='*.sqlite*' \
+        --exclude='*.jsonl' \
+        --exclude='*.jsonl.gz' \
+        --exclude='*.bak' \
+        --exclude='*.bak-wal' \
+        --exclude='*.bak-shm' \
         --exclude='*.npz' \
         --exclude='logs/' \
         --exclude='data/games/' \
+        --exclude='data/selfplay/' \
+        --exclude='*quarantine*/' \
         --exclude='models/*.pth' \
         ai-service/ "$host:$remote_dir/ai-service/"
 

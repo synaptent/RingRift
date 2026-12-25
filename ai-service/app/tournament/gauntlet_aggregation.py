@@ -26,18 +26,33 @@ Usage:
 from __future__ import annotations
 
 import logging
-import time
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.training.composite_participant import (
-    extract_ai_type,
-    extract_nn_id,
-    is_composite_id,
-)
 from app.training.elo_service import get_elo_service
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _validate_board_query(num_players: int, min_games: int) -> None:
+    if (
+        isinstance(num_players, bool)
+        or not isinstance(num_players, int)
+        or num_players not in (2, 3, 4)
+    ):
+        raise ValueError(f"num_players must be 2, 3, or 4, got {num_players!r}")
+    if isinstance(min_games, bool) or not isinstance(min_games, int) or min_games < 0:
+        raise ValueError(f"min_games must be a non-negative integer, got {min_games!r}")
 
 
 @dataclass
@@ -100,6 +115,7 @@ def aggregate_by_nn(
     Returns:
         List of NNSummary objects sorted by best_elo descending
     """
+    _validate_board_query(num_players, min_games)
     elo_service = get_elo_service()
 
     # Get all composite participants with ratings
@@ -118,6 +134,21 @@ def aggregate_by_nn(
         if not nn_id or nn_id == "none":
             continue
 
+        raw_rating = entry.get("rating")
+        if not _is_finite_number(raw_rating):
+            continue
+        rating = float(raw_rating)
+
+        raw_games = entry.get("games_played", 0)
+        games = (
+            int(raw_games)
+            if isinstance(raw_games, (int, float))
+            and not isinstance(raw_games, bool)
+            and math.isfinite(raw_games)
+            and raw_games >= 0
+            else 0
+        )
+
         if nn_id not in nn_data:
             nn_data[nn_id] = {
                 "ratings": [],
@@ -125,12 +156,12 @@ def aggregate_by_nn(
                 "total_games": 0,
             }
 
-        algo = entry.get("ai_algorithm", "unknown")
-        rating = entry.get("rating", 1500)
-        games = entry.get("games_played", 0)
+        algo = entry.get("ai_algorithm") or "unknown"
 
         nn_data[nn_id]["ratings"].append(rating)
-        nn_data[nn_id]["algorithms"][algo] = rating
+        prev = nn_data[nn_id]["algorithms"].get(algo)
+        if prev is None or rating > prev:
+            nn_data[nn_id]["algorithms"][algo] = rating
         nn_data[nn_id]["total_games"] += games
 
     # Build summaries
@@ -179,6 +210,7 @@ def aggregate_by_algorithm(
     Returns:
         List of AlgorithmSummary objects sorted by avg_elo descending
     """
+    _validate_board_query(num_players, min_games)
     elo_service = get_elo_service()
 
     # Get algorithm rankings directly from EloService
@@ -202,11 +234,15 @@ def aggregate_by_algorithm(
             limit=1000,
         )
 
-        nn_ratings = {}
+        nn_ratings: dict[str, float] = {}
         for entry in algo_leaderboard:
             nn_id = entry.get("nn_model_id")
-            if nn_id and nn_id != "none":
-                nn_ratings[nn_id] = entry.get("rating", 1500)
+            raw_rating = entry.get("rating")
+            if nn_id and nn_id != "none" and _is_finite_number(raw_rating):
+                rating = float(raw_rating)
+                prev = nn_ratings.get(nn_id)
+                if prev is None or rating > prev:
+                    nn_ratings[nn_id] = rating
 
         best_nn = max(nn_ratings.items(), key=lambda x: x[1])[0] if nn_ratings else None
 
@@ -246,6 +282,14 @@ def check_nn_ranking_consistency(
     Returns:
         ConsistencyReport with correlation and violation data
     """
+    _validate_board_query(num_players, min_games)
+    if (
+        isinstance(min_algorithms, bool)
+        or not isinstance(min_algorithms, int)
+        or min_algorithms < 1
+    ):
+        raise ValueError(f"min_algorithms must be a positive integer, got {min_algorithms!r}")
+
     elo_service = get_elo_service()
 
     # Get all composite participants
@@ -256,19 +300,23 @@ def check_nn_ranking_consistency(
         limit=1000,
     )
 
-    # Build NN -> Algorithm -> Rating matrix
+    # Build NN -> Algorithm -> Rating matrix (finite ratings only)
     nn_algo_ratings: dict[str, dict[str, float]] = {}
 
     for entry in leaderboard:
         nn_id = entry.get("nn_model_id")
         algo = entry.get("ai_algorithm")
+        raw_rating = entry.get("rating")
 
-        if not nn_id or nn_id == "none" or not algo:
+        if not nn_id or nn_id == "none" or not algo or not _is_finite_number(raw_rating):
             continue
 
         if nn_id not in nn_algo_ratings:
             nn_algo_ratings[nn_id] = {}
-        nn_algo_ratings[nn_id][algo] = entry.get("rating", 1500)
+        rating = float(raw_rating)
+        prev = nn_algo_ratings[nn_id].get(algo)
+        if prev is None or rating > prev:
+            nn_algo_ratings[nn_id][algo] = rating
 
     # Filter NNs with enough algorithm coverage
     qualified_nns = {
@@ -316,11 +364,13 @@ def check_nn_ranking_consistency(
                     rating1_algo2 = qualified_nns[nn1][algo2]
                     rating2_algo2 = qualified_nns[nn2][algo2]
 
-                    # Check if ranking differs
-                    order_algo1 = rating1_algo1 > rating2_algo1
-                    order_algo2 = rating1_algo2 > rating2_algo2
+                    # Genuine ranking violation only occurs on strict opposite orders (ties are not inversions)
+                    strict_inversion = (
+                        (rating1_algo1 > rating2_algo1 and rating1_algo2 < rating2_algo2)
+                        or (rating1_algo1 < rating2_algo1 and rating1_algo2 > rating2_algo2)
+                    )
 
-                    if order_algo1 != order_algo2:
+                    if strict_inversion:
                         # Ranking violation
                         violations.append({
                             "nn_a": nn1,
@@ -406,6 +456,7 @@ def update_algorithm_baselines(
     Returns:
         Dict mapping algorithm -> updated baseline Elo
     """
+    _validate_board_query(num_players, min_games)
     elo_service = get_elo_service()
 
     # Get algorithm rankings
@@ -418,18 +469,30 @@ def update_algorithm_baselines(
     updated = {}
     for rank_data in rankings:
         algo = rank_data["ai_algorithm"]
-        avg_elo = rank_data["avg_elo"]
-        total_games = rank_data["total_games"]
+        avg_elo = rank_data.get("avg_elo")
+        if not _is_finite_number(avg_elo):
+            logger.warning(f"Skipping non-finite baseline Elo for {algo}: {avg_elo!r}")
+            continue
+        avg_elo_f = float(avg_elo)
+        raw_games = rank_data.get("total_games", 0)
+        total_games = (
+            int(raw_games)
+            if isinstance(raw_games, (int, float))
+            and not isinstance(raw_games, bool)
+            and math.isfinite(raw_games)
+            and raw_games >= 0
+            else 0
+        )
 
         elo_service.update_algorithm_baseline(
             ai_algorithm=algo,
             board_type=board_type,
             num_players=num_players,
-            baseline_elo=avg_elo,
+            baseline_elo=avg_elo_f,
             games_played=total_games,
         )
 
-        updated[algo] = avg_elo
+        updated[algo] = avg_elo_f
 
     return updated
 

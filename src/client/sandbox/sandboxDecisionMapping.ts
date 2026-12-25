@@ -39,9 +39,16 @@ export interface DecisionMappingContext {
   board: BoardState;
 }
 
-/**
- * Generate a unique ID for a player choice.
- */
+function isCollapseAllLineRewardMove(opt: Move): boolean {
+  const formedLength = opt.formedLines?.[0]?.positions?.length;
+  const collapsedLength = opt.collapsedMarkers?.length;
+  return (
+    typeof formedLength === 'number' &&
+    formedLength > 0 &&
+    typeof collapsedLength === 'number' &&
+    collapsedLength === formedLength
+  );
+}
 function generateChoiceId(prefix: string): string {
   return `sandbox-${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
@@ -86,6 +93,9 @@ export function mapPendingDecisionToPlayerChoice(
       } else if (eliminationContext === 'forced') {
         eliminationPrompt =
           'Forced elimination: You must eliminate your ENTIRE CAP from a controlled stack.';
+      } else if (eliminationContext === 'recovery') {
+        eliminationPrompt =
+          'Recovery cost: You must extract ONE buried ring from an eligible stack.';
       } else {
         eliminationPrompt =
           'Territory cost: You must eliminate your ENTIRE CAP from an eligible stack outside the region.';
@@ -110,8 +120,9 @@ export function mapPendingDecisionToPlayerChoice(
             (opt.eliminationFromStack && opt.eliminationFromStack.totalHeight) ||
             (stack ? stack.stackHeight : capHeight || 1);
 
-          // Per RR-CANON-R122: line costs 1 ring; territory/forced costs entire cap
-          const ringsToEliminate = eliminationContext === 'line' ? 1 : capHeight;
+          // Per RR-CANON-R113/R114/R122: line and recovery cost 1 ring; territory/forced costs entire cap
+          const ringsToEliminate =
+            eliminationContext === 'line' || eliminationContext === 'recovery' ? 1 : capHeight;
 
           return {
             stackPosition: pos,
@@ -148,18 +159,14 @@ export function mapPendingDecisionToPlayerChoice(
         playerNumber: decision.player,
         type: 'line_reward_option',
         prompt: 'Choose reward for overlength line',
-        options: options.map((opt: Move) => {
-          const isCollapseAll =
-            opt.collapsedMarkers?.length === opt.formedLines?.[0]?.positions?.length;
-          return isCollapseAll
+        options: options.map((opt: Move) =>
+          isCollapseAllLineRewardMove(opt)
             ? ('option_1_collapse_all_and_eliminate' as const)
-            : ('option_2_min_collapse_no_elimination' as const);
-        }),
+            : ('option_2_min_collapse_no_elimination' as const)
+        ),
         moveIds: options.reduce(
           (acc, opt: Move, idx: number) => {
-            const isCollapseAll =
-              opt.collapsedMarkers?.length === opt.formedLines?.[0]?.positions?.length;
-            const key = isCollapseAll
+            const key = isCollapseAllLineRewardMove(opt)
               ? 'option_1_collapse_all_and_eliminate'
               : 'option_2_min_collapse_no_elimination';
             acc[key] = opt.id || `move-${idx}`;
@@ -329,21 +336,44 @@ export function mapPlayerChoiceResponseToMove(
     return options[response.selectedRegionIndex];
   }
 
-  if (response.selectedOption) {
+  if (response.selectedOption !== undefined && response.selectedOption !== null) {
+    // Line reward option: selectedOption is a string discriminant
+    // ('option_1_collapse_all_and_eliminate' | 'option_2_min_collapse_no_elimination').
+    if (
+      response.choiceType === 'line_reward_option' &&
+      typeof response.selectedOption === 'string'
+    ) {
+      const wantCollapseAll = response.selectedOption === 'option_1_collapse_all_and_eliminate';
+      const byReward = options.find((opt: Move) => {
+        const isCollapseAll = isCollapseAllLineRewardMove(opt);
+        return wantCollapseAll ? isCollapseAll : !isCollapseAll;
+      });
+      if (byReward) {
+        return byReward;
+      }
+    }
+
     // Type-safe extraction of selected option properties
-    const selectedOpt = response.selectedOption as {
-      moveId?: string;
-      stackPosition?: Position;
-      targetPosition?: Position;
-      landingPosition?: Position;
-    };
+    const selectedOpt =
+      typeof response.selectedOption === 'object'
+        ? (response.selectedOption as {
+            moveId?: string;
+            lineId?: string;
+            regionId?: string;
+            stackPosition?: Position;
+            targetPosition?: Position;
+            landingPosition?: Position;
+          })
+        : {};
 
     // Ring elimination: prefer explicit moveId mapping when available,
-    // falling back to matching by stack position.
-    if (response.choiceType === 'ring_elimination' && selectedOpt.moveId) {
-      const byId = options.find((opt: Move) => opt.id === selectedOpt.moveId);
-      if (byId) {
-        return byId;
+    // falling back to matching by stack position even when moveId is omitted.
+    if (response.choiceType === 'ring_elimination') {
+      if (selectedOpt.moveId) {
+        const byId = options.find((opt: Move) => opt.id === selectedOpt.moveId);
+        if (byId) {
+          return byId;
+        }
       }
 
       const selectedPos = selectedOpt.stackPosition;
@@ -359,12 +389,39 @@ export function mapPlayerChoiceResponseToMove(
       }
     }
 
-    // RR-FIX-2026-01-13: Region order - use moveId matching for stable region identification.
-    // This avoids relying on index-based regionIds which become invalid after regions are processed.
-    if (response.choiceType === 'region_order' && selectedOpt.moveId) {
-      const byId = options.find((opt: Move) => opt.id === selectedOpt.moveId);
-      if (byId) {
-        return byId;
+    // Line order: match by moveId or synthetic line-{idx} identifier
+    if (response.choiceType === 'line_order') {
+      if (selectedOpt.moveId) {
+        const byId = options.find((opt: Move) => opt.id === selectedOpt.moveId);
+        if (byId) {
+          return byId;
+        }
+      }
+      if (typeof selectedOpt.lineId === 'string') {
+        const match = /^line-(\d+)$/.exec(selectedOpt.lineId);
+        if (match) {
+          const idx = Number.parseInt(match[1], 10);
+          if (idx >= 0 && idx < options.length) {
+            return options[idx];
+          }
+        }
+      }
+    }
+
+    // RR-FIX-2026-01-13: Region order - use moveId matching for stable region identification,
+    // with explicit skip_territory_processing fallback.
+    if (response.choiceType === 'region_order') {
+      if (selectedOpt.moveId) {
+        const byId = options.find((opt: Move) => opt.id === selectedOpt.moveId);
+        if (byId) {
+          return byId;
+        }
+      }
+      if (selectedOpt.regionId === 'skip') {
+        const skipMove = options.find((opt: Move) => opt.type === 'skip_territory_processing');
+        if (skipMove) {
+          return skipMove;
+        }
       }
     }
 
@@ -426,6 +483,15 @@ export function buildRegionOrderChoice(
     type: 'region_order',
     prompt,
     options: regionMoves.map((opt, index) => {
+      if (opt.type === 'skip_territory_processing') {
+        return {
+          regionId: 'skip',
+          size: 0,
+          representativePosition: { x: 0, y: 0 },
+          moveId: opt.id || `move-${index}`,
+        };
+      }
+
       const region = opt.disconnectedRegions?.[0];
       const representative = region?.spaces?.[0];
       // RR-FIX-2026-01-13: Use geometry-based stable regionId instead of array index.

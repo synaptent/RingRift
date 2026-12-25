@@ -648,6 +648,9 @@ def cache_nnue_features_for_game(
     Returns:
         Number of feature records cached
     """
+    if sample_every_n_moves <= 0:
+        raise ValueError(f"sample_every_n_moves must be positive, got {sample_every_n_moves}")
+
     if skip_if_cached and db.has_nnue_features(game_id):
         return 0
 
@@ -658,11 +661,10 @@ def cache_nnue_features_for_game(
     from app.game_engine import GameEngine
 
     # Get game metadata
-    games = db.list_games(filters={"game_id": game_id})
-    if not games:
+    game = db.get_game_metadata(game_id)
+    if game is None:
         raise ValueError(f"Game {game_id} not found")
 
-    game = games[0]
     board_type = game.get("board_type", "hexagonal")
     num_players = game.get("num_players", 2)
     winner = game.get("winner")
@@ -675,17 +677,15 @@ def cache_nnue_features_for_game(
     initial_state = db.get_initial_state(game_id)
     moves = db.get_moves(game_id)
 
-    if not moves:
+    if initial_state is None or not moves:
         return 0
 
     # Replay the game and extract features at each position
-    engine = GameEngine(initial_state)
+    state = initial_state
     records = []
 
     for move_num, move in enumerate(moves):
         if move_num % sample_every_n_moves == 0:
-            state = engine.get_state()
-
             # Extract features from each player's perspective
             for player in range(1, num_players + 1):
                 try:
@@ -715,10 +715,11 @@ def cache_nnue_features_for_game(
                     # Skip positions that fail feature extraction
                     continue
 
-        # Apply the move
+        # Apply the move using the static canonical GameEngine API (trace_mode=True
+        # preserves explicit recorded bookkeeping and forced-elimination moves).
         try:
-            engine.apply_move(move)
-        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+            state = GameEngine.apply_move(state, move, trace_mode=True)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, RuntimeError):
             # Stop if replay fails
             break
 
@@ -757,13 +758,11 @@ def cache_nnue_features_batch(
 
     if game_ids is None:
         # Query games from database
-        filters = {}
-        if board_type:
-            filters["board_type"] = board_type
-        if num_players:
-            filters["num_players"] = num_players
-
-        games = db.list_games(filters=filters, limit=limit or 10000)
+        games = db.query_games(
+            board_type=board_type,
+            num_players=num_players,
+            limit=limit or 10000,
+        )
         game_ids = [g["game_id"] for g in games if g.get("winner") is not None]
 
     total_features = 0
@@ -875,7 +874,7 @@ class RecordSource:
     TOURNAMENT = "tournament"
     TRAINING = "training"
     MANUAL = "manual"
-    # Human gameplay sources (Jan 2026: for training data from user play)
+    # Human gameplay sources. Human games stay out of training.
     HUMAN = "human"           # Human vs AI games
     SANDBOX = "sandbox"       # Sandbox games (may include AI vs AI)
     LOBBY = "lobby"           # Lobby/matchmaking games

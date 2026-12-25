@@ -1,7 +1,7 @@
 import { serializableWrite } from '../database/serializableWrite';
 import type { GameResult } from '../../shared/types/game';
 import { readGameSnapshot } from './replayMetadata';
-import { ratedParticipants, ratingSeats } from './ratingEligibility';
+import { ratedParticipants, ratingSeats, seatPlaces } from './ratingEligibility';
 import { RATING_CONSTANTS } from '../../shared/types/user';
 import { getDatabaseClient } from '../database/connection';
 import { logger } from '../utils/logger';
@@ -82,6 +82,9 @@ export class RatingService {
    * @returns Expected score (probability of winning) between 0 and 1
    */
   static calculateExpectedScore(playerRating: number, opponentRating: number): number {
+    if (!Number.isFinite(playerRating) || !Number.isFinite(opponentRating)) {
+      throw new RangeError('Ratings must be finite numbers');
+    }
     return 1 / (1 + Math.pow(10, (opponentRating - playerRating) / 400));
   }
 
@@ -107,6 +110,14 @@ export class RatingService {
     actualScore: number,
     kFactor: number = RATING_CONSTANTS.K_FACTOR
   ): number {
+    if (
+      !Number.isFinite(currentRating) ||
+      !Number.isFinite(expectedScore) ||
+      !Number.isFinite(actualScore) ||
+      !Number.isFinite(kFactor)
+    ) {
+      throw new RangeError('Elo calculation inputs must be finite numbers');
+    }
     const ratingChange = Math.round(kFactor * (actualScore - expectedScore));
     let newRating = currentRating + ratingChange;
 
@@ -152,11 +163,16 @@ export class RatingService {
     const newRatings = new Map<string, number>();
 
     for (const player of players) {
+      if (!Number.isFinite(player.rating) || !Number.isFinite(player.rank)) {
+        throw new RangeError('Player rating and rank must be finite numbers');
+      }
       let totalExpectedScore = 0;
       let totalActualScore = 0;
+      let opponentCount = 0;
 
       for (const opponent of players) {
         if (player.id === opponent.id) continue;
+        opponentCount++;
 
         // Calculate expected score against this opponent
         totalExpectedScore += this.calculateExpectedScore(player.rating, opponent.rating);
@@ -170,10 +186,13 @@ export class RatingService {
         // Loss = 0, no addition needed
       }
 
-      // Calculate K-factor based on games played
-      const kFactor = this.getKFactor(player.gamesPlayed ?? 0) / (players.length - 1);
-
-      const ratingChange = Math.round(kFactor * (totalActualScore - totalExpectedScore));
+      const ratingChange =
+        opponentCount > 0
+          ? Math.round(
+              (this.getKFactor(player.gamesPlayed ?? 0) / opponentCount) *
+                (totalActualScore - totalExpectedScore)
+            )
+          : 0;
       let newRating = player.rating + ratingChange;
 
       newRating = Math.max(
@@ -200,7 +219,7 @@ export class RatingService {
     winnerId: string | null,
     playerIds: string[]
   ): Promise<RatingUpdateResult[]> {
-    const validPlayerIds = playerIds.filter(Boolean);
+    const validPlayerIds = Array.from(new Set(playerIds.filter(Boolean)));
     if (validPlayerIds.length < 2) {
       logger.warn('Not enough players for rating update', {
         gameId,
@@ -236,10 +255,17 @@ export class RatingService {
         });
       }
       // No-op if another host already committed this game.
-      await db.gameRatingJob.updateMany({
-        where: { gameId },
-        data: { availableAt: new Date(Date.now() + 60000) },
-      });
+      try {
+        await db.gameRatingJob.updateMany({
+          where: { gameId },
+          data: { availableAt: new Date(Date.now() + 60000) },
+        });
+      } catch (error) {
+        logger.error('Failed to postpone pending rating job', {
+          gameId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     return count;
   }
@@ -288,6 +314,11 @@ export class RatingService {
           logger.error('Invalid rating roster or outcome', { gameId });
           return [];
         }
+        const places = seatPlaces(ids, winnerId, snapshot.result as GameResult | undefined);
+        if (places === null) {
+          logger.error('Saved places disagree with the roster or winner', { gameId });
+          return [];
+        }
         if (await tx.ratingHistory.count({ where: { gameId } })) {
           logger.error('Unexpected pre-existing history on pending rating', { gameId });
           return [];
@@ -313,11 +344,15 @@ export class RatingService {
         // With two players the pairwise Elo sum contains one opponent
         // and divides K by one, exactly the direct formula.
         const next = this.calculateMultiplayerRatings(
-          players.map((player) => ({ ...player, rank: player.id === winnerId ? 1 : 2 }))
+          players.map((player) => ({
+            ...player,
+            // Without saved places, everyone but the winner shares second.
+            rank: places?.get(player.id) ?? (player.id === winnerId ? 1 : 2),
+          }))
         );
         const results: RatingUpdateResult[] = [];
         for (const player of players) {
-          const newRating = next.get(player.id)!;
+          const newRating = next.get(player.id) ?? player.rating;
           const change = newRating - player.rating;
           await tx.user.update({
             where: { id: player.id },
@@ -374,14 +409,15 @@ export class RatingService {
         },
       });
 
-      if (!user) {
+      if (!user || !user.isActive) {
         return null;
       }
 
-      // Calculate rank (number of active players with higher rating + 1)
+      // Calculate rank (number of active ranked players with higher rating + 1)
       const higherRatedCount = await prisma.user.count({
         where: {
           isActive: true,
+          gamesPlayed: { gt: 0 },
           rating: { gt: user.rating },
         },
       });
@@ -412,6 +448,9 @@ export class RatingService {
    * @returns Array of leaderboard entries sorted by rating
    */
   static async getLeaderboard(limit: number = 50, offset: number = 0): Promise<LeaderboardEntry[]> {
+    if (!Number.isInteger(limit) || limit < 0 || !Number.isInteger(offset) || offset < 0) {
+      throw new RangeError('Leaderboard limit and offset must be non-negative integers');
+    }
     const prisma = getDatabaseClient();
     if (!prisma) {
       throw new Error('Database not available');
@@ -430,7 +469,7 @@ export class RatingService {
           gamesPlayed: true,
           gamesWon: true,
         },
-        orderBy: { rating: 'desc' },
+        orderBy: [{ rating: 'desc' }, { id: 'asc' }],
         take: limit,
         skip: offset,
       });
@@ -440,10 +479,15 @@ export class RatingService {
         username: user.username,
         rating: user.rating,
         wins: user.gamesWon,
-        losses: user.gamesPlayed - user.gamesWon,
+        losses: Math.max(0, user.gamesPlayed - user.gamesWon),
         gamesPlayed: user.gamesPlayed,
         winRate:
-          user.gamesPlayed > 0 ? Math.round((user.gamesWon / user.gamesPlayed) * 10000) / 100 : 0,
+          user.gamesPlayed > 0
+            ? Math.min(
+                100,
+                Math.max(0, Math.round((user.gamesWon / user.gamesPlayed) * 10000) / 100)
+              )
+            : 0,
         rank: offset + index + 1,
       }));
     } catch (error) {
@@ -503,6 +547,9 @@ export class RatingService {
     }>;
     total: number;
   }> {
+    if (!Number.isInteger(limit) || limit < 0 || !Number.isInteger(offset) || offset < 0) {
+      throw new RangeError('Rating history limit and offset must be non-negative integers');
+    }
     const prisma = getDatabaseClient();
     if (!prisma) {
       throw new Error('Database not available');
@@ -512,7 +559,7 @@ export class RatingService {
       const [history, total] = await Promise.all([
         prisma.ratingHistory.findMany({
           where: { userId },
-          orderBy: { timestamp: 'desc' },
+          orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
           take: limit,
           skip: offset,
           select: {

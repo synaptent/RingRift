@@ -45,10 +45,12 @@ from app.models import (
     GameStatus,
     Move,
 )
+from app.rules.core import host_move_cap
 from app.rules.default_engine import DefaultRulesEngine
 from app.rules.mutable_state import MutableGameState
 from app.rules.serialization import serialize_game_state
 from app.training.initial_state import create_initial_state
+from app.training.search_policy import action_policy, record_policy, search_key
 
 if TYPE_CHECKING:
     from app.ai.neural_net import NeuralNetAI
@@ -74,9 +76,11 @@ class MultiGameSearchState:
     phase: int = 0
     move_count: int = 0
     done: bool = False
+    timed_out: bool = False
     winner: int | None = None
     moves_played: list[dict] = field(default_factory=list)
     initial_state_serialized: dict | None = None  # For training data export
+    forced_move: bool = False  # One legal move before top-k sampling
 
 
 # Backward compatibility alias
@@ -91,6 +95,7 @@ class LeafRequest:
     simulation_idx: int
     game_state: GameState
     is_opponent_perspective: bool
+    root_player: int = 1
     is_terminal: bool = False
     terminal_value: float = 0.0  # Value from perspective of current player at root
 
@@ -140,6 +145,7 @@ class MultiGameGumbelRunner:
         max_moves_per_game: int = 500,
         temperature: float = 1.0,
         temperature_threshold: int = 30,
+        allow_early_cutoff: bool = False,
     ):
         """Initialize multi-game Gumbel runner.
 
@@ -151,9 +157,11 @@ class MultiGameGumbelRunner:
             num_players: Players per game.
             neural_net: Neural network for evaluation.
             device: Compute device.
-            max_moves_per_game: Max moves before declaring draw.
+            max_moves_per_game: Move cap, raised to the proven maximum game length
+                unless ``allow_early_cutoff`` is True.
             temperature: Policy temperature for exploration.
             temperature_threshold: Move after which to reduce temperature.
+            allow_early_cutoff: Keep a lower cap; games cut off have no winner.
         """
         self.num_games = num_games
         self.simulation_budget = simulation_budget
@@ -162,7 +170,9 @@ class MultiGameGumbelRunner:
         self.num_players = num_players
         self.neural_net = neural_net
         self.device = device
-        self.max_moves = max_moves_per_game
+        self.max_moves = host_move_cap(
+            max_moves_per_game, board_type, num_players, allow_early_cutoff=allow_early_cutoff
+        )
         self.temperature = temperature
         self.temperature_threshold = temperature_threshold
 
@@ -238,6 +248,7 @@ class MultiGameGumbelRunner:
                     game.winner = game.game_state.winner
                 elif game.move_count >= self.max_moves:
                     game.done = True
+                    game.timed_out = True
                     game.winner = None
 
             # Filter to still-active games
@@ -256,7 +267,7 @@ class MultiGameGumbelRunner:
             results.append(GameResult(
                 game_idx=game.game_idx,
                 winner=game.winner,
-                status="completed" if game.done else "timeout",
+                status="timeout" if (game.timed_out or not game.done) else "completed",
                 move_count=game.move_count,
                 moves=game.moves_played,
                 duration_ms=duration_ms / num_games,  # Approximate per-game
@@ -323,18 +334,24 @@ class MultiGameGumbelRunner:
                     self._apply_best_move(game)
             return
 
-        # Apply moves and record policies
-        for game, move, policy in zip(games, moves, policies):
-            if game.done:
-                continue
+        # Validate the entire batch before advancing any game.
+        pending = []
+        for game, move, policy in zip(games, moves, policies, strict=True):
+            if not game.done:
+                if move is None and game.game_state.is_game_over() and not policy:
+                    # MultiTreeMCTS returns a placeholder for a completed input.
+                    continue
+                if move is None:
+                    raise ValueError("Missing move for GPU search result")
+                move_data = move.model_dump(by_alias=True, exclude_none=True, mode="json")
+                record_policy(move_data, policy)
+                pending.append((game, move, move_data))
+
+        for game, move, move_data in pending:
             try:
                 game.game_state.make_move(move)
                 game.move_count += 1
-
-                # Record move with policy for training data
-                move_data = move.model_dump(by_alias=True, exclude_none=True, mode="json")
                 move_data["moveNumber"] = game.move_count
-                move_data["mcts_policy"] = policy
                 game.moves_played.append(move_data)
 
                 # Update current player
@@ -354,9 +371,8 @@ class MultiGameGumbelRunner:
         O(sims) state copies while maintaining quality through proper
         Sequential Halving budget allocation.
         """
-        # Step 1: Initialize search for each game (get legal moves, sample top-K)
-        for game in games:
-            self._init_search_for_game(game)
+        # Step 1: Initialize search for all games with ONE batched root-policy NN call
+        self._init_search_for_games_batch(games)
 
         # Step 2: Run Sequential Halving phases
         max_phases = int(np.ceil(np.log2(self.num_sampled_actions)))
@@ -407,39 +423,72 @@ class MultiGameGumbelRunner:
                     )
                     game.remaining_actions = game.remaining_actions[:max(1, len(game.remaining_actions) // 2)]
 
-    def _init_search_for_game(self, game: GameSearchState) -> None:
-        """Initialize Gumbel-Top-K action sampling for a game."""
-        # Get legal moves
-        immutable = game.game_state.to_immutable()
-        legal_moves = self.engine.get_valid_moves(immutable, game.current_player)
+    def _get_legal_or_bookkeeping_moves(
+        self, immutable: GameState, player: int
+    ) -> list[Move]:
+        """Return legal moves, synthesizing canonical RR-CANON-R075 bookkeeping if needed."""
+        legal_moves = self.engine.get_valid_moves(immutable, player)
+        if legal_moves:
+            return legal_moves
+        try:
+            from app.game_engine import GameEngine
 
-        if not legal_moves:
-            game.done = True
+            req = GameEngine.get_phase_requirement(immutable, player)
+            if req is not None:
+                return [GameEngine.synthesize_bookkeeping_move(req, immutable)]
+        except Exception as e:
+            logger.debug(f"Bookkeeping synthesis unavailable: {e}")
+        return []
+
+    def _init_search_for_games_batch(self, games: list[GameSearchState]) -> None:
+        """Initialize Gumbel-Top-K action sampling with batched root policy evaluation."""
+        games_needing_policy: list[tuple[GameSearchState, GameState, list[Move]]] = []
+
+        for game in games:
+            immutable = game.game_state.to_immutable()
+            legal_moves = self._get_legal_or_bookkeeping_moves(immutable, game.current_player)
+            if not legal_moves:
+                game.done = True
+                continue
+            game.forced_move = len(legal_moves) == 1
+            if game.forced_move:
+                game.actions = [GumbelAction.from_gumbel_score(legal_moves[0], 0.0)]
+                game.remaining_actions = list(game.actions)
+                continue
+            games_needing_policy.append((game, immutable, legal_moves))
+
+        if not games_needing_policy:
             return
 
-        if len(legal_moves) == 1:
-            # Only one move - no search needed
-            game.actions = [GumbelAction.from_gumbel_score(legal_moves[0], 0.0)]
-            game.remaining_actions = game.actions
-            return
-
-        # Get policy logits from NN (if available)
+        policy_vecs: list[Any] = [None] * len(games_needing_policy)
         if self.neural_net:
             try:
-                _, policy = self.neural_net.evaluate_batch([immutable])
-                policy_vec = policy[0] if len(policy) > 0 else None
+                self.total_nn_calls += 1
+                _, policies = self.neural_net.evaluate_batch(
+                    [imm for _, imm, _ in games_needing_policy]
+                )
+                if policies is not None and len(policies) >= len(games_needing_policy):
+                    policy_vecs = [policies[i] for i in range(len(games_needing_policy))]
             except Exception as e:
-                logger.warning(f"Policy eval failed: {e}")
-                policy_vec = None
-        else:
-            policy_vec = None
+                logger.warning(f"Batched root policy eval failed: {e}")
 
-        # Sample Gumbel-Top-K
+        for (game, immutable, legal_moves), policy_vec in zip(
+            games_needing_policy, policy_vecs, strict=False
+        ):
+            self._sample_top_k_actions(game, immutable, legal_moves, policy_vec)
+
+    def _sample_top_k_actions(
+        self,
+        game: GameSearchState,
+        immutable: GameState,
+        legal_moves: list[Move],
+        policy_vec: Any,
+    ) -> None:
+        """Sample top-K actions for a game given its optional root policy vector."""
         k = min(self.num_sampled_actions, len(legal_moves))
         actions = []
 
         for move in legal_moves:
-            # Get policy logit
             if policy_vec is not None and self.neural_net:
                 idx = self.neural_net.encode_move(move, immutable.board)
                 if idx >= 0 and idx < len(policy_vec):
@@ -447,18 +496,19 @@ class MultiGameGumbelRunner:
                 else:
                     logit = -10.0
             else:
-                logit = 0.0  # Uniform prior
+                logit = 0.0
 
-            # Add Gumbel noise
             gumbel = -np.log(-np.log(np.random.uniform() + 1e-10) + 1e-10)
             score = logit + gumbel
-
             actions.append(GumbelAction.from_gumbel_score(move, score))
 
-        # Sort by Gumbel score (perturbed_value) and take top-K
         actions.sort(key=lambda a: a.perturbed_value, reverse=True)
         game.actions = actions[:k]
         game.remaining_actions = list(game.actions)
+
+    def _init_search_for_game(self, game: GameSearchState) -> None:
+        """Initialize Gumbel-Top-K action sampling for a single game."""
+        self._init_search_for_games_batch([game])
 
     def _create_leaf_request(
         self,
@@ -501,6 +551,7 @@ class MultiGameGumbelRunner:
                 simulation_idx=simulation_idx,
                 game_state=immutable,
                 is_opponent_perspective=False,  # N/A for terminal
+                root_player=game.current_player,
                 is_terminal=True,
                 terminal_value=terminal_value,
             )
@@ -513,6 +564,7 @@ class MultiGameGumbelRunner:
             is_opponent_perspective=(
                 child_state.current_player != game.current_player
             ),
+            root_player=game.current_player,
         )
 
     def _batch_evaluate_leaves(self, leaves: list[LeafRequest]) -> list[float]:
@@ -553,9 +605,17 @@ class MultiGameGumbelRunner:
 
             # Apply perspective flipping and store results
             for idx, (orig_idx, leaf) in enumerate(zip(non_terminal_indices, non_terminal_leaves)):
-                v = float(values[idx]) if idx < len(values) else 0.0
-                if leaf.is_opponent_perspective:
-                    v = -v
+                if idx < len(values):
+                    raw_val = values[idx]
+                    if hasattr(raw_val, "__len__") and not isinstance(raw_val, (str, bytes)):
+                        seat_idx = leaf.root_player - 1
+                        v = float(raw_val[seat_idx]) if 0 <= seat_idx < len(raw_val) else 0.0
+                    else:
+                        v = float(raw_val)
+                        if leaf.is_opponent_perspective:
+                            v = -v
+                else:
+                    v = 0.0
                 result[orig_idx] = v
 
         return result
@@ -575,28 +635,19 @@ class MultiGameGumbelRunner:
                 key=lambda a: a.completed_q(max_visits, use_simple_additive=True)
             )
 
-        # Apply move
+        mcts_policy = action_policy(game.actions)
+        if not mcts_policy and game.forced_move:
+            # A forced move has a unique target even without a search.
+            mcts_policy = {search_key(best.move): 1.0}
+
         try:
             game.game_state.make_move(best.move)
             game.move_count += 1
 
-            # Build visit-fraction MCTS policy for training
-            # Key format matches generate_gumbel_selfplay.py for pipeline compatibility
-            total_visits = sum(a.visit_count for a in game.actions)
-            mcts_policy: dict[str, float] = {}
-            for a in game.actions:
-                if a.visit_count > 0 and total_visits > 0:
-                    key = a.move.type.value
-                    if a.move.from_pos:
-                        key += f"_{a.move.from_pos.x},{a.move.from_pos.y}"
-                    if a.move.to:
-                        key += f"_{a.move.to.x},{a.move.to.y}"
-                    mcts_policy[key] = a.visit_count / total_visits
-
             # Record move with full policy info (format matches generate_gumbel_selfplay.py)
             move_data = best.move.model_dump(by_alias=True, exclude_none=True, mode="json")
             move_data["moveNumber"] = game.move_count
-            move_data["mcts_policy"] = mcts_policy
+            record_policy(move_data, mcts_policy)
             game.moves_played.append(move_data)
 
             # Update current player

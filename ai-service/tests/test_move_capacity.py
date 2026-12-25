@@ -8,6 +8,7 @@ import pytest
 from fastapi import HTTPException, Response
 
 from app import main
+from app.ai.inference_evidence import record_no_search
 from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
@@ -34,7 +35,8 @@ class Worker:
 
 
 def request():
-    state = create_initial_state(BoardType.SQUARE8, 2)
+    # Hexagonal level 7 is a cached search (MCTS) that needs no network file.
+    state = create_initial_state(BoardType.HEXAGONAL, 2)
     state.id = str(uuid4())
     return main.MoveRequest(game_state=state, player_number=1, difficulty=7)
 
@@ -150,6 +152,28 @@ async def test_late_post_move_evaluation_is_missing_not_a_draw_or_a_reusable_tre
     finally:
         release.set()
         assert await asyncio.to_thread(done.wait, 2)
+
+
+@pytest.mark.asyncio
+async def test_move_without_search_leaves_the_seat_free_for_the_next_decision(monkeypatch):
+    """Scoring it could load the network for seconds after the reply was sent."""
+    worker = Worker(block=False)
+    choose = worker.select_move
+
+    def at_random(state):
+        record_no_search("random move")
+        return choose(state)
+
+    monkeypatch.setattr(worker, "select_move", at_random)
+    monkeypatch.setattr(worker, "evaluate_position", lambda _: pytest.fail("scored"))
+    monkeypatch.setattr(main, "_create_ai_instance", lambda *args, **kwargs: worker)
+    monkeypatch.setattr(main, "ai_instances", {})
+    req = request()
+    for _ in range(2):
+        result = await main.get_ai_move(req, Response())
+        assert result.move is not None and result.evaluation is None
+        assert result.fallback_reason is None
+    assert worker.calls == 2 and len(main.ai_instances) == 1  # the same player, kept
 
 
 @pytest.mark.asyncio

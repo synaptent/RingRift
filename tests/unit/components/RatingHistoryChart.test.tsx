@@ -103,7 +103,7 @@ describe('RatingHistoryChart', () => {
     it('renders line path', () => {
       const { container } = render(<RatingHistoryChart {...defaultProps} />);
 
-      const linePath = container.querySelector('path[stroke="rgb(16, 185, 129)"]');
+      const linePath = container.querySelector('path[stroke="var(--color-accent)"]');
       expect(linePath).toBeInTheDocument();
     });
 
@@ -151,17 +151,54 @@ describe('RatingHistoryChart', () => {
     });
   });
 
-  describe('legend', () => {
-    it('displays game count', () => {
-      render(<RatingHistoryChart {...defaultProps} />);
+  describe('history date range', () => {
+    const label = (value: string) =>
+      new Date(value).toLocaleDateString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      });
 
-      expect(screen.getByText('5 games')).toBeInTheDocument();
+    it('counts the displayed entries without claiming each one was a game', () => {
+      render(<RatingHistoryChart {...defaultProps} />);
+      expect(screen.getByText('5 entries')).toBeInTheDocument();
+      expect(screen.queryByText('5 games')).not.toBeInTheDocument();
     });
 
-    it('displays time range', () => {
-      render(<RatingHistoryChart {...defaultProps} />);
+    it('shows the oldest and newest actual dates across years in either input order', () => {
+      const first = { ...mockHistory[0], date: '2021-09-11T15:00:00Z' };
+      const last = { ...mockHistory[4], date: '2026-03-23T15:00:00Z' };
+      const middle = mockHistory[2];
+      const range = label(first.date) + ' – ' + label(last.date);
+      const view = render(
+        <RatingHistoryChart history={[last, first, middle]} currentRating={1042} />
+      );
+      expect(screen.queryByText('Last 30 days')).not.toBeInTheDocument();
+      expect(screen.getByText(range)).toBeInTheDocument();
+      expect(screen.getByText('+17')).toBeInTheDocument();
+      view.rerender(<RatingHistoryChart history={[first, middle, last]} currentRating={1042} />);
+      expect(screen.getByText(range)).toBeInTheDocument();
+      expect(screen.getByText('3 entries')).toBeInTheDocument();
+    });
 
-      expect(screen.getByText('Last 30 days')).toBeInTheDocument();
+    it('does not claim a time span when a sample date is unreadable', () => {
+      const history = [{ ...mockHistory[0], date: 'unavailable' }, mockHistory[1]];
+      render(<RatingHistoryChart history={history} currentRating={1015} />);
+      expect(screen.getByText('Could not load rating history')).toBeInTheDocument();
+      expect(screen.queryByText(/Invalid Date/i)).not.toBeInTheDocument();
+    });
+
+    it('shows a single local date when the rating entries are from one day', () => {
+      const first = new Date(2025, 0, 8, 9);
+      const last = new Date(2025, 0, 8, 16);
+      const history = [first, last].map((date, i) => ({
+        ...mockHistory[i],
+        date: date.toISOString(),
+        gameId: null,
+      }));
+      render(<RatingHistoryChart history={history} currentRating={1015} />);
+      expect(screen.getByText(label(first.toISOString()))).toBeInTheDocument();
+      expect(screen.getByText('2 entries')).toBeInTheDocument();
     });
   });
 
@@ -170,8 +207,8 @@ describe('RatingHistoryChart', () => {
       render(<RatingHistoryChart {...defaultProps} />);
 
       const changeBadge = screen.getByText('+17');
-      expect(changeBadge).toHaveClass('text-emerald-400');
-      expect(changeBadge).toHaveClass('bg-emerald-900/30');
+      expect(changeBadge).toHaveClass('text-green-400');
+      expect(changeBadge).toHaveClass('bg-green-900/30');
     });
 
     it('applies negative change styling', () => {

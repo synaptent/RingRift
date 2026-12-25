@@ -12,6 +12,8 @@ code must be updated—never the other way around.
 from __future__ import annotations
 
 import os
+from functools import lru_cache
+from itertools import count as count_from
 
 from .models import (
     BoardState,
@@ -78,6 +80,24 @@ def _get_position_keys_for_lookup(position: Position, board_type: BoardType) -> 
     return keys
 
 
+@lru_cache(maxsize=1024)
+def _movement_rays(
+    board_type: BoardType, size: int, origin: Position
+) -> tuple[tuple[tuple[Position, str, str | None], ...], ...]:
+    """In-bounds cells in generator order. Only immutable geometry is cached."""
+    rays = []
+    for direction in BoardManager._get_all_directions(board_type):
+        ray = []
+        for distance in count_from(1):
+            pos = BoardManager._add_direction(origin, direction, distance)
+            if not BoardManager.is_valid_position(pos, board_type, size):
+                break
+            keys = _get_position_keys_for_lookup(pos, board_type)
+            ray.append((pos, keys[0], keys[1] if len(keys) > 1 else None))
+        rays.append(tuple(ray))
+    return tuple(rays)
+
+
 class BoardManager:
     """Helper for board‑level operations in the AI service.
 
@@ -108,6 +128,12 @@ class BoardManager:
             if stack is not None:
                 return stack
         return None
+
+    @staticmethod
+    def get_stack_key(position: Position, board: BoardState) -> str:
+        """Return the key ``position``'s stack is stored under (see get_stack)."""
+        keys = _get_position_keys_for_lookup(position, board.type)
+        return next((key for key in keys if key in board.stacks), keys[0])
 
     @staticmethod
     def is_valid_position(
@@ -276,8 +302,10 @@ class BoardManager:
         # Use fast path with pre-computed geometry when enabled
         if USE_FAST_TERRITORY:
             try:
-                from .ai.territory_cache import find_disconnected_regions_fast
-                return find_disconnected_regions_fast(board, player_number)
+                from .ai.territory_cache import find_disconnected_regions_fast, thread_region_cache
+                # One turn asks for the same board's regions several times
+                # (move list, validation, phase change). The key is exact.
+                return find_disconnected_regions_fast(board, player_number, thread_region_cache())
             except ImportError:
                 pass  # Fall back to original implementation
 

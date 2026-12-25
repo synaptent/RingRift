@@ -37,6 +37,12 @@ from typing import Optional
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+from app.config.nnue_cluster_training import (
+    NNUE_CLUSTER_TRAINING_BLOCKED,
+    report_nnue_training_blocked,
+)
+
 # Try to import node policies (graceful fallback if not available)
 try:
     from app.coordination.node_policies import get_best_work_type, is_work_allowed
@@ -108,7 +114,7 @@ def http_post(url: str, data: dict, timeout: int = 30) -> dict | None:
         req = urllib.request.Request(
             url,
             data=json.dumps(data).encode('utf-8'),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **cluster_auth_headers(url)},
             method="POST"
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -345,6 +351,10 @@ def get_training_configs() -> list[tuple[str, int]]:
 
 def trigger_training_on_node(node_id: str, board_type: str, num_players: int) -> bool:
     """Trigger training job targeting specific node."""
+    if NNUE_CLUSTER_TRAINING_BLOCKED:
+        report_nnue_training_blocked(logger, "smart_work_router")
+        return False
+
     # The P2P scheduler will route to appropriate node
     result = http_post(
         f"http://localhost:{P2P_PORT}/training/start",

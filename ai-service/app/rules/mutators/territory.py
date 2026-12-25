@@ -18,6 +18,9 @@ from app.core.zobrist import ZobristHash
 from app.models import GameState, Move, MoveType, Position
 from app.rules.elimination import EliminationContext, is_stack_eligible_for_elimination
 from app.rules.interfaces import Mutator
+from app.rules.turn_history import did_current_turn_include_recovery_slide
+
+_ZOBRIST = ZobristHash()
 
 
 class TerritoryMutator(Mutator):
@@ -26,6 +29,7 @@ class TerritoryMutator(Mutator):
     Handles:
     - CHOOSE_TERRITORY_OPTION: Player choice on disconnected region
     - TERRITORY_CLAIM: Legacy territory claim move
+    - SKIP_TERRITORY_PROCESSING / NO_TERRITORY_ACTION: Explicit no-op bookkeeping moves
     - ELIMINATE_RINGS_FROM_STACK: Ring elimination (line/territory/forced/recovery)
     - FORCED_ELIMINATION: Legacy alias for elimination
     """
@@ -35,11 +39,19 @@ class TerritoryMutator(Mutator):
 
         This mirrors TS territoryProcessing + TerritoryAggregate semantics:
         - Territory claim: collapse disconnected region + border markers
+        - Skip / no-action: explicit no-op transition bookkeeping
         - Elimination: remove rings based on context (line/territory/forced/recovery)
         """
-        if move.type == MoveType.ELIMINATE_RINGS_FROM_STACK:
-            self._apply_forced_elimination(state, move)
-        elif move.type == MoveType.FORCED_ELIMINATION:
+        if move.type in (
+            MoveType.SKIP_TERRITORY_PROCESSING,
+            MoveType.NO_TERRITORY_ACTION,
+        ):
+            state.last_move_at = move.timestamp
+            return
+        if move.type in (
+            MoveType.ELIMINATE_RINGS_FROM_STACK,
+            MoveType.FORCED_ELIMINATION,
+        ):
             self._apply_forced_elimination(state, move)
         else:
             self._apply_territory_claim(state, move)
@@ -98,7 +110,7 @@ class TerritoryMutator(Mutator):
         )
 
         # 4. Eliminate all rings within the region
-        zobrist = ZobristHash()
+        zobrist = _ZOBRIST
         for pos in target_region.spaces:
             while True:
                 stack = BoardManager.get_stack(pos, board)
@@ -106,28 +118,23 @@ class TerritoryMutator(Mutator):
                     break
                 self._eliminate_top_ring_at(state, pos, credited_player=player)
 
-        # 5. Collapse all spaces in region to moving player's colour
-        for pos in target_region.spaces:
+        # 5 & 6. Collapse all spaces in region + border markers to moving player's colour
+        # Guard against already-collapsed cells so Zobrist XOR and territory_spaces
+        # never double-count or self-cancel.
+        spaces_gained = 0
+        for pos in (*target_region.spaces, *border_markers):
             key = pos.to_key()
+            was_collapsed = key in board.collapsed_spaces
             marker = board.markers.get(key)
             if marker and state.zobrist_hash is not None:
                 state.zobrist_hash ^= zobrist.get_marker_hash(key, marker.player)
             BoardManager.set_collapsed_space(pos, player, board)
-            if state.zobrist_hash is not None:
-                state.zobrist_hash ^= zobrist.get_collapsed_hash(key)
-
-        # 6. Collapse all border markers to moving player's colour
-        for pos in border_markers:
-            key = pos.to_key()
-            marker = board.markers.get(key)
-            if marker and state.zobrist_hash is not None:
-                state.zobrist_hash ^= zobrist.get_marker_hash(key, marker.player)
-            BoardManager.set_collapsed_space(pos, player, board)
-            if state.zobrist_hash is not None:
-                state.zobrist_hash ^= zobrist.get_collapsed_hash(key)
+            if not was_collapsed:
+                spaces_gained += 1
+                if state.zobrist_hash is not None:
+                    state.zobrist_hash ^= zobrist.get_collapsed_hash(key)
 
         # 7. Update territory_spaces for the moving player
-        spaces_gained = len(target_region.spaces) + len(border_markers)
         if spaces_gained > 0:
             for ps in state.players:
                 if ps.player_number == player:
@@ -239,12 +246,7 @@ class TerritoryMutator(Mutator):
         Used to determine whether territory processing should use
         recovery self-elimination context (RR-CANON-R114).
         """
-        for move in reversed(state.move_history):
-            if move.player != player_number:
-                break
-            if move.type == MoveType.RECOVERY_SLIDE:
-                return True
-        return False
+        return did_current_turn_include_recovery_slide(state, player_number)
 
     def _eliminate_top_ring_at(
         self,
@@ -258,12 +260,14 @@ class TerritoryMutator(Mutator):
         per-player eliminated_rings to match TS semantics.
         """
         board = state.board
-        pos_key = position.to_key()
+        # Hex data may be keyed "x,y" or "x,y,z". Use the key get_stack finds, or
+        # callers that loop until the stack is gone never finish.
+        pos_key = BoardManager.get_stack_key(position, board)
         stack = board.stacks.get(pos_key)
         if not stack or stack.stack_height == 0:
             return
 
-        zobrist = ZobristHash()
+        zobrist = _ZOBRIST
         # Remove old stack hash
         if state.zobrist_hash is not None:
             state.zobrist_hash ^= zobrist.get_stack_hash(
@@ -302,7 +306,7 @@ class TerritoryMutator(Mutator):
                 else:
                     break
             stack.cap_height = h
-            BoardManager.set_stack(position, stack, board)
+            board.stacks[pos_key] = stack
             # Add new stack hash
             if state.zobrist_hash is not None:
                 state.zobrist_hash ^= zobrist.get_stack_hash(
@@ -344,7 +348,7 @@ class TerritoryMutator(Mutator):
                 f"of player {credited_player}"
             )
 
-        zobrist = ZobristHash()
+        zobrist = _ZOBRIST
         # Remove old stack hash
         if state.zobrist_hash is not None:
             state.zobrist_hash ^= zobrist.get_stack_hash(

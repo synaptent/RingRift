@@ -317,7 +317,8 @@ def _check_port_available_and_responsive(port: int = 8770, timeout: float = 3.0)
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("0.0.0.0", port))
+        # The orchestrator always listens on loopback, whatever else it binds.
+        sock.bind(("127.0.0.1", port))
         sock.close()
         return (True, "port_free")
     except OSError:
@@ -657,7 +658,12 @@ def main():
 
     parser = argparse.ArgumentParser(description="P2P Orchestrator for RingRift cluster")
     parser.add_argument("--node-id", required=False, help="Unique identifier for this node (auto-detects if not provided)")
-    parser.add_argument("--host", default="0.0.0.0", help="Host to bind to")
+    parser.add_argument(
+        "--host",
+        default="auto",
+        help="Address to listen on. 'auto' (default) is this machine plus its Tailscale addresses. "
+             "Addresses outside Tailscale also need RINGRIFT_P2P_ALLOW_PUBLIC_BIND=1.",
+    )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Port to listen on")
     parser.add_argument(
         "--advertise-host",
@@ -674,7 +680,7 @@ def main():
     parser.add_argument("--relay-peers", help="Comma-separated list of peers to use relay heartbeats with (for NAT-blocked nodes)")
     parser.add_argument("--ringrift-path", help="Path to RingRift installation")
     parser.add_argument("--auth-token", help=f"Shared auth token (or set {AUTH_TOKEN_ENV})")
-    parser.add_argument("--require-auth", action="store_true", help="Require auth token to be set")
+    parser.add_argument("--require-auth", action="store_true", help="No effect: a token is always required. Kept so existing service files still start.")
     parser.add_argument("--storage-type", choices=["disk", "ramdrive", "auto"], default="auto",
                         help="Storage type: 'disk', 'ramdrive' (/dev/shm), or 'auto' (detect based on RAM/disk)")
     parser.add_argument("--sync-to-disk-interval", type=int, default=300,

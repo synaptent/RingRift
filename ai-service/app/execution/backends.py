@@ -52,6 +52,7 @@ from app.execution.executor import (
     ExecutorPool,
     LocalExecutor,
 )
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -1456,7 +1457,7 @@ class P2PBackend(OrchestratorBackend):
             if timeout_seconds:
                 payload["timeout_seconds"] = timeout_seconds
 
-            async with session.post(url, json=payload, timeout=30) as resp:
+            async with session.post(url, headers=cluster_auth_headers(url), json=payload, timeout=30) as resp:
                 if resp.status != 200:
                     logger.error(f"Failed to add work: {resp.status}")
                     return None

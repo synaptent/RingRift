@@ -36,12 +36,43 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
+import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_payload(event: Any) -> dict[str, Any]:
+    """Extract payload dict from an event object or plain dict."""
+    if hasattr(event, "payload") and isinstance(event.payload, dict):
+        return event.payload
+    if isinstance(event, dict):
+        return event
+    return {}
+
+
+def _coerce_finite_float(value: Any) -> float | None:
+    """Return finite float or None for bool/None/non-numeric/NaN/Inf."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    return numeric if math.isfinite(numeric) else None
+
+
+def _coerce_non_negative_int(value: Any, default: int = 0) -> int:
+    """Coerce numeric value to a non-negative int."""
+    numeric = _coerce_finite_float(value)
+    if numeric is None:
+        return default
+    return max(0, int(numeric))
 
 
 class QualityLevel(Enum):
@@ -123,6 +154,20 @@ class DataQualityOrchestrator:
             high_quality_threshold: Score threshold for high quality
             low_quality_threshold: Score threshold for low quality warning
         """
+        if not math.isfinite(stale_threshold_seconds) or stale_threshold_seconds < 0:
+            raise ValueError(
+                f"stale_threshold_seconds must be finite and >= 0, got {stale_threshold_seconds}"
+            )
+        if isinstance(max_history_per_config, bool) or max_history_per_config < 1:
+            raise ValueError(
+                f"max_history_per_config must be >= 1, got {max_history_per_config}"
+            )
+        if not (math.isfinite(high_quality_threshold) and math.isfinite(low_quality_threshold)):
+            raise ValueError("quality thresholds must be finite")
+        if low_quality_threshold < 0.0 or high_quality_threshold > 1.0 or low_quality_threshold > high_quality_threshold:
+            raise ValueError(
+                f"low_quality_threshold ({low_quality_threshold}) must be in [0, high_quality_threshold ({high_quality_threshold})] <= 1"
+            )
         self.stale_threshold_seconds = stale_threshold_seconds
         self.max_history_per_config = max_history_per_config
         self.high_quality_threshold = high_quality_threshold
@@ -147,6 +192,8 @@ class DataQualityOrchestrator:
         if self._subscribed:
             return True
 
+        subscribed_pairs: list[tuple[Any, Any]] = []
+        bus = None
         try:
             from app.coordination.event_router import (
                 DataEventType,
@@ -154,19 +201,26 @@ class DataQualityOrchestrator:
             )
 
             bus = get_event_bus()
-
-            # Subscribe to quality events
-            bus.subscribe(DataEventType.QUALITY_SCORE_UPDATED, self._on_quality_score_updated)
-            bus.subscribe(DataEventType.QUALITY_DISTRIBUTION_CHANGED, self._on_distribution_changed)
-            bus.subscribe(DataEventType.HIGH_QUALITY_DATA_AVAILABLE, self._on_high_quality_available)
-            bus.subscribe(DataEventType.LOW_QUALITY_DATA_WARNING, self._on_low_quality_warning)
-            bus.subscribe(DataEventType.DATA_QUALITY_ALERT, self._on_quality_alert)
+            pairs = [
+                (DataEventType.QUALITY_SCORE_UPDATED, self._on_quality_score_updated),
+                (DataEventType.QUALITY_DISTRIBUTION_CHANGED, self._on_distribution_changed),
+                (DataEventType.HIGH_QUALITY_DATA_AVAILABLE, self._on_high_quality_available),
+                (DataEventType.LOW_QUALITY_DATA_WARNING, self._on_low_quality_warning),
+                (DataEventType.DATA_QUALITY_ALERT, self._on_quality_alert),
+            ]
+            for event_type, handler in pairs:
+                bus.subscribe(event_type, handler)
+                subscribed_pairs.append((event_type, handler))
 
             self._subscribed = True
             logger.info("[DataQualityOrchestrator] Subscribed to quality events")
             return True
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
+            if bus is not None:
+                for event_type, handler in reversed(subscribed_pairs):
+                    with suppress(AttributeError, RuntimeError, TypeError, ValueError):
+                        bus.unsubscribe(event_type, handler)
             logger.warning(f"[DataQualityOrchestrator] Failed to subscribe to events: {e}")
             return False
 
@@ -200,25 +254,27 @@ class DataQualityOrchestrator:
 
     def _on_quality_score_updated(self, event: Any) -> None:
         """Handle QUALITY_SCORE_UPDATED event."""
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_payload(event)
 
         config_key = payload.get("config", "")
-        quality_score = payload.get("quality_score", payload.get("new_score", 0.5))
+        raw_score = payload.get("quality_score", payload.get("new_score", 0.5))
+        quality_score = _coerce_finite_float(raw_score)
 
-        if not config_key:
+        if not config_key or quality_score is None:
             return
 
         config = self._get_or_create_config(config_key)
 
         # Update running average
+        had_previous = config.total_games > 0
         old_avg = config.avg_quality_score
         config.total_games += 1
         config.avg_quality_score = (
             (old_avg * (config.total_games - 1) + quality_score) / config.total_games
         )
 
-        # Track trend
-        if old_avg > 0:
+        # Track trend whenever a prior baseline existed (including old_avg == 0.0)
+        if had_previous:
             config.quality_trend = quality_score - old_avg
 
         # Update counts
@@ -235,22 +291,25 @@ class DataQualityOrchestrator:
 
     def _on_distribution_changed(self, event: Any) -> None:
         """Handle QUALITY_DISTRIBUTION_CHANGED event."""
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_payload(event)
 
         config_key = payload.get("config", "")
-        avg_quality = payload.get("avg_quality", 0.5)
-        high_quality_ratio = payload.get("high_quality_ratio", 0.5)
-        low_quality_ratio = payload.get("low_quality_ratio", 0.1)
-        total_games = payload.get("total_games", 0)
-
-        if not config_key:
+        avg_quality = _coerce_finite_float(payload.get("avg_quality", 0.5))
+        if not config_key or avg_quality is None:
             return
+
+        raw_high_ratio = _coerce_finite_float(payload.get("high_quality_ratio", 0.5))
+        raw_low_ratio = _coerce_finite_float(payload.get("low_quality_ratio", 0.1))
+        high_quality_ratio = max(0.0, min(1.0, raw_high_ratio if raw_high_ratio is not None else 0.5))
+        low_quality_ratio = max(0.0, min(1.0, raw_low_ratio if raw_low_ratio is not None else 0.1))
+        total_games = _coerce_non_negative_int(payload.get("total_games", 0), 0)
 
         config = self._get_or_create_config(config_key)
 
-        # Calculate trend from old to new average
+        # Calculate trend from old to new average whenever prior history existed
+        had_previous = config.total_games > 0 or config.last_update_time > 0
         old_avg = config.avg_quality_score
-        config.quality_trend = avg_quality - old_avg if old_avg > 0 else 0
+        config.quality_trend = avg_quality - old_avg if had_previous else 0.0
 
         config.avg_quality_score = avg_quality
         config.total_games = total_games
@@ -274,19 +333,19 @@ class DataQualityOrchestrator:
 
     def _on_high_quality_available(self, event: Any) -> None:
         """Handle HIGH_QUALITY_DATA_AVAILABLE event."""
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_payload(event)
 
         config_key = payload.get("config", "")
-        high_quality_count = payload.get("high_quality_count", 0)
-        avg_quality = payload.get("avg_quality", 0.7)
-
-        if not config_key:
+        avg_quality = _coerce_finite_float(payload.get("avg_quality", 0.7))
+        if not config_key or avg_quality is None:
             return
+        high_quality_count = _coerce_non_negative_int(payload.get("high_quality_count", 0), 0)
 
         config = self._get_or_create_config(config_key)
         config.is_ready_for_training = True
         config.high_quality_count = high_quality_count
         config.avg_quality_score = avg_quality
+        config.quality_level = QualityLevel.from_score(avg_quality)
         config.last_update_time = time.time()
 
         logger.info(
@@ -302,15 +361,15 @@ class DataQualityOrchestrator:
 
     def _on_low_quality_warning(self, event: Any) -> None:
         """Handle LOW_QUALITY_DATA_WARNING event."""
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_payload(event)
 
         config_key = payload.get("config", "")
-        low_quality_count = payload.get("low_quality_count", 0)
-        low_quality_ratio = payload.get("low_quality_ratio", 0.0)
-        avg_quality = payload.get("avg_quality", 0.5)
-
-        if not config_key:
+        avg_quality = _coerce_finite_float(payload.get("avg_quality", 0.5))
+        if not config_key or avg_quality is None:
             return
+        low_quality_count = _coerce_non_negative_int(payload.get("low_quality_count", 0), 0)
+        raw_ratio = _coerce_finite_float(payload.get("low_quality_ratio", 0.0))
+        low_quality_ratio = max(0.0, min(1.0, raw_ratio if raw_ratio is not None else 0.0))
 
         config = self._get_or_create_config(config_key)
         config.has_active_warning = True
@@ -335,7 +394,7 @@ class DataQualityOrchestrator:
 
     def _on_quality_alert(self, event: Any) -> None:
         """Handle DATA_QUALITY_ALERT event."""
-        payload = event.payload if hasattr(event, 'payload') else {}
+        payload = _extract_payload(event)
 
         config_key = payload.get("config", "")
         alert_type = payload.get("alert_type", "unknown")
@@ -389,19 +448,22 @@ class DataQualityOrchestrator:
         return [c for c in self._configs.values() if c.has_active_warning]
 
     def get_config_history(self, config_key: str | None = None) -> dict[str, list[dict]]:
-        """Get quality history."""
+        """Get quality history (defensive copies)."""
         if config_key:
-            return {config_key: self._config_history.get(config_key, [])}
-        return dict(self._config_history)
+            return {config_key: list(self._config_history.get(config_key, []))}
+        return {k: list(v) for k, v in self._config_history.items()}
 
     def get_stats(self) -> QualityStats:
         """Get aggregate quality statistics."""
         configs_ready = len(self.get_configs_ready_for_training())
         configs_warned = len(self.get_configs_with_warnings())
 
-        avg_quality = 0.0
-        if self._configs:
-            avg_quality = sum(c.avg_quality_score for c in self._configs.values()) / len(self._configs)
+        finite_scores = [
+            c.avg_quality_score
+            for c in self._configs.values()
+            if math.isfinite(c.avg_quality_score)
+        ]
+        avg_quality = sum(finite_scores) / len(finite_scores) if finite_scores else 0.0
 
         last_activity = 0.0
         for config in self._configs.values():
@@ -454,6 +516,7 @@ class DataQualityOrchestrator:
 
 # Singleton instance
 _quality_orchestrator: DataQualityOrchestrator | None = None
+_orchestrator_lock = threading.RLock()
 
 
 def wire_quality_events(
@@ -474,32 +537,35 @@ def wire_quality_events(
     """
     global _quality_orchestrator
 
-    if _quality_orchestrator is None:
-        _quality_orchestrator = DataQualityOrchestrator(
-            stale_threshold_seconds=stale_threshold_seconds,
-            high_quality_threshold=high_quality_threshold,
-        )
-        _quality_orchestrator.subscribe_to_events()
+    with _orchestrator_lock:
+        if _quality_orchestrator is None:
+            _quality_orchestrator = DataQualityOrchestrator(
+                stale_threshold_seconds=stale_threshold_seconds,
+                high_quality_threshold=high_quality_threshold,
+            )
+            _quality_orchestrator.subscribe_to_events()
 
-        logger.info(
-            f"[wire_quality_events] Quality events wired to orchestrator "
-            f"(high_threshold={high_quality_threshold})"
-        )
+            logger.info(
+                f"[wire_quality_events] Quality events wired to orchestrator "
+                f"(high_threshold={high_quality_threshold})"
+            )
 
-    return _quality_orchestrator
+        return _quality_orchestrator
 
 
 def get_quality_orchestrator() -> DataQualityOrchestrator | None:
     """Get the global quality orchestrator if configured."""
-    return _quality_orchestrator
+    with _orchestrator_lock:
+        return _quality_orchestrator
 
 
 def reset_quality_orchestrator() -> None:
     """Reset the quality orchestrator singleton (for testing)."""
     global _quality_orchestrator
-    if _quality_orchestrator:
-        _quality_orchestrator.unsubscribe()
-    _quality_orchestrator = None
+    with _orchestrator_lock:
+        if _quality_orchestrator:
+            _quality_orchestrator.unsubscribe()
+        _quality_orchestrator = None
 
 
 __all__ = [

@@ -130,10 +130,15 @@ Common optional fields:
 - `formedLines`, `collapsedMarkers`, `disconnectedRegions`, `eliminatedRings`
 - `rrn` (RingRift Notation string)
 
-Python-specific extension:
+Python-specific extensions (TS consumers should ignore unknown fields):
 
 - `mctsPolicy` may appear in Python GameRecords as a dict of move-index →
-  probability. TS consumers should ignore unknown fields.
+  probability.
+- `lineEnd` and `regionBorder` appear in GPU simulator files. Several lines, or
+  several regions, can share the cell in `to`, so `lineEnd` gives the line's
+  other end, and `regionBorder` the player whose markers surround the region
+  (0 if only collapsed spaces and board edges do). The importer uses them to
+  find the engine's move and does not store them.
 
 ## 5. Metadata
 

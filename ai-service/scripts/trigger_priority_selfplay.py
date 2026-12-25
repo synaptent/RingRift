@@ -30,6 +30,8 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
@@ -130,7 +132,7 @@ def trigger_selfplay_via_p2p(
         req = urllib.request.Request(
             url,
             data=json.dumps(data).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **cluster_auth_headers(url)},
             method="POST",
         )
 

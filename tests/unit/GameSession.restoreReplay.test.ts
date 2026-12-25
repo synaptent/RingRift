@@ -11,6 +11,8 @@ import { Server as SocketIOServer } from 'socket.io';
 import { GamePersistenceService } from '../../src/server/services/GamePersistenceService';
 import { GameSession } from '../../src/server/game/GameSession';
 import { hashGameStateSHA256 } from '../../src/shared/engine/core';
+import { scorePosition } from '../../src/shared/engine/finalScore';
+import { isLastPlayerWithRings } from '../../src/shared/engine/turnStartLps';
 import type { GameState } from '../../src/shared/types/game';
 
 // Mock database
@@ -154,6 +156,54 @@ function boardKey(state: GameState) {
 }
 
 describe('GameSession restore after restart', () => {
+  describe('stored move type fallback', () => {
+    const row = {
+      id: 'row-1',
+      gameId: 'fallback',
+      playerId: 'player-1',
+      moveNumber: 1,
+      moveType: 'place_ring' as const,
+      timestamp: new Date(0),
+      position: {},
+    };
+    const data = { id: '', player: 1, type: '', placementCount: 1 };
+
+    it.each([
+      ['object', data],
+      ['JSON', JSON.stringify(data)],
+      ['omitted type', { player: 1 }],
+    ] as const)('rejects a placement with no destination (%s)', async (_, moveData) => {
+      const game = record(row.gameId);
+      game.moves.push({ ...row, moveData });
+      mockGameFindUnique.mockResolvedValue(game);
+      const session = new GameSession(game.id, createMockIo(), {} as never, new Map());
+      try {
+        await expect(session.initialize()).rejects.toThrow('Missing or invalid replay destination');
+      } finally {
+        session.terminate();
+      }
+    });
+
+    it.each([
+      { x: 0, y: 0 },
+      { x: 4, y: 3 },
+    ])('keeps the stored position %j', (to) => {
+      expect(
+        GamePersistenceService.deserializeMove({ ...row, moveData: data, position: { to } })
+      ).toMatchObject({ id: '', type: 'place_ring', to });
+    });
+
+    it('keeps a coordinate-free no-action', () => {
+      expect(
+        GamePersistenceService.deserializeMove({
+          ...row,
+          moveType: 'no_placement_action',
+          moveData: data,
+        }).type
+      ).toBe('no_placement_action');
+    });
+  });
+
   it.each(['expire', 'terminate', 'restart same seat'])(
     'serializes expiry with the live turn and save (%s)',
     async (mode) => {
@@ -293,6 +343,41 @@ describe('GameSession restore after restart', () => {
     } finally {
       session.terminate();
     }
+  });
+
+  describe('with a player whose account was removed for good', () => {
+    const names = (session: GameSession) =>
+      session.getGameState().players.map((p) => `${p.playerNumber} ${p.username}`);
+
+    it.each([1, 2])('reopens a timeout before any move without player %i', async (seat) => {
+      const row = timeoutRow();
+      Object.assign(row, { [`player${seat}`]: null, [`player${seat}Id`]: null });
+      // The database clears the winner together with the seat.
+      if (seat === 2) Object.assign(row, { winnerId: null });
+      mockGameFindUnique.mockResolvedValue(row);
+      const session = new GameSession('timeout', createMockIo(), {} as never, new Map());
+      try {
+        await session.initialize();
+        expect(names(session)).toEqual(
+          seat === 1 ? ['1 Deleted Player', '2 P2'] : ['1 P1', '2 Deleted Player']
+        );
+        expect(session.getGameState().players.map((p) => p.timeRemaining)).toEqual([0, 591000]);
+        expect(session.getFinalResult()).toMatchObject({ reason: 'timeout', winner: 2 });
+      } finally {
+        session.terminate();
+      }
+    });
+
+    it('still refuses an empty seat in a game that has not ended', async () => {
+      const row = { ...timeoutRow(), status: 'active', player1: null, player1Id: null };
+      mockGameFindUnique.mockResolvedValue(row);
+      const session = new GameSession('timeout', createMockIo(), {} as never, new Map());
+      try {
+        await expect(session.initialize()).rejects.toThrow();
+      } finally {
+        session.terminate();
+      }
+    });
   });
 
   it.each([
@@ -450,6 +535,152 @@ describe('GameSession restore after restart', () => {
       conflict.terminate();
     }
   });
+  describe('finished games', () => {
+    /** Plays random legal moves, captures first, until `stop` or the game ends. */
+    async function play(seed: number, stop: (state: GameState) => boolean = () => false) {
+      const game = { ...record('finished'), rngSeed: seed };
+      mockGameFindUnique.mockResolvedValue(game);
+      const session = new GameSession(game.id, createMockIo(), {} as never, new Map());
+      await session.initialize();
+      const engine = (session as any).gameEngine;
+      engine.interactionManager = undefined;
+      let state = session.getGameState();
+      let result;
+      let lastType;
+      let next = seed;
+      for (let step = 0; step < 300; step++) {
+        if (state.gameStatus !== 'active' || stop(state)) break;
+        const moves = session.getValidMoves(state.currentPlayer);
+        const captures = moves.filter((m) => /capture/.test(m.type));
+        const options = captures.length ? captures : moves;
+        next = (Math.imul(1664525, next) + 1013904223) >>> 0;
+        const { id, timestamp, moveNumber, ...data } = options[next % options.length];
+        const applied = await engine.makeMove(data);
+        expect(applied.error).toBeUndefined();
+        lastType = data.type;
+        result = applied.gameResult;
+        state = session.getGameState();
+      }
+      const internal = engine.getInternalStateForPersistence();
+      session.terminate();
+      return { game, state, result, internal, lastType };
+    }
+
+    /** The database row a host writes when `final` is the finished position. */
+    function saved(game: ReturnType<typeof record>, final: GameState, result: any, internal: any) {
+      return {
+        ...game,
+        status: 'completed',
+        winnerId: 'player-' + result.winner,
+        outcome: result.reason,
+        moves: final.moveHistory.map((m) => ({
+          moveNumber: m.moveNumber,
+          moveType: m.type,
+          timestamp: m.timestamp,
+          id: m.id,
+          playerId: 'player-' + m.player,
+          position: { from: m.from, to: m.to },
+          moveData: JSON.parse(JSON.stringify(m)),
+        })),
+        gameState: JSON.stringify({
+          players: final.players,
+          result,
+          _stateHashVersion: 2,
+          _stateHash: hashGameStateSHA256(final),
+          _checkpoint: final.moveHistory.length,
+          _internalState: internal,
+        }),
+      };
+    }
+
+    async function reopen(row: ReturnType<typeof saved>) {
+      mockGameFindUnique.mockResolvedValue(row);
+      const session = new GameSession(row.id, createMockIo(), {} as never, new Map());
+      try {
+        await session.initialize();
+        return session.getGameState();
+      } finally {
+        session.terminate();
+      }
+    }
+
+    it('reopens a game won in the turn of a capture chain', async () => {
+      const { game, state, result, internal, lastType } = await play(25);
+      expect(lastType).toBe('continue_capture_segment');
+      expect(state.moveHistory.at(-1)?.type).not.toBe('continue_capture_segment');
+      expect(state.gameStatus).toBe('completed');
+      expect(internal.chainCaptureState).toBeUndefined();
+      const row = saved(game, state, result, internal);
+      const reopened = await reopen(row);
+      expect(reopened).toMatchObject({ gameStatus: 'completed', winner: state.winner });
+      expect(boardKey(reopened)).toBe(boardKey(state));
+
+      // Earlier hosts saved the chain as still open.
+      const chain = {
+        playerNumber: state.winner,
+        startPosition: { x: 0, y: 0 },
+        currentPosition: { x: 2, y: 0 },
+        segments: [],
+      };
+      const older = saved(game, state, result, { ...internal, chainCaptureState: chain });
+      expect((await reopen(older)).winner).toBe(state.winner);
+      // The rest of the saved position must still agree.
+      await expect(
+        reopen(saved(game, state, result, { ...internal, hasPlacedThisTurn: true }))
+      ).rejects.toThrow(/hasPlacedThisTurn/);
+    });
+
+    it('reopens a game left before the first move by a player removed since', async () => {
+      const { game, state, internal } = await play(7, (s) => s.moveHistory.length > 0);
+      expect(state.moveHistory.every((m) => m.player === 1)).toBe(true);
+      const result = { winner: 1, reason: 'resignation', finalScore: scorePosition(state) };
+      const row = { ...saved(game, state, result, internal), player2: null, player2Id: null };
+      const reopened = await reopen(row as never);
+      expect(boardKey(reopened)).toBe(boardKey(state));
+      expect(reopened).toMatchObject({
+        gameStatus: 'completed',
+        winner: 1,
+        players: [{ username: 'P1' }, { id: 'player-2', username: 'Deleted Player' }],
+      });
+    });
+
+    it('reopens a last-player win that an earlier host ended before three solo rounds', async () => {
+      const { game, state, internal } = await play(
+        41,
+        (s) => isLastPlayerWithRings(s, 1) || isLastPlayerWithRings(s, 2)
+      );
+      expect(state.gameStatus).toBe('active');
+      const winner = isLastPlayerWithRings(state, 1) ? 1 : 2;
+      const finish = (seat: number) => {
+        const final: GameState = {
+          ...state,
+          gameStatus: 'completed',
+          currentPhase: 'game_over',
+          winner: seat,
+        };
+        const result = {
+          winner: seat,
+          reason: 'last_player_standing',
+          finalScore: scorePosition(state),
+        };
+        return saved(game, final, result, internal);
+      };
+      const reopened = await reopen(finish(winner));
+      expect(reopened).toMatchObject({
+        gameStatus: 'completed',
+        currentPhase: 'game_over',
+        winner,
+      });
+      expect(boardKey(reopened)).toBe(boardKey(state));
+
+      await expect(reopen(finish(3 - winner))).rejects.toThrow(/Checkpoint/);
+      await expect(reopen({ ...finish(winner), status: 'active' })).rejects.toThrow(/Checkpoint/);
+      const row = finish(winner);
+      row.gameState = row.gameState.replace(/"_stateHash":"[0-9a-f]+"/, '"_stateHash":"0"');
+      await expect(reopen(row)).rejects.toThrow(/Checkpoint/);
+    });
+  });
+
   it('recovers an external completion without a fake move or another clock', async () => {
     const result = {
       reason: 'resignation',
@@ -726,6 +957,35 @@ describe('A paused online opponent across process restarts', () => {
       expect(await session.respondToAIFallback('player-1', 'persistent-offer', 'retry')).toBe(
         false
       );
+    } finally {
+      jest.restoreAllMocks();
+      session.terminate();
+    }
+  });
+  it('a game saved with an AI type that is now refused opens and goes on with a local opponent', async () => {
+    const { game, metadata } = await pausedGame();
+    const saved: Record<string, any> = { ...metadata, _pendingAI: undefined };
+    saved.aiOpponents = { count: 1, difficulty: [8], aiType: 'policy_only' };
+    game.gameState = JSON.stringify(saved);
+    jest.spyOn(GamePersistenceService, 'saveOpponentDecision').mockResolvedValue();
+    const session = new GameSession(game.id, createMockIo(), {} as never, new Map()) as any;
+    try {
+      await session.initialize();
+      expect(session.getGameState().players[1].aiProfile.aiType).toBe('policy_only');
+      // The AI service refuses the type.
+      session.getAIMoveResultWithTimeout = jest.fn().mockResolvedValue({
+        move: null,
+        telemetry: { fallbackUsed: true, fallbackReason: 'client_error' },
+      });
+      await session.maybePerformAITurn();
+      const offer = session.getAIFallbackMeta();
+      expect(offer).toMatchObject({ playerNumber: 2, reason: 'client_error' });
+      expect(offer.retryOnly).toBeUndefined();
+      session.maybePerformAITurn = jest.fn();
+      expect(await session.respondToAIFallback('player-1', offer.offerId, 'local')).toBe(true);
+      const { aiProfile } = session.getGameState().players[1];
+      expect(aiProfile.mode).toBe('local_heuristic');
+      expect(session.maybePerformAITurn).toHaveBeenCalled();
     } finally {
       jest.restoreAllMocks();
       session.terminate();

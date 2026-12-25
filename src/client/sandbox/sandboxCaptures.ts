@@ -130,7 +130,7 @@ export function applyCaptureSegmentOnBoard(
 
   const attacker = board.stacks.get(fromKey);
   const targetStack = board.stacks.get(targetKey);
-  if (!attacker || !targetStack) {
+  if (!attacker || !targetStack || attacker.rings.length === 0 || targetStack.rings.length === 0) {
     return;
   }
 
@@ -147,10 +147,6 @@ export function applyCaptureSegmentOnBoard(
   adapters.applyMarkerEffectsAlongPath(target, landing, playerNumber, {
     leaveDepartureMarker: false,
   });
-
-  if (targetStack.rings.length === 0) {
-    return;
-  }
 
   const [capturedRing, ...remaining] = targetStack.rings;
 

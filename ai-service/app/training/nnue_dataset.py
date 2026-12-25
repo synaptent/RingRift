@@ -15,10 +15,10 @@ providing a learned evaluation function for alpha-beta search.
 """
 from __future__ import annotations
 
-
 import gzip
 import json
 import logging
+import math
 import os
 import sqlite3
 from collections.abc import Iterator
@@ -29,6 +29,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset, IterableDataset, Sampler
 
+from app.db.replay_serialization import UnreadableMovesError, read_all_moves
 from app.utils.numpy_utils import safe_load_npz
 
 from ..ai.nnue import (
@@ -37,11 +38,21 @@ from ..ai.nnue import (
     get_board_size,
     get_feature_dim,
 )
-from ..models import BoardType, GameState, Move
+from ..models import BoardType, GameState
 from ..rules.default_engine import DefaultRulesEngine
 from ..rules.legacy.replay_compatibility import CANONICAL_SCHEMA_VERSION
 
 logger = logging.getLogger(__name__)
+
+
+def _decompress_state_json(raw: bytes | bytearray | memoryview | str, compressed: bool) -> str:
+    """Decode a stored state_json value, handling both bytes BLOBs and str."""
+    if compressed:
+        raw_bytes = bytes(raw) if isinstance(raw, (bytes, bytearray, memoryview)) else raw.encode("latin-1")
+        return gzip.decompress(raw_bytes).decode("utf-8")
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        return bytes(raw).decode("utf-8")
+    return raw
 
 
 # =============================================================================
@@ -141,12 +152,17 @@ def extract_features_batch_gpu(
     Returns:
         (batch, feature_dim) numpy array of features
     """
+    if len(states) != len(player_numbers):
+        raise ValueError(
+            f"states and player_numbers must have the same length "
+            f"({len(states)} != {len(player_numbers)})"
+        )
+
     if not states:
-        return np.array([], dtype=np.float32)
+        return np.empty((0, get_feature_dim(board_type)), dtype=np.float32)
 
     batch_size = len(states)
     board_size = get_board_size(board_type)
-    get_feature_dim(board_type)
 
     # Determine device
     if device is None:
@@ -280,9 +296,9 @@ def validate_nnue_sample(sample: NNUESample, feature_dim: int) -> tuple[bool, st
     Returns:
         Tuple of (is_valid, error_message)
     """
-    # Check feature shape
-    if sample.features.shape[0] != feature_dim:
-        return False, f"Feature dim mismatch: expected {feature_dim}, got {sample.features.shape[0]}"
+    # Check feature shape (must be 1D with exact expected length)
+    if sample.features.ndim != 1 or sample.features.shape[0] != feature_dim:
+        return False, f"Feature dim mismatch: expected ({feature_dim},), got {sample.features.shape}"
 
     # Check for NaN
     if np.isnan(sample.features).any():
@@ -292,7 +308,11 @@ def validate_nnue_sample(sample: NNUESample, feature_dim: int) -> tuple[bool, st
     if np.isinf(sample.features).any():
         return False, "Features contain Inf"
 
-    # Check value range
+    # Check value finiteness and range
+    if math.isnan(sample.value):
+        return False, "Value is NaN"
+    if math.isinf(sample.value):
+        return False, f"Value is Inf: {sample.value}"
     if not -1.0 <= sample.value <= 1.0:
         return False, f"Value out of range: {sample.value}"
 
@@ -510,6 +530,8 @@ class NNUESQLiteDataset(Dataset):
 
         self.feature_dim = get_feature_dim(self.config.board_type)
         self.samples: list[NNUESample] = []
+        # Games left out as their moves can't be read, with the reason
+        self.unreadable_games: dict[str, str] = {}
 
         # Load from cache if available
         if cache_path and os.path.exists(cache_path):
@@ -543,6 +565,12 @@ class NNUESQLiteDataset(Dataset):
             self.samples = self.samples[:self.max_samples]
 
         logger.info(f"Total NNUE samples: {len(self.samples)}")
+        if self.unreadable_games:
+            game_id, reason = next(iter(self.unreadable_games.items()))
+            logger.warning(
+                f"Left out {len(self.unreadable_games)} games whose moves can't be read, "
+                f"such as {game_id}: {reason}"
+            )
 
         # Validate the extracted samples
         if self.samples:
@@ -695,21 +723,21 @@ class NNUESQLiteDataset(Dataset):
             snapshots_by_game: dict[str, list[Any]] = {gid: [] for gid in game_ids}
 
             if game_ids:
-                # Single query for all snapshots instead of one per game
-                placeholders = ",".join("?" * len(game_ids))
-                snapshot_query = f"""
-                    SELECT game_id, move_number, state_json, compressed
-                    FROM game_state_snapshots
-                    WHERE game_id IN ({placeholders})
-                    ORDER BY game_id, move_number
-                """
-                cursor.execute(snapshot_query, game_ids)
-                all_snapshots = cursor.fetchall()
-
-                for snap in all_snapshots:
-                    gid = snap['game_id']
-                    if gid in snapshots_by_game:
-                        snapshots_by_game[gid].append(snap)
+                # Chunk IN queries to stay safely below SQLite's variable limit
+                for chunk_start in range(0, len(game_ids), 500):
+                    id_chunk = game_ids[chunk_start:chunk_start + 500]
+                    placeholders = ",".join("?" * len(id_chunk))
+                    snapshot_query = f"""
+                        SELECT game_id, move_number, state_json, compressed
+                        FROM game_state_snapshots
+                        WHERE game_id IN ({placeholders})
+                        ORDER BY game_id, move_number
+                    """
+                    cursor.execute(snapshot_query, id_chunk)
+                    for snap in cursor.fetchall():
+                        gid = snap['game_id']
+                        if gid in snapshots_by_game:
+                            snapshots_by_game[gid].append(snap)
 
             for game_row in games:
                 game_id = game_row['game_id']
@@ -739,16 +767,16 @@ class NNUESQLiteDataset(Dataset):
                     # Any snapshot at move > 0 is useful (even with empty board at end-game)
                     if move_num > 0:
                         try:
-                            snap_json = snap['state_json']
-                            if snap['compressed']:
-                                snap_json = gzip.decompress(snap_json.encode()).decode()
+                            snap_json = _decompress_state_json(
+                                snap['state_json'], bool(snap['compressed'])
+                            )
                             snap_dict = json.loads(snap_json)
                             # Check for valid game state: has players list with data
                             players = snap_dict.get('players', [])
                             if len(players) > 0:
                                 has_useful_snapshots = True
                                 break
-                        except (OSError, json.JSONDecodeError, TypeError, KeyError):
+                        except (OSError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError):
                             continue
 
                 if not has_useful_snapshots:
@@ -768,14 +796,13 @@ class NNUESQLiteDataset(Dataset):
                         continue
 
                     # Parse state JSON
-                    state_json = snapshot['state_json']
-                    if snapshot['compressed']:
-                        state_json = gzip.decompress(state_json.encode()).decode()
-
                     try:
+                        state_json = _decompress_state_json(
+                            snapshot['state_json'], bool(snapshot['compressed'])
+                        )
                         state_dict = json.loads(state_json)
                         game_state = GameState(**state_dict)
-                    except (json.JSONDecodeError, ValueError, TypeError, KeyError) as e:
+                    except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, UnicodeDecodeError) as e:
                         logger.debug(f"Failed to parse state for {game_id}:{move_num}: {e}")
                         continue
 
@@ -874,16 +901,16 @@ class NNUESQLiteDataset(Dataset):
                 move_num = snap['move_number']
                 if move_num > 0:
                     try:
-                        snap_json = snap['state_json']
-                        if snap['compressed']:
-                            snap_json = gzip.decompress(snap_json.encode()).decode()
+                        snap_json = _decompress_state_json(
+                            snap['state_json'], bool(snap['compressed'])
+                        )
                         snap_dict = json.loads(snap_json)
                         board_data = snap_dict.get('board', {})
                         stacks = board_data.get('stacks', {})
                         if stacks:
                             has_useful_snapshots = True
                             break
-                    except (OSError, json.JSONDecodeError, TypeError, KeyError):
+                    except (OSError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError):
                         continue
 
             if not has_useful_snapshots:
@@ -902,14 +929,13 @@ class NNUESQLiteDataset(Dataset):
                     continue
 
                 # Parse state JSON
-                state_json = snapshot['state_json']
-                if snapshot['compressed']:
-                    state_json = gzip.decompress(state_json.encode()).decode()
-
                 try:
+                    state_json = _decompress_state_json(
+                        snapshot['state_json'], bool(snapshot['compressed'])
+                    )
                     state_dict = json.loads(state_json)
                     game_state = GameState(**state_dict)
-                except (json.JSONDecodeError, ValueError, TypeError, KeyError):
+                except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, UnicodeDecodeError):
                     continue
 
                 # Determine which perspectives to extract from
@@ -1041,14 +1067,11 @@ class NNUESQLiteDataset(Dataset):
             logger.debug(f"Skipping {game_id}: no initial state")
             return []
 
-        initial_json = initial_row[0]
-        if initial_row[1]:  # compressed
-            initial_json = gzip.decompress(initial_json.encode()).decode()
-
         try:
+            initial_json = _decompress_state_json(initial_row[0], bool(initial_row[1]))
             state_dict = json.loads(initial_json)
             state = GameState(**state_dict)
-        except (json.JSONDecodeError, ValueError, TypeError, KeyError) as e:
+        except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, UnicodeDecodeError) as e:
             logger.debug(f"Failed to parse initial state for {game_id}: {e}")
             return []
 
@@ -1062,20 +1085,19 @@ class NNUESQLiteDataset(Dataset):
             """,
             (game_id,)
         )
-        moves = cursor.fetchall()
-
-        if not moves:
-            logger.debug(f"Skipping {game_id}: no moves found")
+        # Read them all first, so that a game with an unreadable move gives no samples
+        rows = cursor.fetchall()
+        try:
+            moves = read_all_moves(game_id, [row[1] for row in rows], total_moves)
+        except UnreadableMovesError as e:
+            self.unreadable_games[game_id] = e.reason
             return []
 
         # Create rules engine for move application
         engine = DefaultRulesEngine()
 
         # Replay game and sample positions
-        for move_row in moves:
-            move_number = move_row[0]
-            move_json_str = move_row[1]
-
+        for (move_number, _), move in zip(rows, moves, strict=True):
             # Sample every Nth position
             if move_number % self.config.sample_every_n_moves == 0:
                 # Determine which perspectives to extract from
@@ -1120,10 +1142,8 @@ class NNUESQLiteDataset(Dataset):
 
             # Apply move to advance state
             try:
-                move_dict = json.loads(move_json_str)
-                move = Move(**move_dict)
                 state = engine.apply_move(state, move)
-            except (json.JSONDecodeError, ValueError, TypeError, KeyError, RuntimeError) as e:
+            except (ValueError, TypeError, KeyError, RuntimeError) as e:
                 logger.debug(f"Failed to apply move {move_number} for {game_id}: {e}")
                 break  # Stop replay on error
 
@@ -1144,13 +1164,12 @@ class NNUESQLiteDataset(Dataset):
         if mmap_mode:
             logger.info(f"Using memory-mapped loading for {file_size_mb:.1f}MB cache file")
 
-        data = safe_load_npz(cache_path, mmap_mode=mmap_mode)
-
-        features = data['features']
-        values = data['values']
-        player_numbers = data['player_numbers']
-        game_ids = data['game_ids']
-        move_numbers = data['move_numbers']
+        with safe_load_npz(cache_path, mmap_mode=mmap_mode) as data:
+            features = np.array(data['features'], dtype=np.float32)
+            values = np.array(data['values'], dtype=np.float32)
+            player_numbers = np.array(data['player_numbers'], dtype=np.int32)
+            game_ids = np.array(data['game_ids'], dtype=object)
+            move_numbers = np.array(data['move_numbers'], dtype=np.int32)
 
         # For large datasets, store as contiguous arrays for faster access
         if len(values) > 100000:
@@ -1193,13 +1212,21 @@ class NNUESQLiteDataset(Dataset):
         """Save samples to NPZ cache file."""
         logger.info(f"Saving NNUE dataset to cache: {cache_path}")
 
-        features = np.stack([s.features for s in self.samples])
+        if self.samples:
+            features = np.stack([s.features for s in self.samples])
+        else:
+            features = np.empty(
+                (0, get_feature_dim(self.config.board_type)),
+                dtype=np.float32,
+            )
         values = np.array([s.value for s in self.samples], dtype=np.float32)
         player_numbers = np.array([s.player_number for s in self.samples], dtype=np.int32)
         game_ids = np.array([s.game_id for s in self.samples], dtype=object)
         move_numbers = np.array([s.move_number for s in self.samples], dtype=np.int32)
 
-        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        parent_dir = os.path.dirname(cache_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
         np.savez_compressed(
             cache_path,
             features=features,
@@ -1305,7 +1332,7 @@ class NNUESQLiteDataset(Dataset):
         early_end: int = 40,
         mid_end: int = 80,
         target_balance: tuple[float, float, float] = (0.25, 0.35, 0.40),
-    ) -> "torch.utils.data.WeightedRandomSampler":
+    ) -> torch.utils.data.WeightedRandomSampler:
         """Get a WeightedRandomSampler that balances game phases.
 
         Args:
@@ -1414,86 +1441,86 @@ class NNUEStreamingDataset(IterableDataset):
     def _stream_from_db(self, db_path: str) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
         """Stream samples from a single database."""
         conn = sqlite3.connect(db_path)
-        _ensure_training_columns(conn)  # Migrate schema if needed
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
+        try:
+            _ensure_training_columns(conn)  # Migrate schema if needed
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
 
-        # RR-CANON compliance: filter by schema_version if require_canonical_schema
-        board_type_str = self.config.board_type.value.lower()
-        schema_filter = ""
-        params = [
-            board_type_str,
-            self.config.num_players,
-            self.config.min_game_length,
-        ]
-        if self.config.require_canonical_schema:
-            schema_filter = "AND COALESCE(g.schema_version, 0) >= ?"
-            params.append(self.config.min_schema_version)
+            # RR-CANON compliance: filter by schema_version if require_canonical_schema
+            board_type_str = self.config.board_type.value.lower()
+            schema_filter = ""
+            params = [
+                board_type_str,
+                self.config.num_players,
+                self.config.min_game_length,
+            ]
+            if self.config.require_canonical_schema:
+                schema_filter = "AND COALESCE(g.schema_version, 0) >= ?"
+                params.append(self.config.min_schema_version)
 
-        query = f"""
-            SELECT g.game_id, g.winner, g.total_moves,
-                   s.move_number, s.state_json, s.compressed
-            FROM games g
-            JOIN game_state_snapshots s ON g.game_id = s.game_id
-            WHERE g.game_status = 'completed'
-              AND g.winner IS NOT NULL
-              AND g.board_type = ?
-              AND g.num_players = ?
-              AND g.total_moves >= ?
-              AND COALESCE(g.excluded_from_training, 0) = 0
-              {schema_filter}
-            ORDER BY g.game_id, s.move_number
-        """
-        cursor.execute(query, params)
+            query = f"""
+                SELECT g.game_id, g.winner, g.total_moves,
+                       s.move_number, s.state_json, s.compressed
+                FROM games g
+                JOIN game_state_snapshots s ON g.game_id = s.game_id
+                WHERE g.game_status = 'completed'
+                  AND g.winner IS NOT NULL
+                  AND g.board_type = ?
+                  AND g.num_players = ?
+                  AND g.total_moves >= ?
+                  AND COALESCE(g.excluded_from_training, 0) = 0
+                  {schema_filter}
+                ORDER BY g.game_id, s.move_number
+            """
+            cursor.execute(query, params)
 
-        for row in cursor:
-            move_num = row['move_number']
+            for row in cursor:
+                move_num = row['move_number']
 
-            # Sample every Nth position
-            if move_num % self.config.sample_every_n_moves != 0:
-                continue
-
-            winner = row['winner']
-            state_json = row['state_json']
-            if row['compressed']:
-                state_json = gzip.decompress(state_json.encode()).decode()
-
-            try:
-                state_dict = json.loads(state_json)
-                game_state = GameState(**state_dict)
-            except (json.JSONDecodeError, ValueError, TypeError, KeyError):
-                continue
-
-            # Determine which perspectives to extract from
-            if self.config.dual_perspective:
-                # Extract from all player perspectives for balanced training
-                perspectives = list(range(1, self.config.num_players + 1))
-            else:
-                # Extract only from current player's perspective
-                perspectives = [game_state.current_player or 1]
-
-            for player_perspective in perspectives:
-                # Calculate value
-                if winner == player_perspective:
-                    value = 1.0
-                elif winner is None or winner == 0:
-                    if not self.config.include_draws:
-                        continue
-                    value = 0.0
-                else:
-                    value = -1.0
-
-                # Extract features from this player's perspective
-                try:
-                    features = extract_features_from_gamestate(game_state, player_perspective)
-                except (ValueError, RuntimeError, IndexError, KeyError):
+                # Sample every Nth position
+                if move_num % self.config.sample_every_n_moves != 0:
                     continue
 
-                features_tensor = torch.from_numpy(features).float()
-                value_tensor = torch.tensor([value], dtype=torch.float32)
-                yield features_tensor, value_tensor
+                winner = row['winner']
+                try:
+                    state_json = _decompress_state_json(
+                        row['state_json'], bool(row['compressed'])
+                    )
+                    state_dict = json.loads(state_json)
+                    game_state = GameState(**state_dict)
+                except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, UnicodeDecodeError):
+                    continue
 
-        conn.close()
+                # Determine which perspectives to extract from
+                if self.config.dual_perspective:
+                    # Extract from all player perspectives for balanced training
+                    perspectives = list(range(1, self.config.num_players + 1))
+                else:
+                    # Extract only from current player's perspective
+                    perspectives = [game_state.current_player or 1]
+
+                for player_perspective in perspectives:
+                    # Calculate value
+                    if winner == player_perspective:
+                        value = 1.0
+                    elif winner is None or winner == 0:
+                        if not self.config.include_draws:
+                            continue
+                        value = 0.0
+                    else:
+                        value = -1.0
+
+                    # Extract features from this player's perspective
+                    try:
+                        features = extract_features_from_gamestate(game_state, player_perspective)
+                    except (ValueError, RuntimeError, IndexError, KeyError):
+                        continue
+
+                    features_tensor = torch.from_numpy(features).float()
+                    value_tensor = torch.tensor([value], dtype=torch.float32)
+                    yield features_tensor, value_tensor
+        finally:
+            conn.close()
 
 
 class PrioritizedExperienceSampler(Sampler):
@@ -1547,6 +1574,9 @@ class PrioritizedExperienceSampler(Sampler):
 
     def __iter__(self) -> Iterator[int]:
         """Generate sample indices based on priority."""
+        if self.dataset_size == 0:
+            return iter([])
+
         # Compute sampling probabilities
         probs = self._compute_probabilities()
 
@@ -1562,9 +1592,13 @@ class PrioritizedExperienceSampler(Sampler):
 
     def _compute_probabilities(self) -> np.ndarray:
         """Compute sampling probabilities from priorities."""
+        if self.dataset_size == 0:
+            return np.empty(0, dtype=np.float64)
         priorities_alpha = np.power(self.priorities + self.epsilon, self.alpha)
-        probs = priorities_alpha / priorities_alpha.sum()
-        return probs
+        total = float(priorities_alpha.sum())
+        if not math.isfinite(total) or total <= 0.0:
+            return np.full(self.dataset_size, 1.0 / self.dataset_size, dtype=np.float64)
+        return priorities_alpha / total
 
     def update_priorities(self, indices: list[int], errors: np.ndarray) -> None:
         """Update priorities based on prediction errors.
@@ -1574,7 +1608,10 @@ class PrioritizedExperienceSampler(Sampler):
             errors: Corresponding prediction errors (|predicted - target|)
         """
         for idx, error in zip(indices, errors, strict=False):
-            self.priorities[idx] = abs(error) + self.epsilon
+            err_val = float(error)
+            if not math.isfinite(err_val):
+                continue
+            self.priorities[idx] = abs(err_val) + self.epsilon
             self.seen[idx] = True
 
     def get_importance_weights(self, indices: list[int]) -> torch.Tensor:
@@ -1586,6 +1623,9 @@ class PrioritizedExperienceSampler(Sampler):
         Returns:
             Tensor of importance sampling weights
         """
+        if len(indices) == 0 or self.dataset_size == 0:
+            return torch.empty(0, dtype=torch.float32)
+
         # Current beta (annealed if scheduled)
         beta = self.beta
         if self.beta_schedule and self.total_epochs > 0:
@@ -1598,7 +1638,9 @@ class PrioritizedExperienceSampler(Sampler):
         weights = np.power(self.dataset_size * batch_probs, -beta)
 
         # Normalize by max weight for stability
-        weights = weights / weights.max()
+        max_weight = float(weights.max())
+        if math.isfinite(max_weight) and max_weight > 0.0:
+            weights = weights / max_weight
 
         return torch.from_numpy(weights).float()
 
@@ -1609,15 +1651,25 @@ class PrioritizedExperienceSampler(Sampler):
 
     def get_stats(self) -> dict[str, Any]:
         """Get sampler statistics."""
+        current_beta = self.beta if not self.beta_schedule else min(
+            1.0, self.beta_start + (1.0 - self.beta_start) * (self.epoch / max(1, self.total_epochs))
+        )
+        if self.dataset_size == 0:
+            return {
+                "mean_priority": 0.0,
+                "max_priority": 0.0,
+                "min_priority": 0.0,
+                "std_priority": 0.0,
+                "seen_ratio": 0.0,
+                "current_beta": current_beta,
+            }
         return {
             "mean_priority": float(self.priorities.mean()),
             "max_priority": float(self.priorities.max()),
             "min_priority": float(self.priorities.min()),
             "std_priority": float(self.priorities.std()),
             "seen_ratio": float(self.seen.sum() / self.dataset_size),
-            "current_beta": self.beta if not self.beta_schedule else min(
-                1.0, self.beta_start + (1.0 - self.beta_start) * (self.epoch / max(1, self.total_epochs))
-            ),
+            "current_beta": current_beta,
         }
 
 
@@ -1669,6 +1721,7 @@ def count_available_samples(
             counts[db_path] = 0
             continue
 
+        conn = None
         try:
             conn = sqlite3.connect(db_path)
             _ensure_training_columns(conn)  # Migrate schema if needed
@@ -1706,10 +1759,12 @@ def count_available_samples(
             count = cursor.fetchone()[0]
             counts[db_path] = count
             total += count
-            conn.close()
         except (sqlite3.DatabaseError, sqlite3.OperationalError, TypeError) as e:
             logger.error(f"Error counting samples in {db_path}: {e}")
             counts[db_path] = 0
+        finally:
+            if conn is not None:
+                conn.close()
 
     counts['total'] = total
     return counts
@@ -1737,9 +1792,11 @@ def extract_features_from_state(
     """
     from ..models import BoardType as BT
 
-    # Parse board type
+    # Parse board type (check hex8 before hexagonal since "hex8" contains "hex")
     board_type_lower = board_type.lower()
-    if "hex" in board_type_lower:
+    if "hex8" in board_type_lower:
+        bt = BT.HEX8
+    elif "hex" in board_type_lower:
         bt = BT.HEXAGONAL
     elif "19" in board_type_lower:
         bt = BT.SQUARE19
@@ -1767,6 +1824,11 @@ def extract_features_from_state(
         # Build feature vector manually for simple board formats
         # This is a simplified extraction for compatibility
         features = np.zeros(feature_dim, dtype=np.float32)
+        player_count = max(1, int(num_players))
+        half_dim = feature_dim // 2
+        ring_stride = max(1, half_dim // max(player_count, 2))
+        stack_avail = feature_dim - half_dim
+        stack_stride = max(1, stack_avail // max(player_count, 2))
 
         # Encode ring positions
         for pos_key, ring_data in rings.items():
@@ -1776,11 +1838,13 @@ def extract_features_from_state(
                 owner = ring_data if isinstance(ring_data, int) else 0
 
             if owner > 0:
-                # Simple encoding: hash position to feature index
-                pos_hash = hash(pos_key) % (feature_dim // 4)
+                # Simple encoding: hash position to feature index within player slice
+                pos_hash = hash(pos_key) % ring_stride
                 # Rotate perspective to current player
-                rotated_owner = ((owner - current_player) % num_players) + 1
-                features[pos_hash + (rotated_owner - 1) * (feature_dim // 4)] = 1.0
+                rotated_owner = ((owner - current_player) % player_count) + 1
+                idx = pos_hash + (rotated_owner - 1) * ring_stride
+                if 0 <= idx < feature_dim:
+                    features[idx] = 1.0
 
         # Encode stack positions
         for pos_key, stack_data in stacks.items():
@@ -1795,10 +1859,11 @@ def extract_features_from_state(
                 height = 1
 
             if owner > 0:
-                pos_hash = hash(pos_key) % (feature_dim // 4)
-                rotated_owner = ((owner - current_player) % num_players) + 1
-                offset = feature_dim // 2
-                features[offset + pos_hash + (rotated_owner - 1) * (feature_dim // 8)] = height / 5.0
+                pos_hash = hash(pos_key) % stack_stride
+                rotated_owner = ((owner - current_player) % player_count) + 1
+                idx = half_dim + pos_hash + (rotated_owner - 1) * stack_stride
+                if 0 <= idx < feature_dim:
+                    features[idx] = height / 5.0
 
         return features
 

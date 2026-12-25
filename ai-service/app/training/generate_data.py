@@ -12,8 +12,10 @@ import argparse
 import contextlib
 import json
 import logging
+import math
 import os
 import random as py_random
+import tempfile
 import time
 import uuid
 from datetime import datetime
@@ -21,19 +23,18 @@ from pathlib import Path
 
 import numpy as np
 
-from app.utils.numpy_utils import safe_load_npz
-
 from app.ai.descent_ai import DescentAI
 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
 from app.ai.mcts_ai import MCTSAI
 from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board
 from app.ai.neural_net.square_encoding import (
-    ActionEncoderSquare19,
-    ActionEncoderSquare8,
     SQUARE_DIRS,
+    ActionEncoderSquare8,
+    ActionEncoderSquare19,
 )
 from app.db import GameReplayDB, get_or_create_db, record_completed_game
-from app.models import AIConfig, BoardType, GameState, GameStatus
+from app.game_engine import GameEngine
+from app.models import AIConfig, BoardType, GameState, GameStatus, Move, MoveType
 from app.models.game_record import RecordSource
 from app.training.env import (
     TrainingEnvConfig,
@@ -46,6 +47,7 @@ from app.training.hex_augmentation import (
     augment_hex_sample,
 )
 from app.training.temperature_scheduling import AlphaZeroTemperature
+from app.utils.numpy_utils import safe_load_npz
 from app.utils.progress_reporter import SoakProgressReporter
 from app.utils.resource_guard import LIMITS, check_disk_space, get_disk_usage
 
@@ -250,6 +252,7 @@ class DataQualityTracker:
             return {
                 "total_games": 0,
                 "avg_unique_positions": 0.0,
+                "std_unique_positions": 0.0,
                 "min_unique_positions": 0,
                 "max_unique_positions": 0,
                 "avg_uniqueness_ratio": 0.0,
@@ -350,24 +353,35 @@ def extract_mcts_visit_distribution(
     if not moves:
         return np.array([], dtype=np.int32), np.array([], dtype=np.float32)
 
-    # Encode moves to policy indices
-    p_indices = []
-    p_values = []
+    # Encode moves to policy indices, filtering non-finite/non-positive probabilities
+    # and aggregating duplicate policy indices while preserving insertion order.
+    merged_probs: dict[int, float] = {}
 
     for move, prob in zip(moves, probs, strict=False):
+        try:
+            prob_f = float(prob)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(prob_f) or prob_f <= 0.0:
+            continue
         if use_board_aware_encoding:
             idx = encode_move_for_board(move, state.board)
         else:
             idx = encoder.encode_move(move, state.board)
         if idx != INVALID_MOVE_INDEX:
-            p_indices.append(idx)
-            p_values.append(prob)
+            merged_probs[idx] = merged_probs.get(idx, 0.0) + prob_f
 
-    # Re-normalize in case some moves couldn't be encoded
-    if p_values:
-        total = sum(p_values)
-        if total > 0:
-            p_values = [v / total for v in p_values]
+    if not merged_probs:
+        return np.array([], dtype=np.int32), np.array([], dtype=np.float32)
+
+    p_indices = list(merged_probs.keys())
+    p_values = list(merged_probs.values())
+
+    # Re-normalize in case some moves couldn't be encoded or were filtered
+    total = sum(p_values)
+    if not math.isfinite(total) or total <= 0.0:
+        return np.array([], dtype=np.int32), np.array([], dtype=np.float32)
+    p_values = [v / total for v in p_values]
 
     return (
         np.array(p_indices, dtype=np.int32),
@@ -377,8 +391,8 @@ def extract_mcts_visit_distribution(
 
 # Re-export create_initial_state from the lightweight module for backwards compatibility
 # Using this module directly loads torch; for torch-free imports, use:
-#   from app.training.initial_state import create_initial_state
-from app.training.initial_state import create_initial_state
+#   from app.training.initial_state import create_initial_state as create_initial_state
+from app.training.initial_state import create_initial_state as create_initial_state
 
 
 def calculate_outcome(state, player_number, depth):
@@ -464,7 +478,19 @@ def calculate_multi_player_outcome(
     np.ndarray
         Shape (max_players,) with values in [-1, +1] for active players.
     """
+    if num_players < 2:
+        raise ValueError(f"num_players must be >= 2, got {num_players}")
+    if num_players > max_players:
+        raise ValueError(
+            f"num_players ({num_players}) must be <= max_players ({max_players})"
+        )
+    if depth < 0:
+        raise ValueError(f"depth must be >= 0, got {depth}")
+
     values = np.zeros(max_players, dtype=np.float32)
+
+    if state.winner is None:
+        return values
 
     if not graded or num_players == 2:
         # Standard binary win/lose calculation
@@ -473,30 +499,35 @@ def calculate_multi_player_outcome(
             values[player_num - 1] = outcome
     else:
         # Graded outcomes for 3+ player games
-        # Rank players by their final position metrics
-        player_scores = []
-        for player_num in range(1, num_players + 1):
-            score = _calculate_player_score(state, player_num)
-            player_scores.append((player_num, score))
+        # Places follow the written final ranking (RR-CANON-R175 to R179)
+        from app.training.export_core import final_places
 
-        # Sort by score (highest = best performance)
-        player_scores.sort(key=lambda x: x[1], reverse=True)
+        places = final_places(state)
 
         # Assign graded values based on ranking
         # For 3 players: 1st=+1.0, 2nd=0.0, 3rd=-1.0
         # For 4 players: 1st=+1.0, 2nd=+0.33, 3rd=-0.33, 4th=-1.0
         if num_players == 3:
             graded_values = [1.0, 0.0, -1.0]
-        else:  # num_players == 4
+        elif num_players == 4:
             graded_values = [1.0, 0.33, -0.33, -1.0]
+        else:
+            graded_values = [
+                1.0 - 2.0 * rank / (num_players - 1)
+                for rank in range(num_players)
+            ]
 
         # Apply temporal discounting
         gamma = 0.99
         discount = gamma ** depth
 
-        for rank, (player_num, score) in enumerate(player_scores):
-            base_val = graded_values[rank]
+        for player_num, place in places.items():
+            # Average slots and bonuses across tied players so seat order never
+            # biases ties.
+            tied = [seat for seat, other in places.items() if other == place]
+            base_val = sum(graded_values[place - 1 : place - 1 + len(tied)]) / len(tied)
             # Add small bonuses based on score margin
+            score = sum(_calculate_player_score(state, seat) for seat in tied) / len(tied)
             bonus = score * 0.001  # Normalize large scores
             discounted_val = (base_val + bonus) * discount
 
@@ -506,7 +537,7 @@ def calculate_multi_player_outcome(
             elif base_val < 0:
                 values[player_num - 1] = max(-1.0, min(-0.001, discounted_val))
             else:
-                # Neutral position (2nd place in 3-player)
+                # Neutral position (2nd place in 3-player or tie)
                 values[player_num - 1] = max(-0.5, min(0.5, discounted_val))
 
     return values
@@ -514,10 +545,10 @@ def calculate_multi_player_outcome(
 
 def _calculate_player_score(state, player_number: int) -> float:
     """
-    Calculate a composite score for ranking players in multiplayer games.
+    Calculate a composite score for a player in a multiplayer game.
 
-    Higher score = better performance. Used for determining placement
-    in graded outcome calculation.
+    Higher score = better performance. Only the small margin bonus of the graded
+    outcome uses it. Placement follows the written final ranking.
 
     Scoring components:
     - Winner bonus: +1000
@@ -826,6 +857,26 @@ def augment_hex_data(
     )
 
 
+def _save_npz_atomic(output_path: str, **save_kwargs: object) -> None:
+    """Write an NPZ archive atomically via a same-directory temporary file."""
+    output_dir = os.path.dirname(output_path) or "."
+    os.makedirs(output_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        dir=output_dir,
+        prefix=".tmp_dataset_",
+        suffix=".npz",
+    )
+    os.close(fd)
+    try:
+        np.savez_compressed(tmp_path, **save_kwargs)
+        os.replace(tmp_path, output_path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+        raise
+
+
 def generate_dataset(
     num_games: int = 10,
     output_file: str = "data/dataset.npz",
@@ -953,14 +1004,38 @@ def generate_dataset(
     new_phases: list[str] = []
     new_engines: list[str] = []
 
-    # Validate engine parameters
+    # Validate numeric, player, and engine parameters
+    if isinstance(num_games, bool) or num_games < 0:
+        raise ValueError(f"num_games must be >= 0, got {num_games!r}")
+    if isinstance(max_moves, bool) or max_moves < 1:
+        raise ValueError(f"max_moves must be >= 1, got {max_moves!r}")
+    if isinstance(history_length, bool) or history_length < 0:
+        raise ValueError(f"history_length must be >= 0, got {history_length!r}")
+    if isinstance(num_players, bool) or num_players not in {2, 3, 4}:
+        raise ValueError(f"num_players must be 2, 3, or 4, got {num_players!r}")
+    if multi_player_values and (isinstance(max_players, bool) or max_players < num_players):
+        raise ValueError(
+            f"max_players ({max_players}) must be >= num_players ({num_players})"
+        )
+    if isinstance(exploration_moves, bool) or exploration_moves < 0:
+        raise ValueError(f"exploration_moves must be >= 0, got {exploration_moves!r}")
+    if (
+        isinstance(exploration_temperature, bool)
+        or not isinstance(exploration_temperature, (int, float))
+        or not math.isfinite(float(exploration_temperature))
+        or float(exploration_temperature) < 0.0
+    ):
+        raise ValueError(
+            f"exploration_temperature must be finite and >= 0, got {exploration_temperature!r}"
+        )
+
     engine = engine.lower()
     engine_mix = engine_mix.lower()
     if engine not in {"descent", "mcts", "gumbel", "gmo"}:
         raise ValueError(f"Unsupported engine '{engine}'. Expected 'descent', 'mcts', 'gumbel', or 'gmo'.")
     if engine_mix not in {"single", "per_game", "per_player"}:
         raise ValueError(f"Unsupported engine_mix '{engine_mix}'. Expected 'single', 'per_game', or 'per_player'.")
-    if not 0.0 <= engine_ratio <= 1.0:
+    if not (isinstance(engine_ratio, (int, float)) and not isinstance(engine_ratio, bool) and 0.0 <= float(engine_ratio) <= 1.0):
         raise ValueError(f"engine_ratio must be in [0.0, 1.0], got {engine_ratio}")
 
     # Initialize AlphaZero-style temperature scheduler for exploration
@@ -1103,7 +1178,6 @@ def generate_dataset(
     # Optional JSONL export of per-game GameRecord entries.
     jsonl_path: str | None = None
     jsonl_file = None
-    _jsonl_cleanup_needed = False  # Track for exception-safe cleanup
     if game_records_jsonl:
         if not os.path.isabs(game_records_jsonl):
             jsonl_path = os.path.join(
@@ -1114,9 +1188,9 @@ def generate_dataset(
             jsonl_path = game_records_jsonl
         os.makedirs(os.path.dirname(jsonl_path), exist_ok=True)
         jsonl_file = open(jsonl_path, "a", encoding="utf-8")
-        _jsonl_cleanup_needed = True
 
-    for game_idx in range(num_games):
+    try:
+      for game_idx in range(num_games):
         # Circuit breaker: Check resources every 10 games
         if game_idx > 0 and game_idx % 10 == 0:
             try:
@@ -1401,12 +1475,18 @@ def generate_dataset(
                         )
                         probs = probs / probs.sum()
 
+                        merged_tt_probs: dict[int, float] = {}
                         for i, (m, _) in enumerate(moves_data):
                             # Use board-aware encoding for compact policy indices
                             idx = encode_move_for_board(m, state.board)
                             if idx != INVALID_MOVE_INDEX:
-                                p_indices.append(idx)
-                                p_values.append(float(probs[i]))
+                                merged_tt_probs[idx] = (
+                                    merged_tt_probs.get(idx, 0.0) + float(probs[i])
+                                )
+                        tt_total = sum(merged_tt_probs.values())
+                        if tt_total > 0.0:
+                            p_indices = list(merged_tt_probs.keys())
+                            p_values = [v / tt_total for v in merged_tt_probs.values()]
 
                 # Fallback if no search data
                 if not p_indices:
@@ -1694,13 +1774,13 @@ def generate_dataset(
             )
             jsonl_file.write(record.to_jsonl_line() + "\n")
             jsonl_file.flush()
+    finally:
+        if jsonl_file is not None:
+            jsonl_file.close()
 
-    # Emit final progress summary and close JSONL (if any).
+    # Emit final progress summary.
     progress_reporter.finish()
     quality_tracker.log_summary()
-    if jsonl_file is not None:
-        jsonl_file.close()
-        _jsonl_cleanup_needed = False  # Mark as closed
 
     # Save data with Experience Replay (Append mode)
     # Use provided output_file, ensuring directory exists
@@ -1744,6 +1824,7 @@ def generate_dataset(
     # Load existing data if available
     write_metadata = True
     write_mp = multi_player_values
+    has_new_samples = len(new_values) > 0
     if os.path.exists(output_path):
         try:
             with safe_load_npz(output_path) as data:
@@ -1799,18 +1880,24 @@ def generate_dataset(
                         existing_phases = data['phases']
                         existing_engines = data['engines']
 
-                        new_move_numbers_arr = np.concatenate(
-                            [existing_move_numbers, new_move_numbers_arr]
-                        )
-                        new_total_game_moves_arr = np.concatenate(
-                            [existing_total_game_moves, new_total_game_moves_arr]
-                        )
-                        new_phases_arr = np.concatenate(
-                            [existing_phases, new_phases_arr]
-                        )
-                        new_engines_arr = np.concatenate(
-                            [existing_engines, new_engines_arr]
-                        )
+                        if has_new_samples:
+                            new_move_numbers_arr = np.concatenate(
+                                [existing_move_numbers, new_move_numbers_arr]
+                            )
+                            new_total_game_moves_arr = np.concatenate(
+                                [existing_total_game_moves, new_total_game_moves_arr]
+                            )
+                            new_phases_arr = np.concatenate(
+                                [existing_phases, new_phases_arr]
+                            )
+                            new_engines_arr = np.concatenate(
+                                [existing_engines, new_engines_arr]
+                            )
+                        else:
+                            new_move_numbers_arr = existing_move_numbers
+                            new_total_game_moves_arr = existing_total_game_moves
+                            new_phases_arr = existing_phases
+                            new_engines_arr = existing_engines
                     else:
                         # Do not attempt to write metadata when appending to
                         # older files that lack it.
@@ -1825,37 +1912,48 @@ def generate_dataset(
                             'values_mp' in data
                             and 'num_players' in data
                         )
-                        if has_mp and new_values_mp_arr is not None:
+                        if has_mp and (new_values_mp_arr is not None or not has_new_samples):
                             existing_values_mp = data['values_mp']
                             existing_num_players = data['num_players']
 
-                            new_values_mp_arr = np.concatenate(
-                                [existing_values_mp, new_values_mp_arr],
-                                axis=0,
-                            )
-                            new_num_players_arr = np.concatenate(
-                                [existing_num_players, new_num_players_arr],
-                                axis=0,
-                            )
+                            if has_new_samples and new_values_mp_arr is not None:
+                                new_values_mp_arr = np.concatenate(
+                                    [existing_values_mp, new_values_mp_arr],
+                                    axis=0,
+                                )
+                                new_num_players_arr = np.concatenate(
+                                    [existing_num_players, new_num_players_arr],
+                                    axis=0,
+                                )
+                            else:
+                                new_values_mp_arr = existing_values_mp
+                                new_num_players_arr = existing_num_players
                         else:
                             write_mp = False
 
-                    # Concatenate core arrays
-                    new_features = np.concatenate(
-                        [existing_features, new_features]
-                    )
-                    new_globals = np.concatenate(
-                        [existing_globals, new_globals]
-                    )
-                    new_values = np.concatenate(
-                        [existing_values, new_values]
-                    )
-                    new_policy_indices = np.concatenate(
-                        [existing_policy_indices, new_policy_indices]
-                    )
-                    new_policy_values = np.concatenate(
-                        [existing_policy_values, new_policy_values]
-                    )
+                    # Concatenate core arrays (or preserve existing when 0 new samples)
+                    if has_new_samples:
+                        new_features = np.concatenate(
+                            [existing_features, new_features]
+                        )
+                        new_globals = np.concatenate(
+                            [existing_globals, new_globals]
+                        )
+                        new_values = np.concatenate(
+                            [existing_values, new_values]
+                        )
+                        new_policy_indices = np.concatenate(
+                            [existing_policy_indices, new_policy_indices]
+                        )
+                        new_policy_values = np.concatenate(
+                            [existing_policy_values, new_policy_values]
+                        )
+                    else:
+                        new_features = existing_features
+                        new_globals = existing_globals
+                        new_values = existing_values
+                        new_policy_indices = existing_policy_indices
+                        new_policy_values = existing_policy_values
         except Exception as e:
             print(f"Could not load existing data (starting fresh): {e}")
 
@@ -1871,6 +1969,14 @@ def generate_dataset(
         new_values = new_values[-MAX_BUFFER_SIZE:]
         new_policy_indices = new_policy_indices[-MAX_BUFFER_SIZE:]
         new_policy_values = new_policy_values[-MAX_BUFFER_SIZE:]
+        if write_metadata:
+            new_move_numbers_arr = new_move_numbers_arr[-MAX_BUFFER_SIZE:]
+            new_total_game_moves_arr = new_total_game_moves_arr[-MAX_BUFFER_SIZE:]
+            new_phases_arr = new_phases_arr[-MAX_BUFFER_SIZE:]
+            new_engines_arr = new_engines_arr[-MAX_BUFFER_SIZE:]
+        if write_mp and (new_values_mp_arr is not None) and (new_num_players_arr is not None):
+            new_values_mp_arr = new_values_mp_arr[-MAX_BUFFER_SIZE:]
+            new_num_players_arr = new_num_players_arr[-MAX_BUFFER_SIZE:]
 
     # Save as compressed npz
     save_kwargs = {
@@ -1910,7 +2016,50 @@ def generate_dataset(
             f"{available_gb:.1f}GB available. Path: {output_path}"
         )
 
-    np.savez_compressed(output_path, **save_kwargs)
+    _save_npz_atomic(output_path, **save_kwargs)
+
+
+# Stored in every file generate_dataset_gpu_parallel() writes. Raise the version
+# whenever the games change in a way that makes old and new files unfit to mix.
+# Version 2 made the weights count, but its files hold only the first position of
+# each game, without a move. Version 3 saves whole games.
+# Files without these fields predate version 2.
+# The merge tools keep the mark of one input, so in a merged file it means
+# "contains such games", not "holds only such games".
+GPU_DATA_GENERATOR = "gpu_parallel"
+GPU_DATA_GENERATOR_VERSION = 3
+
+# The rules allow nothing else at these points, so there is no choice to learn from.
+# generate_dataset() leaves them out too: its environment plays them by itself.
+_BOOKKEEPING_MOVES = frozenset({
+    MoveType.NO_PLACEMENT_ACTION,
+    MoveType.NO_MOVEMENT_ACTION,
+    MoveType.NO_LINE_ACTION,
+    MoveType.NO_TERRITORY_ACTION,
+})
+
+
+def _replay_simulated_game(
+    records: list[dict],
+    winner: int,
+    board_type: BoardType,
+    num_players: int,
+) -> tuple[GameState, list[Move], GameState]:
+    """Replay a simulated game through the rules engine.
+
+    Returns the start, every move and the final position. Raises ValueError or
+    RuntimeError if a move is not allowed, or if the replay does not end with the
+    simulator's winner.
+    """
+    from app.ai.gpu_replay import expand_gpu_jsonl_moves_to_canonical, parse_move
+
+    now = datetime.now()
+    parsed = [parse_move(record, number, now, board_type) for number, record in enumerate(records, start=1)]
+    start = create_initial_state(board_type=board_type, num_players=num_players)
+    moves, final = expand_gpu_jsonl_moves_to_canonical([move for move in parsed if move], start)
+    if final.winner is None or final.winner != winner:
+        raise ValueError(f"the replay ends with winner {final.winner}, the simulator with {winner or None}")
+    return start, moves, final
 
 
 def generate_dataset_gpu_parallel(
@@ -1929,9 +2078,8 @@ def generate_dataset_gpu_parallel(
 
     This function runs multiple games simultaneously on GPU using the
     ParallelGameRunner, providing 5-10x speedup over sequential CPU execution.
-    Move selection uses GPU heuristic evaluation (45 weights) rather than
-    tree search, making this suitable for initial training bootstrapping or
-    generating large volumes of diverse data quickly.
+    Move selection uses the GPU heuristic, which reads only the weights in
+    ``GPU_TUNABLE_WEIGHTS``, rather than tree search.
 
     Parameters
     ----------
@@ -1945,7 +2093,8 @@ def generate_dataset_gpu_parallel(
     seed:
         Optional random seed for reproducibility.
     max_moves:
-        Maximum moves per game before forcing termination.
+        Cap on move records. The simulator raises it to the proven maximum game
+        length, so games are always played to the end.
     num_players:
         Number of players in each game (2, 3, or 4).
     history_length:
@@ -1956,8 +2105,8 @@ def generate_dataset_gpu_parallel(
         Number of games to run in parallel on GPU. Higher values use more
         GPU memory but provide better throughput. Recommended: 10-50.
     heuristic_weights:
-        Optional heuristic weight dictionary for move selection. If None,
-        uses BASE_V1_BALANCED_WEIGHTS.
+        Optional heuristic weight dictionary for move selection, used by
+        every player. If None, uses BASE_V1_BALANCED_WEIGHTS.
 
     Notes
     -----
@@ -1966,14 +2115,32 @@ def generate_dataset_gpu_parallel(
     - 1-hot policy targets based on selected moves
     - Final game outcome propagated to all samples with depth discount
 
+    Each game is replayed through the rules engine. A game that does not replay, or
+    ends with another winner there, is left out, counted and logged. If none is left,
+    RuntimeError is raised and no file is written.
+
     The data format is compatible with the standard training pipeline and
-    can be mixed with data from generate_dataset().
+    can be mixed with data from generate_dataset(). Do not mix files from this
+    function that differ in ``generator_version``; its oldest files have none.
     """
+    if isinstance(num_games, bool) or num_games < 1:
+        raise ValueError(f"num_games must be >= 1, got {num_games!r}")
+    if isinstance(max_moves, bool) or max_moves < 1:
+        raise ValueError(f"max_moves must be >= 1, got {max_moves!r}")
+    if isinstance(history_length, bool) or history_length < 0:
+        raise ValueError(f"history_length must be >= 0, got {history_length!r}")
+    if isinstance(num_players, bool) or num_players not in {2, 3, 4}:
+        raise ValueError(f"num_players must be 2, 3, or 4, got {num_players!r}")
+    if isinstance(gpu_batch_size, bool) or gpu_batch_size < 1:
+        raise ValueError(f"gpu_batch_size must be >= 1, got {gpu_batch_size!r}")
+
     import torch
 
+    from app.ai.gpu_canonical_export import convert_gpu_history_to_canonical
     from app.ai.gpu_parallel_games import (
         ParallelGameRunner,
     )
+    from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
     from app.ai.heuristic_weights import BASE_V1_BALANCED_WEIGHTS
     from app.ai.neural_net import NeuralNetAI, encode_move_for_board
 
@@ -1991,12 +2158,14 @@ def generate_dataset_gpu_parallel(
     board_size_map = {
         BoardType.SQUARE8: 8,
         BoardType.SQUARE19: 19,
+        BoardType.HEX8: 9,
         BoardType.HEXAGONAL: 25,  # Hex uses 25x25 embedding
     }
     board_size = board_size_map.get(board_type, 8)
     board_type_str = {
         BoardType.SQUARE8: "square8",
         BoardType.SQUARE19: "square19",
+        BoardType.HEX8: "hex8",
         BoardType.HEXAGONAL: "hexagonal",
     }.get(board_type, "square8")
 
@@ -2011,6 +2180,7 @@ def generate_dataset_gpu_parallel(
 
     print(f"GPU Parallel: Generating {num_games} games with batch_size={gpu_batch_size}")
     print(f"  Board: {board_type_str}, Players: {num_players}, Max moves: {max_moves}")
+    print(f"WARNING: GPU games read only {', '.join(GPU_TUNABLE_WEIGHTS)}. Other weights have no effect.")
 
     # Accumulate training data
     all_features = []
@@ -2025,6 +2195,7 @@ def generate_dataset_gpu_parallel(
     # Process games in batches
     num_batches = (num_games + gpu_batch_size - 1) // gpu_batch_size
     games_generated = 0
+    games_left_out = 0
 
     for batch_idx in range(num_batches):
         batch_start = batch_idx * gpu_batch_size
@@ -2039,6 +2210,7 @@ def generate_dataset_gpu_parallel(
             board_size=board_size,
             num_players=num_players,
             board_type=board_type_str,
+            use_heuristic_selection=True,  # otherwise the runner ignores the weights
         )
 
         # Run games to completion
@@ -2056,43 +2228,29 @@ def generate_dataset_gpu_parallel(
 
         # Extract training data from each game
         for g in range(batch_games):
-            results["winners"][g]
-            results["move_counts"][g]
-
-            # Extract move history
-            move_history = runner.state.extract_move_history(g)
-
-            if not move_history:
+            try:
+                state, moves, final_state = _replay_simulated_game(
+                    convert_gpu_history_to_canonical(runner.state, g, board_type_str),
+                    results["winners"][g],
+                    board_type,
+                    num_players,
+                )
+            except (ValueError, RuntimeError) as e:
+                games_left_out += 1
+                logger.warning(f"GPU batch {batch_idx+1}, game {g+1} left out: {type(e).__name__}: {e}")
                 continue
-
-            # Convert final game state to CPU for reference
-            final_state = runner.state.to_game_state(g)
-
-            # Replay game to extract features at each position
-            # We need to reconstruct states step-by-step
-            env_config = TrainingEnvConfig(
-                board_type=board_type,
-                num_players=num_players,
-                max_moves=max_moves,
-                reward_mode="terminal",
-            )
-            env = make_env(env_config)
-            game_seed = batch_seed + g if batch_seed is not None else None
-            state = env.reset(seed=game_seed)
 
             # Start data quality tracking for this game
             quality_tracker.start_game()
-            if hasattr(state, 'zobrist_hash') and state.zobrist_hash:
+            if state.zobrist_hash:
                 quality_tracker.record_position(state.zobrist_hash)
 
             game_samples = []
             history_buffer = []
 
-            for move_idx, move_dict in enumerate(move_history):
-                current_player = state.current_player
-
-                # Extract features for current state
-                try:
+            for move in moves:
+                if move.type not in _BOOKKEEPING_MOVES:
+                    # Extract features for current state
                     features, globals_vec = nn_encoder._extract_features(state)
 
                     # Build stacked features with history
@@ -2107,76 +2265,21 @@ def generate_dataset_gpu_parallel(
                     if len(history_buffer) > history_length + 1:
                         history_buffer.pop(0)
 
-                    # Create move object from dict
-                    from app.models import Move, Position
-                    move_type_str = move_dict.get("type", "place_ring")
-                    to_pos = move_dict.get("to")
-                    from_pos = move_dict.get("from")
-
-                    # Normalize legacy aliases and map to canonical MoveType enum
-                    from app.models import MoveType as CPUMoveType
-                    from app.rules.legacy.move_type_aliases import convert_legacy_move_type
-
-                    normalized_type = convert_legacy_move_type(move_type_str, warn=False)
-                    try:
-                        cpu_move_type = CPUMoveType(normalized_type)
-                    except ValueError:
-                        cpu_move_type = CPUMoveType.PLACE_RING
-
-                    # Create Move object with required fields
-                    move = Move(
-                        id=f"gpu-{g}-{move_idx}",
-                        type=cpu_move_type,
-                        player=move_dict.get("player", current_player),
-                        to=Position(
-                            x=to_pos["x"], y=to_pos["y"]
-                        ) if to_pos else None,
-                        from_pos=Position(
-                            x=from_pos["x"], y=from_pos["y"]
-                        ) if from_pos else None,
-                        timestamp=datetime.now(),
-                        think_time=0,
-                        move_number=move_idx + 1,
-                    )
-
                     # Encode move to policy index
                     policy_idx = encode_move_for_board(move, state.board)
-                    if policy_idx >= 0:
-                        p_indices = np.array([policy_idx], dtype=np.int32)
-                        p_values = np.array([1.0], dtype=np.float32)
-                    else:
-                        p_indices = np.array([], dtype=np.int32)
-                        p_values = np.array([], dtype=np.float32)
-
+                    known = policy_idx != INVALID_MOVE_INDEX
                     game_samples.append({
                         "features": stacked_features,
                         "globals": globals_vec,
-                        "policy_indices": p_indices,
-                        "policy_values": p_values,
-                        "player": current_player,
+                        "policy_indices": np.array([policy_idx] if known else [], dtype=np.int32),
+                        "policy_values": np.array([1.0] if known else [], dtype=np.float32),
+                        "player": state.current_player,
                     })
 
-                except (ValueError, KeyError, AttributeError, TypeError) as e:
-                    # Log and skip samples we can't extract features for
-                    logger.debug(
-                        f"Skipping sample in GPU batch {batch_idx+1}, game {g+1}, "
-                        f"move {move_idx+1}: {type(e).__name__}: {e}"
-                    )
-
-                # Apply move to advance state
-                try:
-                    state, _, done, _ = env.step(move)
-                    # Record position hash for data quality tracking
-                    if hasattr(state, 'zobrist_hash') and state.zobrist_hash:
-                        quality_tracker.record_position(state.zobrist_hash)
-                    if done:
-                        break
-                except (ValueError, RuntimeError) as e:
-                    logger.warning(
-                        f"State transition failed in GPU batch {batch_idx+1}, game {g+1}, "
-                        f"move {move_idx+1}: {type(e).__name__}: {e}. Ending game early."
-                    )
-                    break
+                state = GameEngine.apply_move(state, move)
+                # Record position hash for data quality tracking
+                if state.zobrist_hash:
+                    quality_tracker.record_position(state.zobrist_hash)
 
             # Finish data quality tracking for this game
             quality_metrics = quality_tracker.finish_game()
@@ -2220,6 +2323,10 @@ def generate_dataset_gpu_parallel(
 
     # Save to NPZ
     print(f"\nGPU Parallel: Generated {len(all_values)} total samples from {games_generated} games")
+    if games_left_out:
+        print(f"WARNING: {games_left_out} of {num_games} games left out: they do not replay under the rules.")
+    if not all_values:
+        raise RuntimeError(f"None of the {num_games} simulated games could be used; {output_file} was not written")
     quality_tracker.log_summary()
 
     output_path = output_file
@@ -2240,7 +2347,7 @@ def generate_dataset_gpu_parallel(
             f"{available_gb:.1f}GB available. Path: {output_path}"
         )
 
-    np.savez_compressed(
+    _save_npz_atomic(
         output_path,
         features=np.array(all_features, dtype=np.float32),
         globals=np.array(all_globals, dtype=np.float32),
@@ -2250,6 +2357,8 @@ def generate_dataset_gpu_parallel(
         policy_encoding=np.asarray("board_aware"),
         history_length=np.asarray(int(history_length)),
         feature_version=np.asarray(int(feature_version)),
+        generator=np.asarray(GPU_DATA_GENERATOR),
+        generator_version=np.asarray(GPU_DATA_GENERATOR_VERSION),
     )
     print(f"Saved to {output_path}")
 
@@ -2358,10 +2467,10 @@ def _parse_args() -> argparse.Namespace:
         "--engine",
         type=str,
         default="descent",
-        choices=["descent", "mcts"],
+        choices=["descent", "mcts", "gumbel"],
         help=(
-            "Self-play engine for data generation: 'descent' (default) "
-            "or 'mcts' for NN-guided MCTS with soft policy targets."
+            "Self-play engine for data generation: 'descent' (default), "
+            "'mcts' for NN-guided MCTS, or 'gumbel' for Gumbel MCTS."
         ),
     )
     parser.add_argument(
@@ -2540,6 +2649,15 @@ def _assert_db_is_canonical_if_summary_exists(
         )
         return
 
+    if not isinstance(data, dict):
+        print(
+            "WARNING: generate_data canonical gate summary is not a JSON object "
+            f"({type(data).__name__}) at {summary_path} for DB {db_path}. "
+            "Proceeding without canonical_ok / FE-territory checks.",
+            flush=True,
+        )
+        return
+
     canonical_ok = bool(data.get("canonical_ok", False))
     fe_ok = bool(data.get("fe_territory_fixtures_ok", True))
 
@@ -2586,6 +2704,26 @@ def main() -> None:
         raise ValueError(
             f"--batch-size must be at least 1, got {args.batch_size}"
         )
+    if args.history_length < 0:
+        raise ValueError(
+            f"--history-length must be >= 0, got {args.history_length}"
+        )
+    if not (math.isfinite(args.engine_ratio) and 0.0 <= args.engine_ratio <= 1.0):
+        raise ValueError(
+            f"--engine-ratio must be in [0.0, 1.0], got {args.engine_ratio}"
+        )
+    if args.multi_player_values and args.max_players < args.num_players:
+        raise ValueError(
+            f"--max-players ({args.max_players}) must be >= --num-players ({args.num_players})"
+        )
+    if args.num_workers is not None and args.num_workers < 1:
+        raise ValueError(
+            f"--num-workers must be at least 1, got {args.num_workers}"
+        )
+    if args.simulation_budget < 1:
+        raise ValueError(
+            f"--simulation-budget must be at least 1, got {args.simulation_budget}"
+        )
 
     if args.parallel and args.feature_version > 1:
         logger.warning(
@@ -2614,8 +2752,9 @@ def main() -> None:
     # Use GPU MCTS selfplay if requested (high-quality soft policy targets)
     if args.gpu_mcts:
         try:
-            from app.training.gpu_mcts_selfplay import run_gpu_mcts_selfplay
             import torch
+
+            from app.training.gpu_mcts_selfplay import run_gpu_mcts_selfplay
             device = "cuda" if torch.cuda.is_available() else "cpu"
             print(f"Using GPU MCTS selfplay (device={device}, sims={args.simulation_budget})")
 

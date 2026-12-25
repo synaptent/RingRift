@@ -49,9 +49,15 @@ export const ChatMessagePayloadSchema = z.object({
   // legacy clients that use synthetic ids continue to work.
   text: z
     .string()
-    .min(1, 'Message cannot be empty')
     .max(500, 'Message must be at most 500 characters')
-    .trim(),
+    .trim()
+    .min(1, 'Message cannot be empty')
+    // A NUL cannot be stored in PostgreSQL text. In Unicode mode this
+    // pattern matches lone surrogates without rejecting valid emoji pairs.
+    .refine(
+      (text) => !text.includes('\0') && !/\p{Surrogate}/u.test(text),
+      'Remove unsupported characters from your message and try again.'
+    ),
 });
 
 export type ChatMessagePayload = z.infer<typeof ChatMessagePayloadSchema>;
@@ -110,13 +116,16 @@ export type RematchResponsePayload = z.infer<typeof RematchResponsePayloadSchema
  */
 const BoardTypeSchema = z.enum(['square8', 'square19', 'hex8', 'hexagonal']);
 
+/** The largest value of the queue's database columns (a Prisma Int). */
+const MAX_DB_INT = 2_147_483_647;
+
 /**
  * Numeric range schema for matchmaking preferences.
  */
 const NumericRangeSchema = z
   .object({
-    min: z.number().int().nonnegative(),
-    max: z.number().int().nonnegative(),
+    min: z.number().int().nonnegative().max(MAX_DB_INT),
+    max: z.number().int().nonnegative().max(MAX_DB_INT),
   })
   .refine((data) => data.min <= data.max, {
     message: 'min must be less than or equal to max',

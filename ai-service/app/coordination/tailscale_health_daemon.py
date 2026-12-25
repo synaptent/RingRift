@@ -36,6 +36,7 @@ from typing import Any
 from app.config.ports import get_p2p_endpoints
 from app.coordination.contracts import HealthCheckResult
 from app.coordination.handler_base import HandlerBase, HandlerStats
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -495,7 +496,7 @@ class TailscaleHealthDaemon(HandlerBase):
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    self._ts_config.p2p_status_endpoint,
+                    self._ts_config.p2p_status_endpoint, headers=cluster_auth_headers(self._ts_config.p2p_status_endpoint),
                     json=status_data,
                     timeout=aiohttp.ClientTimeout(total=5),
                 ) as resp:

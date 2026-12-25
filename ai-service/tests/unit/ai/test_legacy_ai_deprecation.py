@@ -25,8 +25,25 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.fixtures.module_state import preserve_modules
+
 if TYPE_CHECKING:
     pass
+
+
+@pytest.fixture(autouse=True)
+def _preserve_legacy_modules():
+    """These tests drop and re-import the legacy modules; put them back."""
+    with preserve_modules(
+        "app.ai.gmo_ai",
+        "app.ai.gmo_v2",
+        "app.ai.ebmo_ai",
+        "app.ai.ig_gmo",
+        "app.ai.gmo_gumbel_hybrid",
+        "app.ai.gmo_mcts_hybrid",
+        "app.ai.gmo_policy_provider",
+    ):
+        yield
 
 
 class TestGMOAIDeprecation:

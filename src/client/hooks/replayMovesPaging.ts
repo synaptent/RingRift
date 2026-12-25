@@ -24,9 +24,8 @@ export interface FetchAllReplayMovesOptions {
  *
  * Stops when the server reports no more moves, a page is empty, or `expectedTotal`
  * moves have been collected. A game with no moves makes no request (the server
- * refuses `limit=0`). A page failure rejects. A server that answers the next page
- * with the same first move as the previous page (ignoring `start`) is an error, not
- * a silent truncation, because the combined list would otherwise repeat moves.
+ * refuses `limit=0`). Reject failures and discontinuous rows. The archive uses
+ * zero-based row numbers, so row i must describe the move to position i + 1.
  */
 export async function fetchAllReplayMoves(
   service: Pick<ReplayService, 'getMoves'>,
@@ -41,15 +40,12 @@ export async function fetchAllReplayMoves(
 
   while (moves.length < expectedTotal) {
     const start = moves.length;
-    const limit = Math.min(
-      REPLAY_MOVES_MAX_PAGE_SIZE,
-      Math.max(expectedTotal - start, minLimit)
-    );
+    const limit = Math.min(REPLAY_MOVES_MAX_PAGE_SIZE, Math.max(expectedTotal - start, minLimit));
     const page = await service.getMoves(gameId, start, undefined, limit);
     hasMore = page.hasMore;
     if (page.moves.length === 0) break;
 
-    const firstMoveNumber = page.moves[0].moveNumber;
+    const firstMoveNumber = page.moves[0]?.moveNumber;
     if (previousFirstMoveNumber !== undefined && firstMoveNumber === previousFirstMoveNumber) {
       throw new Error(
         `Replay server returned the same page of moves twice (start ${start}) for game ${gameId}`
@@ -57,7 +53,14 @@ export async function fetchAllReplayMoves(
     }
     previousFirstMoveNumber = firstMoveNumber;
 
-    moves.push(...page.moves);
+    for (const move of page.moves) {
+      if (move?.moveNumber !== moves.length) {
+        throw new Error(
+          `Replay ${gameId} expected move ${moves.length}, received ${move?.moveNumber}`
+        );
+      }
+      moves.push(move);
+    }
     if (!page.hasMore) break;
   }
 

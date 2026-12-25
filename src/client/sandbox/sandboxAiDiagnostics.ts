@@ -57,16 +57,24 @@ declare global {
   }
 }
 
+/** A new engine owns a fresh store, even when reloading the same scenario ID. */
+export function resetSandboxAiDiagnostics(): void {
+  if (typeof window !== 'undefined') window.__RINGRIFT_SANDBOX_AI_META__ = {};
+}
+
+/** Capture before awaiting a move. Some scenarios have no opponent cancellation signal. */
+export function captureSandboxAiRecorder(): (entry: SandboxAiDiagnosticEntry) => void {
+  const store =
+    typeof window === 'undefined' ? undefined : (window.__RINGRIFT_SANDBOX_AI_META__ ??= {});
+  return (entry) => {
+    if (store && store === window.__RINGRIFT_SANDBOX_AI_META__) {
+      store[entry.playerNumber] = entry;
+    }
+  };
+}
+
 export function recordSandboxAiDiagnostics(entry: SandboxAiDiagnosticEntry): void {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  if (!window.__RINGRIFT_SANDBOX_AI_META__) {
-    window.__RINGRIFT_SANDBOX_AI_META__ = {};
-  }
-
-  window.__RINGRIFT_SANDBOX_AI_META__[entry.playerNumber] = entry;
+  captureSandboxAiRecorder()(entry);
 }
 
 export function getSandboxAiDiagnostics(): SandboxAiDiagnosticStore {

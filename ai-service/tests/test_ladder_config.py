@@ -25,7 +25,9 @@ def test_square8_two_player_ladder_entries_exist() -> None:
         2: AIType.HEURISTIC,
         4: AIType.MINIMAX,
         6: AIType.DESCENT,
-        8: AIType.MCTS,
+        # Levels 8-10 are level 7 with more time; square8 2p level 7 is
+        # descent with the network.
+        8: AIType.DESCENT,
     }
 
     for difficulty, expected_ai_type in expected.items():
@@ -37,6 +39,54 @@ def test_square8_two_player_ladder_entries_exist() -> None:
         assert cfg.ai_type == expected_ai_type
         assert cfg.think_time_ms >= 0
         assert 0.0 <= cfg.randomness <= 1.0
+
+
+def test_square8_two_player_level_7_uses_the_network() -> None:
+    """Level 7 is level 6's descent and network with more time. MCTS without
+    a network was no stronger there than levels 4 and 6 (17 Dec 2026)."""
+    l6 = get_ladder_tier_config(6, BoardType.SQUARE8, 2)
+    l7 = get_ladder_tier_config(7, BoardType.SQUARE8, 2)
+    assert l7.ai_type == AIType.DESCENT
+    assert l7.use_neural_net is True
+    assert l7.model_id == l6.model_id
+    assert l7.think_time_ms > l6.think_time_ms
+
+
+def test_levels_8_to_10_are_level_7_with_more_time() -> None:
+    """Levels 8-10 play level 7's search with 1.5x, 2x and 3x its time
+    (user decision, 15 Dec 2026), on every board and player count. Hex8 2p
+    levels 9-10 keep that time and network but search with Gumbel."""
+    factors = {8: 1.5, 9: 2.0, 10: 3.0}
+    checked = 0
+    for base in [c for c in list_ladder_tiers() if c.difficulty == 7]:
+        for difficulty, factor in factors.items():
+            cfg = get_ladder_tier_config(difficulty, base.board_type, base.num_players)
+            where = (cfg.board_type, cfg.num_players, difficulty)
+            assert cfg.difficulty == difficulty, where
+            gumbel = where in {(BoardType.HEX8, 2, 9), (BoardType.HEX8, 2, 10)}
+            assert cfg.ai_type == (AIType.GUMBEL_MCTS if gumbel else base.ai_type), where
+            assert cfg.gumbel_network_tree is gumbel, where
+            assert cfg.model_id == base.model_id, where
+            assert cfg.use_neural_net == base.use_neural_net, where
+            assert cfg.heuristic_profile_id == base.heuristic_profile_id, where
+            assert cfg.turn_tactics == base.turn_tactics, where
+            assert cfg.think_time_ms == round(base.think_time_ms * factor), where
+            assert cfg.randomness <= base.randomness, where
+            checked += 1
+    # square8, hex8, square19 and hexagonal at 2-4 players.
+    assert checked == 12 * 3
+
+
+def test_hex8_two_player_top_levels_survive_a_model_override(monkeypatch) -> None:
+    """A promoted model must not turn the level 9-10 search back into plain Gumbel."""
+    from app.config import ladder_config
+
+    key = (9, BoardType.HEX8, 2)
+    monkeypatch.setattr(ladder_config, "_RUNTIME_OVERRIDES", {key: {"model_id": "other"}})
+    cfg = ladder_config.get_effective_ladder_config(*key)
+    assert cfg.model_id == "other"
+    assert cfg.ai_type == AIType.GUMBEL_MCTS
+    assert cfg.gumbel_network_tree is True
 
 
 def test_ladder_configs_align_with_tier_eval_configs() -> None:
@@ -255,9 +305,10 @@ def test_multiboard_ladder_aligns_with_tier_eval_configs() -> None:
 
 
 def test_turn_win_search_runs_on_exactly_the_approved_tiers() -> None:
-    """The whole-turn win search is on for square8/hex8 2p level 6 and
-    square19 2-3p levels 3-6 (user approved, 19 Dec 2026) and nowhere else."""
-    approved = {(6, BoardType.SQUARE8, 2), (6, BoardType.HEX8, 2)}
+    """The whole-turn win search is on for square8 2p levels 6-10, hex8 2p
+    level 6 and square19 2-3p levels 3-6 (user approved) and nowhere else."""
+    approved = {(d, BoardType.SQUARE8, 2) for d in (6, 7, 8, 9, 10)}
+    approved |= {(6, BoardType.HEX8, 2)}
     approved |= {(d, BoardType.SQUARE19, n) for d in (3, 4, 5, 6) for n in (2, 3)}
 
     on = [c for c in list_ladder_tiers() if c.turn_tactics]
@@ -287,3 +338,33 @@ def test_runtime_model_override_keeps_the_turn_win_search(monkeypatch) -> None:
     cfg = get_effective_ladder_config(6, BoardType.SQUARE8, 2)
     assert cfg.model_id == "promoted_sq8_2p"
     assert cfg.turn_tactics is True
+
+
+def test_turn_guard_runs_on_exactly_the_approved_tiers() -> None:
+    """Two-player square8 and hex8: level 2 takes wins only, levels 3-10 also
+    avoid turns that lose at once (user approved, 23 Dec 2026). Nowhere else."""
+    approved = {(2, board, 2): "win" for board in (BoardType.SQUARE8, BoardType.HEX8)}
+    approved |= {(d, board, 2): "full" for board in (BoardType.SQUARE8, BoardType.HEX8) for d in range(3, 11)}
+
+    on = {(c.difficulty, c.board_type, c.num_players): c.turn_guard for c in list_ladder_tiers() if c.turn_guard}
+
+    assert on == approved
+
+
+def test_no_tier_asks_for_race_scoring_where_it_does_not_apply() -> None:
+    """It covers two players on square8 and hex8. Elsewhere it would only drop the network."""
+    covered = {(board, 2) for board in (BoardType.SQUARE8, BoardType.HEX8)}
+    on = {(c.board_type, c.num_players) for c in list_ladder_tiers() if getattr(c, "race_scoring", False)}
+    assert on <= covered
+
+
+def test_runtime_model_override_keeps_the_turn_guard(monkeypatch) -> None:
+    """Promoting a model must not switch a level's checks off."""
+    monkeypatch.setattr(
+        ladder_config_mod,
+        "_RUNTIME_OVERRIDES",
+        {(7, BoardType.HEX8, 2): {"model_id": "promoted_hex8_2p"}},
+    )
+    cfg = get_effective_ladder_config(7, BoardType.HEX8, 2)
+    assert cfg.model_id == "promoted_hex8_2p"
+    assert cfg.turn_guard == "full"

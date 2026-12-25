@@ -29,6 +29,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import random
 import threading
@@ -48,11 +49,13 @@ from .gpu_batch import (
     GPUHeuristicEvaluator,
     get_device,
 )
+from ..models import GameStatus
 from .base import BaseAI
 from .heuristic_weights import (
     get_weights_for_board,
     get_weights_for_player_count,
 )
+from .multiplayer_value import mover_value_reference, root_value_from_mover_value
 
 logger = logging.getLogger(__name__)
 
@@ -88,32 +91,63 @@ def game_state_to_gpu_arrays(
     marker_owner = np.zeros(num_positions, dtype=np.int8)
     is_collapsed = np.zeros(num_positions, dtype=np.bool_)
 
-    # Build position index mapping
-    def pos_to_idx(x: int, y: int) -> int:
-        return y * board_size + x
+    # Detect hex boards so negative cube/axial coordinates (-radius..+radius)
+    # map into [0, board_size) via center offset instead of wrapping negatively.
+    board_type = getattr(game_state.board, "type", None)
+    board_type_str = (
+        board_type.value.lower()
+        if hasattr(board_type, "value")
+        else str(board_type or "").lower()
+    )
+    is_hex = board_type_str in {"hex8", "hexagonal", "hex"}
+    if not is_hex:
+        for coll in (
+            game_state.board.stacks,
+            game_state.board.markers,
+            game_state.board.collapsed_spaces,
+        ):
+            for pos_key in coll:
+                if isinstance(pos_key, str) and (pos_key.count(",") >= 2 or "-" in pos_key):
+                    is_hex = True
+                    break
+            if is_hex:
+                break
+
+    offset = board_size // 2 if is_hex else 0
+
+    # Build position index mapping (returns None if out of bounds)
+    def pos_to_idx(x: int, y: int) -> int | None:
+        gx = x + offset
+        gy = y + offset
+        if 0 <= gx < board_size and 0 <= gy < board_size:
+            return gy * board_size + gx
+        return None
 
     # Fill stack arrays
     for pos_key, stack in game_state.board.stacks.items():
         parts = pos_key.split(',')
         x, y = int(parts[0]), int(parts[1])
         idx = pos_to_idx(x, y)
-        stack_owner[idx] = stack.controlling_player
-        stack_height[idx] = stack.stack_height
-        cap_height[idx] = stack.cap_height
+        if idx is not None:
+            stack_owner[idx] = stack.controlling_player
+            stack_height[idx] = stack.stack_height
+            cap_height[idx] = stack.cap_height
 
     # Fill marker arrays
     for pos_key, marker in game_state.board.markers.items():
         parts = pos_key.split(',')
         x, y = int(parts[0]), int(parts[1])
         idx = pos_to_idx(x, y)
-        marker_owner[idx] = marker.player
+        if idx is not None:
+            marker_owner[idx] = marker.player
 
     # Fill collapsed spaces
     for pos_key in game_state.board.collapsed_spaces:
         parts = pos_key.split(',')
         x, y = int(parts[0]), int(parts[1])
         idx = pos_to_idx(x, y)
-        is_collapsed[idx] = True
+        if idx is not None:
+            is_collapsed[idx] = True
 
     # Player state arrays (support up to 5 players, index 0 unused)
     rings_in_hand = np.zeros(5, dtype=np.int16)
@@ -229,7 +263,11 @@ class HybridGPUEvaluator:
 
         # Load weights
         if weights is not None:
-            self.heuristic_evaluator.set_weights(weights)
+            if any(k.startswith("WEIGHT_") for k in weights):
+                gpu_weights = self._convert_weights(weights)
+                self.heuristic_evaluator.set_weights(gpu_weights)
+            else:
+                self.heuristic_evaluator.set_weights(weights)
         else:
             # Auto-load based on player count
             auto_weights = get_weights_for_player_count(num_players)
@@ -359,11 +397,12 @@ class HybridGPUEvaluator:
         else:
             scores = np.array([])
 
-        # Build result with invalid moves getting -inf score
+        # Build result with invalid moves getting -inf score (O(1) lookup)
+        valid_index_set = set(valid_indices)
         results = []
         score_idx = 0
         for i, move in enumerate(moves):
-            if i in valid_indices:
+            if i in valid_index_set:
                 results.append((move, float(scores[score_idx])))
                 score_idx += 1
             else:
@@ -490,9 +529,8 @@ class AsyncPipelineEvaluator:
             player_number=player_number,
             callback=callback,
         )
-        self._request_queue.put(request)
 
-        # Submit CPU work
+        # Submit CPU work directly (avoid leaking unbounded references in _request_queue)
         self._cpu_pool.submit(self._process_request, request)
 
     def _process_request(self, request: AsyncEvalRequest) -> None:
@@ -537,9 +575,9 @@ class AsyncPipelineEvaluator:
             except queue.Empty:
                 pass
 
-            # Process batch if ready
+            # Process batch if ready (including all-invalid-move requests so callbacks never hang)
             if len(pending_states) >= self.batch_size or (
-                pending_states and self._gpu_queue.empty()
+                pending_meta and self._gpu_queue.empty()
             ):
                 self._process_gpu_batch(
                     pending_states,
@@ -560,24 +598,39 @@ class AsyncPipelineEvaluator:
         meta_list: list,
     ) -> None:
         """Process a batch on GPU and dispatch callbacks."""
-        if not states:
+        if not meta_list:
             return
 
-        # All requests in this batch should have same player_number
-        # (in practice, might want to group by player)
-        player_number = meta_list[0][0]
+        # Group states by player_number so each request is evaluated from its
+        # own player's perspective even when mixed players share a GPU batch.
+        scores = np.zeros(len(states), dtype=np.float32)
+        if states:
+            player_to_state_indices: dict[int, list[int]] = {}
+            state_cursor = 0
+            for indices, meta in zip(indices_list, meta_list, strict=False):
+                pn = meta[0]
+                count = len(indices)
+                if count > 0:
+                    player_to_state_indices.setdefault(pn, []).extend(
+                        range(state_cursor, state_cursor + count)
+                    )
+                    state_cursor += count
 
-        # GPU evaluate all states
-        scores = self.evaluator.evaluate_positions(states, player_number)
+            for pn, state_idxs in player_to_state_indices.items():
+                pn_states = [states[idx] for idx in state_idxs]
+                pn_scores = self.evaluator.evaluate_positions(pn_states, pn)
+                for out_idx, val in zip(state_idxs, pn_scores, strict=False):
+                    scores[out_idx] = float(val)
 
         # Dispatch results to callbacks
         score_idx = 0
         for indices, moves, meta in zip(indices_list, moves_list, meta_list, strict=False):
             callback = meta[1]
+            index_set = set(indices)
             results = []
 
             for i, move in enumerate(moves):
-                if i in indices:
+                if i in index_set:
                     results.append((move, float(scores[score_idx])))
                     score_idx += 1
                 else:
@@ -651,7 +704,15 @@ class HybridSelfPlayRunner:
         """
         # Create initial state
         from ..models import BoardType
-        board_type_enum = getattr(BoardType, self.board_type.upper(), BoardType.SQUARE8)
+        bt_raw = self.board_type.value if hasattr(self.board_type, "value") else str(self.board_type)
+        bt_key = bt_raw.strip().lower()
+        board_type_enum = {
+            "square8": BoardType.SQUARE8,
+            "square19": BoardType.SQUARE19,
+            "hex8": BoardType.HEX8,
+            "hex": BoardType.HEXAGONAL,
+            "hexagonal": BoardType.HEXAGONAL,
+        }.get(bt_key, BoardType.SQUARE8)
         game_state = self._create_initial_state(
             board_type=board_type_enum,
             num_players=self.num_players,
@@ -701,9 +762,12 @@ class HybridSelfPlayRunner:
                 self.rules_engine,
             )
 
-            # Select best move
+            # Select best move (sanitize non-finite scores so NaN never wins max())
             if move_scores:
-                best_move = max(move_scores, key=lambda x: x[1])[0]
+                best_move = max(
+                    move_scores,
+                    key=lambda x: x[1] if math.isfinite(x[1]) else float("-inf"),
+                )[0]
             else:
                 best_move = valid_moves[0]
 
@@ -802,7 +866,8 @@ def create_hybrid_evaluator(
     from app.models import BoardType
     from app.rules.core import BOARD_CONFIGS
 
-    board_type_key = board_type.lower()
+    bt_raw = board_type.value if hasattr(board_type, "value") else str(board_type)
+    board_type_key = bt_raw.strip().lower()
     board_type_enum = {
         "square8": BoardType.SQUARE8,
         "square19": BoardType.SQUARE19,
@@ -815,7 +880,7 @@ def create_hybrid_evaluator(
     device = get_device(prefer_gpu=prefer_gpu)
 
     # Get optimized weights for this configuration
-    weights = get_weights_for_board(board_type.lower(), num_players)
+    weights = get_weights_for_board(board_type_enum.value, num_players)
 
     return HybridGPUEvaluator(
         device=device,
@@ -842,19 +907,28 @@ def benchmark_hybrid_evaluation(
     Returns:
         Benchmark results dictionary
     """
+    if num_positions <= 0:
+        stats = evaluator.get_performance_stats()
+        stats["benchmark_positions"] = 0
+        stats["benchmark_time"] = 0.0
+        stats["positions_per_second"] = 0.0
+        return stats
+
     # Create initial state and play some random moves
     game_state = rules_engine.create_initial_state(
         board_type="square8",
         num_players=2,
     )
 
-    # Generate test positions
+    # Generate test positions (ensure at least 1 position even when num_positions < 10)
     test_states = []
-    for _ in range(min(10, num_positions // 10)):
+    for _ in range(min(10, max(1, num_positions // 10))):
         moves = rules_engine.get_valid_moves(game_state, game_state.current_player)
         if moves:
             game_state = rules_engine.apply_move(game_state, moves[0])
             test_states.append(game_state)
+    if not test_states:
+        test_states.append(game_state)
 
     # Replicate to get enough positions
     while len(test_states) < num_positions:
@@ -874,7 +948,7 @@ def benchmark_hybrid_evaluation(
     stats = evaluator.get_performance_stats()
     stats["benchmark_positions"] = num_positions
     stats["benchmark_time"] = elapsed
-    stats["positions_per_second"] = num_positions / elapsed
+    stats["positions_per_second"] = num_positions / elapsed if elapsed > 0 else 0.0
 
     return stats
 
@@ -911,6 +985,7 @@ class HybridNNValuePlayer:
         prefer_gpu: bool = True,
         model_path: str | None = None,
         rng_seed: int | None = None,
+        allow_fresh_weights: bool = False,
     ):
         """Initialize hybrid player.
 
@@ -921,15 +996,29 @@ class HybridNNValuePlayer:
             top_k: Number of top moves to consider from heuristic
             temperature: Selection temperature (0=greedy, higher=more random)
             prefer_gpu: Prefer GPU if available
-            model_path: Optional path to trained model
+            model_path: Path to trained model (default: the board's usual one)
+            allow_fresh_weights: Accept random weights when there is no trained
+                model. For tests only.
+
+        Raises an error when the network cannot be loaded, here or on the first
+        move: without it this player is only the heuristic.
         """
         from app.models import AIConfig
+
+        from .neural_net import NeuralNetAI
 
         self.board_type = board_type
         self.num_players = num_players
         self.player_number = player_number
-        self.top_k = top_k
-        self.temperature = temperature
+        self.top_k = max(1, int(top_k)) if not isinstance(top_k, bool) else 1
+        self.temperature = (
+            float(temperature)
+            if isinstance(temperature, (int, float))
+            and not isinstance(temperature, bool)
+            and math.isfinite(temperature)
+            and temperature > 0
+            else 0.0
+        )
 
         # Per-instance RNGs so this helper doesn't mutate global RNG state.
         self._rng_seed = int(rng_seed or 0) & 0xFFFFFFFF
@@ -947,28 +1036,62 @@ class HybridNNValuePlayer:
         )
 
         # Create neural net for value evaluation
-        self.neural_net = None
-        try:
-            from .neural_net import NeuralNetAI
-
-            config = AIConfig(
-                difficulty=1,  # Required field
-                nn_model_id=model_path,
-                allow_fresh_weights=True,
-            )
-            self.neural_net = NeuralNetAI(player_number, config)
-            logger.info(
-                f"HybridNNValuePlayer: loaded neural net for value evaluation"
-            )
-        except Exception as e:
-            logger.warning(
-                f"HybridNNValuePlayer: failed to load neural net ({e}), "
-                "falling back to heuristic-only"
-            )
+        config = AIConfig(
+            difficulty=1,  # Required field
+            nn_model_id=model_path,
+            allow_fresh_weights=allow_fresh_weights,
+            num_players=num_players,
+        )
+        self.neural_net = NeuralNetAI(player_number, config)
 
         # Statistics
         self.moves_selected = 0
         self.nn_evals = 0
+
+    def own_values(self, states: list, root_state=None) -> list[float]:
+        """This player's value of each state, in [-1, 1].
+
+        Finished games score by their result. Networks trained with one value
+        per seat hold this player's value in its seat's column. In all others
+        only column 0 is trained: the value for the player to move, which is
+        converted to this player's (see multiplayer_value.py). With 3-4 players
+        states can only be ranked against each other when ``root_state``, the
+        position the moves were made from, is given.
+        """
+        values = [0.0] * len(states)
+        open_idx = []
+        for i, state in enumerate(states):
+            if state.game_status != GameStatus.COMPLETED:
+                open_idx.append(i)
+            elif state.winner is not None:
+                values[i] = 1.0 if state.winner == self.player_number else -1.0
+        if not open_idx:
+            return values
+
+        open_states = [states[i] for i in open_idx]
+        raw, _ = self.neural_net.evaluate_batch(open_states)
+        multiplayer = self.num_players > 2
+        # Read after evaluate_batch, which loads the network on first use.
+        if multiplayer and self.neural_net.per_player_value_heads_trained is True:
+            raw, _ = self.neural_net.evaluate_batch(
+                open_states, value_head=self.player_number - 1
+            )
+            for i, value in zip(open_idx, raw, strict=True):
+                values[i] = float(value)
+            return values
+
+        reference = 0.0
+        if multiplayer and root_state is not None:
+            reference = mover_value_reference(self.neural_net.evaluate_batch, root_state)
+        for i, state, value in zip(open_idx, open_states, raw, strict=True):
+            if not math.isfinite(float(value)):
+                values[i] = math.nan  # callers rank it last or fall back
+                continue
+            own_turn = state.current_player == self.player_number
+            values[i] = root_value_from_mover_value(
+                float(value), own_turn, self.num_players, reference
+            )
+        return values
 
     def select_move(
         self,
@@ -1012,9 +1135,21 @@ class HybridNNValuePlayer:
             else:
                 # Subsample: prioritize captures and placements over movements
                 # This is a fast heuristic that doesn't require apply_move
-                captures = [m for m in valid_moves if hasattr(m, 'type') and m.type.value == 'capture']
-                placements = [m for m in valid_moves if hasattr(m, 'type') and m.type.value == 'placement']
-                movements = [m for m in valid_moves if hasattr(m, 'type') and m.type.value == 'movement']
+                capture_types = {"overtaking_capture", "continue_capture_segment", "capture"}
+                placement_types = {"place_ring", "placement"}
+                movement_types = {"move_stack", "recovery_slide", "movement"}
+                captures = [
+                    m for m in valid_moves
+                    if hasattr(m, 'type') and m.type.value in capture_types
+                ]
+                placements = [
+                    m for m in valid_moves
+                    if hasattr(m, 'type') and m.type.value in placement_types
+                ]
+                movements = [
+                    m for m in valid_moves
+                    if hasattr(m, 'type') and m.type.value in movement_types
+                ]
 
                 # Prioritize: captures > placements > random movements
                 moves_to_score = []
@@ -1066,49 +1201,64 @@ class HybridNNValuePlayer:
             top_moves = valid_moves[:self.top_k]
 
         # Step 2: Use NN value to re-rank top candidates (BATCHED)
-        if self.neural_net is not None and len(top_moves) > 1:
-            try:
-                # Apply all moves at once to get next states
-                next_states = []
-                valid_top_moves = []
-                for move in top_moves:
-                    try:
-                        next_state = GameEngine.apply_move(game_state, move)
-                        next_states.append(next_state)
-                        valid_top_moves.append(move)
-                    except (ValueError, TypeError, AttributeError, KeyError):
-                        continue
+        if len(top_moves) > 1:
+            # Apply all moves at once to get next states
+            next_states = []
+            valid_top_moves = []
+            for move in top_moves:
+                try:
+                    next_state = GameEngine.apply_move(game_state, move)
+                    next_states.append(next_state)
+                    valid_top_moves.append(move)
+                except (ValueError, TypeError, AttributeError, KeyError):
+                    continue
 
-                if next_states:
-                    # BATCH NN evaluation - single call for all states
-                    value_head = self.player_number - 1 if self.num_players > 2 else None
-                    values, _ = self.neural_net.evaluate_batch(
-                        next_states, value_head=value_head
+            if next_states:
+                # BATCH NN evaluation - one call for all states
+                values = self.own_values(next_states, root_state=game_state)
+                self.nn_evals += len(next_states)
+
+                # Pair moves with their values, sanitizing non-finite values
+                nn_values = [
+                    (m, float(v) if math.isfinite(float(v)) else float("-inf"))
+                    for m, v in zip(valid_top_moves, values, strict=False)
+                ]
+                nn_values.sort(key=lambda x: x[1], reverse=True)
+                if not math.isfinite(nn_values[0][1]):
+                    raise RuntimeError("HybridNNValuePlayer: the network gave no usable value for any move")
+
+                effective_temp = (
+                    float(self.temperature)
+                    if isinstance(self.temperature, (int, float))
+                    and not isinstance(self.temperature, bool)
+                    and math.isfinite(self.temperature)
+                    and self.temperature > 0
+                    else 0.0
+                )
+                if effective_temp <= 0:
+                    # Greedy selection
+                    best_move = nn_values[0][0]
+                else:
+                    # Numerically stable temperature-based sampling
+                    vals = np.array([v for _, v in nn_values], dtype=np.float64)
+                    finite_mask = np.isfinite(vals)
+                    max_val = float(np.max(vals[finite_mask]))
+                    scaled = np.where(
+                        finite_mask,
+                        (vals - max_val) / effective_temp,
+                        -np.inf,
                     )
-                    self.nn_evals += len(next_states)
-
-                    # Pair moves with their values
-                    nn_values = list(zip(valid_top_moves, values))
-                    nn_values.sort(key=lambda x: x[1], reverse=True)
-
-                    if self.temperature <= 0:
-                        # Greedy selection
+                    probs = np.exp(scaled)
+                    prob_sum = float(probs.sum())
+                    if not math.isfinite(prob_sum) or prob_sum <= 0.0:
                         best_move = nn_values[0][0]
                     else:
-                        # Temperature-based sampling
-                        vals = np.array([v for _, v in nn_values])
-                        probs = np.exp(vals / self.temperature)
-                        probs = probs / probs.sum()
+                        probs = probs / prob_sum
                         idx = int(self._np_rng.choice(len(nn_values), p=probs))
                         best_move = nn_values[idx][0]
-                else:
-                    best_move = top_moves[0]
-
-            except Exception as e:
-                logger.warning(f"NN value evaluation failed: {e}, using heuristic")
+            else:
                 best_move = top_moves[0]
         else:
-            # No NN, use heuristic ranking
             best_move = top_moves[0]
 
         self.moves_selected += 1
@@ -1154,16 +1304,12 @@ class HybridNNAI(BaseAI):
             prefer_gpu=True,
             model_path=getattr(config, "nn_model_id", None),
             rng_seed=self.rng_seed,
+            allow_fresh_weights=bool(getattr(config, "allow_fresh_weights", False)),
         )
-
-        self._heuristic_fallback = None
 
     def select_move(self, game_state, valid_moves=None):
         if valid_moves is None:
-            valid_moves = self.rules_engine.get_valid_moves(
-                game_state,
-                self.player_number,
-            )
+            valid_moves = self.get_valid_moves(game_state)
 
         if not valid_moves:
             return None
@@ -1174,28 +1320,10 @@ class HybridNNAI(BaseAI):
         return move
 
     def evaluate_position(self, game_state) -> float:
-        if self._hybrid.neural_net is not None:
-            try:
-                value_head = (
-                    self.player_number - 1
-                    if getattr(self._hybrid, "num_players", 2) > 2
-                    else None
-                )
-                values, _ = self._hybrid.neural_net.evaluate_batch(
-                    [game_state],
-                    value_head=value_head,
-                )
-                return float(values[0])
-            except (RuntimeError, IndexError, TypeError, ValueError):
-                pass
-
-        # Fallback: use the standard HeuristicAI evaluation.
-        if self._heuristic_fallback is None:
-            from .heuristic_ai import HeuristicAI
-
-            self._heuristic_fallback = HeuristicAI(self.player_number, self.config)
-
-        return float(self._heuristic_fallback.evaluate_position(game_state))
+        val = self._hybrid.own_values([game_state])[0]
+        if not math.isfinite(val):
+            raise RuntimeError("HybridNNAI: the network gave no usable value for this position")
+        return val
 
     def get_stats(self) -> dict:
         stats = self._hybrid.get_stats()

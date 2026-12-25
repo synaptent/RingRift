@@ -64,10 +64,12 @@ FROM dependencies AS training
 
 # Copy application code
 COPY app/ ./app/
+# app/_game_engine_legacy.py and app/ai/_neural_net_legacy.py are symlinks.
+COPY archive/deprecated_ai/ ./archive/deprecated_ai/
 COPY scripts/ ./scripts/
-COPY data/eval_pools/ ./data/eval_pools/
 
-# Create directories for models and data
+# Create directories for models and data. Evaluation pools are not in the
+# repository; they come with the data volume, in data/eval_pools.
 RUN mkdir -p /app/models /app/data/training /app/logs
 
 # Environment variables for training
@@ -100,8 +102,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application
 COPY app/ ./app/
+# app/_game_engine_legacy.py and app/ai/_neural_net_legacy.py are symlinks.
+COPY archive/deprecated_ai/ ./archive/deprecated_ai/
 COPY scripts/ ./scripts/
-COPY data/eval_pools/ ./data/eval_pools/
 
 RUN mkdir -p /app/models /app/data/training /app/logs
 

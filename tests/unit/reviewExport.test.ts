@@ -31,7 +31,7 @@ describe('review-only export', () => {
     return app;
   });
   beforeEach(() => {
-    mockRole = 'admin';
+    mockRole = 'ADMIN';
     jest.spyOn(GameRecordRepository.prototype, 'getHumanVsAiStats').mockResolvedValue({
       totalGames: 0,
       humanWins: 0,
@@ -53,7 +53,7 @@ describe('review-only export', () => {
     await request(server())
       .get('/api/training-export/' + endpoint)
       .expect(401);
-    mockRole = 'user';
+    mockRole = 'USER';
     await request(server())
       .get('/api/training-export/' + endpoint)
       .expect(403);

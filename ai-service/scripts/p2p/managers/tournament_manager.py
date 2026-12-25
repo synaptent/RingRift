@@ -332,7 +332,7 @@ print(json.dumps(result))
                                 "job_id": job_id,
                                 "result": result,
                                 "worker_id": self._orchestrator.node_id,
-                            }, headers=self._orchestrator._auth_headers())
+                            }, headers=self._orchestrator._auth_headers(url))
                     except Exception as e:  # noqa: BLE001
                         logger.error(f"Failed to report tournament result to leader: {e}")
             else:

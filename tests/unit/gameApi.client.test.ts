@@ -43,12 +43,7 @@ const mockLocalStorage = {
 Object.defineProperty(global, 'localStorage', { value: mockLocalStorage });
 
 // Import after mocks are set up
-import {
-  gameApi,
-  GameHistoryResponse,
-  GameDetailsResponse,
-  UserGamesResponse,
-} from '../../src/client/services/api';
+import { gameApi, GameHistoryResponse, UserGamesResponse } from '../../src/client/services/api';
 
 // Get the mocked axios instance
 const mockedAxios = axios.create() as jest.Mocked<typeof axios>;
@@ -57,6 +52,240 @@ describe('Client Game API Service', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockLocalStorage.getItem.mockReturnValue('mock-token');
+  });
+
+  it('forwards the same replay read lifetime signal to both requests', async () => {
+    const { signal } = new AbortController();
+    mockedAxios.get.mockResolvedValue({ data: { data: { game: { id: 'game-1' } } } });
+    await gameApi.getGameHistory('game-1', signal);
+    await gameApi.getGameDetails('game-1', signal);
+    expect(
+      mockedAxios.get.mock.calls.map(([path, options]) => [path, options?.signal === signal])
+    ).toEqual([
+      ['/games/game-1/history', true],
+      ['/games/game-1', true],
+    ]);
+  });
+
+  describe('createGame', () => {
+    const request = {
+      boardType: 'square8',
+      maxPlayers: 2,
+      isRated: false,
+      isPrivate: true,
+      timeControl: { initialTime: 900, increment: 10, type: 'rapid' },
+    } as const;
+
+    it.each(['c123456789012345678901234', '31f982d9-26b4-4686-8c27-387104dd731c'])(
+      'preserves the confirmed game with id %s',
+      async (id) => {
+        const game = { ...request, id, status: 'waiting' };
+        mockedAxios.post.mockResolvedValueOnce({ data: { success: true, data: { game } } });
+        await expect(gameApi.createGame(request)).resolves.toEqual(game);
+        expect(mockedAxios.post).toHaveBeenCalledWith('/games', request, { timeout: 30_000 });
+        expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each([
+      null,
+      {},
+      { data: {} },
+      { data: { game: null } },
+      { data: { game: {} } },
+      { success: false, data: { game: { id: 'game-123' } } },
+      { success: 'false', data: { game: { id: 'game-123' } } },
+      ...[
+        null,
+        123,
+        '',
+        '   ',
+        'ab',
+        'a'.repeat(65),
+        'abc/xyz',
+        'abc?xyz',
+        'abc#xyz',
+        'abc%2Fxyz',
+      ].map((id) => ({
+        data: { game: { id } },
+      })),
+    ])('refuses an unconfirmed creation without retrying the POST (case %#)', async (body) => {
+      mockedAxios.post.mockResolvedValueOnce({ data: body });
+      await expect(gameApi.createGame(request)).rejects.toThrow(/could not confirm/i);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('sends the lobby list deadline signal to Axios without serializing it as a filter', async () => {
+    const { signal } = new AbortController();
+    mockedAxios.get.mockResolvedValue({ data: { data: { games: [] } } });
+    await gameApi.getAvailableGames({ signal, boardType: 'hex8' });
+    await gameApi.getGames({ signal, status: 'waiting' });
+    await gameApi.getUserGames('u1', { signal, status: 'active', limit: 20 });
+    const calls = mockedAxios.get.mock.calls;
+    expect(calls.map(([, config]) => config?.signal === signal)).toEqual([true, true, true]);
+    expect(calls.map(([url, config]) => [url, config?.params])).toEqual([
+      ['/games/lobby/available', { boardType: 'hex8' }],
+      ['/games', { status: 'waiting' }],
+      ['/games/user/u1?limit=20&status=active', undefined],
+    ]);
+  });
+
+  it('sends the invite write limit signal as transport config with no body', async () => {
+    const { signal } = new AbortController();
+    const game = { id: 'room' };
+    mockedAxios.post.mockResolvedValueOnce({ data: { data: { game } } });
+    await expect(gameApi.joinByInvite('abcdefgh', signal)).resolves.toEqual(game);
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    const [url, body, config] = mockedAxios.post.mock.calls[0];
+    expect(url).toBe('/games/invite/abcdefgh/join');
+    expect(body).toBeUndefined();
+    expect(config?.signal === signal).toBe(true);
+  });
+
+  it('forwards the invite read deadline signal only on the lookup', async () => {
+    const { signal } = new AbortController();
+    const game = { id: 'game-123' };
+    mockedAxios.get.mockResolvedValueOnce({ data: { data: { game } } });
+    mockedAxios.post.mockResolvedValueOnce({ data: { data: { game } } });
+    await expect(gameApi.getGameByInvite('abcdefgh', signal)).resolves.toEqual(game);
+    expect(mockedAxios.get.mock.calls[0]?.[0]).toBe('/games/invite/abcdefgh');
+    expect(mockedAxios.get.mock.calls[0]?.[1]?.signal === signal).toBe(true);
+    await expect(gameApi.joinByInvite('abcdefgh')).resolves.toEqual(game);
+    expect(mockedAxios.post.mock.calls).toEqual([['/games/invite/abcdefgh/join']]);
+  });
+
+  describe.each(['lookup', 'join'])('invite response for %s', (stage) => {
+    const lookup = stage === 'lookup';
+    const send = lookup ? mockedAxios.get : mockedAxios.post;
+    const request = () =>
+      lookup ? gameApi.getGameByInvite('abcdefgh') : gameApi.joinByInvite('abcdefgh');
+
+    it.each([
+      undefined,
+      null,
+      {},
+      { success: true },
+      { success: true, data: {} },
+      { success: false, error: { message: 'private failure' } },
+      { success: false, data: { game: { id: 'expected' } } },
+      { success: 'true', data: { game: { id: 'expected' } } },
+      ...[null, 123, undefined, '', ' ', 'abc/xyz'].map((id) => ({
+        success: true,
+        data: { game: { id } },
+      })),
+    ])('rejects a malformed or failed acknowledgement (case %#)', async (body) => {
+      send.mockResolvedValueOnce({ data: body });
+      await expect(request()).rejects.toThrow(
+        lookup ? 'Could not verify the invitation' : 'Could not confirm your seat'
+      );
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(lookup ? mockedAxios.post : mockedAxios.get).not.toHaveBeenCalled();
+    });
+
+    it('returns a confirmed room without dropping details', async () => {
+      const game = lookup
+        ? { id: 'expected', inviteCode: 'abcdefgh', players: [] }
+        : { id: 'expected' };
+      send.mockResolvedValueOnce({ data: { success: true, data: { game } } });
+      await expect(request()).resolves.toEqual(game);
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('passes the waiting detail signal to Axios only when supplied', async () => {
+    const { signal } = new AbortController();
+    const game = { id: 'room' };
+    mockedAxios.get
+      .mockResolvedValueOnce({ data: { data: { game } } })
+      .mockResolvedValueOnce({ data: game });
+    await expect(gameApi.getGame(game.id, signal)).resolves.toEqual(game);
+    expect(mockedAxios.get.mock.calls[0]?.[0]).toBe('/games/room');
+    expect(mockedAxios.get.mock.calls[0]?.[1]?.signal === signal).toBe(true);
+    await expect(gameApi.getGame(game.id)).resolves.toEqual(game);
+    expect(mockedAxios.get.mock.calls[1]).toEqual(['/games/room']);
+  });
+
+  describe('public seat', () => {
+    const game = { id: 'game-123', status: 'waiting' };
+
+    it.each([game, { data: { game } }, { success: true, data: { game } }])(
+      'preserves the matching room from a confirmed response (case %#)',
+      async (body) => {
+        mockedAxios.post.mockResolvedValueOnce({ data: body });
+        await expect(gameApi.joinGame(game.id)).resolves.toEqual(game);
+        expect(mockedAxios.post.mock.calls).toEqual([['/games/game-123/join']]);
+      }
+    );
+
+    it.each([
+      null,
+      {},
+      { id: 'another-room' },
+      { success: false, id: game.id },
+      { success: true, data: { game: { id: 'another-room' } } },
+      { success: false, data: { game } },
+      { success: 'false', data: { game } },
+      { id: game.id, data: { game: null } },
+      { id: game.id, data: {} },
+    ])('rejects a failed, malformed or unrelated seat without retrying (case %#)', async (body) => {
+      mockedAxios.post.mockResolvedValueOnce({ data: body });
+      await expect(gameApi.joinGame(game.id)).rejects.toThrow('Could not confirm your seat');
+      expect(mockedAxios.post.mock.calls).toEqual([['/games/game-123/join']]);
+      expect(mockedAxios.get).not.toHaveBeenCalled();
+    });
+
+    it('passes through the server refusal', async () => {
+      const full = new Error('Room is full');
+      mockedAxios.post.mockRejectedValueOnce(full);
+      await expect(gameApi.joinGame(game.id)).rejects.toBe(full);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe.each(['waiting', 'active', undefined] as const)('seat release (%s)', (status) => {
+    const url = '/games/game-123/leave';
+
+    afterEach(() => {
+      expect(mockedAxios.post.mock.calls).toEqual([
+        status ? [url, { expectedStatus: status }] : [url],
+      ]);
+      expect(mockedAxios.get).not.toHaveBeenCalled();
+    });
+
+    it.each([false, 'false', 0, null])('rejects a non-success flag (case %#)', async (success) => {
+      mockedAxios.post.mockResolvedValueOnce({ data: { success, message: 'Not accepted' } });
+      await expect(gameApi.leaveGame('game-123', status)).rejects.toThrow(/could not confirm/i);
+    });
+
+    it.each(
+      [
+        { message: 'Room is still active' },
+        { error: 'Not accepted' },
+        '<html>Sign in</html>',
+        'false',
+        false,
+        null,
+        [],
+      ].map((body) => ({ body }))
+    )('rejects an unconfirmed departure even on HTTP 200 (case %#)', async ({ body }) => {
+      mockedAxios.post.mockResolvedValueOnce({ status: 200, data: body });
+      await expect(gameApi.leaveGame('game-123', status)).rejects.toThrow(/could not confirm/i);
+    });
+
+    it.each([{}, { success: true }, { success: true, data: { winnerId: null } }, undefined, ''])(
+      'accepts a hosted or legacy acknowledgment (case %#)',
+      async (data) => {
+        mockedAxios.post.mockResolvedValueOnce({ data });
+        await expect(gameApi.leaveGame('game-123', status)).resolves.toBeUndefined();
+      }
+    );
+
+    it('preserves the original status conflict', async () => {
+      const conflict = new Error('Game status changed');
+      mockedAxios.post.mockRejectedValueOnce(conflict);
+      await expect(gameApi.leaveGame('game-123', status)).rejects.toBe(conflict);
+    });
   });
 
   describe('getGameHistory', () => {

@@ -12,6 +12,7 @@ Tests cover:
 from __future__ import annotations
 
 import pytest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import numpy as np
 
@@ -526,3 +527,120 @@ class TestEdgeCases:
         scores = evaluator.evaluate_positions([], 1)
 
         assert len(scores) == 0
+
+
+class TestHybridGPUCorrectnessRegressions:
+    """Regression tests for hex indexing, weight conversion, async player routing, and move prioritization."""
+
+    def test_hex8_negative_coordinates_map_with_center_offset(self):
+        """HEX8 negative cube keys must map via center offset rather than negative array wrap."""
+        from app.ai.hybrid_gpu import game_state_to_gpu_arrays
+        from app.models import BoardType
+
+        state = MagicMock()
+        state.board.type = BoardType.HEX8
+        stack = MagicMock()
+        stack.controlling_player = 1
+        stack.stack_height = 2
+        stack.cap_height = 2
+        marker = MagicMock()
+        marker.player = 2
+        state.board.stacks = {"-4,0,4": stack}
+        state.board.markers = {"-2,-3,5": marker}
+        state.board.collapsed_spaces = {"4,-4,0": 1}
+        state.players = []
+
+        arrays = game_state_to_gpu_arrays(state, board_size=9)
+        # board_size=9 => offset=4
+        # (-4, 0) -> (0, 4) -> 4*9 + 0 = 36
+        assert arrays["stack_owner"][36] == 1
+        assert arrays["stack_height"][36] == 2
+        assert arrays["stack_owner"][-4] == 0  # must NOT wrap to index 77
+        # (-2, -3) -> (2, 1) -> 1*9 + 2 = 11
+        assert arrays["marker_owner"][11] == 2
+        # (4, -4) -> (8, 0) -> 0*9 + 8 = 8
+        assert arrays["is_collapsed"][8]
+
+    def test_hybrid_evaluator_converts_canonical_weight_keys(self):
+        """Passing WEIGHT_* keys (as create_hybrid_evaluator does) must update GPUHeuristicEvaluator weights."""
+        from app.ai.hybrid_gpu import HybridGPUEvaluator
+
+        evaluator = HybridGPUEvaluator(
+            device="cpu",
+            board_size=8,
+            num_players=2,
+            weights={"WEIGHT_STACK_CONTROL": 42.0, "WEIGHT_TERRITORY": 17.0},
+        )
+        assert evaluator.heuristic_evaluator.weights["stack_count"] == pytest.approx(42.0)
+        assert evaluator.heuristic_evaluator.weights["territory_count"] == pytest.approx(17.0)
+
+    def test_async_pipeline_groups_mixed_player_numbers(self, mock_game_state):
+        """_process_gpu_batch must evaluate each request from its own player_number perspective."""
+        from app.ai.hybrid_gpu import AsyncPipelineEvaluator
+
+        mock_eval = MagicMock()
+        mock_eval.evaluate_positions.side_effect = (
+            lambda states, pn: np.full(len(states), float(pn * 100), dtype=np.float32)
+        )
+        pipeline = AsyncPipelineEvaluator(mock_eval, rules_engine=MagicMock())
+
+        cb1_res = []
+        cb2_res = []
+        pipeline._process_gpu_batch(
+            states=[mock_game_state, mock_game_state],
+            indices_list=[[0], [0]],
+            moves_list=[["m1"], ["m2"]],
+            meta_list=[[1, cb1_res.extend], [2, cb2_res.extend]],
+        )
+
+        assert cb1_res == [("m1", 100.0)]
+        assert cb2_res == [("m2", 200.0)]
+
+    def test_hybrid_nn_value_player_prioritizes_canonical_captures_and_stable_softmax(self, mock_game_state):
+        """Subsampling must match canonical MoveType values and softmax must not overflow on large values."""
+        from app.ai.hybrid_gpu import HybridNNValuePlayer
+        from app.models import GameStatus, MoveType
+
+        with patch("app.ai.hybrid_gpu.create_hybrid_evaluator", return_value=MagicMock()):
+            player = HybridNNValuePlayer(
+                board_type="square8",
+                num_players=2,
+                player_number=1,
+                top_k=2,
+                temperature=0.05,
+                rng_seed=42,
+            )
+
+        # Build 20 move_stack moves followed by 1 overtaking_capture at the end (> top_k*4 = 8)
+        moves = []
+        for i in range(20):
+            m = MagicMock()
+            m.type = MoveType.MOVE_STACK
+            m.id = f"move_{i}"
+            moves.append(m)
+        capture = MagicMock()
+        capture.type = MoveType.OVERTAKING_CAPTURE
+        capture.id = "capture_0"
+        moves.append(capture)
+
+        scored_ids = []
+
+        class FakeHeuristic:
+            def evaluate_position(self, st):
+                scored_ids.append(st.id)
+                return 100.0 if st.id == "capture_0" else 1.0
+
+        player._heuristic = FakeHeuristic()
+        fake_nn = MagicMock()
+        # Large values that overflow np.exp(val / 0.05) without max-shift
+        fake_nn.evaluate_batch.return_value = (np.array([100.0, 99.5]), None)
+        player.neural_net = fake_nn
+
+        def next_state(_state, move):
+            return SimpleNamespace(id=move.id, current_player=1, game_status=GameStatus.ACTIVE)
+
+        with patch("app.game_engine.GameEngine.apply_move", side_effect=next_state):
+            chosen = player.select_move(mock_game_state, valid_moves=moves)
+
+        assert "capture_0" in scored_ids, "Canonical OVERTAKING_CAPTURE was dropped by subsampler!"
+        assert chosen is not None

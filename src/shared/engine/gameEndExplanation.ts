@@ -35,6 +35,7 @@ export type GameEndTiebreakKind =
   | 'territory_spaces'
   | 'eliminated_rings'
   | 'markers'
+  /** The tied player who most recently completed a turn action (RR-CANON-R173). */
   | 'last_real_action';
 
 export interface GameEndPlayerScoreBreakdown {
@@ -251,9 +252,12 @@ export function buildGameEndExplanation(source: GameEndExplanationSource): GameE
     ...(source.telemetryTags ?? []),
   ]);
 
-  const weirdStateReasonCodes = uniq<GameEndRulesWeirdStateReasonCode>(
-    source.weirdStateContext?.reasonCodes
-  );
+  const weirdStateReasonCodes = uniq<GameEndRulesWeirdStateReasonCode>([
+    ...(source.weirdStateContext?.reasonCodes ?? []),
+    ...(source.weirdStateContext?.primaryReasonCode
+      ? [source.weirdStateContext.primaryReasonCode]
+      : []),
+  ]);
 
   const telemetry: GameEndExplanation['telemetry'] =
     combinedRulesContextTags || weirdStateReasonCodes

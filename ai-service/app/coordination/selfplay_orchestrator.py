@@ -58,6 +58,7 @@ logger = logging.getLogger(__name__)
 
 # Use centralized event emission (January 2026 - migrated to event_router)
 from app.coordination.event_emission_helpers import safe_emit_event_async
+from app.config.cluster_auth import cluster_auth_headers
 
 
 class SelfplayType(Enum):
@@ -1069,7 +1070,7 @@ class SelfplayOrchestrator:
                         timeout=aiohttp.ClientTimeout(total=5)
                     ) as session:
                         async with session.post(
-                            f"{p2p_url}/queue/selfplay",
+                            f"{p2p_url}/queue/selfplay", headers=cluster_auth_headers(p2p_url),
                             json={
                                 "config_key": config_key,
                                 "num_games": num_games,

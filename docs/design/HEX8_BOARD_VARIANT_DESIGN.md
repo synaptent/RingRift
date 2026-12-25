@@ -206,7 +206,7 @@ Total:           4,132 → POLICY_SIZE_HEX8 = 4,500 (padded)
 - Hex8 geometry generation (61 cells, correct adjacencies)
 - Coordinate conversion (axial ↔ bounding box)
 - Policy encoding/decoding roundtrip
-- Line detection on hex8 (length=4)
+- Line detection on hex8 (length 4 for 2 players, 3 for 3–4)
 - Territory processing on hex8
 
 ### 5.2 Integration Tests
@@ -255,7 +255,7 @@ ringrift_v5_hex8_4p.pth
      guarantees termination regardless of line formation rate per RR-CANON-R191.
 
 2. **Victory thresholds:** Should hex8 use same victory thresholds as square8?
-   - **Recommendation:** Yes, same thresholds for parallel behavior
+   - **RESOLVED:** Ring elimination is 18/24/30 for 2/3/4 players, as on square8. The territory minimum comes from the 61 cells: 31/21/16, plus more than all opponents combined.
 
 3. **Tournament priority:** Should hex8 be included in standard tournament rotations?
    - **Recommendation:** Yes, after initial validation

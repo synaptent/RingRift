@@ -24,7 +24,7 @@
 
 import React, { useState, useCallback, useRef } from 'react';
 import { v4 as uuid } from 'uuid';
-import { serializeGameState } from '../../shared/engine/contracts/serialization';
+import { getSerializedState } from '../sandbox/sandboxStateManager';
 import { toast } from 'react-hot-toast';
 import type { GameState, Position, Move, BoardType } from '../../shared/types/game';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
@@ -163,6 +163,13 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
   const [historyViewIndex, setHistoryViewIndex] = useState(0);
   const [hasHistorySnapshots, setHasHistorySnapshots] = useState(true);
 
+  const reportHistoryAvailability = useCallback((available: boolean) => {
+    setHasHistorySnapshots(available);
+    // When a seek fails the host shows the current board. Leave review so
+    // the move counter and turn guide describe the board actually shown.
+    if (!available) setIsViewingHistory(false);
+  }, []);
+
   // Ref to store the original scenario for reset
   const originalScenarioRef = useRef<T | null>(null);
 
@@ -212,6 +219,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
       // Exit replay mode if active
       setIsInReplayMode(false);
       setReplayState(null);
+      setReplayAnimation(null);
 
       // Note: Move replay for self-play scenarios is handled by the parent
       // after receiving the onScenarioLoaded callback
@@ -236,7 +244,8 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
       }
       // The loader consumes a plain serialized board. Passing Maps directly
       // looks like an empty position to Object.entries during reconstruction.
-      const snapshot = state.board?.stacks instanceof Map ? serializeGameState(state) : state;
+      // Use the sandbox save format so a fresh game ID keeps the replay's seed.
+      const snapshot = state.board?.stacks instanceof Map ? getSerializedState(state) : state;
       const gameId = `sandbox-${uuid()}`;
       // For forking, we create a minimal scenario-like object
       // The parent's initSandboxWithScenario must handle this case
@@ -266,9 +275,13 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
       setLastLoadedScenario(null);
       originalScenarioRef.current = null;
 
-      // Exit replay mode
+      // Exit replay and history-viewing modes cleanly
       setIsInReplayMode(false);
       setReplayState(null);
+      setReplayAnimation(null);
+      setIsViewingHistory(false);
+      setHistoryViewIndex(0);
+      setHasHistorySnapshots(true);
 
       toast.success(`Forked from move ${moveIndex}`);
       onStateVersionChange?.();
@@ -299,6 +312,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
     setHasHistorySnapshots(true);
     setIsInReplayMode(false);
     setReplayState(null);
+    setReplayAnimation(null);
   }, []);
 
   return {
@@ -323,7 +337,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
     historyViewIndex,
     setHistoryViewIndex,
     hasHistorySnapshots,
-    setHasHistorySnapshots,
+    setHasHistorySnapshots: reportHistoryAvailability,
 
     // Handlers
     handleLoadScenario,
@@ -378,9 +392,12 @@ export function extractChainCapturePath(gameState: GameState | null): Position[]
       path.unshift(move.to);
     }
 
-    // If this is the first capture in the chain, add the starting position
-    if (move.type === 'overtaking_capture' && move.from) {
-      path.unshift(move.from);
+    // If this is the first capture in the chain, add the starting position and stop
+    if (move.type === 'overtaking_capture') {
+      if (move.from) {
+        path.unshift(move.from);
+      }
+      break;
     }
   }
 

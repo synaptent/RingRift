@@ -133,48 +133,6 @@ curl "http://localhost:8770/progress?config=hex8_2p" | jq '.'
 | `iterations`       | Training generations completed | Growing  |
 | `progress_percent` | Progress toward 2000 Elo       | 100%     |
 
-### Web Dashboard
-
-**Local Development:**
-
-```bash
-python scripts/dashboard_server.py --port 8080
-```
-
-Then open http://localhost:8080/progress_dashboard.html
-
-**Production Deployment (ringrift.ai):**
-
-1. Copy ai-service to production server
-2. Install dependencies:
-   ```bash
-   pip install flask flask-cors
-   ```
-3. Start with PM2:
-   ```bash
-   cd /home/ubuntu/ringrift/ai-service
-   pm2 start ecosystem.dashboard.config.js
-   ```
-4. Reload nginx (config already includes `/ai-dashboard/` proxy):
-   ```bash
-   sudo nginx -t && sudo nginx -s reload
-   ```
-5. Access at: https://ringrift.ai/ai-dashboard/progress_dashboard.html
-
-**Available dashboards on ringrift.ai:**
-
-- `/ai-dashboard/progress_dashboard.html` - Elo progress and training iterations
-- `/ai-dashboard/elo_dashboard.html` - Detailed Elo ratings
-- `/ai-dashboard/model_dashboard.html` - Model performance overview
-- `/ai-dashboard/work_queue_dashboard.html` - Work queue status
-- `/ai-dashboard/training_dashboard.html` - Training metrics
-
-The dashboard shows:
-
-- Summary stats (total iterations, configs improving, average Elo)
-- Config cards with current Elo, delta, and progress bar
-- Elo progression chart over time (7/14/30/90 days)
-
 ### Tracking Infrastructure
 
 - **`data/elo_progress.db`**: Elo snapshots over time
@@ -428,6 +386,10 @@ orchestrator = get_health_orchestrator()
 | 8790 | `/metrics` | Prometheus-style metrics                   |
 | 8790 | `/status`  | Detailed daemon status JSON                |
 | 8770 | `/status`  | P2P cluster status (leader, alive peers)   |
+
+Port 8790 listens on loopback and Tailscale only. `/health` and `/ready` are open;
+everything else needs the cluster token (`Authorization: Bearer <token>`, see
+[P2P_ORCHESTRATOR_AUTH.md](docs/infrastructure/P2P_ORCHESTRATOR_AUTH.md)).
 
 ## Environment Variables
 

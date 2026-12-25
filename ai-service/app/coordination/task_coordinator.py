@@ -54,31 +54,36 @@ import contextlib
 import fcntl
 import json
 import logging
+import math
 import os
 import socket
 import sqlite3
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from app.config.thresholds import DISK_PRODUCTION_HALT_PERCENT
+from app.coordination.event_emission_helpers import safe_emit_event_async
 from app.coordination.singleton_mixin import SingletonMixin
 
 # December 30, 2025: Extracted ReservationManager as part of god class refactoring
 from app.coordination.task_coordinator_reservations import (
-    ReservationManager,
     get_reservation_manager,
     reset_reservation_manager,
 )
+from app.coordination.types import CoordinatorRunState, ResourceType, TaskType
+
+if TYPE_CHECKING:
+    from app.coordination.protocols import HealthCheckResult
 
 logger = logging.getLogger(__name__)
 
 # January 2026: Migrated to safe_emit_event_async for consistent event handling
-from app.coordination.event_emission_helpers import safe_emit_event_async
 HAS_CENTRALIZED_EMITTERS = True
 
 # Import queue monitor for backpressure checks
@@ -116,16 +121,8 @@ except ImportError:
 # Configuration
 # ============================================
 
-# TaskType consolidated into app.coordination.types (December 2025)
-# Import from canonical source for consistency across codebase
-from app.coordination.types import TaskType  # noqa: E402
-
-
-# December 2025: Import ResourceType from canonical source
-from app.coordination.types import ResourceType
-
-# ResourceType is now imported from app.coordination.types
-# Canonical values: CPU, GPU, MEMORY, DISK, NETWORK, HYBRID, IO
+# TaskType and ResourceType imported from app.coordination.types at module top
+# Canonical ResourceType values: CPU, GPU, MEMORY, DISK, NETWORK, HYBRID, IO
 
 
 # Map task types to their primary resource usage
@@ -194,7 +191,7 @@ if HAS_QUEUE_MONITOR:
     }
 
 
-def get_queue_for_task(task_type: TaskType) -> Optional["QueueType"]:
+def get_queue_for_task(task_type: TaskType) -> QueueType | None:
     """Get the queue that a task produces to.
 
     Returns None if the task doesn't have a relevant queue for backpressure.
@@ -233,7 +230,7 @@ class TaskLimits:
     spawn_cooldown_seconds: float = 1.0  # Min time between spawns
 
     @classmethod
-    def conservative(cls) -> 'TaskLimits':
+    def conservative(cls) -> TaskLimits:
         """Conservative limits for resource-constrained environments."""
         return cls(
             max_selfplay_per_node=8,
@@ -243,7 +240,7 @@ class TaskLimits:
         )
 
     @classmethod
-    def aggressive(cls) -> 'TaskLimits':
+    def aggressive(cls) -> TaskLimits:
         """Aggressive limits for high-capacity clusters."""
         return cls(
             max_selfplay_per_node=64,
@@ -267,19 +264,23 @@ class TaskInfo:
 
     def is_timed_out(self) -> bool:
         """Check if task has exceeded its timeout."""
-        if self.status in ("completed", "failed", "cancelled", "orphaned"):
+        if self.status in ("completed", "failed", "cancelled", "orphaned", "timed_out"):
             return False
-        return time.time() - self.started_at > self.timeout_seconds
+        if (
+            isinstance(self.timeout_seconds, bool)
+            or not isinstance(self.timeout_seconds, (int, float))
+            or not math.isfinite(self.timeout_seconds)
+            or self.timeout_seconds <= 0
+        ):
+            return False
+        return self.runtime_seconds() > self.timeout_seconds
 
     def runtime_seconds(self) -> float:
-        """Get task runtime in seconds."""
-        return time.time() - self.started_at
+        """Get task runtime in seconds (clamped to >= 0 on clock skew)."""
+        return max(0.0, time.time() - self.started_at)
 
 
-# December 2025: Import CoordinatorRunState from canonical source
-from app.coordination.types import CoordinatorRunState
-
-# CoordinatorRunState is now imported from app.coordination.types
+# CoordinatorRunState is imported from app.coordination.types at module top
 # Canonical values: RUNNING, PAUSED, DRAINING, EMERGENCY, STOPPED
 # Backward-compat alias:
 CoordinatorState = CoordinatorRunState
@@ -313,20 +314,37 @@ class OrchestratorLock:
             self._fd = os.open(str(self.lock_file), os.O_CREAT | os.O_RDWR)
 
             if blocking:
-                start = time.time()
-                while time.time() - start < timeout:
+                effective_timeout = (
+                    timeout
+                    if isinstance(timeout, (int, float))
+                    and not isinstance(timeout, bool)
+                    and math.isfinite(timeout)
+                    and timeout > 0
+                    else 0.0
+                )
+                deadline = time.monotonic() + effective_timeout
+                acquired = False
+                while True:
                     try:
                         fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        acquired = True
                         break
                     except BlockingIOError:
-                        time.sleep(0.1)
-                else:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        time.sleep(min(0.1, remaining))
+                if not acquired:
+                    with contextlib.suppress(OSError):
+                        os.close(self._fd)
+                    self._fd = None
                     return False
             else:
                 try:
                     fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    os.close(self._fd)
+                    with contextlib.suppress(OSError):
+                        os.close(self._fd)
                     self._fd = None
                     return False
 
@@ -338,7 +356,7 @@ class OrchestratorLock:
 
             return True
 
-        except Exception as e:
+        except (OSError, ValueError, TypeError) as e:
             logger.error(f"Failed to acquire lock: {e}")
             if self._fd is not None:
                 with contextlib.suppress(OSError):
@@ -349,13 +367,15 @@ class OrchestratorLock:
     def release(self) -> None:
         """Release the orchestrator lock."""
         if self._fd is not None:
-            try:
-                fcntl.flock(self._fd, fcntl.LOCK_UN)
-                os.close(self._fd)
-            except OSError:
-                pass
+            fd = self._fd
             self._fd = None
             self._holder_pid = None
+            try:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
 
     def get_holder(self) -> int | None:
         """Get PID of current lock holder, if any."""
@@ -403,33 +423,60 @@ class RateLimiter:
             rate: Tokens per second
             burst: Maximum burst size
         """
-        self.rate = rate
-        self.burst = burst
-        self._tokens = burst
-        self._last_update = time.time()
+        self.rate = (
+            float(rate)
+            if isinstance(rate, (int, float))
+            and not isinstance(rate, bool)
+            and math.isfinite(rate)
+            and rate >= 0.0
+            else 0.0
+        )
+        self.burst = max(0, int(burst)) if isinstance(burst, (int, float)) and not isinstance(burst, bool) and math.isfinite(burst) else 0
+        self._tokens: float = float(self.burst)
+        self._last_update = time.monotonic()
         self._lock = threading.RLock()
+
+    def _refill_locked(self) -> None:
+        now = time.monotonic()
+        elapsed = max(0.0, now - self._last_update)
+        self._last_update = now
+        self._tokens = min(float(self.burst), self._tokens + elapsed * self.rate)
 
     def acquire(self, tokens: int = 1) -> bool:
         """Try to acquire tokens. Returns True if successful."""
+        if (
+            isinstance(tokens, bool)
+            or not isinstance(tokens, (int, float))
+            or not math.isfinite(tokens)
+            or tokens <= 0
+        ):
+            return False
         with self._lock:
-            now = time.time()
-            elapsed = now - self._last_update
-            self._last_update = now
-
-            # Add tokens based on elapsed time
-            self._tokens = min(self.burst, self._tokens + elapsed * self.rate)
-
+            self._refill_locked()
             if self._tokens >= tokens:
                 self._tokens -= tokens
                 return True
             return False
 
+    def refund(self, tokens: int = 1) -> None:
+        """Return previously acquired tokens up to the burst cap."""
+        if (
+            isinstance(tokens, bool)
+            or not isinstance(tokens, (int, float))
+            or not math.isfinite(tokens)
+            or tokens <= 0
+        ):
+            return
+        with self._lock:
+            self._refill_locked()
+            self._tokens = min(float(self.burst), self._tokens + tokens)
+
     def tokens_available(self) -> float:
         """Get current token count."""
         with self._lock:
-            now = time.time()
-            elapsed = now - self._last_update
-            return min(self.burst, self._tokens + elapsed * self.rate)
+            now = time.monotonic()
+            elapsed = max(0.0, now - self._last_update)
+            return min(float(self.burst), self._tokens + elapsed * self.rate)
 
 
 # ============================================
@@ -446,6 +493,8 @@ class TaskRegistry:
     def __init__(self, db_path: Path):
         self.db_path = db_path
         self._local = threading.local()
+        self._connections_lock = threading.Lock()
+        self._connections: list[sqlite3.Connection] = []
         self._init_db()
 
     @property
@@ -458,14 +507,28 @@ class TaskRegistry:
         Returns:
             sqlite3.Connection with Row factory enabled for dict-like access.
         """
-        if not hasattr(self._local, 'conn'):
-            self._local.conn = sqlite3.connect(str(self.db_path))
-            self._local.conn.row_factory = sqlite3.Row
+        if not hasattr(self._local, 'conn') or self._local.conn is None:
+            conn = sqlite3.connect(str(self.db_path))
+            conn.row_factory = sqlite3.Row
+            self._local.conn = conn
+            with self._connections_lock:
+                self._connections.append(conn)
         return self._local.conn
+
+    def close(self) -> None:
+        """Close all open SQLite connections tracked by this registry."""
+        with self._connections_lock:
+            conns = list(self._connections)
+            self._connections.clear()
+        for conn in conns:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+        if hasattr(self._local, 'conn'):
+            self._local.conn = None
 
     def _init_db(self):
         """Initialize database schema."""
-        with sqlite3.connect(str(self.db_path)) as conn:
+        with contextlib.closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS tasks (
                     task_id TEXT PRIMARY KEY,
@@ -547,7 +610,7 @@ class TaskRegistry:
             "SELECT * FROM tasks WHERE node_id = ? AND status = 'running'",
             (node_id,)
         )
-        return [self._row_to_task(row) for row in cursor.fetchall()]
+        return self._rows_to_tasks(cursor.fetchall())
 
     def get_tasks_by_type(self, task_type: TaskType) -> list[TaskInfo]:
         """Get all tasks of a type."""
@@ -555,14 +618,14 @@ class TaskRegistry:
             "SELECT * FROM tasks WHERE task_type = ? AND status = 'running'",
             (task_type.value,)
         )
-        return [self._row_to_task(row) for row in cursor.fetchall()]
+        return self._rows_to_tasks(cursor.fetchall())
 
     def get_all_running_tasks(self) -> list[TaskInfo]:
         """Get all running tasks."""
         cursor = self.conn.execute(
             "SELECT * FROM tasks WHERE status = 'running'"
         )
-        return [self._row_to_task(row) for row in cursor.fetchall()]
+        return self._rows_to_tasks(cursor.fetchall())
 
     def count_by_type(self, task_type: TaskType) -> int:
         """Count running tasks of a type."""
@@ -611,6 +674,13 @@ class TaskRegistry:
 
     def cleanup_stale_tasks(self, max_age_hours: float = 24.0) -> int:
         """Remove tasks older than max_age."""
+        if (
+            isinstance(max_age_hours, bool)
+            or not isinstance(max_age_hours, (int, float))
+            or not math.isfinite(max_age_hours)
+            or max_age_hours <= 0.0
+        ):
+            return 0
         cutoff = time.time() - (max_age_hours * 3600)
         cursor = self.conn.execute(
             "DELETE FROM tasks WHERE started_at < ?", (cutoff,)
@@ -635,19 +705,52 @@ class TaskRegistry:
         row = cursor.fetchone()
         return row[0] if row else None
 
-    def _row_to_task(self, row) -> TaskInfo:
-        """Convert database row to TaskInfo."""
-        metadata = json.loads(row['metadata_json'] or '{}')
+    def _row_to_task(self, row) -> TaskInfo | None:
+        """Convert database row to TaskInfo, returning None for corrupt task_type."""
+        raw_meta = row['metadata_json']
+        try:
+            parsed = json.loads(raw_meta) if raw_meta else {}
+        except (json.JSONDecodeError, TypeError):
+            logger.warning(f"Corrupt metadata_json for task {row['task_id']}; defaulting to empty dict")
+            parsed = {}
+        metadata = parsed if isinstance(parsed, dict) else {}
+
+        try:
+            task_type = TaskType(row['task_type'])
+        except ValueError:
+            logger.warning(f"Skipping task {row['task_id']} with unknown task_type={row['task_type']!r}")
+            return None
+
+        raw_timeout = metadata.get('timeout_seconds', 3600.0)
+        if (
+            isinstance(raw_timeout, bool)
+            or not isinstance(raw_timeout, (int, float))
+            or not math.isfinite(raw_timeout)
+            or raw_timeout <= 0.0
+        ):
+            timeout_seconds = 3600.0
+        else:
+            timeout_seconds = float(raw_timeout)
+
         return TaskInfo(
             task_id=row['task_id'],
-            task_type=TaskType(row['task_type']),
+            task_type=task_type,
             node_id=row['node_id'],
             started_at=row['started_at'],
             pid=row['pid'],
             status=row['status'],
             metadata=metadata,
-            timeout_seconds=metadata.get('timeout_seconds', 3600.0),
+            timeout_seconds=timeout_seconds,
         )
+
+    def _rows_to_tasks(self, rows) -> list[TaskInfo]:
+        """Convert multiple database rows to TaskInfo, skipping invalid rows."""
+        tasks: list[TaskInfo] = []
+        for row in rows:
+            task = self._row_to_task(row)
+            if task is not None:
+                tasks.append(task)
+        return tasks
 
     def update_heartbeat(self, task_id: str) -> None:
         """Update task heartbeat timestamp."""
@@ -679,7 +782,7 @@ class TaskRegistry:
             )
             AND started_at < ?
         """, (cutoff, cutoff))
-        return [self._row_to_task(row) for row in cursor.fetchall()]
+        return self._rows_to_tasks(cursor.fetchall())
 
     def get_timed_out_tasks(self) -> list[TaskInfo]:
         """Get tasks that have exceeded their timeout.
@@ -691,7 +794,7 @@ class TaskRegistry:
             SELECT * FROM tasks
             WHERE status = 'running'
         """)
-        tasks = [self._row_to_task(row) for row in cursor.fetchall()]
+        tasks = self._rows_to_tasks(cursor.fetchall())
         return [t for t in tasks if t.is_timed_out()]
 
 
@@ -754,7 +857,7 @@ class TaskHeartbeatMonitor:
             try:
                 self.check_for_orphans()
                 self.check_for_timeouts()
-            except Exception as e:
+            except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError) as e:
                 logger.warning(f"[HeartbeatMonitor] Check failed: {e}")
             self._stop_event.wait(self.check_interval)
 
@@ -775,14 +878,22 @@ class TaskHeartbeatMonitor:
             if self._emit_orphaned_enabled:
                 try:
                     import asyncio
-                    last_hb = task.metadata.get('last_heartbeat', task.started_at)
+                    raw_hb = task.metadata.get('last_heartbeat')
+                    if (
+                        isinstance(raw_hb, bool)
+                        or not isinstance(raw_hb, (int, float))
+                        or not math.isfinite(raw_hb)
+                    ):
+                        last_hb = task.started_at
+                    else:
+                        last_hb = float(raw_hb)
                     asyncio.get_running_loop().create_task(safe_emit_event_async(
                         "TASK_ORPHANED",
                         {
                             "task_id": task.task_id,
                             "task_type": task.task_type.value,
                             "node_id": task.node_id,
-                            "last_heartbeat_seconds_ago": time.time() - last_hb,
+                            "last_heartbeat_seconds_ago": max(0.0, time.time() - last_hb),
                         },
                         context="heartbeat_monitor",
                     ))
@@ -828,13 +939,13 @@ class TaskHeartbeatMonitor:
 
         return timed_out
 
-    def health_check(self) -> "HealthCheckResult":
+    def health_check(self) -> HealthCheckResult:
         """Return health status of the heartbeat monitor.
 
         Returns:
             HealthCheckResult with monitor health status
         """
-        from app.coordination.protocols import HealthCheckResult
+        from app.coordination.protocols import CoordinatorStatus, HealthCheckResult
 
         is_healthy = self._running and self._thread is not None and self._thread.is_alive()
 
@@ -847,19 +958,22 @@ class TaskHeartbeatMonitor:
 
         if is_healthy:
             return HealthCheckResult(
-                status="healthy",
+                healthy=True,
+                status=CoordinatorStatus.RUNNING,
                 message="TaskHeartbeatMonitor running",
                 details=details,
             )
         elif not self._running:
             return HealthCheckResult(
-                status="stopped",
+                healthy=False,
+                status=CoordinatorStatus.STOPPED,
                 message="TaskHeartbeatMonitor stopped",
                 details=details,
             )
         else:
             return HealthCheckResult(
-                status="degraded",
+                healthy=False,
+                status=CoordinatorStatus.DEGRADED,
                 message="TaskHeartbeatMonitor thread not alive",
                 details=details,
             )
@@ -945,6 +1059,7 @@ class TaskCoordinator(SingletonMixin):
         self._resource_recovery_threshold = 0.90  # Resume when below 90% of critical
         self._paused_due_to_resources = False
         self._stop_recovery_loop = threading.Event()
+        self._events_wired = False
 
         logger.info("Task coordinator initialized (with heartbeat monitor)")
 
@@ -958,6 +1073,9 @@ class TaskCoordinator(SingletonMixin):
 
         if hasattr(self, '_heartbeat_monitor'):
             self._heartbeat_monitor.stop()
+
+        if hasattr(self, 'registry'):
+            self.registry.close()
 
     # ==========================================
     # State Management
@@ -975,7 +1093,7 @@ class TaskCoordinator(SingletonMixin):
                 for callback in self._on_emergency:
                     try:
                         callback()
-                    except Exception as e:
+                    except (RuntimeError, ValueError, TypeError, OSError, KeyError, AttributeError) as e:
                         logger.error(f"Emergency callback error: {e}")
 
     def get_state(self) -> CoordinatorState:
@@ -1023,11 +1141,19 @@ class TaskCoordinator(SingletonMixin):
         while not self._stop_recovery_loop.is_set():
             try:
                 self._check_resource_recovery()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Resource recovery check error: {e}")
 
             # Wait for next check
             self._stop_recovery_loop.wait(timeout=self._resource_recovery_interval)
+
+    @staticmethod
+    def _is_finite_number(value: Any) -> bool:
+        return (
+            not isinstance(value, bool)
+            and isinstance(value, (int, float))
+            and math.isfinite(value)
+        )
 
     def _check_resource_recovery(self) -> None:
         """Check if resources have recovered enough to auto-resume."""
@@ -1057,17 +1183,20 @@ class TaskCoordinator(SingletonMixin):
         # this process host's resources can flap the coordinator incorrectly.
         now = time.time()
         recent_cache_found = False
-        for resources in self._resource_cache.values():
-            updated_at = float(resources.get("updated_at", 0.0) or 0.0)
-            if updated_at <= 0.0:
+        for resources in list(self._resource_cache.values()):
+            raw_updated = resources.get("updated_at", 0.0)
+            if not self._is_finite_number(raw_updated) or raw_updated <= 0.0:
                 continue
+            updated_at = float(raw_updated)
             if now - updated_at > max(self._resource_recovery_interval * 2.0, 60.0):
                 continue
 
             recent_cache_found = True
-            if resources.get("disk_percent", 0.0) >= disk_recovery:
+            cached_disk = resources.get("disk_percent", 0.0)
+            cached_mem = resources.get("memory_percent", 0.0)
+            if not self._is_finite_number(cached_disk) or cached_disk >= disk_recovery:
                 return
-            if resources.get("memory_percent", 0.0) >= memory_recovery:
+            if not self._is_finite_number(cached_mem) or cached_mem >= memory_recovery:
                 return
 
         if recent_cache_found:
@@ -1077,8 +1206,13 @@ class TaskCoordinator(SingletonMixin):
             self.resume()
             return
 
-        # Check if both resources are below recovery threshold
-        if disk_percent < disk_recovery and memory_percent < memory_recovery:
+        # Check if both resources are finite and below recovery threshold
+        if (
+            self._is_finite_number(disk_percent)
+            and self._is_finite_number(memory_percent)
+            and disk_percent < disk_recovery
+            and memory_percent < memory_recovery
+        ):
             logger.info(
                 f"Resources recovered: disk={disk_percent:.0f}% < {disk_recovery:.0f}%, "
                 f"mem={memory_percent:.0f}% < {memory_recovery:.0f}%. Auto-resuming."
@@ -1198,22 +1332,20 @@ class TaskCoordinator(SingletonMixin):
         if state != CoordinatorState.RUNNING:
             return (False, f"Coordinator {state.value}")
 
-        # Check rate limit
-        if (task_type in (TaskType.SELFPLAY, TaskType.GPU_SELFPLAY, TaskType.HYBRID_SELFPLAY)
-                and not self._selfplay_limiter.acquire()):
-            return (False, "Selfplay rate limit exceeded")
-
-        if not self._spawn_limiter.acquire():
-            return (False, "Global rate limit exceeded")
-
-        # Check cooldown
-        last = self._last_spawn.get(node_id, 0)
-        if time.time() - last < self.limits.spawn_cooldown_seconds:
+        # Check cooldown (ignore negative elapsed from backward wall-clock skew)
+        last = self._last_spawn.get(node_id, 0.0)
+        elapsed_since_spawn = time.time() - last
+        if 0.0 <= elapsed_since_spawn < self.limits.spawn_cooldown_seconds:
             return (False, "Spawn cooldown active")
 
         # Check node reservations for selfplay tasks (December 2025)
         # Training and gauntlet get priority over selfplay
-        if task_type in (TaskType.SELFPLAY, TaskType.GPU_SELFPLAY, TaskType.HYBRID_SELFPLAY):
+        is_selfplay = task_type in (
+            TaskType.SELFPLAY,
+            TaskType.GPU_SELFPLAY,
+            TaskType.HYBRID_SELFPLAY,
+        )
+        if is_selfplay:
             if self.is_reserved_for_training(node_id):
                 return (False, f"Node {node_id} reserved for training")
             if self.is_reserved_for_gauntlet(node_id):
@@ -1247,6 +1379,15 @@ class TaskCoordinator(SingletonMixin):
             denied, reason = self._check_backpressure(task_type)
             if denied:
                 return (False, reason)
+
+        # Consume rate-limiter tokens only after all other admission gates pass
+        if is_selfplay and not self._selfplay_limiter.acquire():
+            return (False, "Selfplay rate limit exceeded")
+
+        if not self._spawn_limiter.acquire():
+            if is_selfplay:
+                self._selfplay_limiter.refund(1)
+            return (False, "Global rate limit exceeded")
 
         return (True, "OK")
 
@@ -1345,23 +1486,28 @@ class TaskCoordinator(SingletonMixin):
 
             return (False, "")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             # Fail open on health check errors to avoid blocking all spawns
             logger.warning(f"[TaskCoordinator] Health check error for {node_id}: {e}")
             return (False, "")
 
     def _check_resources(self, node_id: str) -> tuple:
-        """Check if resources allow spawning."""
-        resources = self._resource_cache.get(node_id, {})
+        """Check if resources allow spawning (fail-closed on non-finite telemetry)."""
+        resources = dict(self._resource_cache.get(node_id, {}))
 
-        if resources.get("disk_percent", 0) >= self.limits.halt_on_disk_percent:
-            return (True, f"Disk usage critical ({resources['disk_percent']:.0f}%)")
-
-        if resources.get("memory_percent", 0) >= self.limits.halt_on_memory_percent:
-            return (True, f"Memory usage critical ({resources['memory_percent']:.0f}%)")
-
-        if resources.get("cpu_percent", 0) >= self.limits.halt_on_cpu_percent:
-            return (True, f"CPU usage critical ({resources['cpu_percent']:.0f}%)")
+        checks = (
+            ("disk_percent", self.limits.halt_on_disk_percent, "Disk"),
+            ("memory_percent", self.limits.halt_on_memory_percent, "Memory"),
+            ("cpu_percent", self.limits.halt_on_cpu_percent, "CPU"),
+        )
+        for key, threshold, label in checks:
+            if key not in resources:
+                continue
+            value = resources[key]
+            if not self._is_finite_number(value):
+                return (True, f"{label} usage invalid ({value})")
+            if value >= threshold:
+                return (True, f"{label} usage critical ({value:.0f}%)")
 
         return (False, "")
 
@@ -1393,7 +1539,7 @@ class TaskCoordinator(SingletonMixin):
                 return (True, f"Queue {queue_type.value} at SOFT backpressure")
 
             return (False, "")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"Backpressure check failed: {e}")
             return (False, "")  # Fail open if check fails
 
@@ -1434,8 +1580,11 @@ class TaskCoordinator(SingletonMixin):
             return 1.0
 
         try:
-            return get_throttle_factor(queue_type)
-        except (ImportError, AttributeError, RuntimeError):
+            factor = get_throttle_factor(queue_type)
+            if not self._is_finite_number(factor):
+                return 1.0
+            return max(0.0, min(1.0, float(factor)))
+        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
             return 1.0
 
     def _fire_limit_reached(self, limit_name: str, current: int, max_val: int) -> None:
@@ -1443,7 +1592,7 @@ class TaskCoordinator(SingletonMixin):
         for callback in self._on_limit_reached:
             try:
                 callback(limit_name, current, max_val)
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, OSError, KeyError, AttributeError) as e:
                 logger.error(f"Limit reached callback error: {e}")
 
     # ==========================================
@@ -1567,10 +1716,10 @@ class TaskCoordinator(SingletonMixin):
         """
         import asyncio
 
-        duration_seconds = time.time() - task.started_at
+        duration_seconds = max(0.0, time.time() - task.started_at)
 
         try:
-            loop = asyncio.get_running_loop()
+            asyncio.get_running_loop()
             asyncio.create_task(
                 safe_emit_event_async(
                     "TASK_COMPLETE",
@@ -1635,7 +1784,7 @@ class TaskCoordinator(SingletonMixin):
 
         except ImportError:
             logger.debug("emit_task_spawned not available")
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, OSError, AttributeError) as e:
             logger.debug(f"Failed to emit TASK_SPAWNED: {e}")
 
     def _emit_task_completed_or_failed(
@@ -1650,7 +1799,7 @@ class TaskCoordinator(SingletonMixin):
 
             from app.coordination.event_router import emit_task_completed, emit_task_failed
 
-            duration = time.time() - task.started_at
+            duration = max(0.0, time.time() - task.started_at)
 
             if success:
                 emit_fn = emit_task_completed
@@ -1681,7 +1830,7 @@ class TaskCoordinator(SingletonMixin):
 
         except ImportError:
             logger.debug("Task lifecycle events not available")
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, OSError, AttributeError) as e:
             logger.debug(f"Failed to emit task lifecycle event: {e}")
 
     def update_task_status(self, task_id: str, status: str) -> None:
@@ -1708,12 +1857,19 @@ class TaskCoordinator(SingletonMixin):
         }
         self._resource_cache_time = time.time()
 
-        # Auto-pause on critical resource usage (with auto-recovery)
-        if (disk_percent >= self.limits.halt_on_disk_percent or
-            memory_percent >= self.limits.halt_on_memory_percent) and self.state == CoordinatorState.RUNNING:
+        # Auto-pause on critical or non-finite resource usage (with auto-recovery)
+        disk_critical = (
+            not self._is_finite_number(disk_percent)
+            or disk_percent >= self.limits.halt_on_disk_percent
+        )
+        mem_critical = (
+            not self._is_finite_number(memory_percent)
+            or memory_percent >= self.limits.halt_on_memory_percent
+        )
+        if (disk_critical or mem_critical) and self.state == CoordinatorState.RUNNING:
             logger.warning(
                 f"Critical resources on {node_id}: "
-                f"disk={disk_percent:.0f}%, mem={memory_percent:.0f}%. "
+                f"disk={disk_percent}, mem={memory_percent}. "
                 f"Auto-pausing with recovery monitoring."
             )
             self.pause_for_resources()
@@ -1792,13 +1948,18 @@ class TaskCoordinator(SingletonMixin):
         task_type: TaskType | None = None,
         node_id: str | None = None
     ) -> list[TaskInfo]:
-        """Get tasks with optional filtering."""
+        """Get tasks with optional filtering by task_type and/or node_id."""
+        if task_type and node_id:
+            return [
+                task
+                for task in self.registry.get_tasks_by_type(task_type)
+                if task.node_id == node_id
+            ]
         if task_type:
             return self.registry.get_tasks_by_type(task_type)
-        elif node_id:
+        if node_id:
             return self.registry.get_tasks_by_node(node_id)
-        else:
-            return self.registry.get_all_running_tasks()
+        return self.registry.get_all_running_tasks()
 
     # ==========================================
     # Cleanup
@@ -1832,7 +1993,7 @@ class TaskCoordinator(SingletonMixin):
 
         return {"verified": verified, "removed": removed}
 
-    def health_check(self) -> "HealthCheckResult":
+    def health_check(self) -> HealthCheckResult:
         """Check task coordinator health status.
 
         December 2025: Added for daemon health monitoring coverage (Phase 13).
@@ -1840,7 +2001,7 @@ class TaskCoordinator(SingletonMixin):
         Returns:
             HealthCheckResult indicating coordinator health
         """
-        from app.coordination.protocols import HealthCheckResult, CoordinatorStatus
+        from app.coordination.protocols import CoordinatorStatus, HealthCheckResult
 
         stats = self.get_stats()
 
@@ -1882,19 +2043,33 @@ class TaskCoordinator(SingletonMixin):
                 },
             )
 
-        # Check for critical resource exhaustion
-        for node_id, resources in self._resource_cache.items():
-            if resources.get("disk_percent", 0) >= self.limits.halt_on_disk_percent:
+        # Check for critical or non-finite resource exhaustion
+        for node_id, resources in list(self._resource_cache.items()):
+            disk_val = resources.get("disk_percent", 0.0)
+            if not self._is_finite_number(disk_val):
                 return HealthCheckResult.degraded(
-                    f"Critical disk usage on {node_id}: {resources['disk_percent']:.0f}%",
+                    f"Invalid disk telemetry on {node_id}: {disk_val}",
                     critical_node=node_id,
-                    disk_percent=resources["disk_percent"],
+                    disk_percent=disk_val,
                 )
-            if resources.get("memory_percent", 0) >= self.limits.halt_on_memory_percent:
+            if disk_val >= self.limits.halt_on_disk_percent:
                 return HealthCheckResult.degraded(
-                    f"Critical memory usage on {node_id}: {resources['memory_percent']:.0f}%",
+                    f"Critical disk usage on {node_id}: {disk_val:.0f}%",
                     critical_node=node_id,
-                    memory_percent=resources["memory_percent"],
+                    disk_percent=disk_val,
+                )
+            mem_val = resources.get("memory_percent", 0.0)
+            if not self._is_finite_number(mem_val):
+                return HealthCheckResult.degraded(
+                    f"Invalid memory telemetry on {node_id}: {mem_val}",
+                    critical_node=node_id,
+                    memory_percent=mem_val,
+                )
+            if mem_val >= self.limits.halt_on_memory_percent:
+                return HealthCheckResult.degraded(
+                    f"Critical memory usage on {node_id}: {mem_val:.0f}%",
+                    critical_node=node_id,
+                    memory_percent=mem_val,
                 )
 
         # Healthy
@@ -1941,7 +2116,7 @@ class CoordinatedTask:
     ):
         self.task_type = task_type
         self.node_id = node_id
-        self.task_id = task_id or f"{task_type.value}_{node_id}_{int(time.time())}"
+        self.task_id = task_id or f"{task_type.value}_{node_id}_{int(time.time())}_{uuid.uuid4().hex[:8]}"
         self.pid = pid
         self.allowed = False
         self.reason = ""
@@ -2051,6 +2226,8 @@ def wire_task_coordinator_events() -> TaskCoordinator:
         The configured TaskCoordinator instance
     """
     coordinator = get_coordinator()
+    if getattr(coordinator, "_events_wired", False):
+        return coordinator
 
     try:
         # Use unified event router (consolidated from data_events)
@@ -2062,19 +2239,38 @@ def wire_task_coordinator_events() -> TaskCoordinator:
             payload = getattr(event, "payload", None)
             return payload if isinstance(payload, dict) else {}
 
+        def _parse_task_type(raw_type: Any) -> TaskType | None:
+            if isinstance(raw_type, TaskType):
+                return raw_type
+            if not isinstance(raw_type, str) or not raw_type.strip():
+                return None
+            normalized = raw_type.strip()
+            try:
+                return TaskType(normalized.lower())
+            except ValueError:
+                return TaskType.__members__.get(normalized.upper())
+
+        def _coerce_pid(raw_pid: Any) -> int:
+            if isinstance(raw_pid, bool) or raw_pid is None:
+                return 0
+            try:
+                return max(0, int(raw_pid))
+            except (TypeError, ValueError):
+                return 0
+
         def _on_task_spawned(event: Any) -> None:
             """Handle task spawn event."""
             payload = _event_payload(event)
             task_id = payload.get("task_id")
-            task_type_str = payload.get("task_type")
+            task_type_raw = payload.get("task_type")
             node_id = payload.get("node_id") or payload.get("host")
-            pid = payload.get("pid", 0)
-            if task_id and task_type_str and node_id:
-                try:
-                    task_type = TaskType(task_type_str)
+            pid = _coerce_pid(payload.get("pid", 0))
+            if task_id and task_type_raw and node_id:
+                task_type = _parse_task_type(task_type_raw)
+                if task_type is not None:
                     coordinator.register_task(task_id, task_type, node_id, pid)
-                except ValueError:
-                    logger.warning(f"Unknown task type: {task_type_str}")
+                else:
+                    logger.warning(f"Unknown task type: {task_type_raw}")
 
         def _on_task_heartbeat(event: Any) -> None:
             """Handle task heartbeat."""
@@ -2110,6 +2306,7 @@ def wire_task_coordinator_events() -> TaskCoordinator:
         subscribe(DataEventType.TASK_COMPLETED, _on_task_completed)
         subscribe(DataEventType.TASK_FAILED, _on_task_failed)
         subscribe(DataEventType.TASK_CANCELLED, _on_task_cancelled)
+        coordinator._events_wired = True
 
         logger.info("[TaskCoordinator] Wired to event router (TASK_SPAWNED, TASK_HEARTBEAT, TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED)")
 

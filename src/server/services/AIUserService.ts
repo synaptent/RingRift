@@ -1,7 +1,8 @@
 import { getDatabaseClient } from '../database/connection';
 import { logger } from '../utils/logger';
+import { INTERNAL_EMAIL_DOMAIN } from '../../shared/validation/schemas';
 
-const AI_USER_EMAIL = 'ai@ringrift.internal';
+const AI_USER_EMAIL = `ai${INTERNAL_EMAIL_DOMAIN}`;
 const AI_USERNAME = 'RingRift AI';
 const AI_PASSWORD_PLACEHOLDER = 'AI_USER_NO_LOGIN';
 
@@ -29,17 +30,27 @@ export async function getOrCreateAIUser() {
     return user;
   }
 
-  user = await prisma.user.create({
-    data: {
-      email: AI_USER_EMAIL,
-      username: AI_USERNAME,
-      passwordHash: AI_PASSWORD_PLACEHOLDER,
-      role: 'USER',
-      rating: 1500,
-      isActive: true,
-      emailVerified: true,
-    },
-  });
+  try {
+    user = await prisma.user.create({
+      data: {
+        email: AI_USER_EMAIL,
+        username: AI_USERNAME,
+        passwordHash: AI_PASSWORD_PLACEHOLDER,
+        role: 'USER',
+        rating: 1500,
+        isActive: true,
+        emailVerified: true,
+      },
+    });
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === 'P2002') {
+      const existing = await prisma.user.findUnique({ where: { email: AI_USER_EMAIL } });
+      if (existing) {
+        return existing;
+      }
+    }
+    throw err;
+  }
 
   logger.info('AI system user created', { userId: user.id, email: AI_USER_EMAIL });
   return user;

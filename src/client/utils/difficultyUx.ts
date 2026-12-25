@@ -79,34 +79,34 @@ export const DIFFICULTY_DESCRIPTORS: readonly DifficultyDescriptor[] = [
   {
     id: 7,
     name: 'Expert',
-    shortDescription: 'Uses Monte Carlo tree search to explore possible turns.',
+    shortDescription: 'Searches possible turns with a larger time budget.',
     detailedDescription:
-      'D7 tries out continuations before committing to a move. Some configurations also use a trained model. A turn can include several searches.',
+      'On two-player square8, D7 is the D6 search and trained model with more time, and it checks each turn for a win it can force. Other boards use Monte Carlo tree search, with a model on two-player hex8. A turn can include several searches.',
     recommendedAudience: 'Longer practice games',
   },
   {
     id: 8,
     name: 'Strong Expert',
-    shortDescription: 'Combines tree search with a trained model.',
+    shortDescription: 'The D7 search with 1.5 times its thinking time.',
     detailedDescription:
-      'D8 uses a model to help choose which branches to explore. Compare it with D7 on the same board.',
-    recommendedAudience: 'Comparing search styles',
+      'D8 plays the same way as D7 on your board and looks further before each move.',
+    recommendedAudience: 'Longer practice games',
   },
   {
     id: 9,
     name: 'Elite',
-    shortDescription: 'An experimental level with a board-specific search.',
+    shortDescription: 'A longer search, with twice the thinking time of D7.',
     detailedDescription:
-      'This level uses neural guidance. The search method can change between two-player and multiplayer games.',
-    recommendedAudience: 'Testing a different search',
+      'On two-player hex8, D9 uses Gumbel tree search with the trained model. On other boards it plays the same way as D7. Expect about 20 to 30 seconds for each decision.',
+    recommendedAudience: 'Patient players',
     notes: 'Experimental and unrated. This level is outside the calibration study.',
   },
   {
     id: 10,
     name: 'Max Challenge',
-    shortDescription: 'The highest numbered level. Allow extra thinking time.',
+    shortDescription: 'The longest search, with three times the thinking time of D7.',
     detailedDescription:
-      'A single turn can involve several slow decisions. The strength difference from D7 through D9 is still being tested.',
+      'D10 uses the D9 search with more time. Expect about 25 to 45 seconds for each decision, and a single turn can involve several. The strength difference from D7 through D9 is still being tested.',
     recommendedAudience: 'Patient players',
     notes: 'Unrated. This level is outside the calibration study.',
   },

@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { formatPosition } from '../../shared/engine/notation';
 import {
+  positionsEqual,
   stringToPosition,
   type Position,
   type Move,
@@ -8,6 +9,7 @@ import {
 } from '../../shared/types/game';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
+import { SpacesPicture, eachSpaceOnce } from './SpacesPicture';
 
 export interface RecoveryLineChoiceDialogProps {
   boardType: BoardType;
@@ -27,6 +29,9 @@ export function RecoveryLineChoiceDialog({
     (a, b) => Number(b.recoveryOption === 2) - Number(a.recoveryOption === 2)
   );
   const { from, to } = ordered[0];
+  // A paid choice names its line only when the slide completes several (R112).
+  const severalLines = ordered.some((c) => c.recoveryOption === 1 && c.collapsePositions?.length);
+  const all = eachSpaceOnce(ordered.map((c) => c.collapsePositions));
 
   return (
     <Dialog
@@ -35,60 +40,70 @@ export function RecoveryLineChoiceDialog({
       labelledBy="recovery-choice-title"
       describedBy="recovery-choice-description"
       initialFocusRef={firstRef}
-      className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl w-full max-w-lg p-5 space-y-4 max-h-[90dvh] overflow-y-auto"
+      className="mx-4 max-h-[calc(100dvh-2rem)] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
       overlayTestId="recovery-choice-overlay"
     >
-      <div className="space-y-2">
-        <h2 id="recovery-choice-title" className="text-lg font-bold text-slate-100">
-          Choose a recovery{from && ' · ' + coord(from) + ' → ' + coord(to)}
+      <div className="space-y-1">
+        <h2 id="recovery-choice-title" className="font-display text-xl font-bold">
+          How do you want to pay?
         </h2>
-        <p id="recovery-choice-description" className="text-sm text-slate-300">
+        <p id="recovery-choice-description" className="text-soft">
+          {from ? `You are sliding your marker from ${coord(from)} to ${coord(to)}. ` : ''}
+          {severalLines ? 'This slide makes more than one line. Pick one to claim. ' : ''}
           {ordered[0].recoveryOption === 2
-            ? 'Choose which markers to collapse or extract a buried ring to collapse the entire line.'
-            : 'Choose the stack that will give up one of your buried rings.'}
+            ? severalLines
+              ? 'Part of a longer line is free. A whole line costs one of your buried rings.'
+              : 'Claim part of the line for free, or all of it for one of your buried rings.'
+            : 'It costs one of your buried rings. Pick the stack to take it from.'}{' '}
+          If this also seals off an area, claiming it costs a buried ring from outside it.
         </p>
       </div>
       <div className="grid gap-3">
         {ordered.map((choice, index) => {
           const free = choice.recoveryOption === 2;
           const stack = choice.extractionStacks?.[0];
+          const payer = stack ? stringToPosition(stack) : undefined;
+          const strikeLosses = !payer
+            ? ''
+            : positionsEqual(payer, choice.to)
+              ? ` ${coord(choice.to)} loses two rings in all.`
+              : ` ${coord(choice.to)} and ${coord(payer)} each lose one ring.`;
           const effect =
             choice.recoveryMode === 'stack_strike'
-              ? 'Remove your marker and eliminate the top ring at ' + coord(choice.to) + '.'
+              ? `This uses up your marker and knocks out the top ring at ${coord(choice.to)}.${strikeLosses}`
               : choice.recoveryMode === 'fallback'
-                ? 'Slide your marker without collapsing a line.'
-                : 'Collapse the entire line.';
+                ? 'Your marker moves. No line is made.'
+                : choice.collapsePositions?.length
+                  ? `Claim the whole line: ${choice.collapsePositions.map(coord).join(', ')}.`
+                  : 'The whole line becomes your territory.';
           return (
             <button
               key={choice.id}
               type="button"
               onClick={() => onChoose(choice)}
               ref={index === 0 ? firstRef : undefined}
-              className={
-                'rounded-xl border px-4 py-3 text-left text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ' +
-                (free
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-100 hover:bg-emerald-500/20'
-                  : 'border-amber-500/40 bg-amber-500/10 text-amber-100 hover:bg-amber-500/20')
-              }
+              className="flex items-center gap-4 rounded-xl border-2 border-line px-4 py-3 text-left hover:border-accent"
             >
-              <span className="block font-semibold">
-                {free
-                  ? 'Free · Collapse ' + choice.collapsePositions?.map(coord).join(', ')
-                  : 'Extract one buried ring' +
-                    (stack ? ' at ' + coord(stringToPosition(stack)) : '')}
-              </span>
-              <span className="block text-xs mt-1">
-                {free ? 'Keep all your buried rings.' : effect}
+              {severalLines && choice.collapsePositions && (
+                <SpacesPicture spaces={choice.collapsePositions} all={all} />
+              )}
+              <span>
+                <span className="block font-bold">
+                  {free
+                    ? `Claim ${choice.collapsePositions?.map(coord).join(', ')} for free`
+                    : 'Pay one buried ring' + (payer ? ` from ${coord(payer)}` : '')}
+                </span>
+                <span className="mt-1 block text-sm text-soft">
+                  {free ? 'This line costs no buried ring.' : effect}
+                </span>
               </span>
             </button>
           );
         })}
       </div>
-      <div className="flex justify-end pt-1">
-        <Button type="button" variant="secondary" size="sm" onClick={() => onChoose(null)}>
-          Cancel
-        </Button>
-      </div>
+      <Button type="button" variant="secondary" onClick={() => onChoose(null)}>
+        Back to the board
+      </Button>
     </Dialog>
   );
 }

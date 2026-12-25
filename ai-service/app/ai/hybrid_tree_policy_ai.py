@@ -108,69 +108,62 @@ class HybridTreePolicyAI(HeuristicAI):
             f"depth={search_depth}, gpu_enabled={self._gpu_enabled})"
         )
 
-    def load_policy_model(self, model_path: str | None = None) -> bool:
+    def load_policy_model(self, model_path: str | None = None) -> None:
         """Load policy model for move ordering.
 
         Args:
             model_path: Path to policy model. If None, uses default based on board type.
 
-        Returns:
-            True if model loaded successfully.
+        Raises an error when the file is missing or cannot be loaded. Without the
+        network this player would search the first top_k moves in list order.
         """
-        try:
-            from .nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
-            from app.utils.torch_utils import safe_load_checkpoint
+        from .nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
+        from app.utils.torch_utils import safe_load_checkpoint
 
-            if model_path is None:
-                # Use default path based on board type
-                board_type_str = self._board_type.value if self._board_type else "square8"
-                num_players = self._num_players or 2
-                model_path = os.path.join(
-                    os.path.dirname(__file__), "..", "..",
-                    "models", "nnue", f"nnue_policy_{board_type_str}_{num_players}p.pt"
-                )
-                model_path = os.path.normpath(model_path)
-
-            if not os.path.exists(model_path):
-                logger.warning(f"HybridTreePolicyAI: Model not found at {model_path}")
-                return False
-
-            # Determine board type from checkpoint or default
-            board_type = self._board_type or BoardType.SQUARE8
-            checkpoint = safe_load_checkpoint(model_path, map_location="cpu", warn_on_unsafe=False)
-            state_dict, hidden_dim, num_hidden_layers = prepare_policy_checkpoint(
-                checkpoint,
-                board_type,
+        if model_path is None:
+            # Use default path based on board type
+            board_type_str = self._board_type.value if self._board_type else "square8"
+            num_players = self._num_players or 2
+            model_path = os.path.join(
+                os.path.dirname(__file__), "..", "..",
+                "models", "nnue", f"nnue_policy_{board_type_str}_{num_players}p.pt"
             )
+            model_path = os.path.normpath(model_path)
 
-            self.policy_model = RingRiftNNUEWithPolicy(
-                board_type=board_type,
-                hidden_dim=hidden_dim,
-                num_hidden_layers=num_hidden_layers,
-            )
-            self.policy_model.load_state_dict(state_dict)
+        if not os.path.exists(model_path):
+            raise FileNotFoundError(f"HybridTreePolicyAI: policy network not found at {model_path}")
 
-            # Initialize device and move model
-            self._init_device()
-            if self._device:
-                self.policy_model.to(self._device)
-            self.policy_model.eval()
+        # Determine board type from checkpoint or default
+        board_type = self._board_type or BoardType.SQUARE8
+        checkpoint = safe_load_checkpoint(model_path, map_location="cpu", warn_on_unsafe=False)
+        state_dict, hidden_dim, num_hidden_layers = prepare_policy_checkpoint(
+            checkpoint,
+            board_type,
+        )
 
-            # Enable FP16 for faster GPU inference
-            if self._device and self._device.type == "cuda":
-                try:
-                    self.policy_model = self.policy_model.half()
-                    logger.info("HybridTreePolicyAI: Enabled FP16 inference")
-                except RuntimeError:
-                    pass
+        self.policy_model = RingRiftNNUEWithPolicy(
+            board_type=board_type,
+            hidden_dim=hidden_dim,
+            num_hidden_layers=num_hidden_layers,
+        )
+        self.policy_model.load_state_dict(state_dict)
 
-            self._model_loaded = True
-            logger.info(f"HybridTreePolicyAI: Loaded policy model from {model_path}")
-            return True
+        # Initialize device and move model
+        self._init_device()
+        if self._device:
+            self.policy_model.to(self._device)
+        self.policy_model.eval()
 
-        except Exception as e:
-            logger.error(f"HybridTreePolicyAI: Failed to load model: {e}")
-            return False
+        # Enable FP16 for faster GPU inference
+        if self._device and self._device.type == "cuda":
+            try:
+                self.policy_model = self.policy_model.half()
+                logger.info("HybridTreePolicyAI: Enabled FP16 inference")
+            except RuntimeError:
+                pass
+
+        self._model_loaded = True
+        logger.info(f"HybridTreePolicyAI: Loaded policy model from {model_path}")
 
     def _init_device(self) -> None:
         """Initialize compute device."""
@@ -232,7 +225,6 @@ class HybridTreePolicyAI(HeuristicAI):
         if self._device is None:
             self._init_device()
 
-        # Load policy model if not yet loaded
         if not self._model_loaded:
             self.load_policy_model()
 
@@ -265,12 +257,23 @@ class HybridTreePolicyAI(HeuristicAI):
             if time.time() - self.start_time > self.time_limit:
                 break
 
+            root_player = mutable_state.current_player
             undo = mutable_state.make_move(move)
-            score = self._negamax(mutable_state, self.search_depth - 1, float('-inf'), float('inf'))
-            mutable_state.unmake_move(undo)
+            try:
+                same_player = mutable_state.current_player == root_player
+                score = self._negamax(
+                    mutable_state,
+                    self.search_depth - 1,
+                    float('-inf'),
+                    float('inf'),
+                )
+            finally:
+                mutable_state.unmake_move(undo)
 
-            # Negate score (opponent's perspective)
-            score = -score
+            # Only negate when turn actually passes to another player (multi-phase
+            # moves like place_ring -> movement keep the same player to move).
+            if not same_player:
+                score = -score
 
             if score > best_score:
                 best_score = score
@@ -295,77 +298,76 @@ class HybridTreePolicyAI(HeuristicAI):
         """Get top-K moves by policy network score.
 
         Returns moves sorted by policy probability, limited to top_k.
-        Falls back to all moves if policy evaluation fails.
         """
         if self.policy_model is None:
-            return valid_moves[:self.top_k]
+            raise RuntimeError("HybridTreePolicyAI has no policy network")
 
-        try:
-            from .nnue import get_feature_dim, extract_features_from_gamestate
+        from .nnue import get_feature_dim, extract_features_from_gamestate
 
-            # Extract features for current position
-            feature_dim = get_feature_dim(self._board_type or BoardType.SQUARE8)
-            # extract_features_from_gamestate takes (state, player_number)
-            features = extract_features_from_gamestate(
-                game_state,
-                self.player_number
+        # Extract features for current position
+        feature_dim = get_feature_dim(self._board_type or BoardType.SQUARE8)
+        # extract_features_from_gamestate takes (state, player_number)
+        features = extract_features_from_gamestate(
+            game_state,
+            self.player_number
+        )
+
+        # Convert to tensor
+        features_tensor = torch.tensor(features, dtype=torch.float32)
+        if self._device:
+            features_tensor = features_tensor.to(self._device)
+
+        # FP16 if model uses it
+        model_dtype = next(self.policy_model.parameters()).dtype
+        if model_dtype == torch.float16:
+            features_tensor = features_tensor.half()
+
+        # Get policy logits
+        with torch.no_grad():
+            _, from_logits, to_logits = self.policy_model(
+                features_tensor.unsqueeze(0), return_policy=True
             )
+            from_logits = from_logits[0].float()  # (H*W,)
+            to_logits = to_logits[0].float()  # (H*W,)
 
-            # Convert to tensor
-            features_tensor = torch.tensor(features, dtype=torch.float32)
-            if self._device:
-                features_tensor = features_tensor.to(self._device)
+        # Score each move
+        from .nnue_policy import pos_to_flat_index
 
-            # FP16 if model uses it
-            model_dtype = next(self.policy_model.parameters()).dtype
-            if model_dtype == torch.float16:
-                features_tensor = features_tensor.half()
+        board_type = self._board_type or BoardType.SQUARE8
+        board_size = self._board_size or 8
+        center = board_size // 2
+        center_idx = center * board_size + center
+        move_scores: list[tuple[Move, float]] = []
 
-            # Get policy logits
-            with torch.no_grad():
-                _, from_logits, to_logits = self.policy_model(
-                    features_tensor.unsqueeze(0), return_policy=True
-                )
-                from_logits = from_logits[0].float()  # (H*W,)
-                to_logits = to_logits[0].float()  # (H*W,)
+        for move in valid_moves:
+            # Compute flat indices (using canonical hex offset for HEX8/HEXAGONAL)
+            if move.from_pos:
+                from_idx = pos_to_flat_index(move.from_pos, board_size, board_type)
+            else:
+                from_idx = center_idx
 
-            # Score each move
-            board_size = self._board_size or 8
-            move_scores: list[tuple[Move, float]] = []
+            if move.to:
+                to_idx = pos_to_flat_index(move.to, board_size, board_type)
+            else:
+                to_idx = center_idx
 
-            for move in valid_moves:
-                # Compute flat indices
-                if move.from_pos:
-                    from_idx = move.from_pos.y * board_size + move.from_pos.x
-                else:
-                    from_idx = board_size * board_size // 2  # center
+            # Clamp indices
+            from_idx = max(0, min(from_idx, board_size * board_size - 1))
+            to_idx = max(0, min(to_idx, board_size * board_size - 1))
 
-                if move.to:
-                    to_idx = move.to.y * board_size + move.to.x
-                else:
-                    to_idx = board_size * board_size // 2  # center
+            # Score = from_logit + to_logit
+            score = from_logits[from_idx].item() + to_logits[to_idx].item()
+            move_scores.append((move, score))
 
-                # Clamp indices
-                from_idx = max(0, min(from_idx, board_size * board_size - 1))
-                to_idx = max(0, min(to_idx, board_size * board_size - 1))
+        # Sort by score descending and take top-K
+        move_scores.sort(key=lambda x: x[1], reverse=True)
+        top_moves = [m for m, _ in move_scores[:self.top_k]]
 
-                # Score = from_logit + to_logit
-                score = from_logits[from_idx].item() + to_logits[to_idx].item()
-                move_scores.append((move, score))
+        logger.debug(
+            f"HybridTreePolicyAI: Selected top {len(top_moves)} of {len(valid_moves)} moves by policy"
+        )
 
-            # Sort by score descending and take top-K
-            move_scores.sort(key=lambda x: x[1], reverse=True)
-            top_moves = [m for m, _ in move_scores[:self.top_k]]
-
-            logger.debug(
-                f"HybridTreePolicyAI: Selected top {len(top_moves)} of {len(valid_moves)} moves by policy"
-            )
-
-            return top_moves
-
-        except Exception as e:
-            logger.warning(f"HybridTreePolicyAI: Policy scoring failed: {e}")
-            return valid_moves[:self.top_k]
+        return top_moves
 
     def _negamax(
         self,
@@ -394,7 +396,7 @@ class HybridTreePolicyAI(HeuristicAI):
                 return -100000.0
             return 0.0
 
-        if depth == 0:
+        if depth <= 0:
             return self._evaluate_position(state)
 
         # Get moves for current player
@@ -405,20 +407,31 @@ class HybridTreePolicyAI(HeuristicAI):
             return self._evaluate_position(state)
 
         best_score = float('-inf')
+        evaluated_any = False
+        parent_player = state.current_player
 
         for move in valid_moves:
             if time.time() - self.start_time > self.time_limit:
                 break
 
             undo = state.make_move(move)
-            score = -self._negamax(state, depth - 1, -beta, -alpha)
-            state.unmake_move(undo)
+            try:
+                if state.current_player == parent_player:
+                    score = self._negamax(state, depth - 1, alpha, beta)
+                else:
+                    score = -self._negamax(state, depth - 1, -beta, -alpha)
+            finally:
+                state.unmake_move(undo)
 
+            evaluated_any = True
             best_score = max(best_score, score)
             alpha = max(alpha, score)
 
             if alpha >= beta:
                 break  # Beta cutoff
+
+        if not evaluated_any:
+            return self._evaluate_position(state)
 
         return best_score
 
@@ -458,10 +471,11 @@ class HybridTreePolicyAI(HeuristicAI):
         # CPU fallback
         immutable = state.to_immutable()
         original_player = self.player_number
-        self.player_number = state.current_player
-        score = self.evaluate_position(immutable)
-        self.player_number = original_player
-        return score
+        try:
+            self.player_number = state.current_player
+            return self.evaluate_position(immutable)
+        finally:
+            self.player_number = original_player
 
     def _flush_leaf_buffer(self) -> None:
         """Batch evaluate all buffered leaf positions on GPU."""
@@ -506,10 +520,12 @@ class HybridTreePolicyAI(HeuristicAI):
                 immutable = mutable.to_immutable()
                 scores: dict[int, float] = {}
                 original_player = self.player_number
-                for p in range(1, (self._num_players or 2) + 1):
-                    self.player_number = p
-                    scores[p] = self.evaluate_position(immutable)
-                self.player_number = original_player
+                try:
+                    for p in range(1, (self._num_players or 2) + 1):
+                        self.player_number = p
+                        scores[p] = self.evaluate_position(immutable)
+                finally:
+                    self.player_number = original_player
                 self._leaf_results[state_hash] = scores
 
         finally:
@@ -547,8 +563,19 @@ def create_hybrid_ai(
         search_depth=search_depth,
     )
 
-    # Set board config
-    ai._board_type = BoardType(board_type)
+    # Set board config (including canonical board size)
+    board_size_map = {
+        BoardType.SQUARE8: 8,
+        BoardType.SQUARE19: 19,
+        BoardType.HEXAGONAL: 25,
+        BoardType.HEX8: 9,
+    }
+    ai._board_type = (
+        board_type
+        if isinstance(board_type, BoardType)
+        else BoardType("hexagonal" if board_type.lower() == "hex" else board_type.lower())
+    )
+    ai._board_size = board_size_map.get(ai._board_type, 8)
     ai._num_players = num_players
 
     # Load model

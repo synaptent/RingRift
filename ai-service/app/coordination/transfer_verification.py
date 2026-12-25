@@ -60,7 +60,6 @@ QUARANTINE_DIR = DATA_DIR / "quarantine"
 
 # Configuration (use centralized chunk size)
 CHUNK_SIZE = LARGE_CHUNK_SIZE  # 64KB chunks for checksum computation
-MAX_QUARANTINE_AGE_DAYS = 30  # Auto-cleanup quarantine after 30 days
 
 
 @dataclass
@@ -472,36 +471,6 @@ class TransferVerifier(SingletonMixin):
             for row in cursor.fetchall()
         ]
 
-    def cleanup_old_quarantine(self) -> int:
-        """Remove quarantined files older than MAX_QUARANTINE_AGE_DAYS."""
-        cutoff = time.time() - (MAX_QUARANTINE_AGE_DAYS * 86400)
-
-        conn = self._get_connection()
-        cursor = conn.execute(
-            "SELECT quarantine_path FROM quarantine_records WHERE quarantined_at < ?",
-            (cutoff,)
-        )
-
-        deleted = 0
-        for row in cursor.fetchall():
-            path = Path(row["quarantine_path"])
-            if path.exists():
-                try:
-                    path.unlink()
-                    deleted += 1
-                except (OSError, PermissionError) as e:
-                    # Filesystem errors: permission denied, file in use, etc.
-                    logger.warning(f"[TransferVerifier] Failed to delete {path}: {e}")
-
-        # Remove from database
-        conn.execute("DELETE FROM quarantine_records WHERE quarantined_at < ?", (cutoff,))
-        conn.commit()
-
-        if deleted > 0:
-            logger.info(f"[TransferVerifier] Cleaned up {deleted} old quarantine files")
-
-        return deleted
-
     # =========================================================================
     # Statistics
     # =========================================================================
@@ -684,7 +653,6 @@ def wire_transfer_verifier_events() -> TransferVerifier:
 __all__ = [
     # Constants
     "CHUNK_SIZE",
-    "MAX_QUARANTINE_AGE_DAYS",
     "BatchChecksum",
     "QuarantineRecord",
     # Data classes

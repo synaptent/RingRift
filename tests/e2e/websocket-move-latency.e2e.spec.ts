@@ -1,4 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
+import {
+  measureMoveLatency,
+  moveLatencyBreaches,
+  summarizeMoveLatency,
+} from './helpers/moveLatency';
 import { registerAndLogin, createGame } from './helpers/test-utils';
 import { GamePage } from './pages';
 
@@ -10,90 +15,99 @@ import { GamePage } from './pages';
  * real SPA + GameContext WebSocket path. This is intended as a small
  * "perf smoke" guardrail that runs against dev/staging environments.
  *
- * The test:
+ * The first test:
  * - Logs in a fresh test user
  * - Creates a fresh backend human-vs-AI game for each sample
  * - Waits for each game board and WebSocket connection to be ready
  * - Plays the first one-ring placement via the UI
  * - Measures confirmation-to-authoritative-move-counter latency
- * - Asserts p95 and p99 RTTs are within the staging-level SLOs from
- *   STRATEGIC_ROADMAP.md §2.2
+ * - Checks all samples together against the limits in helpers/moveLatency.ts
+ * - If they break a limit, measures one fresh set, and fails if that does too
+ *
+ * The second test delays the same connection on purpose and requires the same
+ * rule to reject it, so a check that stopped noticing slowdowns would fail here.
+ *
+ * Each game ends before the opponent's first turn, so no AI service is needed.
+ * The browser answers the lobby's availability check itself.
  */
 
-// Staging-level WebSocket gameplay SLOs (see STRATEGIC_ROADMAP.md §2.2).
-// TODO: Allow overriding via env (e.g. E2E_WS_MOVE_P95_MS) if environments
-// need looser/tighter thresholds without code changes.
-const P95_SLO_MS = 300;
-const P99_SLO_MS = 600;
+const SAMPLES = 36;
+const DELAYED_SAMPLES = 8;
+const DELAY_MS = 100;
 
 test.describe('WebSocket move latency E2E', () => {
   // Each sample creates a fresh game so setup time needs headroom. Setup is
   // intentionally outside the per-move SLO measurement.
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
 
   test('websocket move latency stays within SLOs', async ({ page }) => {
-    // 1. Login as a fresh test user using existing helpers.
-    await registerAndLogin(page);
-
-    // 2. Create a fresh game for each first-placement sample. A single game
-    // enters movement/capture after placement and would require measuring a
-    // different interaction contract on later iterations.
-    const moveRtts: number[] = [];
-    const targetSamples = 12; // aim for 12 samples; enforce a minimum of 10 later
-
-    for (let i = 0; i < targetSamples; i++) {
-      const gameId = await createGame(page, {
-        boardType: 'square8',
-        vsAI: true,
-        isRated: false,
-      });
-      expect(gameId).toBeTruthy();
-
-      const gamePage = new GamePage(page);
-      await gamePage.waitForReady(30_000);
-      const rtt = await measureMoveRtt(page, gamePage);
-      moveRtts.push(rtt);
-    }
-
-    // Require at least 10 successful RTT samples; otherwise treat as failure
-    // rather than silently asserting on a too-small dataset.
-    if (moveRtts.length < 10) {
-      throw new Error(
-        'Expected at least 10 WebSocket move RTT samples but collected ' +
-          moveRtts.length +
-          '. Samples: ' +
-          JSON.stringify(moveRtts)
+    await openLobby(page);
+    const { sets, breaches } = await measureMoveLatency(() => collectMoveRtts(page, SAMPLES));
+    // eslint-disable-next-line no-console
+    console.log('WebSocket move RTT (ms):', sets.map(summarizeMoveLatency));
+    if (sets.length > 1) {
+      // Shown on the run's page, so that stalls stay visible when the second set passes.
+      // eslint-disable-next-line no-console
+      console.log(
+        `::warning title=Slow moves::First set: ${moveLatencyBreaches(sets[0]).join(', ')}. ` +
+          `Second set: ${breaches.join(', ') || 'within the limits'}.`
       );
     }
+    expect(breaches, `Sets: ${JSON.stringify(sets)}`).toEqual([]);
+  });
 
-    // 3. Compute distribution (p50, p95, p99) and assert against SLOs.
-    const sorted = [...moveRtts].sort((a, b) => a - b);
-    const p = (q: number) => {
-      if (sorted.length === 0) return NaN;
-      const idx = Math.min(sorted.length - 1, Math.floor(q * sorted.length));
-      return sorted[idx];
-    };
-    const p50 = p(0.5);
-    const p95 = p(0.95);
-    const p99 = p(0.99);
-
-    // Log samples and aggregates for debugging and perf dashboards.
-    // These appear in the Playwright output but do not affect assertions.
+  test('websocket move latency limits reject a delayed connection', async ({ page }) => {
+    let delayed = 0;
+    await page.routeWebSocket(/\/socket\.io\//, (socket) => {
+      const server = socket.connectToServer();
+      socket.onMessage((message) => {
+        delayed += 1;
+        setTimeout(() => server.send(message), DELAY_MS);
+      });
+    });
+    await openLobby(page);
+    const { sets, breaches } = await measureMoveLatency(() =>
+      collectMoveRtts(page, DELAYED_SAMPLES)
+    );
     // eslint-disable-next-line no-console
-    console.log('WebSocket move RTT samples (ms):', moveRtts);
-    // eslint-disable-next-line no-console
-    console.log({ p50, p95, p99 });
-
-    expect(
-      p95,
-      `p95 RTT ${p95}ms exceeded SLO ${P95_SLO_MS}ms. Distribution: ${JSON.stringify(sorted)}`
-    ).toBeLessThanOrEqual(P95_SLO_MS);
-    expect(
-      p99,
-      `p99 RTT ${p99}ms exceeded SLO ${P99_SLO_MS}ms. Distribution: ${JSON.stringify(sorted)}`
-    ).toBeLessThanOrEqual(P99_SLO_MS);
+    console.log('Delayed WebSocket move RTT (ms):', sets.map(summarizeMoveLatency));
+    expect(delayed).toBeGreaterThan(0);
+    expect(breaches, `Sets: ${JSON.stringify(sets)}`).not.toEqual([]);
   });
 });
+
+/** Log in a fresh user, who stays in the lobby between games. */
+async function openLobby(page: Page): Promise<void> {
+  await page.route('**/sandbox/ai/ladder/health*', (route) =>
+    route.fulfill({
+      json: {
+        tiers: [
+          { difficulty: 2, board_type: 'square8', num_players: 2, availability: 'available' },
+        ],
+      },
+    })
+  );
+  await registerAndLogin(page);
+}
+
+/**
+ * Time the first placement of `count` fresh games. A single game enters
+ * movement/capture after placement and would require measuring a different
+ * interaction contract on later iterations.
+ */
+async function collectMoveRtts(page: Page, count: number): Promise<number[]> {
+  const samples: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const gameId = await createGame(page, { boardType: 'square8', vsAI: true, isRated: false });
+    expect(gameId).toBeTruthy();
+
+    const gamePage = new GamePage(page);
+    await gamePage.waitForReady(30_000);
+    samples.push(await measureMoveRtt(page, gamePage));
+    await gamePage.goToLobby();
+  }
+  return samples;
+}
 
 /**
  * Measure a single human move round-trip time (RTT) from the browser's
@@ -101,7 +115,7 @@ test.describe('WebSocket move latency E2E', () => {
  *
  * The RTT is defined as:
  *
- *   performance.now() at placement confirmation → first higher Move # value
+ *   performance.now() at placement confirmation → first higher move count
  *   corresponding to that move's game_state update.
  *
  * The implementation uses a DOM-based detector that:
@@ -116,7 +130,7 @@ async function measureMoveRtt(page: Page, gamePage: GamePage): Promise<number> {
   // coordinates because selecting the cell changes the class-based valid-target
   // styling used by the discovery locator.
   const placementTarget = gamePage.boardView
-    .locator('button[class*="outline-emerald"][aria-label*="Empty cell"]')
+    .locator('.valid-move-cell[aria-label*="Empty cell"]')
     .first();
   await expect(placementTarget).toBeVisible({ timeout: 25_000 });
   const targetCoordinates = await placementTarget.evaluate((element) => ({
@@ -140,10 +154,8 @@ async function measureMoveRtt(page: Page, gamePage: GamePage): Promise<number> {
   const beforeDriver = await page.evaluate(() => performance.now());
   const sample = await exactPlacementTarget.evaluate((cell) => {
     const moveNumber = (): number => {
-      const counter = document.querySelector('[data-testid="game-move-number"]');
-      // The HUD omits the counter until the first move.
-      const match = counter?.textContent?.match(/Move #(\d+)/);
-      return match ? Number.parseInt(match[1] ?? '0', 10) : 0;
+      const table = document.querySelector<HTMLElement>('[data-testid="game-hud"]');
+      return Number(table?.dataset.moves ?? 0);
     };
     const previous = moveNumber();
     const confirmation = new MouseEvent('dblclick', {
@@ -169,7 +181,7 @@ async function measureMoveRtt(page: Page, gamePage: GamePage): Promise<number> {
         observer.disconnect();
         window.clearTimeout(timeout);
       }
-      observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+      observer.observe(document.body, { attributeFilter: ['data-moves'], subtree: true });
       const start = performance.now();
       cell.dispatchEvent(confirmation);
     });

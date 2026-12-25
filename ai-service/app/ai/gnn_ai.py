@@ -154,28 +154,21 @@ class GNNAI(BaseAI):
     def load_model(self, model_path: str | Path):
         """Load trained GNN model.
 
-        If the checkpoint is not a GNN model (e.g., CNN), logs a warning
-        and falls back to random move selection.
+        Raises an error when the file is missing, damaged, or not a GNN model.
         """
         from app.ai.neural_net.gnn_policy import GNNPolicyNet
 
         if not HAS_PYG:
-            _warn_pyg_once("PyTorch Geometric not installed; skipping GNN model load")
-            return
+            raise RuntimeError(f"PyTorch Geometric is not installed; cannot load GNN model {model_path}")
 
-        try:
-            ckpt = _load_checkpoint(model_path, self.device)
-        except Exception as e:
-            logger.warning(f"Failed to load checkpoint {model_path}: {e}")
-            return
+        ckpt = _load_checkpoint(model_path, self.device)
 
         # Check if this is actually a GNN checkpoint
         if not self._is_gnn_checkpoint(ckpt):
-            logger.warning(
+            raise ValueError(
                 f"Checkpoint {model_path} is not a GNN model (appears to be CNN). "
-                f"Falling back to random move selection. Use model_type='cnn' for CNN models."
+                f"Use model_type='cnn' for CNN models."
             )
-            return
 
         # Extract action_space_size with fallback chain:
         # 1. Top-level action_space_size (GNN format)
@@ -208,11 +201,11 @@ class GNNAI(BaseAI):
                 f"action_space={self.action_space_size}"
             )
         except RuntimeError as e:
-            logger.warning(
+            self.model = None
+            raise RuntimeError(
                 f"Failed to load GNN model from {model_path}: {e}. "
-                f"State dict may not match GNNPolicyNet architecture. "
-                f"Falling back to random move selection."
-            )
+                f"State dict may not match GNNPolicyNet architecture."
+            ) from e
 
     def _state_to_graph(self, state: "GameState") -> "Data":
         """Convert game state to graph format for GNN.
@@ -267,6 +260,16 @@ class GNNAI(BaseAI):
 
         return features
 
+    def _sample_weighted_index(self, weights: np.ndarray) -> int:
+        """Sample an index from normalized probabilities using BaseAI's seeded rng."""
+        r = self.rng.random()
+        acc = 0.0
+        for i, w in enumerate(weights):
+            acc += float(w)
+            if r <= acc:
+                return i
+        return len(weights) - 1
+
     def select_move(self, state: "GameState") -> "Move | None":
         """Select move using GNN policy.
 
@@ -285,9 +288,11 @@ class GNNAI(BaseAI):
                 return GameEngine.synthesize_bookkeeping_move(req, state)
             return None
 
+        if len(legal_moves) == 1:
+            return legal_moves[0]
+
         if self.model is None:
-            # Fallback to random if no model loaded
-            return np.random.choice(legal_moves)
+            raise RuntimeError("GNNAI has no network; give it model_path")
 
         # Convert state to graph
         graph = self._state_to_graph(state)
@@ -303,12 +308,27 @@ class GNNAI(BaseAI):
                 globals_=globals_t,
             )
 
+        raw_logits = policy_logits[0].detach().cpu().numpy()
+
+        # Greedy selection when temperature <= 0 (avoids ZeroDivisionError / NaN)
+        if self.temperature <= 0.0:
+            best_idx = 0
+            best_logit = float("-inf")
+            for i, move in enumerate(legal_moves):
+                action_idx = encode_move_for_board(move, state)
+                score = (
+                    float(raw_logits[action_idx])
+                    if 0 <= action_idx < len(raw_logits)
+                    else float("-inf")
+                )
+                if score > best_logit:
+                    best_logit = score
+                    best_idx = i
+            return legal_moves[best_idx]
+
         # Apply temperature and get probabilities
         logits = policy_logits[0] / self.temperature
-        probs = F.softmax(logits, dim=-1).cpu().numpy()
-
-        if len(legal_moves) == 1:
-            return legal_moves[0]
+        probs = F.softmax(logits, dim=-1).detach().cpu().numpy()
 
         # Get probability for each legal move using canonical encoding
         move_probs = []
@@ -330,16 +350,16 @@ class GNNAI(BaseAI):
         weights = np.array(move_probs, dtype=np.float64)
         weights_sum = weights.sum()
 
-        if weights_sum < 1e-10:
+        if weights_sum < 1e-10 or not np.isfinite(weights_sum):
             # All probabilities are essentially zero - fall back to uniform
             logger.warning("GNN policy has near-zero probability for all moves, using uniform sampling")
-            idx = np.random.randint(len(valid_moves))
+            idx = self.rng.randrange(len(valid_moves))
         else:
             weights = weights / weights_sum
             # Clip and renormalize to avoid numerical issues
             weights = np.clip(weights, 0, 1)
             weights = weights / weights.sum()
-            idx = np.random.choice(len(valid_moves), p=weights)
+            idx = self._sample_weighted_index(weights)
 
         return valid_moves[idx]
 
@@ -350,7 +370,7 @@ class GNNAI(BaseAI):
     def get_value(self, state: "GameState") -> float:
         """Get value estimate for current state."""
         if self.model is None:
-            return 0.0
+            raise RuntimeError("GNNAI has no network; give it model_path")
 
         graph = self._state_to_graph(state)
         globals_ = self._get_global_features(state)
@@ -396,8 +416,10 @@ class GNNAI(BaseAI):
         Returns:
             List of probability arrays (one per state)
         """
-        if self.model is None or not states:
-            return [np.ones(self.action_space_size) / self.action_space_size] * len(states)
+        if not states:
+            return []
+        if self.model is None:
+            raise RuntimeError("GNNAI has no network; give it model_path")
 
         # Convert all states to graphs
         graphs = [self._state_to_graph(s) for s in states]
@@ -436,8 +458,10 @@ class GNNAI(BaseAI):
         Returns:
             List of value estimates (one per state)
         """
-        if self.model is None or not states:
-            return [0.0] * len(states)
+        if not states:
+            return []
+        if self.model is None:
+            raise RuntimeError("GNNAI has no network; give it model_path")
 
         # Convert all states to graphs
         graphs = [self._state_to_graph(s) for s in states]
@@ -560,11 +584,7 @@ def create_gnn_ai(
 
     if model_path is None:
         # Default to best available model
-        default_path = Path("models/gnn_hex8_2p/gnn_policy_best.pt")
-        if default_path.exists():
-            model_path = default_path
-        else:
-            logger.warning("No GNN model found, using untrained network")
+        model_path = Path("models/gnn_hex8_2p/gnn_policy_best.pt")
 
     return GNNAI(
         player_number=player_number,

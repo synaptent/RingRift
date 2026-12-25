@@ -95,19 +95,32 @@ class BoardArrays:
         self.winner = 0
 
     @classmethod
-    def from_game_state(cls, game_state, board_size: int = 8) -> BoardArrays:
+    def from_game_state(cls, game_state, board_size: int | None = None) -> BoardArrays:
         """Create BoardArrays from a GameState object."""
+        if board_size is None:
+            board_size = int(getattr(game_state.board, "size", 8) or 8)
         num_players = len(game_state.players)
         arrays = cls(board_size=board_size, num_players=num_players)
 
-        def pos_to_idx(x: int, y: int) -> int:
-            return y * board_size + x
+        def parse_idx(pos_key: str) -> int:
+            parts = pos_key.split(',')
+            if len(parts) < 2:
+                return -1
+            x, y = int(parts[0]), int(parts[1])
+            if len(parts) >= 3:
+                # Hex axial coords are centered at (0, 0, 0); offset to grid [0, board_size)
+                offset = board_size // 2
+                x += offset
+                y += offset
+            if 0 <= x < board_size and 0 <= y < board_size:
+                return y * board_size + x
+            return -1
 
         # Fill stack arrays
         for pos_key, stack in game_state.board.stacks.items():
-            parts = pos_key.split(',')
-            x, y = int(parts[0]), int(parts[1])
-            idx = pos_to_idx(x, y)
+            idx = parse_idx(pos_key)
+            if idx < 0:
+                continue
             arrays.stack_owner[idx] = stack.controlling_player
             arrays.stack_height[idx] = stack.stack_height
             arrays.cap_height[idx] = stack.cap_height
@@ -119,16 +132,16 @@ class BoardArrays:
 
         # Fill marker arrays
         for pos_key, marker in game_state.board.markers.items():
-            parts = pos_key.split(',')
-            x, y = int(parts[0]), int(parts[1])
-            idx = pos_to_idx(x, y)
+            idx = parse_idx(pos_key)
+            if idx < 0:
+                continue
             arrays.marker_owner[idx] = marker.player
 
         # Fill collapsed spaces
         for pos_key in game_state.board.collapsed_spaces:
-            parts = pos_key.split(',')
-            x, y = int(parts[0]), int(parts[1])
-            idx = pos_to_idx(x, y)
+            idx = parse_idx(pos_key)
+            if idx < 0:
+                continue
             arrays.collapsed[idx] = True
 
         # Player state
@@ -220,7 +233,11 @@ def detect_line_at_position(
         (line_length, positions_array) where positions_array contains
         the indices of positions in the line (padded with -1)
     """
-    positions = np.full(10, -1, dtype=np.int32)  # Max line length 10
+    max_len = board_size if board_size > 10 else 10
+    positions = np.full(max_len, -1, dtype=np.int32)
+
+    if not _is_valid_pos(x, y, board_size):
+        return 0, positions
 
     # Check if start position has player's marker
     start_idx = _pos_to_idx(x, y, board_size)
@@ -238,14 +255,13 @@ def detect_line_at_position(
     for d in range(len(directions)):
         dx, dy = directions[d, 0], directions[d, 1]
 
-        # Scan forward and backward
-        line_pos = np.full(10, -1, dtype=np.int32)
+        # Scan backward to the true start of the run (no artificial cap)
+        line_pos = np.full(max_len, -1, dtype=np.int32)
         count = 0
 
-        # Backward scan
         cx, cy = x - dx, y - dy
         backward_count = 0
-        while _is_valid_pos(cx, cy, board_size) and backward_count < 5:
+        while _is_valid_pos(cx, cy, board_size):
             idx = _pos_to_idx(cx, cy, board_size)
             if marker_owner[idx] != player:
                 break
@@ -255,9 +271,9 @@ def detect_line_at_position(
             cx -= dx
             cy -= dy
 
-        # Build line from backward end
+        # Build complete maximal line from backward end
         cx, cy = x - dx * backward_count, y - dy * backward_count
-        while _is_valid_pos(cx, cy, board_size) and count < 10:
+        while _is_valid_pos(cx, cy, board_size) and count < max_len:
             idx = _pos_to_idx(cx, cy, board_size)
             if marker_owner[idx] != player:
                 break
@@ -283,7 +299,11 @@ def detect_all_lines(
     board_size: int,
     min_length: int = 3,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Detect all lines on the board.
+    """Detect all maximal marker lines on the board across all 4 line directions.
+
+    Tracks visited cells per direction so intersecting lines (e.g. crosses or
+    dense marker blocks) are all detected without suppressing each other, and
+    lines longer than 10 on large boards (square19) are returned intact.
 
     Returns:
         (line_owners, line_lengths, line_positions)
@@ -292,39 +312,59 @@ def detect_all_lines(
         - line_positions: 2D array of position indices per line
     """
     max_lines = 50
+    max_len = board_size if board_size > 10 else 10
     line_owners = np.zeros(max_lines, dtype=np.int8)
     line_lengths = np.zeros(max_lines, dtype=np.int8)
-    line_positions = np.full((max_lines, 10), -1, dtype=np.int32)
+    line_positions = np.full((max_lines, max_len), -1, dtype=np.int32)
 
     num_lines = 0
-    processed = np.zeros(board_size * board_size, dtype=np.bool_)
 
-    for y in range(board_size):
-        for x in range(board_size):
-            idx = _pos_to_idx(x, y, board_size)
-            owner = marker_owner[idx]
+    for d in range(len(SQUARE_LINE_DIRS)):
+        dx = SQUARE_LINE_DIRS[d, 0]
+        dy = SQUARE_LINE_DIRS[d, 1]
 
-            if owner == 0 or processed[idx]:
-                continue
-            if stack_owner[idx] != 0 or collapsed[idx]:
-                continue
+        for y in range(board_size):
+            for x in range(board_size):
+                idx = _pos_to_idx(x, y, board_size)
+                owner = marker_owner[idx]
 
-            length, positions = detect_line_at_position(
-                marker_owner, collapsed, stack_owner,
-                x, y, owner, board_size, min_length, SQUARE_LINE_DIRS
-            )
+                if owner == 0 or stack_owner[idx] != 0 or collapsed[idx]:
+                    continue
 
-            if length >= min_length and num_lines < max_lines:
-                line_owners[num_lines] = owner
-                line_lengths[num_lines] = length
-                line_positions[num_lines] = positions
+                # Only start a maximal run if the previous cell in this direction
+                # is NOT an unblocked marker of the same owner.
+                px, py = x - dx, y - dy
+                if _is_valid_pos(px, py, board_size):
+                    pidx = _pos_to_idx(px, py, board_size)
+                    if (
+                        marker_owner[pidx] == owner
+                        and stack_owner[pidx] == 0
+                        and not collapsed[pidx]
+                    ):
+                        continue
 
-                # Mark positions as processed
-                for i in range(length):
-                    if positions[i] >= 0:
-                        processed[positions[i]] = True
+                # Trace forward to collect the full maximal run
+                count = 0
+                cx, cy = x, y
+                run_pos = np.full(max_len, -1, dtype=np.int32)
+                while _is_valid_pos(cx, cy, board_size) and count < max_len:
+                    cidx = _pos_to_idx(cx, cy, board_size)
+                    if (
+                        marker_owner[cidx] != owner
+                        or stack_owner[cidx] != 0
+                        or collapsed[cidx]
+                    ):
+                        break
+                    run_pos[count] = cidx
+                    count += 1
+                    cx += dx
+                    cy += dy
 
-                num_lines += 1
+                if count >= min_length and num_lines < max_lines:
+                    line_owners[num_lines] = owner
+                    line_lengths[num_lines] = count
+                    line_positions[num_lines] = run_pos
+                    num_lines += 1
 
     return line_owners[:num_lines], line_lengths[:num_lines], line_positions[:num_lines]
 
@@ -349,11 +389,19 @@ def flood_fill_region(
     Returns:
         Array of position indices in the region (padded with -1)
     """
-    region = np.full(board_size * board_size, -1, dtype=np.int32)
-    visited = np.zeros(board_size * board_size, dtype=np.bool_)
+    total_cells = board_size * board_size
+    region = np.full(total_cells, -1, dtype=np.int32)
+    if start_idx < 0 or start_idx >= total_cells:
+        return region
+    if collapsed[start_idx]:
+        return region
+    if border_player > 0 and marker_owner[start_idx] == border_player:
+        return region
+
+    visited = np.zeros(total_cells, dtype=np.bool_)
 
     # BFS queue (use array as queue)
-    queue = np.zeros(board_size * board_size, dtype=np.int32)
+    queue = np.zeros(total_cells, dtype=np.int32)
     queue_start = 0
     queue_end = 0
 
@@ -424,14 +472,17 @@ def find_disconnected_regions(
     # Find active players (those with stacks)
     active_players = np.zeros(5, dtype=np.bool_)
     for idx in range(board_size * board_size):
-        if stack_owner[idx] > 0:
-            active_players[stack_owner[idx]] = True
+        owner = stack_owner[idx]
+        if 1 <= owner <= 4:
+            active_players[owner] = True
 
     num_regions = 0
-    np.zeros(board_size * board_size, dtype=np.bool_)
+    seen_min_idx = np.full(max_regions, -1, dtype=np.int32)
+    seen_sizes = np.zeros(max_regions, dtype=np.int32)
 
     # Try each marker color as potential border
-    for border_player in range(1, num_players + 1):
+    max_p = num_players if num_players <= 4 else 4
+    for border_player in range(1, max_p + 1):
         if not active_players[border_player]:
             continue
 
@@ -453,10 +504,13 @@ def find_disconnected_regions(
                 )
 
                 # Mark visited
+                min_idx = board_size * board_size
                 for i in range(board_size * board_size):
                     if region[i] < 0:
                         break
                     visited[region[i]] = True
+                    if region[i] < min_idx:
+                        min_idx = region[i]
 
                 # Count size and check players in region
                 size = 0
@@ -467,21 +521,44 @@ def find_disconnected_regions(
                         break
                     size += 1
                     owner = stack_owner[region[i]]
-                    if owner > 0:
+                    if 1 <= owner <= 4:
                         players_in_region[owner] = True
 
                 # Check if region is disconnected (missing at least one active player)
                 is_disconnected = False
-                for p in range(1, num_players + 1):
+                for p in range(1, max_p + 1):
                     if active_players[p] and not players_in_region[p]:
                         is_disconnected = True
                         break
 
                 if is_disconnected and size > 0 and num_regions < max_regions:
-                    region_owners[num_regions] = border_player
-                    region_sizes[num_regions] = size
-                    region_positions[num_regions, :size] = region[:size]
-                    num_regions += 1
+                    # Deduplicate identical regions bounded only by collapsed spaces
+                    # (discovered repeatedly for every border_player pass)
+                    is_dup = False
+                    for r_idx in range(num_regions):
+                        if seen_min_idx[r_idx] == min_idx and seen_sizes[r_idx] == size:
+                            # Confirm exact cell-set match
+                            all_match = True
+                            for k in range(size):
+                                cell = region[k]
+                                found = False
+                                for m in range(size):
+                                    if region_positions[r_idx, m] == cell:
+                                        found = True
+                                        break
+                                if not found:
+                                    all_match = False
+                                    break
+                            if all_match:
+                                is_dup = True
+                                break
+                    if not is_dup:
+                        region_owners[num_regions] = border_player
+                        region_sizes[num_regions] = size
+                        region_positions[num_regions, :size] = region[:size]
+                        seen_min_idx[num_regions] = min_idx
+                        seen_sizes[num_regions] = size
+                        num_regions += 1
 
     return region_owners[:num_regions], region_sizes[:num_regions], region_positions[:num_regions]
 
@@ -506,21 +583,33 @@ def check_victory_conditions(
     Returns:
         Winner player number, or 0 if no winner yet
     """
+    max_p = num_players
+    if max_p >= len(eliminated_rings):
+        max_p = len(eliminated_rings) - 1
+    if max_p >= len(territory_count):
+        max_p = len(territory_count) - 1
+    if max_p >= len(rings_in_hand):
+        max_p = len(rings_in_hand) - 1
+    if max_p < 1:
+        return 0
+
     # 1. Ring elimination threshold
-    for p in range(1, num_players + 1):
+    for p in range(1, max_p + 1):
         if eliminated_rings[p] >= victory_threshold:
             return p
 
     # 2. Territory threshold
-    for p in range(1, num_players + 1):
+    for p in range(1, max_p + 1):
         if territory_count[p] >= territory_threshold:
             return p
 
-    # 3. Check for last player standing (simplified)
+    # 3. Check for last player standing (simplified; requires >= 2 players)
+    if max_p < 2:
+        return 0
     players_with_material = 0
     last_player = 0
 
-    for p in range(1, num_players + 1):
+    for p in range(1, max_p + 1):
         has_stack = False
         for idx in range(len(stack_owner)):
             if stack_owner[idx] == p:
@@ -820,7 +909,7 @@ def evaluate_game_state_numba(
     game_state,
     player: int,
     weights: dict[str, float],
-    board_size: int = 8,
+    board_size: int | None = None,
 ) -> float:
     """Evaluate GameState using Numba-compiled functions.
 
@@ -839,14 +928,14 @@ def evaluate_game_state_numba(
         arrays.eliminated_rings,
         arrays.territory_count,
         player,
-        board_size,
+        arrays.board_size,
         weight_arr,
     )
 
 
 def detect_lines_from_game_state(
     game_state,
-    board_size: int = 8,
+    board_size: int | None = None,
     min_length: int = 3,
 ) -> list[tuple[int, int, list[int]]]:
     """Detect lines using Numba-compiled function.
@@ -860,7 +949,7 @@ def detect_lines_from_game_state(
         arrays.marker_owner,
         arrays.collapsed,
         arrays.stack_owner,
-        board_size,
+        arrays.board_size,
         min_length,
     )
 
@@ -874,7 +963,7 @@ def detect_lines_from_game_state(
 
 def check_victory_from_game_state(
     game_state,
-    board_size: int = 8,
+    board_size: int | None = None,
     victory_threshold: int = 18,  # Per RR-CANON-R061: = ringsPerPlayer for 2-player square8
     territory_threshold: int = 33,  # Per RR-CANON-R062: floor(64/2)+1 for square8
 ) -> int:
@@ -900,7 +989,7 @@ def check_victory_from_game_state(
 def benchmark_numba_functions(
     game_state,
     num_iterations: int = 1000,
-    board_size: int = 8,
+    board_size: int | None = None,
 ) -> dict[str, float]:
     """Benchmark Numba-compiled functions.
 
@@ -908,7 +997,11 @@ def benchmark_numba_functions(
     """
     import time
 
+    if num_iterations <= 0:
+        raise ValueError(f"num_iterations must be positive, got {num_iterations}")
+
     arrays = BoardArrays.from_game_state(game_state, board_size)
+    effective_board_size = arrays.board_size
     weights = np.ones(9, dtype=np.float32)
 
     results = {}
@@ -917,15 +1010,15 @@ def benchmark_numba_functions(
     _ = evaluate_position_numba(
         arrays.stack_owner, arrays.stack_height, arrays.cap_height,
         arrays.marker_owner, arrays.collapsed, arrays.rings_in_hand,
-        arrays.eliminated_rings, arrays.territory_count, 1, board_size, weights
+        arrays.eliminated_rings, arrays.territory_count, 1, effective_board_size, weights
     )
     _ = detect_all_lines(
         arrays.marker_owner, arrays.collapsed, arrays.stack_owner,
-        board_size, 3
+        effective_board_size, 3
     )
     _ = count_total_legal_moves(
         arrays.stack_owner, arrays.cap_height, arrays.collapsed,
-        arrays.rings_in_hand, 1, board_size
+        arrays.rings_in_hand, 1, effective_board_size
     )
 
     # Benchmark evaluate_position
@@ -934,7 +1027,7 @@ def benchmark_numba_functions(
         _ = evaluate_position_numba(
             arrays.stack_owner, arrays.stack_height, arrays.cap_height,
             arrays.marker_owner, arrays.collapsed, arrays.rings_in_hand,
-            arrays.eliminated_rings, arrays.territory_count, 1, board_size, weights
+            arrays.eliminated_rings, arrays.territory_count, 1, effective_board_size, weights
         )
     results["evaluate_position_us"] = (time.perf_counter() - start) / num_iterations * 1e6
 
@@ -943,7 +1036,7 @@ def benchmark_numba_functions(
     for _ in range(num_iterations):
         _ = detect_all_lines(
             arrays.marker_owner, arrays.collapsed, arrays.stack_owner,
-            board_size, 3
+            effective_board_size, 3
         )
     results["detect_lines_us"] = (time.perf_counter() - start) / num_iterations * 1e6
 
@@ -952,7 +1045,7 @@ def benchmark_numba_functions(
     for _ in range(num_iterations):
         _ = count_total_legal_moves(
             arrays.stack_owner, arrays.cap_height, arrays.collapsed,
-            arrays.rings_in_hand, 1, board_size
+            arrays.rings_in_hand, 1, effective_board_size
         )
     results["count_moves_us"] = (time.perf_counter() - start) / num_iterations * 1e6
 
@@ -962,7 +1055,7 @@ def benchmark_numba_functions(
         _ = compute_heuristic_features(
             arrays.stack_owner, arrays.stack_height, arrays.cap_height,
             arrays.marker_owner, arrays.collapsed, arrays.rings_in_hand,
-            arrays.eliminated_rings, arrays.territory_count, 1, board_size
+            arrays.eliminated_rings, arrays.territory_count, 1, effective_board_size
         )
     results["compute_features_us"] = (time.perf_counter() - start) / num_iterations * 1e6
 

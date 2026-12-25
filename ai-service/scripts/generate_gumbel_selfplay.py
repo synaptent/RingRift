@@ -26,12 +26,15 @@ Usage:
         --num-games 50 \
         --output-dir data/selfplay/gumbel_all
 
-    # With parity validation (slower but ensures correctness)
+    # Compare the games with the TypeScript engine: save them to a database, then check it
     python scripts/generate_gumbel_selfplay.py \
         --board hexagonal \
         --num-players 2 \
         --num-games 20 \
-        --validate-parity
+        --db data/games/gumbel_hexagonal_2p.db
+    python scripts/check_ts_python_replay_parity.py \
+        --db data/games/gumbel_hexagonal_2p.db \
+        --fail-on-divergence
 """
 
 from __future__ import annotations
@@ -67,6 +70,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from app.models import AIConfig, AIType, BoardType, GamePhase, GameState, GameStatus, Move
 from app.rules.default_engine import DefaultRulesEngine
 from app.training.env import RingRiftEnv, TrainingEnvConfig, make_env
+from app.training.search_policy import action_policy
 
 # Optional imports for advanced features
 try:
@@ -96,6 +100,12 @@ ALL_CONFIGS = [
     ("hex8", 2), ("hex8", 3), ("hex8", 4),
     ("hexagonal", 2), ("hexagonal", 3), ("hexagonal", 4),
 ]
+
+PARITY_CHECK_MISSING = (
+    "--validate-parity is not available: this script has no check against the TypeScript engine, "
+    "so no games were generated. Save the games with --db, then run "
+    "scripts/check_ts_python_replay_parity.py --db <that file> --fail-on-divergence"
+)
 
 
 def _emit_gumbel_selfplay_complete(
@@ -169,7 +179,6 @@ class GumbelSelfplayConfig:
     output_path: str = ""
     output_dir: str = ""
     db_path: str = ""  # Optional: save to GameReplayDB
-    validate_parity: bool = False
     seed: int = 0
     verbose: bool = False
     # Neural net settings
@@ -220,8 +229,7 @@ class GameResult:
     moves: list[dict[str, Any]] = field(default_factory=list)
     initial_state: GameState | None = None
     final_state: GameState | None = None
-    parity_ok: bool = True
-    parity_error: str = ""
+    parity_ok: bool | None = None  # None: not compared with the TypeScript engine
 
 
 def parse_board_type(board_str: str) -> BoardType:
@@ -380,26 +388,7 @@ def extract_policy_from_gumbel(ai: Any, legal_moves: list[Move]) -> dict[str, fl
 
     Returns a dict mapping move keys to visit fractions.
     """
-    if not hasattr(ai, '_last_search_actions') or ai._last_search_actions is None:
-        return {}
-
-    total_visits = sum(a.visit_count for a in ai._last_search_actions)
-    if total_visits == 0:
-        return {}
-
-    policy = {}
-    for action in ai._last_search_actions:
-        if action.visit_count > 0:
-            # Build move key for this action
-            move = action.move
-            key = move.type.value
-            if move.from_pos:
-                key += f"_{move.from_pos.x},{move.from_pos.y}"
-            if move.to:
-                key += f"_{move.to.x},{move.to.y}"
-            policy[key] = action.visit_count / total_visits
-
-    return policy
+    return action_policy(getattr(ai, "_last_search_actions", None) or ())
 
 
 def generate_game(
@@ -503,19 +492,13 @@ def generate_game(
             if selected_move not in legal_moves:
                 logger.warning(f"AI selected invalid move at move {move_count}, falling back to random")
                 selected_move = legal_moves[random.randint(0, len(legal_moves) - 1)]
-
-            # Extract MCTS policy distribution for training
-            mcts_policy = extract_policy_from_gumbel(ai, legal_moves)
-
-            # Extract value estimate if available
-            value = None
-            if hasattr(ai, '_last_root_value'):
-                value = ai._last_root_value
-
-            # Extract rich search statistics (Q-values, uncertainty, etc.)
-            search_stats = None
-            if hasattr(ai, 'get_search_stats'):
-                search_stats = ai.get_search_stats()
+                mcts_policy = {}
+                value = None
+                search_stats = None
+            else:
+                mcts_policy = extract_policy_from_gumbel(ai, legal_moves)
+                value = getattr(ai, "_last_root_value", None)
+                search_stats = ai.get_search_stats() if hasattr(ai, "get_search_stats") else None
 
         # Serialize move with MCTS info
         phase = (
@@ -649,33 +632,6 @@ def generate_game(
         initial_state=initial_state,
         final_state=state,
     )
-
-
-def run_parity_validation(result: GameResult, config: GumbelSelfplayConfig) -> bool:
-    """Validate game against TypeScript engine for parity.
-
-    Returns True if parity check passes.
-    """
-    try:
-        from app.ai.gpu_canonical_export import validate_game_parity
-        errors = validate_game_parity(
-            game_id=result.game_id,
-            board_type=config.board_type,
-            num_players=config.num_players,
-            moves=[m for m in result.moves],
-        )
-        if errors:
-            result.parity_ok = False
-            result.parity_error = "; ".join(errors[:3])  # First 3 errors
-            return False
-        return True
-    except ImportError:
-        logger.warning("Parity validation not available")
-        return True
-    except Exception as e:
-        result.parity_ok = False
-        result.parity_error = str(e)
-        return False
 
 
 def save_game_to_jsonl(
@@ -852,17 +808,10 @@ def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
         db = GameReplayDB(config.db_path, enforce_canonical_history=False)
 
     results = []
-    parity_failures = 0
 
     for game_idx in range(config.num_games):
         try:
             result = generate_game(env, ai_players, config, game_idx)
-
-            # Optional parity validation
-            if config.validate_parity:
-                if not run_parity_validation(result, config):
-                    parity_failures += 1
-                    logger.warning(f"Game {game_idx} failed parity: {result.parity_error}")
 
             # Jan 14, 2026: Save games even if they hit max_moves without winner.
             # These games contain valid training data (MCTS policies, value estimates).
@@ -906,8 +855,6 @@ def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
         logger.info(f"  Avg moves: {avg_moves:.1f}")
         logger.info(f"  Avg duration: {avg_duration:.0f}ms")
         logger.info(f"  Win distribution: {win_dist}")
-        if config.validate_parity:
-            logger.info(f"  Parity failures: {parity_failures}")
         logger.info(f"  Output: {output_path}")
 
         # Emit selfplay completion event for pipeline coordination (December 2025)
@@ -935,7 +882,6 @@ def run_all_configs(config: GumbelSelfplayConfig) -> dict[str, list[GameResult]]
             think_time_ms=config.think_time_ms,
             temperature=config.temperature,
             output_dir=config.output_dir or "data/selfplay/gumbel_all",
-            validate_parity=config.validate_parity,
             seed=config.seed,
             verbose=config.verbose,
             nn_model_id=config.nn_model_id,
@@ -1017,7 +963,7 @@ def main():
     parser.add_argument(
         "--validate-parity",
         action="store_true",
-        help="Validate games against TypeScript engine",
+        help="Not available: stops with an error. Use --db and check_ts_python_replay_parity.py",
     )
     parser.add_argument(
         "--seed",
@@ -1066,6 +1012,8 @@ def main():
     )
 
     args = parser.parse_args()
+    if args.validate_parity:
+        parser.error(PARITY_CHECK_MISSING)
 
     # Feb 2026: Normalize "hex" alias to "hexagonal" for consistency
     if args.board == "hex":
@@ -1098,7 +1046,6 @@ def main():
         output_path=args.output,
         output_dir=args.output_dir,
         db_path=args.db,
-        validate_parity=args.validate_parity,
         seed=args.seed,
         verbose=args.verbose,
         nn_model_id=nn_model_path,

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from app.db import GameReplayDB
+from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
 from app.rules.history_validation import validate_canonical_history_for_game
 
@@ -93,7 +94,10 @@ def _validate_game_prefix(
             )
         return False, "noncanonical_history"
 
-    moves = db.get_moves(game_id, start=0, end=replay_moves)
+    try:
+        moves = db.get_moves(game_id, start=0, end=replay_moves)
+    except UnreadableMovesError as exc:
+        return False, f"unreadable_moves: {exc}"
     if not moves:
         return False, "no_moves"
 

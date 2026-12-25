@@ -32,48 +32,111 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
+import math
 import os
+import sqlite3
+import threading
 import time
-from pathlib import Path
 from collections import deque
-from dataclasses import dataclass, field
-from typing import Any
 from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# December 2025: Use consolidated daemon stats base class
-from app.coordination.daemon_stats import EvaluationDaemonStats
-
-# December 2025: Event types and contracts
+# December 2025: Event types, contracts, and daemon base classes
 from app.coordination.contracts import CoordinatorStatus, HealthCheckResult
-from app.coordination.event_router import DataEventType, safe_emit_event
-
-# December 30, 2025: Use centralized retry utilities
-from app.utils.retry import RetryConfig
-
-from app.coordination.handler_base import HandlerBase
+from app.coordination.daemon_stats import EvaluationDaemonStats
 from app.coordination.evaluation_executor import EvaluationExecutorMixin
-
-# January 3, 2026 (Sprint 13 Session 4): Persistent evaluation queue
 from app.coordination.evaluation_queue import (
     PersistentEvaluationQueue,
-    get_evaluation_queue,
     RequestStatus,
+    get_evaluation_queue,
 )
+from app.coordination.event_router import DataEventType, safe_emit_event
+from app.coordination.handler_base import HandlerBase
+from app.utils.retry import RetryConfig
 
 __all__ = [
     "EvaluationConfig",
     "EvaluationDaemon",
     "EvaluationStats",
     "get_evaluation_daemon",
+    "reset_evaluation_daemon",
     "start_evaluation_daemon",
 ]
 
-# Singleton instance
+# Singleton instance and lock
 _daemon: EvaluationDaemon | None = None
+_daemon_lock = threading.Lock()
+
+_KNOWN_BOARD_TYPES = ("hex8", "square8", "square19", "hexagonal")
+_DEFAULT_FALLBACK_TIMEOUT_SECONDS = 300.0
+
+
+def _parse_max_concurrent_evaluations() -> int:
+    """Safely parse RINGRIFT_MAX_CONCURRENT_EVALUATIONS with >= 1 bound."""
+    raw = os.environ.get("RINGRIFT_MAX_CONCURRENT_EVALUATIONS", "1")
+    try:
+        parsed = int(raw)
+    except (TypeError, ValueError):
+        logger.warning(
+            "[EvaluationDaemon] Invalid RINGRIFT_MAX_CONCURRENT_EVALUATIONS=%r; defaulting to 1",
+            raw,
+        )
+        return 1
+    if parsed < 1:
+        logger.warning(
+            "[EvaluationDaemon] Non-positive RINGRIFT_MAX_CONCURRENT_EVALUATIONS=%d; clamping to 1",
+            parsed,
+        )
+        return 1
+    return parsed
+
+
+def _coerce_finite_elo(value: Any, default: float = 0.0) -> float:
+    """Coerce an Elo value to a finite float, falling back on None/NaN/Inf."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        coerced = float(value)
+    except (TypeError, ValueError):
+        return default
+    return coerced if math.isfinite(coerced) else default
+
+
+def _compute_stuck_duration(started_at: Any, now: float | None = None) -> float:
+    """Safely compute non-negative stuck duration in seconds."""
+    if started_at is None or isinstance(started_at, bool):
+        return 0.0
+    try:
+        started_ts = float(started_at)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(started_ts):
+        return 0.0
+    current = time.time() if now is None else now
+    return max(0.0, current - started_ts)
+
+
+def _extract_config_from_model_stem(stem: str) -> tuple[str | None, int | None]:
+    """Extract (board_type, num_players) from a model filename stem."""
+    parts = stem.split("_")
+    board_type: str | None = None
+    num_players: int | None = None
+    for part in parts:
+        lower = part.lower()
+        if lower in _KNOWN_BOARD_TYPES:
+            board_type = lower
+        elif lower.endswith("p") and lower[:-1].isdigit():
+            parsed_players = int(lower[:-1])
+            if parsed_players > 0:
+                num_players = parsed_players
+    return board_type, num_players
 
 
 @dataclass
@@ -157,7 +220,7 @@ class EvaluationConfig:
     # workers → load 137 → kernel watchdog panic. 1 concurrent is safe.
     # GPU nodes can override via RINGRIFT_MAX_CONCURRENT_EVALUATIONS env var.
     max_concurrent_evaluations: int = field(
-        default_factory=lambda: int(os.environ.get("RINGRIFT_MAX_CONCURRENT_EVALUATIONS", "1"))
+        default_factory=_parse_max_concurrent_evaluations
     )
 
     # Timeouts
@@ -198,13 +261,24 @@ class EvaluationConfig:
         Returns:
             Timeout in seconds for this board/player combination.
         """
-        base_timeout = self.board_timeout_seconds.get(board_type, self.evaluation_timeout_seconds)
+        normalized_board = board_type.strip().lower() if isinstance(board_type, str) else ""
+        base_timeout = self.board_timeout_seconds.get(
+            board_type,
+            self.board_timeout_seconds.get(normalized_board, self.evaluation_timeout_seconds),
+        )
+        if (
+            isinstance(base_timeout, bool)
+            or not isinstance(base_timeout, (int, float))
+            or not math.isfinite(base_timeout)
+            or base_timeout <= 0.0
+        ):
+            base_timeout = _DEFAULT_FALLBACK_TIMEOUT_SECONDS
 
         # Scale timeout by player count: 4-player games need 2x time
         # 3-player games need 1.5x time
         player_multiplier = {2: 1.0, 3: 1.5, 4: 2.0}.get(num_players, 1.0)
 
-        return base_timeout * player_multiplier
+        return float(base_timeout) * player_multiplier
 
     def get_games_per_baseline(self, model_elo: float | None = None) -> int:
         """Get games per baseline based on model Elo.
@@ -219,7 +293,13 @@ class EvaluationConfig:
         Returns:
             Number of games per baseline opponent
         """
-        if model_elo is not None and model_elo < self.bootstrap_elo_threshold:
+        if (
+            model_elo is not None
+            and not isinstance(model_elo, bool)
+            and isinstance(model_elo, (int, float))
+            and math.isfinite(model_elo)
+            and model_elo < self.bootstrap_elo_threshold
+        ):
             return self.bootstrap_games_per_baseline
         return self.games_per_baseline
 
@@ -287,6 +367,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         self._recently_evaluated: dict[str, float] = {}
         # Track seen event content hashes to prevent duplicate triggers
         self._seen_event_hashes: set[str] = set()
+        self._seen_event_hash_order: deque[str] = deque()
         # Stats for deduplication
         self._dedup_stats = {
             "cooldown_skips": 0,
@@ -355,6 +436,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         # Feb 2026: Track work IDs already processed via polling to avoid duplicates
         # This bridges the cross-process gap between P2P orchestrator and master_loop
         self._polled_work_ids: set[str] = set()
+        self._polled_work_id_order: deque[str] = deque()
         self._poll_completions_stats = {
             "polls": 0,
             "completions_found": 0,
@@ -395,11 +477,13 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         # January 3, 2026 (Sprint 13 Session 4): Initialize persistent queue
         self._persistent_queue = get_evaluation_queue()
 
-        # Start the evaluation worker and store task for proper cleanup
-        self._worker_task = asyncio.create_task(self._evaluation_worker())
+        # Start the evaluation worker and store task for proper cleanup (idempotent)
+        if self._worker_task is None or self._worker_task.done():
+            self._worker_task = asyncio.create_task(self._evaluation_worker())
 
-        # January 3, 2026: Start stuck evaluation check task
-        self._stuck_check_task = asyncio.create_task(self._stuck_evaluation_check_loop())
+        # January 3, 2026: Start stuck evaluation check task (idempotent)
+        if self._stuck_check_task is None or self._stuck_check_task.done():
+            self._stuck_check_task = asyncio.create_task(self._stuck_evaluation_check_loop())
 
         # January 3, 2026: Run startup scan for unevaluated models
         # Sprint 17.4: Use safe task creation for error handling
@@ -422,18 +506,14 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         # Cancel worker task if running (December 2025)
         if self._worker_task and not self._worker_task.done():
             self._worker_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._worker_task
-            except asyncio.CancelledError:
-                pass  # Expected on cancellation
 
         # January 3, 2026: Cancel stuck check task
         if self._stuck_check_task and not self._stuck_check_task.done():
             self._stuck_check_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._stuck_check_task
-            except asyncio.CancelledError:
-                pass  # Expected on cancellation
 
         # Call parent stop for event cleanup
         await super().stop()
@@ -466,12 +546,15 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         (exception, cancellation), restart it so the daemon doesn't appear healthy
         while silently processing nothing.
         """
-        import time
-
         current_time = time.time()
 
-        # March 2026: Monitor worker task health — restart if it died silently
-        if hasattr(self, '_worker_task') and self._worker_task is not None and self._worker_task.done():
+        # March 2026: Monitor worker task health — restart if it died silently while running
+        if (
+            self._running
+            and hasattr(self, "_worker_task")
+            and self._worker_task is not None
+            and self._worker_task.done()
+        ):
             exc = self._worker_task.exception() if not self._worker_task.cancelled() else None
             if exc:
                 logger.error(f"[EvaluationDaemon] Worker task died with: {exc}")
@@ -539,7 +622,21 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         content = f"{model_path}:{board_type}:{num_players}"
         return hashlib.sha256(content.encode()).hexdigest()[:16]
 
-    def _is_duplicate_event(self, event_hash: str) -> bool:
+    def _record_seen_event_hash(self, event_hash: str) -> None:
+        """Record an event hash with deterministic FIFO eviction."""
+        if event_hash in self._seen_event_hashes:
+            return
+        self._seen_event_hashes.add(event_hash)
+        self._seen_event_hash_order.append(event_hash)
+        max_tracked = max(1, int(self.config.dedup_max_tracked_models))
+        while len(self._seen_event_hashes) > max_tracked:
+            if self._seen_event_hash_order:
+                oldest = self._seen_event_hash_order.popleft()
+                self._seen_event_hashes.discard(oldest)
+            else:
+                self._seen_event_hashes.pop()
+
+    def _is_duplicate_event(self, event_hash: str, *, record: bool = True) -> bool:
         """Check if this event has been seen recently.
 
         December 2025: Content-based deduplication.
@@ -547,11 +644,8 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         if event_hash in self._seen_event_hashes:
             return True
 
-        # Add to seen set with LRU eviction
-        self._seen_event_hashes.add(event_hash)
-        if len(self._seen_event_hashes) > self.config.dedup_max_tracked_models:
-            # Remove oldest (arbitrary in set, but prevents unbounded growth)
-            self._seen_event_hashes.pop()
+        if record:
+            self._record_seen_event_hash(event_hash)
 
         return False
 
@@ -562,17 +656,21 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         """
         now = time.time()
 
-        # Clean up old entries
+        # Clean up expired entries and future-skewed timestamps (backward NTP step)
         expired = [
-            path for path, ts in self._recently_evaluated.items()
-            if now - ts > self.config.dedup_cooldown_seconds
+            path
+            for path, ts in self._recently_evaluated.items()
+            if (now - ts) < 0.0 or (now - ts) > self.config.dedup_cooldown_seconds
         ]
         for path in expired:
             del self._recently_evaluated[path]
 
         # Check if model is in cooldown
         last_eval = self._recently_evaluated.get(model_path)
-        return last_eval is not None and now - last_eval < self.config.dedup_cooldown_seconds
+        return (
+            last_eval is not None
+            and 0.0 <= (now - last_eval) < self.config.dedup_cooldown_seconds
+        )
 
     async def _on_training_complete(self, event: Any) -> None:
         """Handle TRAINING_COMPLETED event.
@@ -591,7 +689,8 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                 return
 
             # Sprint 15: Detect backlog evaluation source
-            source = metadata.get("source", "training")
+            raw_source = metadata.get("source")
+            source = raw_source if isinstance(raw_source, str) and raw_source else "training"
             is_backlog = source.startswith("backlog_")
 
             # Set priority: 0-50 for fresh training, 100-200 for backlog
@@ -600,10 +699,10 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
             else:
                 priority = 25  # Higher priority for fresh training
 
-            # December 2025: Deduplication checks
+            # December 2025: Deduplication checks (do NOT record hash until accepted)
             # Check 1: Content hash deduplication (same event from multiple sources)
             event_hash = self._compute_event_hash(model_path, board_type, num_players)
-            if self._is_duplicate_event(event_hash):
+            if self._is_duplicate_event(event_hash, record=False):
                 self._dedup_stats["content_hash_skips"] += 1
                 logger.debug(
                     f"[EvaluationDaemon] Skipping duplicate event (content hash): {model_path}"
@@ -642,6 +741,9 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                     self._emit_backpressure(queue_depth, activate=True)
                 else:
                     self._backpressure_stats["hysteresis_skips"] += 1
+
+            # Record content hash only once the event passes all rejection checks
+            self._record_seen_event_hash(event_hash)
 
             # Queue the evaluation with source and priority
             # Feb 23, 2026: Include trained_by so _ensure_model_local knows
@@ -684,10 +786,20 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         """
         try:
             metadata = self._get_payload(event)
-            model_path = metadata.get("model_path")
-            board_type = metadata.get("board_type")
-            num_players = metadata.get("num_players")
-            source = metadata.get("source", "unknown")
+            model_path = metadata.get("model_path") or self._extract_model_path(metadata)
+            raw_board = metadata.get("board_type")
+            board_type = raw_board.strip().lower() if isinstance(raw_board, str) and raw_board.strip() else None
+            raw_players = metadata.get("num_players")
+            num_players: int | None = None
+            if raw_players is not None and not isinstance(raw_players, bool):
+                try:
+                    parsed_players = int(raw_players)
+                    if parsed_players > 0:
+                        num_players = parsed_players
+                except (TypeError, ValueError):
+                    num_players = None
+            raw_source = metadata.get("source")
+            source = raw_source if isinstance(raw_source, str) and raw_source else "unknown"
             priority = metadata.get("priority", 1)
 
             if not model_path:
@@ -696,16 +808,9 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
 
             if not board_type or not num_players:
                 # Try to extract from model path filename
-                from pathlib import Path
-                model_name = Path(model_path).stem
-                # Pattern: canonical_hex8_2p or similar
-                parts = model_name.split("_")
-                if len(parts) >= 2:
-                    for part in parts:
-                        if part.endswith("p") and part[:-1].isdigit():
-                            num_players = int(part[:-1])
-                        elif part in ("hex8", "square8", "square19", "hexagonal"):
-                            board_type = part
+                inferred_board, inferred_players = _extract_config_from_model_stem(Path(model_path).stem)
+                board_type = board_type or inferred_board
+                num_players = num_players or inferred_players
 
             if not board_type or not num_players:
                 logger.warning(
@@ -713,9 +818,9 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                 )
                 return
 
-            # Deduplication checks (same as _on_training_complete)
+            # Deduplication checks (do NOT record hash until accepted)
             event_hash = self._compute_event_hash(model_path, board_type, num_players)
-            if self._is_duplicate_event(event_hash):
+            if self._is_duplicate_event(event_hash, record=False):
                 self._dedup_stats["content_hash_skips"] += 1
                 logger.debug(f"[EvaluationDaemon] Skipping duplicate (content hash): {model_path}")
                 return
@@ -745,6 +850,9 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                     self._emit_backpressure(queue_depth, activate=True)
                 else:
                     self._backpressure_stats["hysteresis_skips"] += 1
+
+            # Record content hash only once the event passes all rejection checks
+            self._record_seen_event_hash(event_hash)
 
             # Queue the evaluation
             await self._evaluation_queue.put({
@@ -777,6 +885,8 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         from app.coordination.event_router import get_event_payload
 
         payload = get_event_payload(event)
+        if not isinstance(payload, dict):
+            return
         work_id = payload.get("work_id", "")
         work_type = payload.get("work_type", "")
 
@@ -785,8 +895,14 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
             return
 
         persistent_request_id, sibling_ids = self._dispatched_evaluations.pop(work_id)
-        result = payload.get("result", {})
-        estimated_elo = result.get("estimated_elo", result.get("best_elo", 0.0))
+        raw_result = payload.get("result")
+        result = raw_result if isinstance(raw_result, dict) else {}
+        raw_config = payload.get("config")
+        config_dict = raw_config if isinstance(raw_config, dict) else {}
+        raw_elo = result.get("estimated_elo")
+        if raw_elo is None:
+            raw_elo = result.get("best_elo")
+        estimated_elo = _coerce_finite_elo(raw_elo, default=0.0)
 
         logger.info(
             f"[EvaluationDaemon] Cluster evaluation completed: work_id={work_id}, "
@@ -804,7 +920,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         # Emit EVALUATION_COMPLETED so the promotion pipeline can proceed
         board_type = payload.get("board_type", "")
         num_players = payload.get("num_players", 2)
-        model_path = result.get("model_path", payload.get("config", {}).get("candidate_model", ""))
+        model_path = result.get("model_path") or config_dict.get("candidate_model", "")
         if board_type and num_players and model_path:
             await self._emit_evaluation_completed(
                 model_path=model_path,
@@ -901,12 +1017,16 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                         return
                     data = await resp.json()
 
+            if not isinstance(data, dict):
+                return
             history = data.get("history", [])
-            if not history:
+            if not isinstance(history, list) or not history:
                 return
 
             completions_processed = 0
             for item in history:
+                if not isinstance(item, dict):
+                    continue
                 work_id = item.get("work_id", "")
                 work_type = item.get("work_type", "")
 
@@ -921,12 +1041,17 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                 if work_id in self._polled_work_ids:
                     continue
 
-                config = item.get("config", {})
-                result = item.get("result", {})
+                raw_config = item.get("config")
+                config = raw_config if isinstance(raw_config, dict) else {}
+                raw_result = item.get("result")
+                result = raw_result if isinstance(raw_result, dict) else {}
                 board_type = config.get("board_type", "")
                 num_players = config.get("num_players", 0)
                 model_path = config.get("candidate_model", "")
-                estimated_elo = result.get("estimated_elo", result.get("best_elo", 0.0))
+                raw_elo = result.get("estimated_elo")
+                if raw_elo is None:
+                    raw_elo = result.get("best_elo")
+                estimated_elo = _coerce_finite_elo(raw_elo, default=0.0)
 
                 # Feb 28, 2026: Compute proper Elo from opponent_results if the
                 # default 1500.0/0.0 was returned. The gauntlet executor sends
@@ -939,12 +1064,14 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                         result=result,
                     )
                     if computed_elo is not None:
-                        estimated_elo = computed_elo
+                        estimated_elo = _coerce_finite_elo(computed_elo, default=estimated_elo)
                         result["estimated_elo"] = estimated_elo
                         result["best_elo"] = estimated_elo
 
-                # Mark as seen regardless of whether we can match it
-                self._polled_work_ids.add(work_id)
+                # Mark as seen regardless of whether we can match it (preserve FIFO order)
+                if work_id not in self._polled_work_ids:
+                    self._polled_work_ids.add(work_id)
+                    self._polled_work_id_order.append(work_id)
 
                 # Strategy 1: Match against in-memory dispatched evaluations
                 if work_id in self._dispatched_evaluations:
@@ -988,12 +1115,14 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                     f"completed evaluations from P2P work queue"
                 )
 
-            # Prevent unbounded growth of polled_work_ids
+            # Prevent unbounded growth of polled_work_ids (FIFO eviction keeps newest 200)
             if len(self._polled_work_ids) > 500:
-                # Keep only most recent 200
-                excess = len(self._polled_work_ids) - 200
-                for _ in range(excess):
-                    self._polled_work_ids.pop()
+                while len(self._polled_work_ids) > 200:
+                    if self._polled_work_id_order:
+                        oldest_wid = self._polled_work_id_order.popleft()
+                        self._polled_work_ids.discard(oldest_wid)
+                    else:
+                        self._polled_work_ids.pop()
 
         except (OSError, aiohttp.ClientError, asyncio.TimeoutError):
             # P2P not reachable - normal during startup or network issues
@@ -1068,19 +1197,20 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
 
     def _query_running_evaluations(self, config_key: str) -> list:
         """Query RUNNING evaluations from persistent queue (blocking, run in thread)."""
+        if not self._persistent_queue:
+            return []
 
-        with self._persistent_queue._lock:
-            with self._persistent_queue._get_connection() as conn:
-                conn.row_factory = __import__("sqlite3").Row
-                return conn.execute(
-                    """
-                    SELECT * FROM evaluation_requests
-                    WHERE status = ? AND config_key = ?
-                    ORDER BY started_at DESC
-                    LIMIT 5
-                    """,
-                    (RequestStatus.RUNNING, config_key),
-                ).fetchall()
+        with self._persistent_queue._lock, self._persistent_queue._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            return conn.execute(
+                """
+                SELECT * FROM evaluation_requests
+                WHERE status = ? AND config_key = ?
+                ORDER BY started_at DESC
+                LIMIT 5
+                """,
+                (RequestStatus.RUNNING, config_key),
+            ).fetchall()
 
 
 
@@ -1140,7 +1270,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
 
         return stats
 
-    def health_check(self) -> "HealthCheckResult":
+    def health_check(self) -> HealthCheckResult:
         """Check daemon health (December 2025: CoordinatorProtocol compliance).
 
         December 27, 2025: Extends HandlerBase health_check with
@@ -1208,10 +1338,10 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
             # evaluations for days on MPS hardware.
             for pattern in ["candidate_*.pth"]:
                 for model_path in models_dir.glob(pattern):
-                    # Resolve symlinks to get actual model path
-                    actual_path = model_path.resolve() if model_path.is_symlink() else model_path
+                    # Resolve both symlinks and relative paths consistently for dedup
+                    actual_path = model_path.resolve()
 
-                    # Skip duplicates (ringrift_best_* symlinks to canonical_*)
+                    # Skip duplicate targets (e.g., symlinks to the same checkpoint)
                     if str(actual_path) in seen_actual_paths:
                         logger.debug(
                             f"[EvaluationDaemon] Skipping duplicate (via symlink): {model_path.name}"
@@ -1222,38 +1352,17 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                     scanned += 1
 
                     # Extract board_type and num_players from filename
-                    # Format: {prefix}_{board_type}_{n}p.pth (canonical, candidate, or ringrift_best)
-                    stem = model_path.stem  # e.g., "candidate_hex8_2p" or "canonical_hex8_2p"
-                    parts = stem.split("_")
-
-                    # Determine the prefix length: "canonical" = 1 part, "ringrift_best" = 2 parts
-                    if stem.startswith("ringrift_best_"):
-                        prefix_parts = 2  # "ringrift_best" is 2 parts
-                    else:
-                        prefix_parts = 1  # "canonical" is 1 part
-
-                    if len(parts) < prefix_parts + 2:
+                    board_type, num_players = _extract_config_from_model_stem(model_path.stem)
+                    if not board_type or not num_players:
                         logger.debug(f"[EvaluationDaemon] Skipping unrecognized filename: {model_path}")
-                        continue
-
-                    board_type = parts[prefix_parts]
-                    players_part = parts[prefix_parts + 1]
-
-                    # Handle architectures like canonical_hex8_2p_v5heavy.pth
-                    if not players_part.endswith("p"):
-                        continue
-
-                    try:
-                        num_players = int(players_part[:-1])
-                    except ValueError:
                         continue
 
                     # January 2026: Iterate over compatible harnesses instead of just
                     # checking if model has ANY Elo rating. This enables per-harness
                     # Elo tracking for multi-harness evaluation.
                     try:
-                        from app.ai.harness.harness_registry import get_harnesses_for_model_and_players
                         from app.ai.harness.base_harness import ModelType
+                        from app.ai.harness.harness_registry import get_harnesses_for_model_and_players
 
                         # Assume NN model type for canonical/ringrift_best models
                         compatible_harnesses = get_harnesses_for_model_and_players(
@@ -1339,7 +1448,6 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         """
         try:
             from app.training.elo_service import get_elo_service
-            from pathlib import Path
 
             elo_service = get_elo_service()
             model_name = Path(model_path).stem
@@ -1357,7 +1465,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                     rating = elo_service.get_rating(model_name, bt, np_int)
                     if rating is not None:
                         return True
-                except Exception as exc:
+                except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
                     logger.debug(
                         "[EvaluationDaemon] Skipping Elo lookup for model=%s config=%s_%sp: %s",
                         model_name,
@@ -1370,7 +1478,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         except ImportError:
             logger.debug("[EvaluationDaemon] EloService not available for Elo check")
             return False
-        except Exception as e:
+        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as e:
             logger.debug(f"[EvaluationDaemon] Elo check failed: {e}")
             return False
 
@@ -1391,7 +1499,6 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
         try:
             from app.training.composite_participant import make_composite_participant_id
             from app.training.elo_service import get_elo_service
-            from pathlib import Path
 
             model_name = Path(model_path).stem
             composite_id = make_composite_participant_id(
@@ -1412,7 +1519,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                     rating = elo_service.get_rating(composite_id, bt, np_int)
                     if rating is not None:
                         return False  # Has rating = doesn't need eval
-                except Exception as exc:
+                except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
                     logger.debug(
                         "[EvaluationDaemon] Skipping harness Elo lookup for model=%s harness=%s config=%s_%sp: %s",
                         model_name,
@@ -1428,7 +1535,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                 f"[EvaluationDaemon] Dependencies not available for harness check: {harness_type}"
             )
             return False  # Fail closed: don't assume needs-eval when check failed
-        except Exception as e:
+        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as e:
             logger.error(f"[EvaluationDaemon] Harness Elo check failed: {e}")
             return False  # Fail closed: check failure must not default to allow/needs-eval
 
@@ -1457,6 +1564,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
 
                 # Process each stuck evaluation
                 for request in stuck:
+                    stuck_duration = _compute_stuck_duration(request.started_at)
                     if request.attempts < request.max_attempts:
                         # Reset to pending for retry
                         self._persistent_queue.reset_stuck(request.request_id)
@@ -1469,7 +1577,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                                 "model_path": request.model_path,
                                 "config_key": request.config_key,
                                 "attempts": request.attempts,
-                                "stuck_duration_seconds": time.time() - request.started_at,
+                                "stuck_duration_seconds": stuck_duration,
                             },
                         )
 
@@ -1492,7 +1600,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
                                 "model_path": request.model_path,
                                 "config_key": request.config_key,
                                 "attempts": request.attempts,
-                                "stuck_duration_seconds": time.time() - request.started_at,
+                                "stuck_duration_seconds": stuck_duration,
                             },
                         )
 
@@ -1502,7 +1610,7 @@ class EvaluationDaemon(HandlerBase, EvaluationExecutorMixin):
 
             except asyncio.CancelledError:
                 break
-            except Exception as e:
+            except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as e:
                 logger.error(f"[EvaluationDaemon] Stuck check error: {e}")
                 await asyncio.sleep(60)  # Back off on error
 
@@ -1553,9 +1661,17 @@ def get_evaluation_daemon(config: EvaluationConfig | None = None) -> EvaluationD
         EvaluationDaemon: The singleton daemon instance.
     """
     global _daemon
-    if _daemon is None:
-        _daemon = EvaluationDaemon(config)
-    return _daemon
+    with _daemon_lock:
+        if _daemon is None:
+            _daemon = EvaluationDaemon(config)
+        return _daemon
+
+
+def reset_evaluation_daemon() -> None:
+    """Reset the singleton evaluation daemon instance (for tests/shutdown)."""
+    global _daemon
+    with _daemon_lock:
+        _daemon = None
 
 
 async def start_evaluation_daemon(config: EvaluationConfig | None = None) -> EvaluationDaemon:

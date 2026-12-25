@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -81,7 +82,11 @@ class LRFinder:
         self.model = model
         self.optimizer = optimizer
         self.criterion = criterion
-        self.device = device or next(model.parameters()).device
+        if device is not None:
+            self.device = device
+        else:
+            first_param = next(model.parameters(), None)
+            self.device = first_param.device if first_param is not None else torch.device("cpu")
 
         # Save initial state for restoration
         self._initial_model_state = copy.deepcopy(model.state_dict())
@@ -112,71 +117,106 @@ class LRFinder:
         Returns:
             LRFinderResult with LRs, losses, and suggestions
         """
-        # Set up
-        num_iter = num_iter or len(train_loader)
+        # Validate inputs before mutating model/optimizer state
+        if not math.isfinite(min_lr) or min_lr <= 0:
+            raise ValueError(f"min_lr must be finite and > 0, got {min_lr}")
+        if not math.isfinite(max_lr) or max_lr <= min_lr:
+            raise ValueError(f"max_lr must be finite and > min_lr ({min_lr}), got {max_lr}")
+        if step_mode not in ("exp", "linear"):
+            raise ValueError(f"step_mode must be 'exp' or 'linear', got {step_mode!r}")
+        if not math.isfinite(smooth_factor) or not (0.0 < smooth_factor <= 1.0):
+            raise ValueError(f"smooth_factor must be in (0, 1], got {smooth_factor}")
+        if not math.isfinite(diverge_threshold) or diverge_threshold <= 1.0:
+            raise ValueError(f"diverge_threshold must be > 1.0, got {diverge_threshold}")
+
+        if num_iter is None:
+            try:
+                num_iter = len(train_loader)
+            except TypeError as exc:
+                raise ValueError("num_iter must be specified when train_loader has no __len__") from exc
+        if num_iter <= 0:
+            raise ValueError(f"num_iter must be > 0 (and train_loader non-empty), got {num_iter}")
+
+        was_training = self.model.training
         self.model.train()
 
         # Initialize tracking
-        lrs = []
-        losses = []
+        lrs: list[float] = []
+        losses: list[float] = []
         best_loss = float('inf')
         smoothed_loss = 0.0
 
         # Calculate LR multiplier
         if step_mode == "exp":
-            lr_mult = (max_lr / min_lr) ** (1 / num_iter)
+            lr_mult = (max_lr / min_lr) ** (1.0 / num_iter)
         else:
             lr_step = (max_lr - min_lr) / num_iter
 
-        # Set initial LR
-        current_lr = min_lr
-        for param_group in self.optimizer.param_groups:
-            param_group['lr'] = current_lr
-
-        # Iterate through data
-        data_iter = iter(train_loader)
-        for i in range(num_iter):
-            # Get batch
-            try:
-                batch = next(data_iter)
-            except StopIteration:
-                data_iter = iter(train_loader)
-                batch = next(data_iter)
-
-            # Forward pass
-            loss = self._train_step(batch)
-
-            # Smooth loss
-            if i == 0:
-                smoothed_loss = loss
-            else:
-                smoothed_loss = smooth_factor * loss + (1 - smooth_factor) * smoothed_loss
-
-            # Record
-            lrs.append(current_lr)
-            losses.append(smoothed_loss)
-
-            # Track best
-            if smoothed_loss < best_loss:
-                best_loss = smoothed_loss
-
-            # Check for divergence
-            if smoothed_loss > diverge_threshold * best_loss:
-                logger.info(f"LR finder stopped early at iter {i} (loss diverged)")
-                break
-
-            # Update LR
-            if step_mode == "exp":
-                current_lr *= lr_mult
-            else:
-                current_lr += lr_step
-
+        try:
+            # Set initial LR
+            current_lr = float(min_lr)
             for param_group in self.optimizer.param_groups:
                 param_group['lr'] = current_lr
 
-        # Restore initial state
-        self.model.load_state_dict(self._initial_model_state)
-        self.optimizer.load_state_dict(self._initial_optimizer_state)
+            # Iterate through data
+            data_iter = iter(train_loader)
+            for i in range(num_iter):
+                # Get batch
+                try:
+                    batch = next(data_iter)
+                except StopIteration:
+                    data_iter = iter(train_loader)
+                    try:
+                        batch = next(data_iter)
+                    except StopIteration as exc:
+                        raise ValueError("train_loader is empty") from exc
+
+                # Forward pass
+                loss = float(self._train_step(batch))
+                if not math.isfinite(loss):
+                    logger.info(f"LR finder stopped early at iter {i} (non-finite loss: {loss})")
+                    break
+
+                # Smooth loss
+                if i == 0:
+                    smoothed_loss = loss
+                else:
+                    smoothed_loss = smooth_factor * loss + (1.0 - smooth_factor) * smoothed_loss
+
+                if not math.isfinite(smoothed_loss):
+                    logger.info(f"LR finder stopped early at iter {i} (non-finite smoothed loss)")
+                    break
+
+                # Record
+                lrs.append(current_lr)
+                losses.append(smoothed_loss)
+
+                # Track best
+                if smoothed_loss < best_loss:
+                    best_loss = smoothed_loss
+
+                # Check for divergence (handles both positive and negative losses)
+                if best_loss > 0:
+                    diverge_limit = diverge_threshold * best_loss
+                else:
+                    diverge_limit = best_loss + (diverge_threshold - 1.0) * max(abs(best_loss), 1.0)
+                if smoothed_loss > diverge_limit:
+                    logger.info(f"LR finder stopped early at iter {i} (loss diverged)")
+                    break
+
+                # Update LR
+                if step_mode == "exp":
+                    current_lr *= lr_mult
+                else:
+                    current_lr += lr_step
+
+                for param_group in self.optimizer.param_groups:
+                    param_group['lr'] = current_lr
+        finally:
+            # Always restore initial model, optimizer, and training mode
+            self.model.load_state_dict(self._initial_model_state)
+            self.optimizer.load_state_dict(self._initial_optimizer_state)
+            self.model.train(was_training)
 
         # Analyze results
         result = self._analyze_results(lrs, losses, min_lr, max_lr)
@@ -233,37 +273,59 @@ class LRFinder:
         max_lr: float,
     ) -> LRFinderResult:
         """Analyze LR finder results to suggest optimal LR."""
-        if not lrs or not losses:
+        valid_pairs = [
+            (float(lr), float(loss))
+            for lr, loss in zip(lrs, losses, strict=False)
+            if math.isfinite(lr) and lr > 0 and math.isfinite(loss)
+        ]
+        if not valid_pairs:
+            fallback_lr = max(float(min_lr), min(1e-3, float(max_lr)))
             return LRFinderResult(
-                lrs=[], losses=[], suggested_lr=1e-3,
+                lrs=[], losses=[], suggested_lr=fallback_lr,
                 min_lr=min_lr, max_lr=max_lr,
-                best_lr=1e-3, steepest_lr=1e-3,
+                best_lr=fallback_lr, steepest_lr=fallback_lr,
             )
 
-        # Find LR at minimum loss
-        min_loss_idx = np.argmin(losses)
-        best_lr = lrs[min_loss_idx]
+        valid_lrs = [p[0] for p in valid_pairs]
+        valid_losses = [p[1] for p in valid_pairs]
 
-        # Find steepest gradient (maximum loss decrease rate)
-        # Use gradient of smoothed loss
-        if len(losses) > 5:
-            log_lrs = np.log10(lrs)
-            gradients = np.gradient(losses, log_lrs)
+        # Find LR at minimum finite loss
+        min_loss_idx = int(np.argmin(valid_losses))
+        best_lr = float(valid_lrs[min_loss_idx])
 
-            # Find minimum gradient (steepest descent)
+        # Find steepest gradient (maximum loss decrease rate) over unique strictly-increasing LRs
+        unique_lr_losses: dict[float, list[float]] = {}
+        for lr, loss in valid_pairs:
+            unique_lr_losses.setdefault(lr, []).append(loss)
+        sorted_unique_lrs = sorted(unique_lr_losses.keys())
+        sorted_unique_losses = [
+            float(np.mean(unique_lr_losses[lr])) for lr in sorted_unique_lrs
+        ]
+
+        if len(sorted_unique_losses) > 5:
+            log_lrs = np.log10(sorted_unique_lrs)
+            gradients = np.gradient(sorted_unique_losses, log_lrs)
+
+            # Find minimum finite gradient (steepest descent)
             # Only consider first 80% to avoid divergence region
-            cutoff = int(len(gradients) * 0.8)
-            steepest_idx = np.argmin(gradients[:cutoff])
-            steepest_lr = lrs[steepest_idx]
+            cutoff = max(1, int(len(gradients) * 0.8))
+            candidate_grads = gradients[:cutoff]
+            finite_mask = np.isfinite(candidate_grads)
+            if np.any(finite_mask):
+                masked_grads = np.where(finite_mask, candidate_grads, np.inf)
+                steepest_idx = int(np.argmin(masked_grads))
+                steepest_lr = float(sorted_unique_lrs[steepest_idx])
+            else:
+                steepest_lr = best_lr
         else:
             steepest_lr = best_lr
 
         # Suggested LR: one order of magnitude below steepest point
         # This is a safe default that usually works well
-        suggested_lr = steepest_lr / 10
+        suggested_lr = steepest_lr / 10.0
 
         # Clamp to valid range
-        suggested_lr = max(min_lr, min(suggested_lr, best_lr))
+        suggested_lr = float(max(min_lr, min(suggested_lr, best_lr)))
 
         logger.info(
             f"LR Finder: best_lr={best_lr:.2e}, steepest_lr={steepest_lr:.2e}, "
@@ -271,8 +333,8 @@ class LRFinder:
         )
 
         return LRFinderResult(
-            lrs=lrs,
-            losses=losses,
+            lrs=valid_lrs,
+            losses=valid_losses,
             suggested_lr=suggested_lr,
             min_lr=min_lr,
             max_lr=max_lr,
@@ -285,28 +347,28 @@ class LRFinder:
         try:
             import matplotlib.pyplot as plt
 
-            _fig, ax = plt.subplots(figsize=(10, 6))
+            fig, ax = plt.subplots(figsize=(10, 6))
+            try:
+                ax.plot(result.lrs, result.losses, 'b-', linewidth=2)
+                ax.set_xscale('log')
+                ax.set_xlabel('Learning Rate')
+                ax.set_ylabel('Loss')
+                ax.set_title('Learning Rate Finder')
 
-            ax.plot(result.lrs, result.losses, 'b-', linewidth=2)
-            ax.set_xscale('log')
-            ax.set_xlabel('Learning Rate')
-            ax.set_ylabel('Loss')
-            ax.set_title('Learning Rate Finder')
+                # Mark suggested LR
+                ax.axvline(x=result.suggested_lr, color='r', linestyle='--',
+                          label=f'Suggested LR: {result.suggested_lr:.2e}')
+                ax.axvline(x=result.best_lr, color='g', linestyle=':',
+                          label=f'Best LR: {result.best_lr:.2e}')
 
-            # Mark suggested LR
-            ax.axvline(x=result.suggested_lr, color='r', linestyle='--',
-                      label=f'Suggested LR: {result.suggested_lr:.2e}')
-            ax.axvline(x=result.best_lr, color='g', linestyle=':',
-                      label=f'Best LR: {result.best_lr:.2e}')
+                ax.legend()
+                ax.grid(True, alpha=0.3)
 
-            ax.legend()
-            ax.grid(True, alpha=0.3)
-
-            if save_path:
-                plt.savefig(save_path, dpi=150, bbox_inches='tight')
-                logger.info(f"Saved LR finder plot to {save_path}")
-
-            plt.close()
+                if save_path:
+                    fig.savefig(save_path, dpi=150, bbox_inches='tight')
+                    logger.info(f"Saved LR finder plot to {save_path}")
+            finally:
+                plt.close(fig)
 
         except ImportError:
             logger.warning("matplotlib not available for plotting")

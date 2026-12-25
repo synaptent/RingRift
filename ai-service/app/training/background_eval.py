@@ -9,6 +9,7 @@ See: app.config.thresholds for canonical threshold constants.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -234,12 +235,14 @@ class BackgroundEvaluator:
 
     def get_health_status(self) -> dict[str, Any]:
         """Get current health status of the evaluator for monitoring."""
+        hour_ago = time.time() - 3600
+        recent_failures = sum(1 for t in self._failure_timestamps if t > hour_ago)
         return {
             "circuit_breaker_tripped": self._circuit_breaker_tripped,
             "consecutive_failures": self._consecutive_failures,
             "total_failures": self._total_failures,
             "total_successes": self._total_successes,
-            "failures_last_hour": len(self._failure_timestamps),
+            "failures_last_hour": recent_failures,
             "success_rate": (
                 self._total_successes / (self._total_successes + self._total_failures)
                 if (self._total_successes + self._total_failures) > 0
@@ -493,7 +496,7 @@ class BackgroundEvaluator:
         if not opponents:
             opponents = [BaselineOpponent.RANDOM, BaselineOpponent.HEURISTIC]
 
-        games_per = self.config.games_per_eval // len(opponents)
+        games_per = max(1, self.config.games_per_eval // len(opponents))
 
         # Prefer in-memory loading (zero disk I/O) when model_info supports it
         model_path = None
@@ -542,15 +545,21 @@ class BackgroundEvaluator:
         try:
             logger.info(f"[BackgroundEval] Playing {games_per} games per opponent (real mode)")
 
-            # Run with timeout protection
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            # Run with non-blocking timeout shutdown so hung evaluations never stall exit
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            timed_out = False
+            try:
                 future = executor.submit(_run_gauntlet)
                 try:
                     gauntlet_result = future.result(timeout=self.config.eval_timeout_seconds)
-                except concurrent.futures.TimeoutError:
+                except concurrent.futures.TimeoutError as exc:
+                    timed_out = True
+                    future.cancel()
                     raise TimeoutError(
                         f"Evaluation timed out after {self.config.eval_timeout_seconds}s"
-                    )
+                    ) from exc
+            finally:
+                executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
             # Convert to EvalResult format
             baseline_results = {
@@ -558,17 +567,20 @@ class BackgroundEvaluator:
                 for name, stats in gauntlet_result.opponent_results.items()
             }
 
-            return EvalResult(
+            result = EvalResult(
                 step=step,
                 timestamp=time.time(),
                 elo_estimate=gauntlet_result.estimated_elo,
-                elo_std=100.0 / np.sqrt(gauntlet_result.total_games + 1),
+                elo_std=100.0 / np.sqrt(max(gauntlet_result.total_games, 0) + 1),
                 games_played=gauntlet_result.total_games,
                 win_rate=gauntlet_result.win_rate,
                 baseline_results=baseline_results,
                 passes_baseline_gating=gauntlet_result.passes_baseline_gating,
                 failed_baselines=gauntlet_result.failed_baselines,
             )
+            with self._lock:
+                self.last_eval_step = step
+            return result
 
         except Exception as e:
             logger.error(f"[BackgroundEval] Real evaluation failed: {e}, using placeholder")
@@ -620,19 +632,24 @@ class BackgroundEvaluator:
         total_wins = 0
         total_games = 0
 
-        for baseline in self.config.baselines:
-            # Random binomial (55% expected win rate)
-            wins = np.random.binomial(self.config.games_per_eval // len(self.config.baselines), 0.55)
-            games = self.config.games_per_eval // len(self.config.baselines)
-            baseline_results[baseline] = wins / games if games > 0 else 0.5
-            total_wins += wins
-            total_games += games
+        if self.config.baselines and self.config.games_per_eval > 0:
+            games_per_baseline = max(1, self.config.games_per_eval // len(self.config.baselines))
+            for baseline in self.config.baselines:
+                # Random binomial (55% expected win rate)
+                wins = int(np.random.binomial(games_per_baseline, 0.55))
+                baseline_results[baseline] = wins / games_per_baseline
+                total_wins += wins
+                total_games += games_per_baseline
+        elif self.config.baselines:
+            for baseline in self.config.baselines:
+                baseline_results[baseline] = 0.5
 
         win_rate = total_wins / total_games if total_games > 0 else 0.5
 
-        # Estimate Elo from win rate
-        elo_estimate = self.current_elo + 400 * np.log10(win_rate / (1 - win_rate + 1e-8))
-        elo_std = 100.0 / np.sqrt(max(total_games, 1))  # Approximate
+        # Estimate Elo from win rate (clamped away from 0/1 to avoid log10(0) == -inf)
+        safe_wr = max(1e-4, min(1.0 - 1e-4, float(win_rate)))
+        elo_estimate = float(self.current_elo + 400.0 * np.log10(safe_wr / (1.0 - safe_wr)))
+        elo_std = float(100.0 / np.sqrt(max(total_games, 1)))  # Approximate
 
         # Check baseline gating
         passes_gating = True
@@ -668,8 +685,14 @@ class BackgroundEvaluator:
         """Process evaluation result."""
         with self._lock:
             self.eval_results.append(result)
-            self.elo_history.append((result.step, result.elo_estimate))
+            if not isinstance(result.elo_estimate, (int, float)) or not math.isfinite(result.elo_estimate):
+                logger.warning(
+                    f"[BackgroundEval] Ignoring non-finite Elo estimate at step {result.step}: "
+                    f"{result.elo_estimate}"
+                )
+                return
 
+            self.elo_history.append((result.step, result.elo_estimate))
             self.current_elo = result.elo_estimate
 
             # Check for improvement

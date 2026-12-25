@@ -1,26 +1,91 @@
-import React, { useEffect, useRef, useState } from 'react';
-import type { GameReview } from '../services/gameReview';
-import type { Move, BoardType } from '../../shared/types/game';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { GameReview, GameReviewLoader } from '../services/gameReview';
+import type { BoardDecisionHighlightsViewModel } from '../adapters/gameViewModels';
+import {
+  positionToString,
+  type BoardType,
+  type Move,
+  type Position,
+} from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
-import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
+import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
+import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
+import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
 import { BoardView } from './BoardView';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 
-function describeMove(move: Move, boardType: BoardType) {
-  const name = formatMoveTypeLabel(move.type);
-  const prefix = 'Player ' + move.player + ' · ';
-  if (move.type.startsWith('no_')) return prefix + 'No ' + move.type.split('_')[1] + ' action';
-  if (move.type.startsWith('skip_') || move.type === 'swap_sides') return prefix + name;
-  const notation = { boardType, squareRankFromBottom: true };
-  const path = [move.from, move.captureTarget, move.to]
-    .filter((p) => !!p)
-    .map((p) => formatPosition(p, notation))
-    .join(' → ');
-  const count =
-    move.type === 'place_ring' && (move.placementCount ?? 1) > 1 ? ' × ' + move.placementCount : '';
-  return prefix + name + count + ' · ' + path;
+// Allow time for large recordings. A stalled read must still leave a way to retry.
+const REVIEW_TIMEOUT_MS = 30_000;
+
+/** One recorded step as a sentence, such as "Ada moved a stack from c4 to e4." */
+function describeStep(move: Move, boardType: BoardType, nameOf: (player: number) => string) {
+  const at = (position: Position) =>
+    formatPosition(position, { boardType, squareRankFromBottom: true });
+  const to = move.to ? at(move.to) : '';
+  const path = move.from && to ? ` from ${at(move.from)} to ${to}` : '';
+  const rings = move.placementCount ?? 1;
+
+  const did = (): string => {
+    switch (move.type) {
+      case 'place_ring':
+        return `placed ${rings === 1 ? 'a ring' : `${rings} rings`} on ${to}`;
+      case 'move_stack':
+        return `moved a stack${path}`;
+      case 'overtaking_capture':
+      case 'continue_capture_segment':
+        return move.captureTarget
+          ? `jumped the stack on ${at(move.captureTarget)}${path && `, going${path}`}`
+          : `jumped a stack${path}`;
+      case 'recovery_slide':
+        return `slid a marker${path}`;
+      case 'process_line':
+        return 'made a line';
+      case 'choose_line_option':
+        return 'chose what to do with a line';
+      case 'choose_territory_option':
+        return 'claimed an area';
+      case 'eliminate_rings_from_stack':
+        return `gave up rings${to && ` from the stack on ${to}`}`;
+      case 'forced_elimination':
+        return `was stuck and lost rings${to && ` from the stack on ${to}`}`;
+      case 'swap_sides':
+        return 'swapped colours';
+      case 'skip_placement':
+        return 'chose not to place a ring';
+      case 'skip_capture':
+        return 'chose not to jump';
+      case 'skip_territory_processing':
+        return 'chose not to claim an area';
+      case 'skip_recovery':
+        return 'chose not to slide a marker';
+      case 'no_placement_action':
+        return 'could not place a ring';
+      case 'no_movement_action':
+        return 'could not move';
+      case 'no_line_action':
+        return 'had no line to settle';
+      case 'no_territory_action':
+        return 'had no area to claim';
+      case 'resign':
+        return 'left the game';
+      case 'timeout':
+        return 'ran out of time';
+      default:
+        return `played: ${formatMoveTypeLabel(move.type)}`;
+    }
+  };
+  return `${nameOf(move.player)} ${did()}.`;
+}
+
+/** Mark where the step happened, so it can be found on a full board. */
+function markStep(move: Move | undefined): BoardDecisionHighlightsViewModel | undefined {
+  if (!move || positionlessMoveLabel(move.type)) return undefined;
+  const marks: BoardDecisionHighlightsViewModel['highlights'] = [];
+  if (move.from) marks.push({ positionKey: positionToString(move.from), intensity: 'secondary' });
+  if (move.to) marks.push({ positionKey: positionToString(move.to), intensity: 'primary' });
+  return marks.length ? { choiceKind: 'capture_direction', highlights: marks } : undefined;
 }
 
 export function GameReviewDialog({
@@ -28,27 +93,39 @@ export function GameReviewDialog({
   onBack,
   backLabel = 'Back to result',
   offline = false,
+  nameOf,
 }: {
-  load: () => Promise<GameReview>;
+  load: GameReviewLoader;
   onBack: () => void;
   backLabel?: string;
   offline?: boolean;
+  /** Look up a person by their seat at the end of the game. */
+  nameOf?: (player: number) => string;
 }) {
   const [review, setReview] = useState<GameReview | null>(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [step, setStep] = useState(0);
+  const [showExport, setShowExport] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState('');
   const header = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     let current = true;
+    const controller = new AbortController();
     setError('');
     setReview(null);
     setStep(0);
-    void load().then(
-      (value) => {
+    const timer = window.setTimeout(() => {
+      current = false;
+      controller.abort();
+      setError('Opening the game took too long. Try again.');
+    }, REVIEW_TIMEOUT_MS);
+
+    async function checkRecording() {
+      try {
+        const value = await load(controller.signal);
         if (current) setReview(value);
-      },
-      (reason) => {
+      } catch (reason) {
         if (!current) return;
         const message = reason instanceof Error ? reason.message : '';
         setError(
@@ -57,40 +134,134 @@ export function GameReviewDialog({
           )
             ? message
             : offline
-              ? 'Could not read this browser save. The original is unchanged.'
-              : 'Could not load this game. Check your connection and try again.'
+              ? 'This saved game cannot be opened. The save itself has not changed.'
+              : 'The game did not load. Check your connection and try again.'
         );
+      } finally {
+        window.clearTimeout(timer);
       }
-    );
+    }
+
+    void checkRecording();
     return () => {
       current = false;
+      controller.abort();
+      window.clearTimeout(timer);
     };
   }, [load, attempt, offline]);
   const board = review?.boardAt(step);
   const last = review?.moves[step - 1];
-  const issue = error || (review && !board ? 'The board for this step is unavailable.' : '');
+  const swapIndex = useMemo(
+    () => review?.moves.findIndex((move) => move.type === 'swap_sides') ?? -1,
+    [review]
+  );
+  function nameAtStep(seat: number) {
+    if (!nameOf) return `Player ${seat}`;
+    // R180 exchanges people after the chooser acts. The swap itself still
+    // belongs to the opening occupant of seat 2.
+    return nameOf(step - 1 <= swapIndex ? 3 - seat : seat);
+  }
+  const decisionHighlights = markStep(last);
+  const issue =
+    error || (review && !board ? 'There is no picture of the board for this move.' : '');
+  const exportedNotation = useMemo(() => {
+    if (!showExport || !review || !board) return '';
+    const finalState = review.stateAt?.(review.moves.length) ?? null;
+    const initialState = review.stateAt?.(0) ?? null;
+    // Notation starts from the empty board. Lessons and set-up positions do not.
+    if (initialState && !isStandardOpening(initialState)) return '';
+    const maxPlayer = review.moves.reduce(
+      (max, m) => (Number.isInteger(m.player) ? Math.max(max, m.player) : max),
+      2
+    );
+    const numPlayers = finalState?.players.length ?? Math.max(2, Math.min(4, maxPlayer));
+    // RGN names seed the opening seats. Replay will apply the recorded swap again.
+    // Keep the result and move numbers in the seats where they occurred.
+    const players =
+      finalState?.players.length === 2 && swapIndex !== -1
+        ? applySwapSidesIdentitySwap(finalState.players)
+        : finalState?.players;
+    const playerNames: Record<number, string> | undefined = players?.length
+      ? Object.fromEntries(
+          players.filter((p) => p.username?.trim()).map((p) => [p.playerNumber, p.username.trim()])
+        )
+      : undefined;
+    const rulesOptions = finalState?.rulesOptions ?? initialState?.rulesOptions;
+    // An imported file can declare an ending that its moves do not show.
+    const { headers, declaredOutcome } = review.source ?? {};
+    const winner =
+      finalState?.winner ?? (typeof declaredOutcome === 'number' ? declaredOutcome : undefined);
+    return serializeGameNotation({
+      boardType: board.type,
+      numPlayers,
+      moves: review.moves,
+      ...(rulesOptions && { rulesOptions }),
+      ...(winner !== undefined && { winner }),
+      ...(declaredOutcome === 'draw' && { result: '1/2-1/2' }),
+      ...(headers?.event && { event: headers.event }),
+      ...(headers?.date && { date: headers.date }),
+      ...(headers?.abandoned
+        ? { gameStatus: 'abandoned' as const }
+        : finalState && { gameStatus: finalState.gameStatus }),
+      ...(playerNames && Object.keys(playerNames).length > 0 && { playerNames }),
+    });
+  }, [showExport, review, board, swapIndex]);
+
+  const handleCopyNotation = async () => {
+    if (!exportedNotation) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(exportedNotation);
+        setCopyFeedback('Copied');
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    setCopyFeedback('Select & copy below');
+  };
+
+  const handleDownloadNotation = () => {
+    if (!exportedNotation || !board) return;
+    const blob = new Blob([exportedNotation], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ringrift-${board.type}.rgn`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   return (
     <Dialog
       isOpen
       onClose={onBack}
       initialFocusRef={header}
       labelledBy="review-title"
-      className="w-full max-w-xl max-h-[94dvh] mx-2 overflow-auto rounded-2xl border border-slate-700 bg-slate-950 text-slate-100 shadow-2xl"
+      className="mx-2 max-h-[94dvh] w-full max-w-xl overflow-auto rounded-2xl bg-ground text-ink shadow-2xl"
     >
-      <div className="sticky top-0 z-10 px-4 py-3 bg-slate-950 flex justify-between items-center gap-2">
-        <h2
-          ref={header}
-          id="review-title"
-          tabIndex={-1}
-          className="font-semibold text-lg focus:outline-none"
-        >
+      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-4 py-3">
+        <h2 ref={header} id="review-title" tabIndex={-1} className="text-2xl focus:outline-none">
           Game review
         </h2>
-        <Button variant="secondary" size="sm" onClick={onBack}>
-          {backLabel}
-        </Button>
+        <div className="flex items-center gap-2">
+          {review && board && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setShowExport((v) => !v);
+                setCopyFeedback('');
+              }}
+            >
+              {showExport ? 'Hide notation' : 'Export notation'}
+            </Button>
+          )}
+          <Button variant="secondary" size="sm" onClick={onBack}>
+            {backLabel}
+          </Button>
+        </div>
       </div>
-      <div className="px-3 pb-4 space-y-2">
+      <div className="grid gap-3 px-3 pb-4">
         {issue ? (
           <div className="space-y-4 p-3">
             <p role="alert">{issue}</p>
@@ -98,13 +269,12 @@ export function GameReviewDialog({
           </div>
         ) : !review || !board ? (
           <p role="status" className="p-4">
-            Checking the recorded game…
+            Opening the game…
           </p>
         ) : (
           <>
-            <div className="mx-auto flex justify-center w-full max-w-[min(48dvh,27rem)] overflow-clip">
+            <div className="mx-auto flex justify-center w-full max-w-[min(43dvh,27rem)] overflow-clip">
               <BoardView
-                fitParent
                 boardType={board.type}
                 board={board}
                 squareRankFromBottom
@@ -112,26 +282,19 @@ export function GameReviewDialog({
                 showMovementGrid={false}
                 showLineOverlays={false}
                 showTerritoryRegionOverlays={false}
+                {...(decisionHighlights && { decisionHighlights })}
               />
             </div>
-            <div
+            <p
               role="status"
-              aria-live="polite"
               aria-atomic="true"
               data-testid="review-step"
-              className="text-center text-sm text-slate-200"
+              className="min-h-12 text-center text-base wrap-anywhere"
             >
-              {last ? (
-                <>
-                  <span className="text-slate-400">
-                    Step {step} of {review.moves.length} ·{' '}
-                  </span>
-                  {describeMove(last, board.type)}
-                </>
-              ) : (
-                'Starting position'
-              )}
-            </div>
+              {last
+                ? describeStep(last, board.type, nameAtStep)
+                : 'The board before the first move.'}
+            </p>
             <HistoryPlaybackPanel
               reviewOnly
               isViewingHistory
@@ -141,6 +304,47 @@ export function GameReviewDialog({
               onEnterHistoryView={() => {}}
               onExitHistoryView={onBack}
             />
+            {showExport && !exportedNotation && (
+              <p role="status" className="rounded-xl bg-raised p-3">
+                This game started from a set-up position, so it cannot be written as notation.
+              </p>
+            )}
+            {showExport && exportedNotation && (
+              <section
+                aria-label="Export game notation"
+                data-testid="review-notation-export"
+                className="space-y-2 rounded-xl bg-raised p-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold">Game notation (RGN)</span>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="secondary" onClick={() => void handleCopyNotation()}>
+                      {copyFeedback === 'Copied' ? 'Copied RGN' : 'Copy RGN'}
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={handleDownloadNotation}>
+                      Download .rgn
+                    </Button>
+                  </div>
+                </div>
+                {copyFeedback && copyFeedback !== 'Copied' && (
+                  <p
+                    role="status"
+                    data-testid="review-notation-copy-feedback"
+                    className="text-sm text-soft"
+                  >
+                    {copyFeedback}
+                  </p>
+                )}
+                <textarea
+                  readOnly
+                  aria-label="Exported RingRift Game Notation"
+                  data-testid="review-notation-text"
+                  rows={6}
+                  value={exportedNotation}
+                  className="w-full rounded-lg border border-line bg-ground p-2 font-mono text-xs text-ink"
+                />
+              </section>
+            )}
           </>
         )}
       </div>

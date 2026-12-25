@@ -9,8 +9,10 @@ emission, retry/backpressure handling, and head-to-head comparison.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
+import math
 import os
 import time
 import uuid
@@ -48,8 +50,58 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+def _coerce_finite_float(value: Any, default: float | None = 0.0) -> float | None:
+    """Coerce a numeric value to a finite float, returning default on None/bool/NaN/Inf."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
+def _safe_opponent_results(raw: Any) -> dict[str, dict[str, Any]]:
+    """Return a clean dict of opponent result mappings, ignoring None/non-dict entries."""
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+
+
+def _count_opponent_games(opponent_results: dict[str, dict[str, Any]]) -> int:
+    """Safely sum games played across opponent_results."""
+    total = 0
+    for opp in opponent_results.values():
+        raw_games = opp.get("games_played")
+        if raw_games is None:
+            raw_games = opp.get("games", 0)
+        if isinstance(raw_games, bool) or raw_games is None:
+            continue
+        try:
+            games = int(raw_games)
+        except (TypeError, ValueError):
+            continue
+        if games > 0:
+            total += games
+    return total
+
+
 class EvaluationExecutorMixin:
     """Execution-heavy helpers for ``EvaluationDaemon``."""
+
+    def _fail_persistent_request(self, request: dict[str, Any], reason: str) -> None:
+        """Mark a claimed persistent request and any siblings as failed."""
+        persistent_request_id = request.get("_persistent_request_id")
+        if not (persistent_request_id and self._persistent_queue):
+            return
+        self._persistent_queue.fail(persistent_request_id, reason)
+        sibling_ids = request.get("_sibling_request_ids") or []
+        if sibling_ids:
+            if hasattr(self._persistent_queue, "fail_batch"):
+                self._persistent_queue.fail_batch(sibling_ids, reason)
+            else:
+                for sid in sibling_ids:
+                    self._persistent_queue.fail(sid, reason)
 
     async def _evaluation_worker(self) -> None:
         """Worker that processes evaluation requests from the queue."""
@@ -61,13 +113,11 @@ class EvaluationExecutorMixin:
 
                 # January 7, 2026: Try to get from in-memory queue first
                 request = None
-                try:
+                with contextlib.suppress(asyncio.TimeoutError):
                     request = await asyncio.wait_for(
                         self._evaluation_queue.get(),
                         timeout=1.0,  # Short timeout to check persistent queue
                     )
-                except asyncio.TimeoutError:
-                    pass  # No in-memory request, check persistent queue
 
                 # January 7, 2026 (Session 17.50): Check persistent queue if no in-memory request
                 # This fixes the bug where startup_scan items were never processed
@@ -159,6 +209,7 @@ class EvaluationExecutorMixin:
                             },
                         )
                         self._eval_stats.evaluations_failed += 1
+                        self._fail_persistent_request(request, "download_failed")
                         continue
 
                 # January 3, 2026: Check model exists before evaluation
@@ -188,6 +239,7 @@ class EvaluationExecutorMixin:
                             },
                         )
                         self._eval_stats.evaluations_failed += 1
+                        self._fail_persistent_request(request, "model_not_found")
                         continue
 
                 # Run evaluation
@@ -399,6 +451,7 @@ class EvaluationExecutorMixin:
                 "model_sync_failed"
             )
             self._eval_stats.evaluations_failed += 1
+            self._fail_persistent_request(request, "model_sync_failed")
             return
         model_path = local_model_path
 
@@ -463,9 +516,10 @@ class EvaluationExecutorMixin:
                 model_path, board_type, num_players,
                 f"Distribution incomplete: only {node_count} nodes"
             )
+            self._fail_persistent_request(request, f"distribution_incomplete:{node_count}")
             return
 
-        start_time = time.time()
+        start_mono = time.monotonic()
         config_key = make_config_key(board_type, num_players)
         run_id = str(uuid.uuid4())
 
@@ -474,7 +528,7 @@ class EvaluationExecutorMixin:
         # exhausting RAM (kernel panic root cause on mac-studio).
         _governor_slot = None
         try:
-            from app.utils.coordinator_governor import get_governor, OperationType
+            from app.utils.coordinator_governor import OperationType, get_governor
             _governor_slot = get_governor().try_acquire(
                 OperationType.EVALUATION,
                 description=f"gauntlet:{config_key}:{Path(model_path).name}",
@@ -486,7 +540,7 @@ class EvaluationExecutorMixin:
                 )
                 await self._evaluation_queue.put(request)
                 return
-        except Exception as _gov_err:
+        except Exception as _gov_err:  # noqa: BLE001
             logger.debug(f"[EvaluationDaemon] Governor unavailable: {_gov_err}")
 
         logger.info(f"[EvaluationDaemon] Starting evaluation: {model_path}")
@@ -504,8 +558,10 @@ class EvaluationExecutorMixin:
                 board_type=board_type,
                 num_players=num_players,
             )
+            if not isinstance(result, dict):
+                raise RuntimeError(f"Gauntlet returned {type(result).__name__}, expected dict")
 
-            elapsed = time.time() - start_time
+            elapsed = max(0.0, time.monotonic() - start_mono)
             self._eval_stats.evaluations_completed += 1
             self._eval_stats.last_evaluation_time = elapsed
             self._update_average_time(elapsed)
@@ -527,10 +583,10 @@ class EvaluationExecutorMixin:
                     f"[EvaluationDaemon] OOM recovery succeeded for {config_key} "
                     f"with parallel_games={current_parallel}"
                 )
-                # Gradually restore parallel_games: if at 8 -> try 12, at 4 -> try 6, etc.
-                # This allows the system to recover to full speed over multiple evaluations
+                # Gradually restore parallel_games: step up by at least 1 so
+                # parallel_games=1 can recover (1 -> 2 -> 3 -> 4 -> 6 -> ... -> 16)
                 if current_parallel < 16:
-                    restored = min(16, current_parallel + current_parallel // 2)
+                    restored = min(16, current_parallel + max(1, current_parallel // 2))
                     self._oom_parallel_games[config_key] = restored
                     logger.debug(
                         f"[EvaluationDaemon] Restoring parallel_games to {restored} "
@@ -540,11 +596,9 @@ class EvaluationExecutorMixin:
                     # Back at default, remove from tracking
                     del self._oom_parallel_games[config_key]
 
-            # Count games played
-            total_games = sum(
-                opp.get("games_played", 0)
-                for opp in result.get("opponent_results", {}).values()
-            )
+            # Count games played safely (tolerating None/malformed opponent_results)
+            opponent_results = _safe_opponent_results(result.get("opponent_results"))
+            total_games = _count_opponent_games(opponent_results)
             self._eval_stats.games_played += total_games
 
             # Feb 23, 2026: Compute Elo from gauntlet results via EloService.
@@ -557,7 +611,7 @@ class EvaluationExecutorMixin:
                 num_players=num_players,
                 result=result,
             )
-            if estimated_elo is not None:
+            if estimated_elo is not None and math.isfinite(estimated_elo):
                 result["estimated_elo"] = estimated_elo
                 result["best_elo"] = estimated_elo
 
@@ -582,9 +636,10 @@ class EvaluationExecutorMixin:
             # December 30, 2025: Record gauntlet completion for observability
             self._record_gauntlet_complete(run_id, 1, total_games, "completed")
 
+            win_rate_display = _coerce_finite_float(result.get("overall_win_rate"), default=0.0)
             logger.info(
                 f"[EvaluationDaemon] Evaluation completed: {model_path} "
-                f"(win_rate={result.get('overall_win_rate', 0):.1%}, "
+                f"(win_rate={win_rate_display:.1%}, "
                 f"{total_games} games, {elapsed:.1f}s)"
             )
 
@@ -592,11 +647,14 @@ class EvaluationExecutorMixin:
             # Feb 2026: Also complete sibling harness entries to prevent 4x redundancy
             persistent_request_id = request.get("_persistent_request_id")
             if persistent_request_id and self._persistent_queue:
-                estimated_elo = result.get("estimated_elo", result.get("best_elo", 0.0))
-                self._persistent_queue.complete(persistent_request_id, elo=estimated_elo)
+                raw_elo = result.get("estimated_elo")
+                if raw_elo is None:
+                    raw_elo = result.get("best_elo")
+                final_elo = _coerce_finite_float(raw_elo, default=0.0)
+                self._persistent_queue.complete(persistent_request_id, elo=final_elo)
                 sibling_ids = request.get("_sibling_request_ids", [])
                 if sibling_ids:
-                    self._persistent_queue.complete_batch(sibling_ids, elo=estimated_elo)
+                    self._persistent_queue.complete_batch(sibling_ids, elo=final_elo)
                 logger.debug(
                     f"[EvaluationDaemon] Marked persistent request complete: {persistent_request_id}"
                     f"{f' + {len(sibling_ids)} siblings' if sibling_ids else ''}"
@@ -686,11 +744,9 @@ class EvaluationExecutorMixin:
         finally:
             # Mar 6, 2026: Release governor slot
             if _governor_slot is not None:
-                try:
+                with contextlib.suppress(Exception):
                     from app.utils.coordinator_governor import get_governor
                     get_governor().release(_governor_slot)
-                except Exception:
-                    pass  # Best-effort cleanup: governor has TTL-based auto-expiry
     async def _run_gauntlet(
         self,
         model_path: str,
@@ -863,9 +919,8 @@ class EvaluationExecutorMixin:
         3. Inform architecture allocation decisions
         """
         try:
-            from app.training.multi_harness_gauntlet import MultiHarnessGauntlet
             from app.training.composite_participant import make_composite_participant_id
-            from pathlib import Path
+            from app.training.multi_harness_gauntlet import MultiHarnessGauntlet
 
             # Jan 10, 2026: Get model's current Elo for bootstrap fast evaluation
             config_key = make_config_key(board_type, num_players)
@@ -896,8 +951,8 @@ class EvaluationExecutorMixin:
                 from app.training.multi_harness_gauntlet import HarnessType
                 coordinator_harnesses = [HarnessType.POLICY_ONLY, HarnessType.DESCENT]
                 logger.info(
-                    f"[EvaluationDaemon] Coordinator mode: using lightweight harnesses "
-                    f"only (policy_only, descent) to avoid MPS GIL blocking"
+                    "[EvaluationDaemon] Coordinator mode: using lightweight harnesses "
+                    "only (policy_only, descent) to avoid MPS GIL blocking"
                 )
 
             # January 5, 2026: Enable parallel harness evaluation for 3x speedup
@@ -935,40 +990,63 @@ class EvaluationExecutorMixin:
             )
 
             # Convert to dict format expected by event emission
-            harness_results = {}
-            composite_ids = []
-            best_elo = 0.0
-            best_harness = None
+            harness_results: dict[str, dict[str, Any]] = {}
+            composite_ids: list[str] = []
+            best_elo: float | None = None
+            best_harness: str | None = None
 
             for harness, rating in result.harness_results.items():
                 harness_name = harness.value if hasattr(harness, "value") else str(harness)
+                rating_elo = _coerce_finite_float(getattr(rating, "elo", None), default=None)
+                rating_wr = _coerce_finite_float(getattr(rating, "win_rate", None), default=0.0) or 0.0
+                rating_games = int(getattr(rating, "games_played", 0) or 0)
 
                 # Create composite participant ID for this (model, harness) combination
                 model_name = Path(model_path).stem
                 composite_id = make_composite_participant_id(
                     nn_id=model_name,
                     ai_type=harness_name,
-                    config={"games": rating.games_played},
+                    config={"games": rating_games},
                 )
                 composite_ids.append(composite_id)
 
                 harness_results[harness_name] = {
-                    "elo": rating.elo,
-                    "win_rate": rating.win_rate,
-                    "games_played": rating.games_played,
+                    "elo": rating_elo if rating_elo is not None else 0.0,
+                    "win_rate": rating_wr,
+                    "games_played": rating_games,
                     "composite_participant_id": composite_id,
                 }
 
-                if rating.elo > best_elo:
-                    best_elo = rating.elo
+                if rating_elo is not None and (best_elo is None or rating_elo > best_elo):
+                    best_elo = rating_elo
                     best_harness = harness_name
 
-            # Feb 24, 2026: Extract overall win rate for promotion decisions.
-            # Multi-harness plays against both random and heuristic baselines,
-            # so overall_win_rate is the combined rate. Use it for both
-            # vs_random_rate and vs_heuristic_rate since per-baseline split
-            # isn't available from multi-harness (conservative estimate).
-            overall_wr = result.harness_results[result.best_harness].win_rate if result.best_harness else 0.0
+            resolved_best_elo = best_elo if best_elo is not None else 0.0
+
+            # Resolve overall win rate safely whether result.best_harness is enum, str, or missing
+            overall_wr = 0.0
+            reported_best = getattr(result, "best_harness", None)
+            if reported_best is not None:
+                reported_key = (
+                    reported_best.value
+                    if hasattr(reported_best, "value")
+                    else str(reported_best)
+                )
+                if reported_best in result.harness_results:
+                    overall_wr = (
+                        _coerce_finite_float(
+                            getattr(result.harness_results[reported_best], "win_rate", None),
+                            default=0.0,
+                        )
+                        or 0.0
+                    )
+                elif reported_key in harness_results:
+                    overall_wr = harness_results[reported_key]["win_rate"]
+                elif best_harness and best_harness in harness_results:
+                    overall_wr = harness_results[best_harness]["win_rate"]
+            elif best_harness and best_harness in harness_results:
+                overall_wr = harness_results[best_harness]["win_rate"]
+
             total_games_count = result.total_games
 
             return {
@@ -976,8 +1054,8 @@ class EvaluationExecutorMixin:
                 "opponent_results": {},  # Not applicable for multi-harness
                 "harness_results": harness_results,
                 "best_harness": best_harness,
-                "best_elo": best_elo,
-                "estimated_elo": best_elo,
+                "best_elo": resolved_best_elo,
+                "estimated_elo": resolved_best_elo,
                 "composite_participant_ids": composite_ids,
                 "is_multi_harness": True,
                 "total_games": total_games_count,
@@ -1011,41 +1089,46 @@ class EvaluationExecutorMixin:
             # December 30, 2025: Extract architecture from model path
             architecture = extract_architecture_from_model_path(model_path)
 
-            # Calculate total games played
+            opponent_results = _safe_opponent_results(result.get("opponent_results"))
+            # Calculate total games played safely
             if result.get("is_multi_harness"):
-                games_played = result.get("total_games", 0)
+                raw_total = result.get("total_games", 0)
+                games_played = int(raw_total) if isinstance(raw_total, (int, float)) and not isinstance(raw_total, bool) and math.isfinite(raw_total) and raw_total > 0 else 0
             else:
-                games_played = sum(
-                    opp.get("games_played", 0)
-                    for opp in result.get("opponent_results", {}).values()
-                )
+                games_played = _count_opponent_games(opponent_results)
+
+            overall_win_rate = _coerce_finite_float(result.get("overall_win_rate"), default=0.0) or 0.0
+            best_elo = _coerce_finite_float(result.get("best_elo"), default=None)
+            estimated_elo = _coerce_finite_float(result.get("estimated_elo"), default=None)
+            vs_random_rate = _coerce_finite_float(result.get("vs_random_rate"), default=None)
+            vs_heuristic_rate = _coerce_finite_float(result.get("vs_heuristic_rate"), default=None)
 
             await emit_evaluation_completed(
                 model_path=model_path,
                 board_type=board_type,
                 num_players=num_players,
-                win_rate=result.get("overall_win_rate", 0.0),
-                opponent_results=result.get("opponent_results", {}),
+                win_rate=overall_win_rate,
+                opponent_results=opponent_results,
                 games_played=games_played,
                 # December 30, 2025: Multi-harness extensions
                 harness_results=result.get("harness_results"),
                 best_harness=result.get("best_harness"),
-                best_elo=result.get("best_elo"),
+                best_elo=best_elo,
                 composite_participant_ids=result.get("composite_participant_ids"),
                 is_multi_harness=result.get("is_multi_harness", False),
                 # December 30, 2025: Architecture for multi-arch tracking
                 architecture=architecture,
                 # Feb 24, 2026: Pass baseline rates for auto_promotion_daemon
-                vs_random_rate=result.get("vs_random_rate"),
-                vs_heuristic_rate=result.get("vs_heuristic_rate"),
-                estimated_elo=result.get("estimated_elo"),
+                vs_random_rate=vs_random_rate,
+                vs_heuristic_rate=vs_heuristic_rate,
+                estimated_elo=estimated_elo,
             )
 
             # January 3, 2026 (Sprint 16.2): Submit to hashgraph consensus
             # This enables multi-node evaluation aggregation for BFT Elo
             await self._submit_to_hashgraph_consensus(
                 model_path=model_path,
-                win_rate=result.get("overall_win_rate", 0.0),
+                win_rate=overall_win_rate,
                 games_played=games_played,
             )
         except ImportError:
@@ -1257,17 +1340,18 @@ class EvaluationExecutorMixin:
             Estimated Elo rating, or None if computation failed
         """
         # Multi-harness gauntlets already compute Elo internally
-        if result.get("is_multi_harness") and result.get("best_elo"):
-            return float(result["best_elo"])
+        if result.get("is_multi_harness"):
+            finite_best = _coerce_finite_float(result.get("best_elo"), default=None)
+            if finite_best is not None and finite_best != 0.0:
+                return finite_best
 
         # For baseline-only gauntlets, record matches via EloService
-        opponent_results = result.get("opponent_results", {})
+        opponent_results = _safe_opponent_results(result.get("opponent_results"))
         if not opponent_results:
             return None
 
         try:
             from app.training.elo_service import EloService
-            from pathlib import Path
 
             model_name = Path(model_path).stem
             matches_recorded = 0
@@ -1285,44 +1369,77 @@ class EvaluationExecutorMixin:
                 instead of hardcoding "gumbel_mcts" for all evaluations.
                 """
                 svc = EloService()
-                count = 0
-                for opp_name, wins, losses in opponents:
-                    for _ in range(wins):
-                        svc.record_match(
-                            participant_a=m_name,
-                            participant_b=opp_name,
-                            winner=m_name,
-                            board_type=b_type,
-                            num_players=n_players,
-                            harness_type=h_type,
-                        )
-                        count += 1
-                    for _ in range(losses):
-                        svc.record_match(
-                            participant_a=m_name,
-                            participant_b=opp_name,
-                            winner=opp_name,
-                            board_type=b_type,
-                            num_players=n_players,
-                            harness_type=h_type,
-                        )
-                        count += 1
-                # Get rating from the same fresh connection
-                rating = svc.get_rating(m_name, b_type, n_players)
-                return count, float(rating.rating) if rating else None
+                try:
+                    count = 0
+                    for opp_name, wins, losses in opponents:
+                        for _ in range(wins):
+                            svc.record_match(
+                                participant_a=m_name,
+                                participant_b=opp_name,
+                                winner=m_name,
+                                board_type=b_type,
+                                num_players=n_players,
+                                harness_type=h_type,
+                            )
+                            count += 1
+                        for _ in range(losses):
+                            svc.record_match(
+                                participant_a=m_name,
+                                participant_b=opp_name,
+                                winner=opp_name,
+                                board_type=b_type,
+                                num_players=n_players,
+                                harness_type=h_type,
+                            )
+                            count += 1
+                    # Get rating from the same fresh connection
+                    rating = svc.get_rating(m_name, b_type, n_players)
+                    rating_val = _coerce_finite_float(
+                        getattr(rating, "rating", None) if rating is not None else None,
+                        default=None,
+                    )
+                    return count, rating_val
+                finally:
+                    close_fn = getattr(svc, "close", None)
+                    if callable(close_fn):
+                        with contextlib.suppress(OSError, RuntimeError):
+                            close_fn()
 
             # Collect all opponent data first
             opponent_data = []
             for opponent_name, opp_result in opponent_results.items():
-                if not isinstance(opp_result, dict):
+                raw_games = opp_result.get("games_played")
+                if raw_games is None:
+                    raw_games = opp_result.get("games", 0)
+                if raw_games is None or isinstance(raw_games, bool):
                     continue
-
-                win_rate = opp_result.get("win_rate", 0.0)
-                games_played = opp_result.get("games_played") or opp_result.get("games", 0)
+                try:
+                    games_played = int(raw_games)
+                except (TypeError, ValueError):
+                    continue
                 if games_played <= 0:
                     continue
 
-                wins = opp_result.get("wins") or int(round(win_rate * games_played))
+                raw_wins = opp_result.get("wins")
+                if raw_wins is not None and not isinstance(raw_wins, bool):
+                    try:
+                        wins = int(raw_wins)
+                    except (TypeError, ValueError, OverflowError):
+                        logger.warning(
+                            f"[EvaluationDaemon] Skipping {opponent_name}: invalid wins {raw_wins!r}"
+                        )
+                        continue
+                else:
+                    win_rate = _coerce_finite_float(opp_result.get("win_rate"), default=None)
+                    if win_rate is None:
+                        logger.warning(
+                            f"[EvaluationDaemon] Skipping {opponent_name}: no usable wins or win_rate"
+                        )
+                        continue
+                    win_rate = min(1.0, max(0.0, win_rate))
+                    wins = round(win_rate * games_played)
+
+                wins = min(games_played, max(0, wins))
                 losses = games_played - wins
                 opponent_data.append((str(opponent_name), wins, losses))
 
@@ -1367,8 +1484,8 @@ class EvaluationExecutorMixin:
         """
         try:
             from app.coordination.work_distributor import (
-                get_work_distributor,
                 DistributedWorkConfig,
+                get_work_distributor,
             )
 
             distributor = get_work_distributor()
@@ -1433,8 +1550,8 @@ class EvaluationExecutorMixin:
         """
         try:
             from app.coordination.work_distributor import (
-                get_work_distributor,
                 DistributedWorkConfig,
+                get_work_distributor,
             )
 
             distributor = get_work_distributor()
@@ -1531,15 +1648,13 @@ class EvaluationExecutorMixin:
                     self._persistent_queue.fail(sid, "model_not_local")
             return
 
-        # Mar 2, 2026: Force CPU to avoid MPS tensor type mismatch.
-        # MPS auto-detection loads model to MPS but encoder features
-        # stay on CPU, causing "Input type (MPSFloatType) and weight type
-        # (torch.FloatTensor)" errors (1400+ occurrences). CPU is fine
-        # for policy-only inference at 30 games.
-        import os
+        # Mar 2, 2026: Force CPU temporarily during lightweight fallback,
+        # restoring the prior environment setting in finally to avoid
+        # permanently disabling GPU/MPS for the rest of the process.
+        prev_force_cpu = os.environ.get("RINGRIFT_FORCE_CPU")
         os.environ["RINGRIFT_FORCE_CPU"] = "1"
 
-        start_time = time.time()
+        start_mono = time.monotonic()
         config_key = make_config_key(board_type, num_players)
         run_id = str(uuid.uuid4())
 
@@ -1587,7 +1702,7 @@ class EvaluationExecutorMixin:
                 timeout=timeout_s,
             )
 
-            elapsed = time.time() - start_time
+            elapsed = max(0.0, time.monotonic() - start_mono)
             self._eval_stats.evaluations_completed += 1
             self._eval_stats.last_evaluation_time = elapsed
             self._update_average_time(elapsed)
@@ -1607,10 +1722,8 @@ class EvaluationExecutorMixin:
             else:
                 result_dict = {"overall_win_rate": 0.0, "opponent_results": {}}
 
-            total_games = sum(
-                opp.get("games_played") or opp.get("games", 0)
-                for opp in result_dict.get("opponent_results", {}).values()
-            )
+            opponent_results = _safe_opponent_results(result_dict.get("opponent_results"))
+            total_games = _count_opponent_games(opponent_results)
             self._eval_stats.games_played += total_games
 
             # Compute Elo from results
@@ -1621,7 +1734,7 @@ class EvaluationExecutorMixin:
                 result=result_dict,
                 harness_type="policy_only",
             )
-            if estimated_elo is not None:
+            if estimated_elo is not None and math.isfinite(estimated_elo):
                 result_dict["estimated_elo"] = estimated_elo
                 result_dict["best_elo"] = estimated_elo
 
@@ -1639,7 +1752,10 @@ class EvaluationExecutorMixin:
             # Without this, the queue entry stays "running" and eventually times out.
             persistent_request_id = request.get("_persistent_request_id")
             if persistent_request_id and self._persistent_queue:
-                final_elo = result_dict.get("estimated_elo", result_dict.get("best_elo", 0.0))
+                raw_elo = result_dict.get("estimated_elo")
+                if raw_elo is None:
+                    raw_elo = result_dict.get("best_elo")
+                final_elo = _coerce_finite_float(raw_elo, default=0.0)
                 self._persistent_queue.complete(persistent_request_id, elo=final_elo)
                 sibling_ids = request.get("_sibling_request_ids", [])
                 if sibling_ids:
@@ -1649,9 +1765,10 @@ class EvaluationExecutorMixin:
                     f"{f' + {len(sibling_ids)} siblings' if sibling_ids else ''}"
                 )
 
+            win_rate_display = _coerce_finite_float(result_dict.get("overall_win_rate"), default=0.0)
             logger.info(
                 f"[EvaluationDaemon] Lightweight local gauntlet completed: {model_path} "
-                f"(win_rate={result_dict.get('overall_win_rate', 0):.1%}, "
+                f"(win_rate={win_rate_display:.1%}, "
                 f"{total_games} games, {elapsed:.1f}s)"
             )
 
@@ -1682,6 +1799,11 @@ class EvaluationExecutorMixin:
                 if sibling_ids:
                     for sid in sibling_ids:
                         self._persistent_queue.fail(sid, str(e))
+        finally:
+            if prev_force_cpu is None:
+                os.environ.pop("RINGRIFT_FORCE_CPU", None)
+            else:
+                os.environ["RINGRIFT_FORCE_CPU"] = prev_force_cpu
     def _should_activate_backpressure(self) -> bool:
         """Session 17.24: Check if backpressure can be activated respecting hysteresis.
 
@@ -1696,6 +1818,10 @@ class EvaluationExecutorMixin:
             return True
 
         elapsed_since_release = time.time() - self._last_backpressure_release_time
+        if elapsed_since_release < 0.0:
+            # Backward clock skew: reset stale future release timestamp
+            self._last_backpressure_release_time = 0.0
+            return True
         cooldown = self.config.backpressure_reactivation_cooldown
 
         if elapsed_since_release < cooldown:
@@ -1718,8 +1844,8 @@ class EvaluationExecutorMixin:
         now = time.time()
         stable_time = self.config.backpressure_stable_release_time
 
-        # Track when we first went below threshold
-        if self._below_threshold_since == 0.0:
+        # Track when we first went below threshold (or recover from backward clock skew)
+        if self._below_threshold_since == 0.0 or now < self._below_threshold_since:
             self._below_threshold_since = now
             logger.debug(
                 f"[EvaluationDaemon] Queue dropped below release threshold, "
@@ -1789,16 +1915,20 @@ class EvaluationExecutorMixin:
         except (ValueError, TypeError, RuntimeError) as e:
             logger.debug(f"[EvaluationDaemon] Failed to emit backpressure event: {e}")
     def _update_average_time(self, elapsed: float) -> None:
-        """Update running average of evaluation time."""
+        """Update running average of evaluation time, ignoring non-finite or negative durations."""
+        valid_elapsed = _coerce_finite_float(elapsed, default=None)
+        if valid_elapsed is None or valid_elapsed < 0.0:
+            return
         n = self._eval_stats.evaluations_completed
-        if n == 1:
-            self._eval_stats.avg_evaluation_duration = elapsed
+        prev_avg = _coerce_finite_float(self._eval_stats.avg_evaluation_duration, default=None)
+        if n <= 1 or prev_avg is None or prev_avg < 0.0:
+            self._eval_stats.avg_evaluation_duration = valid_elapsed
         else:
             # Exponential moving average
             alpha = 0.2
             self._eval_stats.avg_evaluation_duration = (
-                alpha * elapsed +
-                (1 - alpha) * self._eval_stats.avg_evaluation_duration
+                alpha * valid_elapsed +
+                (1 - alpha) * prev_avg
             )
     def _queue_for_retry(
         self,
@@ -1887,7 +2017,7 @@ class EvaluationExecutorMixin:
             logger.info(
                 f"[EvaluationDaemon] Re-queued retry #{attempts} for {model_path}"
             )
-    async def _download_owc_model(self, owc_path: str) -> "Path | None":
+    async def _download_owc_model(self, owc_path: str) -> Path | None:
         """Download a model from OWC external drive to local storage.
 
         Sprint 15 (Jan 3, 2026): Called by _evaluation_worker when evaluating
@@ -1899,6 +2029,8 @@ class EvaluationExecutorMixin:
         Returns:
             Local Path on success, None on failure
         """
+        proc: asyncio.subprocess.Process | None = None
+        local_path: Path | None = None
         try:
             # Get OWC configuration
             owc_host = os.environ.get("RINGRIFT_OWC_HOST", "mac-studio")
@@ -1920,24 +2052,28 @@ class EvaluationExecutorMixin:
             local_dir.mkdir(parents=True, exist_ok=True)
             local_path = local_dir / model_filename
 
-            # Skip if already exists locally
+            # Skip if a non-empty file already exists locally; remove corrupt 0-byte leftovers
             if local_path.exists():
-                logger.debug(
-                    f"[EvaluationDaemon] OWC model already downloaded: {local_path}"
-                )
-                return local_path
+                if local_path.stat().st_size > 0:
+                    logger.debug(
+                        f"[EvaluationDaemon] OWC model already downloaded: {local_path}"
+                    )
+                    return local_path
+                with contextlib.suppress(OSError):
+                    local_path.unlink()
 
             logger.info(
                 f"[EvaluationDaemon] Downloading OWC model: {owc_host}:{remote_path} "
                 f"-> {local_path}"
             )
 
-            # Use rsync for reliable transfer
+            # Use rsync with `--` separator to prevent option injection
             rsync_cmd = [
                 "rsync",
                 "-avz",
                 "--progress",
                 "--timeout=120",
+                "--",
                 f"{owc_host}:{remote_path}",
                 str(local_path),
             ]
@@ -1948,7 +2084,7 @@ class EvaluationExecutorMixin:
                 stderr=asyncio.subprocess.PIPE,
             )
 
-            stdout, stderr = await asyncio.wait_for(
+            _stdout, stderr = await asyncio.wait_for(
                 proc.communicate(),
                 timeout=300.0,  # 5 minute timeout for large models
             )
@@ -1961,13 +2097,15 @@ class EvaluationExecutorMixin:
                         f"({local_path.stat().st_size / 1024 / 1024:.1f} MB)"
                     )
                     return local_path
-                else:
-                    logger.error(
-                        f"[EvaluationDaemon] OWC download produced empty file: {local_path}"
-                    )
-                    return None
+                logger.error(
+                    f"[EvaluationDaemon] OWC download produced empty file: {local_path}"
+                )
+                with contextlib.suppress(OSError):
+                    if local_path.exists():
+                        local_path.unlink()
+                return None
             else:
-                stderr_text = stderr.decode() if stderr else "Unknown error"
+                stderr_text = stderr.decode(errors="replace") if stderr else "Unknown error"
                 logger.error(
                     f"[EvaluationDaemon] OWC rsync failed (code {proc.returncode}): "
                     f"{stderr_text[:500]}"
@@ -1975,13 +2113,21 @@ class EvaluationExecutorMixin:
                 return None
 
         except asyncio.TimeoutError:
+            if proc is not None:
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.kill()
+                with contextlib.suppress(OSError):
+                    await proc.wait()
+            if local_path is not None and local_path.exists() and local_path.stat().st_size == 0:
+                with contextlib.suppress(OSError):
+                    local_path.unlink()
             logger.error(
                 f"[EvaluationDaemon] OWC download timed out: {owc_path}"
             )
             return None
         except FileNotFoundError:
             logger.error(
-                f"[EvaluationDaemon] rsync not found - cannot download OWC model"
+                "[EvaluationDaemon] rsync not found - cannot download OWC model"
             )
             return None
         except (OSError, RuntimeError) as e:
@@ -2010,8 +2156,6 @@ class EvaluationExecutorMixin:
             board_type: Board type (e.g., "hex8", "square8")
             num_players: Number of players (2, 3, or 4)
         """
-        from pathlib import Path
-
         config_key = make_config_key(board_type, num_players)
 
         # Find the canonical model for this config
@@ -2029,7 +2173,7 @@ class EvaluationExecutorMixin:
         new_model_path = Path(model_path)
         if new_model_path.resolve() == canonical_path.resolve():
             logger.debug(
-                f"[EvaluationDaemon] New model is the canonical model, skipping head-to-head"
+                "[EvaluationDaemon] New model is the canonical model, skipping head-to-head"
             )
             return
 
@@ -2037,7 +2181,7 @@ class EvaluationExecutorMixin:
         try:
             if new_model_path.samefile(canonical_path):
                 logger.debug(
-                    f"[EvaluationDaemon] New model is same file as canonical, skipping head-to-head"
+                    "[EvaluationDaemon] New model is same file as canonical, skipping head-to-head"
                 )
                 return
         except (OSError, FileNotFoundError):
@@ -2067,29 +2211,28 @@ class EvaluationExecutorMixin:
             # Run tournament in thread pool to avoid blocking
             results = await asyncio.to_thread(tournament.run)
 
-            # Calculate win rate for new model (model A in tournament)
-            total_games = results.get("A", 0) + results.get("B", 0) + results.get("Draw", 0)
-            if total_games == 0:
+            # Calculate score rate for new model (model A in tournament), counting draws as 0.5
+            new_wins = int(results.get("A", 0) or 0)
+            canonical_wins = int(results.get("B", 0) or 0)
+            draws = int(results.get("Draw", 0) or 0)
+            total_games = new_wins + canonical_wins + draws
+            if total_games <= 0:
                 logger.warning(
                     f"[EvaluationDaemon] Head-to-head produced no games for {config_key}"
                 )
                 return
 
-            new_wins = results.get("A", 0)
-            canonical_wins = results.get("B", 0)
-            draws = results.get("Draw", 0)
-            win_rate = new_wins / total_games
+            win_rate = (new_wins + 0.5 * draws) / total_games
 
-            # Estimate Elo difference from win rate
+            # Estimate Elo difference from score rate
             # win_rate = 1 / (1 + 10^(-elo_diff/400))
             # elo_diff = -400 * log10(1/win_rate - 1)
             if 0 < win_rate < 1:
-                import math
                 elo_diff = -400 * math.log10(1 / win_rate - 1)
             elif win_rate >= 1:
-                elo_diff = 400  # Cap at +400 for 100% win rate
+                elo_diff = 400.0  # Cap at +400 for 100% score
             else:
-                elo_diff = -400  # Cap at -400 for 0% win rate
+                elo_diff = -400.0  # Cap at -400 for 0% score
 
             logger.info(
                 f"[EvaluationDaemon] Head-to-head complete: {new_model_path.name} vs {canonical_path.name} "

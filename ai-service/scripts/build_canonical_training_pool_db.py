@@ -22,7 +22,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import uuid
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
@@ -38,6 +40,8 @@ if str(AI_SERVICE_ROOT) not in sys.path:
 import contextlib
 
 from app.db.game_replay import GameReplayDB
+from app.training.export_source_policy import _is_truthy_db_value
+from app.training.training_exclusions import has_reserved_id, is_reserved_id, source_is_reserved
 from app.rules.history_validation import (
     validate_canonical_config_for_game,
     validate_canonical_history_for_game,
@@ -46,16 +50,13 @@ from app.rules.history_validation import (
 DEFAULT_HOLDOUT_SOURCE_SUBSTRINGS = (
     "tournament",
     "elo_tournament",
+    "gauntlet",
+    "soak_test",
+    "self_play_soak",
+    "selfplay_soak",
     "evaluation",
     "eval",
 )
-
-# Substrings to remove from holdout when --include-tournament is used
-TOURNAMENT_HOLDOUT_SUBSTRINGS = (
-    "tournament",
-    "elo_tournament",
-)
-
 
 @dataclass(frozen=True)
 class GateFailure:
@@ -84,8 +85,9 @@ def _build_env() -> dict[str, str]:
 
 def _connect_sqlite(db_path: Path, *, readonly: bool) -> sqlite3.Connection:
     if readonly:
+        quoted = urllib.parse.quote(str(db_path), safe="/:")
         return sqlite3.connect(
-            f"file:{db_path}?mode=ro",
+            f"file:{quoted}?mode=ro",
             uri=True,
             timeout=60.0,
         )
@@ -109,14 +111,20 @@ def _list_games(
     board_type: str | None,
     num_players: int | None,
     require_completed: bool,
+    include_excluded: bool = False,
 ) -> dict[str, dict[str, Any]]:
     conn = _connect_sqlite(db_path, readonly=True)
     try:
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(games)").fetchall()}
+        metadata = "metadata_json" if "metadata_json" in cols else "NULL"
+        excluded = "excluded_from_training" if "excluded_from_training" in cols else "NULL"
         query = (
-            "SELECT game_id, board_type, num_players, game_status, source "
+            f"SELECT game_id, board_type, num_players, game_status, source, {metadata}, {excluded} "
             "FROM games WHERE 1=1"
         )
         params: list[Any] = []
+        if not include_excluded and "excluded_from_training" in cols:
+            query += " AND COALESCE(excluded_from_training, 0) = 0"
         if board_type:
             query += " AND board_type = ?"
             params.append(board_type)
@@ -127,13 +135,19 @@ def _list_games(
             query += " AND game_status = 'completed'"
         rows = conn.execute(query, params).fetchall()
         result: dict[str, dict[str, Any]] = {}
-        for game_id, bt, np, status, source in rows:
+        for game_id, bt, np, status, source, raw, flag in rows:
+            extra = json.loads(raw) if raw else {}
+            if not isinstance(extra, dict):
+                raise ValueError(f"Invalid metadata for game {game_id}")
             result[str(game_id)] = {
                 "game_id": str(game_id),
                 "board_type": bt,
                 "num_players": int(np),
                 "game_status": status,
                 "source": source,
+                "embedded_source": extra.get("source"),
+                "reserved_alias": has_reserved_id(extra),
+                "excluded": _is_truthy_db_value(flag) or _is_truthy_db_value(extra.get("excluded_from_training")),
             }
         return result
     finally:
@@ -475,6 +489,28 @@ def _table_columns(conn: sqlite3.Connection, db_name: str, table: str) -> list[s
     return [str(r[1]) for r in rows]
 
 
+GAME_TABLES = (
+    "games", "game_players", "game_initial_state", "game_moves",
+    "game_state_snapshots", "game_choices", "game_history_entries",
+)
+
+
+def _require_same_game(left: Path, right: Path, game_id: str) -> None:
+    """Two passing sources may disagree. Never splice records from them."""
+    def rows(conn: sqlite3.Connection, table: str):
+        if not _table_exists(conn, "main", table):
+            return None
+        fields = _table_columns(conn, "main", table)
+        records = conn.execute(f"SELECT * FROM {table} WHERE game_id = ?", (game_id,))
+        return fields, Counter(records)
+
+    with contextlib.closing(_connect_sqlite(left, readonly=True)) as a, \
+            contextlib.closing(_connect_sqlite(right, readonly=True)) as b:
+        for table in GAME_TABLES:
+            if rows(a, table) != rows(b, table):
+                raise ValueError(f"Conflicting duplicate game in {table}")
+
+
 def _copy_game_rows(
     *,
     dest_conn: sqlite3.Connection,
@@ -485,47 +521,41 @@ def _copy_game_rows(
 
     Returns per-table inserted row counts (best-effort).
     """
-    tables: list[tuple[str, str]] = [
-        ("games", "game_id"),
-        ("game_players", "game_id"),
-        ("game_initial_state", "game_id"),
-        ("game_moves", "game_id"),
-        ("game_state_snapshots", "game_id"),
-        ("game_choices", "game_id"),
-        ("game_history_entries", "game_id"),
-    ]
+    tables = [(name, "game_id") for name in GAME_TABLES]
 
     inserted: dict[str, int] = {}
     dest_conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        for table, key_col in tables:
+            if not _table_exists(dest_conn, "main", table) or not _table_exists(dest_conn, src_alias, table):
+                continue
 
-    for table, key_col in tables:
-        if not _table_exists(dest_conn, "main", table) or not _table_exists(dest_conn, src_alias, table):
-            continue
+            dest_cols = _table_columns(dest_conn, "main", table)
+            src_cols = _table_columns(dest_conn, src_alias, table)
+            common_cols = [c for c in dest_cols if c in set(src_cols)]
+            if not common_cols or key_col not in common_cols:
+                continue
 
-        dest_cols = _table_columns(dest_conn, "main", table)
-        src_cols = _table_columns(dest_conn, src_alias, table)
-        common_cols = [c for c in dest_cols if c in set(src_cols)]
-        if not common_cols:
-            continue
+            cols_sql = ", ".join(common_cols)
 
-        cols_sql = ", ".join(common_cols)
+            total = 0
+            batch_size = 250
+            for i in range(0, len(game_ids), batch_size):
+                batch = list(game_ids[i : i + batch_size])
+                placeholders = ", ".join(["?"] * len(batch))
+                sql = (
+                    f"INSERT OR ABORT INTO {table} ({cols_sql}) "
+                    f"SELECT {cols_sql} FROM {src_alias}.{table} "
+                    f"WHERE {key_col} IN ({placeholders})"
+                )
+                cur = dest_conn.execute(sql, batch)
+                # sqlite3 cursor rowcount is best-effort; OK for reporting.
+                with contextlib.suppress(Exception):
+                    total += int(cur.rowcount or 0)
 
-        total = 0
-        batch_size = 250
-        for i in range(0, len(game_ids), batch_size):
-            batch = list(game_ids[i : i + batch_size])
-            placeholders = ", ".join(["?"] * len(batch))
-            sql = (
-                f"INSERT OR IGNORE INTO {table} ({cols_sql}) "
-                f"SELECT {cols_sql} FROM {src_alias}.{table} "
-                f"WHERE {key_col} IN ({placeholders})"
-            )
-            cur = dest_conn.execute(sql, batch)
-            # sqlite3 cursor rowcount is best-effort; OK for reporting.
-            with contextlib.suppress(Exception):
-                total += int(cur.rowcount or 0)
-
-        inserted[table] = total
+            inserted[table] = total
+    finally:
+        dest_conn.execute("PRAGMA foreign_keys=ON")
 
     return inserted
 
@@ -547,6 +577,10 @@ def _attach_copy_detach(
             stats = _copy_game_rows(dest_conn=conn, src_alias=alias, game_ids=game_ids)
             conn.commit()
             return stats
+        except Exception:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise
         finally:
             conn.execute("DETACH DATABASE " + alias)
     finally:
@@ -577,6 +611,41 @@ def build_pool(
         raise SystemExit("--holdout-db must be different from --output-db")
     if quarantine_db is not None and quarantine_db.resolve() == output_db.resolve():
         raise SystemExit("--quarantine-db must be different from --output-db")
+    if (
+        holdout_db is not None
+        and quarantine_db is not None
+        and holdout_db.resolve() == quarantine_db.resolve()
+    ):
+        raise SystemExit("--quarantine-db must be different from --holdout-db")
+
+    # Collect reservations across all inputs before copying the first row.
+    # A self-play copy can otherwise win simply by appearing first.
+    holdout_source_substrings = tuple(dict.fromkeys((*DEFAULT_HOLDOUT_SOURCE_SUBSTRINGS, *holdout_source_substrings)))
+
+    def reserved(meta: dict[str, Any]) -> bool:
+        return meta["excluded"] or meta["reserved_alias"] or is_reserved_id(meta["game_id"]) or any(
+            source_is_reserved(meta.get(field)) or _is_holdout_source(meta.get(field), holdout_source_substrings)
+            for field in ("source", "embedded_source")
+        )
+
+    def existing_members(path: Path | None) -> set[str]:
+        if path is None:
+            return set()
+        with contextlib.closing(_connect_sqlite(path, readonly=True)) as conn:
+            return {str(row[0]) for row in conn.execute("SELECT game_id FROM games")}
+
+    held = existing_members(holdout_db)
+    quarantined = existing_members(quarantine_db)
+    for db_path in [*input_dbs, output_db]:
+        # Split membership survives a changed status, filter or exclusion flag.
+        for game_id, meta in _list_games(
+            db_path, board_type=None, num_players=None, require_completed=False, include_excluded=True
+        ).items():
+            if reserved(meta):
+                held.add(game_id)
+    prospective_training = existing_members(output_db)
+    if prospective_training.intersection(held | quarantined):
+        raise ValueError("Existing training pool overlaps held or quarantined games. Build a new pool.")
 
     report: dict[str, Any] = {
         "timestamp": time.time(),
@@ -598,6 +667,10 @@ def build_pool(
         },
     }
 
+    # Validate the entire proposed split before writing any database. A
+    # later source may contradict an earlier pass for the same game.
+    plan: list[tuple[Path, Path, list[str]]] = []
+    rejected: set[str] = set()
     with tempfile.TemporaryDirectory(prefix="ringrift_pool_gate_") as td:
         work_dir = Path(td)
 
@@ -614,7 +687,11 @@ def build_pool(
             candidate_ids = sorted(games.keys())
             skipped_existing: set[str] = set()
             pending_ids = candidate_ids
-            if not recheck_existing:
+            if recheck_existing:
+                # A new validation does not release an existing quarantine.
+                skipped_existing = quarantined.intersection(candidate_ids)
+                pending_ids = [gid for gid in candidate_ids if gid not in skipped_existing]
+            else:
                 already_seen: set[str] = set()
                 already_seen.update(_select_existing_game_ids(output_db, candidate_ids))
                 if holdout_db is not None:
@@ -675,8 +752,9 @@ def build_pool(
             for game_id, meta in games.items():
                 if game_id not in pending_set:
                     continue
-                source = meta.get("source")
-                is_holdout = _is_holdout_source(source, holdout_source_substrings)
+                is_holdout = game_id in held
+                if not is_holdout and reserved(meta):
+                    raise ValueError("Source membership changed during pool construction")
 
                 failure = failures.get(game_id)
                 if failure is not None:
@@ -726,19 +804,48 @@ def build_pool(
             totals["holdout_passed"] += len(holdout_ids)
             totals["holdout_failed"] += len(failed_holdout_ids)
 
-            _attach_copy_detach(dest_db=output_db, src_db=db_path, game_ids=training_ids)
+            failed_ids = sorted(set(failed_training_ids + failed_holdout_ids))
+            rejected.update(failed_ids)
+            prospective_training.update(training_ids)
+            plan.append((output_db, db_path, training_ids))
             if holdout_db is not None:
-                _attach_copy_detach(dest_db=holdout_db, src_db=db_path, game_ids=holdout_ids)
+                plan.append((holdout_db, db_path, holdout_ids))
             if quarantine_db is not None:
-                _attach_copy_detach(
-                    dest_db=quarantine_db,
-                    src_db=db_path,
-                    game_ids=sorted(set(failed_training_ids + failed_holdout_ids)),
-                )
+                plan.append((quarantine_db, db_path, failed_ids))
+
+    if prospective_training.intersection(rejected | held | quarantined):
+        raise ValueError("Conflicting training and exclusion decisions for the same game")
+    owner: dict[tuple[Path, str], Path] = {}
+    unique = []
+    for destination, source, ids in plan:
+        present = _select_existing_game_ids(destination, ids)
+        selected = []
+        for game_id in ids:
+            key = destination, game_id
+            prior = destination if game_id in present else owner.get(key)
+            if prior is not None:
+                _require_same_game(prior, source, game_id)
+                continue
+            owner[key] = source
+            selected.append(game_id)
+        if selected:
+            unique.append((destination, source, selected))
+    for destination, source, ids in unique:
+        _attach_copy_detach(dest_db=destination, src_db=source, game_ids=ids)
 
     if report_json is not None:
         report_json.parent.mkdir(parents=True, exist_ok=True)
-        report_json.write_text(json.dumps(report, indent=2, sort_keys=True))
+        tmp_fd, tmp_name = tempfile.mkstemp(dir=report_json.parent, prefix=f".{report_json.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(report, indent=2, sort_keys=True))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, report_json)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
 
     print(json.dumps(report["totals"], indent=2, sort_keys=True))
     return 0
@@ -830,13 +937,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--include-tournament",
         action="store_true",
-        help=(
-            "Include tournament games in training pool instead of treating them as holdout. "
-            "This removes 'tournament' and 'elo_tournament' from holdout source substrings."
-        ),
+        help="Unsupported. Canonical training pools must exclude evaluation games.",
     )
 
     args = parser.parse_args(argv)
+    if args.include_tournament:
+        parser.error("--include-tournament cannot admit evaluation games to a training pool")
 
     input_dbs: list[Path] = []
     for raw in args.input_db or []:
@@ -884,11 +990,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         token_norm = (token or "").strip().lower()
         if token_norm:
             substrings.append(token_norm)
-
-    # If --include-tournament is set, remove tournament-related substrings
-    if getattr(args, 'include_tournament', False):
-        substrings = [s for s in substrings if s not in TOURNAMENT_HOLDOUT_SUBSTRINGS]
-        print(f"[INFO] Including tournament games in training pool (removed holdout filters: {TOURNAMENT_HOLDOUT_SUBSTRINGS})")
 
     # De-duplicate while preserving order.
     seen: set[str] = set()

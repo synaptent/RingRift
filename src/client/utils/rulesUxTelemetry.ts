@@ -15,7 +15,10 @@ function isTelemetryEnabled(): boolean {
   const env = getClientEnv();
   // Default to enabled; allow explicit opt-out via VITE_RULES_UX_TELEMETRY_ENABLED=false.
   const raw = env.VITE_RULES_UX_TELEMETRY_ENABLED;
-  if (raw === 'false' || raw === '0') return false;
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === 'false' || normalized === '0') return false;
+  }
   return true;
 }
 
@@ -26,8 +29,9 @@ function isTelemetryEnabled(): boolean {
 function getHelpOpenSampleRate(): number {
   const env = getClientEnv();
   const raw = env.VITE_RULES_UX_HELP_OPEN_SAMPLE_RATE;
-  if (!raw) return 1;
-  const parsed = Number(raw);
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return 1;
+  const parsed = Number(trimmed);
   if (!Number.isFinite(parsed)) return 1;
   if (parsed <= 0) return 0;
   if (parsed >= 1) return 1;
@@ -419,83 +423,70 @@ export const ONBOARDING_COPY: OnboardingCopy = {
       id: 'onboarding.victory.lps',
       title: 'Last Player Standing',
       // UX_RULES_COPY_SPEC.md §3.3 – TeachingOverlay victory topic – stalemate / LPS
-      body: 'Last Player Standing happens when, for THREE consecutive complete rounds, you are the only player who can still make real moves (placements, movements, or captures). Across all three rounds you must have and take at least one real action while all others have none. Forced eliminations and automatic territory processing do not count as real actions for LPS.',
+      body: 'Last Player Standing happens when, for THREE consecutive complete rounds, you are the only player who can still make real moves (placements, movements, or captures). What counts is that you can act and nobody else can, not whether you do. Forced eliminations and automatic territory processing do not count as real actions for LPS.',
     },
   ],
 };
 
 /**
- * Canonical body copy for TeachingOverlay topics. Titles/headings and tips
- * may still be tailored per surface, but the long-form explanation for each
- * topic lives here and is shared across HUD, Victory surfaces, and Sandbox
- * teaching flows.
+ * Main text of the help cards. The cards add a few short points of their own.
+ * Keep it aligned with docs/ux/UX_RULES_COPY_SPEC.md and the rules in
+ * RULES_CANONICAL_SPEC.md.
  */
 export const TEACHING_TOPICS_COPY: Record<string, TeachingTopicCopy> = {
   ring_placement: {
     topicId: 'ring_placement',
-    heading: 'Ring Placement',
-    // Derived from ring placement rules in docs/rules/COMPLETE_RULES.md; keep
-    // this aligned with the canonical rules docs.
-    body: 'Players take turns placing rings from their hand onto empty board spaces or on top of existing stacks. Placement sets up future movement, captures, and territory – but you must keep at least one real move available for your next turn.',
+    heading: 'Placing rings',
+    body: 'Put one, two or three rings on an empty space, or add one ring to the top of any stack. Then you move that stack.',
   },
   stack_movement: {
     topicId: 'stack_movement',
-    heading: 'Stack Movement',
-    // UX_RULES_COPY_SPEC.md §4 – TeachingOverlay – Stack Movement description
-    body: 'Move a stack you control (your ring on top) in a straight line at least as many spaces as the stack’s height. You can keep going farther as long as the path has no stacks or territory spaces blocking you; markers are allowed and may eliminate your top ring when you land on them.',
+    heading: 'Moving a stack',
+    body: 'Move any stack with your ring on top in a straight line, at least as many spaces as it has rings. It leaves one of your markers where it started.',
   },
   capturing: {
     topicId: 'capturing',
-    heading: 'Capturing',
-    // UX_RULES_COPY_SPEC.md §5 – TeachingOverlay – Capturing description
-    body: 'To capture, jump in a straight line over one stack whose cap is no taller than yours. The target does not have to be adjacent and may even be your own stack, but the path to it and beyond it must be clear of other stacks and territory. Land on any empty or marker space beyond the target, as long as your total move is at least your stack’s height. You take the top ring from the jumped stack and add it to the bottom of your own stack. Captured rings stay in play – only later eliminations move rings out of the game.',
+    heading: 'Jumping a stack',
+    body: 'Jump in a straight line over one stack to take its top ring. The ring goes to the bottom of your stack, so it stays in the game.',
   },
   chain_capture: {
     topicId: 'chain_capture',
-    heading: 'Chain Capture',
-    // UX_RULES_COPY_SPEC.md §5 – TeachingOverlay – Chain Capture description
-    body: 'If your capturing stack can jump again after a capture, you are in a chain capture. Starting the first capture is optional, but once the chain begins you must keep capturing as long as any capture is available. When several jumps exist, you choose which target to take next.',
+    heading: 'Jumping again',
+    body: 'Starting to jump is your choice. Once you start, you have to keep jumping as long as you can.',
   },
   line_bonus: {
     topicId: 'line_bonus',
-    heading: 'Lines and Rewards',
-    // UX_RULES_COPY_SPEC.md §6 – TeachingOverlay – Lines description
-    body: 'Lines are built from your markers. When a straight line of your markers reaches the minimum length for this board, it becomes a scoring line: you collapse markers in that line into permanent Territory and must pay the cost of eliminating one ring from any stack you control (including standalone rings).',
+    heading: 'Making a line',
+    body: 'When enough of your markers stand in an unbroken straight row, those spaces become your territory. It costs you the top ring of any one of your stacks.',
   },
   territory: {
     topicId: 'territory',
-    heading: 'Territory',
-    // UX_RULES_COPY_SPEC.md §7 – TeachingOverlay – Territory description
-    body: 'Territory spaces are collapsed cells that you permanently own. When a disconnected region of your pieces is processed, all of its spaces become your Territory and its rings are eliminated, at the cost of eliminating the entire cap from any controlled stack outside the region (including height-1 standalone rings per RR-CANON-R022/R145). Recovery actions pay with a buried ring instead. You win by Territory when you control at least your fair share (1/N of the board) AND more than all opponents combined.',
+    heading: 'Claiming territory',
+    body: 'Territory is space you own for good. You get it by making lines, by passing over your own markers and by sealing off an area.',
   },
   active_no_moves: {
     topicId: 'active_no_moves',
-    heading: 'When you have no legal moves',
-    // UX_RULES_COPY_SPEC.md §10.4 – teaching.active_no_moves description
-    body: 'Sometimes it is your turn but there are no legal placements, movements, or captures available. This is an Active–No–Moves state: the rules engine will either trigger forced elimination of your stacks, or, if no eliminations are possible, treat you as structurally stuck for Last Player Standing and plateau detection.',
+    heading: 'When you cannot play',
+    body: 'Sometimes you cannot place, move or jump. You are still in the game, and a rival’s move can free you again.',
   },
   forced_elimination: {
     topicId: 'forced_elimination',
-    heading: 'Forced Elimination (FE)',
-    // UX_RULES_COPY_SPEC.md §10.4 – teaching.forced_elimination description
-    body: 'Forced Elimination happens when you control stacks but have no legal placements, movements, or captures. Entire caps are removed from your stacks (any controlled stack is eligible, including standalone rings) until either a real move becomes available or your stacks are gone. These eliminations are mandatory and follow the rules, not player choice.',
+    heading: 'Giving up rings when stuck',
+    body: 'If you have stacks but cannot place, move or jump, you have to give up rings. Pick one of your stacks: all the rings of your colour on top of it leave the game.',
   },
   victory_elimination: {
     topicId: 'victory_elimination',
-    heading: 'Victory: Elimination',
-    // UX_RULES_COPY_SPEC.md §3.1 – TeachingOverlay victory topic – elimination
-    body: 'Win by reaching the Ring Elimination victory threshold. In 2-player games it equals your starting ring supply; in 3–4 player games it is higher (two thirds of your starting rings plus one third of your opponents’ combined starting rings). Eliminated rings are permanently removed; captured rings you carry in stacks do not count toward this threshold.',
+    heading: 'Winning by rings out',
+    body: 'Every ring you knock out of the game counts for you, whatever its colour. Reach the target and you win.',
   },
   victory_territory: {
     topicId: 'victory_territory',
-    heading: 'Victory: Territory',
-    // UX_RULES_COPY_SPEC.md §3.2 – TeachingOverlay victory topic – territory
-    body: 'Win by dominating Territory. You need to control at least your fair share of the board (1/N spaces in N-player) AND more territory than all opponents combined. Territory comes from collapsing marker lines and resolving disconnected regions, and once a space becomes Territory it can’t be captured back.',
+    heading: 'Winning by territory',
+    body: 'Own enough of the board and you win. You need the target number of spaces, and more than all your rivals put together.',
   },
   victory_stalemate: {
     topicId: 'victory_stalemate',
-    heading: 'Victory: Last Player Standing',
-    // UX_RULES_COPY_SPEC.md §3.3 – TeachingOverlay victory topic – stalemate / LPS
-    body: 'Last Player Standing happens when, for THREE consecutive complete rounds, you are the only player who can still make real moves (placements, movements, or captures). Across all three rounds you must have and take at least one real action while all others have none. Forced eliminations and automatic territory processing do not count as real actions for LPS.',
+    heading: 'Winning as the last one moving',
+    body: 'If you are the only player who can place, move or jump for three full rounds in a row, you win.',
   },
 };

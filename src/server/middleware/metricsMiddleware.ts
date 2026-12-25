@@ -48,9 +48,12 @@ function getContentLength(
   if (headerLength) {
     const value = Array.isArray(headerLength) ? headerLength[0] : headerLength;
     if (value) {
-      const parsed = parseInt(value, 10);
-      if (!isNaN(parsed)) {
-        return parsed;
+      const trimmed = value.trim();
+      if (/^\d+$/.test(trimmed)) {
+        const parsed = Number(trimmed);
+        if (Number.isSafeInteger(parsed)) {
+          return parsed;
+        }
       }
     }
   }
@@ -98,10 +101,19 @@ export function metricsMiddleware(req: Request, res: Response, next: NextFunctio
 
   // Track response size by intercepting write/end
   let responseSize = 0;
+  let metricsRecorded = false;
   const originalWrite = res.write.bind(res);
   const originalEnd = res.end.bind(res);
   const writeWithUnknownArgs = originalWrite as (...writeArgs: unknown[]) => boolean;
   const endWithUnknownArgs = originalEnd as (...endArgs: unknown[]) => Response;
+
+  const safeStringByteLength = (chunk: string, encodingArg: unknown): number => {
+    const encoding: BufferEncoding =
+      typeof encodingArg === 'string' && Buffer.isEncoding(encodingArg)
+        ? (encodingArg as BufferEncoding)
+        : 'utf8';
+    return Buffer.byteLength(chunk, encoding);
+  };
 
   // Override write to track response size
 
@@ -110,44 +122,59 @@ export function metricsMiddleware(req: Request, res: Response, next: NextFunctio
       if (Buffer.isBuffer(chunk)) {
         responseSize += chunk.length;
       } else if (typeof chunk === 'string') {
-        const encoding = typeof args[0] === 'string' ? args[0] : 'utf8';
-        responseSize += Buffer.byteLength(chunk, encoding as BufferEncoding);
+        responseSize += safeStringByteLength(chunk, args[0]);
       }
     }
     return writeWithUnknownArgs(chunk, ...args);
   } as typeof res.write;
 
-  // Override end to track final response size and record metrics
-
-  res.end = function (chunk?: unknown, ...args: unknown[]): Response {
-    // Track final chunk size if present
-    if (chunk && typeof chunk !== 'function') {
-      if (Buffer.isBuffer(chunk)) {
-        responseSize += chunk.length;
-      } else if (typeof chunk === 'string') {
-        const encoding = typeof args[0] === 'string' ? args[0] : 'utf8';
-        responseSize += Buffer.byteLength(chunk, encoding as BufferEncoding);
-      }
-    }
+  const recordOnce = (): void => {
+    if (metricsRecorded) return;
+    metricsRecorded = true;
 
     // Calculate duration
     const endTime = process.hrtime.bigint();
     const durationNs = Number(endTime - startTime);
     const durationSeconds = durationNs / 1e9;
 
-    // Record metrics
-    metrics.recordHttpRequest(
-      req.method,
-      req.path,
-      res.statusCode,
-      durationSeconds,
-      requestSize,
-      responseSize > 0 ? responseSize : undefined
-    );
+    // Record metrics (fault-isolated so metrics failures never hang HTTP responses)
+    try {
+      metrics.recordHttpRequest(
+        req.method,
+        req.path,
+        res.statusCode,
+        durationSeconds,
+        requestSize,
+        responseSize > 0 ? responseSize : undefined
+      );
+    } catch {
+      // Best-effort metrics collection
+    }
+  };
+
+  // Override end to track final response size and record metrics
+
+  res.end = function (chunk?: unknown, ...args: unknown[]): Response {
+    // Track final chunk size if present
+    if (!metricsRecorded && chunk && typeof chunk !== 'function') {
+      if (Buffer.isBuffer(chunk)) {
+        responseSize += chunk.length;
+      } else if (typeof chunk === 'string') {
+        responseSize += safeStringByteLength(chunk, args[0]);
+      }
+    }
+    recordOnce();
 
     // Call original end
     return endWithUnknownArgs(chunk, ...args);
   } as typeof res.end;
+
+  // A streamed response, such as a file, never calls end when the client leaves.
+  // Before the headers are sent the status is not known yet, so that case is left
+  // to the handler: its real result, for example a 500, must still be counted.
+  res.on('close', () => {
+    if (res.headersSent) recordOnce();
+  });
 
   next();
 }
@@ -157,9 +184,17 @@ export function metricsMiddleware(req: Request, res: Response, next: NextFunctio
  * Ensures metrics collection failures don't break request processing.
  */
 export function safeMetricsMiddleware(req: Request, res: Response, next: NextFunction): void {
+  let nextCalled = false;
+  const guardedNext: NextFunction = (...args: unknown[]) => {
+    nextCalled = true;
+    return (next as (...nextArgs: unknown[]) => void)(...args);
+  };
   try {
-    metricsMiddleware(req, res, next);
+    metricsMiddleware(req, res, guardedNext);
   } catch (error) {
+    if (nextCalled) {
+      throw error;
+    }
     // Log error but don't fail the request
     console.error('Metrics middleware error:', error);
     next();

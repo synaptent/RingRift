@@ -530,11 +530,24 @@ export const EnvSchema = z.object({
   // EMAIL (OPTIONAL)
   // ===================================================================
 
-  /** Email provider to use (ses or smtp) */
-  EMAIL_PROVIDER: z.enum(['ses', 'smtp', 'mock']).optional(),
+  /** Email provider to use. 'smtp' is accepted but not implemented: nothing is sent. */
+  EMAIL_PROVIDER: z.enum(['resend', 'ses', 'smtp', 'mock']).optional(),
 
   /** Email sender address */
   EMAIL_FROM: z.string().optional(),
+
+  // --- Resend Configuration ---
+  /** Resend API key (a sending-only key limited to the site's domain is enough) */
+  RESEND_API_KEY: z.string().trim().optional(),
+
+  /** Most emails sent per UTC day across configured providers (Resend and AWS SES; Resend free plan allows 100) */
+  EMAIL_DAILY_LIMIT: z.coerce.number().int().positive().default(90),
+
+  /** Most emails sent per UTC month across configured providers (Resend and AWS SES; Resend free plan allows 3,000) */
+  EMAIL_MONTHLY_LIMIT: z.coerce.number().int().positive().default(2800),
+
+  /** Most emails sent to one address per UTC day across configured providers (Resend and AWS SES) */
+  EMAIL_RECIPIENT_DAILY_LIMIT: z.coerce.number().int().positive().default(5),
 
   // --- AWS SES Configuration ---
   /** AWS SES region */
@@ -546,7 +559,7 @@ export const EnvSchema = z.object({
   /** AWS secret access key for SES */
   AWS_SECRET_ACCESS_KEY: z.string().optional(),
 
-  // --- SMTP Configuration (legacy) ---
+  // --- SMTP Configuration (legacy, not implemented) ---
   /** SMTP server host */
   SMTP_HOST: z.string().optional(),
 
@@ -639,7 +652,7 @@ export function parseEnv(
  * @param value - Environment variable value
  * @returns Masked value for display
  */
-function maskSensitiveValue(key: string, value: string | undefined): string {
+export function maskSensitiveValue(key: string, value: string | undefined): string {
   if (!value) return '[not set]';
 
   const sensitivePatterns = [
@@ -660,8 +673,8 @@ function maskSensitiveValue(key: string, value: string | undefined): string {
   }
 
   // For URLs, mask credentials if present
-  if (key.includes('URL') && value.includes('@')) {
-    return value.replace(/:\/\/[^:]+:[^@]+@/, '://****:****@');
+  if (key.toUpperCase().includes('URL') && value.includes('@')) {
+    return value.replace(/:\/\/.*@/, '://****:****@');
   }
 
   return value;
@@ -793,19 +806,33 @@ export function parseDurationToSeconds(duration: string): number {
     );
   }
 
-  const value = parseInt(match[1], 10);
+  const value = Number(match[1]);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`Invalid duration value: "${duration}". Duration must be a positive integer.`);
+  }
   const unit = match[2].toLowerCase();
 
+  let seconds: number;
   switch (unit) {
     case 's':
-      return value;
+      seconds = value;
+      break;
     case 'm':
-      return value * 60;
+      seconds = value * 60;
+      break;
     case 'h':
-      return value * 60 * 60;
+      seconds = value * 60 * 60;
+      break;
     case 'd':
-      return value * 24 * 60 * 60;
+      seconds = value * 24 * 60 * 60;
+      break;
     default:
       throw new Error(`Unknown duration unit: "${unit}"`);
   }
+
+  if (!Number.isSafeInteger(seconds)) {
+    throw new Error(`Duration overflow: "${duration}" exceeds safe integer seconds.`);
+  }
+
+  return seconds;
 }

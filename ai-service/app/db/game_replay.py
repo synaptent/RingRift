@@ -20,7 +20,7 @@ import sys
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -34,20 +34,24 @@ if TYPE_CHECKING:
 from app.db.game_replay_writer import GameWriter
 from app.db.replay_batch_queries import ReplayBatchQueriesMixin
 from app.db.replay_serialization import (
+    UnreadableMovesError,
     _compress_json,
     _compute_state_hash,
     _decompress_json,
     _deserialize_move,
     _deserialize_state,
-    _fingerprint_state,
+    _fingerprint_state as _fingerprint_state,
     _move_from_columns,
+    _parse_inline_moves,
     _serialize_move,
     _serialize_state,
-    _simple_hash,
+    _short_reason,
+    _simple_hash as _simple_hash,
+    _why_no_moves,
 )
 from app.db.replay_validation import ReplayValidationMixin, closed_snapshot_path
 from app.rules.history_contract import derive_phase_from_move_type, validate_canonical_move
-from app.utils.disk_utils import ensure_disk_space, is_enospc_error, handle_enospc_error
+from app.utils.disk_utils import ensure_disk_space, handle_enospc_error, is_enospc_error
 
 logger = logging.getLogger(__name__)
 
@@ -414,6 +418,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         # Track whether database has been closed
         self._closed = False
 
+        # Games that get_moves_batch and the iterators left out, with the reason
+        self.unreadable_games: dict[str, str] = {}
+
         # Cache for games table column names (avoids PRAGMA calls on every query)
         self._schema_columns: set[str] | None = None
         # Cache for game_moves table column names
@@ -426,7 +433,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         else:
             self._init_schema()
 
-    def __enter__(self) -> "GameReplayDB":
+    def __enter__(self) -> GameReplayDB:
         """Context manager entry - returns self for use in with statements."""
         return self
 
@@ -1707,6 +1714,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
 
         Returns:
             List of Move objects
+
+        Raises:
+            UnreadableMovesError: If the game has moves that can't be read
         """
         with self._get_conn() as conn:
             if self._has_move_json_column:
@@ -1731,7 +1741,12 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                     ).fetchall()
 
                 if rows:
-                    return [_deserialize_move(row["move_json"]) for row in rows]
+                    try:
+                        return [_deserialize_move(row["move_json"]) for row in rows]
+                    except ValidationError as e:
+                        raise UnreadableMovesError(game_id, _short_reason(e)) from e
+                if self._has_move_rows(conn, game_id):
+                    return []  # They are outside the range
             elif self._has_column_schema:
                 # Column-based schema fallback
                 if end is None:
@@ -1762,12 +1777,19 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                         if move is not None:
                             moves.append(move)
                         else:
-                            # Can't reconstruct this move - game is unusable
-                            return []
+                            raise UnreadableMovesError(
+                                game_id, f"move {row['move_number']} has no usable type, player or position"
+                            )
                     return moves
+                if self._has_move_rows(conn, game_id):
+                    return []  # They are outside the range
 
             # Fallback: read from inline games.moves JSON column
             return self._get_moves_from_inline_json(conn, game_id, start, end)
+
+    @staticmethod
+    def _has_move_rows(conn: sqlite3.Connection, game_id: str) -> bool:
+        return conn.execute("SELECT 1 FROM game_moves WHERE game_id = ? LIMIT 1", (game_id,)).fetchone() is not None
 
     def _get_moves_from_inline_json(
         self,
@@ -1790,46 +1812,20 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         Returns:
             List of Move objects
         """
+        columns = self._schema_columns or set()
+        moves: list[Move] = []
         # Guard: games table may not have a 'moves' column (column-based schemas)
-        if "moves" not in (self._schema_columns or set()):
-            return []
-
-        row = conn.execute(
-            "SELECT moves FROM games WHERE game_id = ?",
-            (game_id,),
-        ).fetchone()
-
-        if not row or not row["moves"]:
-            return []
-
-        try:
-            moves_data = json.loads(row["moves"])
-            if not isinstance(moves_data, list):
-                return []
-
-            # Apply range filter
-            if end is None:
-                moves_data = moves_data[start:]
-            else:
-                moves_data = moves_data[start:end]
-
-            # Convert each move dict to Move object
-            result = []
-            for move_dict in moves_data:
-                if isinstance(move_dict, str):
-                    # Already JSON string
-                    result.append(_deserialize_move(move_dict))
-                elif isinstance(move_dict, dict):
-                    # Dict - validate directly
-                    result.append(Move.model_validate(move_dict))
-                else:
-                    logger.warning(f"Unknown move format in game {game_id}: {type(move_dict)}")
-
-            return result
-
-        except (json.JSONDecodeError, ValidationError) as e:
-            logger.warning(f"Failed to parse inline moves for game {game_id}: {e}")
-            return []
+        if "moves" in columns:
+            row = conn.execute("SELECT moves FROM games WHERE game_id = ?", (game_id,)).fetchone()
+            try:
+                moves = _parse_inline_moves(row["moves"] if row else None)
+            except ValueError as e:
+                raise UnreadableMovesError(game_id, _short_reason(e)) from e
+        if not moves:
+            reason = _why_no_moves(conn, game_id, columns)
+            if reason:
+                raise UnreadableMovesError(game_id, reason)
+        return moves[start:end]
 
     # =========================================================================
     # Heuristic Features Methods (v18)
@@ -1839,7 +1835,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         self,
         game_id: str,
         move_number: int,
-        features: "np.ndarray",
+        features: np.ndarray,
     ) -> None:
         """Store pre-computed heuristic features for a move.
 
@@ -1869,7 +1865,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         self,
         game_id: str,
         move_number: int,
-    ) -> "np.ndarray | None":
+    ) -> np.ndarray | None:
         """Load pre-computed heuristic features for a move.
 
         Args:
@@ -1898,7 +1894,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
     def get_game_heuristics_batch(
         self,
         game_id: str,
-    ) -> dict[int, "np.ndarray"]:
+    ) -> dict[int, np.ndarray]:
         """Load all pre-computed heuristics for a game.
 
         Args:
@@ -2175,6 +2171,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 generated by pre-canonical engines that don't match the
                 canonical phase state machine.
         """
+        if limit < 0 or offset < 0:
+            raise ValueError("limit and offset must be non-negative")
         conditions = []
         params = []
 
@@ -2263,10 +2261,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         Yields:
             (metadata, initial_state, moves) tuples for each game.
         """
-        # Remove limit from filters if present, use default of 10000
-        filters_copy = dict(filters)
-        limit = filters_copy.pop("limit", 10000)
-        games = self.query_games(**filters_copy, limit=limit)
+        games = self._query_games_to_read(filters)
 
         # Process games in batches to avoid N+1 queries
         for i in range(0, len(games), batch_size):
@@ -2282,7 +2277,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 initial_state = initial_states.get(game_id)
                 if initial_state is None:
                     continue
-                moves = moves_map.get(game_id, [])
+                if game_id not in moves_map:
+                    continue  # Can't be read; see unreadable_games
+                moves = moves_map[game_id]
                 yield game_meta, initial_state, moves
 
     def iterate_games_with_probs(
@@ -2304,9 +2301,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             move_probs is a dict mapping move_number -> {move_key: probability}
             for moves that have soft targets stored.
         """
-        filters_copy = dict(filters)
-        limit = filters_copy.pop("limit", 10000)
-        games = self.query_games(**filters_copy, limit=limit)
+        games = self._query_games_to_read(filters)
 
         for i in range(0, len(games), batch_size):
             batch = games[i:i + batch_size]
@@ -2322,7 +2317,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 initial_state = initial_states.get(game_id)
                 if initial_state is None:
                     continue
-                moves = moves_map.get(game_id, [])
+                if game_id not in moves_map:
+                    continue  # Can't be read; see unreadable_games
+                moves = moves_map[game_id]
                 move_probs = probs_map.get(game_id, {})
                 yield game_meta, initial_state, moves, move_probs
 
@@ -3074,7 +3071,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             quality_category = get_quality_category(quality.quality_score).value
         except ImportError:
             pass  # Quality scorer not available
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"Failed to compute game quality: {e}")
 
         # Check if game already exists (incremental write case)
@@ -3364,9 +3361,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 features = np.frombuffer(
                     gzip.decompress(features_bytes), dtype=np.float32
                 ).copy()
-                assert len(features) == feature_dim, (
-                    f"Feature dimension mismatch: expected {feature_dim}, got {len(features)}"
-                )
+                if len(features) != feature_dim:
+                    raise ValueError(f"Feature dimension mismatch: expected {feature_dim}, got {len(features)}")
                 results.append((move_num, player_persp, features, value))
 
             return results
@@ -3407,6 +3403,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             if limit is not None:
                 query += " LIMIT ? OFFSET ?"
                 params.extend([limit, offset])
+            elif offset > 0:
+                query += " LIMIT -1 OFFSET ?"
+                params.append(offset)
 
             cursor = conn.execute(query, params)
 

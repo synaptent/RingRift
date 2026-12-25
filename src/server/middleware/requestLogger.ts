@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { logger, getRequestContext, maskHeaders, maskSensitiveData } from '../utils/logger';
+import { redactInvitePath } from '../utils/redactInvite';
 import { config } from '../config';
 
 /**
@@ -63,7 +64,15 @@ const truncateBody = (body: unknown, maxSize: number): unknown => {
     return undefined;
   }
 
-  const str = typeof body === 'string' ? body : JSON.stringify(body);
+  let str: string | undefined;
+  try {
+    str = typeof body === 'string' ? body : JSON.stringify(body);
+  } catch {
+    return '[UNSERIALIZABLE_BODY]';
+  }
+  if (typeof str !== 'string') {
+    return undefined;
+  }
   if (str.length <= maxSize) {
     return body;
   }
@@ -75,10 +84,13 @@ const truncateBody = (body: unknown, maxSize: number): unknown => {
  * Get content length from response headers.
  */
 const getContentLength = (res: Response): number | undefined => {
-  const contentLength = res.get('content-length');
-  if (contentLength) {
-    const parsed = parseInt(contentLength, 10);
-    return isNaN(parsed) ? undefined : parsed;
+  const contentLength = res.get('content-length') as string | number | string[] | undefined;
+  if (contentLength !== undefined && contentLength !== null && !Array.isArray(contentLength)) {
+    const trimmed = String(contentLength).trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      return Number.isSafeInteger(parsed) ? parsed : undefined;
+    }
   }
   return undefined;
 };
@@ -108,20 +120,24 @@ export const requestLogger = (options: RequestLoggerOptions = {}) => {
 
     const startTime = Date.now();
     const requestId = req.requestId || getRequestContext()?.requestId || 'unknown';
+    const safePath = redactInvitePath(req.path);
 
     // Log incoming request
     const requestLog: Record<string, unknown> = {
       type: 'http_request',
       requestId,
       method: req.method,
-      path: req.path,
-      query: Object.keys(req.query).length > 0 ? req.query : undefined,
-      ip: req.ip || req.socket.remoteAddress,
+      path: safePath,
+      query:
+        req.query && Object.keys(req.query).length > 0 ? maskSensitiveData(req.query) : undefined,
+      ip: req.ip || req.socket?.remoteAddress,
       userAgent: req.get('user-agent'),
     };
 
     if (opts.logHeaders) {
-      requestLog.headers = maskHeaders(req.headers as Record<string, string | string[] | undefined>);
+      requestLog.headers = maskHeaders(
+        req.headers as Record<string, string | string[] | undefined>
+      );
     }
 
     if (opts.logRequestBody && req.body && Object.keys(req.body).length > 0) {
@@ -138,7 +154,7 @@ export const requestLogger = (options: RequestLoggerOptions = {}) => {
     if (opts.logResponseBody) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       res.end = function (chunk?: any, encoding?: any, callback?: any): Response {
-        if (chunk) {
+        if (chunk && typeof chunk !== 'function') {
           try {
             responseBody = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
           } catch {
@@ -158,7 +174,7 @@ export const requestLogger = (options: RequestLoggerOptions = {}) => {
         type: 'http_response',
         requestId,
         method: req.method,
-        path: req.path,
+        path: safePath,
         statusCode: res.statusCode,
         duration,
         contentLength: getContentLength(res),
@@ -186,7 +202,7 @@ export const requestLogger = (options: RequestLoggerOptions = {}) => {
         type: 'http_error',
         requestId,
         method: req.method,
-        path: req.path,
+        path: safePath,
         duration,
         error: error.message,
         stack: error.stack,

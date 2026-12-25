@@ -22,6 +22,7 @@ from scripts.p2p.managers.quorum_manager import (
     get_quorum_manager,
     set_quorum_manager,
 )
+from tests.fixtures.module_state import preserve_modules
 
 
 class MockPeerInfo:
@@ -208,17 +209,13 @@ class TestLoadVoterNodeIds:
 
             mock_module = MagicMock()
             mock_module.get_p2p_voters = MagicMock(return_value=["voter1", "voter2"])
-            sys.modules["app.config.cluster_config"] = mock_module
-
-            try:
+            with preserve_modules("app.config.cluster_config"):
+                sys.modules["app.config.cluster_config"] = mock_module
                 voters = manager.load_voter_node_ids()
 
                 # If the mock worked, we should get config source
                 # Note: The actual code may use real cluster_config if available
                 assert manager.voter_config_source in ("env", "config", "none")
-            finally:
-                # Restore
-                sys.modules.pop("app.config.cluster_config", None)
         finally:
             if orig_env is not None:
                 os.environ["RINGRIFT_P2P_VOTERS"] = orig_env
@@ -286,7 +283,9 @@ hosts:
             get_peers=lambda: {},
         )
 
-        with patch.dict(os.environ, {}, clear=False):
+        with preserve_modules("app.config.cluster_config"), patch.dict(
+            os.environ, {}, clear=False
+        ):
             os.environ.pop("RINGRIFT_P2P_VOTERS", None)
 
             # Mock cluster_config to raise ImportError

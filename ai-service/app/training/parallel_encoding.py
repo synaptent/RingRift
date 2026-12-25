@@ -30,6 +30,7 @@ from __future__ import annotations
 import logging
 import multiprocessing as mp
 import os
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -39,6 +40,7 @@ import numpy as np
 
 if TYPE_CHECKING:
     from app.models import BoardType, GameState
+    from app.training.equal_games import Copy, Tally
 
 logger = logging.getLogger(__name__)
 
@@ -126,10 +128,10 @@ def _get_heuristic_extractor(full_mode: bool = False):
     if cache_key not in _HEURISTIC_EXTRACTOR_CACHE:
         try:
             from app.training.fast_heuristic_features import (
-                extract_heuristic_features,
-                extract_full_heuristic_features,
                 NUM_HEURISTIC_FEATURES,
                 NUM_HEURISTIC_FEATURES_FULL,
+                extract_full_heuristic_features,
+                extract_heuristic_features,
             )
             if full_mode:
                 _HEURISTIC_EXTRACTOR_CACHE[cache_key] = (
@@ -172,6 +174,8 @@ class GameEncodingResult:
     game_id: str
     samples: list[EncodedSample]
     error: str | None = None
+    left_out: str | None = None  # Why the replay filter left the game out. Not an error.
+    copy: Copy | None = None  # The record of a stored game that was used
 
 
 def _validate_move_data(move: Any, move_idx: int, game_id: str) -> tuple[bool, str | None]:
@@ -232,7 +236,9 @@ def _encode_single_game(
     4. Optionally extracting heuristic features for v5_heavy models
 
     Args:
-        game_data: Dict containing 'initial_state', 'moves', 'game_id', 'final_state'
+        game_data: Dict containing 'initial_state', 'moves', 'game_id', 'final_state'.
+            A stored game also has 'copies', its records with the best first, and 'loaded',
+            the one read. The first copy that passes the replay filter is used.
         board_type_str: Board type as string (e.g., "hexagonal")
         num_players: Number of players
         encoder_version: "v2" or "v3" for hex boards
@@ -247,7 +253,9 @@ def _encode_single_game(
     """
     from app.ai.neural_net import INVALID_MOVE_INDEX, encode_move_for_board
     from app.game_engine import GameEngine
-    from app.models import BoardType
+    from app.models import BoardType, GameStatus
+    from app.training.export_core import resolve_multiplayer_outcome
+    from app.training.replay_filter import first_good_copy, with_right_board_size
 
     game_id = game_data.get("game_id", "unknown")
 
@@ -263,14 +271,18 @@ def _encode_single_game(
         board_type = BoardType(board_type_str)
         is_hex = board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
 
-        # Fix board.size if incorrect (common issue with older JSONL data)
-        # Hex boards should have bounding box size, not radius
-        correct_sizes = {"hex8": 9, "hexagonal": 25, "square8": 8, "square19": 19}
-        expected_size = correct_sizes.get(board_type_str, initial_state.board.size)
-        if initial_state.board.size != expected_size:
-            # Create corrected board and state
-            corrected_board = initial_state.board.model_copy(update={"size": expected_size})
-            initial_state = initial_state.model_copy(update={"board": corrected_board})
+        initial_state = with_right_board_size(initial_state)
+
+        # A stored game must replay completely under today's rules and end as recorded
+        copy = None
+        if "copies" in game_data:
+            problem, copy, initial_state, moves = first_good_copy(
+                game_data["copies"], game_data["loaded"], initial_state, moves
+            )
+            if problem is not None:
+                return GameEncodingResult(game_id=game_id, samples=[], left_out=problem)
+            game_id = copy.game_id
+            game_data = {**game_data, "winner": None}  # The replay gives the winner of the copy used
 
         # Get appropriate encoder
         if is_hex:
@@ -315,6 +327,11 @@ def _encode_single_game(
 
         for move_idx, move in enumerate(moves):
             state_before = current_state
+
+            # 3p/4p: the game is over under the current rules; the remaining moves
+            # were recorded under older ones.
+            if num_players > 2 and state_before.game_status == GameStatus.COMPLETED:
+                break
 
             # Check if we should sample this move
             should_sample = sample_every == 1 or (move_idx % sample_every) == 0
@@ -369,7 +386,7 @@ def _encode_single_game(
                             heuristics_arr = heuristic_extractor(
                                 state_before, state_before.current_player
                             )
-                        except Exception as e:
+                        except (ValueError, TypeError, RuntimeError, AttributeError, KeyError, IndexError) as e:
                             # Log but don't fail on heuristic extraction errors
                             logger.debug(f"Heuristic extraction failed: {e}")
                             heuristics_arr = np.zeros(num_heuristic_features, dtype=np.float32)
@@ -401,39 +418,71 @@ def _encode_single_game(
         if compute_final_state:
             final_state = current_state
 
-        # Set winner on final_state from game_data if available
-        # (GameEngine.apply_move doesn't auto-detect game end and set winner)
+        # Validate winner field for ALL player counts (2p, 3p, 4p) and coerce to int
+        # Invalid winner values (outside 1..num_players) corrupt value targets.
         winner_from_db = game_data.get("winner")
-
-        # December 2025 fix: Validate winner field for multiplayer games
-        # Invalid winner values (outside 1..num_players range) caused corrupted training data
-        # for hex8_4p and square19_3p models, contributing to Elo regression (594/409 from 1500)
-        if winner_from_db is not None and num_players > 2:
+        winner_int: int | None = None
+        if winner_from_db is not None:
+            if isinstance(winner_from_db, bool):
+                logger.warning(
+                    f"Game {game_id}: Boolean winner '{winner_from_db}' for {num_players}p, skipping"
+                )
+                return GameEncodingResult(game_id=game_id, samples=[])
             try:
                 winner_int = int(winner_from_db)
-                if winner_int < 1 or winner_int > num_players:
-                    logger.warning(
-                        f"Game {game_id}: Invalid winner {winner_int} for {num_players}p "
-                        f"(must be 1-{num_players}), skipping"
-                    )
-                    return GameEncodingResult(game_id=game_id, samples=[])
             except (ValueError, TypeError):
                 logger.warning(
                     f"Game {game_id}: Non-numeric winner '{winner_from_db}' for {num_players}p, skipping"
                 )
                 return GameEncodingResult(game_id=game_id, samples=[])
+            if winner_int < 1 or winner_int > num_players:
+                logger.warning(
+                    f"Game {game_id}: Invalid winner {winner_int} for {num_players}p "
+                    f"(must be 1-{num_players}), skipping"
+                )
+                return GameEncodingResult(game_id=game_id, samples=[])
 
-        if final_state is not None and winner_from_db is not None:
-            # Create a copy with winner set (pydantic frozen model)
-            final_state = final_state.model_copy(update={"winner": winner_from_db})
+        if num_players > 2:
+            final_state, skip_reason = resolve_multiplayer_outcome(
+                final_state,
+                winner_int,
+                num_players,
+                stopped_by="illegal_move" if replay_error_at_move is not None else None,
+            )
+            if skip_reason is not None:
+                return GameEncodingResult(
+                    game_id=game_id, samples=[], error=f"replay_unusable:{skip_reason}"
+                )
+            winner_int = final_state.winner
+
+        replayed_winner = getattr(final_state, "winner", None) if final_state is not None else None
+        if (
+            replayed_winner is not None
+            and replayed_winner != 0
+            and winner_int is not None
+            and replayed_winner != winner_int
+        ):
+            logger.warning(
+                f"Game {game_id}: Replayed winner {replayed_winner} disagrees with DB winner "
+                f"{winner_int} (ruleset drift); skipping to avoid poisoned value targets"
+            )
+            return GameEncodingResult(
+                game_id=game_id,
+                samples=[],
+                error=f"winner_mismatch:replayed={replayed_winner},db={winner_int}",
+            )
+
+        if final_state is not None and winner_int is not None:
+            # Create a copy with validated int winner set (pydantic frozen model)
+            final_state = final_state.model_copy(update={"winner": winner_int})
 
         # Skip games without valid winner - these produce value=0 which corrupts training
-        if final_state is None or getattr(final_state, "winner", None) is None:
+        if final_state is None or getattr(final_state, "winner", None) in (None, 0):
             if pending_samples:
                 logger.debug(
                     f"Game {game_id}: Discarding {len(pending_samples)} samples - no valid winner"
                 )
-            return GameEncodingResult(game_id=game_id, samples=[])
+            return GameEncodingResult(game_id=game_id, samples=[], copy=copy)
 
         # Now compute values using final_state
         values_vec = np.zeros(4, dtype=np.float32)
@@ -470,9 +519,9 @@ def _encode_single_game(
                 f"{replay_error_at_move}/{total_moves} moves (error at move {replay_error_at_move})"
             )
 
-        return GameEncodingResult(game_id=game_id, samples=samples, error=partial_info)
+        return GameEncodingResult(game_id=game_id, samples=samples, error=partial_info, copy=copy)
 
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, IndexError, OSError) as e:
         return GameEncodingResult(game_id=game_id, samples=[], error=str(e))
 
 
@@ -498,50 +547,21 @@ def _compute_multi_player_values(
 ) -> np.ndarray:
     """Compute value vector for all player positions.
 
-    IMPORTANT: This iterates over ALL expected players (1 to num_players), not
-    just those remaining in final_state.players. Eliminated players are assigned
-    the worst rank (last place = -1.0 value).
+    Delegates to ``app.training.export_core.compute_multi_player_values`` so
+    parallel and single-threaded exports share a single source of truth for
+    draws (``winner == 0``), canonical winner ranking, tied non-winners, and
+    eliminated players (last place ``-1.0``).
     """
-    values = np.zeros(max_players, dtype=np.float32)
+    from app.training.export_core import compute_multi_player_values
 
-    winner = getattr(final_state, "winner", None)
-    if winner is None or not final_state.players:
-        return values
-
-    # Build a map of active players (those still in final_state.players)
-    active_player_nums = {p.player_number for p in final_state.players}
-
-    # Compute ranking for active players based on eliminated_rings and territory_spaces
-    player_scores = []
-    for player in final_state.players:
-        score = (player.eliminated_rings, player.territory_spaces)
-        player_scores.append((player.player_number, score))
-
-    player_scores.sort(key=lambda x: x[1], reverse=True)
-
-    player_ranks: dict[int, int] = {}
-    for rank, (player_num, _) in enumerate(player_scores, start=1):
-        player_ranks[player_num] = rank
-
-    # Iterate over ALL expected players, not just active ones
-    for player_num in range(1, num_players + 1):
-        player_idx = player_num - 1
-        if player_idx >= max_players:
-            continue
-
-        if player_num in active_player_nums:
-            # Active player - use computed rank
-            rank = player_ranks.get(player_num, num_players)
-        else:
-            # Eliminated player - worst rank (last place)
-            rank = num_players
-
-        if num_players <= 1:
-            values[player_idx] = 0.0
-        else:
-            values[player_idx] = 1.0 - 2.0 * (rank - 1) / (num_players - 1)
-
-    return values
+    return np.asarray(
+        compute_multi_player_values(
+            final_state,
+            num_players=num_players,
+            max_players=max_players,
+        ),
+        dtype=np.float32,
+    )
 
 
 def _value_from_final_ranking(
@@ -551,39 +571,24 @@ def _value_from_final_ranking(
 ) -> float:
     """Compute rank-aware value from final game state.
 
-    IMPORTANT: Handles eliminated players correctly - if the perspective player
-    is not in final_state.players, they were eliminated and get worst rank (-1.0).
+    Delegates to ``app.training.export_core.value_from_final_ranking`` for
+    strict parity with ``_compute_multi_player_values()``.
     """
-    winner = getattr(final_state, "winner", None)
-    if winner is None or not final_state.players:
-        return 0.0
+    from app.training.export_core import value_from_final_ranking
 
-    if num_players == 2:
-        return 1.0 if winner == perspective else -1.0
-
-    # Check if perspective player is still active
-    active_player_nums = {p.player_number for p in final_state.players}
-    if perspective not in active_player_nums:
-        # Eliminated player - worst rank (last place = -1.0)
+    if num_players > 1 and (perspective < 1 or perspective > num_players):
+        winner = getattr(final_state, "winner", None)
+        if winner is None or winner == 0 or not final_state.players:
+            return 0.0
         return -1.0
 
-    player_scores = []
-    for player in final_state.players:
-        score = (player.eliminated_rings, player.territory_spaces)
-        player_scores.append((player.player_number, score))
-
-    player_scores.sort(key=lambda x: x[1], reverse=True)
-
-    rank = 1
-    for i, (player_num, _) in enumerate(player_scores):
-        if player_num == perspective:
-            rank = i + 1
-            break
-
-    if num_players <= 1:
-        return 0.0
-
-    return 1.0 - 2.0 * (rank - 1) / (num_players - 1)
+    return float(
+        value_from_final_ranking(
+            final_state,
+            perspective=perspective,
+            num_players=num_players,
+        )
+    )
 
 
 class ParallelEncoder:
@@ -604,6 +609,7 @@ class ParallelEncoder:
         use_board_aware_encoding: bool = False,
         include_heuristics: bool = False,
         full_heuristics: bool = False,
+        tally: Tally | None = None,
     ):
         """
         Initialize the parallel encoder.
@@ -618,7 +624,17 @@ class ParallelEncoder:
             use_board_aware_encoding: Use board-specific policy encoding
             include_heuristics: If True, extract heuristic features for v5_heavy training
             full_heuristics: If True, use full 49-feature extraction. If False, use fast 21-feature.
+            tally: Counts the stored games and copies that are left out.
         """
+
+        if isinstance(history_length, bool) or not isinstance(history_length, int) or history_length < 0:
+            raise ValueError(f"history_length must be an int >= 0, got {history_length!r}")
+        if isinstance(sample_every, bool) or not isinstance(sample_every, int) or sample_every < 1:
+            raise ValueError(f"sample_every must be an int >= 1, got {sample_every!r}")
+        if num_workers is not None and (
+            isinstance(num_workers, bool) or not isinstance(num_workers, int) or num_workers < 1
+        ):
+            raise ValueError(f"num_workers must be an int >= 1 or None, got {num_workers!r}")
 
         self.board_type = board_type
         self.board_type_str = board_type.value
@@ -636,7 +652,9 @@ class ParallelEncoder:
         # February 2026: Cap workers on coordinator to prevent OOM
         if os.environ.get("RINGRIFT_IS_COORDINATOR", "").lower() == "true":
             num_workers = min(num_workers, 2)
-        self.num_workers = num_workers
+        self.num_workers = max(1, num_workers)
+
+        self.tally = tally
 
         # Create process pool
         self._executor: ProcessPoolExecutor | None = None
@@ -699,7 +717,15 @@ class ParallelEncoder:
         # Use map for simpler, more reliable parallel processing
         # Process in fixed chunks for better cache locality (Dec 2025)
         # Fixed chunk size instead of dynamic % for consistent performance
-        chunk_size = int(os.getenv("RINGRIFT_ENCODING_CHUNK_SIZE", "64"))
+        raw_chunk = os.getenv("RINGRIFT_ENCODING_CHUNK_SIZE", "64")
+        try:
+            chunk_size = int(raw_chunk)
+            if chunk_size < 1:
+                logger.warning(f"Invalid RINGRIFT_ENCODING_CHUNK_SIZE={raw_chunk!r}, using 64")
+                chunk_size = 64
+        except ValueError:
+            logger.warning(f"Invalid RINGRIFT_ENCODING_CHUNK_SIZE={raw_chunk!r}, using 64")
+            chunk_size = 64
         total_completed = 0
 
         for i in range(0, len(games), chunk_size):
@@ -708,11 +734,15 @@ class ParallelEncoder:
             try:
                 results = list(executor.map(encode_fn, chunk, timeout=300))
 
-                for result in results:
+                for game, result in zip(chunk, results, strict=True):
+                    if result.samples:
+                        all_samples.extend(result.samples)
+                    if self.tally is not None and result.left_out:
+                        self.tally.failed((copy.game_id for copy in game["copies"]), result.left_out)
+                    elif self.tally is not None and result.copy:
+                        self.tally.used(game["copies"], result.copy)
                     if result.error:
                         errors.append(f"Game {result.game_id}: {result.error}")
-                    else:
-                        all_samples.extend(result.samples)
 
                 total_completed += len(chunk)
                 if show_progress:
@@ -720,7 +750,7 @@ class ParallelEncoder:
                         f"Encoded {total_completed}/{len(games)} games, "
                         f"{len(all_samples)} samples so far"
                     )
-            except Exception as e:
+            except (RuntimeError, TimeoutError, ValueError, OSError, BrokenPipeError) as e:
                 errors.append(f"Chunk error: {e}")
                 logger.warning(f"Chunk {i//chunk_size} failed: {e}")
 
@@ -728,6 +758,21 @@ class ParallelEncoder:
             logger.info(
                 f"Completed: {len(games)} games -> {len(all_samples)} samples "
                 f"({len(errors)} errors)"
+            )
+
+        mismatches = sum("winner_mismatch:" in error for error in errors)
+        if mismatches:
+            logger.warning(
+                f"Skipped {mismatches} of {len(games)} games because the replay "
+                "disagrees with the stored winner"
+            )
+        unusable = Counter(
+            error.rsplit("replay_unusable:", 1)[1] for error in errors if "replay_unusable:" in error
+        )
+        if unusable:
+            logger.warning(
+                f"Skipped {sum(unusable.values())} of {len(games)} multiplayer games "
+                f"without a usable result: {dict(unusable)}"
             )
 
         return all_samples, errors
@@ -751,6 +796,9 @@ class ParallelEncoder:
         Yields:
             EncodedSample for each sample
         """
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
+
         batch = []
         batch_idx = 0
 
@@ -844,11 +892,12 @@ def samples_to_arrays(
         "move_types": move_types,
     }
 
-    # Add heuristics if present in samples (for v5_heavy training)
-    if samples and samples[0].heuristics is not None:
+    # Add heuristics if present in ANY sample (not only samples[0])
+    first_heuristics = next((s.heuristics for s in samples if s.heuristics is not None), None)
+    if first_heuristics is not None:
         heuristics_list = [
             s.heuristics if s.heuristics is not None
-            else np.zeros_like(samples[0].heuristics)
+            else np.zeros_like(first_heuristics)
             for s in samples
         ]
         result["heuristics"] = np.stack(heuristics_list, axis=0)

@@ -29,6 +29,7 @@ import { AIPersonaPicker, personasFeatureEnabled } from '../components/AIPersona
 import { useGameLaunch } from '../hooks/useGameLaunch';
 import { prepareAIRequest } from '../utils/aiOpponent';
 import { type PersonaId } from '../config/aiQuickPlay';
+import { BrandMark } from '../components/ui/BrandMark';
 
 interface FormState {
   boardType: BoardType;
@@ -88,29 +89,36 @@ function reservedSeats(game: Game) {
   }
 }
 
+const SEAT_CONFIRMATION_MS = 30_000;
+
 function GameCard({
   game,
   onJoin,
+  joinDisabled,
   onSpectate,
   onReturn,
   onCancel,
+  leaving,
   currentUserId,
 }: {
   game: Game;
   onJoin: (gameId: string) => void;
+  joinDisabled: boolean;
   onSpectate: (gameId: string) => void;
   onReturn: (gameId: string) => void;
   onCancel: (gameId: string) => void;
+  leaving: boolean;
   currentUserId: string;
 }) {
-  const isCreator = (game.player1?.id ?? game.player1Id) === currentUserId;
+  const isCreator =
+    Boolean(currentUserId) && (game.player1?.id ?? game.player1Id) === currentUserId;
   const humanIds = [
     game.player1Id ?? game.player1?.id,
     game.player2Id ?? game.player2?.id,
     game.player3Id ?? game.player3?.id,
     game.player4Id ?? game.player4?.id,
   ].filter(Boolean);
-  const seated = isCreator || humanIds.includes(currentUserId);
+  const seated = Boolean(currentUserId) && (isCreator || humanIds.includes(currentUserId));
   const playerCount = humanIds.length + reservedSeats(game);
   const isFull = playerCount >= game.maxPlayers;
   const canJoin = !seated && !isFull && game.status === 'waiting';
@@ -122,8 +130,8 @@ function GameCard({
     >
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <h4 className="font-semibold text-white break-all">
-            {`${game.player1?.username || 'Unknown'}'s Game`}
+          <h4 className="font-semibold text-ink break-all">
+            {`${game.player1?.username?.trim() || 'Unknown'}'s Game`}
           </h4>
           {game.isRated && (
             <span className="px-2 py-0.5 bg-purple-500/20 text-purple-300 text-xs rounded border border-purple-500/30">
@@ -162,13 +170,19 @@ function GameCard({
       </div>
 
       <div className="flex flex-wrap gap-2">
-        {seated && (
+        {leaving && <span role="status">Leaving game…</span>}
+        {seated && !leaving && (
           <Button type="button" size="sm" onClick={() => onReturn(game.id)}>
             Return to game
           </Button>
         )}
         {canJoin && (
-          <Button type="button" className="flex-1" onClick={() => onJoin(game.id)}>
+          <Button
+            type="button"
+            className="flex-1"
+            disabled={joinDisabled || leaving}
+            onClick={() => onJoin(game.id)}
+          >
             Join Game
           </Button>
         )}
@@ -185,13 +199,13 @@ function GameCard({
           </Button>
         )}
 
-        {seated && game.status === 'waiting' && (
+        {seated && !leaving && game.status === 'waiting' && (
           <Button type="button" variant="danger" size="sm" onClick={() => onCancel(game.id)}>
             {isCreator && humanIds.length === 1 ? 'Cancel' : 'Leave game'}
           </Button>
         )}
 
-        {isCreator && game.status === 'waiting' && game.inviteCode && (
+        {isCreator && !leaving && game.status === 'waiting' && game.inviteCode && (
           <CopyInviteLinkButton inviteCode={game.inviteCode} />
         )}
 
@@ -220,7 +234,7 @@ function LobbyFilters({
 }) {
   return (
     <div className="bg-slate-800/70 rounded-xl shadow-md p-4 space-y-4 border border-slate-700 sticky top-4">
-      <h3 className="font-semibold text-lg text-white">Filters</h3>
+      <h3 className="font-semibold text-lg text-ink">Filters</h3>
 
       {/* Board Type Filter */}
       <div>
@@ -329,7 +343,7 @@ function LobbyFilters({
           onChange={(e) =>
             onFilterChange({
               ...filters,
-              showInProgress: e.target.checked,
+              showInProgress: e.target.checked ? true : undefined,
             })
           }
           className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
@@ -430,8 +444,9 @@ function filterGames(games: Game[], filters: LobbyFilters): Game[] {
     }
 
     // Search term
-    if (filters.searchTerm) {
-      const term = filters.searchTerm.toLowerCase();
+    const trimmedSearch = filters.searchTerm?.trim();
+    if (trimmedSearch) {
+      const term = trimmedSearch.toLowerCase();
       const matchesCreator = game.player1?.username?.toLowerCase().includes(term);
       const matchesId = game.id.toLowerCase().includes(term);
       if (!matchesCreator && !matchesId) {
@@ -448,17 +463,32 @@ function filterGames(games: Game[], filters: LobbyFilters): Game[] {
   });
 }
 
+function safeTimestamp(value: Date | string | undefined): number {
+  if (!value) return 0;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function formatCreatedAt(value: Date | string | undefined): string {
+  if (!value) return 'Unknown date';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Unknown date' : date.toLocaleString();
+}
+
 function sortGames(games: Game[], sortBy: SortOption): Game[] {
   const sorted = [...games];
 
   switch (sortBy) {
     case 'created':
-      return sorted.sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
+      return sorted.sort((a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt));
     case 'players': {
       const getPlayerCount = (g: Game) =>
-        [g.player1Id, g.player2Id, g.player3Id, g.player4Id].filter(Boolean).length;
+        [
+          g.player1Id ?? g.player1?.id,
+          g.player2Id ?? g.player2?.id,
+          g.player3Id ?? g.player3?.id,
+          g.player4Id ?? g.player4?.id,
+        ].filter(Boolean).length + reservedSeats(g);
       return sorted.sort((a, b) => getPlayerCount(b) - getPlayerCount(a));
     }
     case 'board_type':
@@ -471,7 +501,28 @@ function sortGames(games: Game[], sortBy: SortOption): Game[] {
 }
 
 export default function LobbyPage() {
+  const { user } = useAuth();
+  return <AccountLobby key={user?.id} user={user} />;
+}
+
+function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
   const launch = useGameLaunch();
+  // A request may still succeed on the server after this player leaves.
+  // Retire its local actions before another route or account takes over.
+  const lobbyActive = useRef(false);
+  const leaveTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const [leavingRooms, setLeavingRooms] = useState<ReadonlySet<string>>(() => new Set());
+  React.useLayoutEffect(() => {
+    const pending = leaveTimers.current;
+    lobbyActive.current = true;
+    return () => {
+      lobbyActive.current = false;
+      for (const timer of pending.values()) clearTimeout(timer);
+      pending.clear();
+      launch.cancel();
+    };
+  }, [launch]);
+
   useDocumentTitle(
     'Lobby',
     'Create or join live multiplayer RingRift games. Play rated matches on square and hexagonal boards.'
@@ -480,13 +531,13 @@ export default function LobbyPage() {
   const [form, setForm] = useState<FormState>(defaultForm);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [joinError, setJoinError] = useState<string | null>(null);
+  const [isJoining, setIsJoining] = useState(false);
+  const [joinError, setJoinError] = useState<{ message: string } | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [filters, setFilters] = useState<LobbyFilters>({});
   const [sortBy, setSortBy] = useState<SortOption>('created');
   const [showDifficultyInfo, setShowDifficultyInfo] = useState(false);
   const difficultyInfoCloseButtonRef = useRef<HTMLButtonElement | null>(null);
-  const { user } = useAuth();
   const currentUserId = user?.id ?? '';
   const { availableGames, activeGames, isLoadingGames, fetchAvailableGames, removeGame } =
     useLobbyGames(currentUserId);
@@ -516,7 +567,20 @@ export default function LobbyPage() {
 
   const hasAI = form.isCalibrationGame || form.aiCount > 0;
   const queueBusy = inQueue || connectingToQueue || matchFound;
-  const launchDisabled = queueBusy || isSubmitting;
+  const launchDisabled = queueBusy || isSubmitting || isJoining;
+
+  // Matchmaking owns a socket, while direct joins and creation use HTTP.
+  // Claim the first action synchronously until React commits their busy state.
+  const launchBlocked = useRef(launchDisabled);
+  React.useLayoutEffect(() => {
+    launchBlocked.current = launchDisabled;
+  });
+  const beginLaunch = () => {
+    if (!lobbyActive.current || launchBlocked.current) return false;
+    launchBlocked.current = true;
+    return true;
+  };
+
   const difficultyOptions = form.isCalibrationGame
     ? DIFFICULTY_DESCRIPTORS.filter((d) => calibrationLevels.includes(d.id))
     : DIFFICULTY_DESCRIPTORS;
@@ -573,6 +637,7 @@ export default function LobbyPage() {
     await prepareAIRequest(payload, signal);
     if (signal.aborted) return;
     const game = await gameApi.createGame(payload);
+    if (signal.aborted) return;
 
     if (isCalibration) {
       storeDifficultyCalibrationSession(game.id, {
@@ -617,11 +682,11 @@ export default function LobbyPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!launchDisabled) await startFromForm(form);
+    if (beginLaunch()) await startFromForm(form);
   };
 
   const handleGuidedIntro = async () => {
-    if (launchDisabled) return;
+    if (!beginLaunch()) return;
     setShowCreateForm(true);
 
     const guidedForm: FormState = {
@@ -643,14 +708,56 @@ export default function LobbyPage() {
   };
 
   const handleJoinGame = async (gameId: string) => {
-    try {
+    if (!beginLaunch()) return;
+    // A public seat can start a clock too. Share the launch lock with Create
+    // and Quick Play, even before the disabled state reaches the other cards.
+    await launch.run(async (signal) => {
+      setIsJoining(true);
       setJoinError(null);
-      await gameApi.joinGame(gameId);
-      navigate(`/game/${gameId}`);
-    } catch (error: unknown) {
-      setJoinError(extractErrorMessage(error, 'Failed to join game'));
-      fetchAvailableGames();
-    }
+      let stopWaitingForSeat: (() => void) | undefined;
+      const timeout = new Error(
+        'Could not confirm your seat. Check your games before trying again.'
+      );
+      const stopWaiting = new Promise<never>((_, reject) => {
+        const stop = () => reject(timeout);
+        signal.addEventListener('abort', stop, { once: true });
+        const timer = setTimeout(stop, SEAT_CONFIRMATION_MS);
+        stopWaitingForSeat = () => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', stop);
+        };
+      });
+      let request: Promise<Game> | undefined;
+      try {
+        // Only stop waiting locally. A lost response may follow a committed
+        // seat, so refresh the lobby without posting again or leaving it.
+        request = gameApi.joinGame(gameId);
+        await Promise.race([request, stopWaiting]);
+        if (!signal.aborted) navigate(`/game/${gameId}`);
+      } catch (error: unknown) {
+        if (signal.aborted) return;
+        const notice = { message: extractErrorMessage(error, 'Failed to join game') };
+        setJoinError(notice);
+        fetchAvailableGames();
+        if (error === timeout && request) {
+          // The first refresh can beat the server commit. Recover the seat even
+          // without a socket, but never navigate or erase a newer error.
+          void request.then(
+            () => {
+              if (!lobbyActive.current) return;
+              setJoinError((current) => (current === notice ? null : current));
+              fetchAvailableGames();
+            },
+            () => {
+              // A late rejection adds no seat to recover.
+            }
+          );
+        }
+      } finally {
+        stopWaitingForSeat?.();
+        if (!signal.aborted) setIsJoining(false);
+      }
+    });
   };
 
   const handleSpectate = (gameId: string) => {
@@ -660,18 +767,46 @@ export default function LobbyPage() {
   };
 
   const handleCancelGame = async (gameId: string) => {
+    // A render can lag the first click. Lock this room, leaving other rooms usable.
+    const pending = leaveTimers.current;
+    if (!lobbyActive.current || pending.has(gameId)) return;
+    const notice = {
+      message: 'Could not confirm you left the game. Check your games before trying again.',
+    };
+    const finish = () => {
+      if (pending.get(gameId) !== timer) return false;
+      clearTimeout(timer);
+      pending.delete(gameId);
+      setLeavingRooms(new Set(pending.keys()));
+      return true;
+    };
+    const timer = setTimeout(() => {
+      if (!finish()) return;
+      setJoinError(notice);
+      void fetchAvailableGames();
+    }, SEAT_CONFIRMATION_MS);
+    pending.set(gameId, timer);
+    setLeavingRooms(new Set(pending.keys()));
+    setJoinError(null);
     try {
-      setJoinError(null);
       await gameApi.leaveGame(gameId, 'waiting');
-      removeGame(gameId);
+      if (!lobbyActive.current) return;
+      if (finish()) {
+        removeGame(gameId);
+      } else {
+        // After the deadline the seat may already have been reclaimed.
+        setJoinError((current) => (current === notice ? null : current));
+        void fetchAvailableGames();
+      }
     } catch (error: unknown) {
-      setJoinError(extractErrorMessage(error, 'Failed to cancel game'));
-      await fetchAvailableGames();
+      if (!finish()) return;
+      setJoinError({ message: extractErrorMessage(error, 'Failed to leave game') });
+      void fetchAvailableGames();
     }
   };
 
   const handleAIQuickPlay = async (option: AIQuickPlayOption) => {
-    if (launchDisabled) return;
+    if (!beginLaunch()) return;
     await launch.run(async (signal) => {
       try {
         setIsSubmitting(true);
@@ -716,7 +851,10 @@ export default function LobbyPage() {
   };
 
   const handleFindMatch = () => {
-    const userRating = user?.rating ?? 1200;
+    if (!beginLaunch()) return;
+    const rawRating = user?.rating;
+    const userRating =
+      typeof rawRating === 'number' && Number.isFinite(rawRating) ? rawRating : 1200;
     const ratingRange = 200; // +/- 200 rating points
 
     joinQueue({
@@ -735,16 +873,19 @@ export default function LobbyPage() {
 
   const filteredGames = filterGames(availableGames, filters);
   const sortedGames = sortGames(filteredGames, sortBy);
-  const hasFilters = Object.keys(filters).some(
-    (k) => filters[k as keyof LobbyFilters] !== undefined
-  );
+  const hasFilters =
+    filters.boardType !== undefined ||
+    filters.isRated !== undefined ||
+    filters.playerCount !== undefined ||
+    Boolean(filters.searchTerm?.trim()) ||
+    Boolean(filters.showInProgress);
 
   return (
     <div className="container mx-auto px-4 py-8 space-y-6">
       <header className="flex flex-col gap-4 lg:flex-row lg:justify-between lg:items-center">
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-slate-50 flex items-center gap-2">
-            <img src="/ringrift-icon.png" alt="RingRift" className="w-8 h-8" />
+            <BrandMark className="w-8 h-8" title="RingRift" />
             Game Lobby
           </h1>
           <p className="text-sm text-slate-400 mt-1">Find and join games in real-time</p>
@@ -759,7 +900,7 @@ export default function LobbyPage() {
             <Button
               type="button"
               size="lg"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isJoining}
               onClick={() => {
                 setError(null);
                 setShowCreateForm(!showCreateForm);
@@ -805,9 +946,18 @@ export default function LobbyPage() {
       {/* Matchmaking error */}
       {matchmakingError && <InlineAlert variant="error">{matchmakingError}</InlineAlert>}
 
-      {queueBusy && !matchFound && (
+      {connectingToQueue && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-300">
+          <p role="status">Waiting for matchmaking confirmation…</p>
+          <Button type="button" variant="ghost" size="sm" onClick={leaveQueue}>
+            Cancel search
+          </Button>
+        </div>
+      )}
+      {inQueue && !matchFound && (
         <p className="text-sm text-slate-300">Cancel the search to start a different game.</p>
       )}
+      {isJoining && <p role="status">Waiting for seat confirmation…</p>}
       {isSubmitting && (
         <p className="text-sm text-emerald-200" role="status">
           {showCreateForm && !hasAI
@@ -820,7 +970,7 @@ export default function LobbyPage() {
       {/* Find Match Form */}
       {showFindMatchForm && !inQueue && (
         <section className="bg-slate-800/70 rounded-2xl border border-slate-700 p-6 shadow-xl">
-          <h2 className="text-xl font-semibold text-white mb-4">Find a Match</h2>
+          <h2 className="text-xl font-semibold text-ink mb-4">Find a Match</h2>
           <p className="text-sm text-slate-300 mb-6">
             Find an opponent of similar skill for a rated game. Each player starts with 5 to 30
             minutes and no increment.
@@ -860,7 +1010,7 @@ export default function LobbyPage() {
 
       {showCreateForm ? (
         <section className="bg-slate-800/70 rounded-2xl border border-slate-700 p-6 shadow-xl">
-          <h2 className="text-xl font-semibold text-white mb-4">Create Backend Game</h2>
+          <h2 className="text-xl font-semibold text-ink mb-4">Create Backend Game</h2>
           <p className="text-sm text-slate-300 mb-6">
             Choose board size, time control, and optional AI opponents. This creates a server-side
             game.
@@ -1118,7 +1268,7 @@ export default function LobbyPage() {
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 id="difficulty-info-title" className="text-lg font-semibold text-white">
+                <h3 id="difficulty-info-title" className="text-lg font-semibold text-ink">
                   About AI difficulty levels
                 </h3>
                 <p id="difficulty-info-description" className="text-xs text-slate-300">
@@ -1168,7 +1318,7 @@ export default function LobbyPage() {
               aria-labelledby="active-heading"
               className="rounded-xl border border-slate-700 bg-slate-900/70 p-4"
             >
-              <h2 id="active-heading" className="text-lg font-semibold text-white">
+              <h2 id="active-heading" className="text-lg font-semibold text-ink">
                 Games in progress
               </h2>
               <ul className="mt-1 max-h-64 divide-y divide-slate-700 overflow-y-auto">
@@ -1181,8 +1331,7 @@ export default function LobbyPage() {
                       {boardNames[game.boardType]} · {game.playerCount} players · {game.moveCount}{' '}
                       actions
                       <div className="text-xs text-slate-400">
-                        {game.isRated ? 'Rated' : 'Unrated'} ·{' '}
-                        {new Date(game.createdAt).toLocaleString()}
+                        {game.isRated ? 'Rated' : 'Unrated'} · {formatCreatedAt(game.createdAt)}
                       </div>
                     </div>
                     <Button
@@ -1224,7 +1373,7 @@ export default function LobbyPage() {
 
             {/* Games List */}
             <div className="lg:col-span-3">
-              <h2 className="text-lg font-semibold text-white mb-4">Open Games (Multiplayer)</h2>
+              <h2 className="text-lg font-semibold text-ink mb-4">Open Games (Multiplayer)</h2>
               <div className="flex justify-between items-center mb-4">
                 <div className="text-slate-400 text-sm">
                   {filteredGames.length} game
@@ -1235,7 +1384,7 @@ export default function LobbyPage() {
 
               {joinError && (
                 <InlineAlert variant="error" className="mb-4">
-                  {joinError}
+                  {joinError.message}
                 </InlineAlert>
               )}
 
@@ -1256,9 +1405,11 @@ export default function LobbyPage() {
                       key={game.id}
                       game={game}
                       onJoin={handleJoinGame}
+                      joinDisabled={launchDisabled}
                       onSpectate={handleSpectate}
                       onReturn={(id) => navigate('/game/' + id)}
                       onCancel={handleCancelGame}
+                      leaving={leavingRooms.has(game.id)}
                       currentUserId={currentUserId}
                     />
                   ))}

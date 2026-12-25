@@ -12,7 +12,7 @@ export type CountdownSeverity = 'normal' | 'warning' | 'critical';
 export function getCountdownSeverity(
   timeRemainingMs: number | null | undefined
 ): CountdownSeverity | null {
-  if (typeof timeRemainingMs !== 'number' || Number.isNaN(timeRemainingMs)) {
+  if (typeof timeRemainingMs !== 'number' || !Number.isFinite(timeRemainingMs)) {
     return null;
   }
 
@@ -53,4 +53,11 @@ export function msToDisplaySeconds(timeRemainingMs: number | null | undefined): 
   }
 
   return Math.ceil(clamped / 1000);
+}
+
+/** Minute and second display shared by decision badges on both layouts. */
+export function formatDecisionCountdown(ms: number | null | undefined): string | null {
+  const total = msToDisplaySeconds(ms);
+  if (total === null) return null;
+  return `${Math.floor(total / 60)}:${(total % 60).toString().padStart(2, '0')}`;
 }

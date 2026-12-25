@@ -39,11 +39,13 @@ export function isValidPosition(pos: Position, boardType: BoardType, boardSize: 
     const boundsValid = Math.abs(q) <= radius && Math.abs(r) <= radius && Math.abs(s) <= radius;
     const sumValid = sum === 0;
 
-    // Debug logging to detect when lenient would differ from strict
-    const debugValidation = flagEnabled('RINGRIFT_DEBUG_VALIDATION');
-    if (debugValidation) {
-      const lenientSumValid = Math.round(sum) === 0;
-      if (lenientSumValid !== sumValid) {
+    // Debug logging to detect when lenient would differ from strict. The cheap
+    // comparison runs first; the env flag is read (at call time, never cached)
+    // only in the rare branch where the two answers differ.
+    const lenientSumValid = Math.round(sum) === 0;
+    if (lenientSumValid !== sumValid) {
+      const debugValidation = flagEnabled('RINGRIFT_DEBUG_VALIDATION');
+      if (debugValidation) {
         debugLog(debugValidation, '[isValidPosition] VALIDATION DISCREPANCY DETECTED:', {
           position: { q, r, s },
           sum,

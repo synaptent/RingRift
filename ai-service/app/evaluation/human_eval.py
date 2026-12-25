@@ -6,9 +6,10 @@ comparing models, and gathering annotations for training improvement.
 """
 from __future__ import annotations
 
-
+import contextlib
 import json
 import logging
+import math
 import sqlite3
 import threading
 import urllib.parse
@@ -21,6 +22,18 @@ from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_VALID_PREFERENCES = frozenset({"a", "b", "tie"})
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_non_negative_int(value: Any) -> bool:
+    """Return True if value is a non-negative integer (excluding bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 class EvaluationType(Enum):
@@ -77,6 +90,41 @@ class EvaluationResponse:
     time_spent_seconds: float | None = None
     submitted_at: datetime = field(default_factory=datetime.now)
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.task_id, str) or not self.task_id.strip():
+            raise ValueError(f"task_id must be a non-empty string, got {self.task_id!r}")
+        if not isinstance(self.evaluator_id, str) or not self.evaluator_id.strip():
+            raise ValueError(f"evaluator_id must be a non-empty string, got {self.evaluator_id!r}")
+        if self.rating is not None and (
+            isinstance(self.rating, bool)
+            or not isinstance(self.rating, int)
+            or not (0 <= self.rating <= 5)
+        ):
+            raise ValueError(f"rating must be an integer in [0, 5], got {self.rating!r}")
+        if self.preference is not None and self.preference not in _VALID_PREFERENCES:
+            raise ValueError(
+                f"preference must be one of {sorted(_VALID_PREFERENCES)}, got {self.preference!r}"
+            )
+        if self.suggested_move is not None and (
+            isinstance(self.suggested_move, bool) or not isinstance(self.suggested_move, int)
+        ):
+            raise ValueError(
+                f"suggested_move must be an integer, got {self.suggested_move!r}"
+            )
+        if self.confidence is not None and (
+            not _is_finite_number(self.confidence) or not (0.0 <= self.confidence <= 1.0)
+        ):
+            raise ValueError(
+                f"confidence must be a finite number in [0.0, 1.0], got {self.confidence!r}"
+            )
+        if self.time_spent_seconds is not None and (
+            not _is_finite_number(self.time_spent_seconds) or self.time_spent_seconds < 0.0
+        ):
+            raise ValueError(
+                "time_spent_seconds must be a finite number >= 0.0, "
+                f"got {self.time_spent_seconds!r}"
+            )
+
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d['submitted_at'] = self.submitted_at.isoformat()
@@ -93,6 +141,22 @@ class EvaluatorProfile:
     agreement_score: float = 1.0  # How often they agree with consensus
     created_at: datetime = field(default_factory=datetime.now)
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.evaluator_id, str) or not self.evaluator_id.strip():
+            raise ValueError(f"evaluator_id must be a non-empty string, got {self.evaluator_id!r}")
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError(f"name must be a non-empty string, got {self.name!r}")
+        if not _is_non_negative_int(self.evaluations_completed):
+            raise ValueError(
+                "evaluations_completed must be an integer >= 0, "
+                f"got {self.evaluations_completed!r}"
+            )
+        if not _is_finite_number(self.agreement_score) or not (0.0 <= self.agreement_score <= 1.0):
+            raise ValueError(
+                "agreement_score must be a finite number in [0.0, 1.0], "
+                f"got {self.agreement_score!r}"
+            )
+
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d['created_at'] = self.created_at.isoformat()
@@ -102,21 +166,38 @@ class EvaluatorProfile:
 class EvaluationDatabase:
     """SQLite database for human evaluations."""
 
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path | str):
         self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         self._init_db()
 
     @property
     def conn(self) -> sqlite3.Connection:
-        if not hasattr(self._local, 'conn'):
+        existing = getattr(self._local, 'conn', None)
+        if existing is None:
             self._local.conn = sqlite3.connect(str(self.db_path))
             self._local.conn.row_factory = sqlite3.Row
         return self._local.conn
 
+    def close(self) -> None:
+        """Close the thread-local SQLite connection if open."""
+        existing = getattr(self._local, 'conn', None)
+        if existing is not None:
+            with contextlib.suppress(sqlite3.Error):
+                existing.close()
+            self._local.conn = None
+
+    def __enter__(self) -> EvaluationDatabase:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
     def _init_db(self):
         """Initialize database schema."""
-        with sqlite3.connect(str(self.db_path)) as conn:
+        conn = sqlite3.connect(str(self.db_path))
+        try:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS evaluators (
                     evaluator_id TEXT PRIMARY KEY,
@@ -172,6 +253,9 @@ class EvaluationDatabase:
                 CREATE INDEX IF NOT EXISTS idx_responses_task ON responses(task_id);
                 CREATE INDEX IF NOT EXISTS idx_responses_evaluator ON responses(evaluator_id);
             """)
+            conn.commit()
+        finally:
+            conn.close()
 
     def create_evaluator(self, profile: EvaluatorProfile):
         """Create a new evaluator profile."""
@@ -210,7 +294,7 @@ class EvaluationDatabase:
         """, (
             task.task_id, task.eval_type.value, task.model_id,
             json.dumps(task.position_data), task.ai_move,
-            json.dumps(task.alternatives) if task.alternatives else None,
+            json.dumps(task.alternatives) if task.alternatives is not None else None,
             task.comparison_model_id, task.comparison_move,
             task.created_at.isoformat(), json.dumps(task.metadata)
         ))
@@ -231,34 +315,39 @@ class EvaluationDatabase:
             model_id=row['model_id'],
             position_data=json.loads(row['position_data']),
             ai_move=row['ai_move'],
-            alternatives=json.loads(row['alternatives']) if row['alternatives'] else None,
+            alternatives=json.loads(row['alternatives']) if row['alternatives'] is not None else None,
             comparison_model_id=row['comparison_model_id'],
             comparison_move=row['comparison_move'],
             created_at=datetime.fromisoformat(row['created_at']),
-            metadata=json.loads(row['metadata']) if row['metadata'] else {}
+            metadata=json.loads(row['metadata']) if row['metadata'] is not None else {}
         )
 
     def submit_response(self, response: EvaluationResponse):
-        """Submit an evaluation response."""
-        self.conn.execute("""
-            INSERT INTO responses
-            (task_id, evaluator_id, rating, preference, annotation,
-             suggested_move, confidence, time_spent_seconds, submitted_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            response.task_id, response.evaluator_id, response.rating,
-            response.preference, response.annotation, response.suggested_move,
-            response.confidence, response.time_spent_seconds,
-            response.submitted_at.isoformat()
-        ))
+        """Submit an evaluation response atomically."""
+        try:
+            self.conn.execute("""
+                INSERT INTO responses
+                (task_id, evaluator_id, rating, preference, annotation,
+                 suggested_move, confidence, time_spent_seconds, submitted_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                response.task_id, response.evaluator_id, response.rating,
+                response.preference, response.annotation, response.suggested_move,
+                response.confidence, response.time_spent_seconds,
+                response.submitted_at.isoformat()
+            ))
 
-        # Update evaluator stats
-        self.conn.execute("""
-            UPDATE evaluators SET evaluations_completed = evaluations_completed + 1
-            WHERE evaluator_id = ?
-        """, (response.evaluator_id,))
+            # Update evaluator stats
+            self.conn.execute("""
+                UPDATE evaluators SET evaluations_completed = evaluations_completed + 1
+                WHERE evaluator_id = ?
+            """, (response.evaluator_id,))
 
-        self.conn.commit()
+            self.conn.commit()
+        except Exception:
+            if self.conn.in_transaction:
+                self.conn.rollback()
+            raise
 
     def get_responses(self, task_id: str) -> list[EvaluationResponse]:
         """Get all responses for a task."""
@@ -318,6 +407,8 @@ class TaskGenerator:
         alternatives: list[int] | None = None
     ) -> EvaluationTask:
         """Create a move quality evaluation task."""
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise ValueError(f"model_id must be a non-empty string, got {model_id!r}")
         task = EvaluationTask(
             task_id=str(uuid.uuid4()),
             eval_type=EvaluationType.MOVE_QUALITY,
@@ -338,6 +429,10 @@ class TaskGenerator:
         move_b: int
     ) -> EvaluationTask:
         """Create an A/B preference task between two models."""
+        if not isinstance(model_a_id, str) or not model_a_id.strip():
+            raise ValueError(f"model_a_id must be a non-empty string, got {model_a_id!r}")
+        if not isinstance(model_b_id, str) or not model_b_id.strip():
+            raise ValueError(f"model_b_id must be a non-empty string, got {model_b_id!r}")
         task = EvaluationTask(
             task_id=str(uuid.uuid4()),
             eval_type=EvaluationType.PREFERENCE,
@@ -357,6 +452,8 @@ class TaskGenerator:
         ai_move: int | None = None
     ) -> EvaluationTask:
         """Create a position annotation task."""
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise ValueError(f"model_id must be a non-empty string, got {model_id!r}")
         task = EvaluationTask(
             task_id=str(uuid.uuid4()),
             eval_type=EvaluationType.ANNOTATION,
@@ -376,6 +473,13 @@ class TaskGenerator:
     ) -> list[EvaluationTask]:
         """Create evaluation tasks from a batch of games."""
         import random
+
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise ValueError(f"model_id must be a non-empty string, got {model_id!r}")
+        if isinstance(tasks_per_game, bool) or not isinstance(tasks_per_game, int) or tasks_per_game < 1:
+            raise ValueError(
+                f"tasks_per_game must be an integer >= 1, got {tasks_per_game!r}"
+            )
 
         tasks = []
         for game in games:
@@ -417,25 +521,30 @@ class EvaluationAnalyzer:
 
     def compute_inter_rater_agreement(self, task_ids: list[str]) -> float:
         """
-        Compute inter-rater agreement (Fleiss' kappa).
+        Compute inter-rater agreement across rated or preference tasks.
         """
-        ratings_by_task = {}
+        labels_by_task: dict[str, list[Any]] = {}
         for task_id in task_ids:
             responses = self.db.get_responses(task_id)
             if responses:
-                ratings_by_task[task_id] = [r.rating for r in responses if r.rating is not None]
+                ratings = [r.rating for r in responses if r.rating is not None]
+                if ratings:
+                    labels_by_task[task_id] = ratings
+                else:
+                    prefs = [r.preference for r in responses if r.preference is not None]
+                    if prefs:
+                        labels_by_task[task_id] = prefs
 
-        if not ratings_by_task:
+        if not labels_by_task:
             return 0.0
 
-        # Simplified agreement: proportion of tasks where raters agree
+        # Simplified agreement: proportion of multi-rater tasks with unanimous agreement
         agreed = 0
         total = 0
 
-        for ratings in ratings_by_task.values():
-            if len(ratings) >= 2:
-                # Check if all ratings are the same
-                if len(set(ratings)) == 1:
+        for labels in labels_by_task.values():
+            if len(labels) >= 2:
+                if len(set(labels)) == 1:
                     agreed += 1
                 total += 1
 
@@ -446,7 +555,10 @@ class EvaluationAnalyzer:
         model_a_id: str,
         model_b_id: str
     ) -> dict[str, Any]:
-        """Compute preference statistics between two models."""
+        """Compute preference statistics between two models across both A/B orientations."""
+        counts = {'a': 0, 'b': 0, 'tie': 0}
+
+        # Orientation 1: model_a is slot A, model_b is slot B
         cursor = self.db.conn.execute("""
             SELECT r.preference, COUNT(*) as count
             FROM responses r
@@ -454,15 +566,35 @@ class EvaluationAnalyzer:
             WHERE t.model_id = ? AND t.comparison_model_id = ?
             GROUP BY r.preference
         """, (model_a_id, model_b_id))
-
-        counts = {'a': 0, 'b': 0, 'tie': 0}
         for row in cursor.fetchall():
             if row['preference'] in counts:
-                counts[row['preference']] = row['count']
+                counts[row['preference']] += row['count']
+
+        # Orientation 2 (swapped): model_b is slot A, model_a is slot B
+        if model_a_id != model_b_id:
+            cursor_rev = self.db.conn.execute("""
+                SELECT r.preference, COUNT(*) as count
+                FROM responses r
+                JOIN tasks t ON r.task_id = t.task_id
+                WHERE t.model_id = ? AND t.comparison_model_id = ?
+                GROUP BY r.preference
+            """, (model_b_id, model_a_id))
+            flip = {'a': 'b', 'b': 'a', 'tie': 'tie'}
+            for row in cursor_rev.fetchall():
+                mapped = flip.get(row['preference'])
+                if mapped is not None:
+                    counts[mapped] += row['count']
 
         total = sum(counts.values())
         if total == 0:
             return {'error': 'No preference data'}
+
+        if counts['a'] > counts['b']:
+            preferred_model: str | None = model_a_id
+        elif counts['b'] > counts['a']:
+            preferred_model = model_b_id
+        else:
+            preferred_model = None
 
         return {
             'model_a_wins': counts['a'],
@@ -472,7 +604,7 @@ class EvaluationAnalyzer:
             'model_a_win_rate': counts['a'] / total,
             'model_b_win_rate': counts['b'] / total,
             'tie_rate': counts['tie'] / total,
-            'preferred_model': model_a_id if counts['a'] > counts['b'] else model_b_id
+            'preferred_model': preferred_model,
         }
 
     def get_problematic_positions(
@@ -480,26 +612,31 @@ class EvaluationAnalyzer:
         model_id: str,
         rating_threshold: int = 2
     ) -> list[dict[str, Any]]:
-        """Get positions where the AI received poor ratings."""
+        """Get positions where the AI received a poor average rating."""
         cursor = self.db.conn.execute("""
-            SELECT t.task_id, t.position_data, t.ai_move, AVG(r.rating) as avg_rating,
-                   GROUP_CONCAT(r.annotation) as annotations
+            SELECT t.task_id, t.position_data, t.ai_move, AVG(r.rating) as avg_rating
             FROM tasks t
             JOIN responses r ON t.task_id = r.task_id
-            WHERE t.model_id = ? AND r.rating <= ?
+            WHERE t.model_id = ? AND r.rating IS NOT NULL
             GROUP BY t.task_id
+            HAVING AVG(r.rating) <= ?
             ORDER BY avg_rating ASC
             LIMIT 100
         """, (model_id, rating_threshold))
 
         problems = []
         for row in cursor.fetchall():
+            annot_rows = self.db.conn.execute(
+                "SELECT annotation FROM responses WHERE task_id = ? AND annotation IS NOT NULL",
+                (row['task_id'],),
+            ).fetchall()
+            annotations = [ar['annotation'] for ar in annot_rows if ar['annotation']]
             problems.append({
                 'task_id': row['task_id'],
                 'position': json.loads(row['position_data']),
                 'ai_move': row['ai_move'],
                 'avg_rating': row['avg_rating'],
-                'annotations': row['annotations'].split(',') if row['annotations'] else []
+                'annotations': annotations,
             })
 
         return problems
@@ -510,15 +647,20 @@ class EvaluationAnalyzer:
 
         Returns positions with suggested improvements.
         """
+        if not _is_finite_number(min_confidence) or not (0.0 <= min_confidence <= 1.0):
+            raise ValueError(
+                f"min_confidence must be a finite number in [0.0, 1.0], got {min_confidence!r}"
+            )
+
         cursor = self.db.conn.execute("""
             SELECT t.position_data, t.ai_move, r.suggested_move, r.rating, r.confidence
             FROM tasks t
             JOIN responses r ON t.task_id = r.task_id
             WHERE r.suggested_move IS NOT NULL
-              AND r.suggested_move != t.ai_move
+              AND (t.ai_move IS NULL OR r.suggested_move != t.ai_move)
               AND r.confidence >= ?
             ORDER BY r.rating ASC
-        """, (min_confidence,))
+        """, (float(min_confidence),))
 
         signals = []
         for row in cursor.fetchall():
@@ -742,19 +884,29 @@ class HumanEvalServer:
     """
 
     def __init__(self, db: EvaluationDatabase, host: str = "0.0.0.0", port: int = 8081):
+        if isinstance(port, bool) or not isinstance(port, int) or not (0 <= port <= 65535):
+            raise ValueError(f"port must be an integer in [0, 65535], got {port!r}")
         self.db = db
         self.host = host
         self.port = port
         self.task_generator = TaskGenerator(db)
         self.pending_tasks: list[str] = []
+        self._queue_lock = threading.Lock()
 
     def create_handler(self):
         """Create request handler with access to database."""
         db = self.db
         pending_tasks = self.pending_tasks
+        queue_lock = self._queue_lock
         html_template = self.HTML_TEMPLATE
 
         class Handler(BaseHTTPRequestHandler):
+            def _send_json(self, status_code: int, payload: dict[str, Any]) -> None:
+                self.send_response(status_code)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(payload).encode())
+
             def do_GET(self):
                 parsed = urllib.parse.urlparse(self.path)
 
@@ -765,13 +917,13 @@ class HumanEvalServer:
                     self.wfile.write(html_template.encode())
 
                 elif parsed.path == '/api/task':
-                    params = urllib.parse.parse_qs(parsed.query)
-                    evaluator_id = params.get('evaluator', [''])[0]
-
-                    # Get a pending task
+                    # Pop pending task IDs until a valid existing task is found
                     task = None
-                    if pending_tasks:
-                        task_id = pending_tasks.pop(0)
+                    while task is None:
+                        with queue_lock:
+                            if not pending_tasks:
+                                break
+                            task_id = pending_tasks.pop(0)
                         task = db.get_task(task_id)
 
                     if task:
@@ -779,10 +931,7 @@ class HumanEvalServer:
                     else:
                         response = {'error': 'No tasks available'}
 
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'application/json')
-                    self.end_headers()
-                    self.wfile.write(json.dumps(response).encode())
+                    self._send_json(200, response)
 
                 elif parsed.path == '/api/stats':
                     params = urllib.parse.parse_qs(parsed.query)
@@ -797,10 +946,7 @@ class HumanEvalServer:
                     else:
                         response = {'completed': 0, 'agreement': 1.0}
 
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'application/json')
-                    self.end_headers()
-                    self.wfile.write(json.dumps(response).encode())
+                    self._send_json(200, response)
 
                 else:
                     self.send_response(404)
@@ -808,35 +954,56 @@ class HumanEvalServer:
 
             def do_POST(self):
                 if self.path == '/api/response':
-                    content_length = int(self.headers['Content-Length'])
-                    body = self.rfile.read(content_length).decode()
-                    data = json.loads(body)
+                    raw_length = self.headers.get('Content-Length')
+                    if raw_length is None:
+                        self._send_json(400, {'error': 'Missing Content-Length header'})
+                        return
+                    try:
+                        content_length = int(raw_length)
+                    except (TypeError, ValueError):
+                        self._send_json(400, {'error': 'Invalid Content-Length header'})
+                        return
+                    if content_length <= 0 or content_length > 1_048_576:
+                        self._send_json(400, {'error': 'Invalid request body length'})
+                        return
+
+                    try:
+                        body = self.rfile.read(content_length).decode('utf-8')
+                        data = json.loads(body)
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        self._send_json(400, {'error': 'Invalid JSON payload'})
+                        return
+
+                    if not isinstance(data, dict):
+                        self._send_json(400, {'error': 'JSON payload must be an object'})
+                        return
+
+                    evaluator_id = data.get('evaluator_id', '')
+                    task_id = data.get('task_id', '')
+                    try:
+                        response = EvaluationResponse(
+                            task_id=task_id,
+                            evaluator_id=evaluator_id,
+                            rating=data.get('rating'),
+                            preference=data.get('preference'),
+                            annotation=data.get('annotation'),
+                            suggested_move=data.get('suggested_move'),
+                            confidence=data.get('confidence'),
+                            time_spent_seconds=data.get('time_spent_seconds')
+                        )
+                    except ValueError as exc:
+                        self._send_json(400, {'error': str(exc)})
+                        return
 
                     # Create or get evaluator
-                    evaluator_id = data.get('evaluator_id', '')
                     if not db.get_evaluator(evaluator_id):
                         db.create_evaluator(EvaluatorProfile(
                             evaluator_id=evaluator_id,
                             name=f"Evaluator {evaluator_id[:8]}"
                         ))
 
-                    # Submit response
-                    response = EvaluationResponse(
-                        task_id=data.get('task_id', ''),
-                        evaluator_id=evaluator_id,
-                        rating=data.get('rating'),
-                        preference=data.get('preference'),
-                        annotation=data.get('annotation'),
-                        suggested_move=data.get('suggested_move'),
-                        confidence=data.get('confidence'),
-                        time_spent_seconds=data.get('time_spent_seconds')
-                    )
                     db.submit_response(response)
-
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'application/json')
-                    self.end_headers()
-                    self.wfile.write(json.dumps({'success': True}).encode())
+                    self._send_json(200, {'success': True})
 
                 else:
                     self.send_response(404)
@@ -849,8 +1016,9 @@ class HumanEvalServer:
 
     def add_tasks(self, tasks: list[EvaluationTask]):
         """Add tasks to the pending queue."""
-        for task in tasks:
-            self.pending_tasks.append(task.task_id)
+        with self._queue_lock:
+            for task in tasks:
+                self.pending_tasks.append(task.task_id)
 
     def run(self):
         """Run the evaluation server."""
@@ -862,7 +1030,7 @@ class HumanEvalServer:
         except KeyboardInterrupt:
             pass
         finally:
-            server.shutdown()
+            server.server_close()
 
 
 def main():

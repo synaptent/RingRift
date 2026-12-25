@@ -77,34 +77,72 @@ export const setupRoutes = (wsServer: WebSocketServer): Router => {
     });
   });
 
-  // Public stats endpoint (unauthenticated, 30s cache)
-  let cachedStats = { playersOnline: 0, activeGames: 0, gamesPlayed: 0, timestamp: '' };
+  // Share one refresh per router so a burst of visitors cannot race the
+  // completed-game count or roll the cache back with an older result.
+  const statsTtlMs = 30_000;
+  const statsRetryMs = 5_000;
+  const countTimeoutMs = 5_000;
+  let cachedStats = {
+    playersOnline: 0,
+    activeGames: 0,
+    gamesPlayed: null as number | null,
+    timestamp: '',
+  };
   let statsCacheExpiry = 0;
-  router.get('/stats', async (_req, res) => {
-    const now = Date.now();
-    if (now < statsCacheExpiry) {
-      res.json(cachedStats);
-      return;
-    }
+  let refreshing: Promise<typeof cachedStats> | undefined;
 
-    const wsStats = wsServer.getPublicStats();
-    let gamesPlayed = 0;
+  async function refreshStats() {
+    let count: number | null = null;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const db = getDatabaseClient();
-      if (!db) throw new Error('DB not available');
-      const result = await db.game.count({ where: { status: 'completed' } });
-      gamesPlayed = result;
+      if (db) {
+        const countPromise = db.game.count({
+          where: { status: { in: ['completed', 'finished'] } },
+        });
+        // Prevent late rejections after timeout from becoming unhandled rejections.
+        void countPromise.catch(() => undefined);
+        count = await Promise.race([
+          countPromise,
+          new Promise<null>((resolve) => {
+            timeout = setTimeout(() => resolve(null), countTimeoutMs);
+          }),
+        ]);
+      }
     } catch {
-      // DB unavailable — return 0
+      // Preserve a real zero and leave an unknown count null on a cold start.
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    let wsStats = {
+      playersOnline: cachedStats.playersOnline,
+      activeGames: cachedStats.activeGames,
+    };
+    try {
+      wsStats = wsServer.getPublicStats();
+    } catch {
+      // Keep last known live counts if WebSocket stats lookup fails transiently.
     }
 
     cachedStats = {
       ...wsStats,
-      gamesPlayed,
+      gamesPlayed: count ?? cachedStats.gamesPlayed,
       timestamp: new Date().toISOString(),
     };
-    statsCacheExpiry = now + 30_000; // 30s cache
-    res.json(cachedStats);
+    statsCacheExpiry = Date.now() + (count === null ? statsRetryMs : statsTtlMs);
+    return cachedStats;
+  }
+
+  router.get('/stats', async (_req, res) => {
+    if (Date.now() < statsCacheExpiry) {
+      res.json(cachedStats);
+      return;
+    }
+    refreshing ??= refreshStats().finally(() => {
+      refreshing = undefined;
+    });
+    res.json(await refreshing);
   });
 
   // Public routes
@@ -146,8 +184,8 @@ export const setupRoutes = (wsServer: WebSocketServer): Router => {
     const safe = sanitizeClientErrorReport(req.body);
 
     httpLogger.error(req, 'Client error reported from SPA', {
-      event: 'client_error',
       ...safe,
+      event: 'client_error',
     });
 
     res.status(204).send();

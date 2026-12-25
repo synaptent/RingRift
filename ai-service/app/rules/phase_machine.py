@@ -32,6 +32,7 @@ from dataclasses import dataclass
 
 from app.models import GamePhase, GameState, GameStatus, Move, MoveType
 from app.rules.legacy.move_type_aliases import convert_legacy_move_type
+from app.rules.turn_history import current_turn_moves
 
 
 @dataclass
@@ -41,6 +42,22 @@ class PhaseTransitionInput:
     game_state: GameState
     last_move: Move
     trace_mode: bool = False
+
+
+_NO_BOARD_STATE_CHANGE_MOVES: frozenset[MoveType] = frozenset(
+    {
+        # Forced no-ops (player had no choice)
+        MoveType.NO_PLACEMENT_ACTION,
+        MoveType.NO_MOVEMENT_ACTION,
+        MoveType.NO_LINE_ACTION,
+        MoveType.NO_TERRITORY_ACTION,
+        # Voluntary skips (player chose not to act, but didn't change board)
+        MoveType.SKIP_PLACEMENT,
+        MoveType.SKIP_TERRITORY_PROCESSING,
+        MoveType.SKIP_CAPTURE,
+        MoveType.SKIP_RECOVERY,
+    }
+)
 
 
 def _is_no_board_state_change_move(move_type: MoveType) -> bool:
@@ -68,18 +85,7 @@ def _is_no_board_state_change_move(move_type: MoveType) -> bool:
     "real actions available". For forced elimination gating, the criterion is
     simpler: did the player change the board state during their turn?
     """
-    return move_type in {
-        # Forced no-ops (player had no choice)
-        MoveType.NO_PLACEMENT_ACTION,
-        MoveType.NO_MOVEMENT_ACTION,
-        MoveType.NO_LINE_ACTION,
-        MoveType.NO_TERRITORY_ACTION,
-        # Voluntary skips (player chose not to act, but didn't change board)
-        MoveType.SKIP_PLACEMENT,
-        MoveType.SKIP_TERRITORY_PROCESSING,
-        MoveType.SKIP_CAPTURE,
-        MoveType.SKIP_RECOVERY,
-    }
+    return move_type in _NO_BOARD_STATE_CHANGE_MOVES
 
 
 def compute_had_any_board_state_change_this_turn(
@@ -103,7 +109,6 @@ def compute_had_any_board_state_change_this_turn(
     elimination because they don't change the board state.
     """
     current_player = game_state.current_player
-    history = game_state.move_history
 
     # Include the current move being applied when it may not yet be in history.
     if (
@@ -113,12 +118,10 @@ def compute_had_any_board_state_change_this_turn(
     ):
         return True
 
-    for move in reversed(history):
-        if move.player != current_player:
-            break
-        if not _is_no_board_state_change_move(move.type):
-            return True
-    return False
+    return any(
+        not _is_no_board_state_change_move(move.type)
+        for move in current_turn_moves(game_state, current_player)
+    )
 
 
 # Backward compatibility alias
@@ -215,20 +218,19 @@ def _on_line_processing_complete(
 
     current_player = game_state.current_player
     had_any_action = compute_had_any_action_this_turn(game_state, current_move=last_move)
-    has_stacks = player_has_stacks_on_board(game_state, current_player)
-
-    # Check if any territory regions exist (mirrors TS processPostMovePhases)
-    territory_moves = GameEngine._get_territory_processing_moves(game_state, current_player)
-    has_territory_regions = len(territory_moves) > 0
 
     from .completed_turns import explicit_turns
 
-    if not explicit_turns(game_state) and not has_territory_regions and not had_any_action and has_stacks:
-        # Per TS parity: skip territory_processing and go directly to forced_elimination
-        # when no territory regions exist and player had no actions but has material.
-        # This matches TS onLineProcessingComplete -> 'forced_elimination' branch.
-        game_state.current_phase = GamePhase.FORCED_ELIMINATION
-        return
+    if not had_any_action and not explicit_turns(game_state) and player_has_stacks_on_board(game_state, current_player):
+        # Only scan for territory regions when the direct-to-FE shortcut is
+        # actually eligible; otherwise we unconditionally enter TERRITORY_PROCESSING.
+        territory_moves = GameEngine._get_territory_processing_moves(game_state, current_player)
+        if not territory_moves:
+            # Per TS parity: skip territory_processing and go directly to forced_elimination
+            # when no territory regions exist and player had no actions but has material.
+            # This matches TS onLineProcessingComplete -> 'forced_elimination' branch.
+            game_state.current_phase = GamePhase.FORCED_ELIMINATION
+            return
 
     # Otherwise, advance to territory_processing
     GameEngine._advance_to_territory_processing(
@@ -459,35 +461,14 @@ def advance_phases(inp: PhaseTransitionInput) -> None:
         # Per RR-CANON-R075, this move marks that the phase was visited. After the
         # final line-phase move (including NO_LINE_ACTION), delegate to the shared
         # post-line helper so that we either:
-        # - enter TERRITORY_PROCESSING when regions exist;
-        # - enter FORCED_ELIMINATION when the player had no actions this turn but
-        #   still controls stacks; or
-        # - end the turn and rotate to the next player.
+        # - enter TERRITORY_PROCESSING (hosts synthesize NO_TERRITORY_ACTION if empty); or
+        # - enter FORCED_ELIMINATION when the player had no actions this turn and
+        #   still controls stacks.
         _on_line_processing_complete(
             game_state,
             trace_mode=trace_mode,
             last_move=last_move,
         )
-        # If we landed in TERRITORY_PROCESSING with no regions, surface the
-        # requirement so hosts record NO_TERRITORY_ACTION (prevents silent
-        # territory skip leaving the next placement in the wrong phase).
-        remaining_regions = GameEngine._get_territory_processing_moves(
-            game_state,
-            current_player,
-        )
-        if game_state.current_phase == GamePhase.TERRITORY_PROCESSING and not remaining_regions:
-            game_state.current_phase = GamePhase.TERRITORY_PROCESSING  # explicit
-        # If line processing had no interactive decisions and territory also has
-        # no regions, make sure hosts see the no-territory requirement so they
-        # record NO_TERRITORY_ACTION rather than leaving the recorder mid-turn.
-        remaining_regions = GameEngine._get_territory_processing_moves(
-            game_state,
-            current_player,
-        )
-        if not remaining_regions and game_state.current_phase == GamePhase.TERRITORY_PROCESSING:
-            # Explicitly set the phase; hosts will synthesize NO_TERRITORY_ACTION
-            # via get_phase_requirement → synthesize_bookkeeping_move.
-            game_state.current_phase = GamePhase.TERRITORY_PROCESSING
 
     elif normalized_type == MoveType.ELIMINATE_RINGS_FROM_STACK:
         # ELIMINATE_RINGS_FROM_STACK can occur in two contexts:
@@ -498,28 +479,12 @@ def advance_phases(inp: PhaseTransitionInput) -> None:
         elimination_context = getattr(last_move, 'elimination_context', None)
 
         if elimination_context == 'line' or game_state.current_phase == GamePhase.LINE_PROCESSING:
-            # Line reward elimination - check for remaining lines
-            # Per RR-CANON-R123, after line elimination, continue with normal line processing flow
-            remaining_lines = [
-                m
-                for m in GameEngine._get_line_processing_moves(
-                    game_state,
-                    current_player,
-                )
-                if m.type != MoveType.NO_LINE_ACTION
-            ]
-            if remaining_lines:
-                # Stay in line_processing; hosts will surface the next PROCESS_LINE
-                game_state.current_phase = GamePhase.LINE_PROCESSING
-            else:
-                # RR-FIX-2026-01-13: No more lines after line elimination.
-                # Per TS parity (turnOrchestrator.ts:2999-3010), eliminate_rings_from_stack
-                # is NOT a "line phase move" in TS's isLinePhaseMove definition. When there
-                # are no remaining lines after elimination, TS stays in line_processing and
-                # returns a no_line_action_required pending decision. Python must match this:
-                # stay in LINE_PROCESSING to wait for the explicit NO_LINE_ACTION move.
-                # The NO_LINE_ACTION move (handled above) will then call _on_line_processing_complete().
-                game_state.current_phase = GamePhase.LINE_PROCESSING
+            # RR-FIX-2026-01-13: Per TS parity (turnOrchestrator.ts:2999-3010),
+            # eliminate_rings_from_stack is NOT a "line phase move" in TS's
+            # isLinePhaseMove definition. Whether more lines remain or none remain
+            # (requiring an explicit NO_LINE_ACTION move), we always stay in
+            # LINE_PROCESSING after line reward elimination.
+            game_state.current_phase = GamePhase.LINE_PROCESSING
         else:
             # Territory elimination - check for remaining regions
             # This follows the same pattern as CHOOSE_TERRITORY_OPTION: check for remaining

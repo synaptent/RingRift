@@ -64,7 +64,14 @@ on:
   # would leave unrelated changes waiting for a check that never starts.
   pull_request:
     branches: [main, develop]
+  # Lets a GitHub merge queue run this check on the combined result.
+  merge_group:
   workflow_dispatch: {}
+
+concurrency:
+  # A newer push cancels only the same pull request's older run.
+  group: supported-path-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   supported-path:
@@ -79,7 +86,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node

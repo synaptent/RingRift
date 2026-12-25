@@ -1523,7 +1523,7 @@ class MasterLoopController:
             DaemonType.MODEL_DISTRIBUTION,
             DaemonType.IDLE_RESOURCE,
             # Jan 2026: COORDINATOR_DISK_MANAGER prevents disk space exhaustion on coordinator
-            # Syncs data to OWC before cleanup, removes synced local copies after 24h
+            # Copies training files and models to OWC before cleanup, but no games
             DaemonType.COORDINATOR_DISK_MANAGER,
             DaemonType.UTILIZATION_OPTIMIZER,
             DaemonType.QUEUE_POPULATOR,

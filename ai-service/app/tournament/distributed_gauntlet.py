@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -32,8 +34,52 @@ from pathlib import Path
 from typing import Any
 
 from app.config.cluster_config import get_host_provider
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
+
+_CONFIG_KEY_RE = re.compile(r"^([A-Za-z0-9]+)_([1-9]\d*)p$")
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_positive_int(value: Any) -> bool:
+    """Return True if value is a positive integer (excluding bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _is_non_negative_int(value: Any) -> bool:
+    """Return True if value is a non-negative integer (excluding bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _parse_config_key(config_key: str) -> tuple[str, int]:
+    """Parse and validate a config key like 'square8_2p' into (board_type, num_players)."""
+    if not isinstance(config_key, str):
+        raise ValueError(f"Invalid config_key {config_key!r}: must be a string")
+    match = _CONFIG_KEY_RE.match(config_key)
+    if match is None:
+        raise ValueError(
+            f"Invalid config_key {config_key!r}: expected '<board_type>_<num_players>p'"
+        )
+    board_type, players_str = match.group(1), match.group(2)
+    num_players = int(players_str)
+    if num_players < 2:
+        raise ValueError(f"Invalid config_key {config_key!r}: num_players must be >= 2")
+    return board_type, num_players
+
+
+def _expected_score_safe(rating_a: float, rating_b: float) -> float:
+    """Overflow-safe Elo expected score for player A vs player B."""
+    exponent = (rating_b - rating_a) / 400.0
+    if exponent >= 300.0:
+        return 0.0
+    if exponent <= -300.0:
+        return 1.0
+    return 1.0 / (1.0 + math.pow(10.0, exponent))
 
 # Try to import hybrid transport for distributed execution
 try:
@@ -73,6 +119,39 @@ class GauntletConfig:
     min_games_for_rating: int = 5     # Min games before model is "rated"
     stale_run_timeout: int = 3600     # Max time (sec) a run can be "running" before auto-cleanup
     max_distributed_wait: int = 1800  # Max wait for distributed execution (30 min)
+
+    def __post_init__(self) -> None:
+        if not _is_positive_int(self.games_per_matchup):
+            raise ValueError(
+                f"games_per_matchup must be an integer >= 1, got {self.games_per_matchup!r}"
+            )
+        if not _is_positive_int(self.num_baselines):
+            raise ValueError(f"num_baselines must be an integer >= 1, got {self.num_baselines!r}")
+        if not _is_positive_int(self.reserved_workers):
+            raise ValueError(
+                f"reserved_workers must be an integer >= 1, got {self.reserved_workers!r}"
+            )
+        if not _is_positive_int(self.parallel_games):
+            raise ValueError(
+                f"parallel_games must be an integer >= 1, got {self.parallel_games!r}"
+            )
+        if not _is_finite_number(self.timeout_seconds) or self.timeout_seconds <= 0:
+            raise ValueError(
+                f"timeout_seconds must be a finite number > 0, got {self.timeout_seconds!r}"
+            )
+        if not _is_non_negative_int(self.min_games_for_rating):
+            raise ValueError(
+                f"min_games_for_rating must be an integer >= 0, got {self.min_games_for_rating!r}"
+            )
+        if not _is_finite_number(self.stale_run_timeout) or self.stale_run_timeout <= 0:
+            raise ValueError(
+                f"stale_run_timeout must be a finite number > 0, got {self.stale_run_timeout!r}"
+            )
+        if not _is_finite_number(self.max_distributed_wait) or self.max_distributed_wait <= 0:
+            raise ValueError(
+                "max_distributed_wait must be a finite number > 0, "
+                f"got {self.max_distributed_wait!r}"
+            )
 
 
 @dataclass
@@ -139,8 +218,8 @@ class DistributedNNGauntlet:
 
     def __init__(
         self,
-        elo_db_path: Path,
-        model_dir: Path,
+        elo_db_path: Path | str,
+        model_dir: Path | str,
         config: GauntletConfig | None = None,
     ):
         """Initialize gauntlet evaluator.
@@ -150,8 +229,8 @@ class DistributedNNGauntlet:
             model_dir: Directory containing model .pth files
             config: Gauntlet configuration
         """
-        self.elo_db_path = elo_db_path
-        self.model_dir = model_dir
+        self.elo_db_path = Path(elo_db_path)
+        self.model_dir = Path(model_dir)
         self.config = config or GauntletConfig()
 
         # State
@@ -160,6 +239,7 @@ class DistributedNNGauntlet:
 
     def _get_db_connection(self) -> sqlite3.Connection:
         """Get database connection."""
+        self.elo_db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.elo_db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         return conn
@@ -263,9 +343,7 @@ class DistributedNNGauntlet:
         Returns:
             List of model IDs needing evaluation
         """
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
+        board_type, num_players = _parse_config_key(config_key)
 
         conn = self._get_db_connection()
         try:
@@ -275,6 +353,8 @@ class DistributedNNGauntlet:
             # First check which column exists
             cursor = conn.execute("PRAGMA table_info(elo_ratings)")
             columns = {row[1] for row in cursor.fetchall()}
+            if not columns:
+                return []
             id_col = "model_id" if "model_id" in columns else "participant_id"
 
             # Filter out archived models
@@ -286,7 +366,7 @@ class DistributedNNGauntlet:
                 SELECT {id_col}
                 FROM elo_ratings
                 WHERE board_type = ? AND num_players = ?
-                AND games_played < ?
+                AND COALESCE(games_played, 0) < ?
                 {archived_filter}
             """, (board_type, num_players, min_games))
 
@@ -295,7 +375,7 @@ class DistributedNNGauntlet:
             conn.close()
 
     def get_models_by_elo(self, config_key: str) -> list[tuple[str, float]]:
-        """Get all models for a config sorted by Elo rating.
+        """Get all active (non-archived) models for a config sorted by Elo rating.
 
         Args:
             config_key: Config like "square8_2p"
@@ -303,24 +383,32 @@ class DistributedNNGauntlet:
         Returns:
             List of (model_id, elo_rating) tuples, sorted by rating descending
         """
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
+        board_type, num_players = _parse_config_key(config_key)
 
         conn = self._get_db_connection()
         try:
             cursor = conn.execute("PRAGMA table_info(elo_ratings)")
             columns = {row[1] for row in cursor.fetchall()}
+            if not columns:
+                return []
             id_col = "model_id" if "model_id" in columns else "participant_id"
+
+            archived_filter = ""
+            if "archived_at" in columns:
+                archived_filter = "AND (archived_at IS NULL OR archived_at = 0)"
 
             cursor = conn.execute(f"""
                 SELECT {id_col}, rating
                 FROM elo_ratings
                 WHERE board_type = ? AND num_players = ?
+                {archived_filter}
                 ORDER BY rating DESC
             """, (board_type, num_players))
 
-            return [(row[0], row[1]) for row in cursor.fetchall()]
+            return [
+                (row[0], float(row[1]) if _is_finite_number(row[1]) else 1500.0)
+                for row in cursor.fetchall()
+            ]
         finally:
             conn.close()
 
@@ -339,10 +427,10 @@ class DistributedNNGauntlet:
         Returns:
             Number of newly registered models
         """
+        board_type, num_players = _parse_config_key(config_key)
 
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
+        if not self.model_dir.exists():
+            return 0
 
         # Get currently registered models
         registered = {m[0] for m in self.get_models_by_elo(config_key)}
@@ -373,30 +461,37 @@ class DistributedNNGauntlet:
         # Register new models with default rating
         DEFAULT_RATING = 1200.0
         DEFAULT_RD = 350.0
+        now = time.time()
+        registered_count = 0
 
         conn = self._get_db_connection()
         try:
             cursor = conn.execute("PRAGMA table_info(elo_ratings)")
             columns = {row[1] for row in cursor.fetchall()}
+            if not columns:
+                return 0
             id_col = "model_id" if "model_id" in columns else "participant_id"
 
             for model_id in new_models:
                 try:
-                    conn.execute(f"""
+                    ins = conn.execute(f"""
                         INSERT OR IGNORE INTO elo_ratings
                         ({id_col}, board_type, num_players, rating, games_played,
                          wins, losses, draws, rating_deviation, last_update)
-                        VALUES (?, ?, ?, ?, 0, 0, 0, 0, ?, datetime('now'))
-                    """, (model_id, board_type, num_players, DEFAULT_RATING, DEFAULT_RD))
-                except Exception as e:
+                        VALUES (?, ?, ?, ?, 0, 0, 0, 0, ?, ?)
+                    """, (model_id, board_type, num_players, DEFAULT_RATING, DEFAULT_RD, now))
+                    if ins.rowcount and ins.rowcount > 0:
+                        registered_count += ins.rowcount
+                except sqlite3.Error as e:
                     logger.warning(f"[Gauntlet] Failed to register {model_id}: {e}")
 
             conn.commit()
-            logger.info(f"[Gauntlet] Registered {len(new_models)} new models for {config_key}")
+            if registered_count > 0:
+                logger.info(f"[Gauntlet] Registered {registered_count} new models for {config_key}")
         finally:
             conn.close()
 
-        return len(new_models)
+        return registered_count
 
     def select_baselines(self, config_key: str) -> list[str]:
         """Select diverse baseline opponents for gauntlet comparison.
@@ -476,7 +571,7 @@ class DistributedNNGauntlet:
             try:
                 from app.training.elo_service import get_elo_service
                 self._elo_service = get_elo_service()
-            except (ImportError, Exception):
+            except (ImportError, RuntimeError, OSError, sqlite3.Error):
                 pass
 
         elo_svc = getattr(self, "_elo_service", None)
@@ -496,7 +591,7 @@ class DistributedNNGauntlet:
                     difficulty=difficulty,
                     use_neural_net=use_nn,
                 )
-            except Exception as e:
+            except (sqlite3.Error, RuntimeError, AttributeError, OSError, ValueError, TypeError) as e:
                 logger.debug(f"[Gauntlet] Baseline registration for {baseline_id}: {e}")
 
     def create_game_tasks(
@@ -544,13 +639,22 @@ class DistributedNNGauntlet:
         Returns:
             GauntletResult with evaluation outcomes
         """
+        _parse_config_key(config_key)
+
         # Feb 2026: Skip gauntlet on coordinator nodes to prevent
         # tournament_*.db and gauntlet_*.db from accumulating locally
         try:
             from app.config.env import env
             if not env.gauntlet_enabled:
                 logger.warning("Gauntlet disabled on coordinator node")
-                return GauntletResult(config_key=config_key, status="skipped")
+                now = time.time()
+                return GauntletResult(
+                    run_id=f"skipped-{str(uuid.uuid4())[:8]}",
+                    config_key=config_key,
+                    started_at=now,
+                    completed_at=now,
+                    status="skipped",
+                )
         except ImportError:
             pass
 
@@ -585,65 +689,59 @@ class DistributedNNGauntlet:
 
         logger.info(f"[Gauntlet] Starting run {run_id} for {config_key}")
 
-        # Get models to evaluate
-        unrated = self.get_unrated_models(config_key)
-        if not unrated:
-            logger.info(f"[Gauntlet] No unrated models for {config_key}")
-            self._current_run.status = "no_work"
-            return self._current_run
-
-        logger.info(f"[Gauntlet] Found {len(unrated)} unrated models")
-
-        # Select baselines
-        baselines = self.select_baselines(config_key)
-        logger.info(f"[Gauntlet] Baselines: {baselines}")
-
-        # Auto-register baseline participants (heuristic/random) so they
-        # appear in unified_elo.db and provide absolute Elo calibration
-        self._ensure_baselines_registered(baselines, config_key)
-
-        # Create game tasks
-        tasks = self.create_game_tasks(unrated, baselines, config_key)
-        self._current_run.total_games = len(tasks)
-        logger.info(f"[Gauntlet] Created {len(tasks)} game tasks")
-
-        # Execute tasks (this would be distributed in production)
-        # For now, run locally with asyncio
-        results = await self._execute_tasks_local(tasks, config_key)
-
-        # Aggregate results and update Elo
-        self._aggregate_results(results)
-        await self._update_elo_from_results(config_key, results)
-
-        # Mark complete
-        self._current_run.completed_at = time.time()
-        self._current_run.status = "completed"
-        self._current_run.models_evaluated = len(unrated)
-
-        conn = self._get_db_connection()
         try:
-            conn.execute("""
-                UPDATE gauntlet_runs
-                SET completed_at = ?, status = ?, models_evaluated = ?, total_games = ?
-                WHERE run_id = ?
-            """, (
-                self._current_run.completed_at,
-                "completed",
-                len(unrated),
-                len(tasks),
-                run_id,
-            ))
-            conn.commit()
-        finally:
-            conn.close()
+            # Get models to evaluate
+            unrated = self.get_unrated_models(config_key)
+            if not unrated:
+                logger.info(f"[Gauntlet] No unrated models for {config_key}")
+                self._current_run.status = "no_work"
+                self._current_run.completed_at = time.time()
+                self._mark_run_complete(run_id, "no_work", 0, 0)
+                return self._current_run
 
-        duration = self._current_run.completed_at - self._current_run.started_at
-        logger.info(
-            f"[Gauntlet] Completed {run_id}: {len(unrated)} models, "
-            f"{len(tasks)} games in {duration:.1f}s"
-        )
+            logger.info(f"[Gauntlet] Found {len(unrated)} unrated models")
 
-        return self._current_run
+            # Select baselines
+            baselines = self.select_baselines(config_key)
+            logger.info(f"[Gauntlet] Baselines: {baselines}")
+
+            # Auto-register baseline participants (heuristic/random) so they
+            # appear in unified_elo.db and provide absolute Elo calibration
+            self._ensure_baselines_registered(baselines, config_key)
+
+            # Create game tasks
+            tasks = self.create_game_tasks(unrated, baselines, config_key)
+            self._current_run.total_games = len(tasks)
+            logger.info(f"[Gauntlet] Created {len(tasks)} game tasks")
+
+            # Execute tasks (this would be distributed in production)
+            # For now, run locally with asyncio
+            results = await self._execute_tasks_local(tasks, config_key)
+
+            # Aggregate results and update Elo
+            self._aggregate_results(results)
+            await self._update_elo_from_results(config_key, results)
+
+            # Mark complete
+            self._current_run.completed_at = time.time()
+            self._current_run.status = "completed"
+            self._current_run.models_evaluated = len(unrated)
+
+            self._mark_run_complete(run_id, "completed", len(unrated), len(results))
+
+            duration = self._current_run.completed_at - self._current_run.started_at
+            logger.info(
+                f"[Gauntlet] Completed {run_id}: {len(unrated)} models, "
+                f"{len(tasks)} games in {duration:.1f}s"
+            )
+
+            return self._current_run
+        except Exception as e:
+            logger.error(f"[Gauntlet] Run {run_id} failed with error: {e}")
+            self._current_run.status = "failed"
+            self._current_run.completed_at = time.time()
+            self._mark_run_complete(run_id, "failed", 0, 0)
+            raise
 
     async def _execute_tasks_local(
         self,
@@ -655,17 +753,18 @@ class DistributedNNGauntlet:
         Runs actual games using the game engine with NN agents.
         Uses thread pool to avoid blocking the event loop.
         """
+        if not tasks:
+            return []
+
         import concurrent.futures
 
         results = []
 
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
+        board_type, num_players = _parse_config_key(config_key)
         max_moves = MAX_MOVES.get(config_key, 2000)
 
         # Run games in parallel using thread pool
-        max_workers = min(self.config.parallel_games, len(tasks))  # Use config parallelism
+        max_workers = max(1, min(self.config.parallel_games, len(tasks)))  # Use config parallelism
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = {}
@@ -680,24 +779,38 @@ class DistributedNNGauntlet:
                 task = futures[future]
                 try:
                     result = future.result()
-                    results.append(result)
-                except Exception as e:
+                    if result is not None:
+                        results.append(result)
+                except Exception as e:  # noqa: BLE001 - isolate per-game worker errors
                     logger.warning(f"[Gauntlet] Game {task.task_id} failed: {e}")
-                    results.append(GameResult(
-                        task_id=task.task_id,
-                        model_id=task.model_id,
-                        baseline_id=task.baseline_id,
-                        model_won=False,
-                        baseline_won=False,
-                        draw=True,
-                        game_length=0,
-                        duration_sec=0.0,
-                    ))
 
                 if len(results) % 10 == 0:
                     logger.info(f"[Gauntlet] Progress: {len(results)}/{len(tasks)} games")
 
         return results
+
+    def _build_player_config(self, agent_id: str, seed: int) -> dict[str, Any]:
+        """Build a GameExecutor player config dict for a model or baseline ID."""
+        if agent_id == "random_ai":
+            return {"ai_type": "random", "difficulty": 1, "rngSeed": seed}
+        if agent_id == "heuristic":
+            return {"ai_type": "heuristic", "difficulty": 2, "rngSeed": seed}
+        if agent_id.startswith("gmo"):
+            return {
+                "ai_type": "gmo",
+                "difficulty": 5,
+                "nn_model_id": agent_id,
+                "rngSeed": seed,
+            }
+        model_path = self.model_dir / f"{agent_id}.pth"
+        if model_path.exists():
+            return {
+                "ai_type": "mcts_25",
+                "difficulty": 5,
+                "nn_model_id": agent_id,
+                "rngSeed": seed,
+            }
+        return {"ai_type": "mcts_25", "difficulty": 4, "rngSeed": seed}
 
     def _run_game_sync(
         self,
@@ -705,7 +818,7 @@ class DistributedNNGauntlet:
         board_type: str,
         num_players: int,
         max_moves: int,
-    ) -> GameResult:
+    ) -> GameResult | None:
         """Run a single game synchronously.
 
         Called from thread pool. Uses GameExecutor for consistent game execution.
@@ -720,58 +833,12 @@ class DistributedNNGauntlet:
             base_seed = (task.game_num * 1_000_003 + 12345) & 0x7FFFFFFF
 
             # Map model IDs to player configs
-            player_configs = []
-
-            # Model agent (player 0)
-            # Use mcts_25 for fast gauntlet evaluation (25 simulations = ~0.15s/move)
             player_0_seed = (base_seed * 104729 + 1 * 7919) & 0x7FFFFFFF
-            if task.model_id == "random_ai":
-                player_configs.append({"ai_type": "random", "difficulty": 1, "rngSeed": player_0_seed})
-            elif task.model_id.startswith("gmo"):
-                # GMO model - use GMO AI type
-                player_configs.append({
-                    "ai_type": "gmo",
-                    "difficulty": 5,
-                    "nn_model_id": task.model_id,
-                    "rngSeed": player_0_seed,
-                })
-            else:
-                model_path = self.model_dir / f"{task.model_id}.pth"
-                if model_path.exists():
-                    # Use MCTS with neural guidance - 25 sims for speed
-                    player_configs.append({
-                        "ai_type": "mcts_25",
-                        "difficulty": 5,
-                        "nn_model_id": task.model_id,
-                        "rngSeed": player_0_seed,
-                    })
-                else:
-                    # Model file not found, use MCTS fallback without NN
-                    player_configs.append({"ai_type": "mcts_25", "difficulty": 4, "rngSeed": player_0_seed})
-
-            # Baseline agent (player 1)
             player_1_seed = (base_seed * 104729 + 2 * 7919) & 0x7FFFFFFF
-            if task.baseline_id == "random_ai":
-                player_configs.append({"ai_type": "random", "difficulty": 1, "rngSeed": player_1_seed})
-            elif task.baseline_id.startswith("gmo"):
-                # GMO baseline - use GMO AI type
-                player_configs.append({
-                    "ai_type": "gmo",
-                    "difficulty": 5,
-                    "nn_model_id": task.baseline_id,
-                    "rngSeed": player_1_seed,
-                })
-            else:
-                baseline_path = self.model_dir / f"{task.baseline_id}.pth"
-                if baseline_path.exists():
-                    player_configs.append({
-                        "ai_type": "mcts_25",
-                        "difficulty": 5,
-                        "nn_model_id": task.baseline_id,
-                        "rngSeed": player_1_seed,
-                    })
-                else:
-                    player_configs.append({"ai_type": "mcts_25", "difficulty": 4, "rngSeed": player_1_seed})
+            player_configs = [
+                self._build_player_config(task.model_id, player_0_seed),
+                self._build_player_config(task.baseline_id, player_1_seed),
+            ]
 
             # Add random players for 3p/4p games
             for extra_player_idx in range(len(player_configs), num_players):
@@ -789,8 +856,15 @@ class DistributedNNGauntlet:
             duration = time.time() - start_time
 
             # Convert executor result to gauntlet result
-            # winner is 1-indexed in GameExecutor, 0 means player 1 won (model)
-            if result.winner is None or result.outcome.value == "draw":
+            # winner is 1-indexed in GameExecutor: 1=model, 2=baseline, 3/4=extra seat in 3p/4p
+            outcome_val = getattr(result.outcome, "value", result.outcome)
+            if outcome_val == "error":
+                err_detail = getattr(result, "error_message", None) or "GameOutcome.ERROR"
+                logger.warning(
+                    f"[Gauntlet] Skipping game {task.task_id}: executor returned error: {err_detail}"
+                )
+                return None
+            if result.winner is None or outcome_val == "draw":
                 return GameResult(
                     task_id=task.task_id,
                     model_id=task.model_id,
@@ -812,7 +886,7 @@ class DistributedNNGauntlet:
                     game_length=game_length,
                     duration_sec=duration,
                 )
-            else:  # Player 2 (baseline) won
+            elif result.winner == 2:  # Player 2 (baseline) won
                 return GameResult(
                     task_id=task.task_id,
                     model_id=task.model_id,
@@ -823,19 +897,15 @@ class DistributedNNGauntlet:
                     game_length=game_length,
                     duration_sec=duration,
                 )
+            else:  # In 3p/4p, an extra random seat won: skip instead of scoring a draw
+                logger.debug(
+                    f"[Gauntlet] Skipping game {task.task_id}: extra seat {result.winner} won"
+                )
+                return None
 
-        except Exception as e:
-            logger.warning(f"[Gauntlet] Game error: {e}")
-            return GameResult(
-                task_id=task.task_id,
-                model_id=task.model_id,
-                baseline_id=task.baseline_id,
-                model_won=False,
-                baseline_won=False,
-                draw=True,
-                game_length=0,
-                duration_sec=time.time() - start_time,
-            )
+        except Exception as e:  # noqa: BLE001 - keep failed games out of gauntlet results
+            logger.warning(f"[Gauntlet] Game {task.task_id} error: {e}")
+            return None
 
     def _aggregate_results(self, results: list[GameResult]) -> None:
         """Aggregate game results and update Elo ratings."""
@@ -843,6 +913,8 @@ class DistributedNNGauntlet:
         model_stats: dict[str, dict[str, dict]] = {}
 
         for result in results:
+            if not result.model_won and not result.baseline_won and not result.draw:
+                continue
             if result.model_id not in model_stats:
                 model_stats[result.model_id] = {}
             if result.baseline_id not in model_stats[result.model_id]:
@@ -855,7 +927,7 @@ class DistributedNNGauntlet:
                 stats["wins"] += 1
             elif result.baseline_won:
                 stats["losses"] += 1
-            else:
+            elif result.draw:
                 stats["draws"] += 1
 
         # Store aggregated results
@@ -1034,28 +1106,41 @@ class DistributedNNGauntlet:
 
             # Use /api/cluster/status?local=1 which is faster than /status
             # and avoids proxying to leader (local=1 flag)
+            base_url = p2p_url.rstrip("/")
             timeout = ClientTimeout(total=45)  # Allow more time for large clusters
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(f"{p2p_url}/api/cluster/status?local=1") as resp:
-                    if resp.status != 200:
-                        logger.warning(f"[Gauntlet] P2P status failed: {resp.status}")
-                        return []
+            async with (
+                aiohttp.ClientSession(timeout=timeout) as session,
+                session.get(f"{base_url}/api/cluster/status?local=1") as resp,
+            ):
+                if resp.status != 200:
+                    logger.warning(f"[Gauntlet] P2P status failed: {resp.status}")
+                    return []
 
-                    data = await resp.json()
+                data = await resp.json()
+
+            if not isinstance(data, dict):
+                return []
 
             # Find workers that are alive and have capacity
             # Note: /api/cluster/status returns peers as array with last_seen, not dict with last_heartbeat
             workers = []
-            peers = data.get("peers", [])
+            raw_peers = data.get("peers", [])
+            peers = raw_peers if isinstance(raw_peers, list) else []
             now = time.time()
 
             for peer_info in peers:
+                if not isinstance(peer_info, dict):
+                    continue
                 node_id = peer_info.get("node_id", "")
                 if not node_id:
                     continue
 
                 # Compute aliveness from last_seen timestamp
-                last_seen = peer_info.get("last_seen", 0)
+                raw_last_seen = peer_info.get("last_seen")
+                if not _is_finite_number(raw_last_seen):
+                    logger.debug(f"[Gauntlet] Skipping {node_id}: invalid last_seen={raw_last_seen!r}")
+                    continue
+                last_seen = float(raw_last_seen)
                 is_alive = (now - last_seen) < ALIVE_TIMEOUT
 
                 if not is_alive:
@@ -1068,15 +1153,20 @@ class DistributedNNGauntlet:
                     logger.debug(f"[Gauntlet] Skipping {node_id}: no host/IP address")
                     continue
 
+                raw_sp = peer_info.get("selfplay_jobs")
+                raw_tr = peer_info.get("training_jobs")
+                selfplay_jobs = max(0, int(raw_sp)) if _is_finite_number(raw_sp) else 0
+                training_jobs = max(0, int(raw_tr)) if _is_finite_number(raw_tr) else 0
+
                 # Collect worker info for gauntlet evaluation
                 workers.append({
                     "node_id": node_id,
                     "host": host,
-                    "port": peer_info.get("port", 8770),
-                    "has_gpu": peer_info.get("has_gpu", False),
-                    "gpu_name": peer_info.get("gpu_name", ""),
-                    "selfplay_jobs": peer_info.get("selfplay_jobs", 0),
-                    "training_jobs": peer_info.get("training_jobs", 0),
+                    "port": peer_info.get("port") or 8770,
+                    "has_gpu": bool(peer_info.get("has_gpu", False)),
+                    "gpu_name": peer_info.get("gpu_name") or "",
+                    "selfplay_jobs": selfplay_jobs,
+                    "training_jobs": training_jobs,
                 })
 
             logger.info(f"[Gauntlet] Found {len(workers)} alive workers from {len(peers)} peers")
@@ -1092,14 +1182,14 @@ class DistributedNNGauntlet:
                 total_jobs = w["selfplay_jobs"] + w["training_jobs"]
 
                 # Lower score = higher priority
-                # Vast nodes get priority 0, CPU-only 1, busy Lambda GPU 2+
+                # Vast nodes get priority 0, CPU-only 1, Lambda GPU 2 (idle before busy)
                 if is_vast:
                     return (0, total_jobs)  # Vast nodes first, prefer idle
                 elif not w["has_gpu"]:
                     return (1, total_jobs)  # CPU-only nodes second
                 elif is_lambda_gpu:
-                    # Lambda GPU nodes last - they should focus on training
-                    return (2, -total_jobs)  # Deprioritize busy GPU nodes
+                    # Lambda GPU nodes last - prefer idle GPU nodes over busy ones
+                    return (2, total_jobs)
                 else:
                     return (1, total_jobs)  # Other nodes
 
@@ -1112,7 +1202,7 @@ class DistributedNNGauntlet:
         except asyncio.TimeoutError:
             logger.error("[Gauntlet] Worker discovery timed out - P2P may be under heavy load")
             return []
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - worker discovery must remain fault-tolerant
             logger.error(f"[Gauntlet] Failed to discover workers: {type(e).__name__}: {e}")
             return []
 
@@ -1134,6 +1224,9 @@ class DistributedNNGauntlet:
         Returns:
             List of game results
         """
+        if not tasks or not workers:
+            return []
+
         results = []
 
         # Split tasks into batches for each worker
@@ -1144,32 +1237,40 @@ class DistributedNNGauntlet:
             worker = workers[worker_idx]
             worker_batches[worker["node_id"]].append(task)
 
-        # Dispatch all batches concurrently
-        dispatch_tasks = []
+        # Dispatch all batches concurrently as Tasks so partial results survive timeout
+        dispatch_tasks: list[asyncio.Task[list[GameResult]]] = []
         for worker in workers:
             batch = worker_batches[worker["node_id"]]
             if batch:
                 dispatch_tasks.append(
-                    self._dispatch_and_wait(worker, batch, config_key)
+                    asyncio.create_task(self._dispatch_and_wait(worker, batch, config_key))
                 )
 
-        # Wait for all workers to complete with overall timeout
-        try:
-            batch_results = await asyncio.wait_for(
-                asyncio.gather(*dispatch_tasks, return_exceptions=True),
-                timeout=self.config.max_distributed_wait,
-            )
-        except asyncio.TimeoutError:
+        if not dispatch_tasks:
+            return []
+
+        # Wait for all workers to complete with overall timeout, preserving completed batches
+        done, pending = await asyncio.wait(
+            dispatch_tasks,
+            timeout=self.config.max_distributed_wait,
+        )
+
+        if pending:
             logger.error(
                 f"[Gauntlet] Distributed execution timed out after "
-                f"{self.config.max_distributed_wait}s - returning partial results"
+                f"{self.config.max_distributed_wait}s - returning partial results "
+                f"from {len(done)}/{len(dispatch_tasks)} completed worker batches"
             )
-            batch_results = []
+            for pending_task in pending:
+                pending_task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
-        # Flatten results
-        for batch_result in batch_results:
-            if isinstance(batch_result, Exception):
-                logger.error(f"[Gauntlet] Worker batch failed: {batch_result}")
+        # Flatten results from completed worker batches
+        for completed_task in done:
+            try:
+                batch_result = completed_task.result()
+            except Exception as exc:  # noqa: BLE001 - isolate worker task exception
+                logger.error(f"[Gauntlet] Worker batch failed: {exc}")
                 continue
             if isinstance(batch_result, list):
                 results.extend(batch_result)
@@ -1215,23 +1316,27 @@ class DistributedNNGauntlet:
         }
 
         # Try to use hybrid transport if available
-        if HAS_HYBRID_TRANSPORT:
-            transport = get_hybrid_transport()
-            success, response = await transport.send_request(
-                node_id=node_id,
-                host=host,
-                port=port,
-                path="/gauntlet/execute",
-                method="POST",
-                payload=payload,
-                command_type="gauntlet_execute",
-                timeout=self.config.timeout_seconds * len(tasks),
-            )
+        if HAS_HYBRID_TRANSPORT and get_hybrid_transport is not None:
+            try:
+                transport = get_hybrid_transport()
+                success, response = await transport.send_request(
+                    node_id=node_id,
+                    host=host,
+                    port=port,
+                    path="/gauntlet/execute",
+                    method="POST",
+                    payload=payload,
+                    command_type="gauntlet_execute",
+                    timeout=self.config.timeout_seconds * len(tasks),
+                )
 
-            if success and response:
-                return self._parse_batch_response(response)
-            else:
+                if success and response:
+                    return self._parse_batch_response(response)
                 logger.warning(f"[Gauntlet] Hybrid transport failed for {node_id}")
+            except (OSError, RuntimeError, asyncio.TimeoutError, ValueError, TypeError) as e:
+                logger.warning(
+                    f"[Gauntlet] Hybrid transport raised for {node_id}, falling back to HTTP: {e}"
+                )
 
         # Fallback to direct HTTP
         try:
@@ -1241,7 +1346,7 @@ class DistributedNNGauntlet:
             timeout = ClientTimeout(total=self.config.timeout_seconds * len(tasks))
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 url = f"http://{host}:{port}/gauntlet/execute"
-                async with session.post(url, json=payload) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json=payload) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         return self._parse_batch_response(data)
@@ -1249,28 +1354,47 @@ class DistributedNNGauntlet:
                         logger.error(f"[Gauntlet] Worker {node_id} returned {resp.status}")
                         return []
 
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, asyncio.TimeoutError, ValueError, TypeError) as e:
             logger.error(f"[Gauntlet] Dispatch to {node_id} failed: {e}")
             return []
 
     def _parse_batch_response(self, response: dict[str, Any]) -> list[GameResult]:
         """Parse batch response from worker into GameResult objects."""
+        if not isinstance(response, dict):
+            return []
+        raw_results = response.get("results")
+        if not isinstance(raw_results, list):
+            return []
+
         results = []
 
-        for r in response.get("results", []):
+        for r in raw_results:
+            if not isinstance(r, dict):
+                continue
             try:
+                task_id = r["task_id"]
+                model_id = r["model_id"]
+                baseline_id = r["baseline_id"]
+                if not all(isinstance(v, str) and v for v in (task_id, model_id, baseline_id)):
+                    continue
+
+                raw_len = r.get("game_length", 0)
+                game_length = max(0, int(raw_len)) if _is_finite_number(raw_len) else 0
+                raw_dur = r.get("duration_sec", 0.0)
+                duration_sec = max(0.0, float(raw_dur)) if _is_finite_number(raw_dur) else 0.0
+
                 result = GameResult(
-                    task_id=r["task_id"],
-                    model_id=r["model_id"],
-                    baseline_id=r["baseline_id"],
-                    model_won=r.get("model_won", False),
-                    baseline_won=r.get("baseline_won", False),
-                    draw=r.get("draw", False),
-                    game_length=r.get("game_length", 0),
-                    duration_sec=r.get("duration_sec", 0.0),
+                    task_id=task_id,
+                    model_id=model_id,
+                    baseline_id=baseline_id,
+                    model_won=bool(r.get("model_won", False)),
+                    baseline_won=bool(r.get("baseline_won", False)),
+                    draw=bool(r.get("draw", False)),
+                    game_length=game_length,
+                    duration_sec=duration_sec,
                 )
                 results.append(result)
-            except (KeyError, TypeError) as e:
+            except (KeyError, TypeError, ValueError) as e:
                 logger.warning(f"[Gauntlet] Invalid result format: {e}")
 
         return results
@@ -1288,9 +1412,10 @@ class DistributedNNGauntlet:
             config_key: Config for the games
             results: List of game results
         """
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
+        if not results:
+            return
+
+        board_type, num_players = _parse_config_key(config_key)
 
         # Scale K-factor for multiplayer games
         # In N-player games, each game provides (N-1) pairwise matchups worth of info
@@ -1310,10 +1435,14 @@ class DistributedNNGauntlet:
             else:
                 return base_k * 0.75  # Mature: stability
 
+        from app.config.thresholds import get_pinned_baseline_rating
+
         conn = self._get_db_connection()
         try:
             cursor = conn.execute("PRAGMA table_info(elo_ratings)")
             columns = {row[1] for row in cursor.fetchall()}
+            if not columns:
+                return
             id_col = "model_id" if "model_id" in columns else "participant_id"
 
             # Get current ratings for all models
@@ -1323,40 +1452,52 @@ class DistributedNNGauntlet:
                 WHERE board_type = ? AND num_players = ?
             """, (board_type, num_players))
 
-            ratings = {}
-            games_played = {}
-            for row in cursor.fetchall():
-                ratings[row[0]] = row[1]
-                games_played[row[0]] = row[2]
-
-            # Default rating for new models and random_ai
             DEFAULT_RATING = 1500.0
-            ratings.setdefault("random_ai", DEFAULT_RATING)
+            ratings: dict[str, float] = {}
+            games_played: dict[str, int] = {}
+            for row in cursor.fetchall():
+                pid = row[0]
+                ratings[pid] = float(row[1]) if _is_finite_number(row[1]) else DEFAULT_RATING
+                games_played[pid] = max(0, int(row[2])) if _is_finite_number(row[2]) else 0
 
-            # Calculate Elo changes
+            # Ensure pinned random_ai defaults to canonical pinned Elo (400.0), not 1500.0
+            pinned_random = get_pinned_baseline_rating("random_ai")
+            ratings.setdefault("random_ai", pinned_random if pinned_random is not None else 400.0)
+
+            # Calculate Elo changes and accurate per-model game/W/L/D counts
             elo_changes: dict[str, float] = {}
+            game_counts: dict[str, int] = {}
+            win_counts: dict[str, int] = {}
+            loss_counts: dict[str, int] = {}
+            draw_counts: dict[str, int] = {}
 
             for result in results:
+                if not result.model_won and not result.baseline_won and not result.draw:
+                    continue
                 model_id = result.model_id
                 baseline_id = result.baseline_id
 
                 model_rating = ratings.get(model_id, DEFAULT_RATING)
-                baseline_rating = ratings.get(baseline_id, DEFAULT_RATING)
+                pinned_baseline = get_pinned_baseline_rating(baseline_id)
+                if pinned_baseline is not None:
+                    baseline_rating = pinned_baseline
+                else:
+                    baseline_rating = ratings.get(baseline_id, DEFAULT_RATING)
 
-                # Expected score for pairwise matchup (model vs baseline)
-                # This is the probability that model finishes ahead of baseline
-                # Note: In multiplayer, random players can affect outcomes, but
-                # the pairwise expected score between model and baseline is still
-                # based on their rating difference
-                expected = 1 / (1 + 10 ** ((baseline_rating - model_rating) / 400))
+                expected = _expected_score_safe(model_rating, baseline_rating)
 
                 # Actual score (did model finish ahead of baseline?)
                 if result.model_won:
                     actual = 1.0
+                    win_counts[model_id] = win_counts.get(model_id, 0) + 1
+                elif result.baseline_won and not result.draw:
+                    actual = 0.0
+                    loss_counts[model_id] = loss_counts.get(model_id, 0) + 1
                 elif result.draw:
                     actual = 0.5
+                    draw_counts[model_id] = draw_counts.get(model_id, 0) + 1
                 else:
-                    actual = 0.0
+                    continue
 
                 # Elo change (adaptive K based on games played)
                 model_games = games_played.get(model_id, 0)
@@ -1364,33 +1505,55 @@ class DistributedNNGauntlet:
                 K = get_adaptive_k(model_games, baseline_games)
                 delta = K * (actual - expected)
 
-                if model_id not in elo_changes:
-                    elo_changes[model_id] = 0.0
-                elo_changes[model_id] += delta
+                elo_changes[model_id] = elo_changes.get(model_id, 0.0) + delta
+                game_counts[model_id] = game_counts.get(model_id, 0) + 1
+
+            has_peak = "peak_rating" in columns
+            has_wld = {"wins", "losses", "draws"}.issubset(columns)
+            has_last_update = "last_update" in columns
+            now = time.time()
 
             # Update database (skip pinned baselines — their ratings are fixed)
-            from app.config.thresholds import get_pinned_baseline_rating
             for model_id, delta in elo_changes.items():
                 pinned = get_pinned_baseline_rating(model_id)
                 if pinned is not None:
                     continue  # Never update pinned baseline ratings
                 new_rating = ratings.get(model_id, DEFAULT_RATING) + delta
-                new_games = games_played.get(model_id, 0) + 1
+                if not math.isfinite(new_rating):
+                    continue
+                new_games = games_played.get(model_id, 0) + game_counts.get(model_id, 0)
 
-                conn.execute(f"""
-                    UPDATE elo_ratings
-                    SET rating = ?,
-                        games_played = ?,
-                        peak_rating = MAX(peak_rating, ?),
-                        last_update = ?
-                    WHERE {id_col} = ? AND board_type = ? AND num_players = ?
-                """, (new_rating, new_games, new_rating, time.time(),
-                      model_id, board_type, num_players))
+                set_clauses = ["rating = ?", "games_played = ?"]
+                params: list[Any] = [new_rating, new_games]
+                if has_wld:
+                    set_clauses.extend([
+                        "wins = COALESCE(wins, 0) + ?",
+                        "losses = COALESCE(losses, 0) + ?",
+                        "draws = COALESCE(draws, 0) + ?",
+                    ])
+                    params.extend([
+                        win_counts.get(model_id, 0),
+                        loss_counts.get(model_id, 0),
+                        draw_counts.get(model_id, 0),
+                    ])
+                if has_peak:
+                    set_clauses.append("peak_rating = MAX(COALESCE(peak_rating, ?), ?)")
+                    params.extend([new_rating, new_rating])
+                if has_last_update:
+                    set_clauses.append("last_update = ?")
+                    params.append(now)
+
+                params.extend([model_id, board_type, num_players])
+                conn.execute(
+                    f"UPDATE elo_ratings SET {', '.join(set_clauses)} "
+                    f"WHERE {id_col} = ? AND board_type = ? AND num_players = ?",
+                    params,
+                )
 
             conn.commit()
             logger.info(f"[Gauntlet] Updated Elo for {len(elo_changes)} models")
 
-        except Exception as e:
+        except (sqlite3.Error, ValueError, TypeError, OverflowError) as e:
             logger.error(f"[Gauntlet] Failed to update Elo: {e}")
         finally:
             conn.close()

@@ -30,6 +30,7 @@ import { serializeGameState } from '../../shared/engine/contracts/serialization'
 const WATCHDOG_WARNING_MS = 2000; // Warn after 2 seconds
 const WATCHDOG_CRITICAL_MS = 5000; // Critical after 5 seconds
 const MAX_HISTORY_SIZE = 10; // Keep last 10 states in memory
+const ENABLED_KEY = 'ringrift_freeze_debug_enabled';
 const LOCALSTORAGE_KEY = 'ringrift_freeze_debug_state';
 const LOCALSTORAGE_HISTORY_KEY = 'ringrift_freeze_debug_history';
 const INDEXEDDB_NAME = 'ringrift_freeze_debug';
@@ -59,12 +60,13 @@ class FreezeDebuggerClass {
   private turnNumber = 0;
   private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private criticalTimer: ReturnType<typeof setTimeout> | null = null;
-  private currentState: FreezeDebugState | null = null;
+  private unsavedState: FreezeDebugState | null = null;
   private history: FreezeDebugState[] = [];
+  private historyBackupIncomplete = false;
   private db: IDBDatabase | null = null;
 
   constructor() {
-    // Auto-enable in development
+    // This singleton loads with the sandbox, even when diagnostics are off.
     if (typeof window !== 'undefined') {
       // Expose globally for console access
       (window as unknown as { __FREEZE_DEBUGGER__: FreezeDebuggerClass }).__FREEZE_DEBUGGER__ =
@@ -73,9 +75,11 @@ class FreezeDebuggerClass {
       // Try to open IndexedDB
       this.initIndexedDB();
 
-      // Check for auto-enable flag
-      if (localStorage.getItem('ringrift_freeze_debug_enabled') === 'true') {
-        this.enable();
+      try {
+        this.enabled = localStorage.getItem(ENABLED_KEY) === 'true';
+      } catch {
+        // Optional storage may be unavailable even at property access.
+        this.enabled = false;
       }
     }
   }
@@ -85,12 +89,16 @@ class FreezeDebuggerClass {
    */
   enable(): void {
     this.enabled = true;
-    localStorage.setItem('ringrift_freeze_debug_enabled', 'true');
+    try {
+      localStorage.setItem(ENABLED_KEY, 'true');
+    } catch {
+      console.warn('Could not persist the freeze debugger setting. Enabled for this session.');
+    }
     console.log(
       '%c🔍 Freeze Debugger ENABLED',
       'background: #2563eb; color: white; padding: 4px 8px; border-radius: 4px;'
     );
-    console.log('State will be saved before each AI turn.');
+    console.log('The debugger will try to save the state before each AI turn.');
     console.log('After a freeze, open a new tab and run: __FREEZE_DEBUGGER__.getLastState()');
   }
 
@@ -99,8 +107,12 @@ class FreezeDebuggerClass {
    */
   disable(): void {
     this.enabled = false;
-    localStorage.removeItem('ringrift_freeze_debug_enabled');
     this.clearWatchdog();
+    try {
+      localStorage.removeItem(ENABLED_KEY);
+    } catch {
+      console.warn('Could not clear the freeze debugger setting. It may resume on reload.');
+    }
     console.log('🔍 Freeze Debugger disabled');
   }
 
@@ -121,7 +133,7 @@ class FreezeDebuggerClass {
 
     try {
       // Capture state
-      this.currentState = {
+      const snapshot: FreezeDebugState = {
         timestamp: new Date().toISOString(),
         turnNumber: this.turnNumber,
         boardType: state.boardType,
@@ -136,19 +148,28 @@ class FreezeDebuggerClass {
       };
 
       // Save to localStorage immediately (sync, fast)
-      this.saveToLocalStorage(this.currentState);
+      this.unsavedState = this.saveToLocalStorage(snapshot) ? null : snapshot;
 
       // Add to history
-      this.history.push(this.currentState);
+      this.history.push(snapshot);
       if (this.history.length > MAX_HISTORY_SIZE) {
         this.history.shift();
       }
 
-      // Save history to localStorage
-      this.saveHistoryToLocalStorage();
+      // A smaller backup can help another tab recover without discarding captures here.
+      const complete = this.saveHistoryToLocalStorage(this.history);
+      if (!complete && this.history.length > 5) {
+        this.saveHistoryToLocalStorage(this.history.slice(-5));
+      }
+      if (!complete && !this.historyBackupIncomplete) {
+        console.warn(
+          'History backup incomplete. Export the full recent history from this tab before closing it.'
+        );
+      }
+      this.historyBackupIncomplete = !complete;
 
       // Save to IndexedDB (async, can include full state)
-      this.saveToIndexedDB({ ...this.currentState, rawState: state });
+      this.saveToIndexedDB({ ...snapshot, rawState: state });
 
       // Start watchdog timer
       this.startWatchdog();
@@ -176,6 +197,9 @@ class FreezeDebuggerClass {
    * Get the last captured state (call from a new tab after freeze)
    */
   getLastState(): FreezeDebugState | null {
+    // A failed write leaves the previous turn in storage. Prefer this tab's newer capture.
+    if (this.unsavedState) return this.unsavedState;
+
     try {
       const stored = localStorage.getItem(LOCALSTORAGE_KEY);
       if (stored) {
@@ -201,12 +225,19 @@ class FreezeDebuggerClass {
    * Get recent state history
    */
   getHistory(): FreezeDebugState[] {
+    if (this.historyBackupIncomplete) return this.history.slice();
+    return this.readStoredHistory();
+  }
+
+  private readStoredHistory(): FreezeDebugState[] {
     try {
       const stored = localStorage.getItem(LOCALSTORAGE_HISTORY_KEY);
       if (stored) {
-        const history = JSON.parse(stored) as FreezeDebugHistory;
-        console.log(`📜 Found ${history.states.length} states in history`);
-        return history.states;
+        const history = JSON.parse(stored) as Partial<FreezeDebugHistory> | null;
+        if (history && Array.isArray(history.states)) {
+          console.log(`📜 Found ${history.states.length} states in history`);
+          return history.states;
+        }
       }
     } catch (err) {
       console.error('Error reading history:', err);
@@ -226,11 +257,15 @@ class FreezeDebuggerClass {
 
     const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `freeze-state-${state.boardType}-turn${state.turnNumber}-${Date.now()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      const safeBoardType = String(state.boardType).replace(/[^a-zA-Z0-9_-]/g, '_');
+      a.download = `freeze-state-${safeBoardType}-turn${state.turnNumber}-${Date.now()}.json`;
+      a.click();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
     console.log('State exported to file');
   }
 
@@ -246,11 +281,14 @@ class FreezeDebuggerClass {
 
     const blob = new Blob([JSON.stringify(history, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `freeze-history-${Date.now()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `freeze-history-${Date.now()}.json`;
+      a.click();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
     console.log(`Exported ${history.length} states to file`);
   }
 
@@ -258,15 +296,24 @@ class FreezeDebuggerClass {
    * Clear all stored debug data
    */
   clearData(): void {
-    localStorage.removeItem(LOCALSTORAGE_KEY);
-    localStorage.removeItem(LOCALSTORAGE_HISTORY_KEY);
+    try {
+      localStorage.removeItem(LOCALSTORAGE_KEY);
+      localStorage.removeItem(LOCALSTORAGE_HISTORY_KEY);
+    } catch {
+      // Optional storage may be unavailable or restricted.
+    }
     this.history = [];
-    this.currentState = null;
+    this.historyBackupIncomplete = false;
+    this.unsavedState = null;
 
     // Clear IndexedDB
     if (this.db) {
-      const tx = this.db.transaction([INDEXEDDB_STORE], 'readwrite');
-      tx.objectStore(INDEXEDDB_STORE).clear();
+      try {
+        const tx = this.db.transaction([INDEXEDDB_STORE], 'readwrite');
+        tx.objectStore(INDEXEDDB_STORE).clear();
+      } catch {
+        // Ignore IndexedDB errors if connection is closing/closed.
+      }
     }
 
     console.log('Freeze debug data cleared');
@@ -277,7 +324,7 @@ class FreezeDebuggerClass {
    */
   getStats(): void {
     const lastState = this.getLastState();
-    const history = this.getHistory();
+    const history = this.readStoredHistory();
 
     console.log('%c📊 Freeze Debugger Stats', 'font-weight: bold;');
     console.log(`  Enabled: ${this.enabled}`);
@@ -289,39 +336,37 @@ class FreezeDebuggerClass {
 
   // Private methods
 
-  private saveToLocalStorage(state: FreezeDebugState): void {
+  private saveToLocalStorage(state: FreezeDebugState): boolean {
     try {
       // Don't include rawState in localStorage (too large)
       const { rawState: _rawState, ...stateWithoutRaw } = state as FreezeDebugState & {
         rawState?: GameState;
       };
       localStorage.setItem(LOCALSTORAGE_KEY, JSON.stringify(stateWithoutRaw));
+      return true;
     } catch (err) {
       // localStorage might be full
       console.warn('Failed to save to localStorage:', err);
+      return false;
     }
   }
 
-  private saveHistoryToLocalStorage(): void {
+  private saveHistoryToLocalStorage(states: FreezeDebugState[]): boolean {
     try {
       const historyData: FreezeDebugHistory = {
-        states: this.history.map(({ rawState: _rawState, ...rest }) => rest),
+        states: states.map(({ rawState: _rawState, ...rest }) => rest),
         lastUpdated: new Date().toISOString(),
       };
       localStorage.setItem(LOCALSTORAGE_HISTORY_KEY, JSON.stringify(historyData));
-    } catch (_err) {
-      // localStorage might be full - trim history
-      if (this.history.length > 5) {
-        this.history = this.history.slice(-5);
-        this.saveHistoryToLocalStorage();
-      }
+      return true;
+    } catch {
+      return false;
     }
   }
 
-  private async initIndexedDB(): Promise<void> {
-    if (typeof indexedDB === 'undefined') return;
-
+  private initIndexedDB(): void {
     try {
+      if (typeof indexedDB === 'undefined') return;
       const request = indexedDB.open(INDEXEDDB_NAME, 1);
 
       request.onerror = () => {
@@ -375,12 +420,16 @@ class FreezeDebuggerClass {
   private startWatchdog(): void {
     this.clearWatchdog();
 
+    const unsavedAdvice =
+      'Snapshot not saved to localStorage. Run __FREEZE_DEBUGGER__.exportState() in this tab before closing it.';
+
     // Warning timer
     this.watchdogTimer = setTimeout(() => {
       console.warn(
         `%c⚠️ AI turn ${this.turnNumber} taking >${WATCHDOG_WARNING_MS}ms`,
         'background: #f59e0b; color: black; padding: 2px 6px; border-radius: 4px;'
       );
+      if (this.unsavedState) return console.warn(unsavedAdvice);
       console.warn('State has been saved. If browser freezes, open new tab and run:');
       console.warn('  __FREEZE_DEBUGGER__.getLastState()');
     }, WATCHDOG_WARNING_MS);
@@ -391,6 +440,7 @@ class FreezeDebuggerClass {
         `%c🔴 AI turn ${this.turnNumber} CRITICAL: >${WATCHDOG_CRITICAL_MS}ms - possible freeze!`,
         'background: #dc2626; color: white; padding: 2px 6px; border-radius: 4px;'
       );
+      if (this.unsavedState) return console.error(unsavedAdvice);
       console.error('State saved to localStorage. If browser becomes unresponsive:');
       console.error('1. Force quit browser');
       console.error('2. Reopen and navigate to same origin');

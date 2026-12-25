@@ -10,6 +10,7 @@ import {
   type GamePhase,
 } from '../types/game';
 import { debugLog, flagEnabled } from '../utils/envFlags';
+import { isDeparture, playsOnAfterDeparture } from './departures';
 
 /**
  * Shared, browser-safe core helpers for RingRift engine logic.
@@ -197,7 +198,10 @@ export function getPathPositions(from: Position, to: Position): Position[] {
 
   const dx = to.x - from.x;
   const dy = to.y - from.y;
-  const dz = (to.z || 0) - (from.z || 0);
+  const hasZ = typeof from.z === 'number' || typeof to.z === 'number';
+  const fromZ = hasZ ? (typeof from.z === 'number' ? from.z : -from.x - from.y) : 0;
+  const toZ = hasZ ? (typeof to.z === 'number' ? to.z : -to.x - to.y) : 0;
+  const dz = hasZ ? toZ - fromZ : 0;
 
   const steps = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz));
   const stepX = steps > 0 ? dx / steps : 0;
@@ -209,12 +213,11 @@ export function getPathPositions(from: Position, to: Position): Position[] {
       x: Math.round(from.x + stepX * i),
       y: Math.round(from.y + stepY * i),
     };
-    // Only add z to intermediate positions when z is an actual number.
-    // This fixes a parity bug where z: null from replay DBs would incorrectly
-    // create intermediate positions with z: 0, causing marker key mismatches
-    // (e.g., "4,2" vs "4,2,0") during path-based marker processing.
-    if (typeof to.z === 'number') {
-      pos.z = Math.round((from.z ?? 0) + stepZ * i);
+    // Only add z to intermediate positions when z is an actual number on at least one endpoint.
+    // This preserves 2D square positions (no z: 0 pollution from z: null) while inferring
+    // z = -x - y cleanly for mixed 2D/3D hex endpoints.
+    if (hasZ) {
+      pos.z = Math.round(fromZ + stepZ * i);
     }
     path.push(pos);
   }
@@ -231,7 +234,9 @@ export function calculateDistance(boardType: BoardType, from: Position, to: Posi
   if (boardType === 'hexagonal' || boardType === 'hex8') {
     const dx = to.x - from.x;
     const dy = to.y - from.y;
-    const dz = (to.z || 0) - (from.z || 0);
+    const fromZ = typeof from.z === 'number' ? from.z : -from.x - from.y;
+    const toZ = typeof to.z === 'number' ? to.z : -to.x - to.y;
+    const dz = toZ - fromZ;
     return (Math.abs(dx) + Math.abs(dy) + Math.abs(dz)) / 2;
   }
 
@@ -315,14 +320,21 @@ export function validateCaptureSegmentOnBoard(
   // Keys on square boards use two integer coordinates. Hex keys use
   // all three cube coordinates. Reject mixed keys before path traversal.
   const hex = boardType === 'hexagonal' || boardType === 'hex8';
-  for (const cell of [from, target, landing]) {
-    if (
-      !cell ||
-      !Number.isInteger(cell.x) ||
-      !Number.isInteger(cell.y) ||
-      (hex ? !Number.isInteger(cell.z) : cell.z != null)
-    )
-      return false;
+  if (
+    !from ||
+    !target ||
+    !landing ||
+    !Number.isInteger(from.x) ||
+    !Number.isInteger(from.y) ||
+    !Number.isInteger(target.x) ||
+    !Number.isInteger(target.y) ||
+    !Number.isInteger(landing.x) ||
+    !Number.isInteger(landing.y) ||
+    (hex
+      ? !Number.isInteger(from.z) || !Number.isInteger(target.z) || !Number.isInteger(landing.z)
+      : from.z != null || target.z != null || landing.z != null)
+  ) {
+    return false;
   }
 
   if (
@@ -380,10 +392,18 @@ export function validateCaptureSegmentOnBoard(
     }
   }
 
+  const targetSteps = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz));
+  const stepX = dx / targetSteps;
+  const stepY = dy / targetSteps;
+  const stepZ = dz / targetSteps;
+
   // Path from attacker to target (exclusive) must be clear of stacks
   // and collapsed spaces. Markers are allowed.
-  const pathToTarget = getPathPositions(from, target).slice(1, -1);
-  for (const pos of pathToTarget) {
+  const fromZ = from.z ?? 0;
+  for (let i = 1; i < targetSteps; i++) {
+    const pos: Position = hex
+      ? { x: from.x + stepX * i, y: from.y + stepY * i, z: fromZ + stepZ * i }
+      : { x: from.x + stepX * i, y: from.y + stepY * i };
     if (!board.isValidPosition(pos)) {
       debugLog(debug, 'Invalid path pos', pos);
       return false;
@@ -406,7 +426,6 @@ export function validateCaptureSegmentOnBoard(
 
   // R101 requires one straight ray, including any zero component.
   // A sign check alone admits a bend after jumping the target.
-  const targetSteps = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz));
   const landingSteps = Math.max(Math.abs(dx2), Math.abs(dy2), Math.abs(dz2));
   if (
     landingSteps <= targetSteps ||
@@ -435,8 +454,10 @@ export function validateCaptureSegmentOnBoard(
   }
 
   // Path from target to landing (exclusive) must also be clear.
-  const pathFromTarget = getPathPositions(target, landing).slice(1, -1);
-  for (const pos of pathFromTarget) {
+  for (let i = targetSteps + 1; i < landingSteps; i++) {
+    const pos: Position = hex
+      ? { x: from.x + stepX * i, y: from.y + stepY * i, z: fromZ + stepZ * i }
+      : { x: from.x + stepX * i, y: from.y + stepY * i };
     if (!board.isValidPosition(pos)) {
       debugLog(debug, 'Invalid landing path pos', pos);
       return false;
@@ -501,6 +522,9 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
     return false;
   }
 
+  const isHex = boardType === 'hexagonal' || boardType === 'hex8';
+  const fromZ = isHex ? (typeof from.z === 'number' ? from.z : -from.x - from.y) : 0;
+  const normalizedFrom: Position = isHex ? { x: from.x, y: from.y, z: fromZ } : from;
   const directions = getMovementDirectionsForBoardType(boardType);
 
   const defaultMaxNonCapture = options?.maxNonCaptureDistance ?? stack.stackHeight + 5;
@@ -510,7 +534,7 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
     debugLog(
       debug,
       '[hasAnyLegalMove] Checking stack at',
-      positionToString(from),
+      positionToString(normalizedFrom),
       'height:',
       stack.stackHeight,
       'boardType:',
@@ -523,85 +547,69 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
   }
 
   // === Non-capture movement ===
-  for (const dir of directions) {
-    for (let distance = stack.stackHeight; distance <= defaultMaxNonCapture; distance++) {
-      const target: Position = {
-        x: from.x + dir.x * distance,
-        y: from.y + dir.y * distance,
-      };
-      if (dir.z !== undefined) {
-        target.z = (from.z || 0) + dir.z * distance;
-      }
+  // Walk each ray incrementally in O(stackHeight): any invalid, collapsed, or
+  // stack-occupied cell blocks the entire ray, and the first unobstructed cell
+  // at distance >= stackHeight is immediately a legal non-capture landing.
+  const maxNonCapture = Math.max(0, defaultMaxNonCapture);
+  if (maxNonCapture >= stack.stackHeight) {
+    for (const dir of directions) {
+      for (let step = 1; step <= stack.stackHeight; step++) {
+        const target: Position =
+          dir.z !== undefined
+            ? { x: from.x + dir.x * step, y: from.y + dir.y * step, z: fromZ + dir.z * step }
+            : { x: from.x + dir.x * step, y: from.y + dir.y * step };
 
-      if (!board.isValidPosition(target)) {
-        break; // Off board in this direction
-      }
+        if (!board.isValidPosition(target)) {
+          break; // Off board in this direction
+        }
 
-      if (board.isCollapsedSpace(target)) {
-        break; // Cannot move into collapsed space
-      }
+        if (board.isCollapsedSpace(target)) {
+          break; // Cannot move through or into collapsed space
+        }
 
-      const path = getPathPositions(from, target).slice(1, -1);
-      let blocked = false;
-      for (const pos of path) {
-        if (!board.isValidPosition(pos)) {
-          blocked = true;
+        const cellStack = board.getStackAt(target);
+        if (cellStack && cellStack.stackHeight > 0) {
+          // Cannot pass through or land on another stack.
           break;
         }
-        if (board.isCollapsedSpace(pos)) {
-          blocked = true;
-          break;
-        }
-        const pathStack = board.getStackAt(pos);
-        if (pathStack && pathStack.stackHeight > 0) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) {
-        break; // Further distances along this ray are blocked
-      }
 
-      const landingStack = board.getStackAt(target);
-
-      if (!landingStack || landingStack.stackHeight === 0) {
-        // Empty space or marker - landing on any marker (own or opponent) is legal
-        // per RR-CANON-R091/R092 (uniform marker landing rule).
-        if (debug) {
-          debugLog(
-            debug,
-            '[hasAnyLegalMove] FOUND non-capture move from',
-            positionToString(from),
-            'to',
-            positionToString(target),
-            'distance:',
-            distance
-          );
+        if (step === stack.stackHeight) {
+          // Empty space or marker at minimum legal distance (RR-CANON-R091/R092).
+          if (debug) {
+            debugLog(
+              debug,
+              '[hasAnyLegalMove] FOUND non-capture move from',
+              positionToString(normalizedFrom),
+              'to',
+              positionToString(target),
+              'distance:',
+              step
+            );
+          }
+          return true;
         }
-        return true;
-      } else {
-        // Landing on a stack is NOT allowed - stacks block the ray.
-        // Rule 8.1: "Cannot pass through other rings or stacks"
-        // Rule 8.2: "Landing on ... empty or occupied by a single marker"
-        break;
       }
     }
   }
 
   // === Capture reachability ===
+  const captureView: CaptureSegmentBoardView = {
+    isValidPosition: (pos: Position) => board.isValidPosition(pos),
+    isCollapsedSpace: (pos: Position) => board.isCollapsedSpace(pos),
+    getStackAt: (pos: Position) => board.getStackAt(pos),
+    getMarkerOwner: (pos: Position) => board.getMarkerOwner?.(pos),
+  };
+
   for (const dir of directions) {
     let step = 1;
     let targetPos: Position | undefined;
 
     // Find first stack along this ray that could be a capture target
     while (true) {
-      const pos: Position = {
-        x: from.x + dir.x * step,
-        y: from.y + dir.y * step,
-      };
-      if (dir.z !== undefined) {
-        pos.z = (from.z || 0) + dir.z * step;
-      }
+      const pos: Position =
+        dir.z !== undefined
+          ? { x: from.x + dir.x * step, y: from.y + dir.y * step, z: fromZ + dir.z * step }
+          : { x: from.x + dir.x * step, y: from.y + dir.y * step };
 
       if (!board.isValidPosition(pos)) {
         break;
@@ -625,15 +633,21 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
 
     if (!targetPos) continue;
 
+    const targetZ = isHex ? (targetPos.z ?? -targetPos.x - targetPos.y) : 0;
+
     // From the target, search for valid landing positions beyond it.
     for (let landingStep = 1; landingStep <= defaultMaxCaptureLanding; landingStep++) {
-      const landing: Position = {
-        x: targetPos.x + dir.x * landingStep,
-        y: targetPos.y + dir.y * landingStep,
-      };
-      if (dir.z !== undefined) {
-        landing.z = (targetPos.z || 0) + dir.z * landingStep;
-      }
+      const landing: Position =
+        dir.z !== undefined
+          ? {
+              x: targetPos.x + dir.x * landingStep,
+              y: targetPos.y + dir.y * landingStep,
+              z: targetZ + dir.z * landingStep,
+            }
+          : {
+              x: targetPos.x + dir.x * landingStep,
+              y: targetPos.y + dir.y * landingStep,
+            };
 
       if (!board.isValidPosition(landing)) {
         break;
@@ -650,19 +664,21 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
 
       // Use the shared capture-segment validator to ensure full
       // consistency with all other capture checks.
-      const view: CaptureSegmentBoardView = {
-        isValidPosition: (pos: Position) => board.isValidPosition(pos),
-        isCollapsedSpace: (pos: Position) => board.isCollapsedSpace(pos),
-        getStackAt: (pos: Position) => board.getStackAt(pos),
-        getMarkerOwner: (pos: Position) => board.getMarkerOwner?.(pos),
-      };
-
-      if (validateCaptureSegmentOnBoard(boardType, from, targetPos, landing, player, view)) {
+      if (
+        validateCaptureSegmentOnBoard(
+          boardType,
+          normalizedFrom,
+          targetPos,
+          landing,
+          player,
+          captureView
+        )
+      ) {
         if (debug) {
           debugLog(
             debug,
             '[hasAnyLegalMove] FOUND capture from',
-            positionToString(from),
+            positionToString(normalizedFrom),
             'over',
             positionToString(targetPos),
             'to',
@@ -790,6 +806,10 @@ export function legacyFingerprintGameState(state: GameState): string {
           .map((m) => m.player + '-' + m.type)
           .join(',');
     }
+  } else if (playsOnAfterDeparture(state)) {
+    // Who left decides who can still win, and nothing on the board shows it.
+    const left = state.moveHistory.filter((m) => isDeparture(m.type));
+    if (left.length) meta += ':left:' + left.map((m) => m.player + '-' + m.type).join(',');
   }
 
   return [
@@ -915,8 +935,8 @@ export function applyMarkerEffectsAlongPathOnBoard(
   }
 
   // Process intermediate positions (excluding endpoints)
-  const intermediate = path.slice(1, -1);
-  for (const pos of intermediate) {
+  for (let i = 1; i < path.length - 1; i++) {
+    const pos = path[i];
     const key = positionToString(pos);
     if (board.collapsedSpaces.has(key)) {
       continue;

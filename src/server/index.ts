@@ -22,7 +22,8 @@ import {
 } from './services/DataRetentionService';
 import client from 'prom-client';
 import { config, enforceAppTopology } from './config';
-import { HealthCheckService, isServiceReady } from './services/HealthCheckService';
+import { parseTrustProxy } from './config/trustProxy';
+import { HealthCheckService, isServiceReady, toProbeResponse } from './services/HealthCheckService';
 import { getMetricsService } from './services/MetricsService';
 import { getServiceStatusManager } from './services/ServiceStatusManager';
 
@@ -110,10 +111,9 @@ function scheduleDataRetentionTask(): void {
   });
 }
 
-// Trust proxy headers for accurate client IP detection behind nginx/Cloudflare.
-// This allows rate limiters and logging to use the real client IP from
-// X-Forwarded-For instead of always seeing 127.0.0.1 (the proxy IP).
-app.set('trust proxy', true);
+// Use the real client address behind a proxy, for rate limits and logs.
+// Only known proxies are believed, so a client cannot forge its address.
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 
 const metricsEnabled = config.metrics.enabled;
 const metricsExposeOnMain = config.metrics.exposeOnMain;
@@ -207,7 +207,7 @@ if (healthChecksEnabled) {
   app.get(['/ready', '/readyz'], async (_req: Request, res: Response) => {
     const status = await HealthCheckService.getReadinessStatus();
     const httpStatus = isServiceReady(status) ? 200 : 503;
-    res.status(httpStatus).json(status);
+    res.status(httpStatus).json(toProbeResponse(status));
   });
 }
 
@@ -375,6 +375,7 @@ async function startServer() {
       recoverRatings();
       ratingTimer = setInterval(recoverRatings, 60000);
       ratingTimer.unref();
+      wsServer.scheduleUnfinishedGames();
     } else {
       logger.warn('Data retention scheduler not started: database not connected');
     }

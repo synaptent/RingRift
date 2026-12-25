@@ -38,6 +38,7 @@ from scripts.p2p.handlers.timeout_decorator import (
     HANDLER_TIMEOUT_TOURNAMENT,
     HANDLER_TIMEOUT_GOSSIP,
 )
+from app.config.cluster_auth import cluster_auth_headers
 
 if TYPE_CHECKING:
     from scripts.p2p.models import NodeRole
@@ -104,7 +105,7 @@ class TournamentHandlersMixin(BaseP2PHandler):
                         try:
                             async with aiohttp.ClientSession() as session:
                                 async with session.post(
-                                    f"{leader_url.rstrip('/')}/tournament/start",
+                                    f"{leader_url.rstrip('/')}/tournament/start", headers=cluster_auth_headers(leader_url),
                                     json=data,
                                     timeout=aiohttp.ClientTimeout(total=30)
                                 ) as resp:

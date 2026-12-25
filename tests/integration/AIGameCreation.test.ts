@@ -107,9 +107,7 @@ describe('AI Game Creation Integration', () => {
         'minimax',
         'mcts',
         'descent',
-        'policy_only',
         'gumbel_mcts',
-        'ig_gmo',
       ] as const;
 
       for (const aiType of validTypes) {
@@ -334,8 +332,8 @@ describe('AI Game Creation Integration', () => {
       expect(formDefaults.aiDifficulty).toBeLessThanOrEqual(10);
     });
 
-    it('should document GameHUD AI display features', () => {
-      // GameHUD displays for AI players:
+    it('should document how AI players are shown', () => {
+      // A player panel shows for AI players:
       // - AI indicator badge (🤖 AI)
       // - Difficulty level with color coding
       // - AI type label (Random/Heuristic/Minimax/MCTS)

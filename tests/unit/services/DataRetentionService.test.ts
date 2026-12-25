@@ -3,7 +3,6 @@
  *
  * Tests for the data retention service including:
  * - Running retention tasks (success and error paths)
- * - Hard deleting expired users
  * - Cleaning up expired tokens
  * - Soft-deleting unverified accounts
  * - Configuration management
@@ -27,13 +26,14 @@ jest.mock('../../../src/server/utils/logger', () => ({
   },
 }));
 
+import { withDisplayName } from '../../../src/server/utils/deletedUsers';
 import { logger } from '../../../src/server/utils/logger';
 
 describe('DataRetentionService', () => {
   let mockPrisma: {
     user: {
-      deleteMany: jest.Mock;
       updateMany: jest.Mock;
+      findMany: jest.Mock;
     };
     refreshToken: {
       deleteMany: jest.Mock;
@@ -44,8 +44,8 @@ describe('DataRetentionService', () => {
     jest.clearAllMocks();
     mockPrisma = {
       user: {
-        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       refreshToken: {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -88,9 +88,12 @@ describe('DataRetentionService', () => {
 
   describe('runRetentionTasks', () => {
     it('should run all cleanup tasks in parallel', async () => {
-      mockPrisma.user.deleteMany.mockResolvedValue({ count: 5 });
+      jest.spyOn(DataRetentionService.prototype, 'hardDeleteExpiredUsers').mockResolvedValueOnce(5);
       mockPrisma.refreshToken.deleteMany.mockResolvedValue({ count: 10 });
-      mockPrisma.user.updateMany.mockResolvedValue({ count: 3 });
+      mockPrisma.user.findMany.mockImplementation(async ({ where }) =>
+        where.deletedAt === null ? [{ id: 'a' }, { id: 'b' }, { id: 'c' }] : []
+      );
+      mockPrisma.user.updateMany.mockResolvedValue({ count: 1 });
 
       const service = new DataRetentionService(mockPrisma as any);
       const report = await service.runRetentionTasks();
@@ -115,7 +118,7 @@ describe('DataRetentionService', () => {
 
     it('should log error and rethrow when a task fails', async () => {
       const error = new Error('Database connection failed');
-      mockPrisma.user.deleteMany.mockRejectedValue(error);
+      mockPrisma.user.findMany.mockRejectedValue(error);
 
       const service = new DataRetentionService(mockPrisma as any);
 
@@ -131,7 +134,7 @@ describe('DataRetentionService', () => {
     });
 
     it('should handle non-Error thrown values', async () => {
-      mockPrisma.user.deleteMany.mockRejectedValue('string error');
+      mockPrisma.user.findMany.mockRejectedValue('string error');
 
       const service = new DataRetentionService(mockPrisma as any);
 
@@ -143,53 +146,6 @@ describe('DataRetentionService', () => {
           error: 'string error',
         })
       );
-    });
-  });
-
-  describe('hardDeleteExpiredUsers', () => {
-    it('should delete users soft-deleted past retention period', async () => {
-      mockPrisma.user.deleteMany.mockResolvedValue({ count: 3 });
-
-      const service = new DataRetentionService(mockPrisma as any, {
-        deletedUserRetentionDays: 30,
-      });
-
-      const result = await service.hardDeleteExpiredUsers();
-
-      expect(result).toBe(3);
-      expect(mockPrisma.user.deleteMany).toHaveBeenCalledWith({
-        where: {
-          deletedAt: {
-            not: null,
-            lt: expect.any(Date),
-          },
-        },
-      });
-    });
-
-    it('should log when users are deleted', async () => {
-      mockPrisma.user.deleteMany.mockResolvedValue({ count: 5 });
-
-      const service = new DataRetentionService(mockPrisma as any);
-      await service.hardDeleteExpiredUsers();
-
-      expect(logger.info).toHaveBeenCalledWith(
-        'Hard deleted 5 expired user accounts',
-        expect.objectContaining({ count: 5 })
-      );
-    });
-
-    it('should not log when no users are deleted', async () => {
-      mockPrisma.user.deleteMany.mockResolvedValue({ count: 0 });
-
-      const service = new DataRetentionService(mockPrisma as any);
-      await service.hardDeleteExpiredUsers();
-
-      // Only debug log should be called, not info
-      const infoCalls = (logger.info as jest.Mock).mock.calls.filter((call) =>
-        call[0].includes('Hard deleted')
-      );
-      expect(infoCalls).toHaveLength(0);
     });
   });
 
@@ -241,7 +197,11 @@ describe('DataRetentionService', () => {
 
   describe('cleanupUnverifiedAccounts', () => {
     it('should soft-delete unverified accounts past threshold', async () => {
-      mockPrisma.user.updateMany.mockResolvedValue({ count: 7 });
+      mockPrisma.user.findMany.mockResolvedValue([
+        { id: 'user-00000001' },
+        { id: 'user-00000002' },
+      ]);
+      mockPrisma.user.updateMany.mockResolvedValue({ count: 1 });
 
       const service = new DataRetentionService(mockPrisma as any, {
         unverifiedAccountRetentionDays: 7,
@@ -249,22 +209,72 @@ describe('DataRetentionService', () => {
 
       const result = await service.cleanupUnverifiedAccounts();
 
-      expect(result).toBe(7);
+      expect(result).toBe(2);
+      // Everything changes in one update, which repeats the conditions.
+      expect(mockPrisma.user.updateMany).toHaveBeenCalledTimes(2);
       expect(mockPrisma.user.updateMany).toHaveBeenCalledWith({
         where: {
+          id: 'user-00000001',
           emailVerified: false,
-          createdAt: { lt: expect.any(Date) },
+          verificationEmailSentAt: { lt: expect.any(Date) },
           deletedAt: null,
         },
         data: {
           deletedAt: expect.any(Date),
           isActive: false,
+          tokenVersion: { increment: 1 },
+          verificationToken: null,
+          verificationTokenExpires: null,
+          passwordResetToken: null,
+          passwordResetExpires: null,
+          email: 'deleted+user-00000001@example.invalid',
+          username: 'DeletedPlayer_00000001',
         },
       });
     });
 
+    it('still marks the account, and the others, when a placeholder is already taken', async () => {
+      mockPrisma.user.findMany.mockResolvedValue([{ id: 'first' }, { id: 'second' }]);
+      mockPrisma.user.updateMany
+        .mockRejectedValueOnce(Object.assign(new Error('unique'), { code: 'P2002' }))
+        .mockResolvedValue({ count: 1 });
+
+      const service = new DataRetentionService(mockPrisma as any);
+
+      expect(await service.cleanupUnverifiedAccounts()).toBe(2);
+      expect(logger.error).toHaveBeenCalledWith(expect.any(String), { userId: 'first' });
+      const { where, data } = mockPrisma.user.updateMany.mock.calls[1][0];
+      expect(where).toMatchObject({ id: 'first', emailVerified: false, deletedAt: null });
+      expect(data).toMatchObject({ deletedAt: expect.any(Date), isActive: false });
+      expect(data).not.toHaveProperty('email');
+      expect(data).not.toHaveProperty('username');
+    });
+
+    it('hides the name in loaded games, but not of an account confirmed meanwhile', async () => {
+      mockPrisma.user.findMany.mockResolvedValue([{ id: 'unconfirmed' }, { id: 'confirmed' }]);
+      mockPrisma.user.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+
+      await new DataRetentionService(mockPrisma as any).cleanupUnverifiedAccounts();
+
+      const shown = (id: string) => withDisplayName({ id, username: 'Name' }).username;
+      expect(shown('unconfirmed')).toBe('Deleted Player');
+      expect(shown('confirmed')).toBe('Name');
+    });
+
+    it('reports any other database error', async () => {
+      mockPrisma.user.findMany.mockResolvedValue([{ id: 'first' }]);
+      mockPrisma.user.updateMany.mockRejectedValue(new Error('connection lost'));
+
+      const service = new DataRetentionService(mockPrisma as any);
+
+      await expect(service.cleanupUnverifiedAccounts()).rejects.toThrow('connection lost');
+    });
+
     it('should log when accounts are soft-deleted', async () => {
-      mockPrisma.user.updateMany.mockResolvedValue({ count: 4 });
+      mockPrisma.user.findMany.mockResolvedValue(['a', 'b', 'c', 'd'].map((id) => ({ id })));
+      mockPrisma.user.updateMany.mockResolvedValue({ count: 1 });
 
       const service = new DataRetentionService(mockPrisma as any);
       await service.cleanupUnverifiedAccounts();
@@ -276,10 +286,12 @@ describe('DataRetentionService', () => {
     });
 
     it('should not log when no accounts are soft-deleted', async () => {
+      // Found, but confirmed before the update.
+      mockPrisma.user.findMany.mockResolvedValue([{ id: 'a' }]);
       mockPrisma.user.updateMany.mockResolvedValue({ count: 0 });
 
       const service = new DataRetentionService(mockPrisma as any);
-      await service.cleanupUnverifiedAccounts();
+      expect(await service.cleanupUnverifiedAccounts()).toBe(0);
 
       const infoCalls = (logger.info as jest.Mock).mock.calls.filter((call) =>
         call[0].includes('Soft-deleted')
@@ -365,34 +377,34 @@ describe('createDataRetentionService', () => {
     expect(config.deletedUserRetentionDays).toBe(45);
   });
 
-  it('should ignore invalid (NaN) deletedUserRetentionDays', () => {
+  it('should disable deleted-user cleanup on invalid (NaN) deletedUserRetentionDays', () => {
     process.env.DATA_RETENTION_DELETED_USERS_DAYS = 'invalid';
 
     const mockPrisma = {} as any;
     const service = createDataRetentionService(mockPrisma);
     const config = service.getConfig();
 
-    expect(config.deletedUserRetentionDays).toBe(DEFAULT_RETENTION.deletedUserRetentionDays);
+    expect(config.deletedUserRetentionDays).toBeNull();
   });
 
-  it('should ignore negative deletedUserRetentionDays', () => {
+  it('should disable deleted-user cleanup on negative deletedUserRetentionDays', () => {
     process.env.DATA_RETENTION_DELETED_USERS_DAYS = '-5';
 
     const mockPrisma = {} as any;
     const service = createDataRetentionService(mockPrisma);
     const config = service.getConfig();
 
-    expect(config.deletedUserRetentionDays).toBe(DEFAULT_RETENTION.deletedUserRetentionDays);
+    expect(config.deletedUserRetentionDays).toBeNull();
   });
 
-  it('should ignore zero deletedUserRetentionDays', () => {
+  it('should disable deleted-user cleanup on zero deletedUserRetentionDays', () => {
     process.env.DATA_RETENTION_DELETED_USERS_DAYS = '0';
 
     const mockPrisma = {} as any;
     const service = createDataRetentionService(mockPrisma);
     const config = service.getConfig();
 
-    expect(config.deletedUserRetentionDays).toBe(DEFAULT_RETENTION.deletedUserRetentionDays);
+    expect(config.deletedUserRetentionDays).toBeNull();
   });
 
   it('should parse valid inactiveUserThresholdDays from env', () => {
@@ -405,14 +417,14 @@ describe('createDataRetentionService', () => {
     expect(config.inactiveUserThresholdDays).toBe(180);
   });
 
-  it('should ignore invalid inactiveUserThresholdDays', () => {
+  it('should disable inactive-user threshold on invalid inactiveUserThresholdDays', () => {
     process.env.DATA_RETENTION_INACTIVE_USERS_DAYS = 'abc';
 
     const mockPrisma = {} as any;
     const service = createDataRetentionService(mockPrisma);
     const config = service.getConfig();
 
-    expect(config.inactiveUserThresholdDays).toBe(DEFAULT_RETENTION.inactiveUserThresholdDays);
+    expect(config.inactiveUserThresholdDays).toBeNull();
   });
 
   it('should parse valid unverifiedAccountRetentionDays from env', () => {

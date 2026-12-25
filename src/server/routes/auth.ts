@@ -1,4 +1,4 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { getDatabaseClient } from '../database/connection';
@@ -14,6 +14,7 @@ import { createError, asyncHandler } from '../middleware/errorHandler';
 import { readCookie } from '../utils/cookies';
 import { authRegisterRateLimiter, authPasswordResetRateLimiter } from '../middleware/rateLimiter';
 import { logger, httpLogger, redactEmail } from '../utils/logger';
+import { p2002Target } from '../utils/prismaErrors';
 import {
   audit,
   auditLoginSuccess,
@@ -23,6 +24,7 @@ import {
   auditLockout,
   auditRegister,
 } from '../utils/auditLogger';
+import type { PrismaClient } from '@prisma/client';
 import { sendVerificationEmail, sendPasswordResetEmail } from '../utils/email';
 import {
   RegisterSchema,
@@ -52,6 +54,73 @@ const REFRESH_TOKEN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 const REMEMBER_ME_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
+ * Confirmation link expiry in milliseconds (7 days). As long as an unverified
+ * account is kept by default, so that the link works until the account goes.
+ */
+const VERIFICATION_TOKEN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Password reset link expiry in milliseconds (1 hour). */
+const PASSWORD_RESET_TOKEN_EXPIRY_MS = 60 * 60 * 1000;
+
+/**
+ * Send the confirmation email and record that it was sent. Only recorded
+ * accounts are removed for staying unverified. Never rejects.
+ */
+async function deliverVerificationEmail(
+  req: Request,
+  prisma: PrismaClient,
+  user: { id: string; email: string },
+  token: string
+): Promise<void> {
+  try {
+    if (!(await sendVerificationEmail(user.email, token))) {
+      throw new Error('Email was not sent');
+    }
+    await prisma.user.updateMany({
+      where: { id: user.id, verificationToken: token },
+      data: { verificationEmailSentAt: new Date() },
+    });
+  } catch (error) {
+    httpLogger.error(req, 'Failed to send verification email', {
+      userId: user.id,
+      email: redactEmail(user.email),
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Email a password reset link. Its token is stored only once the email was
+ * accepted, so an unsent link never replaces one the owner already has. It is
+ * stored only if the account still has the address it was sent to. Never rejects.
+ */
+async function deliverPasswordResetEmail(
+  req: Request,
+  prisma: PrismaClient,
+  user: { id: string; email: string }
+): Promise<void> {
+  try {
+    const resetToken = crypto.randomBytes(32).toString('hex');
+    if (!(await sendPasswordResetEmail(user.email, resetToken))) {
+      throw new Error('Email was not sent');
+    }
+    await prisma.user.updateMany({
+      where: { id: user.id, email: user.email },
+      data: {
+        passwordResetToken: resetToken,
+        passwordResetExpires: new Date(Date.now() + PASSWORD_RESET_TOKEN_EXPIRY_MS),
+      },
+    });
+  } catch (error) {
+    httpLogger.error(req, 'Failed to send password reset email', {
+      userId: user.id,
+      email: redactEmail(user.email),
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
  * Cookie options for secure refresh token handling.
  * In production: httpOnly, secure (HTTPS only), sameSite=strict
  * In development: httpOnly, sameSite=lax (allows localhost testing)
@@ -74,6 +143,38 @@ const getRefreshTokenCookieOptions = (
   path: '/api/auth', // Only send cookie to auth endpoints
 });
 
+const getClearRefreshTokenCookieOptions = (): {
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: 'strict' | 'lax' | 'none';
+  path: string;
+} => ({
+  httpOnly: true,
+  secure: config.isProduction,
+  sameSite: config.isProduction ? 'strict' : 'lax',
+  path: '/api/auth',
+});
+
+const parseTimestampMs = (value: unknown): number => {
+  if (value instanceof Date) {
+    return value.getTime();
+  }
+  if (typeof value === 'number') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return Date.parse(value);
+  }
+  return Number.NaN;
+};
+
+const formatTimestampIso = (value: unknown): string => {
+  const ms = parseTimestampMs(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : String(value);
+};
+
+const MAX_IN_MEMORY_LOGIN_RECORDS = 10_000;
+
 /**
  * Generate a new token family ID for tracking refresh token chains.
  * Each login creates a new family; rotated tokens inherit the family.
@@ -94,8 +195,8 @@ let lastLoginStatePruneAt = 0;
  * and lockouts whose expiry has passed. Runs at most once per window so the
  * cost is amortised; map size stays bounded by recent activity.
  */
-const pruneExpiredLoginState = (now: number, windowMs: number): void => {
-  if (now - lastLoginStatePruneAt < windowMs) {
+const pruneExpiredLoginState = (now: number, windowMs: number, force = false): void => {
+  if (!force && now - lastLoginStatePruneAt < windowMs) {
     return;
   }
   lastLoginStatePruneAt = now;
@@ -108,6 +209,16 @@ const pruneExpiredLoginState = (now: number, windowMs: number): void => {
     if (lockoutUntil <= now) {
       inMemoryLockouts.delete(email);
     }
+  }
+};
+
+const enforceMapCapacity = <K, V>(map: Map<K, V>, maxSize: number): void => {
+  while (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    map.delete(oldestKey);
   }
 };
 
@@ -243,6 +354,13 @@ const recordFailedLoginAttempt = async (email: string, ip?: string): Promise<voi
   }
 
   if (record.count >= maxFailedLoginAttempts) {
+    if (
+      !inMemoryLockouts.has(normalizedEmail) &&
+      inMemoryLockouts.size >= MAX_IN_MEMORY_LOGIN_RECORDS
+    ) {
+      pruneExpiredLoginState(now, windowMs, true);
+      enforceMapCapacity(inMemoryLockouts, MAX_IN_MEMORY_LOGIN_RECORDS);
+    }
     inMemoryLockouts.set(normalizedEmail, now + lockoutDurationSeconds * 1000);
     inMemoryFailedLogins.delete(normalizedEmail);
 
@@ -260,6 +378,13 @@ const recordFailedLoginAttempt = async (email: string, ip?: string): Promise<voi
       lockoutDuration: lockoutDurationSeconds,
     });
   } else {
+    if (
+      !inMemoryFailedLogins.has(normalizedEmail) &&
+      inMemoryFailedLogins.size >= MAX_IN_MEMORY_LOGIN_RECORDS
+    ) {
+      pruneExpiredLoginState(now, windowMs, true);
+      enforceMapCapacity(inMemoryFailedLogins, MAX_IN_MEMORY_LOGIN_RECORDS);
+    }
     inMemoryFailedLogins.set(normalizedEmail, record);
   }
 };
@@ -378,7 +503,7 @@ router.post(
 
     // Generate verification token
     const verificationToken = crypto.randomBytes(32).toString('hex');
-    const verificationTokenExpires = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
+    const verificationTokenExpires = new Date(Date.now() + VERIFICATION_TOKEN_EXPIRY_MS);
 
     // Create user — catch unique constraint violations (e.g. soft-deleted user
     // with same email/username that passes the findFirst check above).
@@ -412,22 +537,20 @@ router.post(
         'code' in err &&
         (err as { code: string }).code === 'P2002'
       ) {
+        const targets = p2002Target((err as { meta?: unknown }).meta);
+        const isUsername = targets.some((t) => t.toLowerCase().includes('username'));
+        const isEmail = targets.some((t) => t.toLowerCase().includes('email'));
+        if (isUsername && !isEmail) {
+          throw createError('Username already taken', 409, 'USERNAME_EXISTS');
+        }
         throw createError('Email or username already registered', 409, 'EMAIL_EXISTS');
       }
       throw err;
     }
 
-    // Send verification email
-    try {
-      await sendVerificationEmail(user.email, verificationToken);
-    } catch (emailError) {
-      httpLogger.error(req, 'Failed to send verification email', {
-        userId: user.id,
-        email: redactEmail(user.email),
-        error: emailError instanceof Error ? emailError.message : String(emailError),
-      });
-      // Don't fail registration if email fails, but log it
-    }
+    // Sent in the background: a slow or failing email provider must neither
+    // delay nor fail the registration.
+    void deliverVerificationEmail(req, prisma, user, verificationToken);
 
     // For newly registered users, tokenVersion always starts at 0. This is
     // embedded into the JWT so that future increments (via /logout-all) will
@@ -690,11 +813,20 @@ router.post(
       email: user.email,
       tokenVersion,
     });
-    const refreshToken = generateRefreshToken({
-      id: user.id,
-      email: user.email,
-      tokenVersion,
-    });
+    const refreshToken = rememberMe
+      ? generateRefreshToken(
+          {
+            id: user.id,
+            email: user.email,
+            tokenVersion,
+          },
+          { expiresIn: Math.floor(REMEMBER_ME_EXPIRY_MS / 1000) }
+        )
+      : generateRefreshToken({
+          id: user.id,
+          email: user.email,
+          tokenVersion,
+        });
 
     // Store refresh token in database with a new token family.
     // Each login creates a new family for rotation tracking.
@@ -928,7 +1060,7 @@ router.post(
         details: {
           familyId: storedToken.familyId,
           tokenId: storedToken.id,
-          revokedAt: storedToken.revokedAt.toISOString(),
+          revokedAt: formatTimestampIso(storedToken.revokedAt),
         },
       });
 
@@ -946,6 +1078,8 @@ router.post(
         data: { tokenVersion: { increment: 1 } },
       });
 
+      res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
+
       throw createError(
         'Refresh token has been revoked due to suspicious activity',
         401,
@@ -954,7 +1088,8 @@ router.post(
     }
 
     // Check expiry (only for non-revoked tokens)
-    if (new Date() > storedToken.expiresAt) {
+    const expiresAtMs = parseTimestampMs(storedToken.expiresAt);
+    if (!Number.isFinite(expiresAtMs) || Date.now() > expiresAtMs) {
       throw createError('Refresh token has expired', 401, 'REFRESH_TOKEN_EXPIRED');
     }
 
@@ -964,22 +1099,31 @@ router.post(
 
     const tokenVersion = typeof decoded.tokenVersion === 'number' ? decoded.tokenVersion : 0;
 
+    // Determine expiry based on whether the original login used "Remember me"
+    const tokenExpiryMs = storedToken.rememberMe ? REMEMBER_ME_EXPIRY_MS : REFRESH_TOKEN_EXPIRY_MS;
+
     // Generate new tokens carrying forward the same tokenVersion and family.
     const newAccessToken = generateToken({
       id: storedToken.user.id,
       email: storedToken.user.email,
       tokenVersion,
     });
-    const newRefreshToken = generateRefreshToken({
-      id: storedToken.user.id,
-      email: storedToken.user.email,
-      tokenVersion,
-    });
+    const newRefreshToken = storedToken.rememberMe
+      ? generateRefreshToken(
+          {
+            id: storedToken.user.id,
+            email: storedToken.user.email,
+            tokenVersion,
+          },
+          { expiresIn: Math.floor(REMEMBER_ME_EXPIRY_MS / 1000) }
+        )
+      : generateRefreshToken({
+          id: storedToken.user.id,
+          email: storedToken.user.email,
+          tokenVersion,
+        });
 
     const newHashedToken = hashRefreshToken(newRefreshToken);
-
-    // Determine expiry based on whether the original login used "Remember me"
-    const tokenExpiryMs = storedToken.rememberMe ? REMEMBER_ME_EXPIRY_MS : REFRESH_TOKEN_EXPIRY_MS;
 
     // Rotate the refresh token: mark old one as revoked, create new one
     // This allows us to detect reuse of the old token later.
@@ -1024,12 +1168,16 @@ router.post(
  *   post:
  *     summary: Logout current session
  *     description: |
- *       Revokes the current refresh token and clears the refresh token cookie.
+ *       Revokes the current session's refresh tokens and clears the refresh token cookie.
+ *       The refresh token cookie is enough to identify the session, so an expired
+ *       access token does not prevent signing out. Without the cookie, a valid
+ *       access token is required.
  *       The access token will remain valid until it expires, but the refresh
  *       token cannot be used to obtain new tokens.
  *     tags: [Authentication]
  *     security:
  *       - bearerAuth: []
+ *       - {}
  *     requestBody:
  *       required: false
  *       content:
@@ -1062,47 +1210,58 @@ router.post(
  *       401:
  *         $ref: '#/components/responses/Unauthorized'
  */
+// The refresh cookie proves which session to end, so a browser whose access
+// token has expired can still sign out. Without the cookie a caller must
+// authenticate. Browsers do not send it with requests from other sites.
 router.post(
   '/logout',
-  authenticate,
+  (req: AuthenticatedRequest, res: Response, next: NextFunction) =>
+    readCookie(req, 'refreshToken') ? next() : authenticate(req, res, next),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const prisma = getDatabaseClient();
 
-    // Best-effort: revoke the refresh token if present
-    const refreshToken = readCookie(req, 'refreshToken') || req.body?.refreshToken;
+    const cookieToken = readCookie(req, 'refreshToken');
+    const bodyRefreshToken =
+      typeof req.body?.refreshToken === 'string' && req.body.refreshToken.trim().length > 0
+        ? req.body.refreshToken
+        : undefined;
+    const refreshToken = cookieToken || bodyRefreshToken;
+    let userId = req.user?.id;
 
-    if (prisma && refreshToken && req.user?.id) {
+    // Best-effort: revoke the session if a refresh token is present
+    if (prisma && refreshToken) {
       try {
-        const hashedToken = hashRefreshToken(refreshToken);
-
-        // Mark the token as revoked (not deleted) for reuse detection
-        await prisma.refreshToken.updateMany({
-          where: {
-            token: hashedToken,
-            userId: req.user.id,
-          },
-          data: { revokedAt: new Date() },
+        const stored = await prisma.refreshToken.findFirst({
+          where: { token: hashRefreshToken(refreshToken), ...(userId && { userId }) },
         });
+        if (stored) {
+          userId = stored.userId;
+          // Mark as revoked (not deleted) for reuse detection. Another tab may
+          // have rotated this token a moment ago, so end its whole family.
+          await prisma.refreshToken.updateMany({
+            where: {
+              userId,
+              revokedAt: null,
+              ...(stored.familyId ? { familyId: stored.familyId } : { token: stored.token }),
+            },
+            data: { revokedAt: new Date() },
+          });
+        }
       } catch (err) {
         // Log but don't fail the logout
         httpLogger.warn(req, 'Failed to revoke refresh token on logout', {
-          userId: req.user?.id,
+          userId,
           error: err instanceof Error ? err.message : String(err),
         });
       }
     }
 
     // Clear the refresh token cookie
-    res.clearCookie('refreshToken', {
-      httpOnly: true,
-      secure: config.isProduction,
-      sameSite: config.isProduction ? 'strict' : 'lax',
-      path: '/api/auth',
-    });
+    res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
 
     // Audit log the logout
-    if (req.user?.id) {
-      auditLogout(req.user.id, req);
+    if (userId) {
+      auditLogout(userId, req);
     }
 
     res.json({
@@ -1176,6 +1335,9 @@ router.post(
     await prisma.refreshToken.deleteMany({
       where: { userId: req.user.id },
     });
+
+    // Clear the refresh token cookie on this device as well
+    res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
 
     // Audit log the logout-all action
     auditLogout(req.user.id, req);
@@ -1277,15 +1439,19 @@ router.post(
       throw createError('Invalid or expired verification token', 400, 'INVALID_TOKEN');
     }
 
-    // Update user
-    await prisma.user.update({
-      where: { id: user.id },
+    // Matching the token again ties the confirmation to the address it was sent
+    // to: changing the address clears the token.
+    const verified = await prisma.user.updateMany({
+      where: { id: user.id, verificationToken: token },
       data: {
         emailVerified: true,
         verificationToken: null,
         verificationTokenExpires: null,
       },
     });
+    if (verified.count === 0) {
+      throw createError('Invalid or expired verification token', 400, 'INVALID_TOKEN');
+    }
 
     httpLogger.info(req, 'Email verified successfully', {
       userId: user.id,
@@ -1306,7 +1472,8 @@ router.post(
  *     summary: Request password reset
  *     description: |
  *       Sends a password reset email to the specified address if an account exists.
- *       For security, the response is the same whether or not an account exists.
+ *       For security, the response is the same whether or not an account exists,
+ *       and whether or not the email could be sent.
  *       The reset token expires after 1 hour.
  *     tags: [Authentication]
  *     security: []
@@ -1343,17 +1510,6 @@ router.post(
  *                 message: Email required
  *       429:
  *         $ref: '#/components/responses/TooManyRequests'
- *       500:
- *         description: Failed to send email
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/Error'
- *             example:
- *               success: false
- *               error:
- *                 code: SERVER_EMAIL_SEND_FAILED
- *                 message: Failed to send password reset email
  *       503:
  *         $ref: '#/components/responses/ServiceUnavailable'
  */
@@ -1387,45 +1543,10 @@ router.post(
       },
     });
 
-    if (!user) {
-      // Don't reveal if user exists
-      res.json({
-        success: true,
-        message: 'If an account exists with this email, a password reset link has been sent.',
-      });
-      return;
-    }
-
-    // Generate reset token
-    const resetToken = crypto.randomBytes(32).toString('hex');
-    const resetExpires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-
-    // Save token to user
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        passwordResetToken: resetToken,
-        passwordResetExpires: resetExpires,
-      },
-    });
-
-    // Send email
-    try {
-      const emailSent = await sendPasswordResetEmail(user.email, resetToken);
-      if (!emailSent) {
-        httpLogger.error(req, 'Failed to send password reset email (returned false)', {
-          userId: user.id,
-          email: redactEmail(user.email),
-        });
-        throw createError('Failed to send password reset email', 500, 'EMAIL_SEND_FAILED');
-      }
-    } catch (emailError) {
-      httpLogger.error(req, 'Failed to send password reset email', {
-        userId: user.id,
-        email: redactEmail(user.email),
-        error: emailError instanceof Error ? emailError.message : String(emailError),
-      });
-      throw createError('Failed to send password reset email', 500, 'EMAIL_SEND_FAILED');
+    // Don't reveal whether the account exists: the reply is the same, and does
+    // not wait for the email, so neither a failure nor the time taken shows it.
+    if (user) {
+      void deliverPasswordResetEmail(req, prisma, user);
     }
 
     res.json({
@@ -1539,15 +1660,25 @@ router.post(
     // Update user password and increment tokenVersion to invalidate all existing
     // tokens. This is a critical security measure: when a user resets their
     // password, all previous sessions should be invalidated.
-    await prisma.user.update({
-      where: { id: user.id },
+    // Matching the token again makes it single-use, and ties it to the address it
+    // was sent to: changing the address clears the token.
+    const reset = await prisma.user.updateMany({
+      where: { id: user.id, passwordResetToken: token },
       data: {
         passwordHash: hashedPassword,
         passwordResetToken: null,
         passwordResetExpires: null,
+        // The reset link was sent to this address, so using it also proves the
+        // address. Accounts whose confirmation email never arrived rely on this.
+        emailVerified: true,
+        verificationToken: null,
+        verificationTokenExpires: null,
         tokenVersion: { increment: 1 },
       },
     });
+    if (reset.count === 0) {
+      throw createError('Invalid or expired password reset token', 400, 'INVALID_TOKEN');
+    }
 
     // Also revoke all refresh tokens for this user
     try {
@@ -1561,6 +1692,12 @@ router.post(
         error: err instanceof Error ? err.message : String(err),
       });
     }
+
+    // Clear any prior login lockout/failure state so the user can log in immediately
+    await resetLoginFailures(user.email);
+
+    // Clear any stale refresh token cookie on this browser
+    res.clearCookie('refreshToken', getClearRefreshTokenCookieOptions());
 
     httpLogger.info(req, 'Password reset successfully - all sessions invalidated', {
       userId: user.id,

@@ -61,6 +61,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from app.config.coordination_defaults import PartitionHealingDefaults
 from scripts.p2p.union_discovery import UnionDiscovery, DiscoveredPeer
+from app.config.cluster_auth import cluster_auth_headers
 
 # Jan 2026: Centralized timeouts for partition healing
 try:
@@ -472,7 +473,7 @@ class PartitionHealer:
 
         try:
             session = await self._get_session()
-            async with session.post(url, json=payload) as resp:
+            async with session.post(url, headers=cluster_auth_headers(url), json=payload) as resp:
                 if resp.status == 200:
                     logger.info(f"Injected {peer_to_inject} into {target_address}")
                     return True

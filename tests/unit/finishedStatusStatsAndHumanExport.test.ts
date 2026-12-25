@@ -1,0 +1,284 @@
+import type { Request, Response } from 'express';
+import { setupRoutes } from '../../src/server/routes/index';
+import { GameRecordRepository } from '../../src/server/services/GameRecordRepository';
+import { getDatabaseClient } from '../../src/server/database/connection';
+import type { WebSocketServer } from '../../src/server/websocket/server';
+
+jest.mock('../../src/server/database/connection', () => ({
+  getDatabaseClient: jest.fn(),
+}));
+jest.mock('../../src/server/utils/logger');
+
+type FakeRow = {
+  id: string;
+  boardType: 'square8' | 'hex8';
+  maxPlayers: number;
+  status: 'completed' | 'finished' | 'abandoned' | 'active' | 'waiting';
+  outcome: string | null;
+  winnerId: string | null;
+  isRated: boolean;
+  allowSpectators: boolean;
+  player1Id: string | null;
+  player2Id: string | null;
+  player3Id: string | null;
+  player4Id: string | null;
+  recordMetadata: Record<string, unknown> | null;
+  finalState: Record<string, unknown> | null;
+  gameState: Record<string, unknown> | null;
+  createdAt: Date;
+  startedAt: Date;
+  endedAt: Date | null;
+  moves: Array<{
+    moveNumber: number;
+    playerId: string | null;
+    moveType: string;
+    position: string;
+    moveData: Record<string, unknown>;
+    timestamp: Date;
+    player: { username: string } | null;
+  }>;
+  player1: { id: string; username: string; rating: number } | null;
+  player2: { id: string; username: string; rating: number } | null;
+  player3: { id: string; username: string; rating: number } | null;
+  player4: { id: string; username: string; rating: number } | null;
+};
+
+function matchesStatus(rowStatus: string, filter: unknown): boolean {
+  if (filter === undefined) return true;
+  if (typeof filter === 'string') return rowStatus === filter;
+  if (filter && typeof filter === 'object' && 'in' in filter) {
+    const allowed = (filter as { in: unknown }).in;
+    return Array.isArray(allowed) && allowed.includes(rowStatus);
+  }
+  return false;
+}
+
+function matchesWhere(row: FakeRow, where: Record<string, unknown> | undefined): boolean {
+  if (!where) return true;
+  if ('status' in where && !matchesStatus(row.status, where.status)) return false;
+  if ('allowSpectators' in where && row.allowSpectators !== where.allowSpectators) return false;
+  if ('winnerId' in where) {
+    const wf = where.winnerId;
+    if (wf === null && row.winnerId !== null) return false;
+    if (wf && typeof wf === 'object' && 'not' in wf && (wf as { not: unknown }).not === null) {
+      if (row.winnerId === null) return false;
+    }
+  }
+  if ('outcome' in where) {
+    const of = where.outcome;
+    if (typeof of === 'string' && row.outcome !== of) return false;
+    if (of && typeof of === 'object' && 'in' in of) {
+      const allowed = (of as { in: unknown }).in;
+      if (!Array.isArray(allowed) || !allowed.includes(row.outcome)) return false;
+    }
+    if (of && typeof of === 'object' && 'not' in of && (of as { not: unknown }).not === null) {
+      if (row.outcome === null) return false;
+    }
+  }
+  if (Array.isArray(where.AND)) {
+    for (const clause of where.AND) {
+      if (!matchesWhere(row, clause as Record<string, unknown>)) return false;
+    }
+  }
+  return true;
+}
+
+function makeHumanVsAiRow(
+  id: string,
+  status: FakeRow['status'],
+  boardType: FakeRow['boardType'],
+  winnerId: string | null,
+  outcome: string,
+  endedAt: Date
+): FakeRow {
+  return {
+    id,
+    boardType,
+    maxPlayers: 2,
+    status,
+    outcome,
+    winnerId,
+    isRated: false,
+    allowSpectators: true,
+    player1Id: 'human-1',
+    player2Id: null,
+    player3Id: null,
+    player4Id: null,
+    recordMetadata: {
+      recordVersion: '1.0.0',
+      createdAt: endedAt.toISOString(),
+      source: 'human_vs_ai',
+      tags: ['human_vs_ai'],
+    },
+    finalState: {
+      boardType,
+      players: [
+        { playerNumber: 1, eliminatedRings: 5, territorySpaces: 12 },
+        { playerNumber: 2, eliminatedRings: 2, territorySpaces: 4 },
+      ],
+      board: { stacks: new Map() },
+      winner: winnerId ? 1 : 2,
+      totalRingsEliminated: 7,
+    },
+    gameState: {
+      aiOpponents: {
+        count: 1,
+        difficulty: [5],
+        mode: 'service',
+        aiType: 'mcts',
+      },
+    },
+    createdAt: new Date(endedAt.getTime() - 60_000),
+    startedAt: new Date(endedAt.getTime() - 60_000),
+    endedAt,
+    moves: [],
+    player1: { id: 'human-1', username: 'RealHumanName', rating: 1500 },
+    player2: null,
+    player3: null,
+    player4: null,
+  };
+}
+
+describe('finished game status parity in public stats and human-vs-AI export', () => {
+  const mockedGetDatabaseClient = getDatabaseClient as jest.Mock;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('includes finished games alongside completed games in GET /api/stats gamesPlayed', async () => {
+    const rows: FakeRow[] = [
+      makeHumanVsAiRow(
+        'g-comp',
+        'completed',
+        'square8',
+        'human-1',
+        'ring_elimination',
+        new Date('2026-12-01T10:00:00Z')
+      ),
+      makeHumanVsAiRow(
+        'g-fin',
+        'finished',
+        'hex8',
+        null,
+        'territory_control',
+        new Date('2026-12-02T10:00:00Z')
+      ),
+      makeHumanVsAiRow(
+        'g-aband',
+        'abandoned',
+        'square8',
+        null,
+        'abandonment',
+        new Date('2026-12-03T10:00:00Z')
+      ),
+      makeHumanVsAiRow(
+        'g-active',
+        'active',
+        'square8',
+        null,
+        'ring_elimination',
+        new Date('2026-12-04T10:00:00Z')
+      ),
+    ];
+    const count = jest.fn(
+      async ({ where }: { where: Record<string, unknown> }) =>
+        rows.filter((r) => matchesWhere(r, where)).length
+    );
+    mockedGetDatabaseClient.mockReturnValue({ game: { count } });
+
+    const router = setupRoutes({
+      getPublicStats: jest.fn().mockReturnValue({ playersOnline: 3, activeGames: 1 }),
+    } as unknown as WebSocketServer);
+
+    const payload = await new Promise<{ gamesPlayed: number | null }>((resolve, reject) => {
+      router(
+        { method: 'GET', url: '/stats' } as Request,
+        { json: resolve } as unknown as Response,
+        (err?: unknown) => reject(err ?? new Error('Missing stats route'))
+      );
+    });
+
+    expect(count).toHaveBeenCalledWith({ where: { status: { in: ['completed', 'finished'] } } });
+    expect(payload.gamesPlayed).toBe(2);
+  });
+
+  it('counts, exports, and aggregates finished human-vs-AI games while still excluding abandoned ones', async () => {
+    const rows: FakeRow[] = [
+      makeHumanVsAiRow(
+        'g-comp',
+        'completed',
+        'square8',
+        'human-1',
+        'ring_elimination',
+        new Date('2026-12-01T10:00:00Z')
+      ),
+      makeHumanVsAiRow(
+        'g-fin',
+        'finished',
+        'hex8',
+        null,
+        'territory_control',
+        new Date('2026-12-02T10:00:00Z')
+      ),
+      makeHumanVsAiRow(
+        'g-aband',
+        'abandoned',
+        'square8',
+        null,
+        'abandonment',
+        new Date('2026-12-03T10:00:00Z')
+      ),
+    ];
+
+    const mockDb = {
+      game: {
+        count: jest.fn(
+          async ({ where }: { where: Record<string, unknown> }) =>
+            rows.filter((r) => matchesWhere(r, where)).length
+        ),
+        findMany: jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
+          rows.filter((r) => matchesWhere(r, where))
+        ),
+        groupBy: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
+          const counts = new Map<string, number>();
+          for (const row of rows.filter((r) => matchesWhere(r, where))) {
+            counts.set(row.boardType, (counts.get(row.boardType) ?? 0) + 1);
+          }
+          return Array.from(counts.entries()).map(([boardType, _count]) => ({
+            boardType,
+            _count,
+          }));
+        }),
+        findFirst: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
+          const matched = rows
+            .filter((r) => matchesWhere(r, where) && r.endedAt !== null)
+            .sort((a, b) => (b.endedAt?.getTime() ?? 0) - (a.endedAt?.getTime() ?? 0));
+          return matched[0] ? { endedAt: matched[0].endedAt } : null;
+        }),
+      },
+    };
+    mockedGetDatabaseClient.mockReturnValue(mockDb);
+
+    const repo = new GameRecordRepository();
+
+    await expect(repo.countHumanVsAiGames()).resolves.toBe(2);
+
+    const exported: Array<{ id: string; players: Array<{ username: string }> }> = [];
+    for await (const line of repo.exportHumanVsAiGamesAsJsonl()) {
+      exported.push(JSON.parse(line));
+    }
+    expect(exported.map((r) => r.id)).toEqual(['g-comp', 'g-fin']);
+    expect(exported.every((r) => r.players[0].username === 'Player 1')).toBe(true);
+
+    const stats = await repo.getHumanVsAiStats();
+    expect(stats).toEqual({
+      totalGames: 2,
+      humanWins: 1,
+      aiWins: 1,
+      draws: 0,
+      byBoardType: { square8: 1, hex8: 1 },
+      latestGameAt: new Date('2026-12-02T10:00:00Z'),
+    });
+  });
+});

@@ -168,6 +168,10 @@ Distributed CMA-ES evaluation uses the HTTP worker in `scripts/cluster_worker.py
 alongside `scripts/run_cmaes_optimization.py --distributed`. Self-play
 orchestration continues to use `scripts/p2p_orchestrator.py` and `/jobs/*`.
 
+The worker listens on loopback and its Tailscale addresses, and every request except
+`GET /health` needs the cluster token. Both sides need Tailscale and a readable
+token: see [P2P_ORCHESTRATOR_AUTH.md](../infrastructure/P2P_ORCHESTRATOR_AUTH.md).
+
 ## Troubleshooting
 
 ### SSH Connection Refused
@@ -191,7 +195,7 @@ ssh <host> "ls -la ~/ringrift/ai-service/logs/selfplay_matrix/"
 
 ### Python Version Too Old
 
-The codebase requires Python 3.10+. If the system Python is older:
+The codebase requires Python 3.11 or newer. If the system Python is older:
 
 ```bash
 # Install via Homebrew

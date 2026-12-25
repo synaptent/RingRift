@@ -150,7 +150,7 @@ class PolicyDataset(Dataset):
             idx_arr = np.array(idx).flatten().astype(np.int64) if hasattr(idx, '__len__') else np.array([idx], dtype=np.int64)
             val_arr = np.array(val).flatten().astype(np.float32) if hasattr(val, '__len__') else np.array([val], dtype=np.float32)
             if len(idx_arr) > 0 and idx_arr[0] >= 0:
-                target[idx_arr] = val_arr
+                np.add.at(target, idx_arr, val_arr)  # moves can share a slot
                 if target.sum() > 0:
                     target = target / target.sum()  # Normalize
             self.policy_targets.append(torch.from_numpy(target))

@@ -41,6 +41,15 @@ def test_gpu_placement_phase_advances_to_movement_when_no_placements() -> None:
     # Collapse every cell so no placement targets exist.
     state.is_collapsed[g, :, :] = True
 
+    # Keep one full-height stack of another player on the board, so this is not
+    # a bare-board global stalemate (RR-CANON-R173), which would end the game.
+    from app.ai.gpu_game_types import MAX_STACK_HEIGHT
+
+    state.is_collapsed[g, 0, 0] = False
+    state.stack_owner[g, 0, 0] = 2
+    state.stack_height[g, 0, 0] = MAX_STACK_HEIGHT
+    state.cap_height[g, 0, 0] = MAX_STACK_HEIGHT
+
     # Give the current player rings; they still must advance to movement.
     state.rings_in_hand[g, p1] = 3
 

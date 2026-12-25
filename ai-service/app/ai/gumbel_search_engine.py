@@ -212,6 +212,17 @@ class GumbelSearchEngine:
         self._single_game_ai = None
         self._multi_game_runner = None
 
+    def _sync_single_game_ai_context(self, ai: Any, game_state: GameState) -> None:
+        """Sync seat and board_type on real GumbelMCTSAI backends without disturbing mocks."""
+        from app.models import BoardType
+
+        current_player = getattr(game_state, "current_player", None)
+        if isinstance(current_player, int) and isinstance(getattr(ai, "player_number", None), int):
+            ai.player_number = current_player
+        board_type = getattr(game_state, "board_type", None)
+        if isinstance(board_type, BoardType) and isinstance(getattr(ai, "board_type", None), BoardType):
+            ai.board_type = board_type
+
     def search(
         self,
         game_state: "GameState",
@@ -227,6 +238,7 @@ class GumbelSearchEngine:
             Best move found.
         """
         ai = self._get_single_game_ai()
+        self._sync_single_game_ai_context(ai, game_state)
 
         # Apply temperature based on move number
         temp = self.config.temperature
@@ -250,6 +262,7 @@ class GumbelSearchEngine:
             SearchResult with move, visits, value, and policy.
         """
         ai = self._get_single_game_ai()
+        self._sync_single_game_ai_context(ai, game_state)
 
         temp = self.config.temperature
         if move_number >= self.config.temperature_threshold:
@@ -330,14 +343,35 @@ class GumbelSearchEngine:
         if self._single_game_ai is None:
             try:
                 from app.ai.gumbel_mcts_ai import GumbelMCTSAI
+                from app.models import AIConfig, BoardType
 
-                self._single_game_ai = GumbelMCTSAI(
-                    neural_net=self.neural_net,
-                    simulation_budget=self.config.simulation_budget,
-                    num_sampled_actions=self.config.num_sampled_actions,
-                    c_puct=self.config.c_puct,
-                    dirichlet_alpha=self.config.dirichlet_alpha,
+                board_type = self.board_type
+                if isinstance(board_type, str):
+                    board_type = BoardType(board_type)
+                elif board_type is None:
+                    board_type = BoardType.SQUARE8
+
+                budget = max(1, int(self.config.simulation_budget))
+                sampled = max(1, int(self.config.num_sampled_actions))
+                ai_config = AIConfig(
+                    difficulty=9,
+                    gumbel_simulation_budget=max(10, budget),
+                    gumbel_num_sampled_actions=max(2, sampled),
+                    self_play=self.config.use_root_noise,
+                    root_dirichlet_alpha=self.config.dirichlet_alpha,
+                    root_noise_fraction=self.config.dirichlet_epsilon,
+                    use_neural_net=self.neural_net is not None,
                 )
+                ai = GumbelMCTSAI(
+                    player_number=1,
+                    config=ai_config,
+                    board_type=board_type,
+                    neural_net=self.neural_net,
+                )
+                ai.simulation_budget = budget
+                ai.num_sampled_actions = sampled
+                ai.c_puct = self.config.c_puct
+                self._single_game_ai = ai
             except ImportError as e:
                 logger.error(f"Failed to load GumbelMCTSAI: {e}")
                 raise
@@ -416,7 +450,7 @@ class GumbelSearchEngine:
         return cls(
             neural_net=neural_net,
             mode=SearchMode.SINGLE_GAME,
-            config=SearchConfig.for_quality(),
+            config=SearchConfig.for_evaluation(),
         )
 
     @classmethod

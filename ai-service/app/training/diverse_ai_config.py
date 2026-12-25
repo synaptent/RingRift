@@ -28,11 +28,11 @@ All 23 AI Types (Dec 2025):
 - GNN: Graph Neural Network (message passing for hex geometry)
 - HYBRID: CNN-GNN hybrid (CNN patterns + GNN connectivity)
 
-GPU-Optimized Distribution:
-- Prioritizes GUMBEL_MCTS (20%) and POLICY_ONLY (15%) for GPU utilization
-- Includes diverse weak/strong matchups for robust training
-- Includes all experimental AIs for maximum diversity
-- Supports all board types
+Mix for the modes ``diverse`` and ``diverse-cpu`` of run_self_play_soak.py:
+- Both use the same eight players and shares. Only Minimax differs: it runs as
+  GPU_MINIMAX in ``diverse`` and as MINIMAX in ``diverse-cpu``.
+- It names only players that app.main can build. Many of the names above are
+  refused there, and one refused name stops the whole run.
 
 Usage:
     from app.training.diverse_ai_config import (
@@ -45,8 +45,9 @@ Usage:
 
 from __future__ import annotations
 
+import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 # All 23 AI types (Dec 2025)
 ALL_AI_TYPES = [
@@ -145,70 +146,24 @@ WEAK_AI_TYPES = [
     "brs",
 ]
 
-# GPU-optimized weight distribution
-# Prioritizes NN-guided types for high-quality training data
-# Total must sum to 1.0
-GPU_OPTIMIZED_WEIGHTS: dict[str, float] = {
-    # Core high-quality search (44%)
-    "gumbel_mcts": 0.18,    # 18% - Top priority, best quality search
-    "policy_only": 0.12,    # 12% - Fast GPU policy (volume)
-    "improved_mcts": 0.07,  # 7% - Advanced MCTS with PUCT
-    "gmo_gumbel": 0.04,     # 4% - GMO + Gumbel hybrid
-    "gmo_mcts": 0.03,       # 3% - GMO-guided MCTS
-    # GNN-based (competitive with CNN - 12%)
-    "gnn": 0.06,            # 6% - Graph Neural Network (competitive)
-    "hybrid": 0.06,         # 6% - CNN-GNN hybrid (competitive)
-    # Standard search (16%)
-    "gpu_minimax": 0.04,    # 4% - GPU batched search
-    "mcts": 0.04,           # 4% - MCTS exploration
-    "descent": 0.04,        # 4% - Gradient search (NN-guided)
-    "hybrid_nn": 0.04,      # 4% - Fast hybrid NN
-    # Experimental (10%)
-    "gmo": 0.03,            # 3% - Gradient Move Optimization
-    "gmo_v2": 0.02,         # 2% - Enhanced GMO
-    "ebmo": 0.02,           # 2% - Energy-based
-    "ig_gmo": 0.01,         # 1% - Information-gain GMO
-    "cage": 0.02,           # 2% - Constraint-aware
-    # Baselines (18%)
-    "minimax": 0.04,        # 4% - Paranoid search
-    "maxn": 0.04,           # 4% - Max-N search
-    "brs": 0.03,            # 3% - Fast best-reply
-    "heuristic": 0.04,      # 4% - Baseline
-    "neural_demo": 0.02,    # 2% - Experimental
-    "random": 0.01,         # 1% - Weak diversity (minimal)
+# The mix for mixed-player self-play: every seat is drawn with these shares.
+# Minimax has the remaining 12%, see below. Every name must be playable
+# (tests/test_mixed_player_modes.py).
+_SHARED_WEIGHTS: dict[str, float] = {
+    "gumbel_mcts": 0.25,
+    "descent": 0.15,
+    "mcts": 0.12,
+    "maxn": 0.11,
+    "brs": 0.10,
+    "heuristic": 0.10,
+    "random": 0.05,
 }
 
-# CPU-optimized weight distribution (for CPU-only nodes)
-# Total must sum to 1.0
-CPU_OPTIMIZED_WEIGHTS: dict[str, float] = {
-    # CPU-efficient search (60%)
-    "minimax": 0.15,
-    "maxn": 0.15,
-    "mcts": 0.12,
-    "descent": 0.10,
-    "brs": 0.08,
-    # Experimental CPU-friendly (18%)
-    "ebmo": 0.05,
-    "ig_gmo": 0.05,
-    "cage": 0.04,
-    "gmo": 0.04,            # Can run on CPU (slower)
-    # Baselines (15%)
-    "heuristic": 0.08,
-    "random": 0.05,
-    "neural_demo": 0.02,
-    # GPU types (run on CPU with reduced weight - 7%)
-    "gumbel_mcts": 0.03,
-    "policy_only": 0.02,
-    "gnn": 0.02,            # GNN can run on CPU
-    # Skip GPU-only types
-    "gpu_minimax": 0.00,
-    "gmo_v2": 0.00,
-    "gmo_mcts": 0.00,
-    "gmo_gumbel": 0.00,
-    "improved_mcts": 0.00,
-    "hybrid_nn": 0.00,
-    "hybrid": 0.00,
-}
+# Minimax on the graphics card (mode ``diverse``). Total must sum to 1.0
+GPU_OPTIMIZED_WEIGHTS: dict[str, float] = {**_SHARED_WEIGHTS, "gpu_minimax": 0.12, "minimax": 0.0}
+
+# Minimax on the processor (mode ``diverse-cpu``). Total must sum to 1.0
+CPU_OPTIMIZED_WEIGHTS: dict[str, float] = {**_SHARED_WEIGHTS, "minimax": 0.12, "gpu_minimax": 0.0}
 
 # Balanced distribution for tournaments
 # Includes ALL AI types for maximum diversity in matchups
@@ -313,45 +268,76 @@ class DiverseAIConfig:
     board_type: str = "square8"
     num_players: int = 2
     use_gpu: bool = True
-    weights: dict[str, float] = field(default_factory=lambda: GPU_OPTIMIZED_WEIGHTS.copy())
+    weights: dict[str, float] | None = None
     include_asymmetric: bool = True  # Include strong vs weak matchups
     include_selfplay: bool = True    # Include same-AI matchups
 
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.num_players, bool)
+            or not isinstance(self.num_players, int)
+            or self.num_players not in (2, 3, 4)
+        ):
+            raise ValueError(
+                f"num_players must be 2, 3, or 4, got {self.num_players!r}"
+            )
+        if self.weights is None:
+            default = GPU_OPTIMIZED_WEIGHTS if self.use_gpu else CPU_OPTIMIZED_WEIGHTS
+            self.weights = default.copy()
+        else:
+            self.weights = dict(self.weights)
+
     def get_weights(self) -> dict[str, float]:
-        """Get appropriate weights based on GPU availability."""
+        """Get configured weights (falling back to GPU/CPU defaults if unset)."""
+        if self.weights is not None:
+            return dict(self.weights)
         if self.use_gpu:
-            return GPU_OPTIMIZED_WEIGHTS
-        return CPU_OPTIMIZED_WEIGHTS
+            return GPU_OPTIMIZED_WEIGHTS.copy()
+        return CPU_OPTIMIZED_WEIGHTS.copy()
 
 
 def get_weighted_ai_type(
     weights: dict[str, float] | None = None,
     exclude: list[str] | None = None,
+    rng: random.Random | None = None,
 ) -> str:
     """Select a random AI type based on weights.
 
     Args:
         weights: Weight distribution (default: GPU_OPTIMIZED_WEIGHTS)
         exclude: AI types to exclude from selection
+        rng: Source of the draw; pass a seeded one for a repeatable draw
 
     Returns:
         Selected AI type string
     """
+    source = random if rng is None else rng
     if weights is None:
         weights = GPU_OPTIMIZED_WEIGHTS
 
-    if exclude:
-        weights = {k: v for k, v in weights.items() if k not in exclude}
+    exclude_set = set(exclude) if exclude else set()
+    filtered = {
+        k: float(v)
+        for k, v in weights.items()
+        if k not in exclude_set
+        and not isinstance(v, bool)
+        and isinstance(v, (int, float))
+        and math.isfinite(v)
+        and v > 0.0
+    }
 
-    # Normalize weights
-    total = sum(weights.values())
-    if total == 0:
-        return random.choice(ALL_AI_TYPES)
+    # Normalize weights (respecting exclude on zero-total fallback)
+    total = sum(filtered.values())
+    if total <= 0.0 or not math.isfinite(total):
+        fallback_pool = [t for t in ALL_AI_TYPES if t not in exclude_set]
+        if not fallback_pool:
+            fallback_pool = list(ALL_AI_TYPES)
+        return source.choice(fallback_pool)
 
-    normalized = {k: v / total for k, v in weights.items()}
+    normalized = {k: v / total for k, v in filtered.items()}
 
     # Weighted random selection
-    r = random.random()
+    r = source.random()
     cumulative = 0.0
     for ai_type, weight in normalized.items():
         cumulative += weight
@@ -365,6 +351,7 @@ def get_diverse_matchups(
     num_players: int = 2,
     num_matchups: int = 20,
     config: DiverseAIConfig | None = None,
+    rng: random.Random | None = None,
 ) -> list[MatchupConfig]:
     """Generate diverse AI matchup configurations.
 
@@ -372,10 +359,22 @@ def get_diverse_matchups(
         num_players: Number of players (2-4)
         num_matchups: Number of unique matchups to generate
         config: Optional DiverseAIConfig for customization
+        rng: Source of all draws; pass a seeded one for repeatable matchups
 
     Returns:
         List of MatchupConfig objects
     """
+    if (
+        isinstance(num_players, bool)
+        or not isinstance(num_players, int)
+        or num_players not in (2, 3, 4)
+    ):
+        raise ValueError(f"num_players must be 2, 3, or 4, got {num_players!r}")
+    if isinstance(num_matchups, bool) or not isinstance(num_matchups, int) or num_matchups < 0:
+        raise ValueError(f"num_matchups must be a non-negative integer, got {num_matchups!r}")
+    if num_matchups == 0:
+        return []
+
     if config is None:
         config = DiverseAIConfig(num_players=num_players)
 
@@ -386,8 +385,8 @@ def get_diverse_matchups(
     # Strong vs Strong matchups (high quality games)
     strong_matchups = int(num_matchups * 0.4)
     for _ in range(strong_matchups):
-        p1 = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES)
-        p2 = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES)
+        p1 = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES, rng=rng)
+        p2 = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES, rng=rng)
 
         key = tuple(sorted([p1, p2]))
         if key not in seen or len(seen) < num_matchups // 2:
@@ -401,7 +400,7 @@ def get_diverse_matchups(
                     description=f"{p1} vs {p2} (strong)",
                 ))
             elif num_players == 3:
-                p3 = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES)
+                p3 = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES, rng=rng)
                 matchups.append(MatchupConfig(
                     player1_type=p1,
                     player2_type=p2,
@@ -410,8 +409,8 @@ def get_diverse_matchups(
                     description=f"{p1} vs {p2} vs {p3} (strong)",
                 ))
             else:  # 4 players
-                p3 = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES)
-                p4 = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES)
+                p3 = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES, rng=rng)
+                p4 = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES, rng=rng)
                 matchups.append(MatchupConfig(
                     player1_type=p1,
                     player2_type=p2,
@@ -425,8 +424,8 @@ def get_diverse_matchups(
     if config.include_asymmetric:
         asymmetric_matchups = int(num_matchups * 0.3)
         for _ in range(asymmetric_matchups):
-            strong = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES)
-            weak = random.choice(WEAK_AI_TYPES)
+            strong = get_weighted_ai_type(weights, exclude=WEAK_AI_TYPES, rng=rng)
+            weak = (random if rng is None else rng).choice(WEAK_AI_TYPES)
 
             if num_players == 2:
                 matchups.append(MatchupConfig(
@@ -437,12 +436,12 @@ def get_diverse_matchups(
                 ))
             elif num_players >= 3:
                 # Mix of strong and weak
-                p3 = get_weighted_ai_type(weights)
+                p3 = get_weighted_ai_type(weights, rng=rng)
                 matchups.append(MatchupConfig(
                     player1_type=strong,
                     player2_type=weak,
                     player3_type=p3,
-                    player4_type=get_weighted_ai_type(weights) if num_players == 4 else None,
+                    player4_type=get_weighted_ai_type(weights, rng=rng) if num_players == 4 else None,
                     weight=weights.get(strong, 0.1) * 1.2,
                     description=f"Asymmetric {num_players}p",
                 ))
@@ -451,7 +450,7 @@ def get_diverse_matchups(
     if config.include_selfplay:
         selfplay_matchups = int(num_matchups * 0.2)
         for _ in range(selfplay_matchups):
-            ai_type = get_weighted_ai_type(weights)
+            ai_type = get_weighted_ai_type(weights, rng=rng)
             if num_players == 2:
                 matchups.append(MatchupConfig(
                     player1_type=ai_type,
@@ -472,7 +471,7 @@ def get_diverse_matchups(
     # Random diverse matchups
     remaining = num_matchups - len(matchups)
     for _ in range(remaining):
-        types = [get_weighted_ai_type(weights) for _ in range(num_players)]
+        types = [get_weighted_ai_type(weights, rng=rng) for _ in range(num_players)]
         matchups.append(MatchupConfig(
             player1_type=types[0],
             player2_type=types[1],
@@ -528,23 +527,33 @@ def get_training_ai_distribution(
     Returns:
         Dict mapping AI type to number of games
     """
+    if isinstance(games_total, bool) or not isinstance(games_total, int) or games_total < 0:
+        raise ValueError(f"games_total must be a non-negative integer, got {games_total!r}")
+
     weights = GPU_OPTIMIZED_WEIGHTS if use_gpu else CPU_OPTIMIZED_WEIGHTS
+    positive = sorted(((k, v) for k, v in weights.items() if v > 0), key=lambda x: -x[1])
+    total_weight = sum(v for _, v in positive)
 
-    distribution = {}
-    remaining = games_total
+    distribution: dict[str, int] = {ai_type: 0 for ai_type, _ in positive}
+    if games_total == 0 or total_weight <= 0:
+        return distribution
 
-    for ai_type, weight in sorted(weights.items(), key=lambda x: -x[1]):
-        if weight > 0:
-            count = int(games_total * weight)
-            distribution[ai_type] = count
-            remaining -= count
+    remainders: list[tuple[float, float, str]] = []
+    allocated = 0
+    for ai_type, weight in positive:
+        exact = games_total * (weight / total_weight)
+        count = int(exact)
+        distribution[ai_type] = count
+        allocated += count
+        remainders.append((exact - count, weight, ai_type))
 
-    # Distribute remaining games to top types
+    # Largest-remainder allocation guarantees sum(distribution.values()) == games_total
+    remaining = games_total - allocated
     if remaining > 0:
-        top_types = sorted(weights.items(), key=lambda x: -x[1])[:3]
-        for i, (ai_type, _) in enumerate(top_types):
-            if i < remaining:
-                distribution[ai_type] = distribution.get(ai_type, 0) + 1
+        remainders.sort(key=lambda item: (-item[0], -item[1]))
+        for i in range(remaining):
+            ai_type = remainders[i % len(remainders)][2]
+            distribution[ai_type] += 1
 
     return distribution
 

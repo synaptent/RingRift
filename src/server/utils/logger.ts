@@ -94,6 +94,22 @@ const isSensitiveKey = (key: string): boolean => {
   return SENSITIVE_KEY_PATTERNS.some((pattern) => pattern.test(lowerKey));
 };
 
+const isEmailKey = (key: string): boolean => key.toLowerCase().endsWith('email');
+
+// One "?name=value", "&name=value" or "#name=value" part of an address in a text.
+const URL_PARAMETER_PATTERN = /([?&#])([^=&#?\s"'<>]{1,64})=([^&#\s"'<>)]+)/g;
+
+/**
+ * Mask what a log text can quote from an address: the code of an invitation link
+ * and the values of query parameters with a sensitive name. The rest stays readable.
+ */
+const maskLogText = (text: string): string =>
+  redactInvitePath(text).replace(
+    URL_PARAMETER_PATTERN,
+    (parameter: string, separator: string, name: string) =>
+      isSensitiveKey(name) || isEmailKey(name) ? `${separator}${name}=[REDACTED]` : parameter
+  );
+
 /**
  * Redact email addresses to show only first 3 characters of local part.
  * Example: "john.doe@example.com" -> "joh***@example.com"
@@ -123,6 +139,45 @@ const redactSensitiveString = (value: string): string => {
   return `${value.slice(0, 4)}...[REDACTED]`;
 };
 
+const redactSecret = (value: unknown): unknown =>
+  typeof value === 'string' ? redactSensitiveString(value) : '[REDACTED]';
+
+const redactEmailValue = (value: unknown): unknown =>
+  typeof value === 'string' ? redactEmail(value) : value;
+
+/**
+ * Mask what stands under a sensitive name. Every plain value in a list, or in a
+ * list within it, is redacted like a single one. Objects are masked by their own names.
+ */
+const maskNamedValue = (
+  value: unknown,
+  redact: (value: unknown) => unknown,
+  maxDepth: number,
+  seen: WeakSet<object>
+): unknown => {
+  if (value === null || value === undefined) {
+    return value;
+  }
+  if (typeof value !== 'object') {
+    return redact(value);
+  }
+  if (!Array.isArray(value)) {
+    return maskSensitiveData(value, maxDepth, seen);
+  }
+  if (maxDepth <= 0) {
+    return '[MAX_DEPTH_EXCEEDED]';
+  }
+  if (seen.has(value)) {
+    return '[Circular]';
+  }
+  seen.add(value);
+  try {
+    return value.map((item: unknown) => maskNamedValue(item, redact, maxDepth - 1, seen));
+  } finally {
+    seen.delete(value);
+  }
+};
+
 /**
  * Recursively mask sensitive values in an object.
  * Returns a new object with sensitive values redacted.
@@ -130,7 +185,11 @@ const redactSensitiveString = (value: string): string => {
  * @param obj - The object to mask
  * @param maxDepth - Maximum recursion depth to prevent infinite loops (default: 5)
  */
-export const maskSensitiveData = (obj: unknown, maxDepth: number = 5): unknown => {
+export const maskSensitiveData = (
+  obj: unknown,
+  maxDepth: number = 5,
+  seen: WeakSet<object> = new WeakSet()
+): unknown => {
   if (maxDepth <= 0) {
     return '[MAX_DEPTH_EXCEEDED]';
   }
@@ -140,38 +199,49 @@ export const maskSensitiveData = (obj: unknown, maxDepth: number = 5): unknown =
   }
 
   if (typeof obj === 'string') {
-    return redactInvitePath(obj);
+    return maskLogText(obj);
   }
 
-  if (Array.isArray(obj)) {
-    return obj.map((item) => maskSensitiveData(item, maxDepth - 1));
+  if (obj instanceof Date) {
+    return Number.isNaN(obj.getTime()) ? 'Invalid Date' : obj.toISOString();
+  }
+
+  if (obj instanceof Error) {
+    return {
+      name: obj.name,
+      message: maskLogText(obj.message),
+      ...(obj.stack ? { stack: maskLogText(obj.stack) } : {}),
+    };
   }
 
   if (typeof obj !== 'object') {
     return obj;
   }
 
-  const result: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(obj)) {
-    if (isSensitiveKey(key)) {
-      // Preserve null/undefined for sensitive keys
-      if (value === null || value === undefined) {
-        result[key] = value;
-      } else if (typeof value === 'string') {
-        result[key] = redactSensitiveString(value);
-      } else if (typeof value === 'object') {
-        // For objects/arrays with sensitive keys, recurse to mask nested content
-        result[key] = maskSensitiveData(value, maxDepth - 1);
-      } else {
-        result[key] = '[REDACTED]';
-      }
-    } else if (key.toLowerCase() === 'email' && typeof value === 'string') {
-      result[key] = redactEmail(value);
-    } else {
-      result[key] = maskSensitiveData(value, maxDepth - 1);
-    }
+  if (seen.has(obj)) {
+    return '[Circular]';
   }
-  return result;
+  seen.add(obj);
+
+  try {
+    if (Array.isArray(obj)) {
+      return obj.map((item) => maskSensitiveData(item, maxDepth - 1, seen));
+    }
+
+    const result: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(obj)) {
+      if (isSensitiveKey(key)) {
+        result[key] = maskNamedValue(value, redactSecret, maxDepth - 1, seen);
+      } else if (isEmailKey(key)) {
+        result[key] = maskNamedValue(value, redactEmailValue, maxDepth - 1, seen);
+      } else {
+        result[key] = maskSensitiveData(value, maxDepth - 1, seen);
+      }
+    }
+    return result;
+  } finally {
+    seen.delete(obj);
+  }
 };
 
 /**
@@ -179,12 +249,19 @@ export const maskSensitiveData = (obj: unknown, maxDepth: number = 5): unknown =
  * Returns a new headers object with sensitive headers redacted.
  */
 export const maskHeaders = (
-  headers: Record<string, string | string[] | undefined>
+  headers: Record<string, string | string[] | undefined> | null | undefined
 ): Record<string, string | string[] | undefined> => {
+  if (!headers || typeof headers !== 'object') {
+    return {};
+  }
   const result: Record<string, string | string[] | undefined> = {};
   for (const [key, value] of Object.entries(headers)) {
     if (SENSITIVE_HEADERS.has(key.toLowerCase())) {
       result[key] = '[REDACTED]';
+    } else if (typeof value === 'string') {
+      result[key] = maskLogText(value);
+    } else if (Array.isArray(value)) {
+      result[key] = value.map((v) => (typeof v === 'string' ? maskLogText(v) : v));
     } else {
       result[key] = value;
     }
@@ -262,7 +339,7 @@ const structuredFormat = winston.format((info) => {
     // original level symbol for colorization. Never copy raw MESSAGE or
     // SPLAT fields back over the redacted payload.
     [Symbol.for('level')]: info[Symbol.for('level')] ?? level,
-    message: typeof message === 'string' ? redactInvitePath(message) : message,
+    message: typeof message === 'string' ? maskLogText(message) : message,
     timestamp,
     ...(masked as Record<string, unknown>),
   };
@@ -294,7 +371,14 @@ const consoleFormat = winston.format.combine(
   winston.format.colorize(),
   winston.format.printf(({ timestamp, level, message, requestId, ...meta }) => {
     const reqIdStr = requestId ? ` [${requestId}]` : '';
-    const metaStr = Object.keys(meta).length > 0 ? ` ${JSON.stringify(meta)}` : '';
+    let metaStr = '';
+    if (Object.keys(meta).length > 0) {
+      try {
+        metaStr = ` ${JSON.stringify(meta, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))}`;
+      } catch {
+        metaStr = ' [UNSERIALIZABLE_META]';
+      }
+    }
     return `${timestamp} ${level}${reqIdStr}: ${message}${metaStr}`;
   })
 );

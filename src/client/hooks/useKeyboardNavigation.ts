@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import type { Position, BoardType } from '../../shared/types/game';
 import { positionToString, positionsEqual } from '../../shared/types/game';
 
@@ -158,8 +158,8 @@ export function useKeyboardNavigation(options: KeyboardNavigationOptions): Keybo
   const [focusedPosition, setFocusedPosition] = useState<Position | null>(null);
   const cellRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
-  // Get all valid positions for this board
-  const allPositions = getAllPositions(boardType, size);
+  // Memoize valid board positions so moveFocus/handleKeyDown remain referentially stable
+  const allPositions = useMemo(() => getAllPositions(boardType, size), [boardType, size]);
 
   const registerCellRef = useCallback((key: string, ref: HTMLButtonElement | null) => {
     if (ref) {
@@ -332,49 +332,75 @@ export interface GlobalGameShortcuts {
  * ```
  */
 export function useGlobalGameShortcuts(shortcuts: GlobalGameShortcuts) {
+  const shortcutsRef = useRef(shortcuts);
+  shortcutsRef.current = shortcuts;
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) {
+      if (e.defaultPrevented || e.isComposing) {
         return;
       }
-      // Don't trigger shortcuts when typing in an input
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+      // Don't trigger shortcuts when typing in an input, textarea, select, or editable element
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          (typeof target.closest === 'function' &&
+            Boolean(target.closest('[contenteditable]:not([contenteditable="false"])'))))
+      ) {
         return;
       }
 
+      if (typeof e.key !== 'string') {
+        return;
+      }
+
+      const current = shortcutsRef.current;
       const isModifier = e.ctrlKey || e.metaKey;
+      const hasAnyModifier = isModifier || e.altKey;
 
       switch (e.key.toLowerCase()) {
         case '?':
-          e.preventDefault();
-          shortcuts.onShowHelp?.();
+          if (!hasAnyModifier && current.onShowHelp) {
+            e.preventDefault();
+            if (!e.repeat) {
+              current.onShowHelp();
+            }
+          }
           break;
         case 'r':
-          if (!isModifier) {
+          if (!hasAnyModifier && current.onResign) {
             e.preventDefault();
-            shortcuts.onResign?.();
+            if (!e.repeat) {
+              current.onResign();
+            }
           }
           break;
         case 'm':
-          if (!isModifier) {
+          if (!hasAnyModifier && current.onToggleMute) {
             e.preventDefault();
-            shortcuts.onToggleMute?.();
+            if (!e.repeat) {
+              current.onToggleMute();
+            }
           }
           break;
         case 'f':
-          if (!isModifier) {
+          if (!hasAnyModifier && current.onToggleFullscreen) {
             e.preventDefault();
-            shortcuts.onToggleFullscreen?.();
+            if (!e.repeat) {
+              current.onToggleFullscreen();
+            }
           }
           break;
         case 'z':
-          if (isModifier) {
-            e.preventDefault();
-            if (e.shiftKey) {
-              shortcuts.onRedo?.();
-            } else {
-              shortcuts.onUndo?.();
+          if (isModifier && !e.altKey) {
+            const handler = e.shiftKey ? current.onRedo : current.onUndo;
+            if (handler) {
+              e.preventDefault();
+              handler();
             }
           }
           break;
@@ -385,7 +411,7 @@ export function useGlobalGameShortcuts(shortcuts: GlobalGameShortcuts) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [shortcuts]);
+  }, []);
 }
 
 /**
@@ -393,10 +419,10 @@ export function useGlobalGameShortcuts(shortcuts: GlobalGameShortcuts) {
  * Maps player number to Tailwind classes for focus rings.
  */
 export const PLAYER_FOCUS_RING_CLASSES: Record<number, string> = {
-  1: 'ring-emerald-400',
-  2: 'ring-sky-400',
-  3: 'ring-amber-400',
-  4: 'ring-fuchsia-400',
+  1: 'ring-p1-shine',
+  2: 'ring-p2-shine',
+  3: 'ring-p3-shine',
+  4: 'ring-p4-shine',
 };
 
 /**

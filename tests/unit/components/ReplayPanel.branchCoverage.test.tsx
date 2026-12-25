@@ -129,6 +129,13 @@ jest.mock('../../../src/client/components/ReplayPanel/MoveInfo', () => {
   };
 });
 
+// Hook under test has no timers: flush queued promise callbacks instead of sleeping on the real clock.
+const flushMicrotasks = async (): Promise<void> => {
+  for (let i = 0; i < 20; i++) {
+    await Promise.resolve();
+  }
+};
+
 describe('ReplayPanel', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -509,7 +516,7 @@ describe('ReplayPanel', () => {
 
       // Should expand and attempt to load
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 10));
+        await flushMicrotasks();
       });
 
       expect(mockLoadGame).toHaveBeenCalledWith('requested-game-123');
@@ -522,7 +529,7 @@ describe('ReplayPanel', () => {
       render(<ReplayPanel defaultCollapsed={true} requestedGameId="missing-game" />);
 
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 10));
+        await flushMicrotasks();
       });
 
       // Error should be logged
@@ -536,7 +543,7 @@ describe('ReplayPanel', () => {
       render(<ReplayPanel defaultCollapsed={true} requestedGameId="requested-game" />);
 
       await act(async () => {
-        await new Promise((r) => setTimeout(r, 10));
+        await flushMicrotasks();
       });
 
       expect(mockLoadGame).not.toHaveBeenCalled();

@@ -53,6 +53,11 @@ export function formatPosition(pos: Position, options: MoveNotationOptions = {})
   const boardType = options.boardType ?? 'square8';
   const config = BOARD_CONFIGS[boardType];
 
+  if (!config) {
+    const z = pos.z !== undefined ? pos.z : -pos.x - pos.y || 0;
+    return `(${pos.x},${pos.y},${z})`;
+  }
+
   const isSquareBoard = config.type === 'square';
 
   // Use algebraic-style coordinates only for square boards with
@@ -79,7 +84,8 @@ export function formatPosition(pos: Position, options: MoveNotationOptions = {})
     // Map hex coordinates (q, r, s) to algebraic-like (File+Rank).
     // We treat 'q' (vertical) as Rank and 'r' (oblique) as File.
     // boardSize is the bounding box (2*radius + 1). Radius = (size - 1) / 2.
-    const radius = (config.size - 1) / 2;
+    const boardSize = options.boardSizeOverride ?? config.size;
+    const radius = (boardSize - 1) / 2;
 
     // Rank: Map q from [-radius, radius] to [2*radius + 1, 1]
     // Top row (q = -radius) -> Rank 2*radius + 1
@@ -94,7 +100,7 @@ export function formatPosition(pos: Position, options: MoveNotationOptions = {})
     return `${file}${rankNum}`;
   }
 
-  const z = pos.z !== undefined ? pos.z : -pos.x - pos.y;
+  const z = pos.z !== undefined ? pos.z : -pos.x - pos.y || 0;
   return `(${pos.x},${pos.y},${z})`;
 }
 

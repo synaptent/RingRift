@@ -59,10 +59,11 @@ Typical usage:
 """
 from __future__ import annotations
 
-
 import hashlib
 import json
 import logging
+import math
+import os
 import shutil
 import sqlite3
 import threading
@@ -70,7 +71,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 # Centralized database utilities (December 2025)
 try:
@@ -129,7 +130,7 @@ class ModelMetrics:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> 'ModelMetrics':
+    def from_dict(cls, d: dict[str, Any]) -> ModelMetrics:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
@@ -153,12 +154,14 @@ class TrainingConfig:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> 'TrainingConfig':
+    def from_dict(cls, d: dict[str, Any]) -> TrainingConfig:
         known_fields = set(cls.__dataclass_fields__.keys())
         known = {k: v for k, v in d.items() if k in known_fields and k != 'extra_config'}
         extra = {k: v for k, v in d.items() if k not in known_fields}
-        known['extra_config'] = d.get('extra_config', {})
-        known['extra_config'].update(extra)
+        raw_extra = d.get('extra_config')
+        merged_extra = dict(raw_extra) if isinstance(raw_extra, dict) else {}
+        merged_extra.update(extra)
+        known['extra_config'] = merged_extra
         return cls(**known)
 
 
@@ -206,6 +209,13 @@ class RegistryDatabase:
                 self._local.conn = sqlite3.connect(str(self.db_path), timeout=30)
                 self._local.conn.row_factory = sqlite3.Row
         return self._local.conn
+
+    def close(self) -> None:
+        """Close the current thread's SQLite connection if open."""
+        conn = getattr(self._local, 'conn', None)
+        if conn is not None:
+            conn.close()
+            delattr(self._local, 'conn')
 
     def _init_db(self):
         """Initialize database schema."""
@@ -354,7 +364,8 @@ class RegistryDatabase:
         self.conn.commit()
 
     def update_stage(self, model_id: str, version: int, new_stage: ModelStage,
-                     reason: str = "", transitioned_by: str = "system") -> None:
+                     reason: str = "", transitioned_by: str = "system",
+                     commit: bool = True) -> None:
         """Update the stage of a model version."""
         now = datetime.now().isoformat()
 
@@ -382,7 +393,8 @@ class RegistryDatabase:
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (model_id, version, old_stage, new_stage.value, reason, transitioned_by, now))
 
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
 
     def update_metrics(self, model_id: str, version: int, metrics: ModelMetrics) -> None:
         """Update metrics for a model version."""
@@ -703,7 +715,11 @@ class ModelRegistry:
 
         self.db = RegistryDatabase(self.registry_dir / "registry.db")
 
-        logger.info(f"Model registry initialized at {registry_dir}")
+        logger.info(f"Model registry initialized at {self.registry_dir}")
+
+    def close(self) -> None:
+        """Close underlying database connection for the current thread."""
+        self.db.close()
 
     def _compute_file_hash(self, file_path: Path) -> str:
         """Compute SHA256 hash of a file."""
@@ -714,14 +730,19 @@ class ModelRegistry:
         return sha256.hexdigest()
 
     def _copy_to_storage(self, source_path: Path, model_id: str, version: int) -> Path:
-        """Copy model file to registry storage."""
+        """Copy model file to registry storage atomically."""
         dest_dir = self.model_storage_dir / model_id
         dest_dir.mkdir(parents=True, exist_ok=True)
 
         suffix = source_path.suffix or '.pt'
         dest_path = dest_dir / f"v{version}{suffix}"
-
-        shutil.copy2(source_path, dest_path)
+        temp_path = dest_dir / f".v{version}{suffix}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            shutil.copy2(source_path, temp_path)
+            os.replace(temp_path, dest_path)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
         return dest_path
 
     def register_model(
@@ -750,6 +771,23 @@ class ModelRegistry:
             # Generate ID from name
             model_id = name.lower().replace(' ', '_').replace('-', '_')
             model_id = ''.join(c for c in model_id if c.isalnum() or c == '_')
+            if not model_id.strip('_'):
+                raise ValueError(f"Invalid model_id derived from name: {name!r}")
+
+        if (
+            not model_id
+            or not model_id.strip()
+            or '/' in model_id
+            or '\\' in model_id
+            or '..' in model_id
+            or model_id in ('.', '..')
+        ):
+            raise ValueError(f"Invalid model_id: {model_id!r}")
+
+        storage_root = self.model_storage_dir.resolve()
+        candidate_dir = (self.model_storage_dir / model_id).resolve()
+        if storage_root not in candidate_dir.parents:
+            raise ValueError(f"Invalid model_id outside storage directory: {model_id!r}")
 
         # Create model entry if new
         if not self.db.model_exists(model_id):
@@ -814,20 +852,30 @@ class ModelRegistry:
                 f"Cannot transition from {current_stage.value} to {to_stage.value}"
             )
 
-        # If promoting to production, demote current production model
-        if to_stage == ModelStage.PRODUCTION:
-            current_prod = self.db.get_latest_production()
-            if current_prod and (current_prod['model_id'] != model_id or
-                                 current_prod['version'] != version):
-                self.db.update_stage(
-                    current_prod['model_id'],
-                    current_prod['version'],
-                    ModelStage.ARCHIVED,
-                    f"Replaced by {model_id}:v{version}",
-                    promoted_by
+        # If promoting to production, demote current production model and promote
+        # the new version in a single atomic SQLite commit so a failure can never
+        # leave zero production models.
+        try:
+            if to_stage == ModelStage.PRODUCTION:
+                current_prod = self.db.get_latest_production(
+                    model_type=ModelType(current['model_type'])
                 )
+                if current_prod and (current_prod['model_id'] != model_id or
+                                     current_prod['version'] != version):
+                    self.db.update_stage(
+                        current_prod['model_id'],
+                        current_prod['version'],
+                        ModelStage.ARCHIVED,
+                        f"Replaced by {model_id}:v{version}",
+                        promoted_by,
+                        commit=False,
+                    )
 
-        self.db.update_stage(model_id, version, to_stage, reason, promoted_by)
+            self.db.update_stage(model_id, version, to_stage, reason, promoted_by, commit=False)
+            self.db.conn.commit()
+        except Exception:
+            self.db.conn.rollback()
+            raise
         logger.info(f"Promoted {model_id}:v{version} to {to_stage.value}")
 
     def update_metrics(self, model_id: str, version: int, metrics: ModelMetrics) -> None:
@@ -956,15 +1004,32 @@ class ModelRegistry:
             raise ValueError(f"Model {model_id}:v{version} not found")
 
         dest_path = Path(dest_path)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Copy model file
-        shutil.copy2(model.file_path, dest_path)
+        # Copy model file atomically
+        model_tmp = dest_path.with_name(
+            f".{dest_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        try:
+            shutil.copy2(model.file_path, model_tmp)
+            os.replace(model_tmp, dest_path)
+        except Exception:
+            model_tmp.unlink(missing_ok=True)
+            raise
 
-        # Create metadata file
+        # Create metadata file atomically
         metadata = model.to_dict()
         metadata_path = dest_path.with_suffix('.json')
-        with open(metadata_path, 'w') as f:
-            json.dump(metadata, f, indent=2, default=str)
+        meta_tmp = metadata_path.with_name(
+            f".{metadata_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        try:
+            with open(meta_tmp, 'w') as f:
+                json.dump(metadata, f, indent=2, default=str)
+            os.replace(meta_tmp, metadata_path)
+        except Exception:
+            meta_tmp.unlink(missing_ok=True)
+            raise
 
         logger.info(f"Exported {model_id}:v{version} to {dest_path}")
         return dest_path
@@ -988,15 +1053,21 @@ class ModelRegistry:
         if metadata_path.exists():
             with open(metadata_path) as f:
                 metadata = json.load(f)
+            if not isinstance(metadata, dict):
+                raise ValueError(
+                    f"Invalid model metadata JSON in {metadata_path}: expected object, got {type(metadata).__name__}"
+                )
 
-            name = metadata.get('name', name)
-            description = metadata.get('description', '')
-            tags = metadata.get('tags', [])
-            model_type = ModelType(metadata.get('model_type', 'policy_value'))
+            name = metadata.get('name') or name
+            description = metadata.get('description') or ''
+            raw_tags = metadata.get('tags')
+            tags = list(raw_tags) if isinstance(raw_tags, list) else []
+            raw_model_type = metadata.get('model_type') or ModelType.POLICY_VALUE.value
+            model_type = ModelType(raw_model_type)
 
-            if 'metrics' in metadata:
+            if isinstance(metadata.get('metrics'), dict):
                 metrics = ModelMetrics.from_dict(metadata['metrics'])
-            if 'training_config' in metadata:
+            if isinstance(metadata.get('training_config'), dict):
                 training_config = TrainingConfig.from_dict(metadata['training_config'])
 
         return self.register_model(
@@ -1084,7 +1155,7 @@ class AutoPromoter:
     def __init__(
         self,
         registry: ModelRegistry,
-        criteria: Optional["PromotionCriteria"] = None,
+        criteria: PromotionCriteria | None = None,
         min_elo_improvement: float | None = None,
         min_games: int | None = None,
         min_win_rate_vs_current: float | None = None,
@@ -1106,9 +1177,13 @@ class AutoPromoter:
         # Use provided criteria or create default from PromotionCriteria
         if criteria is not None:
             self._criteria = criteria
-            self.min_elo_improvement = criteria.min_elo_improvement
-            self.min_games = criteria.min_games_played
-            self.min_win_rate_vs_current = criteria.min_win_rate
+            self.min_elo_improvement = (
+                min_elo_improvement if min_elo_improvement is not None else criteria.min_elo_improvement
+            )
+            self.min_games = min_games if min_games is not None else criteria.min_games_played
+            self.min_win_rate_vs_current = (
+                min_win_rate_vs_current if min_win_rate_vs_current is not None else criteria.min_win_rate
+            )
         else:
             try:
                 from app.training.promotion_controller import PromotionCriteria
@@ -1138,13 +1213,13 @@ class AutoPromoter:
 
         metrics = model.metrics
 
-        # Check minimum games
-        if metrics.games_played < self.min_games // 2:  # Half the requirement for staging
+        # Check minimum games (reject bool/invalid counts)
+        if isinstance(metrics.games_played, bool) or metrics.games_played < self.min_games // 2:  # Half the requirement for staging
             return False, f"Insufficient games ({metrics.games_played} < {self.min_games // 2})"
 
-        # Check for positive metrics
-        if metrics.elo is None:
-            return False, "No Elo rating available"
+        # Check for valid finite Elo metric (reject bool)
+        if metrics.elo is None or isinstance(metrics.elo, bool) or not isinstance(metrics.elo, (int, float)) or not math.isfinite(metrics.elo):
+            return False, "No Elo rating available" if metrics.elo is None else f"Invalid non-finite Elo: {metrics.elo}"
 
         return True, "Model meets staging criteria"
 
@@ -1163,18 +1238,29 @@ class AutoPromoter:
 
         metrics = model.metrics
 
-        # Check minimum games
-        if metrics.games_played < self.min_games:
+        # Check minimum games (reject bool/invalid counts)
+        if isinstance(metrics.games_played, bool) or metrics.games_played < self.min_games:
             return False, f"Insufficient games ({metrics.games_played} < {self.min_games})"
 
+        # Require a valid finite non-bool Elo rating even when no production model exists yet
+        if metrics.elo is None:
+            return False, "No Elo rating available"
+        if isinstance(metrics.elo, bool) or not isinstance(metrics.elo, (int, float)) or not math.isfinite(metrics.elo):
+            return False, f"Invalid non-finite Elo: {metrics.elo}"
+
         # Compare against current production
-        current_prod = self.registry.get_production_model()
+        current_prod = self.registry.get_production_model(model_type=model.model_type)
         if current_prod:
-            if metrics.elo is None or current_prod.metrics.elo is None:
+            if (
+                current_prod.metrics.elo is None
+                or isinstance(current_prod.metrics.elo, bool)
+                or not isinstance(current_prod.metrics.elo, (int, float))
+                or not math.isfinite(current_prod.metrics.elo)
+            ):
                 return False, "Cannot compare Elo ratings"
 
             elo_diff = metrics.elo - current_prod.metrics.elo
-            if elo_diff < self.min_elo_improvement:
+            if not math.isfinite(elo_diff) or elo_diff < self.min_elo_improvement:
                 return False, f"Elo improvement insufficient ({elo_diff:.1f} < {self.min_elo_improvement})"
 
             return True, f"Elo improved by {elo_diff:.1f}"
@@ -1229,6 +1315,8 @@ def get_model_registry(registry_dir: Path | None = None) -> ModelRegistry:
 def reset_model_registry() -> None:
     """Reset the model registry singleton (for testing)."""
     global _model_registry
+    if _model_registry is not None:
+        _model_registry.close()
     _model_registry = None
 
 

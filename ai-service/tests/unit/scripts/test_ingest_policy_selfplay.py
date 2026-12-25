@@ -6,33 +6,39 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from app.models import BoardType
+from app.models import BoardType, GameStatus
 from app.training.env import TrainingEnvConfig, make_env
 from scripts.ingest_policy_selfplay import ingest_policy_selfplay_files
 
 
 def _write_policy_jsonl(path: Path) -> None:
-    env = make_env(TrainingEnvConfig(board_type=BoardType.HEX8, num_players=2, max_moves=120))
+    env = make_env(TrainingEnvConfig(board_type=BoardType.HEX8, num_players=2, max_moves=400))
     state = env.reset(seed=321)
     moves: list[dict[str, object]] = []
 
-    for move_idx in range(20):
+    for move_idx in range(400):
         legal_moves = env.legal_moves()
         assert legal_moves
         move = legal_moves[0]
         move_payload = move.model_dump(by_alias=True, exclude_none=True, mode="json")
         move_payload["mcts_policy"] = {"0": 0.7, "1": 0.3}
-        move_payload["policy_target"] = move_idx % 4 != 0
+        move_payload["policy_target"] = move_idx < 20 and move_idx % 4 != 0
         moves.append(move_payload)
         state, _reward, done, _info = env.step(move)
+        for automatic in _info["auto_generated_moves"]:
+            moves.append({
+                **automatic.model_dump(by_alias=True, exclude_none=True, mode="json"),
+                "policy_target": False,
+            })
         if done:
             break
 
+    assert state.game_status == GameStatus.COMPLETED
     payload = {
         "game_id": "policy-ingest-1",
         "board_type": "hex8",
         "num_players": 2,
-        "winner": state.winner or 1,
+        "winner": state.winner,
         "status": getattr(state.game_status, "value", state.game_status),
         "num_moves": len(moves),
         "moves": moves,

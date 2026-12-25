@@ -15,6 +15,7 @@ from app.models import BoardType, GameState
 from app.rules.core import (
     get_rings_per_player,
     get_territory_victory_minimum,
+    get_territory_victory_threshold,
     get_victory_threshold,
 )
 
@@ -100,12 +101,40 @@ def _get_player_counts(state: Any, player_number: int) -> tuple[int, int]:
     return 0, 0
 
 
+def _multiplayer_territory_goal(
+    state: Any,
+    player_number: int,
+    player_numbers: list[int],
+    board_type: BoardType | None,
+    threshold: int,
+) -> int:
+    """Spaces a player needs for a Territory win with 3 or 4 players (RR-CANON-R062-v2).
+
+    The victory check asks for both: the minimum for this number of players, and
+    more than all opponents together. The opponents' spaces are taken as they are
+    now. The minimum is found as in ``core.get_state_territory_victory_minimum``;
+    ``threshold`` is the older goal of half the board.
+    """
+    minimum = getattr(
+        state,
+        "territory_victory_minimum",
+        getattr(state, "_territory_victory_minimum", None),
+    )
+    if not _is_positive_int(minimum):
+        minimum = threshold
+        if board_type is not None:
+            minimum = min(threshold, get_territory_victory_minimum(board_type, len(player_numbers)))
+    opponents = sum(_get_player_counts(state, pid)[1] for pid in player_numbers if pid != player_number)
+    return max(minimum, opponents + 1)
+
+
 def victory_progress_for_player(state: Any, player_number: int) -> float:
     """Estimate how close a player is to winning by any canonical path.
 
     We treat "victory progress" as the maximum of:
       - ring-elimination progress (eliminated_rings / victory_threshold)
-      - territory-control progress (territory_spaces / territory_victory_threshold)
+      - territory-control progress (territory_spaces / spaces needed to win; with
+        3 or 4 players see _multiplayer_territory_goal)
       - LPS proximity (exclusive-action streak nearing 3 consecutive rounds)
 
     This is used for Paranoid-style multi-player reductions to pick the
@@ -129,11 +158,6 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
     victory_threshold = getattr(
         state, "victory_threshold", getattr(state, "_victory_threshold", None)
     )
-    territory_minimum = getattr(
-        state,
-        "territory_victory_minimum",
-        getattr(state, "_territory_victory_minimum", None),
-    )
     territory_threshold = getattr(
         state,
         "territory_victory_threshold",
@@ -152,30 +176,19 @@ def victory_progress_for_player(state: Any, player_number: int) -> float:
         else:
             victory_threshold = 1
 
-    # RR-CANON-R062-v2: Prefer canonical player-count-aware territory_victory_minimum
-    # (floor(N/num_players)+1) over legacy 2-player territory_victory_threshold (floor(N/2)+1).
-    # When only the legacy field is present on a synthetic/custom state, take min(derived, legacy)
-    # to preserve deliberately lowered custom thresholds while fixing 3p/4p threat detection.
-    if _is_positive_int(territory_minimum):
-        effective_territory_threshold = territory_minimum
-    else:
-        derived_minimum = (
-            get_territory_victory_minimum(board_type, num_players)
-            if board_type is not None
-            else None
-        )
-        legacy_valid = _is_positive_int(territory_threshold)
-        if derived_minimum is not None and legacy_valid:
-            effective_territory_threshold = min(derived_minimum, territory_threshold)
-        elif derived_minimum is not None:
-            effective_territory_threshold = derived_minimum
-        elif legacy_valid:
-            effective_territory_threshold = territory_threshold
+    if not _is_positive_int(territory_threshold):
+        if board_type is not None:
+            territory_threshold = get_territory_victory_threshold(board_type)
         else:
-            effective_territory_threshold = 1
+            territory_threshold = 1
+
+    if num_players > 2:
+        territory_threshold = _multiplayer_territory_goal(
+            state, player_number, player_numbers, board_type, territory_threshold
+        )
 
     elim_progress = float(eliminated) / float(victory_threshold)
-    terr_progress = float(territory) / float(effective_territory_threshold)
+    terr_progress = float(territory) / float(territory_threshold)
     # Clamp for safety (synthetic states / legacy data can exceed thresholds).
     elim_progress = max(0.0, min(1.0, elim_progress))
     terr_progress = max(0.0, min(1.0, terr_progress))

@@ -42,29 +42,40 @@ export function readPuzzleBank(value: unknown): ChainPuzzle[] {
   return bank.puzzles;
 }
 
+/** Check a target for the puzzle list without replaying every solution.
+ * Legality is still checked when the player opens a puzzle. */
+export function puzzleRingTarget(puzzle: ChainPuzzle): number | null {
+  if (!puzzle.solution) return null;
+  const { score, moves, second_best_score: second, margin } = puzzle.solution;
+  if (
+    !Number.isSafeInteger(score) ||
+    score < 1 ||
+    score >= 36 ||
+    !Number.isSafeInteger(second) ||
+    second < 0 ||
+    margin !== score - second ||
+    margin < 1 ||
+    !Array.isArray(moves) ||
+    moves.length !== score
+  )
+    return null;
+  return score;
+}
+
 export function playablePuzzle(puzzle: ChainPuzzle): GameState | null {
   try {
     const position = startingPosition(puzzle);
-    const { score, moves, second_best_score: second, margin } = puzzle.solution;
     if (
       position.currentPhase !== 'movement' ||
       position.gameStatus !== 'active' ||
       position.winner != null ||
-      !Number.isSafeInteger(score) ||
-      score < 1 ||
-      score >= 36 ||
-      !Number.isSafeInteger(second) ||
-      second < 0 ||
-      margin !== score - second ||
-      margin < 1 ||
-      !Array.isArray(moves) ||
-      moves.length !== score ||
+      puzzleRingTarget(puzzle) === null ||
       scenarioPositionError(position, 'hex8', 2)
     )
       return null;
     const start = deserializeGameState(position);
     let state = start;
-    for (const step of moves) {
+    for (const step of puzzle.solution.moves) {
       const legal = captures(state).find(
         (m) =>
           m.type === step.type &&
@@ -103,6 +114,7 @@ export function takeSegment(state: GameState, move: Move): GameState {
 
 /** The first capture is unique. Later choices can tie for the longest chain. */
 export function winningMove(state: GameState, remaining: number): Move | undefined {
+  if (!Number.isSafeInteger(remaining) || remaining < 1) return undefined;
   return captures(state).find((move) => {
     const next = takeSegment(state, move);
     if (remaining === 1) return next.currentPhase !== 'chain_capture';

@@ -30,16 +30,15 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import torch
 
-from ..models import BoardType, GameState, Move
+from ..models import BoardType, GameState
 from .gpu_batch import get_device
 from .gpu_batch_state import BatchGameState
-from .gpu_game_types import GamePhase as GPUGamePhase, GameStatus
+from .gpu_game_types import GamePhase as GPUGamePhase
 from .gumbel_mcts_ai import GumbelAction, GumbelMCTSAI
 
 if TYPE_CHECKING:
@@ -140,6 +139,10 @@ class GPUSimulationEngine:
         sim_to_action: list[int] = []  # Maps simulation index to action index
 
         for req in requests:
+            if req.num_simulations < 0:
+                raise ValueError(
+                    f"num_simulations must be non-negative, got {req.num_simulations}"
+                )
             for _ in range(req.num_simulations):
                 all_game_states.append(req.game_state)
                 sim_to_action.append(req.action_idx)
@@ -186,22 +189,27 @@ class GPUSimulationEngine:
         Returns:
             List of values (one per game in batch)
         """
-        from .gpu_move_generation import (
-            generate_placement_moves_batch,
-            generate_movement_moves_batch,
-            generate_capture_moves_batch,
-        )
         from .gpu_move_application import (
-            apply_placement_moves_batch,
-            apply_movement_moves_batch,
             apply_capture_moves_batch,
+            apply_movement_moves_batch,
+            apply_placement_moves_batch,
+        )
+        from .gpu_move_generation import (
+            generate_capture_moves_batch,
+            generate_movement_moves_batch,
+            generate_placement_moves_batch,
         )
         from .gpu_selection import select_moves_vectorized
 
         batch_size = batch_state.batch_size
         board_size = batch_state.board_size
+        num_players = getattr(batch_state, "num_players", self.num_players)
+        if player_to_evaluate < 1 or player_to_evaluate > num_players:
+            raise ValueError(
+                f"player_to_evaluate ({player_to_evaluate}) must be in [1, {num_players}]"
+            )
 
-        for depth in range(self.max_simulation_depth):
+        for _depth in range(self.max_simulation_depth):
             # Check which games are still active
             active_mask = batch_state.get_active_mask()
             if not active_mask.any():
@@ -256,9 +264,9 @@ class GPUSimulationEngine:
         win_mask = (winners == player_to_evaluate)
         lose_mask = (winners > 0) & (winners != player_to_evaluate)
 
-        # For unfinished games, use territory ratio
+        # For unfinished games, use territory ratio across all players in batch_state
         my_territory = territory_counts[:, player_to_evaluate].float()
-        total_territory = territory_counts[:, 1:self.num_players+1].sum(dim=1).float()
+        total_territory = territory_counts[:, 1 : num_players + 1].sum(dim=1).float()
         territory_ratio = torch.where(
             total_territory > 0,
             2 * (my_territory / total_territory) - 1,
@@ -308,22 +316,26 @@ class GumbelMCTSGPU(GumbelMCTSAI):
             gpu_simulation: Enable GPU simulation (disable for CPU fallback)
             device: GPU device (auto-detected if None)
         """
-        super().__init__(player_number, config, board_type)
-        self.neural_net = neural_net
+        super().__init__(player_number, config, board_type, neural_net=neural_net)
         self.gpu_simulation = gpu_simulation and not _GPU_MCTS_DISABLE
         self.device = device or get_device()
+        self._num_players = getattr(config, "num_players", 2)
 
-        # Create GPU simulation engine
+        # Create GPU simulation engine (or CPU fallback engine when gpu_simulation is disabled)
         if self.gpu_simulation:
-            # Infer num_players from config if available
-            num_players = getattr(config, 'num_players', 2)
             self._gpu_engine = GPUSimulationEngine(
                 board_type=board_type,
-                num_players=num_players,
+                num_players=self._num_players,
                 device=self.device,
             )
+            self._cpu_engine = None
         else:
             self._gpu_engine = None
+            self._cpu_engine = GPUSimulationEngine(
+                board_type=board_type,
+                num_players=self._num_players,
+                device=torch.device("cpu"),
+            )
 
         logger.info(
             f"GumbelMCTSGPU initialized: gpu_simulation={self.gpu_simulation}, "
@@ -350,26 +362,34 @@ class GumbelMCTSGPU(GumbelMCTSAI):
         Returns:
             List of values from simulations
         """
-        if not self.gpu_simulation or self._gpu_engine is None:
-            # Fall back to CPU simulation
-            return super()._run_simulations_for_action(
-                action, game_state, num_simulations, value_head
+        engine = (
+            self._gpu_engine
+            if self.gpu_simulation and self._gpu_engine is not None
+            else self._cpu_engine
+        )
+        if engine is None:
+            engine = GPUSimulationEngine(
+                board_type=self.board_type,
+                num_players=self._num_players,
+                device=torch.device("cpu"),
             )
+            self._cpu_engine = engine
 
         # Apply action to get child state
         from ..rules.mutable_state import MutableGameState
+
         mstate = MutableGameState.from_immutable(game_state)
         mstate.make_move(action.move)
         child_state = mstate.to_immutable()
 
-        # Use GPU engine for simulation
+        # Use simulation engine (GPU when enabled, CPU fallback otherwise)
         request = GPUSimulationRequest(
             action_idx=0,
             game_state=child_state,
             num_simulations=num_simulations,
         )
 
-        results = self._gpu_engine.run_simulations_batch(
+        results = engine.run_simulations_batch(
             [request],
             player_to_evaluate=self.player_number,
         )
@@ -464,7 +484,12 @@ def create_gumbel_mcts_gpu(
             "hex": BoardType.HEXAGONAL,
             "hexagonal": BoardType.HEXAGONAL,
         }
-        board_type = board_type_map.get(board_type.lower(), BoardType.SQUARE8)
+        key = board_type.lower()
+        if key not in board_type_map:
+            raise ValueError(
+                f"Unknown board_type: {board_type!r}. Expected one of {sorted(board_type_map)}"
+            )
+        board_type = board_type_map[key]
 
     config = AIConfig(
         ai_type=AIType.GUMBEL_MCTS,

@@ -13,15 +13,16 @@ affecting production data.
 
 import sqlite3
 import tempfile
-import pytest
 from pathlib import Path
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock, call, patch
+
+import pytest
 
 from app.db.integrity import (
-    check_database_integrity,
-    recover_corrupted_database,
     check_and_repair_databases,
+    check_database_integrity,
     get_database_stats,
+    recover_corrupted_database,
 )
 
 
@@ -628,6 +629,133 @@ class TestIntegration:
         assert results["checked"] == 3
         assert results["healthy"] == 3
         assert results["corrupted"] == 0
+
+
+class TestIntegrityHardeningRegressions:
+    """Regression tests for connection leaks, recovery cleanup, path matching, and SQL quoting."""
+
+    def test_check_integrity_direct_closes_connection_on_database_error(self, tmp_path):
+        from app.db.integrity import _check_integrity_direct
+
+        db_path = tmp_path / "broken.db"
+        db_path.write_bytes(b"corrupt")
+        conn = MagicMock()
+        conn.cursor.return_value.execute.side_effect = sqlite3.DatabaseError("malformed")
+
+        with patch("app.db.integrity.sqlite3.connect", return_value=conn):
+            ok, msg = _check_integrity_direct(db_path)
+
+        assert ok is False
+        assert "malformed" in msg
+        conn.close.assert_called_once()
+
+    def test_check_integrity_quick_closes_connection_on_database_error(self, tmp_path):
+        from app.db.integrity import _check_integrity_quick
+
+        db_path = tmp_path / "quick_broken.db"
+        db_path.write_bytes(b"SQLite format 3\x00" + b"\x00" * 120)
+        conn = MagicMock()
+        conn.cursor.return_value.execute.side_effect = sqlite3.DatabaseError("corrupt page")
+
+        with patch("app.db.integrity.sqlite3.connect", return_value=conn):
+            ok, msg = _check_integrity_quick(db_path)
+
+        assert ok is False
+        assert "corrupt page" in msg
+        conn.close.assert_called_once()
+
+    def test_check_integrity_with_interrupt_closes_conn_in_worker_thread(self, tmp_path):
+        import threading
+
+        from app.db.integrity import _check_integrity_with_interrupt
+
+        db_path = tmp_path / "interrupt.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE t (id INTEGER)")
+        conn.close()
+
+        close_threads: list[int] = []
+        create_threads: list[int] = []
+        real_connect = sqlite3.connect
+
+        class _TrackedConn:
+            def __init__(self, inner):
+                self._inner = inner
+                create_threads.append(threading.get_ident())
+
+            def cursor(self):
+                return self._inner.cursor()
+
+            def interrupt(self):
+                return self._inner.interrupt()
+
+            def close(self):
+                close_threads.append(threading.get_ident())
+                return self._inner.close()
+
+        with patch("app.db.integrity.sqlite3.connect", side_effect=lambda *a, **k: _TrackedConn(real_connect(*a, **k))):
+            ok, msg = _check_integrity_with_interrupt(db_path, timeout_seconds=5.0)
+
+        assert ok is True
+        assert msg == "ok"
+        assert len(close_threads) == 1
+        assert close_threads[0] == create_threads[0]
+
+    @pytest.mark.parametrize("dump_works", [True, False])
+    @patch("subprocess.run")
+    def test_recover_corrupted_archives_wal_shm_and_keeps_other_sql_files(self, mock_run, tmp_path, dump_works):
+        db_path = tmp_path / "wal_corrupt.db"
+        db_path.write_bytes(b"corrupt")
+        wal_path = Path(f"{db_path}-wal")
+        shm_path = Path(f"{db_path}-shm")
+        wal_path.write_bytes(b"stale wal")
+        shm_path.write_bytes(b"stale shm")
+        unrelated = db_path.with_suffix(".sql")
+        unrelated.write_text("my own notes")
+
+        mock_run.side_effect = [
+            MagicMock(returncode=0 if dump_works else 1, stdout=b"CREATE TABLE t (id INTEGER);\n"),
+            MagicMock(returncode=1, stderr=b"reimport error"),
+        ]
+
+        ok = recover_corrupted_database(db_path, log_prefix="[TEST]")
+        assert ok is False
+        assert unrelated.read_text() == "my own notes"
+        assert not wal_path.exists()
+        assert not shm_path.exists()
+        archived = {p.name.split(".corrupted")[1]: p.read_bytes() for p in (tmp_path / "corrupted").iterdir()}
+        assert archived.pop("-shm") is not None  # SQLite rebuilds this index when it opens a database
+        assert archived == {"": b"corrupt", "-wal": b"stale wal"}
+
+    def test_check_and_repair_does_not_skip_when_parent_dir_contains_corrupted(self, tmp_path):
+        parent = tmp_path / "corrupted_test_run"
+        parent.mkdir()
+        db_path = parent / "healthy.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE t (data TEXT)")
+        for _ in range(100):
+            conn.execute("INSERT INTO t VALUES (?)", ("x" * 100,))
+        conn.commit()
+        conn.close()
+
+        results = check_and_repair_databases(parent, min_size_bytes=100)
+        assert results["checked"] == 1
+        assert results["healthy"] == 1
+
+    def test_get_database_stats_handles_special_and_reserved_table_names(self, tmp_path):
+        db_path = tmp_path / "special_tables.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute('CREATE TABLE "order" (id INTEGER)')
+        conn.execute('CREATE TABLE "my-table" (id INTEGER)')
+        conn.execute('INSERT INTO "order" VALUES (1), (2)')
+        conn.execute('INSERT INTO "my-table" VALUES (10)')
+        conn.commit()
+        conn.close()
+
+        stats = get_database_stats(db_path)
+        assert stats is not None
+        assert stats["tables"]["order"] == 2
+        assert stats["tables"]["my-table"] == 1
 
 
 if __name__ == "__main__":

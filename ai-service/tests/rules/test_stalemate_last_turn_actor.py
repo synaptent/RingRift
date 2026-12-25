@@ -10,7 +10,7 @@ import pytest
 
 from app.game_engine import GameEngine
 from app.rules.serialization import deserialize_game_state
-from app.utils.victory_type import derive_stalemate_tiebreaker
+from app.utils.victory_type import derive_stalemate_tiebreaker, derive_victory_type
 
 TIMESTAMP = "2026-01-01T00:00:00.000Z"
 
@@ -133,3 +133,11 @@ def test_label_compares_only_tied_players():
     state = bare_board([(3, "no_territory_action")], eliminated=(4, 3, 10), collapsed=col)
     assert decide(state) == 1
     assert derive_stalemate_tiebreaker(state) == "eliminated_rings"
+
+
+@pytest.mark.parametrize(("in_hand", "label"), [((0, 0, 0), "stalemate"), ((2, 0, 0), "lps")])
+def test_label_needs_a_move_for_a_last_player_win(in_hand, label):
+    """Being alone for a round does not turn a bare-board stalemate into a last-player win."""
+    state = bare_board([(1, "move_stack")], in_hand=in_hand, collapsed=[(0, 0, 1)])
+    state.winner = state.lps_exclusive_player_for_completed_round = 1
+    assert derive_victory_type(state)[0] == label

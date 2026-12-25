@@ -61,6 +61,7 @@ logger = logging.getLogger(__name__)
 # Path setup
 from app.config.ports import get_local_p2p_url
 from app.utils.paths import DATA_DIR, GAMES_DIR
+from app.config.cluster_auth import cluster_auth_headers
 
 try:
     from app.distributed.storage_provider import get_storage_provider
@@ -1698,7 +1699,7 @@ class UnifiedDataRegistry:
                     url = f"{leader_url.rstrip('/')}/data/request_manifest"
                     logger.debug(f"[UnifiedDataRegistry] Requesting manifest from {url}")
 
-                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    async with session.get(url, headers=cluster_auth_headers(url), timeout=aiohttp.ClientTimeout(total=30)) as resp:
                         if resp.status == 200:
                             data = await resp.json()
                             manifest = data.get("cluster_manifest")
@@ -1769,7 +1770,7 @@ class UnifiedDataRegistry:
             import aiohttp
             async with aiohttp.ClientSession() as session:
                 url = f"{leader_url.rstrip('/')}/refresh_manifest"
-                async with session.post(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     if resp.status == 200:
                         logger.info("[UnifiedDataRegistry] Triggered manifest collection on leader")
         except Exception as e:

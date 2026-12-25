@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { toVictoryViewModel } from '../../src/client/adapters/gameViewModels';
 import { VictoryModal } from '../../src/client/components/VictoryModal';
 import type { GameResult, Player, GameState, BoardState } from '../../src/shared/types/game';
 import type { GameEndExplanation } from '../../src/shared/engine/gameEndExplanation';
@@ -99,6 +100,64 @@ describe('VictoryModal rules-UX telemetry for weird states', () => {
 
   beforeEach(() => {
     mockLogRulesUxEvent.mockReset();
+  });
+
+  describe('host teaching context', () => {
+    it.each([
+      ['fallback', true, false],
+      ['explicit', true, false],
+      ['sandbox', false, true],
+    ] as const)(
+      'retains %s teaching and rating through model-only rendering',
+      (mode, isRated, isSandbox) => {
+        const players = createPlayers();
+        const state = { ...createGameState(players), isRated };
+        const result = { ...createGameResult('game_completed'), winner: 1 };
+        const viewModel = toVictoryViewModel(result, players, state);
+        const explanation: GameEndExplanation = {
+          boardType: 'square8',
+          numPlayers: 2,
+          winnerPlayerId: 'user1',
+          outcomeType: 'structural_stalemate',
+          victoryReasonCode: 'victory_structural_stalemate_tiebreak',
+          uxCopy: { shortSummaryKey: 'game_end.structural_stalemate.tiebreak' },
+          weirdStateContext: {
+            reasonCodes: ['STRUCTURAL_STALEMATE_TIEBREAK'],
+            primaryReasonCode: 'STRUCTURAL_STALEMATE_TIEBREAK',
+            rulesContextTags: ['structural_stalemate'],
+          },
+        };
+        const modal = () => (
+          <VictoryModal
+            isOpen
+            viewModel={viewModel}
+            isSandbox={isSandbox}
+            gameEndExplanation={mode === 'explicit' ? explanation : null}
+            onClose={noop}
+            onReturnToLobby={noop}
+          />
+        );
+        const { rerender } = render(modal());
+        rerender(modal());
+        fireEvent.click(screen.getByRole('button', { name: /what happened\?/i }));
+        const events = mockLogRulesUxEvent.mock.calls.map(([event]) => event);
+        for (const type of [
+          'weird_state_banner_impression',
+          'weird_state_details_open',
+          'weird_state_overlay_shown',
+        ]) {
+          expect(events.filter((event) => event.type === type)).toEqual([
+            expect.objectContaining({
+              type,
+              isRanked: isRated,
+              isSandbox,
+              reasonCode: 'STRUCTURAL_STALEMATE_TIEBREAK',
+              overlaySessionId: 'overlay-session-victory-1',
+            }),
+          ]);
+        }
+      }
+    );
   });
 
   it('uses GameEndExplanation weird-state context (ANM/FE) for telemetry and emits once', async () => {

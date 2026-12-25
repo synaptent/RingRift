@@ -85,6 +85,8 @@ def run_game(
         ai = ais[current]
 
         try:
+            if hasattr(model_ai, "observe_position"):
+                model_ai.observe_position(state)
             move = ai.select_move(state)
         except (ValueError, RuntimeError, AttributeError):
             # AI error - if model errors, it loses; if baseline errors, model wins
@@ -114,7 +116,8 @@ def create_ai_from_model(
 
     This function uses the unified model loader to automatically detect
     and load ANY model architecture (NNUE, CNN, Hex, experimental).
-    It never fails - always returns a working AI (falls back to heuristic).
+    A checkpoint that is missing or can't be loaded raises an error: playing the
+    heuristic in its place would rate the heuristic under the model's name.
 
     Args:
         model: Model dict with 'path', 'name', 'type' keys
@@ -126,14 +129,14 @@ def create_ai_from_model(
         Tuple of (AI instance, inferred num_players from model)
     """
     model_type = model.get("type", "nn").lower()
-    model_path = Path(model.get("path", ""))
+    raw_path = model.get("path", "")
+    model_path = Path(raw_path)
 
     # Handle special model types first
     if model_type == "mcts":
         from app.ai.mcts_ai import MCTSAI
         ai_config = AIConfig(difficulty=5, board_type=board_type)
-        mcts_config = {"simulations": 100}
-        return MCTSAI(player, ai_config, mcts_config), num_players
+        return MCTSAI(player, ai_config), num_players
 
     elif model_type == "heuristic":
         return HeuristicAI(player, AIConfig(difficulty=5, board_type=board_type)), num_players
@@ -141,10 +144,8 @@ def create_ai_from_model(
     elif model_type == "random":
         return RandomAI(player, AIConfig(difficulty=1)), num_players
 
-    # Check if model path exists
-    if not model_path.exists():
-        logger.info(f"Model path not found: {model_path}, using HeuristicAI")
-        return HeuristicAI(player, AIConfig(difficulty=5, board_type=board_type)), num_players
+    if not raw_path or not model_path.is_file():
+        raise FileNotFoundError(f"Model checkpoint not found: {raw_path!r}")
 
     # Use UnifiedModelLoader + UniversalAI for all neural network models
     try:
@@ -157,7 +158,7 @@ def create_ai_from_model(
             model_path,
             board_type=board_type,
             num_players=None,  # Use inferred from checkpoint
-            allow_fresh=False,  # Fail if can't load, we'll catch and fallback
+            allow_fresh=False,
         )
 
         # Use inferred num_players from loaded model
@@ -185,11 +186,7 @@ def create_ai_from_model(
         return ai, inferred_players
 
     except Exception as e:
-        logger.warning(f"UnifiedModelLoader failed for {model_path}: {e}")
-
-    # Fallback to heuristic - NEVER fail
-    logger.info("Using HeuristicAI (unified loader failed)")
-    return HeuristicAI(player, AIConfig(difficulty=5, board_type=board_type)), num_players
+        raise RuntimeError(f"Failed to load model checkpoint {model_path}: {e}") from e
 
 
 def run_gauntlet_for_model(
@@ -211,6 +208,9 @@ def run_gauntlet_for_model(
     Returns:
         GauntletResult with win rates and composite score
     """
+    if num_games <= 0:
+        raise ValueError(f"num_games must be positive, got {num_games}")
+
     model_type = model.get("type", "nn")
 
     # Create model AI (as player 1) with proper model loading

@@ -508,6 +508,21 @@ class GPUBoardState:
             GPUBoardState with all tensors on GPU
         """
         batch_size = len(board_states)
+        num_positions = board_size * board_size
+        if batch_size == 0:
+            return cls(
+                stack_owner=torch.zeros((0, num_positions), dtype=torch.int8, device=device),
+                stack_height=torch.zeros((0, num_positions), dtype=torch.int8, device=device),
+                marker_owner=torch.zeros((0, num_positions), dtype=torch.int8, device=device),
+                territory_owner=torch.zeros((0, num_positions), dtype=torch.int8, device=device),
+                is_collapsed=torch.zeros((0, num_positions), dtype=torch.bool, device=device),
+                rings_in_hand=torch.zeros((0, 5), dtype=torch.int16, device=device),
+                player_eliminated=torch.zeros((0, 5), dtype=torch.int16, device=device),
+                territory_count=torch.zeros((0, 5), dtype=torch.int16, device=device),
+                device=device,
+                batch_size=0,
+                board_size=board_size,
+            )
 
         # Stack numpy arrays and convert to GPU tensors
         stack_owner = torch.from_numpy(
@@ -597,15 +612,36 @@ class GPUBoardState:
 
         for i, state in enumerate(game_states):
             board = state.board
+            board_type = getattr(board, "type", None)
+            board_type_str = (
+                board_type.value.lower()
+                if hasattr(board_type, "value")
+                else str(board_type or "").lower()
+            )
+            is_hex = board_type_str in {"hex8", "hexagonal", "hex"}
+            if not is_hex:
+                for coll in (board.stacks, board.markers, board.collapsed_spaces):
+                    for key in coll:
+                        if isinstance(key, str) and (key.count(",") >= 2 or "-" in key):
+                            is_hex = True
+                            break
+                    if is_hex:
+                        break
+            offset = board_size // 2 if is_hex else 0
+
+            def _key_to_idx(key: str, coord_offset: int = offset) -> int | None:
+                parts = key.split(",")
+                gx = int(parts[0]) + coord_offset
+                gy = int(parts[1]) + coord_offset
+                if 0 <= gx < board_size and 0 <= gy < board_size:
+                    return gy * board_size + gx
+                return None
 
             # Convert stacks
             for key, stack in board.stacks.items():
                 try:
-                    # Parse key "x,y" format
-                    parts = key.split(",")
-                    x, y = int(parts[0]), int(parts[1])
-                    idx = y * board_size + x
-                    if 0 <= idx < num_positions:
+                    idx = _key_to_idx(key)
+                    if idx is not None:
                         stack_owner[i, idx] = stack.controlling_player or 0
                         stack_height[i, idx] = stack.stack_height or 0
                 except (ValueError, IndexError):
@@ -614,10 +650,8 @@ class GPUBoardState:
             # Convert markers
             for key, marker in board.markers.items():
                 try:
-                    parts = key.split(",")
-                    x, y = int(parts[0]), int(parts[1])
-                    idx = y * board_size + x
-                    if 0 <= idx < num_positions:
+                    idx = _key_to_idx(key)
+                    if idx is not None:
                         marker_owner[i, idx] = marker.player or 0
                 except (ValueError, IndexError):
                     pass
@@ -625,10 +659,8 @@ class GPUBoardState:
             # Convert collapsed spaces
             for key, owner in board.collapsed_spaces.items():
                 try:
-                    parts = key.split(",")
-                    x, y = int(parts[0]), int(parts[1])
-                    idx = y * board_size + x
-                    if 0 <= idx < num_positions:
+                    idx = _key_to_idx(key)
+                    if idx is not None:
                         is_collapsed[i, idx] = True
                         territory_owner[i, idx] = owner or 0
                 except (ValueError, IndexError):
@@ -771,7 +803,11 @@ class GPUBatchEvaluator:
 
         # Process in chunks if batch is too large
         if batch_size > self.max_batch_size:
-            return self._evaluate_chunked(features, globals_t)
+            values_np, policies_np = self._evaluate_chunked(features, globals_t)
+            elapsed = time.perf_counter() - start_time
+            self._inference_count += batch_size
+            self._total_inference_time += elapsed
+            return values_np, policies_np
 
         # Run inference with optional mixed precision
         # Jan 2026: Added FP32 fallback for models with extreme weights (e.g., V4)

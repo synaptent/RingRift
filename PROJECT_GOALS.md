@@ -36,7 +36,7 @@ RingRift is a web-based multiplayer abstract strategy game where 2–4 players c
 
 ### 2.1 Ruleset design goals & rationale
 
-The RingRift ruleset is intentionally designed around a **modest number of simple, universal mechanics**—stack building and movement, overtaking vs elimination captures, line formation and collapse, territory disconnection, and last-player-standing turn semantics. These mechanics are combined to achieve the following design goals:
+The RingRift ruleset is intentionally designed around a **modest number of simple, universal mechanics**—stack building and movement, overtaking captures and ring elimination, line formation and collapse, territory disconnection, and last-player-standing turn semantics. These mechanics are combined to achieve the following design goals:
 
 - **High emergent complexity from simple rules.**  
   The core rules are meant to be teachable and mechanically consistent across board types and player counts, while still producing a rich decision space with deep tactical and strategic play. Complexity arises from the interaction of stacking, movement constraints, capture chains, line rewards, and territory disconnection, not from rule bloat. This is the primary reason RingRift exists as a distinct abstract strategy game rather than reusing an existing design.
@@ -99,15 +99,15 @@ These objectives naturally cluster into four areas that later documents use for 
 
 ### 3.1 Product objectives (gameplay and UX)
 
-| Objective                          | Description                                                                                                                                                                                                          | Rationale                                                      |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| **Complete rules implementation**  | Faithfully implement all game mechanics from [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) including movement, captures, chains, lines, territory disconnection, and all victory conditions         | Core game value depends on correct rules                       |
-| **Multiple board types**           | Support 8×8 square (64 spaces), 19×19 square (361 spaces), hex8 (61 spaces), and hexagonal (469 spaces) boards                                                                                                       | Provides accessibility gradient and geometric variety          |
-| **Flexible player configurations** | Support 2–4 players with any combination of human and AI participants                                                                                                                                                | Enables solo practice, competitive play, and social gaming     |
-| **AI opponents**                   | Provide AI opponents at multiple difficulty levels (1–10) with responsive move selection                                                                                                                             | Allows single-player experience and fills seats in multiplayer |
-| **Real-time multiplayer**          | WebSocket-based live gameplay with synchronized state and spectator support                                                                                                                                          | Core online multiplayer experience                             |
-| **Victory tracking**               | Correct implementation of all three victory paths: Ring Elimination (victoryThreshold per RR‑CANON‑R061), Territory Control (>50% board), Last Player Standing                                                       | Game cannot be complete without proper resolution              |
-| **Rules teaching & UX clarity**    | Provide in-client teaching flows, weird-state explanations, and end-of-game explanations aligned with [`docs/ux/UX_RULES_TEACHING_SCENARIOS.md`](docs/ux/UX_RULES_TEACHING_SCENARIOS.md) and `gameEndExplanation.ts` | Ensures complex mechanics are learnable and understandable     |
+| Objective                          | Description                                                                                                                                                                                                                                         | Rationale                                                      |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| **Complete rules implementation**  | Faithfully implement all game mechanics from [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) including movement, captures, chains, lines, territory disconnection, and all victory conditions                                        | Core game value depends on correct rules                       |
+| **Multiple board types**           | Support 8×8 square (64 spaces), 19×19 square (361 spaces), hex8 (61 spaces), and hexagonal (469 spaces) boards                                                                                                                                      | Provides accessibility gradient and geometric variety          |
+| **Flexible player configurations** | Support 2–4 players with any combination of human and AI participants                                                                                                                                                                               | Enables solo practice, competitive play, and social gaming     |
+| **AI opponents**                   | Provide AI opponents at multiple difficulty levels (1–10) with responsive move selection                                                                                                                                                            | Allows single-player experience and fills seats in multiplayer |
+| **Real-time multiplayer**          | WebSocket-based live gameplay with synchronized state and spectator support                                                                                                                                                                         | Core online multiplayer experience                             |
+| **Victory tracking**               | Correct implementation of all three victory paths: Ring Elimination (victoryThreshold per RR‑CANON‑R061), Territory Control (at least floor(spaces ÷ players) + 1 spaces and more than all opponents combined, RR‑CANON‑R062), Last Player Standing | Game cannot be complete without proper resolution              |
+| **Rules teaching & UX clarity**    | Provide in-client teaching flows, weird-state explanations, and end-of-game explanations aligned with [`docs/ux/UX_RULES_TEACHING_SCENARIOS.md`](docs/ux/UX_RULES_TEACHING_SCENARIOS.md) and `gameEndExplanation.ts`                                | Ensures complex mechanics are learnable and understandable     |
 
 ### 3.2 Technical objectives (architecture, parity, performance, AI training)
 
@@ -266,7 +266,7 @@ Sections 6–8 collectively define what is in scope for the current v1.0 phase (
 - Ring placement (1–3 rings on empty, 1 ring on stacks)
 - Stack movement with minimum distance rules
 - Overtaking captures with mandatory chain continuation
-- Line detection and processing (4+ for 8×8, 4+ for 19×19/hex)
+- Line detection and processing (3+ for 3–4 players on 8×8 and hex8, otherwise 4+)
 - Territory disconnection detection and processing
 - Graduated line rewards (Option 1 vs Option 2 for long lines)
 - Forced elimination when blocked
@@ -276,6 +276,7 @@ Sections 6–8 collectively define what is in scope for the current v1.0 phase (
 **Board types (must have)**
 
 - 8×8 square board (18 rings/player, 64 spaces)
+- Hex8 board (18 rings/player, 61 spaces, 5 per side)
 - 19×19 square board (72 rings/player, 361 spaces)
 - Hexagonal board (96 rings/player, 469 spaces, 13 per side)
 
@@ -445,7 +446,7 @@ RingRift's design is guided by these core principles:
 2. **Deterministic resolution** – Given the same inputs, the same outcomes always result. This enables reproducibility, AI training, and replay verification.
 3. **Emergent complexity** – Simple rules create complex interactions. Stack building, marker flipping, line formation, and territory disconnection interweave to produce deep strategic possibilities.
 4. **Multi-player dynamics** – Designed for 3 players (extensible to 2–4), creating natural alliance formation and leader-balancing behavior that pure 2-player games lack.
-5. **Dual victory paths** – Ring elimination (tactical) and territory control (strategic) provide multiple routes to victory, rewarding different play styles.
+5. **Three victory paths** – Ring elimination (tactical), territory control (strategic) and last player standing provide multiple routes to victory, rewarding different play styles.
 6. **Incremental learning** – The 8×8 square and hex8 boards provide accessible entry points; 19×19 and full hexagonal versions offer increased depth for experienced players.
 
 ---

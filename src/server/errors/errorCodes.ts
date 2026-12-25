@@ -412,19 +412,24 @@ export const LegacyCodeMapping: Record<string, ErrorCode> = {
   GAME_CREATE_RATE_LIMITED: ErrorCodes.RATE_LIMIT_GAME_CREATE,
 };
 
+const STANDARDIZED_ERROR_CODES = new Set<string>(Object.values(ErrorCodes));
+
 /**
  * Normalize a legacy error code to a standardized error code.
- * Returns the original code if already standardized or not in mapping.
+ * Returns the original code if already standardized or maps known legacy codes.
  */
 export function normalizeErrorCode(code: string): ErrorCode {
+  if (typeof code !== 'string') {
+    return ErrorCodes.SERVER_INTERNAL_ERROR;
+  }
+
   // Check if it's already a standardized code
-  const standardizedCodes = Object.values(ErrorCodes) as string[];
-  if (standardizedCodes.includes(code)) {
+  if (STANDARDIZED_ERROR_CODES.has(code)) {
     return code as ErrorCode;
   }
 
-  // Check legacy mapping
-  if (code in LegacyCodeMapping) {
+  // Check legacy mapping using own-property lookup to avoid Object.prototype hits
+  if (Object.prototype.hasOwnProperty.call(LegacyCodeMapping, code)) {
     return LegacyCodeMapping[code];
   }
 

@@ -7,7 +7,7 @@ from app.ai.tensor_gumbel_tree import (
     GPUGumbelMCTS, GPUGumbelMCTSConfig, MultiTreeMCTS, MultiTreeMCTSConfig,
 )
 from app.evaluation.search_pairs import canonical
-from app.models import MoveType
+from app.models import MoveType, Position
 from app.rules.default_engine import DefaultRulesEngine
 from app.training.gpu_mcts_selfplay import GPUMCTSSelfplayRunner
 from tests.contracts.test_contract_vectors import load_all_vectors
@@ -39,6 +39,43 @@ def test_match_runner_does_not_replace_a_region_by_the_first_at_its_anchor(posit
         region = selected.disconnected_regions[0]
         same = region.model_copy(update={"spaces": list(reversed(region.spaces))})
         assert canonical(moves, copy.model_copy(update={"disconnected_regions": (same,)})) is selected
+
+
+def test_match_runner_knows_a_region_by_its_squares(positions):
+    _, moves = positions["multi_phase.full_sequence_with_territory.06_choose_territory_option"]
+    choices = [m for m in moves if m.type == MoveType.CHOOSE_TERRITORY_OPTION]
+    assert any(len(m.disconnected_regions[0].spaces) > 1 for m in choices)
+    for selected in choices:
+        squares = selected.disconnected_regions[0].spaces
+        for square in squares:
+            assert canonical(moves, selected.model_copy(update={"to": square})) is selected
+        outside = next(p for x in range(8) for y in range(8) if (p := Position(x=x, y=y)) not in squares)
+        with pytest.raises(ValueError, match="illegal move"):
+            canonical(moves, selected.model_copy(update={"to": outside}))
+
+
+@pytest.mark.parametrize("same_square", [True, False])
+def test_regions_with_other_squares_stay_different(positions, same_square):
+    _, moves = positions["multi_phase.full_sequence_with_territory.06_choose_territory_option"]
+    choices = [m for m in moves if m.type == MoveType.CHOOSE_TERRITORY_OPTION]
+    pairs = [(a, b) for a in choices for b in choices if a is not b and (a.to == b.to) == same_square]
+    assert pairs
+    for a, b in pairs:
+        with pytest.raises(ValueError, match="illegal move"):
+            canonical([a], b)
+
+
+def test_regions_of_equal_size_stay_different_when_one_square_differs(positions):
+    _, moves = positions["multi_phase.full_sequence_with_territory.06_choose_territory_option"]
+    choice = next(m for m in moves if m.type == MoveType.CHOOSE_TERRITORY_OPTION
+                  and len(m.disconnected_regions[0].spaces) > 1)
+    region = choice.disconnected_regions[0]
+    other_square = next(p for x in range(8) for y in range(8) if (p := Position(x=x, y=y)) not in region.spaces)
+    spaces = [p if p == choice.to else other_square if p == region.spaces[-1] else p for p in region.spaces]
+    assert choice.to in spaces and other_square in spaces and len(spaces) == len(region.spaces)
+    other = choice.model_copy(update={"disconnected_regions": (region.model_copy(update={"spaces": spaces}),)})
+    with pytest.raises(ValueError, match="illegal move"):
+        canonical([choice], other)
 
 
 @pytest.mark.parametrize("name", [

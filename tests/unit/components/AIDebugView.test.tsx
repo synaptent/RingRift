@@ -145,7 +145,7 @@ describe('AIDebugView', () => {
       const aiEvaluation = { score: 3.14, breakdown: {} };
       render(<AIDebugView gameState={gameState} aiEvaluation={aiEvaluation} />);
       const scoreElement = screen.getByText('+3.14');
-      expect(scoreElement).toHaveClass('text-emerald-400');
+      expect(scoreElement).toHaveClass('text-green-400');
     });
 
     it('displays negative score without + prefix and red color', () => {

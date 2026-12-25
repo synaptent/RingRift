@@ -175,6 +175,7 @@ describe('Spectator Flow Tests', () => {
       getGameState: jest.fn(() => createActiveGameState()),
       getValidMoves: jest.fn(() => []),
       getInteractionHandler: jest.fn(() => interactionHandler),
+      isLeaving: jest.fn(() => false),
       handleAbandonmentForDisconnectedPlayer: jest.fn(),
       maybePerformAITurn: jest.fn(),
     };

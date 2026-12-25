@@ -85,6 +85,9 @@ function computeNextNonEliminatedPlayer(
   currentPlayer: number,
   numPlayers: number
 ): number {
+  if (numPlayers <= 0) {
+    return currentPlayer;
+  }
   let nextPlayer = (currentPlayer % numPlayers) + 1;
   let skips = 0;
 
@@ -2084,6 +2087,12 @@ export function computeFSMOrchestration(
   // after MOVE_STACK.
   if (move.type === 'move_stack' && move.to) {
     const stateForCaptureCheck = options?.postMoveStateForChainCheck ?? gameState;
+    const isHex =
+      stateForCaptureCheck.board.type === 'hexagonal' || stateForCaptureCheck.board.type === 'hex8';
+    const normalizedLanding: Position =
+      isHex && move.to.z === undefined
+        ? { x: move.to.x, y: move.to.y, z: -move.to.x - move.to.y || 0 }
+        : move.to;
 
     // Enumerate initial (overtaking) captures from the landing position only.
     // This mirrors Python GameEngine._get_capture_moves, which considers
@@ -2092,7 +2101,7 @@ export function computeFSMOrchestration(
       stateForCaptureCheck,
       {
         player: move.player,
-        currentPosition: move.to,
+        currentPosition: normalizedLanding,
         capturedThisChain: [],
       },
       {
@@ -2101,12 +2110,17 @@ export function computeFSMOrchestration(
     );
 
     if (initialCaptures.length > 0) {
-      const landingKey = positionToString(move.to);
+      const landingCanon = isHex
+        ? `${normalizedLanding.x},${normalizedLanding.y},${normalizedLanding.z ?? (-normalizedLanding.x - normalizedLanding.y || 0)}`
+        : positionToString(normalizedLanding);
       const pendingCaptures = initialCaptures
-        .filter(
-          (m): m is typeof m & { captureTarget: Position } =>
-            m.from != null && positionToString(m.from) === landingKey && m.captureTarget != null
-        )
+        .filter((m): m is typeof m & { captureTarget: Position } => {
+          if (m.from == null || m.captureTarget == null) return false;
+          const fromCanon = isHex
+            ? `${m.from.x},${m.from.y},${m.from.z ?? (-m.from.x - m.from.y || 0)}`
+            : positionToString(m.from);
+          return fromCanon === landingCanon;
+        })
         .map((m) => ({
           target: m.captureTarget,
           capturingPlayer: move.player,
@@ -2140,12 +2154,18 @@ export function computeFSMOrchestration(
     // mandatory chain continuation, leading to premature transition to
     // line_processing after an overtaking_capture.
     const stateForChainCheck = options?.postMoveStateForChainCheck ?? gameState;
+    const isHexChain =
+      stateForChainCheck.board.type === 'hexagonal' || stateForChainCheck.board.type === 'hex8';
+    const normalizedChainLanding: Position =
+      isHexChain && move.to.z === undefined
+        ? { x: move.to.x, y: move.to.y, z: -move.to.x - move.to.y || 0 }
+        : move.to;
 
     const continuations = enumerateChainCaptureSegments(
       stateForChainCheck,
       {
         player: move.player,
-        currentPosition: move.to,
+        currentPosition: normalizedChainLanding,
         // Rules-level continuation check never filters revisited targets; the
         // shared aggregate handles pathological cycles separately.
         capturedThisChain: [],
@@ -2194,13 +2214,8 @@ export function computeFSMOrchestration(
   // until all eliminations are complete. Removed the automatic turn_end transition
   // that was incorrectly assuming internal eliminations were the only eliminations.
 
-  // Handle no_territory_action: this also ends the turn and advances to next player
-  // The FSM may return ring_placement directly, but we need to ensure correct next player
-  // computation and phase resolution based on that player's ringsInHand.
+  // Handle no_territory_action: ensure it always transitions into turn_end.
   if (move.type === 'no_territory_action' && nextState.phase !== 'turn_end') {
-    // no_territory_action ends the turn - compute next player and transition to turn_end
-    // so the ringsInHand check below can properly resolve to ring_placement or movement
-    // Use computeNextNonEliminatedPlayer to skip permanently eliminated players (RR-CANON-R201)
     const computedNextPlayer = computeNextNonEliminatedPlayer(
       gameState,
       move.player,
@@ -2213,20 +2228,21 @@ export function computeFSMOrchestration(
     } as TurnEndState;
   }
 
-  // Handle forced_elimination: when FSM transitions to turn_end, the pure FSM uses
-  // simple modular rotation which doesn't skip eliminated players. Recompute the
-  // next player using computeNextNonEliminatedPlayer to match Python's FSM behavior.
-  // RR-PARITY-FIX-2025-12-13: Fixes 4-player games where forced_elimination would
-  // incorrectly rotate to eliminated players instead of skipping them.
-  if (move.type === 'forced_elimination' && nextState.phase === 'turn_end') {
+  // Whenever the FSM transitions to turn_end (via no_territory_action,
+  // skip_territory_processing, forced_elimination, or completing the last
+  // territory region/elimination), recompute nextPlayer using
+  // computeNextNonEliminatedPlayer so permanently eliminated players in
+  // 3p/4p games are always skipped (RR-CANON-R201).
+  if (nextState.phase === 'turn_end') {
+    const completedPlayer = (nextState as TurnEndState).completedPlayer;
     const computedNextPlayer = computeNextNonEliminatedPlayer(
       gameState,
-      move.player,
+      completedPlayer,
       context.numPlayers
     );
     nextState = {
       phase: 'turn_end',
-      completedPlayer: move.player,
+      completedPlayer,
       nextPlayer: computedNextPlayer,
     } as TurnEndState;
   }
@@ -2265,18 +2281,11 @@ export function computeFSMOrchestration(
   } else if (nextPhase === 'line_processing') {
     const lineState = nextState as LineProcessingState;
     const linesCount = lineState.detectedLines.length;
-    if (linesCount > 0) {
-      pendingDecisionType = 'line_order_required';
-      decisionSurface = {
-        pendingLines: lineState.detectedLines,
-        pendingRegions: [],
-        chainContinuations: [],
-        forcedEliminationCount: 0,
-      };
-    } else if (lineState.pendingLineRewardElimination) {
+    if (lineState.pendingLineRewardElimination) {
       // RR-CANON-R123: After choose_line_option with 'eliminate' choice,
       // the player must execute a separate eliminate_rings_from_stack move.
-      // Surface a decision so the orchestrator knows not to transition to territory_processing.
+      // Check this BEFORE linesCount > 0 because detectedLines remains populated
+      // while the line elimination is pending.
       pendingDecisionType = 'line_elimination_required';
       decisionSurface = {
         pendingLines: [],
@@ -2285,6 +2294,14 @@ export function computeFSMOrchestration(
         forcedEliminationCount: 0,
         // Include flag for orchestrator to surface the elimination decision
         pendingLineElimination: true,
+      };
+    } else if (linesCount > 0) {
+      pendingDecisionType = 'line_order_required';
+      decisionSurface = {
+        pendingLines: lineState.detectedLines,
+        pendingRegions: [],
+        chainContinuations: [],
+        forcedEliminationCount: 0,
       };
     } else if (!isLinePhaseMove(move.type)) {
       pendingDecisionType = 'no_line_action_required';

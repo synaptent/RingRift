@@ -25,6 +25,8 @@ const CANONICAL_LABELS: Record<string, string> = {
   swap_sides: 'Swap Sides',
   recovery_slide: 'Recovery',
   skip_recovery: 'Skip Recovery',
+  resign: 'Left the game',
+  timeout: 'Ran out of time',
 };
 
 const LEGACY_LABELS: Record<LegacyMoveType, string> = {
@@ -49,6 +51,31 @@ export function formatMoveTypeLabel(moveType: MoveType): string {
 
   const canonicalType = normalizeLegacyMoveType(moveType);
   return CANONICAL_LABELS[canonicalType] ?? canonicalType.replace(/_/g, ' ');
+}
+
+/** No board square is chosen for these actions. Their stored coordinates
+ * are placeholders and must not be shown as a move path. */
+export function positionlessMoveLabel(moveType: MoveType): string | null {
+  switch (moveType) {
+    case 'no_placement_action':
+      return 'No placement action';
+    case 'no_movement_action':
+      return 'No movement action';
+    case 'no_line_action':
+      return 'No line action';
+    case 'no_territory_action':
+      return 'No territory action';
+    case 'skip_placement':
+    case 'skip_capture':
+    case 'skip_recovery':
+    case 'skip_territory_processing':
+    case 'swap_sides':
+    case 'resign':
+    case 'timeout':
+      return formatMoveTypeLabel(moveType);
+    default:
+      return null;
+  }
 }
 
 export function getMoveCategoryLabel(moveType: MoveType): string {

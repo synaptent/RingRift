@@ -95,20 +95,22 @@ The CI workflow currently defines the following human‑readable job display nam
 - Orchestrator Parity (TS orchestrator + Python contracts)
 - Python Rules Parity (fixture-based)
 - Python Core Tests (non-parity)
+- Python Unit Tests (five parts)
 - Python AI Self-Play Healthcheck
 - Python Dependency Audit
-- Playwright E2E Tests
+- Playwright E2E Tests (three functional parts plus the move latency contract)
+- All CI checks (passes only when every other job in this list and file passed)
 
 In addition, two separate scheduled workflows define nightly jobs:
 
 - [`orchestrator-soak-nightly.yml`](../../.github/workflows/orchestrator-soak-nightly.yml) – **Orchestrator Invariant Soak (nightly)**
 - [`ai-healthcheck-nightly.yml`](../../.github/workflows/ai-healthcheck-nightly.yml) – **AI Self-Play Healthcheck (Nightly)**
 
-The [`parity-ci.yml`](../../.github/workflows/parity-ci.yml) workflow defines **TS↔Python replay parity** jobs that run on PRs touching engine code paths:
+The [`parity-ci.yml`](../../.github/workflows/parity-ci.yml) workflow defines **TS↔Python replay parity** jobs that run on every PR:
 
-- `replay-parity-check` (**"TS↔Python Replay Parity" job**) – Generates fresh 2P canonical games and runs TS↔Python replay parity validation via `scripts/check_ts_python_replay_parity.py --fail-on-divergence`. **Required for engine-touching PRs.**
-- `replay-parity-check-3p` (**"TS↔Python Replay Parity (3-player)" job**) – Same as above for 3-player games. **Required for engine-touching PRs.**
-- `replay-parity-check-4p` (**"TS↔Python Replay Parity (4-player)" job**) – Same as above for 4-player games. **Required for engine-touching PRs.**
+- `replay-parity-check` (**"TS↔Python Replay Parity" job**) – Generates fresh 2P canonical games and runs TS↔Python replay parity validation via `scripts/check_ts_python_replay_parity.py --fail-on-divergence`. **Runs on every PR.**
+- `replay-parity-check-3p` (**"TS↔Python Replay Parity (3-player)" job**) – Same as above for 3-player games. **Runs on every PR.**
+- `replay-parity-check-4p` (**"TS↔Python Replay Parity (4-player)" job**) – Same as above for 4-player games. **Runs on every PR.**
 - `extended-parity-check` (**"Extended Parity Check (Non-Blocking)" job**) – Runs parity check on all available DBs (scan mode). Non-blocking, only runs for PRs to `main`.
 
 - **Lint & type safety**
@@ -146,7 +148,7 @@ The [`parity-ci.yml`](../../.github/workflows/parity-ci.yml) workflow defines **
 - **Python core tests**
   - `python-core` (**"Python Core Tests (non-parity)" job**) – runs the non‑parity pytest suite (engine correctness, env interface, AI unit tests) under Python 3.11.
 - **Python dependency audit**
-  - `python-dependency-audit` (**"Python Dependency Audit" job**) – installs `ai-service/requirements.txt` and a **pinned** `pip-audit` CLI (`pip-audit>=2.7.0,<3.0.0`), runs the audit-policy contract tests, then runs the fail-closed wrapper. The wrapper rejects unknown, fixable, or expired findings and permits only evidence-backed, unfixable findings recorded in the expiring exception ledger. See [`PYTHON_AUDIT_EXCEPTIONS.md`](PYTHON_AUDIT_EXCEPTIONS.md) for the policy and review requirements. For local runs:
+  - `python-dependency-audit` (**"Python Dependency Audit" job**) – installs `ai-service/requirements-dev.txt` (the runtime packages plus the test and check tools) and a **pinned** `pip-audit` CLI (`pip-audit>=2.7.0,<3.0.0`), runs the audit-policy contract tests, then runs the fail-closed wrapper. The wrapper rejects unknown, fixable, or expired findings and permits only evidence-backed, unfixable findings recorded in the expiring exception ledger. See [`PYTHON_AUDIT_EXCEPTIONS.md`](PYTHON_AUDIT_EXCEPTIONS.md) for the policy and review requirements. For local runs:
 
     ```bash
     cd ai-service
@@ -155,7 +157,7 @@ The [`parity-ci.yml`](../../.github/workflows/parity-ci.yml) workflow defines **
     ```
 
 - **E2E/browser‐level tests (required)**
-  - `e2e-tests` (**"Playwright E2E Tests" job**) – stands up Postgres and Redis via CI services, then runs the complete Chromium Playwright surface against the app. Functional tests use bounded file-level concurrency; the unchanged WebSocket p95/p99 contract runs three times with one worker and no retries so suite contention cannot masquerade as application latency or be hidden by a retry. The job is blocking and uploads its Playwright report plus failure artefacts for inspection.
+  - `e2e-tests` (**"Playwright E2E Tests" job**) – stands up Postgres and Redis via CI services, then runs the complete Chromium Playwright surface against the app. Functional tests are split across three machines with bounded file-level concurrency; the unchanged WebSocket p95/p99 contract has its own machine and runs three times with one worker and no retries so suite contention cannot masquerade as application latency or be hidden by a retry. The job is blocking and uploads its Playwright report plus failure artefacts for inspection.
 
 When S‑05.F.1 is implemented, this job map should be used to define which jobs are **required gates** for `main`/`develop` merges (for example `lint-and-typecheck`, `test`, `ts-rules-engine`, `security-scan`, `docker-build`, `python-rules-parity`, `python-dependency-audit`, and `e2e-tests`) and which are optional or diagnostic.
 

@@ -39,17 +39,18 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from app.game_engine import GameEngine
 from app.models import (
     BoardType,
-    GamePhase,
     GameState,
     GameStatus,
     Move,
 )
+from app.rules.core import get_max_game_moves
 from app.rules.default_engine import DefaultRulesEngine
 from app.rules.fsm import TurnFSM, get_fsm_mode
 from app.training.env_mixins import (
@@ -59,12 +60,15 @@ from app.training.env_mixins import (
     TerminationHandlerMixin,
 )
 
+seed_all: Callable[[int], None] | None = None
 try:
-    from app.training.seed_utils import seed_all
+    from app.training.seed_utils import seed_all as _seed_all
+
+    seed_all = _seed_all
 except ImportError:  # pragma: no cover - torch not installed
     # seed_utils requires torch, which rules-only consumers (e.g. the
     # ringrift-env package) do not install. Seeded resets then raise below.
-    seed_all = None  # type: ignore[assignment]
+    seed_all = None
 
 logger = logging.getLogger(__name__)
 
@@ -120,51 +124,34 @@ logger = logging.getLogger(__name__)
 REPETITION_THRESHOLD = int(os.getenv("RINGRIFT_REPETITION_THRESHOLD", "0"))
 
 
-# Maximum move counts (individual actions, not player turns).
-# Each player turn typically involves 4-5+ moves:
-#   1. Ring placement (or no_placement_action)
-#   2. Stack movement (or forced_elimination)
-#   3. Line processing (no_line_action or capture sequence)
-#   4. Territory processing (choose_territory, skip, eliminate_rings, etc.)
-# So a game with ~30 player turns would have ~120-150 moves.
-# These limits use 5x-8x headroom on observed maximums to ensure
-# completion even for unusually long games.
+# Maximum move counts (individual move records, not player turns).
+#
+# These are the proven upper bounds on the length of any legal game
+# (see app.rules.core.get_max_game_moves for the proof). A cap at or above
+# the bound can never cut a legal game short, so every game ends by the
+# rules with exactly one winner. Real games are far shorter (square8 2p:
+# 50-300 records against a bound of 2,310), so the cap costs nothing in
+# normal play; it only stops a game whose engine is broken.
 THEORETICAL_MAX_MOVES: dict[BoardType, dict[int, int]] = {
-    BoardType.SQUARE8: {
-        2: 600,   # ~120 max moves observed (~25 turns * 5 moves/turn) + 5x headroom
-        3: 900,   # ~150 max moves * 6x headroom for 3-player
-        4: 1400,  # extrapolated with additional headroom
-    },
-    BoardType.SQUARE19: {
-        2: 2400,  # larger board, more phases (~400 moves typical)
-        3: 3000,  # additional headroom for multiplayer
-        4: 3600,
-    },
-    BoardType.HEX8: {
-        2: 600,   # similar to Square8 (61 cells vs 64)
-        3: 900,   # similar headroom for multiplayer
-        4: 1400,  # extrapolated
-    },
-    BoardType.HEXAGONAL: {
-        2: 3600,  # similar to Square19 scale
-        3: 4200,
-        4: 4800,
-    },
+    board_type: {n: get_max_game_moves(board_type, n) for n in (2, 3, 4)}
+    for board_type in (
+        BoardType.SQUARE8,
+        BoardType.SQUARE19,
+        BoardType.HEX8,
+        BoardType.HEXAGONAL,
+    )
 }
 
 
-def get_theoretical_max_moves(board_type: BoardType, num_players: int) -> int:
-    """Return theoretical maximum moves for a board type and player count.
-
-    If the exact player count isn't defined, extrapolate from the pattern.
-    """
-    board_limits = THEORETICAL_MAX_MOVES.get(board_type, {})
-    if num_players in board_limits:
-        return board_limits[num_players]
-    # Extrapolate: use 2-player base + increment per extra player
-    base = board_limits.get(2, 200)
-    increment = board_limits.get(3, base + 50) - base
-    return base + increment * (num_players - 2)
+def get_theoretical_max_moves(
+    board_type: BoardType,
+    num_players: int,
+    rings_per_player: int | None = None,
+) -> int:
+    """Return the proven maximum number of move records in a legal game."""
+    if isinstance(num_players, bool) or not isinstance(num_players, int) or num_players < 1:
+        raise ValueError(f"num_players must be a positive int, got {num_players!r}")
+    return get_max_game_moves(board_type, num_players, rings_per_player)
 
 
 # Canonical default evaluation configuration for heuristic
@@ -182,7 +169,12 @@ DEFAULT_TRAINING_EVAL_CONFIG: dict[str, Any] = {
     "eval_mode": "multi-start",
     "state_pool_id": "v1",
     "games_per_eval": 16,
-    "max_moves": 400,  # Increased for canonical recording (~4-5 moves/turn)
+    # Proven maximum game length over the boards above (2-player), so no
+    # evaluation game is cut short; real games end far sooner.
+    "max_moves": max(
+        get_max_game_moves(b, 2)
+        for b in (BoardType.SQUARE8, BoardType.SQUARE19, BoardType.HEXAGONAL)
+    ),
     "eval_randomness": 0.0,
     # RNG seed is supplied by calling code; see `build_training_eval_kwargs`.
 }
@@ -202,6 +194,7 @@ DEFAULT_TRAINING_EVAL_CONFIG: dict[str, Any] = {
 # boards / eval_mode / state_pool_id / eval_randomness by hand.
 TWO_PLAYER_TRAINING_PRESET: dict[str, Any] = {
     **DEFAULT_TRAINING_EVAL_CONFIG,
+    "boards": list(DEFAULT_TRAINING_EVAL_CONFIG["boards"]),
     "eval_randomness": 0.02,
 }
 
@@ -210,11 +203,12 @@ TWO_PLAYER_TRAINING_PRESET: dict[str, Any] = {
 # Training harnesses (CMA-ES, GA, self-play soaks) should consult this
 # mapping when constructing HeuristicAI instances so that:
 #
-# - Square8 uses the full structural evaluator (historical behaviour).
+# - Square8 and Hex8 use the full structural evaluator (historical behaviour).
 # - Square19 and Hexagonal boards default to the lightweight evaluator
 #   that omits Tier-2 structural/global features for better throughput.
 TRAINING_HEURISTIC_EVAL_MODE_BY_BOARD: dict[BoardType, str] = {
     BoardType.SQUARE8: "full",
+    BoardType.HEX8: "full",
     BoardType.SQUARE19: "light",
     BoardType.HEXAGONAL: "light",
 }
@@ -237,6 +231,7 @@ def build_training_eval_kwargs(
     to ensure comparable results across runs.
     """
     cfg: dict[str, Any] = dict(DEFAULT_TRAINING_EVAL_CONFIG)
+    cfg["boards"] = list(DEFAULT_TRAINING_EVAL_CONFIG["boards"])
     if games_per_eval is not None:
         cfg["games_per_eval"] = games_per_eval
     if eval_randomness is not None:
@@ -264,6 +259,7 @@ def get_two_player_training_kwargs(
     ``eval_mode`` or ``eval_randomness``) after calling this helper.
     """
     cfg: dict[str, Any] = dict(TWO_PLAYER_TRAINING_PRESET)
+    cfg["boards"] = list(TWO_PLAYER_TRAINING_PRESET["boards"])
     cfg["games_per_eval"] = games_per_eval
     cfg["seed"] = seed
     return cfg
@@ -290,7 +286,11 @@ class TrainingEnvConfig:
         default is chosen for the given board/player combination
         (see :func:`get_theoretical_max_moves`). Hitting this limit
         is treated as a host-level cutoff and surfaced as the
-        ``"max_moves"`` victory_reason in ``info``.
+        ``"max_moves"`` victory_reason in ``info``. A lower value is raised
+        to the proven maximum game length unless ``allow_early_cutoff``.
+    allow_early_cutoff:
+        Keep a ``max_moves`` below the proven maximum on purpose, for short
+        checks whose cut-off games are not results.
     reward_mode:
         Reward shaping mode used by :meth:`RingRiftEnv.step`:
 
@@ -320,9 +320,38 @@ class TrainingEnvConfig:
     # Experimental overrides for ablation studies
     rings_per_player: int | None = None  # Override default rings per player
     lps_rounds_required: int = 3  # LPS victory threshold (default: 3 consecutive rounds)
+    allow_early_cutoff: bool = False
+
+    def __post_init__(self) -> None:
+        if isinstance(self.num_players, bool) or not isinstance(self.num_players, int) or not (2 <= self.num_players <= 4):
+            raise ValueError(f"num_players must be in [2, 4], got {self.num_players!r}")
+        if self.max_moves is not None and (
+            isinstance(self.max_moves, bool) or not isinstance(self.max_moves, int) or self.max_moves <= 0
+        ):
+            raise ValueError(f"max_moves must be a positive int, got {self.max_moves!r}")
+        if self.reward_mode not in {"terminal", "shaped"}:
+            raise ValueError(
+                f"reward_mode must be 'terminal' or 'shaped', got {self.reward_mode!r}"
+            )
+        if self.rings_per_player is not None and (
+            isinstance(self.rings_per_player, bool)
+            or not isinstance(self.rings_per_player, int)
+            or self.rings_per_player <= 0
+        ):
+            raise ValueError(
+                f"rings_per_player must be a positive int, got {self.rings_per_player!r}"
+            )
+        if (
+            isinstance(self.lps_rounds_required, bool)
+            or not isinstance(self.lps_rounds_required, int)
+            or self.lps_rounds_required <= 0
+        ):
+            raise ValueError(
+                f"lps_rounds_required must be a positive int, got {self.lps_rounds_required!r}"
+            )
 
 
-def make_env(config: TrainingEnvConfig | None = None) -> "RingRiftEnv":
+def make_env(config: TrainingEnvConfig | None = None) -> RingRiftEnv:
     """Construct the canonical RingRift training environment.
 
     This helper centralises how environments are created so that all
@@ -366,6 +395,7 @@ def make_env(config: TrainingEnvConfig | None = None) -> "RingRiftEnv":
         use_default_rules_engine=config.use_default_rules_engine,
         rings_per_player=config.rings_per_player,
         lps_rounds_required=config.lps_rounds_required,
+        allow_early_cutoff=config.allow_early_cutoff,
     )
 
 
@@ -456,27 +486,58 @@ class RingRiftEnv(
         use_default_rules_engine: bool = True,
         rings_per_player: int | None = None,
         lps_rounds_required: int = 3,
+        allow_early_cutoff: bool = False,
     ):
+        if isinstance(num_players, bool) or not isinstance(num_players, int) or not (2 <= num_players <= 4):
+            raise ValueError(f"num_players must be in [2, 4], got {num_players!r}")
+        if max_moves is not None and (
+            isinstance(max_moves, bool) or not isinstance(max_moves, int) or max_moves <= 0
+        ):
+            raise ValueError(f"max_moves must be a positive int, got {max_moves!r}")
+        if reward_on not in {"terminal", "shaped"}:
+            raise ValueError(f"reward_on must be 'terminal' or 'shaped', got {reward_on!r}")
+        if rings_per_player is not None and (
+            isinstance(rings_per_player, bool)
+            or not isinstance(rings_per_player, int)
+            or rings_per_player <= 0
+        ):
+            raise ValueError(
+                f"rings_per_player must be a positive int, got {rings_per_player!r}"
+            )
+        if (
+            isinstance(lps_rounds_required, bool)
+            or not isinstance(lps_rounds_required, int)
+            or lps_rounds_required <= 0
+        ):
+            raise ValueError(
+                f"lps_rounds_required must be a positive int, got {lps_rounds_required!r}"
+            )
+
         self.board_type = board_type
         self.reward_on = reward_on
         self.num_players = num_players
 
-        # Determine max_moves: use theoretical max if not specified,
-        # and warn if explicitly set below theoretical max
-        theoretical_max = get_theoretical_max_moves(board_type, num_players)
+        # Determine max_moves. The cap is never below the proven maximum game
+        # length, so it can never end a legal game early. A lower cap is
+        # honoured only when the caller explicitly asks for an early cutoff
+        # (partial rollouts, tests).
+        theoretical_max = get_theoretical_max_moves(
+            board_type, num_players, rings_per_player
+        )
         if max_moves is None:
+            self.max_moves = theoretical_max
+        elif max_moves < theoretical_max and not allow_early_cutoff:
+            logger.info(
+                "max_moves=%d raised to the proven maximum game length %d "
+                "for %s/%dp (pass allow_early_cutoff=True to cut games short).",
+                max_moves,
+                theoretical_max,
+                board_type.value,
+                num_players,
+            )
             self.max_moves = theoretical_max
         else:
             self.max_moves = max_moves
-            if max_moves < theoretical_max:
-                logger.warning(
-                    "max_moves=%d is below theoretical max %d for %s/%dp. "
-                    "Games may end prematurely. Consider using theoretical max.",
-                    max_moves,
-                    theoretical_max,
-                    board_type.value,
-                    num_players,
-                )
         self._default_seed = default_seed
         self._state: GameState | None = None
         self._move_count: int = 0
@@ -624,6 +685,14 @@ class RingRiftEnv(
             A dictionary with episode metadata; see class docstring for
             the stable fields.
         """
+        # Reject stepping on an already-terminated episode before touching
+        # FSM state or incrementing _move_count.
+        if self.state.game_status != GameStatus.ACTIVE:
+            raise RuntimeError(
+                f"Cannot call step() on a terminated episode "
+                f"(status={self.state.game_status.value}); call reset() first"
+            )
+
         # Enforce canonical phase→MoveType mapping at the host boundary
         # before delegating to the underlying rules engine. This mirrors
         # the guard in GameEngine.apply_move and ensures that any client
@@ -631,20 +700,19 @@ class RingRiftEnv(
         # early during training and self-play.
         GameEngine._assert_phase_move_invariant(self.state, move)
 
+        # Enforce turn ownership at the host boundary BEFORE invoking FSM
+        # validation so a rejected wrong-player move never mutates FSM state.
+        if move.player != self.state.current_player:
+            raise ValueError(
+                f"Move player {move.player} does not match current player {self.state.current_player}"
+            )
+
         # FSM validation: validate user-provided move against phase-to-move contract.
         # In shadow mode, violations are logged but processing continues.
         # In active mode, FSMValidationError is raised for fail-fast debugging.
         if self._fsm is not None:
             self._fsm.validate_and_send(
                 self.state.current_phase, move, self.state
-            )
-
-        # Enforce turn ownership at the host boundary. This prevents
-        # mis-attributed moves (wrong player) from being applied or
-        # recorded during self-play and training.
-        if self.state.game_status == GameStatus.ACTIVE and move.player != self.state.current_player:
-            raise ValueError(
-                f"Move player {move.player} does not match current player {self.state.current_player}"
             )
 
         # Note: Move history length could be tracked here to detect any
@@ -689,7 +757,9 @@ class RingRiftEnv(
         }
 
         # Log anomalies for games hitting max_moves without winner
-        theoretical_max = get_theoretical_max_moves(self.board_type, self.num_players)
+        theoretical_max = get_theoretical_max_moves(
+            self.board_type, self.num_players, self._rings_per_player
+        )
         anomaly_info = self._log_non_termination_anomaly(
             terminated_by_budget, terminated_by_rules, theoretical_max
         )

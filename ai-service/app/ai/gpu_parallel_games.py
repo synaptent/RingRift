@@ -77,7 +77,7 @@ class GameRunnerConfig:
 
     # Board configuration
     batch_size: int = 64
-    board_size: int = 8
+    board_size: int | None = None  # None: taken from board_type (8 if that is unset too)
     num_players: int = 2
     board_type: str | None = None
     device: torch.device | None = None
@@ -113,7 +113,9 @@ class GameRunnerConfig:
     per_player_personas: list[str] | None = None
 
     def __post_init__(self) -> None:
-        """Validate configuration after initialization."""
+        """Fill in the board size and validate the configuration."""
+        if self.board_size is None:
+            self.board_size = BOARD_SIZES.get(self.board_type or "square8", 8)
         if self.per_player_personas is not None:
             if len(self.per_player_personas) != self.num_players:
                 raise ValueError(
@@ -215,7 +217,8 @@ from app.utils.resource_guard import check_gpu_memory, check_memory, clear_gpu_m
 from .gpu_batch import get_device
 from .gpu_batch_state import BatchGameState
 from .gpu_board_encoding import GPUBoardEncodingMixin
-from .gpu_game_types import GamePhase, GameStatus, MAX_STACK_HEIGHT
+from .gpu_game_end_mixin import GPUGameEndMixin
+from .gpu_game_types import GamePhase, GameStatus, MAX_STACK_HEIGHT, get_board_cell_count
 from .gpu_line_detection import (
     apply_line_elimination_batch,
     detect_lines_vectorized,
@@ -247,6 +250,7 @@ from .gpu_persona_mixin import GPUPersonaMixin
 from .gpu_runner_reporting import GPURunnerReportingMixin
 from .gpu_selection import (
     PolicyData,
+    _sample_from_segment_probs,
     select_moves_heuristic,
     select_moves_heuristic_with_policy,
     select_moves_vectorized,
@@ -267,6 +271,14 @@ if TYPE_CHECKING:
     from app.models import BoardType
 
 logger = logging.getLogger(__name__)
+
+# Canvas size per board type
+BOARD_SIZES: dict[str, int] = {
+    "hex8": 9,
+    "square8": 8,
+    "square19": 19,
+    "hexagonal": 25,
+}
 
 # Board cell counts for batch size calculation
 BOARD_CELLS: dict[str, int] = {
@@ -366,6 +378,7 @@ class ParallelGameRunner(
     GPURunnerReportingMixin,
     GPUValidationMixin,
     GPUPersonaMixin,
+    GPUGameEndMixin,
 ):
     """GPU-accelerated parallel game simulation.
 
@@ -403,7 +416,7 @@ class ParallelGameRunner(
         config: GameRunnerConfig | None = None,
         # Legacy individual parameters (for backward compatibility)
         batch_size: int = 64,
-        board_size: int = 8,
+        board_size: int | None = None,
         num_players: int = 2,
         device: torch.device | None = None,
         shadow_validation: bool = False,
@@ -437,7 +450,7 @@ class ParallelGameRunner(
 
             # Legacy parameters (used if config is None):
             batch_size: Number of games to run in parallel
-            board_size: Board dimension
+            board_size: Board dimension (default: the size of board_type, or 8)
             num_players: Number of players per game
             device: GPU device (auto-detected if None)
             shadow_validation: Enable shadow validation against CPU rules (move generation)
@@ -540,6 +553,8 @@ class ParallelGameRunner(
                 per_player_personas=per_player_personas,
             )
 
+        board_size = self.config.board_size
+
         # Store commonly accessed attributes directly for performance
         self.batch_size = batch_size
         # Handle board_size if passed as tuple (e.g., (8, 8) instead of 8)
@@ -584,7 +599,7 @@ class ParallelGameRunner(
             if not check_memory():
                 logger.warning("[ParallelGameRunner] System memory pressure detected")
 
-        # Pre-allocate state buffer
+        # Pre-allocate state buffer (history holds the longest legal game).
         self.state = BatchGameState.create_batch(
             batch_size=batch_size,
             board_size=self.board_size,  # Use validated board_size (int, not tuple)
@@ -593,6 +608,7 @@ class ParallelGameRunner(
             rings_per_player=rings_per_player,
             board_type=board_type,
             lps_rounds_required=self.lps_victory_rounds,
+            max_history_moves=self._history_capacity(self._max_game_moves_bound()),
         )
 
         # Shadow validation for GPU/CPU parity checking (Phase 2 - move generation)
@@ -646,8 +662,14 @@ class ParallelGameRunner(
             f"device={self.device}"
         )
 
-    def reset_games(self) -> None:
-        """Reset all games to initial state."""
+    def reset_games(self, max_history_moves: int | None = None) -> None:
+        """Reset all games to initial state.
+
+        ``max_history_moves`` sizes the per-game move record buffer; by default
+        it holds the longest legal game, so no record is lost.
+        """
+        if max_history_moves is None:
+            max_history_moves = self._history_capacity(self._max_game_moves_bound())
         self.state = BatchGameState.create_batch(
             batch_size=self.batch_size,
             board_size=self.board_size,
@@ -655,6 +677,8 @@ class ParallelGameRunner(
             device=self.device,
             rings_per_player=self.rings_per_player,
             board_type=self.board_type,
+            max_history_moves=max_history_moves,
+            lps_rounds_required=self.lps_victory_rounds,
         )
         # Clear policy recording buffer
         self._pending_policy.clear()
@@ -1091,53 +1115,7 @@ class ParallelGameRunner(
             # Compute probabilities
             probs = exp_scores / (sum_per_game[move_game_idx] + 1e-10)
 
-            # Segment-wise multinomial sampling using cumsum trick
-            game_idx = move_game_idx
-            is_sorted = (game_idx[1:] >= game_idx[:-1]).all() if moves.total_moves > 1 else True
-
-            if is_sorted:
-                sorted_indices = torch.arange(moves.total_moves, device=device)
-                sorted_game_idx = game_idx
-                sorted_probs = probs
-            else:
-                sorted_indices = torch.argsort(game_idx)
-                sorted_game_idx = game_idx[sorted_indices]
-                sorted_probs = probs[sorted_indices]
-
-            cumsum_probs = torch.cumsum(sorted_probs, dim=0)
-
-            game_starts = torch.zeros(batch_size, dtype=torch.long, device=device)
-            game_starts[1:] = torch.searchsorted(sorted_game_idx, torch.arange(1, batch_size, device=device))
-
-            cumsum_at_start = torch.zeros(batch_size, device=device)
-            cumsum_at_start[1:] = cumsum_probs[game_starts[1:] - 1]
-
-            per_game_cumsum = cumsum_probs - cumsum_at_start[sorted_game_idx]
-
-            # Generate one random value per game
-            rand_vals = torch.rand(batch_size, device=device)
-            exceeds_rand = per_game_cumsum > rand_vals[sorted_game_idx]
-
-            # Find first exceeding index per game
-            large_val = moves.total_moves + 1
-            indices_or_large = torch.where(
-                exceeds_rand,
-                torch.arange(moves.total_moves, device=device, dtype=torch.float32),
-                torch.full((moves.total_moves,), float(large_val), device=device)
-            )
-
-            first_exceed_f = torch.full((batch_size,), float(large_val), dtype=torch.float32, device=device)
-            first_exceed_f.scatter_reduce_(0, sorted_game_idx, indices_or_large, reduce='amin')
-            first_exceed = first_exceed_f.long()
-
-            # Map back to local indices
-            has_moves = moves.moves_per_game > 0
-            valid_selection = has_moves & active_mask & (first_exceed < large_val)
-
-            original_indices = sorted_indices[first_exceed.clamp(0, moves.total_moves - 1)]
-            local_idx = original_indices - moves.move_offsets
-
-            selected[valid_selection] = local_idx[valid_selection]
+            selected = _sample_from_segment_probs(probs, move_game_idx, moves, active_mask, selected)
 
         except Exception as e:
             logger.debug(f"Policy selection failed, falling back to center-bias: {e}")
@@ -1159,12 +1137,15 @@ class ParallelGameRunner(
         task_id: str | None = None,
         iteration: int = 0,
         temperature_callback: Callable[[int], float] | None = None,
+        allow_early_cutoff: bool = False,
     ) -> dict[str, Any]:
         """Run all games to completion.
 
         Args:
             weights_list: List of weight dicts (one per game) or None for default
-            max_moves: Maximum moves before declaring draw
+            max_moves: Move-record cap. Raised to the proven maximum game length
+                (``app.rules.core.get_max_game_moves``) so that no legal game is
+                cut short, unless ``allow_early_cutoff`` is True.
             callback: Optional callback(move_num, state) after each batch move
             snapshot_interval: If > 0, capture GameState snapshots every N moves per game.
                              Useful for NNUE training with full game trajectories.
@@ -1180,6 +1161,9 @@ class ParallelGameRunner(
                            scheduler = LinearDecaySchedule(initial_temp=1.0, final_temp=0.3)
                            callback = lambda move: scheduler.get_temperature(move)
                        January 27, 2026: Phase 2.2 temperature scheduling integration.
+            allow_early_cutoff: Keep a ``max_moves`` below the proven bound (for
+                       tests and benchmarks). Games cut off this way end with
+                       status MAX_MOVES and no winner.
 
         Returns:
             Dictionary with:
@@ -1188,7 +1172,20 @@ class ParallelGameRunner(
                 - game_lengths: List of game durations
                 - snapshots_captured: Number of snapshots captured (if snapshot_interval > 0)
         """
-        self.reset_games()
+        if not allow_early_cutoff:
+            bound = self._max_game_moves_bound()
+            if max_moves < bound:
+                logger.info(
+                    "[ParallelGameRunner] max_moves=%d raised to the proven maximum "
+                    "game length %d (pass allow_early_cutoff=True to keep it)",
+                    max_moves,
+                    bound,
+                )
+                max_moves = bound
+
+        # Hold every record of every game: legal games never exceed the bound,
+        # and an explicit early cutoff stops sooner.
+        self.reset_games(max_history_moves=self._history_capacity(min(max_moves, self._max_game_moves_bound())))
         start_time = time.perf_counter()
 
         # Track last snapshot move count per game for interval-based capture
@@ -1488,16 +1485,13 @@ class ParallelGameRunner(
         if not active_mask.any():
             return
 
-        lps_required = self.lps_victory_rounds
-        candidate_mask = (
-            active_mask
-            & (self.state.lps_consecutive_exclusive_rounds >= lps_required)
-            & (self.state.lps_consecutive_exclusive_player > 0)
-            & (
-                self.state.current_player
-                == self.state.lps_consecutive_exclusive_player
-            )
-        )
+        # The rounds may start at any seat, so any of the counts can qualify.
+        # A copy: the move checks below change current_player in place.
+        candidates = self.state.current_player.clone()
+        candidate_mask = active_mask & (
+            (self.state.lps_exclusive_rounds_by_start >= self.lps_victory_rounds)
+            & (self.state.lps_exclusive_player_by_start == candidates.unsqueeze(1))
+        ).any(dim=1)
         if not candidate_mask.any():
             return
 
@@ -1526,8 +1520,6 @@ class ParallelGameRunner(
                 )
 
         # Now determine winners using the pre-computed results (fully vectorized)
-        candidates = self.state.lps_consecutive_exclusive_player
-
         # For each candidate game, check if candidate has action and others don't
         for pid in range(1, self.num_players + 1):
             # Games where this player is the candidate
@@ -1568,129 +1560,96 @@ class ParallelGameRunner(
     ) -> None:
         """Update LPS round tracking (RR-CANON-R172) for games in mask.
 
-        Mirrors the CPU/TS approach:
-        - Track the first player of the current round.
-        - Mark each non-permanently-eliminated player as "seen" once per round.
-        - Record whether that player had any real action available at the start
-          of their turn (placements count; recovery does not).
-        - When cycling back to the first player, finalize the previous round and
-          update consecutive-exclusive round counters.
+        A full round is any contiguous cycle in which each player still in
+        rotation takes one turn, whichever seat it starts at. So one count runs
+        from every starting seat:
+
+        - It starts, and later completes a round, when its own seat starts a turn.
+        - A round counts for a player when only that player had a real action at
+          the start of their turn (placements count; recovery does not). It does
+          not matter whether the others are eliminated later in the round.
+        - The count of a seat that leaves the rotation stops, because the next
+          seat's count covers its later turns. Rounds it has completed still
+          count at the exclusive player's next turn.
         """
         active_mask = mask & self.state.get_active_mask()
         if not active_mask.any():
             return
 
+        state = self.state
         player_has_rings = self._compute_player_ring_status_batch()
-        current = self.state.current_player
-        first = self.state.lps_current_round_first_player
+        current = state.current_player.long()
+        seats = torch.arange(self.num_players + 1, device=self.device)
+        seen, real = state.lps_seen_by_start, state.lps_real_action_by_start
+        rounds, exclusive = state.lps_exclusive_rounds_by_start, state.lps_exclusive_player_by_start
 
-        first_has_rings = torch.gather(
-            player_has_rings,
-            dim=1,
-            index=first.unsqueeze(1).long(),
-        ).squeeze(1)
+        # Complete the round of the seat whose turn starts, if it has one open.
+        starts_here = active_mask.unsqueeze(1) & (current.unsqueeze(1) == seats)
+        completes = starts_here & seen.any(dim=2)
+        sole = torch.where(real.sum(dim=2) == 1, (real * seats).amax(dim=2), 0).to(exclusive.dtype)
+        streak = torch.where(sole == exclusive, rounds + 1, torch.ones_like(rounds))
+        rounds = torch.where(completes, torch.where(sole > 0, streak, 0), rounds)
+        exclusive = torch.where(completes, sole, exclusive)
 
-        starting_new_cycle = active_mask & ((first == 0) | (~first_has_rings))
+        # Stop the counts of seats that are out of the game. Drop a stopped count if its
+        # player has had a turn since the last completed round, or is out as well.
+        gone = active_mask.unsqueeze(1) & ~player_has_rings
+        had_turn = seen.gather(2, exclusive.long().unsqueeze(2)).squeeze(2)
+        void = (gone & had_turn) | (active_mask.unsqueeze(1) & ~player_has_rings.gather(1, exclusive.long()))
+        rounds = rounds.masked_fill(void, 0)
+        exclusive = exclusive.masked_fill(void, 0)
 
-        round_has_entries = self.state.lps_current_round_seen_mask.any(dim=1)
-        finalize_round = (
-            active_mask
-            & (~starting_new_cycle)
-            & (current == first)
-            & round_has_entries
-        )
+        # Open the next round of this seat and enter its turn in every open round.
+        # Movement and capture availability is added during MOVEMENT.
+        cleared = (starts_here | gone).unsqueeze(2)
+        seen = seen.masked_fill(cleared, False)
+        real = real.masked_fill(cleared, False)
+        turn = (starts_here | (active_mask.unsqueeze(1) & seen.any(dim=2))).unsqueeze(2) & starts_here.unsqueeze(1)
+        has_placement = state.rings_in_hand.gather(1, current.unsqueeze(1)) > 0
+        seen = seen | turn
+        real = real | (turn & has_placement.unsqueeze(2))
 
-        if starting_new_cycle.any():
-            idx = starting_new_cycle
-            self.state.lps_round_index[idx] += 1
-            self.state.lps_current_round_first_player[idx] = current[idx]
-            self.state.lps_current_round_seen_mask[idx] = False
-            self.state.lps_current_round_real_action_mask[idx] = False
-            self.state.lps_exclusive_player_for_completed_round[idx] = 0
-
-            # Reset consecutive tracking only if the prior exclusive player
-            # also dropped out (per TS semantics).
-            excl = self.state.lps_consecutive_exclusive_player
-            excl_has_rings = torch.gather(
-                player_has_rings,
-                dim=1,
-                index=excl.unsqueeze(1).long(),
-            ).squeeze(1)
-            reset_consecutive = idx & (~excl_has_rings)
-            if reset_consecutive.any():
-                self.state.lps_consecutive_exclusive_rounds[reset_consecutive] = 0
-                self.state.lps_consecutive_exclusive_player[reset_consecutive] = 0
-
-        if finalize_round.any():
-            idx = finalize_round
-            eligible = player_has_rings & self.state.lps_current_round_seen_mask
-            real_action_players = eligible & self.state.lps_current_round_real_action_mask
-
-            true_counts = real_action_players.sum(dim=1).to(torch.int16)
-
-            # FIX 2025-12-26: Use masked multiplication to find exclusive player ID.
-            # argmax on boolean tensor is semantically incorrect - it returns the first
-            # True index, not necessarily the exclusive player. Use masked multiplication
-            # with player indices instead to correctly identify the single True player.
-            device = real_action_players.device
-            player_indices = torch.arange(
-                real_action_players.shape[1], device=device, dtype=torch.int8
-            ).unsqueeze(0)  # Shape: (1, num_players+1)
-            # Multiply boolean mask by indices - only the True player's index survives
-            masked_indices = real_action_players.to(torch.int8) * player_indices
-            # Take max to get the exclusive player ID (works because only one is non-zero)
-            exclusive_pid_candidates = masked_indices.max(dim=1).values.to(torch.int8)
-
-            exclusive_pid = torch.where(
-                true_counts == 1,
-                exclusive_pid_candidates,
-                torch.zeros_like(exclusive_pid_candidates),
-            )
-
-            self.state.lps_exclusive_player_for_completed_round[idx] = exclusive_pid[idx]
-
-            has_exclusive = idx & (exclusive_pid != 0)
-            same_exclusive = has_exclusive & (
-                exclusive_pid == self.state.lps_consecutive_exclusive_player
-            )
-            if same_exclusive.any():
-                self.state.lps_consecutive_exclusive_rounds[same_exclusive] += 1
-
-            diff_exclusive = has_exclusive & (~same_exclusive)
-            if diff_exclusive.any():
-                self.state.lps_consecutive_exclusive_player[diff_exclusive] = exclusive_pid[diff_exclusive]
-                self.state.lps_consecutive_exclusive_rounds[diff_exclusive] = 1
-
-            no_exclusive = idx & (exclusive_pid == 0)
-            if no_exclusive.any():
-                self.state.lps_consecutive_exclusive_rounds[no_exclusive] = 0
-                self.state.lps_consecutive_exclusive_player[no_exclusive] = 0
-
-            # Start a new round from the current (first) player.
-            self.state.lps_round_index[idx] += 1
-            self.state.lps_current_round_first_player[idx] = current[idx]
-            self.state.lps_current_round_seen_mask[idx] = False
-            self.state.lps_current_round_real_action_mask[idx] = False
-
-        # Record that the current player started their turn in this round.
-        game_indices = torch.where(active_mask)[0]
-        player_indices = current[game_indices].long()
-        self.state.lps_current_round_seen_mask[game_indices, player_indices] = True
-
-        # Record initial real-action availability from placements only.
-        # Movement/capture availability is filled in during MOVEMENT phase.
-        rings_for_current = torch.gather(
-            self.state.rings_in_hand,
-            dim=1,
-            index=current.unsqueeze(1).long(),
-        ).squeeze(1)
-        has_placement = rings_for_current > 0
-        self.state.lps_current_round_real_action_mask[
-            game_indices, player_indices
-        ] |= has_placement[game_indices]
+        state.lps_seen_by_start, state.lps_real_action_by_start = seen, real
+        state.lps_exclusive_rounds_by_start, state.lps_exclusive_player_by_start = rounds, exclusive
+        self._report_furthest_lps_count(active_mask, starts_here)
 
         # Apply LPS victory at the start of the candidate's next turn.
         self._maybe_apply_lps_victory_at_turn_start(active_mask, player_has_rings)
+
+        # A stopped count is good for one turn of its player only.
+        spent = active_mask.unsqueeze(1) & ~seen.any(dim=2) & (exclusive == current.unsqueeze(1))
+        state.lps_exclusive_rounds_by_start = rounds.masked_fill(spent, 0)
+        state.lps_exclusive_player_by_start = exclusive.masked_fill(spent, 0)
+
+        # RR-CANON-R173: a bare board where nobody can place ends the game.
+        self._maybe_apply_global_stalemate_at_turn_start(active_mask)
+
+    def _report_furthest_lps_count(self, active_mask: torch.Tensor, starts_here: torch.Tensor) -> None:
+        """Copy the furthest LPS count into the single-value fields.
+
+        Exports, victory labels and evaluators read those. On a tie the count
+        reported last time stays.
+        """
+        state = self.state
+        first = state.lps_current_round_first_player.long()
+        seats = torch.arange(self.num_players + 1, device=self.device)
+        score = state.lps_exclusive_rounds_by_start.long() * 2 + (seats == first.unsqueeze(1))
+        unused = ~state.lps_seen_by_start.any(dim=2) & (state.lps_exclusive_rounds_by_start == 0)
+        best = score.masked_fill(unused, -1).argmax(dim=1)
+        games = torch.arange(self.batch_size, device=self.device)
+
+        new_round = active_mask & (starts_here[games, best] | (best != first))
+        state.lps_round_index[new_round] += 1
+        exclusive = state.lps_exclusive_player_by_start[games, best]
+        for field, value in (
+            (state.lps_current_round_first_player, best),
+            (state.lps_current_round_seen_mask, state.lps_seen_by_start[games, best]),
+            (state.lps_current_round_real_action_mask, state.lps_real_action_by_start[games, best]),
+            (state.lps_exclusive_player_for_completed_round, exclusive),
+            (state.lps_consecutive_exclusive_rounds, state.lps_exclusive_rounds_by_start[games, best]),
+            (state.lps_consecutive_exclusive_player, exclusive),
+        ):
+            field[active_mask] = value[active_mask].to(field.dtype)
 
     def _step_placement_phase(
         self,
@@ -1763,7 +1722,10 @@ class ParallelGameRunner(
                 games_placed = games_with_rings & (moves.moves_per_game > 0)
                 mark_real_action_batch(self.state, games_placed)
 
-        # Games with no rings: no_placement_action
+            # Rings in hand but nowhere legal to put one still needs a record (RR-CANON-R075)
+            games_no_placement = games_no_placement | (games_with_rings & (moves.moves_per_game == 0))
+
+        # Games with no rings or no legal placement: no_placement_action
         if games_no_placement.any():
             apply_no_action_moves_batch(self.state, games_no_placement)
 
@@ -1935,6 +1897,11 @@ class ParallelGameRunner(
                 self.state.lps_current_round_real_action_mask[
                     lps_game_indices, lps_players
                 ] |= has_real_action[lps_game_indices]
+                # Same for every open round this turn belongs to
+                self.state.lps_real_action_by_start[lps_game_indices, :, lps_players] |= (
+                    self.state.lps_seen_by_start[lps_game_indices, :, lps_players]
+                    & has_real_action[lps_game_indices].unsqueeze(1)
+                )
 
             # Shadow validation: validate move generation against CPU
             self._validate_movement_moves_sample(movement_moves, capture_moves, games_with_stacks)
@@ -2213,7 +2180,8 @@ class ParallelGameRunner(
 
         Detect lines and convert them to territory markers.
 
-        Per RR-CANON-R121-R122: Process all eligible lines for the current player.
+        Per RR-CANON-R121-R123: Process and pay for one line per step. Games with
+        another line stay in LINE_PROCESSING, as the territory phase does for regions.
         After line processing, check for new lines formed by territory collapse
         (cascade processing per RR-CANON-R144).
 
@@ -2228,18 +2196,27 @@ class ParallelGameRunner(
         # Process the lines (collapses markers to territory, sets pending elimination flag)
         # Returns first line position per game for move recording
         # Use option2_probability=0.0 for CPU parity (always use Option 1 with elimination)
-        line_positions = process_lines_batch(self.state, mask, option2_probability=0.0)
+        exact_length_games: set[int] = set()
+        line_ends: dict[int, tuple[int, int]] = {}
+        line_positions = process_lines_batch(
+            self.state, mask, option2_probability=0.0, exact_length_games=exact_length_games, line_ends=line_ends
+        )
         # RR-CANON-R123: Auto-apply line elimination for self-play (no interactive choice)
         # Capture elimination positions for move recording
         elimination_positions = apply_line_elimination_batch(self.state, mask)
 
         # Record canonical moves to move_history
-        # Games WITH lines: record CHOOSE_LINE_OPTION (player "chose" to process lines)
+        # Games WITH lines: record process_line, or CHOOSE_LINE_OPTION when overlength
         # Games WITHOUT lines: record NO_LINE_ACTION
-        self._record_line_phase_moves(mask, games_with_lines, elimination_positions, line_positions)
+        self._record_line_phase_moves(
+            mask, games_with_lines, elimination_positions, line_positions, exact_length_games, line_ends
+        )
 
-        # After line processing, advance to TERRITORY_PROCESSING phase
-        self.state.current_phase[mask] = GamePhase.TERRITORY_PROCESSING
+        # Games with another line stay for the next step; the rest advance
+        done = mask
+        if games_with_lines.any():
+            done = mask & ~self._check_for_new_lines(mask & games_with_lines)
+        self.state.current_phase[done] = GamePhase.TERRITORY_PROCESSING
 
     def _record_line_phase_moves(
         self,
@@ -2247,11 +2224,15 @@ class ParallelGameRunner(
         games_with_lines: torch.Tensor,
         elimination_positions: dict[int, tuple[int, int]],
         line_positions: dict[int, tuple[int, int]],
+        exact_length_games: set[int],
+        line_ends: dict[int, tuple[int, int]],
     ) -> None:
         """Record canonical line processing moves to move_history.
 
         Per canonical contract (RR-CANON-R123), LINE_PROCESSING phase must emit:
-        - Games WITH lines: CHOOSE_LINE_OPTION + ELIMINATE_RINGS_FROM_STACK
+        - Games WITH lines: the line move + ELIMINATE_RINGS_FROM_STACK. An exact-length
+          line is process_line (LINE_FORMATION here), the only move the rules engines
+          offer for it; an overlength line is CHOOSE_LINE_OPTION.
         - Games WITHOUT lines: NO_LINE_ACTION
 
         The elimination move is separate from the line choice per RR-CANON-R123
@@ -2262,6 +2243,9 @@ class ParallelGameRunner(
             games_with_lines: Which games had lines to process
             elimination_positions: Dict mapping game_idx to (y, x) of eliminated stack
             line_positions: Dict mapping game_idx to (y, x) of first position of processed line
+            exact_length_games: Games whose processed line has exactly the required length
+            line_ends: Dict mapping game_idx to (y, x) of the line's other end. Two lines can
+                share their first position.
         """
         from .gpu_game_types import MoveType
 
@@ -2289,17 +2273,22 @@ class ParallelGameRunner(
             player = int(players_np[i])
 
             if had_lines_np[i]:
-                # RR-CANON-R123: Record CHOOSE_LINE_OPTION + ELIMINATE_RINGS_FROM_STACK
+                # RR-CANON-R123: Record the line move + ELIMINATE_RINGS_FROM_STACK
                 # First: record the line choice move
                 # Get first position of processed line for this game (for CPU parity)
                 line_y, line_x = line_positions.get(g, (-1, -1))
-                self.state.move_history[g, move_count, 0] = MoveType.CHOOSE_LINE_OPTION
+                self.state.move_history[g, move_count, 0] = (
+                    MoveType.LINE_FORMATION if g in exact_length_games else MoveType.CHOOSE_LINE_OPTION
+                )
                 self.state.move_history[g, move_count, 1] = player
                 self.state.move_history[g, move_count, 2] = -1  # from_y (not used)
                 self.state.move_history[g, move_count, 3] = -1  # from_x (not used)
                 self.state.move_history[g, move_count, 4] = line_y  # to_y: first pos of line
                 self.state.move_history[g, move_count, 5] = line_x  # to_x: first pos of line
                 self.state.move_history[g, move_count, 6] = GamePhase.LINE_PROCESSING
+                end_y, end_x = line_ends.get(g, (-1, -1))
+                self.state.move_history[g, move_count, 7] = end_y
+                self.state.move_history[g, move_count, 8] = end_x
                 self.state.move_count[g] += 1
                 move_count += 1
 
@@ -2409,76 +2398,10 @@ class ParallelGameRunner(
             still_territory = games_to_check & (self.state.current_phase == GamePhase.TERRITORY_PROCESSING)
             self.state.current_phase[still_territory] = GamePhase.END_TURN
 
-        # December 2025: Check for player elimination after territory processing
-        # If any player has been eliminated (no rings anywhere), end the game
-        self._check_player_elimination(mask)
-
-    def _check_opponent_eliminated(
-        self, mask: torch.Tensor, games_with_territory: torch.Tensor
-    ) -> torch.Tensor:
-        """Check if opponent was eliminated by territory processing.
-
-        Returns a boolean mask of games where opponent has no rings left.
-        Used to skip self-elimination recording when game ends during territory.
-
-        Optimized 2025-12-24: Fully vectorized for 2-player games.
-        """
-        result = torch.zeros(self.batch_size, dtype=torch.bool, device=self.device)
-
-        active_mask = mask & games_with_territory & self.state.get_active_mask()
-        if not active_mask.any():
-            return result
-
-        # Compute player ring status
-        player_has_rings = self._compute_player_ring_status_batch()
-
-        # In 2-player games, check if the opponent has no rings (vectorized)
-        if self.num_players == 2:
-            # Compute opponent player index: if current==1 then opponent==2, else opponent==1
-            current_players = self.state.current_player  # (batch_size,)
-            opponent_players = torch.where(
-                current_players == 1,
-                torch.tensor(2, device=self.device),
-                torch.tensor(1, device=self.device)
-            )
-            # Gather opponent's ring status
-            opponent_indices = opponent_players.unsqueeze(1).long()  # (batch_size, 1) - int64 for gather
-            opponent_has_rings = player_has_rings.gather(1, opponent_indices).squeeze(1)  # (batch_size,)
-            # Result: opponent eliminated (no rings) in active games
-            result = active_mask & ~opponent_has_rings
-
-        return result
-
-    def _check_player_elimination(self, mask: torch.Tensor) -> None:
-        """Check if any player has been eliminated (no rings anywhere).
-
-        A player is eliminated when they have:
-        - No controlled stacks
-        - No rings in hand
-        - No buried rings (cannot recover)
-
-        When a player is eliminated, the remaining player wins.
-        This matches CPU's game-over detection after territory processing.
-        """
-        active_mask = mask & self.state.get_active_mask()
-        if not active_mask.any():
-            return
-
-        # Compute player ring status for all players
-        player_has_rings = self._compute_player_ring_status_batch()
-
-        # For each player, check if they have no rings at all
-        for p in range(1, self.num_players + 1):
-            # Games where player p has no rings
-            player_eliminated = active_mask & ~player_has_rings[:, p]
-
-            if player_eliminated.any():
-                # Player p is eliminated, determine winner
-                # In 2-player game, the other player wins
-                if self.num_players == 2:
-                    winner = 2 if p == 1 else 1
-                    self.state.winner[player_eliminated] = winner
-                    self.state.game_status[player_eliminated] = GameStatus.COMPLETED
+        # Paying for territory with a last ring can reach the ring-elimination
+        # threshold (RR-CANON-R170). Running out of rings does not end the game by
+        # itself: the player who is left wins under R170 to R173 like anyone else.
+        self._check_victory_conditions(mask)
 
     def _check_territory_victory(self, mask: torch.Tensor) -> torch.Tensor:
         """Check for territory victory per RR-CANON-R171/R062.
@@ -2501,7 +2424,7 @@ class ParallelGameRunner(
             return result
 
         # Territory victory minimum: floor(totalSpaces / numPlayers) + 1
-        total_spaces = self.board_size * self.board_size
+        total_spaces = get_board_cell_count(self.board_size)
         min_threshold = total_spaces // self.num_players + 1
 
         # Vectorized: Get current player's territory for all games
@@ -2543,67 +2466,20 @@ class ParallelGameRunner(
         Returns:
             Boolean mask of games that have more territory regions available.
         """
-        from .gpu_territory import (
-            _find_eligible_territory_cap,
-            _find_regions_with_border_color,
-            _is_color_disconnected,
-        )
+        from .gpu_territory import _has_claimable_region
 
         result = torch.zeros(self.batch_size, dtype=torch.bool, device=self.device)
 
         if not mask.any():
             return result
 
-        import numpy as np
-
         # Optimized 2025-12-24: Pre-extract to avoid per-iteration .item() calls
         game_status_np = self.state.game_status.cpu().numpy()
         current_player_np = self.state.current_player.cpu().numpy()
 
         for g in torch.where(mask)[0].tolist():
-            # Check if game is still active
-            if game_status_np[g] != GameStatus.ACTIVE:
-                continue
-
-            player = int(current_player_np[g])
-
-            # Get board state as numpy for efficiency
-            stack_owner_np = self.state.stack_owner[g].cpu().numpy()
-            stack_height_np = self.state.stack_height[g].cpu().numpy()
-            marker_owner_np = self.state.marker_owner[g].cpu().numpy()
-
-            # RR-CANON-R142 fix: Don't early-exit based on controlling player count
-            # ActiveColors includes ALL rings (buried too), not just controlling players.
-            # Empty regions can be color-disconnected even with 1 controlling player
-            # if another player has buried rings. Let _is_color_disconnected handle filtering.
-            # Only skip if no stacks exist at all.
-            has_any_stacks = (stack_height_np > 0).any()
-            if not has_any_stacks:
-                continue  # No stacks on board, no territory processing possible
-
-            marker_colors = {int(c) for c in np.unique(marker_owner_np) if c > 0}
-
-            if not marker_colors:
-                continue
-
-            # Find all candidate regions with marker barriers
-            candidate_regions = []
-            for border_color in marker_colors:
-                regions = _find_regions_with_border_color(self.state, g, border_color)
-                candidate_regions.extend(regions)
-
-            # Check for color-disconnected regions the player can claim
-            for region, border_player, _start_pos in candidate_regions:
-                if not _is_color_disconnected(self.state, g, region):
-                    continue
-
-                # Check if player has eligible cap outside region
-                cap = _find_eligible_territory_cap(
-                    self.state, g, player, excluded_positions=region
-                )
-                if cap is not None:
-                    result[g] = True
-                    break  # Found one eligible region, that's enough
+            if game_status_np[g] == GameStatus.ACTIVE:
+                result[g] = _has_claimable_region(self.state, g, int(current_player_np[g]))
 
         return result
 
@@ -2611,8 +2487,8 @@ class ParallelGameRunner(
         self,
         mask: torch.Tensor,
         games_with_territory: torch.Tensor,
-        territory_moves: dict[int, list[tuple[int, int, int, int, int]]],
-        region_positions: dict[int, tuple[int, int]],
+        territory_moves: dict[int, list[tuple[int, int, int, int, int, int]]],
+        region_positions: dict[int, tuple[int, int, int]],
         skip_elimination: torch.Tensor | None = None,
     ) -> None:
         """Record canonical territory processing moves to move_history.
@@ -2632,9 +2508,9 @@ class ParallelGameRunner(
         Args:
             mask: Games being processed in this phase
             games_with_territory: Which games had territory to claim
-            territory_moves: Dict mapping game_idx to list of (player, region_y, region_x, elim_y, elim_x)
-            region_positions: Dict mapping game_idx to (y, x) first region position (backwards compat)
-            skip_elimination: Boolean mask - skip elimination recording for games with territory victory
+            territory_moves: Dict mapping game_idx to list of (player, region_y, region_x, elim_y, elim_x, border)
+            region_positions: Dict mapping game_idx to (y, x, border) of the last region processed
+            skip_elimination: Boolean mask - games won by the last region, which is not paid for
         """
         from .gpu_game_types import MoveType
 
@@ -2664,23 +2540,9 @@ class ParallelGameRunner(
             if had_territory_np[i]:
                 # RR-CANON-R145: Record CHOOSE_TERRITORY_OPTION + ELIMINATE_RINGS_FROM_STACK pairs
                 # CPU parity: Each territory needs its own CHOOSE + ELIM pair
-                # Skip all recording if territory victory was achieved - game ends immediately
-                if skip_elimination is not None and skip_elimination[g]:
-                    # Record just the first territory choice for history, then skip
-                    region_y, region_x = region_positions.get(g, (-1, -1))
-                    self.state.move_history[g, move_count, 0] = MoveType.CHOOSE_TERRITORY_OPTION
-                    self.state.move_history[g, move_count, 1] = player
-                    self.state.move_history[g, move_count, 2] = -1
-                    self.state.move_history[g, move_count, 3] = -1
-                    self.state.move_history[g, move_count, 4] = region_y
-                    self.state.move_history[g, move_count, 5] = region_x
-                    self.state.move_history[g, move_count, 6] = GamePhase.TERRITORY_PROCESSING
-                    self.state.move_count[g] += 1
-                    continue  # Territory victory - game ends, no elimination moves
-
                 # Record CHOOSE + ELIM pair for each territory processed
                 moves = territory_moves.get(g, [])
-                for elim_player, region_y, region_x, elim_y, elim_x in moves:
+                for elim_player, region_y, region_x, elim_y, elim_x, border in moves:
                     if elim_player != player:
                         continue  # Only record moves for current player
                     if move_count >= self.state.max_history_moves - 1:
@@ -2694,6 +2556,7 @@ class ParallelGameRunner(
                     self.state.move_history[g, move_count, 4] = region_y  # to_y: region representative
                     self.state.move_history[g, move_count, 5] = region_x  # to_x: region representative
                     self.state.move_history[g, move_count, 6] = GamePhase.TERRITORY_PROCESSING
+                    self.state.move_history[g, move_count, 7] = border  # color of the markers around it
                     self.state.move_count[g] += 1
                     move_count += 1
 
@@ -2707,6 +2570,19 @@ class ParallelGameRunner(
                     self.state.move_history[g, move_count, 6] = GamePhase.TERRITORY_PROCESSING
                     self.state.move_count[g] += 1
                     move_count += 1
+
+                # The region that won the game comes last and has no elimination
+                if skip_elimination is not None and skip_elimination[g] and move_count < self.state.max_history_moves:
+                    region_y, region_x, border = region_positions.get(g, (-1, -1, -1))
+                    self.state.move_history[g, move_count, 0] = MoveType.CHOOSE_TERRITORY_OPTION
+                    self.state.move_history[g, move_count, 1] = player
+                    self.state.move_history[g, move_count, 2] = -1
+                    self.state.move_history[g, move_count, 3] = -1
+                    self.state.move_history[g, move_count, 4] = region_y
+                    self.state.move_history[g, move_count, 5] = region_x
+                    self.state.move_history[g, move_count, 6] = GamePhase.TERRITORY_PROCESSING
+                    self.state.move_history[g, move_count, 7] = border
+                    self.state.move_count[g] += 1
             else:
                 # No territory: record NO_TERRITORY_ACTION
                 self.state.move_history[g, move_count, 0] = MoveType.NO_TERRITORY_ACTION
@@ -2933,20 +2809,18 @@ class ParallelGameRunner(
         """
         state = self.state
 
-        # Pre-extract all needed values to numpy/Python in one batch
-        # This minimizes GPU↔CPU sync points
-        from_y = int(moves.from_y[move_idx].cpu().numpy())
-        from_x = int(moves.from_x[move_idx].cpu().numpy())
-        to_y = int(moves.to_y[move_idx].cpu().numpy())
-        to_x = int(moves.to_x[move_idx].cpu().numpy())
-        player = int(state.current_player[g].cpu().numpy())
-        move_type = int(moves.move_type[move_idx].cpu().numpy())
-        move_count = int(state.move_count[g].cpu().numpy())
-        is_chain = bool(state.in_capture_chain[g].cpu().numpy())
-        current_phase = int(state.current_phase[g].cpu().numpy())
-        attacker_height = int(state.stack_height[g, from_y, from_x].cpu().numpy())
-        defender_height = int(state.stack_height[g, to_y, to_x].cpu().numpy())
-        defender_owner = int(state.stack_owner[g, to_y, to_x].cpu().numpy())
+        # Pre-extract scalar values in two stacked GPU→CPU syncs instead of 12.
+        from_y, from_x, to_y, to_x, player, move_type, move_count, is_chain_int, current_phase = (
+            torch.stack([t.to(torch.int32) for t in (
+                moves.from_y[move_idx], moves.from_x[move_idx], moves.to_y[move_idx], moves.to_x[move_idx],
+                state.current_player[g], moves.move_type[move_idx], state.move_count[g],
+                state.in_capture_chain[g], state.current_phase[g],
+            )]).cpu().tolist()
+        )
+        is_chain = bool(is_chain_int)
+        attacker_height, defender_height, defender_owner = torch.stack([t.to(torch.int32) for t in (
+            state.stack_height[g, from_y, from_x], state.stack_height[g, to_y, to_x], state.stack_owner[g, to_y, to_x],
+        )]).cpu().tolist()
 
         # Pre-extract marker_owner slice for the game
         marker_owner_g = state.marker_owner[g].cpu().numpy()
@@ -3022,21 +2896,18 @@ class ParallelGameRunner(
         """
         state = self.state
 
-        # Pre-extract all needed values to numpy/Python in one batch
-        from_y = int(moves.from_y[move_idx].cpu().numpy())
-        from_x = int(moves.from_x[move_idx].cpu().numpy())
-        to_y = int(moves.to_y[move_idx].cpu().numpy())
-        to_x = int(moves.to_x[move_idx].cpu().numpy())
-        player = int(state.current_player[g].cpu().numpy())
-        move_type = int(moves.move_type[move_idx].cpu().numpy())
-        move_count = int(state.move_count[g].cpu().numpy())
-        moving_height = int(state.stack_height[g, from_y, from_x].cpu().numpy())
+        # Pre-extract scalar values in two stacked GPU→CPU syncs instead of 10.
+        from_y, from_x, to_y, to_x, player, move_type, move_count = torch.stack([t.to(torch.int32) for t in (
+            moves.from_y[move_idx], moves.from_x[move_idx], moves.to_y[move_idx], moves.to_x[move_idx],
+            state.current_player[g], moves.move_type[move_idx], state.move_count[g],
+        )]).cpu().tolist()
 
         # Pre-extract marker_owner and stack info for the game
         marker_owner_g = state.marker_owner[g].cpu().numpy()
         dest_marker = int(marker_owner_g[to_y, to_x])
-        dest_owner = int(state.stack_owner[g, to_y, to_x].cpu().numpy())
-        dest_height = int(state.stack_height[g, to_y, to_x].cpu().numpy())
+        moving_height, dest_owner, dest_height = torch.stack([t.to(torch.int32) for t in (
+            state.stack_height[g, from_y, from_x], state.stack_owner[g, to_y, to_x], state.stack_height[g, to_y, to_x],
+        )]).cpu().tolist()
 
         # Record move in history
         if move_count < state.max_history_moves:
@@ -3103,15 +2974,12 @@ class ParallelGameRunner(
         """
         state = self.state
 
-        # Pre-extract all needed values to numpy/Python in one batch
-        from_y = int(moves.from_y[move_idx].cpu().numpy())
-        from_x = int(moves.from_x[move_idx].cpu().numpy())
-        to_y = int(moves.to_y[move_idx].cpu().numpy())
-        to_x = int(moves.to_x[move_idx].cpu().numpy())
-        player = int(state.current_player[g].cpu().numpy())
-        move_type = int(moves.move_type[move_idx].cpu().numpy())
-        move_count = int(state.move_count[g].cpu().numpy())
-        current_buried = int(state.buried_rings[g, player].cpu().numpy())
+        # Pre-extract scalar values in two stacked GPU→CPU syncs.
+        from_y, from_x, to_y, to_x, player, move_type, move_count = torch.stack([t.to(torch.int32) for t in (
+            moves.from_y[move_idx], moves.from_x[move_idx], moves.to_y[move_idx], moves.to_x[move_idx],
+            state.current_player[g], moves.move_type[move_idx], state.move_count[g],
+        )]).cpu().tolist()
+        current_buried = int(state.buried_rings[g, player].item())
 
         # Record move in history
         if move_count < state.max_history_moves:
@@ -3156,19 +3024,16 @@ class ParallelGameRunner(
         single_game_mask[g] = True
 
         for _iteration in range(max_iterations):
-            # Check for lines for the current player using vectorized detection
-            _, line_counts = detect_lines_vectorized(self.state, player, single_game_mask)
+            # Process and pay for each line in turn (RR-CANON-R121, R123)
+            # Use option2_probability=0.0 for CPU parity (always use Option 1 with elimination)
+            formed_line = False
+            while process_lines_batch(self.state, single_game_mask, option2_probability=0.0):
+                apply_line_elimination_batch(self.state, single_game_mask)
+                formed_line = True
 
-            # Pre-extract to numpy to avoid .item() sync (Dec 2025 optimization)
-            if line_counts.cpu().numpy()[g] == 0:
+            if not formed_line:
                 # No lines formed, we're done with cascade
                 break
-
-            # Process lines (collapse markers, set pending elimination flag)
-            # Use option2_probability=0.0 for CPU parity (always use Option 1 with elimination)
-            process_lines_batch(self.state, single_game_mask, option2_probability=0.0)
-            # RR-CANON-R123: Auto-apply line elimination for cascade processing
-            apply_line_elimination_batch(self.state, single_game_mask)
 
             # After line processing, check for territory claims (current player only)
             # Return values not needed here - cascade processing doesn't record moves
@@ -3217,8 +3082,8 @@ class ParallelGameRunner(
             temperature=1.0
         )
 
-    def _check_victory_conditions(self) -> None:
-        """Check and update victory conditions for all games.
+    def _check_victory_conditions(self, mask: torch.Tensor | None = None) -> None:
+        """Check and update victory conditions for all games, or only those in ``mask``.
 
         Implements canonical rules:
         - RR-CANON-R170: Ring-elimination victory (eliminatedRingsTotal >= victoryThreshold)
@@ -3230,6 +3095,8 @@ class ParallelGameRunner(
         - territoryVictoryMinimum = floor(totalSpaces / numPlayers) + 1 [plus dominance check]
         """
         active_mask = self.state.get_active_mask()
+        if mask is not None:
+            active_mask = active_mask & mask
 
         # Canonical thresholds depend on board type and player count (RR-CANON-R061/R062).
         from app.models import BoardType
@@ -3272,106 +3139,6 @@ class ParallelGameRunner(
             self.state.winner[victory_mask] = p
             self.state.game_status[victory_mask] = GameStatus.COMPLETED
 
-    def _check_stalemate(self, mask: torch.Tensor) -> None:
-        """Check for stalemate condition (no valid moves for current player).
-
-        Per RR-CANON-R175 (implied): If the current player has no valid moves
-        and cannot make any progress (no placement, no movement, no recovery),
-        then the game ends in a stalemate (draw) or tiebreaker by stack count.
-
-        This is called during MOVEMENT phase when a player has neither:
-        - Controlled stacks to move
-        - Rings in hand to place
-        - Recovery moves available
-
-        Stalemate resolution per canonical rules:
-        - Winner determined by highest total stack height
-        - Ties result in draw
-        """
-        active_mask = mask & self.state.get_active_mask()
-        if not active_mask.any():
-            return
-
-        state = self.state
-        device = self.device
-        batch_size = self.batch_size
-
-        # === BATCHED STALEMATE CHECK ===
-        # Get current players for all games (batch_size,)
-        current_players = state.current_player
-
-        # Check if current player has any stacks (vectorized)
-        # Create player mask for each game: (batch_size, H, W)
-        player_mask = (
-            state.stack_owner
-            == current_players.unsqueeze(-1).unsqueeze(-1)
-        )
-        has_stacks = player_mask.flatten(1).any(dim=1)
-
-        # Check if player has rings in hand (vectorized using gather)
-        player_indices = current_players.unsqueeze(-1).long()  # (batch_size, 1) - int64 for gather
-        has_rings_in_hand = (
-            torch.gather(state.rings_in_hand, 1, player_indices).squeeze(-1) > 0
-        )
-
-        # Check markers (vectorized)
-        marker_mask = (
-            state.marker_owner
-            == current_players.unsqueeze(-1).unsqueeze(-1)
-        )
-        has_markers = marker_mask.flatten(1).any(dim=1)
-
-        # Check buried rings (vectorized)
-        has_buried = (
-            torch.gather(state.buried_rings, 1, player_indices).squeeze(-1) > 0
-        )
-
-        # Can recover if has both markers and buried rings
-        can_recover = has_markers & has_buried
-
-        # Stalemate: no stacks, no rings in hand, can't recover
-        is_stalemate = active_mask & ~has_stacks & ~has_rings_in_hand & ~can_recover
-
-        if not is_stalemate.any():
-            return
-
-        # === TIEBREAKER RESOLUTION ===
-        # For stalemate games, determine winner by stack height
-        # Compute total height per player across all games at once
-
-        # Stack heights per player: (batch_size, num_players)
-        player_heights = torch.zeros(
-            batch_size, self.num_players + 1, dtype=torch.float32, device=device
-        )
-
-        for p in range(1, self.num_players + 1):
-            p_mask = state.stack_owner == p
-            player_heights[:, p] = (
-                state.stack_height.float() * p_mask.float()
-            ).sum(dim=(1, 2))
-
-        # Find max height per game (excluding player 0)
-        heights_to_compare = player_heights[:, 1 : self.num_players + 1]
-        max_heights, best_players = heights_to_compare.max(dim=1)
-        best_players = best_players + 1  # Adjust for 1-indexed players
-
-        # Check for ties (more than one player at max height)
-        is_at_max = heights_to_compare == max_heights.unsqueeze(-1)
-        num_at_max = is_at_max.sum(dim=1)
-        is_tie = num_at_max > 1
-
-        # Set winners
-        winners = torch.where(
-            is_tie | (max_heights == 0),
-            torch.zeros_like(best_players),  # Draw
-            best_players,
-        )
-
-        # Apply only to stalemate games
-        state.winner[is_stalemate] = winners[is_stalemate]
-        state.game_status[is_stalemate] = GameStatus.COMPLETED
-
-
 
 # =============================================================================
 # CMA-ES Integration
@@ -3403,20 +3170,24 @@ def evaluate_candidate_fitness_gpu(
     Returns:
         Win rate (0.0 to 1.0) for candidate
     """
+    if num_games <= 0:
+        raise ValueError(f"num_games must be positive, got {num_games}")
+
     runner = ParallelGameRunner(
         batch_size=num_games,
         board_size=board_size,
         num_players=num_players,
         device=device,
+        use_heuristic_selection=True,  # The default selection ignores weights
     )
 
-    # Alternate who plays first
+    # One weight set per player: the candidate alternates between seats 1 and 2,
+    # and the opponent plays every other seat.
     weights_list = []
     for i in range(num_games):
-        if i % 2 == 0:
-            weights_list.append(candidate_weights)  # Candidate is P1
-        else:
-            weights_list.append(opponent_weights)   # Opponent is P1
+        game_weights = [opponent_weights] * num_players
+        game_weights[i % 2] = candidate_weights
+        weights_list.append(game_weights)
 
     results = runner.run_games(weights_list=weights_list, max_moves=max_moves)
 
@@ -3474,7 +3245,7 @@ def benchmark_parallel_games(
         )
 
         # Warmup
-        runner.run_games(max_moves=10)
+        runner.run_games(max_moves=10, allow_early_cutoff=True)
 
         # Benchmark
         game_results = runner.run_games(max_moves=max_moves)

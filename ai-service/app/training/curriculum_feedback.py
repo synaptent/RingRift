@@ -28,8 +28,12 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import math
+import os
+import tempfile
 import threading
 import time
 from collections import defaultdict
@@ -185,7 +189,7 @@ class CurriculumFeedback:
             return
 
         try:
-            from app.coordination.event_router import get_router, DataEventType
+            from app.coordination.event_router import DataEventType, get_router
 
             router = get_router()
             if router is None:
@@ -196,7 +200,7 @@ class CurriculumFeedback:
             router.subscribe(DataEventType.TRAINING_EARLY_STOPPED.value, self._on_training_early_stopped)
             self._curriculum_advanced_subscribed = True
             logger.info("[CurriculumFeedback] Subscribed to CURRICULUM_ADVANCED + TRAINING_EARLY_STOPPED events")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"[CurriculumFeedback] Event subscription deferred: {e}")
 
     def _on_curriculum_advanced(self, event) -> None:
@@ -213,12 +217,20 @@ class CurriculumFeedback:
         """
         try:
             payload = event.payload if hasattr(event, "payload") else event
+            if not isinstance(payload, dict):
+                return
             config_key = payload.get("config", payload.get("config_key", ""))
-            new_stage = payload.get("new_stage", payload.get("stage", 0))
+            raw_stage = payload.get("new_stage", payload.get("stage", 0))
             reason = payload.get("reason", "gauntlet_feedback")
 
-            if not config_key:
+            if not isinstance(config_key, str) or not config_key:
                 return
+            if isinstance(raw_stage, bool) or not isinstance(raw_stage, int) or raw_stage < 0:
+                logger.warning(
+                    f"[CurriculumFeedback] Ignoring invalid stage {raw_stage!r} for {config_key}"
+                )
+                return
+            new_stage = raw_stage
 
             with self._lock:
                 # Update internal stage tracking
@@ -251,7 +263,7 @@ class CurriculumFeedback:
                 )
                 self._emit_curriculum_updated(config_key, new_weight, f"curriculum_advanced_stage_{new_stage}")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[CurriculumFeedback] Failed to handle CURRICULUM_ADVANCED: {e}")
 
     def _on_training_early_stopped(self, event) -> None:
@@ -270,12 +282,13 @@ class CurriculumFeedback:
         """
         try:
             payload = event.payload if hasattr(event, "payload") else event
+            if not isinstance(payload, dict):
+                return
             config_key = payload.get("config_key", payload.get("config", ""))
             reason = payload.get("reason", "unknown")
             epoch = payload.get("epoch", 0)
-            final_loss = payload.get("final_loss", 0.0)
 
-            if not config_key:
+            if not isinstance(config_key, str) or not config_key:
                 return
 
             with self._lock:
@@ -300,8 +313,24 @@ class CurriculumFeedback:
                 )
                 self._emit_curriculum_updated(config_key, new_weight, f"early_stopped_{reason}")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[CurriculumFeedback] Failed to handle TRAINING_EARLY_STOPPED: {e}")
+
+    def unsubscribe_events(self) -> None:
+        """Unsubscribe from event_router callbacks cleanly (for shutdown/restart)."""
+        if not self._curriculum_advanced_subscribed:
+            return
+        try:
+            from app.coordination.event_router import DataEventType, get_router
+
+            router = get_router()
+            if router is not None:
+                router.unsubscribe(DataEventType.CURRICULUM_ADVANCED.value, self._on_curriculum_advanced)
+                router.unsubscribe(DataEventType.TRAINING_EARLY_STOPPED.value, self._on_training_early_stopped)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[CurriculumFeedback] Event unsubscribe warning: {e}")
+        finally:
+            self._curriculum_advanced_subscribed = False
 
     def advance_stage(self, config_key: str, new_stage: int) -> None:
         """Manually advance curriculum stage for a config.
@@ -312,6 +341,8 @@ class CurriculumFeedback:
 
         Thread-safe: Uses self._lock to protect stage modifications.
         """
+        if isinstance(new_stage, bool) or not isinstance(new_stage, int) or new_stage < 0:
+            raise ValueError(f"Invalid curriculum stage: {new_stage!r} (must be non-negative int)")
         with self._lock:
             old_stage = self._curriculum_stages.get(config_key, 0)
             self._curriculum_stages[config_key] = new_stage
@@ -331,7 +362,8 @@ class CurriculumFeedback:
         Returns:
             Current curriculum stage (0 = initial, higher = more advanced)
         """
-        return self._curriculum_stages.get(config_key, 0)
+        with self._lock:
+            return self._curriculum_stages.get(config_key, 0)
 
     def get_all_curriculum_stages(self) -> dict[str, int]:
         """Get curriculum stages for all configs.
@@ -339,7 +371,34 @@ class CurriculumFeedback:
         Returns:
             Dict mapping config_key → curriculum stage
         """
-        return dict(self._curriculum_stages)
+        with self._lock:
+            return dict(self._curriculum_stages)
+
+    def get_weight(self, config_key: str) -> float:
+        """Get the current stored curriculum weight for a config (default 1.0)."""
+        with self._lock:
+            return self._current_weights.get(config_key, 1.0)
+
+    def set_weight(self, config_key: str, weight: float) -> float:
+        """Set the curriculum weight for a config, clamped to [weight_min, weight_max].
+
+        Non-finite values (NaN/Inf) and booleans are ignored and the existing weight is returned.
+        """
+        if isinstance(weight, bool):
+            return self.get_weight(config_key)
+        try:
+            numeric_weight = float(weight)
+        except (TypeError, ValueError):
+            return self.get_weight(config_key)
+
+        if not math.isfinite(numeric_weight):
+            return self.get_weight(config_key)
+
+        clamped = max(self.weight_min, min(self.weight_max, numeric_weight))
+        with self._lock:
+            self._current_weights[config_key] = clamped
+            self._last_update_time = time.time()
+        return clamped
 
     def record_game(
         self,
@@ -358,15 +417,31 @@ class CurriculumFeedback:
 
         Thread-safe: Uses self._lock to protect _game_history modifications.
         """
-        record = GameRecord(
-            config_key=config_key,
-            timestamp=time.time(),
-            winner=winner,
-            model_elo=model_elo,
-            opponent_type=opponent_type,
-        )
-
         with self._lock:
+            existing_metrics = self._config_metrics.get(config_key)
+            fallback_elo = (
+                existing_metrics.avg_elo
+                if existing_metrics is not None and math.isfinite(existing_metrics.avg_elo)
+                else 1500.0
+            )
+            if isinstance(model_elo, bool):
+                elo_val = fallback_elo
+            else:
+                try:
+                    elo_val = float(model_elo)
+                except (TypeError, ValueError):
+                    elo_val = fallback_elo
+            if not math.isfinite(elo_val):
+                elo_val = fallback_elo
+
+            record = GameRecord(
+                config_key=config_key,
+                timestamp=time.time(),
+                winner=winner,
+                model_elo=elo_val,
+                opponent_type=opponent_type,
+            )
+
             # Add to history
             history = self._game_history[config_key]
             history.append(record)
@@ -417,11 +492,16 @@ class CurriculumFeedback:
             metrics = self._get_or_create_metrics(config_key)
             metrics.model_count += 1 if promoted else 0
 
-            if new_elo is not None:
-                # Update Elo tracking
-                old_elo = metrics.avg_elo
-                metrics.avg_elo = new_elo
-                metrics.elo_trend = new_elo - old_elo
+            if new_elo is not None and not isinstance(new_elo, bool):
+                try:
+                    elo_val = float(new_elo)
+                except (TypeError, ValueError):
+                    elo_val = float("nan")
+                if math.isfinite(elo_val):
+                    # Update Elo tracking
+                    old_elo = metrics.avg_elo if math.isfinite(metrics.avg_elo) else elo_val
+                    metrics.avg_elo = elo_val
+                    metrics.elo_trend = elo_val - old_elo
 
             # Adjust weight based on promotion result
             current_weight = self._current_weights.get(config_key, 1.0)
@@ -478,19 +558,20 @@ class CurriculumFeedback:
             import asyncio
             bus = get_event_bus()
             try:
-                loop = asyncio.get_running_loop()
+                asyncio.get_running_loop()
                 asyncio.create_task(bus.publish(event))
             except RuntimeError:
                 asyncio.run(bus.publish(event))
 
             logger.debug(f"CurriculumFeedback: Emitted CURRICULUM_REBALANCED for {config_key}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"CurriculumFeedback: Failed to emit event: {e}")
 
     def update_model_count(self, config_key: str, count: int) -> None:
         """Update the model count for a config."""
-        metrics = self._get_or_create_metrics(config_key)
-        metrics.model_count = count
+        with self._lock:
+            metrics = self._get_or_create_metrics(config_key)
+            metrics.model_count = count
 
     def _get_or_create_metrics(self, config_key: str) -> ConfigMetrics:
         """Get or create metrics for a config."""
@@ -522,16 +603,18 @@ class CurriculumFeedback:
         if metrics.games_recent > 0:
             metrics.win_rate = metrics.recent_win_rate
 
-        # Compute average Elo (from recent games)
+        # Compute average Elo (from recent games, ignoring any non-finite values)
         if recent_games:
-            metrics.avg_elo = sum(g.model_elo for g in recent_games) / len(recent_games)
+            finite_elos = [g.model_elo for g in recent_games if math.isfinite(g.model_elo)]
+            if finite_elos:
+                metrics.avg_elo = sum(finite_elos) / len(finite_elos)
 
-            # Compute Elo trend (compare first half to second half)
-            if len(recent_games) >= 10:
-                mid = len(recent_games) // 2
-                first_half_elo = sum(g.model_elo for g in recent_games[:mid]) / mid
-                second_half_elo = sum(g.model_elo for g in recent_games[mid:]) / (len(recent_games) - mid)
-                metrics.elo_trend = second_half_elo - first_half_elo
+                # Compute Elo trend (compare first half to second half)
+                if len(finite_elos) >= 10:
+                    mid = len(finite_elos) // 2
+                    first_half_elo = sum(finite_elos[:mid]) / mid
+                    second_half_elo = sum(finite_elos[mid:]) / (len(finite_elos) - mid)
+                    metrics.elo_trend = second_half_elo - first_half_elo
 
         if history:
             metrics.last_game_time = max(g.timestamp for g in history)
@@ -540,7 +623,8 @@ class CurriculumFeedback:
 
     def get_config_metrics(self, config_key: str) -> ConfigMetrics:
         """Get current metrics for a config."""
-        return self._compute_metrics(config_key)
+        with self._lock:
+            return self._compute_metrics(config_key)
 
     def get_all_metrics(self) -> dict[str, ConfigMetrics]:
         """Get metrics for all configs.
@@ -645,7 +729,7 @@ class CurriculumFeedback:
 
                 for model_id in model_patterns:
                     weak_opponents = self._opponent_tracker.get_weak_opponents(model_id)
-                    for opponent_id, win_rate in weak_opponents:
+                    for _opponent_id, win_rate in weak_opponents:
                         weak_count += 1
                         # More weakness (lower win rate) = higher boost
                         total_weakness += (0.45 - win_rate)
@@ -661,18 +745,23 @@ class CurriculumFeedback:
                         f"boost={boost:.2f}"
                     )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"Error computing weak opponent boosts: {e}")
 
         return boosts
 
-    def export_weights_json(self, output_path: str) -> None:
+    def export_weights_json(
+        self,
+        output_path: str,
+        weights_override: dict[str, float] | None = None,
+    ) -> None:
         """Export curriculum weights to JSON for P2P orchestrator.
 
         Args:
             output_path: Path to output JSON file
+            weights_override: Optional pre-computed weights mapping to export
         """
-        weights = self.get_curriculum_weights()
+        weights = dict(weights_override) if weights_override is not None else self.get_curriculum_weights()
         metrics = self.get_all_metrics()
 
         export_data = {
@@ -692,8 +781,23 @@ class CurriculumFeedback:
 
         output = Path(output_path)
         output.parent.mkdir(parents=True, exist_ok=True)
-        with open(output, "w") as f:
-            json.dump(export_data, f, indent=2)
+        temp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                dir=output.parent,
+                prefix=f".{output.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                temp_path = f.name
+                json.dump(export_data, f, indent=2, allow_nan=False)
+            os.replace(temp_path, output)
+        except Exception:
+            if temp_path and os.path.exists(temp_path):
+                with contextlib.suppress(OSError):
+                    os.unlink(temp_path)
+            raise
 
         logger.info(f"Exported curriculum weights to {output_path}")
 
@@ -834,11 +938,15 @@ class CurriculumFeedback:
         modified = {}
 
         for config_key, info in stuck_configs.items():
-            old_weight = self._current_weights.get(config_key, 1.0)
-            new_weight = info["recommended_weight"]
+            with self._lock:
+                old_weight = self._current_weights.get(config_key, 1.0)
+                new_weight = info["recommended_weight"]
+                updated = new_weight < old_weight
+                if updated:
+                    self._current_weights[config_key] = new_weight
+                    self._last_update_time = time.time()
 
-            if new_weight < old_weight:
-                self._current_weights[config_key] = new_weight
+            if updated:
                 modified[config_key] = new_weight
 
                 logger.info(
@@ -848,9 +956,6 @@ class CurriculumFeedback:
 
                 # Emit curriculum update
                 self._emit_curriculum_updated(config_key, new_weight, "stuck_config")
-
-        if modified:
-            self._last_update_time = time.time()
 
         return modified
 
@@ -918,14 +1023,27 @@ def sync_curriculum_weights_to_p2p() -> bool:
         }
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = output_path.with_suffix(".tmp")
-        with open(temp_path, "w") as f:
-            json.dump(data, f, indent=2)
-        temp_path.rename(output_path)
+        temp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                dir=output_path.parent,
+                prefix=f".{output_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                temp_path = f.name
+                json.dump(data, f, indent=2)
+            os.replace(temp_path, output_path)
+        except Exception:
+            if temp_path and os.path.exists(temp_path):
+                with contextlib.suppress(OSError):
+                    os.unlink(temp_path)
+            raise
 
         logger.debug(f"Synced curriculum weights to {output_path}")
         return True
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to sync curriculum weights: {e}")
         return False
 
@@ -1024,7 +1142,7 @@ class EloToCurriculumWatcher:
             self._subscribed = True
             logger.info("[EloToCurriculumWatcher] Subscribed to ELO_UPDATED events")
             return True
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[EloToCurriculumWatcher] Failed to subscribe: {e}")
             return False
 
@@ -1121,7 +1239,7 @@ class EloToCurriculumWatcher:
         if self.auto_export:
             try:
                 self.feedback.export_weights_json(self.export_path)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to export weights: {e}")
 
         # Publish rebalance event
@@ -1161,7 +1279,7 @@ class EloToCurriculumWatcher:
         if self.auto_export:
             try:
                 self.feedback.export_weights_json(self.export_path)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to export weights: {e}")
 
         self._publish_rebalance_event(weights, "manual", 0.0)
@@ -1271,7 +1389,7 @@ class PlateauToCurriculumWatcher:
             self._subscribed = True
             logger.info("[PlateauToCurriculumWatcher] Subscribed to PLATEAU_DETECTED events")
             return True
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[PlateauToCurriculumWatcher] Failed to subscribe: {e}")
             return False
 
@@ -1350,7 +1468,9 @@ class PlateauToCurriculumWatcher:
                 self.feedback.weight_max,
                 weights[config_key] + self.plateau_weight_boost
             )
-            weights[config_key] = round(boosted, 3)
+            rounded = round(boosted, 3)
+            weights[config_key] = rounded
+            self.feedback.set_weight(config_key, rounded)
 
         self._last_rebalance_time = now
 
@@ -1362,8 +1482,8 @@ class PlateauToCurriculumWatcher:
         # Auto-export if enabled
         if self.auto_export:
             try:
-                self.feedback.export_weights_json(self.export_path)
-            except Exception as e:
+                self.feedback.export_weights_json(self.export_path, weights_override=weights)
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to export weights: {e}")
 
         # Publish rebalance event
@@ -1526,7 +1646,7 @@ class TournamentToCurriculumWatcher:
             self._subscribed = True
             logger.info("[TournamentToCurriculumWatcher] Subscribed to EVALUATION_COMPLETED events")
             return True
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[TournamentToCurriculumWatcher] Failed to subscribe: {e}")
             return False
 
@@ -1632,11 +1752,13 @@ class TournamentToCurriculumWatcher:
         if config_key in weights:
             new_weight = weights[config_key] + adjustment
             new_weight = max(self.feedback.weight_min, min(self.feedback.weight_max, new_weight))
-            weights[config_key] = round(new_weight, 3)
+            rounded = round(new_weight, 3)
+            weights[config_key] = rounded
+            self.feedback.set_weight(config_key, rounded)
 
             logger.info(
                 f"[TournamentToCurriculumWatcher] Adjusted curriculum weight for {config_key}: "
-                f"{adjustment:+.2f} → {new_weight:.2f} (reason: {reason})"
+                f"{adjustment:+.2f} → {rounded:.2f} (reason: {reason})"
             )
 
         self._last_rebalance_time = now
@@ -1645,8 +1767,8 @@ class TournamentToCurriculumWatcher:
         # Auto-export if enabled
         if self.auto_export:
             try:
-                self.feedback.export_weights_json(self.export_path)
-            except Exception as e:
+                self.feedback.export_weights_json(self.export_path, weights_override=weights)
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to export weights: {e}")
 
         # Publish rebalance event
@@ -1827,7 +1949,7 @@ class PromotionToCurriculumWatcher:
             self._subscribed = True
             logger.info("[PromotionToCurriculumWatcher] Subscribed to MODEL_PROMOTED events")
             return True
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[PromotionToCurriculumWatcher] Failed to subscribe: {e}")
             return False
 
@@ -1857,7 +1979,6 @@ class PromotionToCurriculumWatcher:
         payload = event.payload if hasattr(event, 'payload') else {}
 
         config_key = payload.get("config_key", "") or payload.get("config", "")
-        new_elo = payload.get("new_elo", 0) or payload.get("elo", 0)
 
         if not config_key:
             return
@@ -1869,9 +1990,12 @@ class PromotionToCurriculumWatcher:
 
         # Reset curriculum weight to baseline (1.0) after successful promotion
         # This ensures other configs get fair allocation
-        self.feedback._config_metrics[config_key].model_count += 1
-        old_weight = self.feedback._current_weights.get(config_key, 1.0)
-        self.feedback._current_weights[config_key] = 1.0  # Reset to baseline
+        with self.feedback._lock:
+            metrics = self.feedback._get_or_create_metrics(config_key)
+            metrics.model_count += 1
+            old_weight = self.feedback._current_weights.get(config_key, 1.0)
+            self.feedback._current_weights[config_key] = 1.0  # Reset to baseline
+            self.feedback._last_update_time = time.time()
 
         # Emit curriculum update
         self.feedback._emit_curriculum_updated(config_key, 1.0, "model_promoted")
@@ -1943,7 +2067,7 @@ class PromotionToCurriculumWatcher:
                 self.feedback.export_weights_json(self.export_path)
                 # Also sync to standard P2P path for orchestrator consumption
                 sync_curriculum_weights_to_p2p()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to export weights: {e}")
 
     def _signal_training_needed(self, config_key: str, reason: str) -> None:
@@ -1967,7 +2091,7 @@ class PromotionToCurriculumWatcher:
             )
         except ImportError:
             logger.debug("FeedbackAccelerator not available for training signal")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"Failed to signal training urgency: {e}")
 
     def get_promotion_stats(self, config_key: str | None = None) -> dict[str, Any]:
@@ -2090,7 +2214,7 @@ def wire_all_curriculum_feedback(
             significant_elo_change=elo_significant_change,
             auto_export=auto_export,
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to wire ELO to curriculum: {e}")
 
     # Wire plateau detection
@@ -2099,7 +2223,7 @@ def wire_all_curriculum_feedback(
             rebalance_cooldown_seconds=plateau_cooldown_seconds,
             auto_export=auto_export,
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to wire plateau to curriculum: {e}")
 
     # Wire tournament results
@@ -2108,7 +2232,7 @@ def wire_all_curriculum_feedback(
             rebalance_cooldown_seconds=tournament_cooldown_seconds,
             auto_export=auto_export,
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to wire tournament to curriculum: {e}")
 
     # Wire promotion outcomes
@@ -2117,7 +2241,7 @@ def wire_all_curriculum_feedback(
             auto_export=auto_export,
             failure_urgency=promotion_failure_urgency,
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to wire promotion to curriculum: {e}")
 
     # Wire quality feedback
@@ -2125,7 +2249,7 @@ def wire_all_curriculum_feedback(
         watchers["quality"] = wire_quality_to_curriculum(
             auto_export=auto_export,
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to wire quality to curriculum: {e}")
 
     # Wire epoch events for mid-training updates (December 2025)
@@ -2134,7 +2258,7 @@ def wire_all_curriculum_feedback(
             check_interval_epochs=5,
             auto_export=auto_export,
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to wire epoch to curriculum: {e}")
 
     # Wire opponent tracker for weak opponent detection (December 2025)
@@ -2143,13 +2267,13 @@ def wire_all_curriculum_feedback(
         wire_opponent_tracker_to_curriculum()
         watchers["opponent"] = True  # Boolean since it doesn't return a watcher object
         logger.info("[wire_all_curriculum_feedback] Wired opponent tracker to curriculum")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to wire opponent tracker to curriculum: {e}")
 
     # Wire early stopping events to curriculum boost (December 2025)
     try:
         watchers["early_stop"] = wire_early_stop_to_curriculum(auto_export=auto_export)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to wire early stop to curriculum: {e}")
 
     logger.info(
@@ -2215,7 +2339,7 @@ class EarlyStopToCurriculumWatcher:
         except ImportError:
             logger.warning("[EarlyStopToCurriculumWatcher] event_router not available")
             return False
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[EarlyStopToCurriculumWatcher] Failed to subscribe: {e}")
             return False
 
@@ -2257,7 +2381,7 @@ class EarlyStopToCurriculumWatcher:
             try:
                 self.feedback.export_weights_json(self.export_path)
                 sync_curriculum_weights_to_p2p()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to export weights: {e}")
 
     def get_stats(self) -> dict[str, Any]:
@@ -2416,7 +2540,7 @@ class QualityFeedbackWatcher:
             self._subscribed = True
             logger.info("[QualityFeedbackWatcher] Subscribed to QUALITY_SCORE_UPDATED events")
             return True
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[QualityFeedbackWatcher] Failed to subscribe: {e}")
             return False
 
@@ -2440,9 +2564,16 @@ class QualityFeedbackWatcher:
         payload = event.payload if hasattr(event, 'payload') else {}
 
         config_key = payload.get("config") or payload.get("config_key", "")
-        quality_score = payload.get("quality_score", payload.get("new_score", 0.5))
+        raw_score = payload.get("quality_score", payload.get("new_score", 0.5))
 
         if not config_key:
+            return
+
+        try:
+            quality_score = float(raw_score)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(quality_score):
             return
 
         # Track in rolling window
@@ -2500,7 +2631,7 @@ class QualityFeedbackWatcher:
         December 2025: Fixed duplicate emission - now uses single publish_sync call.
         """
         try:
-            from app.coordination.event_router import get_router, DataEventType
+            from app.coordination.event_router import DataEventType, get_router
 
             router = get_router()
             # P0.6 Dec 2025: Use DataEventType enum for type-safe event emission
@@ -2515,7 +2646,7 @@ class QualityFeedbackWatcher:
             }
             router.publish_sync(DataEventType.QUALITY_FEEDBACK_ADJUSTED, payload, "quality_feedback_watcher")
             logger.debug(f"Emitted QUALITY_FEEDBACK_ADJUSTED for {config_key}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"Failed to emit quality feedback event: {e}")
 
     def get_budget_multiplier(self, config_key: str) -> float:
@@ -2681,7 +2812,7 @@ class EpochToCurriculumWatcher:
             export_path: Path to export weights JSON
         """
         self.feedback = feedback or get_curriculum_feedback()
-        self.check_interval_epochs = check_interval_epochs
+        self.check_interval_epochs = max(1, int(check_interval_epochs))
         self.auto_export = auto_export
         self.export_path = export_path
 
@@ -2699,8 +2830,8 @@ class EpochToCurriculumWatcher:
             True if successfully subscribed
         """
         try:
-            from app.training.event_integration import TrainingTopics
             from app.events.bus import get_bus
+            from app.training.event_integration import TrainingTopics
 
             bus = get_bus()
             if bus is None:
@@ -2714,7 +2845,7 @@ class EpochToCurriculumWatcher:
         except ImportError as e:
             logger.debug(f"[EpochToCurriculumWatcher] Import failed: {e}")
             return False
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"[EpochToCurriculumWatcher] Failed to subscribe: {e}")
             return False
 
@@ -2724,8 +2855,8 @@ class EpochToCurriculumWatcher:
             return
 
         try:
-            from app.training.event_integration import TrainingTopics
             from app.events.bus import get_bus
+            from app.training.event_integration import TrainingTopics
 
             bus = get_bus()
             if bus:
@@ -2757,7 +2888,13 @@ class EpochToCurriculumWatcher:
             return
 
         # Use val_loss if available, otherwise train_loss
-        loss = val_loss if val_loss is not None else train_loss
+        raw_loss = val_loss if val_loss is not None else train_loss
+        try:
+            loss = float(raw_loss)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(loss):
+            return
 
         # Track loss history
         history = self._loss_history[config_key]
@@ -2854,7 +2991,8 @@ class EpochToCurriculumWatcher:
         )
 
         # Update weight in feedback
-        self.feedback._current_weights[config_key] = new_weight
+        new_weight = self.feedback.set_weight(config_key, new_weight)
+        weights[config_key] = new_weight
         self._adjustments_made += 1
 
         logger.info(
@@ -2866,8 +3004,8 @@ class EpochToCurriculumWatcher:
         # Auto-export if enabled
         if self.auto_export:
             try:
-                self.feedback.export_weights_json(self.export_path)
-            except Exception as e:
+                self.feedback.export_weights_json(self.export_path, weights_override=weights)
+            except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to export weights: {e}")
 
         # Emit curriculum updated event

@@ -317,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
                         source_db=src.name,
                     )
                 )
+                if db.unreadable_games:
+                    logger.warning("%s: left out %d games whose moves can't be read", src.name, len(db.unreadable_games))
             finally:
                 db.close()
             logger.info("%s: %d puzzles so far", src.name, len(puzzles))

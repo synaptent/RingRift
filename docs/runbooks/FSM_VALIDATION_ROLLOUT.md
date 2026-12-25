@@ -61,11 +61,13 @@ TS_NODE_PROJECT=tsconfig.server.json npx ts-node -T scripts/validate-fsm-active-
   --verbose
 ```
 
-**Expected Output:**
+**Expected output**
 
 ```
-✅ VALIDATION PASSED - Safe to enable active mode
+✅ VALIDATION PASSED - All sampled moves replayed
 ```
+
+Each requested database must be readable and contain at least one game. The limit must be a positive integer. The validator checks each recorded action from the saved starting position, or the default board when no initial row exists. Empty games, missing rows, rejected actions and detected divergences fail the command. This check covers only the sample. Continue with the checks below before rollout.
 
 ### Step 2: Run FSM Unit Tests
 

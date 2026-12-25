@@ -159,40 +159,28 @@ describe('ChoiceDialog', () => {
       const backdrop = container.firstChild as HTMLElement;
       expect(backdrop).toHaveClass('fixed', 'inset-0', 'z-40');
     });
-
-    it('renders dialog container with proper styling', () => {
-      render(<ChoiceDialog {...defaultProps} />);
-      const dialog = screen.getByRole('option', { name: /Line 1/ }).closest('.bg-slate-900');
-      expect(dialog).toHaveClass('rounded-md', 'border', 'border-slate-700');
-    });
   });
 
   describe('LineOrderChoice', () => {
-    it('displays prompt text', () => {
-      const choice = createLineOrderChoice();
-      render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText(choice.prompt)).toBeInTheDocument();
-    });
-
     it('renders all line options', () => {
       const choice = createLineOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText(/Line 1/)).toBeInTheDocument();
-      expect(screen.getByText(/Line 2/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /^Line of 3/ })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /^Line of 4/ })).toBeInTheDocument();
     });
 
     it('displays marker count for each line', () => {
       const choice = createLineOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText(/3 markers/)).toBeInTheDocument();
-      expect(screen.getByText(/4 markers/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /^Line of 3/ })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /^Line of 4/ })).toBeInTheDocument();
     });
 
     it('calls onSelectOption with correct option when clicked', () => {
       const choice = createLineOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      fireEvent.click(screen.getByText(/Line 1/));
+      fireEvent.click(screen.getByRole('option', { name: /^Line of 3/ }));
 
       expect(mockOnSelectOption).toHaveBeenCalledWith(choice, choice.options[0]);
     });
@@ -201,38 +189,32 @@ describe('ChoiceDialog', () => {
       const choice = createLineOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      fireEvent.click(screen.getByText(/Line 2/));
+      fireEvent.click(screen.getByRole('option', { name: /^Line of 4/ }));
 
       expect(mockOnSelectOption).toHaveBeenCalledWith(choice, choice.options[1]);
     });
   });
 
   describe('LineRewardChoice', () => {
-    it('displays prompt text', () => {
-      const choice = createLineRewardChoice();
-      render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText(choice.prompt)).toBeInTheDocument();
-    });
-
     it('renders Full Collapse option button', () => {
       const choice = createLineRewardChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText('Full Collapse + Elimination')).toBeInTheDocument();
-      expect(screen.getByText(/Convert entire line to territory/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /whole line/ })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /costs one of your rings/ })).toBeInTheDocument();
     });
 
     it('renders Minimum Collapse option button', () => {
       const choice = createLineRewardChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText('Minimum Collapse')).toBeInTheDocument();
-      expect(screen.getByText(/Convert minimum markers to territory/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /part of it for free/ })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /keep all your rings/ })).toBeInTheDocument();
     });
 
     it('calls onSelectOption with option 1 when clicked', () => {
       const choice = createLineRewardChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      fireEvent.click(screen.getByText('Full Collapse + Elimination'));
+      fireEvent.click(screen.getByRole('option', { name: /whole line/ }));
 
       expect(mockOnSelectOption).toHaveBeenCalledWith(
         choice,
@@ -244,7 +226,7 @@ describe('ChoiceDialog', () => {
       const choice = createLineRewardChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      fireEvent.click(screen.getByText('Minimum Collapse'));
+      fireEvent.click(screen.getByRole('option', { name: /part of it for free/ }));
 
       expect(mockOnSelectOption).toHaveBeenCalledWith(
         choice,
@@ -267,61 +249,44 @@ describe('ChoiceDialog', () => {
 
       render(<ChoiceDialog {...defaultProps} choice={genericChoice} />);
 
-      expect(screen.getByText('Unhandled choice type')).toBeInTheDocument();
-      expect(
-        screen.getByText(
-          /No options are available for this decision\. Please contact support if this persists\./i
-        )
-      ).toBeInTheDocument();
+      expect(screen.getByText(/There is nothing to choose here/)).toBeInTheDocument();
     });
   });
 
   describe('RingEliminationChoice', () => {
-    it('displays prompt text', () => {
-      const choice = createRingEliminationChoice();
-      render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText(choice.prompt)).toBeInTheDocument();
-    });
-
     it('renders stack options with position, cap height, and total height', () => {
       const choice = createRingEliminationChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText(/Stack at c5/)).toBeInTheDocument();
-      expect(screen.getByText(/cap 2, total 4/)).toBeInTheDocument();
-      expect(screen.getByText(/Stack at f2/)).toBeInTheDocument();
-      expect(screen.getByText(/cap 1, total 3/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /from c5/ })).toBeInTheDocument();
+      expect(screen.getByText(/stack is 4 rings high/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /from f2/ })).toBeInTheDocument();
+      expect(screen.getByText(/stack is 3 rings high/)).toBeInTheDocument();
     });
 
     it('calls onSelectOption with correct stack option', () => {
       const choice = createRingEliminationChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      fireEvent.click(screen.getByText(/Stack at c5/));
+      fireEvent.click(screen.getByRole('option', { name: /from c5/ }));
 
       expect(mockOnSelectOption).toHaveBeenCalledWith(choice, choice.options[0]);
     });
   });
 
   describe('RegionOrderChoice', () => {
-    it('displays prompt text', () => {
-      const choice = createRegionOrderChoice();
-      render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText(choice.prompt)).toBeInTheDocument();
-    });
-
     it('renders region options with ID, size, and representative position', () => {
       const choice = createRegionOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
       // Component renders "Region {size} spaces at ({x}, {y})"
-      expect(screen.getByText(/Region 5 spaces at b7/)).toBeInTheDocument();
-      expect(screen.getByText(/Region 3 spaces at e4/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /5 spaces at b7/ })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /3 spaces at e4/ })).toBeInTheDocument();
     });
 
     it('calls onSelectOption with correct region option', () => {
       const choice = createRegionOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      fireEvent.click(screen.getByText(/Region 3 spaces at e4/));
+      fireEvent.click(screen.getByRole('option', { name: /3 spaces at e4/ }));
 
       expect(mockOnSelectOption).toHaveBeenCalledWith(choice, choice.options[1]);
     });
@@ -343,7 +308,7 @@ describe('ChoiceDialog', () => {
 
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      const skipButton = screen.getByText('Skip territory processing for this turn');
+      const skipButton = screen.getByRole('option', { name: 'Leave it for now' });
       expect(skipButton).toBeInTheDocument();
 
       fireEvent.click(skipButton);
@@ -354,26 +319,20 @@ describe('ChoiceDialog', () => {
   });
 
   describe('CaptureDirectionChoice', () => {
-    it('displays prompt text', () => {
-      const choice = createCaptureDirectionChoice();
-      render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText(choice.prompt)).toBeInTheDocument();
-    });
-
     it('renders direction options with target, landing, and cap height', () => {
       const choice = createCaptureDirectionChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
-      expect(screen.getByText(/Direction 1/)).toBeInTheDocument();
-      expect(screen.getByText(/jump c6/)).toBeInTheDocument();
+      expect(screen.getAllByRole('option')[0]).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /Jump c6/ })).toBeInTheDocument();
       expect(screen.getByText(/land on d5/)).toBeInTheDocument();
-      expect(screen.getByText(/Direction 2/)).toBeInTheDocument();
+      expect(screen.getAllByRole('option')[1]).toBeInTheDocument();
     });
 
     it('calls onSelectOption with correct direction option', () => {
       const choice = createCaptureDirectionChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      fireEvent.click(screen.getByText(/Direction 1/));
+      fireEvent.click(screen.getAllByRole('option')[0]);
 
       expect(mockOnSelectOption).toHaveBeenCalledWith(choice, choice.options[0]);
     });
@@ -384,8 +343,8 @@ describe('ChoiceDialog', () => {
       const choice = createLineOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      const option1Button = screen.getByText(/Line 1/);
-      const option2Button = screen.getByText(/Line 2/);
+      const option1Button = screen.getByRole('option', { name: /^Line of 3/ });
+      const option2Button = screen.getByRole('option', { name: /^Line of 4/ });
 
       fireEvent.click(option1Button);
 
@@ -397,7 +356,7 @@ describe('ChoiceDialog', () => {
       const choice = createLineOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      const option1Button = screen.getByText(/Line 1/);
+      const option1Button = screen.getByRole('option', { name: /^Line of 3/ });
 
       fireEvent.click(option1Button);
       fireEvent.click(option1Button);
@@ -410,7 +369,7 @@ describe('ChoiceDialog', () => {
       const choice = createLineOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      const option1Button = screen.getByText(/Line 1/);
+      const option1Button = screen.getByRole('option', { name: /^Line of 3/ });
       fireEvent.click(option1Button);
 
       expect(option1Button).toHaveClass('disabled:opacity-60', 'disabled:cursor-not-allowed');
@@ -429,11 +388,11 @@ describe('ChoiceDialog', () => {
         />
       );
 
-      expect(screen.getByText('Respond within')).toBeInTheDocument();
+      expect(screen.getByText('Time left')).toBeInTheDocument();
       expect(screen.getByText('25s')).toBeInTheDocument();
     });
 
-    it('shows "Choice timeout active" when deadline present but no timeRemainingMs', () => {
+    it('shows no countdown when there is a deadline but no time to count', () => {
       const choice = createLineOrderChoice();
       render(
         <ChoiceDialog
@@ -444,7 +403,7 @@ describe('ChoiceDialog', () => {
         />
       );
 
-      expect(screen.getByText('Choice timeout active')).toBeInTheDocument();
+      expect(screen.queryByTestId('choice-countdown')).not.toBeInTheDocument();
     });
 
     it('does not show timer when no deadline', () => {
@@ -453,8 +412,7 @@ describe('ChoiceDialog', () => {
         <ChoiceDialog {...defaultProps} choice={choice} deadline={null} timeRemainingMs={null} />
       );
 
-      expect(screen.queryByText('Respond within')).not.toBeInTheDocument();
-      expect(screen.queryByText('Choice timeout active')).not.toBeInTheDocument();
+      expect(screen.queryByText('Time left')).not.toBeInTheDocument();
     });
 
     it('renders progress bar with correct width percentage', () => {
@@ -516,7 +474,7 @@ describe('ChoiceDialog', () => {
       const countdown = screen.getByTestId('choice-countdown');
       expect(countdown).toHaveAttribute('data-severity', 'normal');
       expect(countdown).not.toHaveAttribute('data-server-capped');
-      expect(screen.getByText('Respond within')).toBeInTheDocument();
+      expect(screen.getByText('Time left')).toBeInTheDocument();
       expect(screen.getByText('25s')).toBeInTheDocument();
     });
 
@@ -594,7 +552,7 @@ describe('ChoiceDialog', () => {
 
       const countdown = screen.getByTestId('choice-countdown');
       expect(countdown).toHaveAttribute('data-server-capped', 'true');
-      expect(screen.getByText('Server deadline – respond within')).toBeInTheDocument();
+      expect(screen.getByText('Time left')).toBeInTheDocument();
       expect(screen.getByText('3s')).toBeInTheDocument();
     });
   });
@@ -627,7 +585,7 @@ describe('ChoiceDialog', () => {
       const choice = createLineOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      fireEvent.click(screen.getByText(/Line 1/));
+      fireEvent.click(screen.getByRole('option', { name: /^Line of 3/ }));
 
       expect(screen.getByText('Cancel')).toBeDisabled();
     });
@@ -637,7 +595,7 @@ describe('ChoiceDialog', () => {
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
       // First click an option to enter submitting state
-      fireEvent.click(screen.getByText(/Line 1/));
+      fireEvent.click(screen.getByRole('option', { name: /^Line of 3/ }));
 
       // Then try to click cancel
       fireEvent.click(screen.getByText('Cancel'));
@@ -646,8 +604,8 @@ describe('ChoiceDialog', () => {
     });
   });
 
-  describe('hexagonal coordinates (z-axis)', () => {
-    it('displays z-coordinate for ring elimination stack positions', () => {
+  describe('hex boards name spaces as the board does', () => {
+    it('for stacks', () => {
       const choice: RingEliminationChoice = {
         ...createRingEliminationChoice(),
         options: [
@@ -662,10 +620,10 @@ describe('ChoiceDialog', () => {
 
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      expect(screen.getByText(/Stack at \(2, 3, -5\)/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /from h3/ })).toBeInTheDocument();
     });
 
-    it('displays z-coordinate for region representative positions', () => {
+    it('for areas', () => {
       const choice: RegionOrderChoice = {
         ...createRegionOrderChoice(),
         options: [
@@ -680,17 +638,16 @@ describe('ChoiceDialog', () => {
 
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      // Component renders "Region {size} spaces at ({x}, {y}, {z})"
-      expect(screen.getByText(/Region 4 spaces at \(1, 2, -3\)/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /4 spaces at g4/ })).toBeInTheDocument();
     });
 
-    it('displays z-coordinate for capture direction positions', () => {
+    it('for jumps', () => {
       const choice: CaptureDirectionChoice = {
         ...createCaptureDirectionChoice(),
         options: [
           {
-            targetPosition: { x: 2, y: 2, z: -4 },
-            landingPosition: { x: 3, y: 3, z: -6 },
+            targetPosition: { x: 1, y: 1, z: -2 },
+            landingPosition: { x: 0, y: -2, z: 2 },
             capturedCapHeight: 2,
           },
         ],
@@ -698,8 +655,7 @@ describe('ChoiceDialog', () => {
 
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      expect(screen.getByText(/jump \(2, 2, -4\)/)).toBeInTheDocument();
-      expect(screen.getByText(/land on \(3, 3, -6\)/)).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /Jump f4 and land on c5/ })).toBeInTheDocument();
     });
   });
 
@@ -848,7 +804,7 @@ describe('ChoiceDialog', () => {
       const choice = createLineOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      const option1Button = screen.getByText(/Line 1/);
+      const option1Button = screen.getByRole('option', { name: /^Line of 3/ });
       option1Button.focus();
 
       expect(document.activeElement).toBe(option1Button);
@@ -858,7 +814,7 @@ describe('ChoiceDialog', () => {
       const choice = createLineOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      const option1Button = screen.getByText(/Line 1/);
+      const option1Button = screen.getByRole('option', { name: /^Line of 3/ });
       option1Button.focus();
       fireEvent.keyDown(option1Button, { key: 'Enter' });
       fireEvent.click(option1Button);
@@ -901,7 +857,7 @@ describe('ChoiceDialog', () => {
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
       // First focusable element should be the first option button
-      const firstOption = screen.getByText(/Line 1/);
+      const firstOption = screen.getByRole('option', { name: /^Line of 3/ });
       expect(document.activeElement).toBe(firstOption);
     });
 
@@ -937,8 +893,7 @@ describe('ChoiceDialog', () => {
       render(<ChoiceDialog {...defaultProps} choice={unknownChoice} />);
 
       // Header comes from the fallback view model in choiceViewModels.ts
-      expect(screen.getByText(/decision required/i)).toBeInTheDocument();
-      expect(screen.getByText(/unknown choice/i)).toBeInTheDocument();
+      expect(screen.getByText('Your choice')).toBeInTheDocument();
       // Generic options should still be selectable
       const option1 = screen.getByText('Option 1');
       const option2 = screen.getByText('Option 2');
@@ -965,11 +920,7 @@ describe('ChoiceDialog', () => {
 
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      expect(screen.getByText(/Line 1/)).toBeInTheDocument();
-      expect(screen.getByText(/Line 2/)).toBeInTheDocument();
-      expect(screen.getByText(/Line 3/)).toBeInTheDocument();
-      expect(screen.getByText(/Line 4/)).toBeInTheDocument();
-      expect(screen.getByText(/Line 5/)).toBeInTheDocument();
+      expect(screen.getAllByRole('option')).toHaveLength(5);
     });
 
     it('has scrollable container for many options', () => {
@@ -984,7 +935,7 @@ describe('ChoiceDialog', () => {
 
       const { container } = render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      const scrollContainer = container.querySelector('.max-h-48.overflow-auto');
+      const scrollContainer = container.querySelector('[role="listbox"].overflow-auto');
       expect(scrollContainer).toBeInTheDocument();
     });
   });
@@ -994,42 +945,7 @@ describe('ChoiceDialog', () => {
       const choice = createLineOrderChoice();
       render(<ChoiceDialog {...defaultProps} choice={choice} />);
 
-      // shortLabel from mapping
-      expect(screen.getByText('Line order')).toBeInTheDocument();
-      // title from mapping
-      expect(screen.getByText(/multiple lines formed/i)).toBeInTheDocument();
-    });
-
-    it('falls back to prompt-only content when mapping header is absent', () => {
-      const choice = createCaptureDirectionChoice();
-      render(<ChoiceDialog {...defaultProps} choice={choice} />);
-
-      // The prompt should always be shown regardless of mapping
-      expect(screen.getByText(choice.prompt)).toBeInTheDocument();
-    });
-  });
-
-  describe('styling', () => {
-    it('applies hover styles to option buttons', () => {
-      const choice = createLineOrderChoice();
-      render(<ChoiceDialog {...defaultProps} choice={choice} />);
-
-      const option1Button = screen.getByText(/Line 1/);
-      expect(option1Button).toHaveClass('hover:bg-slate-700');
-    });
-
-    it('applies correct background to dialog', () => {
-      const { container } = render(<ChoiceDialog {...defaultProps} />);
-      const dialog = container.querySelector('.bg-slate-900');
-      expect(dialog).toBeInTheDocument();
-    });
-
-    it('applies border styling to option buttons', () => {
-      const choice = createLineOrderChoice();
-      render(<ChoiceDialog {...defaultProps} choice={choice} />);
-
-      const option1Button = screen.getByText(/Line 1/);
-      expect(option1Button).toHaveClass('border', 'border-slate-600');
+      expect(screen.getByText('Which line first?')).toBeInTheDocument();
     });
   });
 });

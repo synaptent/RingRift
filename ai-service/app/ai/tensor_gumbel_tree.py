@@ -776,6 +776,61 @@ def compute_gumbel_completed_q(
         return completed_q + gumbel
 
 
+_PHASE_ALLOWED_CACHE: dict | None = None
+
+
+def _get_phase_allowed_move_types() -> dict:
+    """Return canonical allowed MoveTypes per GamePhase (mirrors _assert_phase_move_invariant)."""
+    global _PHASE_ALLOWED_CACHE
+    if _PHASE_ALLOWED_CACHE is None:
+        from ..models import GamePhase, MoveType
+
+        _PHASE_ALLOWED_CACHE = {
+            GamePhase.RING_PLACEMENT: frozenset({
+                MoveType.PLACE_RING,
+                MoveType.SKIP_PLACEMENT,
+                MoveType.SWAP_SIDES,
+                MoveType.NO_PLACEMENT_ACTION,
+            }),
+            GamePhase.MOVEMENT: frozenset({
+                MoveType.MOVE_STACK,
+                MoveType.MOVE_RING,
+                MoveType.OVERTAKING_CAPTURE,
+                MoveType.CONTINUE_CAPTURE_SEGMENT,
+                MoveType.NO_MOVEMENT_ACTION,
+                MoveType.RECOVERY_SLIDE,
+                MoveType.SKIP_RECOVERY,
+            }),
+            GamePhase.CAPTURE: frozenset({
+                MoveType.OVERTAKING_CAPTURE,
+                MoveType.CONTINUE_CAPTURE_SEGMENT,
+                MoveType.SKIP_CAPTURE,
+            }),
+            GamePhase.CHAIN_CAPTURE: frozenset({
+                MoveType.OVERTAKING_CAPTURE,
+                MoveType.CONTINUE_CAPTURE_SEGMENT,
+            }),
+            GamePhase.LINE_PROCESSING: frozenset({
+                MoveType.PROCESS_LINE,
+                MoveType.CHOOSE_LINE_OPTION,
+                MoveType.CHOOSE_LINE_REWARD,
+                MoveType.NO_LINE_ACTION,
+                MoveType.ELIMINATE_RINGS_FROM_STACK,
+            }),
+            GamePhase.TERRITORY_PROCESSING: frozenset({
+                MoveType.CHOOSE_TERRITORY_OPTION,
+                MoveType.PROCESS_TERRITORY_REGION,
+                MoveType.ELIMINATE_RINGS_FROM_STACK,
+                MoveType.SKIP_TERRITORY_PROCESSING,
+                MoveType.NO_TERRITORY_ACTION,
+            }),
+            GamePhase.FORCED_ELIMINATION: frozenset({
+                MoveType.FORCED_ELIMINATION,
+            }),
+        }
+    return _PHASE_ALLOWED_CACHE
+
+
 class GPUGumbelMCTS:
     """GPU-accelerated Gumbel MCTS search.
 
@@ -801,6 +856,8 @@ class GPUGumbelMCTS:
         self.tree: TensorGumbelTree | None = None
         self._depth_counts: dict[int, int] = {}
         self._opponent_turn_counts: dict[int, int] = {}
+        self._last_tree_depth: int = 0
+        self._tree_nodes: int = 0
         self._legal_policy_mass: float | None = None
         self._ordinary_policy_mass: float | None = None
         self._prior_source: str | None = None
@@ -828,6 +885,34 @@ class GPUGumbelMCTS:
             w -= 1
         return w
 
+    def _ensure_root_tree(self, tree_num_actions: int, board_size: int) -> None:
+        """Ensure ``self.tree`` is ready for a root-only single-game search.
+
+        Real rules nodes live on the host; ``GPUGumbelMCTS`` only accesses node 0
+        of ``self.tree``, so allocating ``max_nodes=1`` (matching
+        ``MultiTreeMCTS._search_group``) cuts memory by 1024x and allows fast
+        in-place reuse across moves without redundant zeroing right after create().
+        """
+        tree = self.tree
+        if (
+            tree is not None
+            and tree.batch_size == 1
+            and tree.num_actions >= tree_num_actions
+            and tree.device == self.device
+            and tree.board_height == board_size
+            and tree.board_width == board_size
+        ):
+            tree.reset()
+            return
+        self.tree = TensorGumbelTree.create(
+            batch_size=1,
+            max_nodes=1,
+            num_actions=tree_num_actions,
+            board_height=board_size,
+            board_width=board_size,
+            device=self.device,
+        )
+
     @staticmethod
     def _find_phase_valid_move(
         game_state: "GameState",
@@ -846,43 +931,7 @@ class GPUGumbelMCTS:
         Returns:
             First phase-valid move, or None if no valid move found
         """
-        from ..models import GamePhase, MoveType
-
-        phase = game_state.current_phase
-
-        # Define allowed move types per phase (mirrors _assert_phase_move_invariant)
-        phase_allowed: dict[GamePhase, set[MoveType]] = {
-            GamePhase.RING_PLACEMENT: {
-                MoveType.PLACE_RING, MoveType.SKIP_PLACEMENT, MoveType.NO_PLACEMENT_ACTION
-            },
-            GamePhase.MOVEMENT: {
-                MoveType.MOVE_STACK, MoveType.MOVE_RING, MoveType.OVERTAKING_CAPTURE,
-                MoveType.CONTINUE_CAPTURE_SEGMENT, MoveType.NO_MOVEMENT_ACTION,
-                MoveType.RECOVERY_SLIDE, MoveType.SKIP_RECOVERY
-            },
-            GamePhase.CAPTURE: {
-                MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT,
-                MoveType.SKIP_CAPTURE
-            },
-            GamePhase.CHAIN_CAPTURE: {
-                MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT
-            },
-            GamePhase.LINE_PROCESSING: {
-                MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION,
-                MoveType.CHOOSE_LINE_REWARD, MoveType.NO_LINE_ACTION,
-                MoveType.ELIMINATE_RINGS_FROM_STACK
-            },
-            GamePhase.TERRITORY_PROCESSING: {
-                MoveType.CHOOSE_TERRITORY_OPTION, MoveType.PROCESS_TERRITORY_REGION,
-                MoveType.ELIMINATE_RINGS_FROM_STACK, MoveType.SKIP_TERRITORY_PROCESSING,
-                MoveType.NO_TERRITORY_ACTION
-            },
-            GamePhase.FORCED_ELIMINATION: {
-                MoveType.FORCED_ELIMINATION
-            },
-        }
-
-        allowed = phase_allowed.get(phase, set())
+        allowed = _get_phase_allowed_move_types().get(game_state.current_phase)
         if not allowed:
             # Unknown phase - return first move as fallback
             return moves[0] if moves else None
@@ -932,19 +981,9 @@ class GPUGumbelMCTS:
         board_size = game_state.board.size
         num_actions = len(valid_moves)
 
-        # Initialize tree - use full action space to handle all valid moves
-        # The tree's num_actions must accommodate all valid moves
+        # Initialize or reuse root tree
         tree_num_actions = max(num_actions, self.config.max_actions)
-
-        self.tree = TensorGumbelTree.create(
-            batch_size=1,
-            max_nodes=self.config.max_nodes,
-            num_actions=tree_num_actions,
-            board_height=board_size,
-            board_width=board_size,
-            device=self.device,
-        )
-        self.tree.reset()
+        self._ensure_root_tree(tree_num_actions, board_size)
 
         # Get policy logits from neural network
         with torch.no_grad():
@@ -975,54 +1014,21 @@ class GPUGumbelMCTS:
                 neural_net,
             )
 
-            # Get best move
-            best_move = top_k_moves[best_action_idx]
-
-            # Defensive validation: ensure move is from original valid_moves
-            # This catches indexing bugs that could return wrong moves
+            # Defensive bounds validation BEFORE indexing top_k_moves
             if best_action_idx < 0 or best_action_idx >= len(top_k_moves):
                 logger.error(
                     f"GPU tree returned invalid action index {best_action_idx} "
                     f"(valid range: 0-{len(top_k_moves)-1}), falling back to first move"
                 )
                 best_move = valid_moves[0]
+            else:
+                best_move = top_k_moves[best_action_idx]
 
             # Validate move type matches game phase (RR-GPU-TREE-001 debugging)
-            from ..models import GamePhase, MoveType
             phase = game_state.current_phase
             move_type = best_move.type
-
-            # Phase/move compatibility check (matches _assert_phase_move_invariant)
-            phase_move_valid = True
-            if phase == GamePhase.RING_PLACEMENT:
-                allowed = {MoveType.PLACE_RING, MoveType.SKIP_PLACEMENT,
-                          MoveType.NO_PLACEMENT_ACTION}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.MOVEMENT:
-                allowed = {MoveType.MOVE_STACK, MoveType.MOVE_RING,
-                          MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT,
-                          MoveType.NO_MOVEMENT_ACTION, MoveType.RECOVERY_SLIDE,
-                          MoveType.SKIP_RECOVERY}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.CAPTURE:
-                allowed = {MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT,
-                          MoveType.SKIP_CAPTURE}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.CHAIN_CAPTURE:
-                allowed = {MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.LINE_PROCESSING:
-                allowed = {MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION,
-                          MoveType.CHOOSE_LINE_REWARD, MoveType.NO_LINE_ACTION,
-                          MoveType.ELIMINATE_RINGS_FROM_STACK}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.TERRITORY_PROCESSING:
-                allowed = {MoveType.CHOOSE_TERRITORY_OPTION, MoveType.PROCESS_TERRITORY_REGION,
-                          MoveType.ELIMINATE_RINGS_FROM_STACK, MoveType.SKIP_TERRITORY_PROCESSING,
-                          MoveType.NO_TERRITORY_ACTION}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.FORCED_ELIMINATION:
-                phase_move_valid = move_type == MoveType.FORCED_ELIMINATION
+            allowed = _get_phase_allowed_move_types().get(phase)
+            phase_move_valid = True if allowed is None else (move_type in allowed)
 
             if not phase_move_valid:
                 logger.error(
@@ -1110,18 +1116,12 @@ class GPUGumbelMCTS:
         board_size = game_state.board.size
         num_actions = len(valid_moves)
 
-        # Initialize tree
+        # Initialize or reuse root tree
         tree_num_actions = max(num_actions, self.config.max_actions)
+        self._ensure_root_tree(tree_num_actions, board_size)
 
-        self.tree = TensorGumbelTree.create(
-            batch_size=1,
-            max_nodes=self.config.max_nodes,
-            num_actions=tree_num_actions,
-            board_height=board_size,
-            board_width=board_size,
-            device=self.device,
-        )
-        self.tree.reset()
+        # Compute move keys once (reused for prior_policy, policy_dict, and search stats)
+        move_keys = [self._move_to_key(move) for move in valid_moves]
 
         # Get policy logits from neural network
         with torch.no_grad():
@@ -1134,8 +1134,7 @@ class GPUGumbelMCTS:
             prior_probs = F.softmax(policy_logits, dim=-1)
             prior_probs_list = prior_probs.tolist()
             prior_policy_dict = {}
-            for i, move in enumerate(valid_moves):
-                move_key = self._move_to_key(move)
+            for i, move_key in enumerate(move_keys):
                 if i < len(prior_probs_list):
                     prior_policy_dict[move_key] = prior_probs_list[i]
 
@@ -1161,54 +1160,22 @@ class GPUGumbelMCTS:
                 neural_net,
             )
 
-            # Get best move
-            best_move = top_k_moves[best_action_idx]
-
-            # Defensive validation (same as search())
+            # Defensive bounds validation BEFORE indexing top_k_moves
             if best_action_idx < 0 or best_action_idx >= len(top_k_moves):
                 logger.error(
                     f"GPU tree returned invalid action index {best_action_idx}, "
                     f"falling back to first move"
                 )
                 best_move = valid_moves[0]
+            else:
+                best_move = top_k_moves[best_action_idx]
 
             # Phase/move validation (RR-GPU-TREE-002: comprehensive validation)
             # This ensures the returned move is valid for the current game phase
-            from ..models import GamePhase, MoveType
             phase = game_state.current_phase
             move_type = best_move.type
-
-            # Comprehensive phase validation (matches _assert_phase_move_invariant and search())
-            phase_move_valid = True
-            if phase == GamePhase.RING_PLACEMENT:
-                allowed = {MoveType.PLACE_RING, MoveType.SKIP_PLACEMENT,
-                          MoveType.NO_PLACEMENT_ACTION}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.MOVEMENT:
-                allowed = {MoveType.MOVE_STACK, MoveType.MOVE_RING,
-                          MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT,
-                          MoveType.NO_MOVEMENT_ACTION, MoveType.RECOVERY_SLIDE,
-                          MoveType.SKIP_RECOVERY}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.CAPTURE:
-                allowed = {MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT,
-                          MoveType.SKIP_CAPTURE}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.CHAIN_CAPTURE:
-                allowed = {MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.LINE_PROCESSING:
-                allowed = {MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION,
-                          MoveType.CHOOSE_LINE_REWARD, MoveType.NO_LINE_ACTION,
-                          MoveType.ELIMINATE_RINGS_FROM_STACK}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.TERRITORY_PROCESSING:
-                allowed = {MoveType.CHOOSE_TERRITORY_OPTION, MoveType.PROCESS_TERRITORY_REGION,
-                          MoveType.ELIMINATE_RINGS_FROM_STACK, MoveType.SKIP_TERRITORY_PROCESSING,
-                          MoveType.NO_TERRITORY_ACTION}
-                phase_move_valid = move_type in allowed
-            elif phase == GamePhase.FORCED_ELIMINATION:
-                phase_move_valid = move_type == MoveType.FORCED_ELIMINATION
+            allowed = _get_phase_allowed_move_types().get(phase)
+            phase_move_valid = True if allowed is None else (move_type in allowed)
 
             if not phase_move_valid:
                 logger.error(
@@ -1236,16 +1203,17 @@ class GPUGumbelMCTS:
             # Build policy distribution
             policy = self.tree.get_policy_distribution(tree_idx=0)
             policy_list = policy.tolist()
-            policy_dict = {}
-            for i, move in enumerate(valid_moves):
-                move_key = self._move_to_key(move)
-                policy_dict[move_key] = policy_list[i] if i < len(policy_list) else 0.0
+            policy_dict = {
+                move_key: (policy_list[i] if i < len(policy_list) else 0.0)
+                for i, move_key in enumerate(move_keys)
+            }
 
             # Extract rich statistics
             stats = self._extract_search_stats(
                 valid_moves=valid_moves,
                 root_value=root_value,
                 prior_policy_dict=prior_policy_dict,
+                move_keys=move_keys,
             )
 
             return best_move, policy_dict, stats
@@ -1255,6 +1223,7 @@ class GPUGumbelMCTS:
         valid_moves: list["Move"],
         root_value: float,
         prior_policy_dict: dict[str, float],
+        move_keys: list[str] | None = None,
     ) -> SearchStats:
         """Extract rich statistics from tree after search.
 
@@ -1262,6 +1231,7 @@ class GPUGumbelMCTS:
             valid_moves: List of valid moves (for key mapping)
             root_value: Root value from NN evaluation
             prior_policy_dict: Prior policy from NN
+            move_keys: Optional precomputed policy keys for ``valid_moves``
 
         Returns:
             SearchStats with Q-values, visit counts, uncertainty, etc.
@@ -1274,9 +1244,9 @@ class GPUGumbelMCTS:
         action_visits_list = self.tree.action_visits[0].tolist()  # (num_actions,)
 
         values_for_uncertainty = []
+        keys = move_keys if move_keys is not None else [self._move_to_key(m) for m in valid_moves]
 
-        for i, move in enumerate(valid_moves):
-            move_key = self._move_to_key(move)
+        for i, move_key in enumerate(keys):
             if i < len(action_values_list):
                 visits = int(action_visits_list[i])
                 total_value = action_values_list[i]
@@ -1578,18 +1548,16 @@ class GPUGumbelMCTS:
                 break
             sign = 1.0 if node.state.current_player == root_player else -1.0
             parent_q = sign * (node.w / max(1, node.n))
-            sqrt_n = math.sqrt(max(1, node.n))
-            prior = 1.0 / len(node.moves)
+            c_prior_sqrt_n = c * (1.0 / len(node.moves)) * math.sqrt(max(1, node.n))
+            unvisited_score = parent_q - fpu + c_prior_sqrt_n
+            children = node.children
             best_j, best_s = 0, -1e18
             for j in range(len(node.moves)):
-                ch = node.children.get(j)
+                ch = children.get(j)
                 if ch is None or ch.n == 0:
-                    qm = parent_q - fpu
-                    cn = 0
+                    s = unvisited_score
                 else:
-                    qm = sign * (ch.w / ch.n)
-                    cn = ch.n
-                s = qm + c * prior * sqrt_n / (1 + cn)
+                    s = sign * (ch.w / ch.n) + c_prior_sqrt_n / (1 + ch.n)
                 if s > best_s:
                     best_s, best_j = s, j
             ch = node.children.get(best_j)
@@ -2031,7 +1999,13 @@ class GPUGumbelMCTS:
         try:
             if hasattr(neural_net, 'evaluate_batch'):
                 self._observe_inference(1)
-                values, policies = neural_net.evaluate_batch([game_state])
+                num_players = len(getattr(game_state, "players", None) or ())
+                if num_players > 2 and getattr(neural_net, "per_player_value_heads_trained", False):
+                    values, policies = neural_net.evaluate_batch(
+                        [game_state], value_head=game_state.current_player - 1
+                    )
+                else:
+                    values, policies = neural_net.evaluate_batch([game_state])
                 if values is None or len(values) != 1 or not math.isfinite(float(values[0])):
                     raise ValueError("invalid root value")
                 value = float(values[0])
@@ -2331,7 +2305,7 @@ class MultiTreeMCTS:
                 continue
             logits = torch.as_tensor(prior.logits(), device=self.device)
             if self.config.gumbel_scale:
-                u = torch.rand(len(moves), device=self.device).clamp_min_(1e-10)
+                u = torch.rand(len(moves), device=self.device).clamp_(1e-7, 1.0 - 1e-7)
                 logits = logits - torch.log(-torch.log(u)) * self.config.gumbel_scale
             result_moves.append(moves[int(logits.argmax().item())])
             result_policies.append({
@@ -2424,7 +2398,7 @@ class MultiTreeMCTS:
             active = tree.remaining_mask.gather(1, top_k_indices).flatten().tolist()
             remaining = [i for i, keep in enumerate(active) if keep]
             extra = visits - int(phase == 0)
-            if extra:
+            if extra > 0:
                 worker._tree_phase(roots, remaining, extra, neural_net, root_player)
             totals = torch.tensor([node.w for node in roots], device=self.device)
             counts = torch.tensor(

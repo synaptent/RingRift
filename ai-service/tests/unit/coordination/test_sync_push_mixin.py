@@ -128,6 +128,28 @@ class TestDiscoverLocalDatabases:
 
             assert len(databases) == 2  # canonical_hex8_2p and canonical_square8_4p
 
+    def test_skips_folders_named_like_databases(self, mock_data_dir, monkeypatch):
+        """A folder called x.db is not a database, but the x.db next to it is."""
+        synced = mock_data_dir / "data" / "games" / "synced"
+        nested = synced / "canonical_hex_2p.db"
+        nested.mkdir(parents=True)
+        for i in range(100):  # A small folder is skipped because of its size
+            (nested / f"{i}.db").write_bytes(b"x" * 2048)
+        (synced / "canonical_hex_4p.db").write_bytes(b"x" * 2048)
+        monkeypatch.setattr(
+            "app.coordination.sync_push_mixin.__file__",
+            str(mock_data_dir / "app" / "coordination" / "sync_push_mixin.py"),
+        )
+
+        names = {db.name for db in MockSyncPushDaemon().discover_local_databases()}
+        assert names == {
+            "canonical_hex8_2p.db",
+            "canonical_square8_4p.db",
+            "canonical_hex_4p.db",
+            "gumbel_test.db",
+            "selfplay_test.db",
+        }
+
     def test_filters_small_databases(self, mock_data_dir):
         """Filters out databases < 1KB."""
         data_dir = mock_data_dir / "data" / "games"

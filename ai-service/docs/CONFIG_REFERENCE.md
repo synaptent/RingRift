@@ -135,12 +135,14 @@ These flags are read directly by runtime modules and bypass `unified_config`. De
 | `RINGRIFT_USE_FAST_TERRITORY`   | Use fast territory evaluator                        | `true`  |
 | `RINGRIFT_USE_MOVE_CACHE`       | Enable move cache                                   | `true`  |
 | `RINGRIFT_MOVE_CACHE_SIZE`      | Move cache size (entries)                           | `1000`  |
+| `RINGRIFT_MOVE_CACHE_MB`        | Move cache size (estimated megabytes)               | `100`   |
 | `RINGRIFT_USE_MAKE_UNMAKE`      | Enable make/unmake optimization                     | `false` |
 | `RINGRIFT_USE_BATCH_EVAL`       | Enable batch eval in heuristic AI                   | `false` |
 | `RINGRIFT_BATCH_EVAL_THRESHOLD` | Batch eval threshold (moves)                        | `100`   |
 | `RINGRIFT_EARLY_TERM_THRESHOLD` | Early termination threshold (0 = disabled)          | `0`     |
 | `RINGRIFT_EARLY_TERM_MIN_MOVES` | Min moves before early termination                  | `20`    |
 | `RINGRIFT_USE_PARALLEL_EVAL`    | Enable parallel eval                                | `false` |
+| `RINGRIFT_TURN_GUARD`           | Whole-turn checks at 2p square8/hex8 levels 2-10    | `1`     |
 | `RINGRIFT_PARALLEL_WORKERS`     | Worker count (0 = auto)                             | `0`     |
 | `RINGRIFT_PARALLEL_MIN_MOVES`   | Min moves to use parallel eval                      | `50`    |
 | `RINGRIFT_EVAL_WORKERS`         | Parallel eval workers (auto = cpu_count - 1, min 1) | `auto`  |

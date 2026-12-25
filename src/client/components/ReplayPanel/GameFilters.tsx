@@ -4,11 +4,14 @@
  * Provides board type, player count, outcome, and source filters.
  */
 
+import type { RecordSource } from '../../../shared/types/gameRecord';
 import type { ReplayGameQueryParams } from '../../types/replay';
 
 export interface GameFiltersProps {
   filters: ReplayGameQueryParams;
   onFilterChange: (filters: ReplayGameQueryParams) => void;
+  /** Additional sources seen in the account's unfiltered history. */
+  sources?: readonly (string | undefined)[];
   className?: string;
 }
 
@@ -16,6 +19,7 @@ const BOARD_TYPE_OPTIONS = [
   { value: '', label: 'All Boards' },
   { value: 'square8', label: '8×8' },
   { value: 'square19', label: '19×19' },
+  { value: 'hex8', label: 'Hex 8' },
   { value: 'hexagonal', label: 'Hex' },
 ];
 
@@ -31,23 +35,51 @@ const TERMINATION_OPTIONS = [
   { value: 'ring_elimination', label: 'Ring Elim.' },
   { value: 'territory', label: 'Territory' },
   { value: 'last_player_standing', label: 'Last Standing' },
+  { value: 'timeout', label: 'Timeout' },
+  { value: 'resignation', label: 'Resignation' },
+  { value: 'draw', label: 'Draw' },
+  { value: 'abandonment', label: 'Abandonment' },
   { value: 'stalemate', label: 'Stalemate' },
 ];
 
-const SOURCE_OPTIONS = [
-  { value: '', label: 'Any Source' },
-  { value: 'self_play', label: 'Self-play' },
-  { value: 'sandbox', label: 'Sandbox' },
-  { value: 'tournament', label: 'Tournament' },
-];
+const SOURCE_LABELS = new Map<string, string>(
+  Object.entries({
+    online_game: 'Online game',
+    human_vs_ai: 'Human vs AI',
+    self_play: 'Self-play',
+    sandbox: 'Sandbox',
+    tournament: 'Tournament',
+    manual_import: 'Manual import',
+    soak_test: 'Soak test',
+    cmaes_optimization: 'CMA-ES optimization',
+  } satisfies Record<RecordSource | 'sandbox', string>)
+);
 
-export function GameFilters({ filters, onFilterChange, className = '' }: GameFiltersProps) {
+export function GameFilters({
+  filters,
+  onFilterChange,
+  sources = [],
+  className = '',
+}: GameFiltersProps) {
+  const sourceLabels = new Map(SOURCE_LABELS);
+  const candidateSources = filters.source ? [...sources, filters.source] : sources;
+  for (const source of candidateSources) {
+    if (typeof source === 'string' && source.trim() && !sourceLabels.has(source)) {
+      sourceLabels.set(source, `Other (${source})`);
+    }
+  }
+
   const handleChange = (key: keyof ReplayGameQueryParams, value: string) => {
     const newFilters = { ...filters };
     if (value === '') {
       delete newFilters[key];
     } else if (key === 'num_players') {
-      newFilters[key] = parseInt(value, 10);
+      const parsed = Number(value);
+      if (Number.isInteger(parsed) && parsed > 0) {
+        newFilters[key] = parsed;
+      } else {
+        delete newFilters[key];
+      }
     } else {
       (newFilters as Record<string, string | number | undefined>)[key] = value;
     }
@@ -107,9 +139,10 @@ export function GameFilters({ filters, onFilterChange, className = '' }: GameFil
         className={selectClass}
         aria-label="Filter by source"
       >
-        {SOURCE_OPTIONS.map((opt) => (
-          <option key={opt.value} value={opt.value}>
-            {opt.label}
+        <option value="">Any Source</option>
+        {Array.from(sourceLabels, ([value, label]) => (
+          <option key={value} value={value}>
+            {label}
           </option>
         ))}
       </select>

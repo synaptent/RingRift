@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import threading
 import time
@@ -67,7 +68,7 @@ warnings.warn(
 )
 import contextlib
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -147,8 +148,18 @@ class DataSourceConfig:
             quality_score: New quality score to incorporate
             alpha: Smoothing factor for exponential moving average
         """
+        if (
+            not isinstance(quality_score, (int, float))
+            or isinstance(quality_score, bool)
+            or not math.isfinite(quality_score)
+            or not isinstance(alpha, (int, float))
+            or isinstance(alpha, bool)
+            or not math.isfinite(alpha)
+        ):
+            return
+        alpha = max(0.0, min(1.0, float(alpha)))
         old_quality = self.avg_quality_score
-        self.avg_quality_score = (1 - alpha) * self.avg_quality_score + alpha * quality_score
+        self.avg_quality_score = (1 - alpha) * self.avg_quality_score + alpha * float(quality_score)
         self.total_games_used += 1
         self.quality_trend = self.avg_quality_score - old_quality
         self.last_quality_update = time.time()
@@ -936,9 +947,13 @@ class DataPipelineController:
             Tuples of (inputs, targets) for training
         """
         batch_size = batch_size or self.config.batch_size
+        if max_batches is not None and max_batches <= 0:
+            return
         batches_yielded = 0
 
-        if self.config.mode == PipelineMode.BATCH:
+        if self.config.mode in (PipelineMode.BATCH, PipelineMode.HYBRID):
+            if self.config.mode == PipelineMode.HYBRID:
+                logger.info("Hybrid mode not yet fully implemented, using batch mode")
             # Use batch loader
             loader = self._get_batch_loader()
             if loader is None:
@@ -972,10 +987,10 @@ class DataPipelineController:
 
                 self.stats.total_batches_yielded += 1
                 self.stats.last_batch_time = time.time()
-                self.stats.avg_batch_load_time_ms = np.mean(self._batch_times)
+                self.stats.avg_batch_load_time_ms = float(np.mean(self._batch_times))
 
                 batches_yielded += 1
-                if max_batches and batches_yielded >= max_batches:
+                if max_batches is not None and batches_yielded >= max_batches:
                     break
 
         elif self.config.mode == PipelineMode.STREAMING:
@@ -985,11 +1000,6 @@ class DataPipelineController:
                 "Use stream_from_database() for async streaming."
             )
             return
-
-        else:
-            # Hybrid mode - combine batch and streaming
-            logger.info("Hybrid mode not yet fully implemented, using batch mode")
-            yield from self.get_training_batches(batch_size, max_batches)
 
     async def stream_from_database(
         self,
@@ -1067,7 +1077,7 @@ class DataPipelineController:
             elif source.source_type == DataSourceType.DATABASE:
                 try:
                     import sqlite3
-                    with sqlite3.connect(source.path) as conn:
+                    with contextlib.closing(sqlite3.connect(source.path)) as conn:
                         cursor = conn.cursor()
                         cursor.execute("SELECT COUNT(*) FROM games WHERE status = 'completed'")
                         count = cursor.fetchone()[0]
@@ -1142,8 +1152,10 @@ class DataPipelineController:
         if not self._manifest:
             return []
 
-        min_quality = min_quality or self.config.min_quality_score
-        min_elo = min_elo or self.config.min_elo_threshold
+        if min_quality is None:
+            min_quality = self.config.min_quality_score
+        if min_elo is None:
+            min_elo = self.config.min_elo_threshold
 
         try:
             games = self._manifest.get_high_quality_games(
@@ -1173,17 +1185,28 @@ class DataPipelineController:
         Returns:
             Dict mapping game_id to sampling weight
         """
+        unique_ids = list(dict.fromkeys(game_ids))
+        if not unique_ids:
+            return {}
+
         if not self._quality_lookup or not self.config.quality_weighted_sampling:
             # Uniform weights
-            n = len(game_ids)
-            return dict.fromkeys(game_ids, 1.0 / n) if n > 0 else {}
+            n = len(unique_ids)
+            return dict.fromkeys(unique_ids, 1.0 / n)
 
-        weights = {}
+        weights: dict[str, float] = {}
         total = 0.0
 
-        for gid in game_ids:
+        for gid in unique_ids:
             # Use quality score as weight, with minimum floor
-            quality = self._quality_lookup.get(gid, 0.5)
+            raw_quality = self._quality_lookup.get(gid, 0.5)
+            quality = (
+                float(raw_quality)
+                if isinstance(raw_quality, (int, float))
+                and not isinstance(raw_quality, bool)
+                and math.isfinite(raw_quality)
+                else 0.5
+            )
             weight = max(quality, 0.1)  # Minimum weight to ensure coverage
             weights[gid] = weight
             total += weight
@@ -1283,15 +1306,19 @@ class DataPipelineController:
 
     def close(self):
         """Close all data sources and release resources."""
-        if self._batch_loader is not None:
-            self._batch_loader.close()
+        batch_loader = getattr(self, "_batch_loader", None)
+        if batch_loader is not None:
             self._batch_loader = None
+            with contextlib.suppress(Exception):
+                batch_loader.close()
 
-        if self._streaming_pipeline is not None and self._is_running:
+        streaming_pipeline = getattr(self, "_streaming_pipeline", None)
+        is_running = getattr(self, "_is_running", False)
+        if streaming_pipeline is not None and is_running:
             # Schedule stop in event loop if running
             try:
                 # Dec 2025: Use get_running_loop() instead of deprecated get_event_loop()
-                loop = asyncio.get_running_loop()
+                asyncio.get_running_loop()
                 asyncio.create_task(self.stop_streaming())
             except RuntimeError:
                 # No running loop - create one
@@ -1302,6 +1329,7 @@ class DataPipelineController:
                     logger.debug(f"[DataPipelineController] Cleanup error during close: {e}")
 
         self._streaming_pipeline = None
+        self._is_running = False
         logger.info("DataPipelineController closed")
 
     def __enter__(self):
@@ -1336,30 +1364,35 @@ def create_pipeline_from_config(
         try:
             import yaml
             with open(config_path) as f:
-                cfg = yaml.safe_load(f)
+                cfg = yaml.safe_load(f) or {}
+            if not isinstance(cfg, dict):
+                cfg = {}
 
             # Load data paths
             data_cfg = cfg.get('data', {})
-            db_paths = data_cfg.get('db_paths', [])
-            npz_paths = data_cfg.get('npz_paths', [])
+            if isinstance(data_cfg, dict):
+                db_paths = data_cfg.get('db_paths', [])
+                npz_paths = data_cfg.get('npz_paths', [])
 
             # Load pipeline config
             pipeline_cfg = cfg.get('pipeline', {})
-            if 'mode' in pipeline_cfg:
-                config.mode = PipelineMode(pipeline_cfg['mode'])
-            if 'batch_size' in pipeline_cfg:
-                config.batch_size = pipeline_cfg['batch_size']
-            if 'shuffle' in pipeline_cfg:
-                config.shuffle = pipeline_cfg['shuffle']
-            if 'prefetch_count' in pipeline_cfg:
-                config.prefetch_count = pipeline_cfg['prefetch_count']
+            if isinstance(pipeline_cfg, dict):
+                if 'mode' in pipeline_cfg:
+                    config.mode = PipelineMode(pipeline_cfg['mode'])
+                if 'batch_size' in pipeline_cfg:
+                    config.batch_size = pipeline_cfg['batch_size']
+                if 'shuffle' in pipeline_cfg:
+                    config.shuffle = pipeline_cfg['shuffle']
+                if 'prefetch_count' in pipeline_cfg:
+                    config.prefetch_count = pipeline_cfg['prefetch_count']
 
         except Exception as e:
             logger.warning(f"Failed to load config from {config_path}: {e}")
 
-    # Apply overrides
+    # Apply overrides (restrict to actual PipelineConfig dataclass fields)
+    valid_fields = {f.name for f in fields(PipelineConfig)}
     for key, value in overrides.items():
-        if hasattr(config, key):
+        if key in valid_fields:
             setattr(config, key, value)
         elif key == 'db_paths':
             db_paths = value
@@ -1414,9 +1447,10 @@ def get_training_data_loader(
         shuffle=shuffle,
     )
 
-    # Apply any additional kwargs
+    # Apply any additional kwargs (restrict to actual PipelineConfig dataclass fields)
+    valid_fields = {f.name for f in fields(PipelineConfig)}
     for key, value in kwargs.items():
-        if hasattr(config, key):
+        if key in valid_fields:
             setattr(config, key, value)
 
     return DataPipelineController(

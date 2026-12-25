@@ -120,6 +120,7 @@ try:
 
     from app.ai.gpu_batch import clear_gpu_memory, get_device
     from app.ai.gpu_parallel_games import ParallelGameRunner
+    from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
     GPU_AVAILABLE = True
 except ImportError:
     GPU_AVAILABLE = False
@@ -127,6 +128,7 @@ except ImportError:
 
 # Distributed evaluation imports (optional - only needed for --distributed mode)
 try:
+    from app.config.cluster_auth import require_cluster_auth_token
     from app.distributed.client import (
         DistributedEvaluator,
         QueueDistributedEvaluator,
@@ -1230,13 +1232,6 @@ def evaluate_fitness_multiplayer(
 # GPU-Accelerated Fitness Evaluation
 # =============================================================================
 
-# Board size mapping for GPU runner
-BOARD_SIZE_MAP = {
-    BoardType.SQUARE8: 8,
-    BoardType.SQUARE19: 19,
-    BoardType.HEXAGONAL: 25,  # Hex uses different encoding
-}
-
 
 def evaluate_fitness_gpu(
     candidate_weights: HeuristicWeights,
@@ -1249,12 +1244,10 @@ def evaluate_fitness_gpu(
 ) -> tuple[float, dict[str, Any]]:
     """GPU-accelerated fitness evaluation using ParallelGameRunner.
 
-    Runs multiple games in parallel on GPU. In each game, both players use
-    the same weights (alternating candidate/baseline across games for fairness).
+    The candidate plays the baseline in every game and changes seat from one
+    game to the next. Fitness is (wins + 0.5 * draws) / games, as on the CPU.
 
-    NOTE: The current GPU runner doesn't support per-player weights within a
-    game, so we evaluate by running half the games with candidate weights and
-    half with baseline weights, then compare win rates.
+    The simulated games read only the weights in ``GPU_TUNABLE_WEIGHTS``.
 
     Args:
         candidate_weights: Candidate heuristic weights to evaluate
@@ -1278,150 +1271,63 @@ def evaluate_fitness_gpu(
     start_time = time_module.time()
 
     device = get_device()
-    board_size = BOARD_SIZE_MAP.get(board_type, 8)
 
     # Set random seed for reproducibility
     if seed is not None:
         torch.manual_seed(seed)
         np.random.seed(seed)
 
-    # Create runner
-    runner = ParallelGameRunner(
-        batch_size=batch_size,
-        board_size=board_size,
-        num_players=2,
-        device=device,
-        swap_enabled=True,
-        board_type=board_type,
-    )
-
-    # Convert HeuristicWeights to GPU runner format
-    # The GPU runner uses a simplified weight dict
-    def to_gpu_weights(weights: HeuristicWeights) -> dict[str, float]:
-        """Convert HeuristicWeights to GPU runner weight format."""
-        return {
-            "stack_count": weights.get("stackControlBonus", 1.0),
-            "ring_count": weights.get("ringsInHandBonus", 0.5),
-            "territory_count": weights.get("territoryBonus", 2.0),
-            "center_control": weights.get("centralPositionBonus", 0.3),
-            "mobility": weights.get("mobilityBonus", 0.1),
-            "no_stacks_penalty": weights.get("noStacksPenalty", -100.0),
-        }
-
-    candidate_gpu_weights = to_gpu_weights(candidate_weights)
-    baseline_gpu_weights = to_gpu_weights(baseline_weights)
-
-    # Run games in batches
-    # Strategy: Run games where both players use candidate weights,
-    # then games where both use baseline weights. The fitness is based
-    # on relative performance metrics.
-    candidate_wins = 0
-    candidate_losses = 0
-    candidate_draws = 0
-    baseline_wins = 0
-    baseline_losses = 0
-    baseline_draws = 0
+    wins = 0
+    losses = 0
+    draws = 0
     total_moves = 0
     games_completed = 0
+    runner = None
 
-    # Half games with candidate weights, half with baseline
-    games_per_config = games_per_eval // 2
-
-    # Games with candidate weights
-    games_run = 0
-    while games_run < games_per_config:
-        batch_games = min(batch_size, games_per_config - games_run)
-
-        # Resize runner if needed
-        if batch_games != runner.batch_size:
+    while games_completed < games_per_eval:
+        batch_games = min(batch_size, games_per_eval - games_completed)
+        if runner is None or batch_games != runner.batch_size:
             runner = ParallelGameRunner(
                 batch_size=batch_games,
-                board_size=board_size,
                 num_players=2,
                 device=device,
                 swap_enabled=True,
                 board_type=board_type,
+                use_heuristic_selection=True,  # The default selection ignores weights
             )
 
-        weights_list = [candidate_gpu_weights] * batch_games
+        candidate_seats = [1 + game % 2 for game in range(games_completed, games_completed + batch_games)]
+        weights_list = [
+            [candidate_weights, baseline_weights] if seat == 1 else [baseline_weights, candidate_weights]
+            for seat in candidate_seats
+        ]
         results = runner.run_games(weights_list=weights_list, max_moves=max_moves)
 
-        for i in range(batch_games):
-            winner = results["winners"][i]
-            move_count = results["move_counts"][i]
+        for seat, winner, move_count in zip(
+            candidate_seats, results["winners"], results["move_counts"], strict=True
+        ):
             total_moves += move_count
-
-            if winner == 1:
-                candidate_wins += 1
-            elif winner == 2:
-                candidate_losses += 1
+            if winner == seat:
+                wins += 1
+            elif winner in (1, 2):
+                losses += 1
             else:
-                candidate_draws += 1
+                draws += 1
 
-        games_run += batch_games
-        games_completed += batch_games
-
-    # Games with baseline weights
-    games_run = 0
-    while games_run < games_per_config:
-        batch_games = min(batch_size, games_per_config - games_run)
-
-        if batch_games != runner.batch_size:
-            runner = ParallelGameRunner(
-                batch_size=batch_games,
-                board_size=board_size,
-                num_players=2,
-                device=device,
-                swap_enabled=True,
-                board_type=board_type,
-            )
-
-        weights_list = [baseline_gpu_weights] * batch_games
-        results = runner.run_games(weights_list=weights_list, max_moves=max_moves)
-
-        for i in range(batch_games):
-            winner = results["winners"][i]
-            move_count = results["move_counts"][i]
-            total_moves += move_count
-
-            if winner == 1:
-                baseline_wins += 1
-            elif winner == 2:
-                baseline_losses += 1
-            else:
-                baseline_draws += 1
-
-        games_run += batch_games
         games_completed += batch_games
 
     # Clear GPU memory
     clear_gpu_memory()
 
-    # Calculate fitness
-    # Compare win rates: candidate is better if it wins more as P1
-    # Fitness = (candidate_win_rate - baseline_win_rate + 1) / 2
-    # This maps [-1, 1] difference to [0, 1] fitness
-    candidate_win_rate = candidate_wins / games_per_config if games_per_config > 0 else 0.5
-    baseline_win_rate = baseline_wins / games_per_config if games_per_config > 0 else 0.5
-
-    # Alternative: direct win rate for candidate games
-    # (simpler and more direct measure)
-    fitness = candidate_win_rate
+    fitness = (wins + 0.5 * draws) / games_completed if games_completed > 0 else 0.5
 
     elapsed = time_module.time() - start_time
-    avg_moves = total_moves / games_completed if games_completed > 0 else 0
-
     stats = {
-        "candidate_wins": candidate_wins,
-        "candidate_losses": candidate_losses,
-        "candidate_draws": candidate_draws,
-        "baseline_wins": baseline_wins,
-        "baseline_losses": baseline_losses,
-        "baseline_draws": baseline_draws,
-        "candidate_win_rate": candidate_win_rate,
-        "baseline_win_rate": baseline_win_rate,
+        "wins": wins,
+        "losses": losses,
+        "draws": draws,
         "games_completed": games_completed,
-        "avg_moves": avg_moves,
+        "avg_moves": total_moves / games_completed if games_completed > 0 else 0,
         "elapsed_seconds": elapsed,
         "games_per_second": games_completed / elapsed if elapsed > 0 else 0,
         "device": str(device),
@@ -2002,6 +1908,12 @@ def run_cmaes_optimization(config: CMAESConfig) -> HeuristicWeights:
             print(f"Injected {len(injected_solutions)} profiles into initial population")
 
     print(f"CMA-ES initialized, will run for {config.generations} generations")
+    if config.gpu and config.num_players == 2 and GPU_AVAILABLE:
+        print(
+            f"WARNING: GPU games read only {', '.join(GPU_TUNABLE_WEIGHTS)}. Results for the other "
+            f"{len(set(WEIGHT_KEYS) - set(GPU_TUNABLE_WEIGHTS))} weights mean nothing; "
+            "leave out --gpu to tune them."
+        )
 
     # Initialize progress reporter for time-based progress output.
     progress_reporter = OptimizationProgressReporter(
@@ -2047,6 +1959,7 @@ def run_cmaes_optimization(config: CMAESConfig) -> HeuristicWeights:
                 "Distributed mode requires the distributed module. "
                 "Run 'pip install zeroconf' if using auto-discovery."
             )
+        require_cluster_auth_token()  # Workers refuse every candidate without it
 
         # Get worker list
         worker_urls: list[str] = []
@@ -2288,8 +2201,8 @@ def run_cmaes_optimization(config: CMAESConfig) -> HeuristicWeights:
                         print(
                             f"  GPU eval: {gpu_stats['games_completed']} games, "
                             f"{gpu_stats['games_per_second']:.1f} g/s, "
-                            f"cand_win={gpu_stats['candidate_win_rate']:.2f}, "
-                            f"base_win={gpu_stats['baseline_win_rate']:.2f}"
+                            f"W={gpu_stats['wins']} D={gpu_stats['draws']} "
+                            f"L={gpu_stats['losses']}"
                         )
 
                 # Multi-player evaluation (3p/4p) uses a different fitness function.
@@ -2716,7 +2629,7 @@ def main():
         default=None,
         help=(
             "Comma-separated list of worker URLs (host:port) for distributed "
-            "evaluation. Example: '192.168.1.10:8765,192.168.1.11:8765'. "
+            "evaluation, by Tailscale address. Example: '100.64.0.10:8765,100.64.0.11:8765'. "
             "If not provided and --distributed is set, will attempt to "
             "auto-discover workers via Bonjour if --discover-workers is set."
         ),
@@ -2726,7 +2639,8 @@ def main():
         action="store_true",
         help=(
             "Auto-discover workers on the local network using Bonjour/mDNS. "
-            "Workers must be running cluster_worker.py with --register-bonjour. "
+            "Workers must be running cluster_worker.py with --register-bonjour, "
+            "and both sides need Tailscale. "
             "Use with --distributed."
         ),
     )

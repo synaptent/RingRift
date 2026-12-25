@@ -1,10 +1,10 @@
 # Recovery Action Design and Implementation Plan
 
-> **Doc Status (2025-12-08): Active (design document)**
+> **Doc Status (2026-12-23): Historical (finished design plan)**
 >
 > **Purpose:** Document the design rationale, rules analysis, and implementation plan for the Recovery Action mechanic.
 >
-> **Canonical Source:** Once implemented, canonical rules will be in `RULES_CANONICAL_SPEC.md` R110–R115
+> **Canonical Source:** `RULES_CANONICAL_SPEC.md` R110–R115. Recovery is implemented. Where this plan differs from those rules (cost, eligibility with rings in hand, last-player-standing, stack-strike), the rules are right and this plan is out of date.
 
 ---
 
@@ -97,7 +97,7 @@ A marker slide is legal if **either** of these conditions is satisfied:
 - **Option 1:** Collapse all markers in the line to territory and pay the self-elimination cost (one buried ring extraction).
 - **Option 2:** Collapse exactly `lineLength` consecutive markers of the player's choice to territory **without** paying any self-elimination cost. The remaining markers stay on the board.
 
-This mirrors normal line reward semantics (RR-CANON-R130–R134).
+This mirrors normal line reward semantics (RR-CANON-R120–R123).
 
 **Fallback-class recovery (condition b):** If no line-forming slide exists anywhere on the board, P may perform either fallback repositioning (b1) or stack-strike (b2). This costs one buried ring extraction and does not trigger line processing (but may still trigger territory processing if the slide disconnects regions).
 

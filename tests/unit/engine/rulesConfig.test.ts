@@ -109,6 +109,13 @@ describe('rulesConfig', () => {
     });
 
     describe('edge cases', () => {
+      it('should use the default when a stored override is null', () => {
+        const stored = JSON.parse('{"ringsPerPlayer":null}');
+        expect(getEffectiveRingsPerPlayer('square8', stored)).toBe(
+          BOARD_CONFIGS.square8.ringsPerPlayer
+        );
+      });
+
       it('should handle undefined rulesOptions', () => {
         expect(getEffectiveRingsPerPlayer('square8', undefined)).toBe(
           BOARD_CONFIGS.square8.ringsPerPlayer

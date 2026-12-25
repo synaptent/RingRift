@@ -1,15 +1,38 @@
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { loadSandboxReview } from '../../../src/client/services/gameReview';
-import { summarizeBoard } from '../../../src/shared/engine/core';
+import { legacyFingerprintGameState, summarizeBoard } from '../../../src/shared/engine/core';
 import { reconstructStateAtMoveWithOptions } from '../../../src/shared/engine/replayHelpers';
 import { moveToMoveRecord } from '../../../src/shared/types/gameRecord';
 import { games, toRecord } from '../../utils/differentialRecords';
 
 describe('completed sandbox review', () => {
-  it.each(['square8', 'hex8'] as const)(
-    'shows every recorded position from a real %s game',
-    async (boardType) => {
-      const engine = new ClientSandboxEngine({
+  it('shows a game for three in which two clocks ran out', async () => {
+    const engine = new ClientSandboxEngine({
+      config: { boardType: 'square8', numPlayers: 3, playerKinds: ['human', 'human', 'human'] },
+      interactionHandler: { requestChoice: jest.fn() },
+    });
+    expect(await engine.tryPlaceRings({ x: 3, y: 3 }, 1)).toBe(true);
+    expect(engine.forfeitOnTime(1)).toBe(true);
+    expect(await engine.tryPlaceRings({ x: 4, y: 4 }, 2)).toBe(true);
+    expect(engine.forfeitOnTime(2)).toBe(true);
+    const game = engine.getGameState();
+    expect(game).toMatchObject({ gameStatus: 'completed', winner: 3 });
+    const review = await loadSandboxReview(game, (step) => engine.getStateAtMoveIndex(step));
+    expect(review.moves.map((m) => m.type)).toEqual([
+      'place_ring',
+      'timeout',
+      'place_ring',
+      'timeout',
+    ]);
+    expect([0, 1, 2, 3, 4].map((step) => review.boardAt(step)?.stacks.size)).toEqual([
+      0, 1, 0, 1, 0,
+    ]);
+  });
+
+  describe.each(['square8', 'hex8'] as const)('real %s game', (boardType) => {
+    let engine: ClientSandboxEngine;
+    beforeAll(async () => {
+      engine = new ClientSandboxEngine({
         config: { boardType, numPlayers: 2, playerKinds: ['human', 'human'] },
         interactionHandler: {
           requestChoice: async (c: any) =>
@@ -29,12 +52,175 @@ describe('completed sandbox review', () => {
         expect(moves.length).toBeGreaterThan(0);
         await engine.applyCanonicalMove(moves[(i * 31 + 11) % moves.length]);
       }
+      expect(engine.getGameState().gameStatus).toBe('completed');
+    });
+
+    function frameAt(step: number) {
+      const frame = engine.getStateAtMoveIndex(step);
+      if (!frame) throw new Error(`Missing fixture frame ${step}`);
+      return frame;
+    }
+
+    it.each(['before', 'after', 'both'])(
+      'rejects a different buried ring in a middle snapshot with %s stack evidence',
+      async (available) => {
+        const game = engine.getGameState();
+        for (let step = 1; step < game.moveHistory.length; step++) {
+          const frame = frameAt(step);
+          for (const [key, stack] of frame.board.stacks) {
+            // Leave the cap and the first ring below it intact.
+            if (stack.rings.length < stack.capHeight + 2) continue;
+            const rings = stack.rings.slice();
+            const last = rings.length - 1;
+            rings[last] = rings[last] === 1 ? 2 : 1;
+            const stacks = new Map(frame.board.stacks);
+            stacks.set(key, { ...stack, rings });
+            const changed = { ...frame, board: { ...frame.board, stacks } };
+            expect(summarizeBoard(changed.board)).toEqual(summarizeBoard(frame.board));
+
+            const history = game.history.map((entry) => ({ ...entry }));
+            if (available === 'before') delete history[step - 1].stateHashAfter;
+            if (available === 'after') delete history[step].stateHashBefore;
+            await expect(
+              loadSandboxReview({ ...game, history }, (index) =>
+                index === step ? changed : frameAt(index)
+              )
+            ).rejects.toThrow(/no complete set of snapshots/i);
+            return;
+          }
+        }
+        throw new Error('Expected a stack with a buried ring in this fixture');
+      }
+    );
+
+    it.each(['before', 'after'])(
+      'rejects a conflicting %s fingerprint even when the other one matches',
+      async (side) => {
+        const game = engine.getGameState();
+        const history = game.history.map((entry) => ({ ...entry }));
+        // The opening has no stack. The first placement adds one.
+        const opening = history[0].stateHashBefore;
+        if (!opening?.includes('#rings-v2:')) throw new Error('Missing opening ring order');
+        if (side === 'before') history[1].stateHashBefore = opening;
+        else history[0].stateHashAfter = opening;
+        await expect(loadSandboxReview({ ...game, history }, frameAt)).rejects.toThrow(
+          /no complete set of snapshots/i
+        );
+      }
+    );
+
+    it('accepts a complete review with legacy fingerprints and board summaries', async () => {
       const game = engine.getGameState();
-      expect(game.gameStatus).toBe('completed');
+      const history = game.history.map((entry, step) => ({
+        ...entry,
+        stateHashBefore: legacyFingerprintGameState(frameAt(step)),
+        stateHashAfter: legacyFingerprintGameState(frameAt(step + 1)),
+      }));
+      const review = await loadSandboxReview({ ...game, history }, frameAt);
+      expect(review.boardAt(1)).toEqual(frameAt(1).board);
+    });
+
+    it.each(['missing middle', 'missing final', 'wrong game', 'wrong step', 'wrong final'])(
+      'rejects a broken sandbox snapshot before showing the opening (%s)',
+      async (defect) => {
+        const game = engine.getGameState();
+        const last = game.moveHistory.length;
+        const read = (step: number) => engine.getStateAtMoveIndex(step);
+        await expect(
+          loadSandboxReview(game, (step) => {
+            if (step === 1) {
+              if (defect === 'missing middle') return null;
+              if (defect === 'wrong step') return read(0);
+            }
+            if (step === last) {
+              if (defect === 'wrong game') return { ...game, id: 'different' };
+              if (defect === 'missing final') return null;
+              if (defect === 'wrong final') return read(0);
+            }
+            return read(step);
+          })
+        ).rejects.toThrow(/no complete set of snapshots/i);
+      }
+    );
+
+    describe('sandbox action agreement', () => {
+      it.each([
+        'player',
+        'actor',
+        'type',
+        'destination',
+        'origin',
+        'count',
+        'earlier summary',
+        'missing action',
+      ])('rejects contradictory %s before displaying a step', async (field) => {
+        const game = engine.getGameState();
+        const index = game.moveHistory.findIndex(
+          (move) => move.type === (field === 'origin' ? 'move_stack' : 'place_ring')
+        );
+        expect(index).toBeGreaterThanOrEqual(0);
+        expect(index + 1).toBeLessThan(game.history.length);
+        const move = { ...game.moveHistory[index] };
+        const entry = { ...game.history[index] };
+        if (field === 'player') move.player = 3 - move.player;
+        if (field === 'actor') entry.actor = 3 - entry.actor;
+        if (field === 'type') move.type = 'skip_placement';
+        if (field === 'destination') move.to = { ...move.to, x: move.to.x + 1 };
+        if (field === 'origin' && move.from) move.from = { ...move.from, y: move.from.y + 1 };
+        if (field === 'count') move.placementCount = (move.placementCount ?? 1) + 1;
+        if (field === 'missing action') Reflect.deleteProperty(entry, 'action');
+        if (field === 'earlier summary') {
+          expect(game.history[index + 1].boardBeforeSummary).toBeDefined();
+          entry.boardAfterSummary = { stacks: ['wrong'], markers: [], collapsedSpaces: [] };
+        }
+        const history = game.history.slice();
+        const moveHistory = game.moveHistory.slice();
+        history[index] = entry;
+        moveHistory[index] = move;
+        await expect(
+          loadSandboxReview({ ...game, history, moveHistory }, (step) =>
+            engine.getStateAtMoveIndex(step)
+          )
+        ).rejects.toThrow(/no complete set of snapshots|cannot replay move/i);
+      });
+
+      it('permits regenerated identifiers and timings and one available board summary', async () => {
+        const game = engine.getGameState();
+        const history = game.history.slice();
+        const entry = { ...history[1] };
+        delete entry.boardBeforeSummary;
+        history[1] = entry;
+        const moveHistory = game.moveHistory.map((move) => ({
+          ...move,
+          id: 'copy-' + move.id,
+          thinkTime: move.thinkTime + 1,
+        }));
+        const review = await loadSandboxReview({ ...game, history, moveHistory }, (step) =>
+          engine.getStateAtMoveIndex(step)
+        );
+        expect(review.moves).toEqual(moveHistory);
+        expect(review.boardAt(1)).toEqual(engine.getStateAtMoveIndex(1)?.board);
+      });
+    });
+
+    it('holds a stable sandbox snapshot timeline after the source changes', async () => {
+      const game = engine.getGameState();
+      const read = jest.fn((step: number) => engine.getStateAtMoveIndex(step));
+      const review = await loadSandboxReview(game, read);
+      read.mockReturnValue(null);
+      expect(review.boardAt(1)).toEqual(engine.getStateAtMoveIndex(1)?.board);
+      expect(review.boardAt(0.5)).toBeNull();
+      expect(read).toHaveBeenCalledTimes(game.moveHistory.length + 1);
+    });
+
+    it('shows every recorded position', async () => {
+      const game = engine.getGameState();
       const review = await loadSandboxReview(game, (step) => engine.getStateAtMoveIndex(step));
       const moves = game.moveHistory.map((m) => moveToMoveRecord(m));
+      const fixture = games.find((g) => g.board === boardType && g.players === 2);
+      if (!fixture || game.winner === undefined) throw new Error('Expected a completed fixture');
       const record = {
-        ...toRecord(games.find((g) => g.board === boardType && g.players === 2)!),
+        ...toRecord(fixture),
         moves,
         totalMoves: moves.length,
         winner: game.winner,
@@ -51,6 +237,6 @@ describe('completed sandbox review', () => {
       expect(summarizeBoard(review.boardAt(moves.length)!)).toEqual(summarizeBoard(last.board));
       expect(review.boardAt(-1)).toBeNull();
       expect(review.boardAt(moves.length + 1)).toBeNull();
-    }
-  );
+    });
+  });
 });

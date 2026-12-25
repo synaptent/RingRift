@@ -1,0 +1,943 @@
+import React from 'react';
+import { getSquareCell } from './SandboxGameHost.testUtils';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { gameApi } from '../../../src/client/services/api';
+import { checkOpponents } from '../../../src/client/utils/aiOpponent';
+import { MemoryRouter, useNavigate, Route, Routes } from 'react-router-dom';
+import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
+import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
+import * as lifecycle from '../../../src/client/hooks/useSandboxGameLifecycle';
+import * as interactions from '../../../src/client/hooks/useSandboxInteractions';
+import * as clock from '../../../src/client/hooks/useSandboxClock';
+import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
+import type { GameState, PlayerChoice } from '../../../src/shared/types/game';
+import * as picker from '../../../src/client/components/ScenarioPickerModal';
+import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
+
+let mockSignedIn = false;
+jest.mock('../../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: mockSignedIn ? { id: 'test-player' } : null }),
+}));
+jest.mock('../../../src/client/utils/aiOpponent', () => ({
+  ...jest.requireActual('../../../src/client/utils/aiOpponent'),
+  checkOpponents: jest.fn(),
+}));
+jest.mock('../../../src/client/hooks/useSandboxAIServiceStatus', () => ({
+  useSandboxAIServiceStatus: () => ({ state: {}, actions: { resetForNewGame: jest.fn() } }),
+}));
+jest.mock('../../../src/client/hooks/useSandboxEvaluation', () => ({
+  useSandboxEvaluation: () => ({
+    evaluationHistory: [],
+    requestEvaluation: jest.fn(),
+    clearHistory: jest.fn(),
+  }),
+}));
+jest.mock('../../../src/client/hooks/useSandboxPersistence', () => ({
+  useSandboxPersistence: () => ({ initialGameStateRef: { current: null }, syncState: {} }),
+}));
+jest.mock('../../../src/client/sandbox/sandboxRulesUxTelemetry', () => ({
+  logSandboxScenarioLoaded: jest.fn(),
+  logSandboxScenarioCompleted: jest.fn(),
+}));
+
+const stack = { x: 5, y: 4 };
+const cell = { x: 3, y: 2 };
+
+function setup(numPlayers = 2, renderBoard = false) {
+  jest.mocked(checkOpponents).mockReset().mockResolvedValue('service');
+  const lifetime = jest.spyOn(lifecycle, 'useSandboxGameLifecycle');
+  const interact = jest.spyOn(interactions, 'useSandboxInteractions');
+  const surface = jest.spyOn(board, 'SandboxBoardSection');
+  if (!renderBoard) surface.mockReturnValue(null);
+  const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
+  const readClock = clock.useSandboxClock;
+  let flagged = false;
+  jest.spyOn(clock, 'useSandboxClock').mockImplementation((...args) => {
+    const value = readClock(...args);
+    return flagged ? { ...value, flaggedPlayer: 1 } : value;
+  });
+
+  let navigate!: ReturnType<typeof useNavigate>;
+  let state!: ReturnType<typeof useSandbox>;
+  function Host(): React.ReactElement {
+    state = useSandbox();
+    navigate = useNavigate();
+    return (
+      <Routes>
+        <Route path="/sandbox" element={<SandboxGameHost />} />
+        <Route path="/help" element={null} />
+      </Routes>
+    );
+  }
+  render(
+    <MemoryRouter initialEntries={['/sandbox']}>
+      <SandboxProvider>
+        <Host />
+      </SandboxProvider>
+    </MemoryRouter>
+  );
+  const actions = () =>
+    (lifetime.mock.results.at(-1)?.value as ReturnType<typeof lifecycle.useSandboxGameLifecycle>)
+      .actions;
+  const resolver = () => interact.mock.calls.at(-1)?.[0].choiceResolverRef.current;
+  const view = () => {
+    const props = surface.mock.calls.at(-1)?.[0];
+    if (!props) throw new Error('No board');
+    return props;
+  };
+  const engine = () => {
+    if (!state.sandboxEngine) throw new Error('No engine');
+    return state.sandboxEngine;
+  };
+  function start() {
+    act(() => actions().startLocalGame(state.config));
+  }
+  act(() => state.setSandboxMode('debug'));
+  act(() =>
+    state.setConfig({
+      ...state.config,
+      boardType: 'square8',
+      numPlayers,
+      playerTypes: ['human', 'human', 'human', 'human'],
+    })
+  );
+  start();
+
+  // Drive a synthetic human request through the exact handler installed by the host.
+  function request() {
+    const old = engine();
+    const answered = jest.fn();
+    act(() => {
+      void old['interactionHandler']
+        .requestChoice({
+          type: 'capture_direction',
+          id: 'capture',
+          gameId: old.getGameState().id,
+          playerNumber: 1,
+          prompt: 'Select a landing',
+          options: [stack, cell].map((landingPosition) => ({
+            targetPosition: { x: 4, y: 3 },
+            landingPosition,
+            capturedCapHeight: 1,
+          })),
+        })
+        .then(answered);
+    });
+    expect(state.sandboxCaptureTargets).toEqual([stack, cell]);
+    expect(typeof resolver()).toBe('function');
+    return answered;
+  }
+
+  async function restore(withPayment = true, saved?: GameState) {
+    const position = saved ?? engine().getGameState();
+    if (withPayment) {
+      position.currentPhase = 'territory_processing';
+      position.board.collapsedSpaces.set('3,2', 1);
+      position.players[0].territorySpaces = 1;
+      position.players[0].ringsInHand -= 2;
+      position.board.stacks.set('5,4', {
+        position: stack,
+        rings: [1, 1],
+        controllingPlayer: 1,
+        stackHeight: 2,
+        capHeight: 2,
+      });
+      position.moveHistory = [
+        {
+          type: 'choose_territory_option',
+          id: 'claim',
+          player: 1,
+          moveNumber: 1,
+          thinkTime: 0,
+          timestamp: new Date(),
+          to: cell,
+          disconnectedRegions: [{ spaces: [cell], controllingPlayer: 1, isDisconnected: true }],
+        },
+      ];
+    }
+    const select = modal.mock.calls.at(-1)?.[0].onSelectScenario;
+    if (!select) throw new Error('No scenario picker');
+    await act(async () => {
+      await select({
+        id: withPayment ? 'payment' : 'practice',
+        name: 'Territory',
+        description: 'Synthetic',
+        category: 'custom',
+        tags: [],
+        boardType: 'square8',
+        playerCount: 2,
+        createdAt: '2026-01-01T00:00:00Z',
+        source: 'custom',
+        ...(saved && { keepSeats: true }),
+        state: serializeGameState(position),
+      });
+    });
+    if (withPayment) expect(state.sandboxPendingChoice?.type).toBe('ring_elimination');
+    else expect(state.sandboxPendingChoice).toBeNull();
+  }
+  function flag() {
+    flagged = true;
+    act(() => state.setSandboxStateVersion((v) => v + 1));
+  }
+  async function visit(path: string) {
+    await act(async () => {
+      await navigate(path);
+    });
+  }
+  // A game that came from a saved position can go back to it.
+  const fromScenario = () => screen.queryByRole('button', { name: 'Reset' }) !== null;
+  const changeSetup = () => fireEvent.click(screen.getByRole('button', { name: 'Change setup' }));
+  return {
+    visit,
+    fromScenario,
+    changeSetup,
+    state: () => state,
+    actions,
+    engine,
+    view,
+    resolver,
+    start,
+    request,
+    restore,
+    flag,
+  };
+}
+
+function heldReplay() {
+  mockSignedIn = true;
+  const createdAt = '2026-01-01T00:00:00Z';
+  const row = {
+    id: 'old',
+    boardType: 'hex8',
+    status: 'completed',
+    playerCount: 2,
+    maxPlayers: 2,
+    moveCount: 0,
+    createdAt,
+  } as const;
+  jest.spyOn(gameApi, 'getUserGames').mockResolvedValue({
+    games: [row],
+    pagination: { total: 1, limit: 100, offset: 0, hasMore: false },
+  });
+  // Resolve even if the transport ignores cancellation.
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const history = jest.spyOn(gameApi, 'getGameHistory').mockImplementation(async () => {
+    await held;
+    return {
+      gameId: row.id,
+      totalMoves: 0,
+      moves: [],
+      result: { reason: 'timeout', winner: 2 },
+    };
+  });
+  jest.spyOn(gameApi, 'getGameDetails').mockImplementation(async () => {
+    await held;
+    return {
+      ...row,
+      updatedAt: createdAt,
+      isRated: false,
+      allowSpectators: false,
+      players: ['a', 'b'].map((id) => ({ id, username: id, rating: 1200 })),
+    };
+  });
+  return {
+    finish,
+    async open() {
+      if (!screen.queryByText('Game Replay')) {
+        fireEvent.click(screen.getByText('More'));
+        fireEvent(screen.getByTestId('sandbox-advanced-sidebar-panels'), new Event('toggle'));
+      }
+      await act(async () => {
+        fireEvent.click(screen.getByText('Game Replay'));
+      });
+      fireEvent.click(screen.getByText('old'));
+      return history.mock.calls[0][1];
+    },
+  };
+}
+
+describe('sandbox choice lifetime across game boundaries', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    mockSignedIn = false;
+  });
+
+  it.each([
+    ['Reset', 'pending'],
+    ['Reset', 'loaded'],
+    ['Play again', 'pending'],
+    ['Play again', 'loaded'],
+  ] as const)('preserves the new sandbox on %s with a %s recording', async (action, when) => {
+    const { open, finish } = heldReplay();
+    const game = setup(2, true);
+    if (action === 'Reset') await game.restore(false);
+    const first = game.engine();
+    const signal = await open();
+    expect(signal).toBeDefined();
+    if (when === 'loaded') {
+      await act(async () => finish());
+      expect(game.view().boardState.type).toBe('hex8');
+    } else {
+      expect(signal?.aborted).toBe(false);
+    }
+
+    if (action === 'Play again') {
+      jest.useFakeTimers();
+      try {
+        act(() => {
+          expect(first.forfeitOnTime(first.getGameState().currentPlayer)).toBe(true);
+          game.state().setSandboxStateVersion((v) => v + 1);
+        });
+        await screen.findByTestId('victory-modal', {}, { timeout: 6000 });
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+    const replace = async () => {
+      await act(async () => {
+        const area = action === 'Play again' ? within(screen.getByTestId('victory-modal')) : screen;
+        fireEvent.click(area.getByRole('button', { name: action }));
+      });
+    };
+    jest.mocked(checkOpponents).mockResolvedValueOnce(null);
+    await replace();
+    expect(game.engine()).toBe(first);
+    expect(game.view().boardState.type).toBe(when === 'loaded' ? 'hex8' : 'square8');
+    if (when === 'pending') expect(signal?.aborted).toBe(false);
+    await replace();
+    expect(game.engine()).not.toBe(first);
+    await act(async () => finish());
+    expect(game.view().boardState.type).toBe('square8');
+    expect(game.view().isInReplayMode).toBe(false);
+    if (when === 'pending') expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      fireEvent.click(getSquareCell(cell.x, cell.y));
+    });
+    expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+  });
+
+  it('only the returned page starts the AI after a synthetic cross-route choice', async () => {
+    jest.useFakeTimers();
+    const game = setup();
+    const engine = game.engine();
+    let finish!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const next = engine.getGameState();
+    const aiState = {
+      ...next,
+      currentPlayer: 2,
+      players: next.players.map((p) => (p.playerNumber === 2 ? { ...p, type: 'ai' as const } : p)),
+    };
+    const ai = jest.spyOn(engine, 'maybeRunAITurn').mockImplementation(async () => {
+      await hold;
+      jest.spyOn(engine, 'getGameState').mockReturnValue(next);
+    });
+    const answer = jest.fn();
+    jest.spyOn(engine, 'handleHumanCellClick').mockImplementationOnce(async () => {
+      const response = await engine['interactionHandler'].requestChoice({
+        type: 'capture_direction',
+        id: 'cross-route',
+        gameId: next.id,
+        playerNumber: 1,
+        prompt: 'Select',
+        options: [stack, cell].map((landingPosition) => ({
+          targetPosition: { x: 4, y: 3 },
+          landingPosition,
+          capturedCapHeight: 1,
+        })),
+      });
+      answer(response);
+      jest.spyOn(engine, 'getGameState').mockReturnValue(aiState);
+    });
+    try {
+      act(() => {
+        game.view().onCellClick(stack);
+      });
+      expect(game.state().sandboxCaptureTargets).toEqual([stack, cell]);
+      await game.visit('/help');
+      await game.visit('/sandbox');
+      expect(game.engine()).toBe(engine);
+      await act(async () => {
+        game.view().onCellClick(cell);
+      });
+      expect(answer).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(25);
+      });
+      expect(ai).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('player-panel-2')).toHaveAttribute('aria-current', 'true');
+    } finally {
+      await act(async () => {
+        finish();
+        await jest.advanceTimersByTimeAsync(200);
+      });
+      jest.useRealTimers();
+    }
+  });
+
+  // Clicks outside act(): it would let the engine finish before React draws.
+  it.each([
+    ['line reward', 'Take all of it for a ring'],
+    ['declined territory', 'sandbox-skip-territory-button'],
+    ['dialog', 'Line of 1'],
+  ])(
+    'shows the board and starts the AI after a %s answered on return from Help',
+    async (kind, name) => {
+      const game = setup();
+      const engine = game.engine();
+      const next = engine.getGameState();
+      const base = { id: 'button', gameId: next.id, playerNumber: 1, prompt: 'Select' };
+      const choice: PlayerChoice =
+        kind === 'line reward'
+          ? {
+              ...base,
+              type: 'line_reward_option',
+              options: [
+                'option_1_collapse_all_and_eliminate',
+                'option_2_min_collapse_no_elimination',
+              ],
+            }
+          : kind === 'dialog'
+            ? {
+                ...base,
+                type: 'line_order',
+                options: [stack, cell].map((pos, i) => ({
+                  lineId: String(i),
+                  markerPositions: [pos],
+                  moveId: 'line-' + i,
+                })),
+              }
+            : {
+                ...base,
+                type: 'region_order',
+                options: [
+                  { regionId: '0', size: 1, representativePosition: stack, moveId: 'region-0' },
+                  { regionId: 'skip', size: 0, representativePosition: stack, moveId: 'skip' },
+                ],
+              };
+      const aiState = {
+        ...next,
+        currentPlayer: 2,
+        players: next.players.map((p) =>
+          p.playerNumber === 2 ? { ...p, type: 'ai' as const } : p
+        ),
+      };
+      let finish!: () => void;
+      const hold = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const ai = jest.spyOn(engine, 'maybeRunAITurn').mockImplementation(async () => {
+        await hold;
+        jest.spyOn(engine, 'getGameState').mockReturnValue(next);
+      });
+      const answered = jest.fn();
+      jest.spyOn(engine, 'handleHumanCellClick').mockImplementationOnce(async () => {
+        answered(await engine['interactionHandler'].requestChoice(choice));
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        jest.spyOn(engine, 'getGameState').mockReturnValue(aiState);
+      });
+      act(() => {
+        game.view().onCellClick(stack);
+      });
+      expect(game.state().sandboxPendingChoice).toBe(choice);
+      await game.visit('/help');
+      await game.visit('/sandbox');
+      const button =
+        kind === 'declined territory'
+          ? screen.getByTestId(name)
+          : screen.getAllByRole(kind === 'dialog' ? 'option' : 'button', {
+              name: new RegExp(name),
+            })[0];
+      const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+      environment.IS_REACT_ACT_ENVIRONMENT = false;
+      try {
+        button.click();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(answered).toHaveBeenCalledTimes(1);
+        expect(ai).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('player-panel-2')).toHaveAttribute('aria-current', 'true');
+      } finally {
+        finish();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        environment.IS_REACT_ACT_ENVIRONMENT = true;
+      }
+    }
+  );
+
+  it('resumes the timed local game at departure time on return from Help', async () => {
+    jest.useFakeTimers();
+    try {
+      const game = setup();
+      const original = game.engine();
+      const balance = () =>
+        jest.mocked(clock.useSandboxClock).mock.results.at(-1)?.value.playerTimes[1];
+      const full = balance();
+      expect(full).toBe(900000);
+      act(() => jest.advanceTimersByTime(4321));
+      await game.visit('/help');
+      act(() => jest.advanceTimersByTime(910000));
+      await game.visit('/sandbox');
+      expect(game.engine()).toBe(original);
+      expect(balance()).toBe(full - 4321);
+      act(() => jest.advanceTimersByTime(1000));
+      expect(balance()).toBe(full - 5321);
+      game.start();
+      expect(game.engine()).not.toBe(original);
+      expect(balance()).toBe(full);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each(['before', 'during', 'after'])(
+    'answers a capture requested %s a visit to Help on the original engine',
+    async (when) => {
+      const game = setup();
+      const engine = game.engine();
+      let answered!: ReturnType<typeof game.request>;
+      if (when === 'before') answered = game.request();
+      await game.visit('/help');
+      if (when === 'during') answered = game.request();
+      await game.visit('/sandbox');
+      expect(game.engine()).toBe(engine);
+      if (when === 'after') answered = game.request();
+      await act(async () => {
+        game.view().onCellClick(cell);
+      });
+      expect(answered).toHaveBeenCalledTimes(1);
+      expect(answered).toHaveBeenCalledWith(
+        expect.objectContaining({
+          choiceId: 'capture',
+          selectedOption: expect.objectContaining({ landingPosition: cell }),
+        })
+      );
+      expect(game.state().sandboxCaptureChoice).toBeNull();
+      expect(game.state().sandboxCaptureTargets).toEqual([]);
+      expect(game.resolver()).toBeNull();
+    }
+  );
+
+  it.each(['payment', 'region', 'reward dialog', 'reward panel'])(
+    'answers the original %s on return without applying a second move',
+    async (kind) => {
+      const game = setup();
+      const engine = game.engine();
+      const apply = jest.spyOn(engine, 'applyCanonicalMove');
+      const base = {
+        id: 'waiting',
+        gameId: engine.getGameState().id,
+        playerNumber: 1,
+        prompt: 'Select',
+      };
+      const choice: PlayerChoice =
+        kind === 'payment'
+          ? {
+              ...base,
+              type: 'ring_elimination',
+              options: [
+                {
+                  stackPosition: stack,
+                  capHeight: 1,
+                  totalHeight: 1,
+                  ringsToEliminate: 1,
+                  moveId: 'pay',
+                },
+              ],
+            }
+          : kind === 'region'
+            ? {
+                ...base,
+                type: 'region_order',
+                options: [stack, cell].map((pos, i) => ({
+                  regionId: String(i),
+                  size: 1,
+                  representativePosition: pos,
+                  spaces: [pos],
+                  moveId: 'region-' + i,
+                })),
+              }
+            : {
+                ...base,
+                type: 'line_reward_option',
+                options: [
+                  'option_1_collapse_all_and_eliminate',
+                  'option_2_min_collapse_no_elimination',
+                ],
+                ...(kind === 'reward panel'
+                  ? {
+                      segments: [
+                        { positions: [stack], optionId: 'segment-id', isCollapseAll: true },
+                      ],
+                    }
+                  : {}),
+              };
+      const answered = jest.fn();
+      act(() => {
+        void engine['interactionHandler'].requestChoice(choice).then(answered);
+      });
+      await game.visit('/help');
+      await game.visit('/sandbox');
+      expect(game.state().sandboxPendingChoice).toBe(choice);
+      await act(async () => {
+        if (kind === 'reward panel')
+          fireEvent.click(screen.getByRole('button', { name: 'Take all 1 space for a ring' }));
+        else if (kind === 'reward dialog')
+          fireEvent.click(screen.getByRole('button', { name: 'Take all of it for a ring' }));
+        else game.view().onCellClick(stack);
+      });
+      expect(answered).toHaveBeenCalledTimes(1);
+      expect(answered).toHaveBeenCalledWith(
+        expect.objectContaining({
+          choiceId: choice.id,
+          choiceType: choice.type,
+          selectedOption: kind === 'reward panel' ? 'segment-id' : choice.options[0],
+        })
+      );
+      expect(apply).not.toHaveBeenCalled();
+      expect(game.resolver()).toBeNull();
+      expect(game.state().sandboxPendingChoice).toBeNull();
+    }
+  );
+
+  it('retires the payment prompt once the engine has applied the payment', async () => {
+    const game = setup();
+    await game.restore();
+    const engine = game.engine();
+    const payment = engine
+      .getValidMoves(1)
+      .find((move) => move.type === 'eliminate_rings_from_stack');
+    if (!payment) throw new Error('No payment');
+
+    // The engine asks. It applies the answer only after the page has redrawn.
+    await act(async () => {
+      void engine['interactionHandler'].requestChoice({
+        type: 'ring_elimination',
+        id: 'payment',
+        gameId: engine.getGameState().id,
+        playerNumber: 1,
+        prompt: 'Select a stack',
+        options: [
+          {
+            stackPosition: stack,
+            capHeight: 2,
+            totalHeight: 2,
+            ringsToEliminate: 2,
+            moveId: payment.id,
+          },
+        ],
+      });
+    });
+    await act(async () => {
+      game.view().onCellClick(stack);
+    });
+    await act(async () => {
+      await engine.applyCanonicalMove(payment);
+      game.state().setSandboxStateVersion((v) => v + 1);
+    });
+
+    expect(engine.getGameState().board.stacks.has('5,4')).toBe(false);
+    expect(game.state().sandboxPendingChoice).toBeNull();
+  });
+
+  it.each(['ordinary', 'declined', 'cancelled'])(
+    'keeps a three-seat board on a %s return',
+    async (path) => {
+      const game = setup(3);
+      const original = game.engine();
+      const config = game.state().config;
+      const check = jest.mocked(checkOpponents);
+      let reply!: (mode: 'service' | null) => void;
+      await game.visit('/help');
+      if (path !== 'ordinary') {
+        check.mockReturnValueOnce(
+          new Promise((resolve) => {
+            reply = resolve;
+          })
+        );
+        await game.visit('/sandbox?preset=learn-basics');
+        expect(check).toHaveBeenCalledTimes(1);
+        expect(check.mock.calls[0].slice(0, 2)).toEqual(['square8', 2]);
+        const whileChecking = game.state().config;
+        if (path === 'cancelled') {
+          await game.visit('/help');
+          expect(check.mock.calls[0][4]?.aborted).toBe(true);
+        }
+        await act(async () => {
+          reply(path === 'cancelled' ? 'service' : null);
+        });
+        if (path === 'cancelled') await game.visit('/sandbox');
+        expect(whileChecking).toEqual(config);
+      } else {
+        await game.visit('/sandbox');
+        expect(check).not.toHaveBeenCalled();
+      }
+      expect(game.engine()).toBe(original);
+      expect(game.state().config).toEqual(config);
+      expect(game.state().sandboxMode).toBe('debug');
+      await act(async () => {
+        await game.actions().rematch();
+      });
+      expect(game.engine()).not.toBe(original);
+      expect(
+        game
+          .engine()
+          .getGameState()
+          .players.map((p) => p.type)
+      ).toEqual(['human', 'human', 'human']);
+    }
+  );
+
+  it('retains the active scenario and its decision if a preset is declined', async () => {
+    const game = setup();
+    await game.restore(false);
+    const chosen = game.request();
+    expect(game.fromScenario()).toBe(true);
+    const waiting = game.resolver();
+    jest.mocked(checkOpponents).mockResolvedValueOnce(null);
+    await game.visit('/sandbox?preset=learn-basics');
+    expect(game.fromScenario()).toBe(true);
+    expect(game.resolver()).toBe(waiting);
+    await act(async () => {
+      game.view().onCellClick(cell);
+    });
+    expect(chosen).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies only the accepted preset when another arrives mid-check', async () => {
+    const game = setup();
+    await game.restore(false);
+    const old = game.engine();
+    game.request();
+    const check = jest.mocked(checkOpponents);
+    check.mockClear();
+    let reply!: () => void;
+    check.mockReturnValueOnce(
+      new Promise((resolve) => {
+        reply = () => resolve('service');
+      })
+    );
+    await game.visit('/sandbox?preset=learn-basics');
+    await game.visit('/sandbox?preset=hex8-2h');
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(game.engine()).toBe(old);
+    expect(game.fromScenario()).toBe(true);
+    expect(game.state().sandboxMode).toBe('debug');
+    await act(async () => {
+      reply();
+    });
+    expect(game.engine()).not.toBe(old);
+    expect(game.state().config.boardType).toBe('square8');
+    expect(
+      game
+        .engine()
+        .getGameState()
+        .players.map((p) => p.type)
+    ).toEqual(['human', 'ai']);
+    expect(game.state().config.playerTypes.slice(0, 2)).toEqual(['human', 'ai']);
+    expect(game.state().sandboxMode).toBe('beginner');
+    expect(game.fromScenario()).toBe(false);
+    expect(game.state().sandboxPendingChoice).toBeNull();
+    expect(game.state().sandboxCaptureChoice).toBeNull();
+    expect(game.resolver()).toBeNull();
+  });
+
+  it('abandons a pending preset when explicitly returning to setup', async () => {
+    const game = setup();
+    const prior = game.state().config;
+    let reply!: () => void;
+    jest.mocked(checkOpponents).mockReturnValueOnce(
+      new Promise((resolve) => {
+        reply = () => resolve('service');
+      })
+    );
+    await game.visit('/sandbox?preset=learn-basics');
+    game.changeSetup();
+    await act(async () => {
+      reply();
+    });
+    expect(game.state().sandboxEngine).toBeNull();
+    expect(game.state().config).toEqual(prior);
+  });
+
+  it('keeps a declined preset editable when there was no game', async () => {
+    const game = setup();
+    act(() => game.actions().resetToSetup());
+    jest.mocked(checkOpponents).mockResolvedValueOnce(null);
+    await game.visit('/sandbox?preset=learn-basics');
+    expect(game.state().sandboxEngine).toBeNull();
+    expect(game.state().config.playerTypes.slice(0, 2)).toEqual(['human', 'ai']);
+    expect(game.state().sandboxMode).toBe('beginner');
+  });
+
+  it.each([false, true])(
+    'pays the loaded board without resolving an old choice (visited Help: %s)',
+    async (visitHelp) => {
+      const game = setup();
+      const old = game.engine();
+      const answered = game.request();
+      await game.restore();
+      if (visitHelp) {
+        await game.visit('/help');
+        await game.visit('/sandbox');
+      }
+      expect(game.engine()).not.toBe(old);
+      await act(async () => {
+        game.view().onCellClick(stack);
+      });
+      expect(
+        game
+          .engine()
+          .getGameState()
+          .moveHistory.map((move) => move.type)
+      ).toEqual(['choose_territory_option', 'eliminate_rings_from_stack']);
+      expect(game.engine().getGameState().totalRingsEliminated).toBe(2);
+      expect(answered).not.toHaveBeenCalled();
+      expect(game.state().sandboxPendingChoice).toBeNull();
+    }
+  );
+
+  it.each([
+    { path: 'Change setup', missing: false },
+    { path: 'Play again', missing: false },
+    { path: 'Change setup', missing: true },
+    { path: 'Play again', missing: true },
+  ])(
+    'starts a playable game with its own history after $path (missing opening: $missing)',
+    async ({ path, missing }) => {
+      const game = setup(2, true);
+      const place = async () => {
+        await act(async () => {
+          fireEvent.click(getSquareCell(cell.x, cell.y));
+        });
+        expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+      };
+      const move = async () => {
+        await act(async () => {
+          fireEvent.click(getSquareCell(cell.x + 1, cell.y));
+        });
+        expect(game.engine().getGameState().moveHistory.length).toBeGreaterThan(0);
+      };
+      const scrubber = async () => {
+        if (!screen.queryByLabelText('Move scrubber')) {
+          fireEvent.click(screen.getByText('More'));
+          fireEvent(screen.getByTestId('sandbox-advanced-sidebar-panels'), new Event('toggle'));
+        }
+        return screen.findByLabelText('Move scrubber');
+      };
+
+      if (missing) {
+        // Restore a position from a custom opening without its starting snapshot.
+        const saved = game.engine().getGameState();
+        saved.board.stacks.set('0,0', {
+          position: { x: 0, y: 0 },
+          rings: [2],
+          controllingPlayer: 2,
+          stackHeight: 1,
+          capHeight: 1,
+        });
+        saved.players[1].ringsInHand--;
+        await game.restore(false, saved);
+      }
+      await place();
+      await move();
+      if (missing) await game.restore(false, game.engine().getGameState());
+      const first = game.engine();
+      expect(first.getStateAtMoveIndex(0) === null).toBe(missing);
+      const prior = await scrubber();
+      fireEvent.change(prior, { target: { value: '0' } });
+      expect(game.view().isInReplayMode).toBe(!missing);
+      if (missing) expect(prior).toBeDisabled();
+
+      if (path === 'Change setup') {
+        game.changeSetup();
+        fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
+      } else {
+        jest.useFakeTimers();
+        try {
+          act(() => {
+            expect(first.forfeitOnTime(first.getGameState().currentPlayer)).toBe(true);
+            game.state().setSandboxStateVersion((v) => v + 1);
+          });
+          // Finish any board animation before using the result dialog.
+          await screen.findByTestId('victory-modal', {}, { timeout: 6000 });
+        } finally {
+          jest.useRealTimers();
+        }
+        const again = within(screen.getByTestId('victory-modal')).getByRole('button', {
+          name: 'Play again',
+        });
+        await act(async () => {
+          fireEvent.click(again);
+        });
+      }
+      await screen.findByTestId('board-view');
+      expect(game.engine()).not.toBe(first);
+      expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+      await place();
+      expect(game.view().isInReplayMode).toBe(false);
+      await move();
+      const current = await scrubber();
+      expect(current).toBeEnabled();
+      fireEvent.change(current, { target: { value: '0' } });
+      expect(game.view().isInReplayMode).toBe(true);
+      expect(current).toHaveValue('0');
+    }
+  );
+
+  it('allows a legal opening placement after Change setup during a capture', async () => {
+    const game = setup();
+    const old = game.request();
+    game.changeSetup();
+    game.start();
+    expect(game.engine().getLegalPlacementCounts(cell)).toContain(1);
+    await act(async () => {
+      game.view().onCellClick(cell);
+    });
+    expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+    expect(old).not.toHaveBeenCalled();
+  });
+
+  it.each(
+    ['change setup', 'return', 'restart', 'rematch', 'flag'].flatMap((path) =>
+      [false, true].map((visitHelp) => ({ path, visitHelp }))
+    )
+  )(
+    'retires unanswered choices on $path (visited Help: $visitHelp)',
+    async ({ path, visitHelp }) => {
+      const game = setup();
+      const answered = game.request();
+      if (visitHelp) {
+        await game.visit('/help');
+        await game.visit('/sandbox');
+      }
+      if (path === 'change setup') game.changeSetup();
+      if (path === 'return') act(() => game.actions().resetToSetup());
+      if (path === 'restart') game.start();
+      if (path === 'rematch')
+        await act(async () => {
+          await game.actions().rematch();
+        });
+      if (path === 'flag') game.flag();
+      expect(game.state().sandboxCaptureChoice).toBeNull();
+      expect(game.state().sandboxCaptureTargets).toEqual([]);
+      expect(game.resolver()).toBeNull();
+      expect(answered).not.toHaveBeenCalled();
+      if (path === 'flag') {
+        expect(game.engine().getGameState().gameStatus).toBe('completed');
+        return;
+      }
+      if (!game.state().sandboxEngine) game.start();
+      const current = game.request();
+      await act(async () => {
+        game.view().onCellClick(cell);
+      });
+      expect(current).toHaveBeenCalledTimes(1);
+      expect(answered).not.toHaveBeenCalled();
+    }
+  );
+});

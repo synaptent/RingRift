@@ -299,6 +299,20 @@ class MobilityEvaluator:
         
         return result
     
+    def _get_adj_dict(self, board_type) -> dict[str, list[str]] | None:
+        """Return direct FastGeometry adjacency dict when safe, else None."""
+        fg = self.fast_geo
+        bt_str = getattr(board_type, "value", None)
+        if bt_str == "square8":
+            return getattr(fg, "_adjacency_square8", None)
+        if bt_str == "square19":
+            return getattr(fg, "_adjacency_square19", None)
+        if bt_str == "hexagonal":
+            return getattr(fg, "_adjacency_hex", None)
+        if bt_str == "hex8":
+            return getattr(fg, "_adjacency_hex8", None)
+        return None
+
     def _evaluate_mobility(
         self,
         state: "GameState",
@@ -308,65 +322,72 @@ class MobilityEvaluator:
         
         Uses pseudo-mobility instead of full move generation for performance.
         Full move generation is too expensive for evaluation function.
-        
-        Args:
-            state: Current game state.
-            player_idx: Player number.
-            
-        Returns:
-            Mobility score (symmetric: my_mobility - opp_mobility).
         """
         board = state.board
-        board_type = board.type
         stacks = board.stacks
+        if not stacks:
+            return 0.0
+
+        board_type = board.type
         collapsed = board.collapsed_spaces
-        
-        # My pseudo-mobility
-        my_stacks = [
-            s for s in stacks.values()
-            if s.controlling_player == player_idx
-        ]
+        stacks_get = stacks.get
+        adj_dict = self._get_adj_dict(board_type)
+
         my_mobility = 0
-        for stack in my_stacks:
-            # Use fast key-based adjacency lookup
-            pos_key = stack.position.to_key()
-            adj_keys = self.fast_geo.get_adjacent_keys(pos_key, board_type)
-            for adj_key in adj_keys:
-                if adj_key in collapsed:
-                    continue
-                if adj_key in stacks:
-                    target = stacks[adj_key]
-                    # Capture based on cap height per rules §10.1
-                    if (target.controlling_player != player_idx
-                            and stack.cap_height >= target.cap_height):
-                        my_mobility += 1
-                else:
-                    my_mobility += 1
-        
-        # Opponent pseudo-mobility
-        opp_stacks = [
-            s for s in stacks.values()
-            if s.controlling_player != player_idx
-        ]
         opp_mobility = 0
-        for stack in opp_stacks:
-            # Use fast key-based adjacency lookup
-            pos_key = stack.position.to_key()
-            adj_keys = self.fast_geo.get_adjacent_keys(pos_key, board_type)
-            for adj_key in adj_keys:
-                if adj_key in collapsed:
-                    continue
-                if adj_key in stacks:
-                    target = stacks[adj_key]
-                    # Capture based on cap height per rules §10.1
-                    if (target.controlling_player == player_idx
-                            and stack.cap_height >= target.cap_height):
-                        opp_mobility += 1
+
+        if adj_dict is not None:
+            adj_get = adj_dict.get
+            for pos_key, stack in stacks.items():
+                owner = stack.controlling_player
+                cap = stack.cap_height
+                if owner == player_idx:
+                    for adj_key in adj_get(pos_key, ()):
+                        if adj_key in collapsed:
+                            continue
+                        target = stacks_get(adj_key)
+                        if target is None or (
+                            target.controlling_player != player_idx
+                            and cap >= target.cap_height
+                        ):
+                            my_mobility += 1
                 else:
-                    opp_mobility += 1
-        
-        score = (my_mobility - opp_mobility) * self.weights.mobility
-        return score
+                    for adj_key in adj_get(pos_key, ()):
+                        if adj_key in collapsed:
+                            continue
+                        target = stacks_get(adj_key)
+                        if target is None or (
+                            target.controlling_player == player_idx
+                            and cap >= target.cap_height
+                        ):
+                            opp_mobility += 1
+        else:
+            get_adj = self.fast_geo.get_adjacent_keys
+            for pos_key, stack in stacks.items():
+                owner = stack.controlling_player
+                cap = stack.cap_height
+                if owner == player_idx:
+                    for adj_key in get_adj(pos_key, board_type):
+                        if adj_key in collapsed:
+                            continue
+                        target = stacks_get(adj_key)
+                        if target is None or (
+                            target.controlling_player != player_idx
+                            and cap >= target.cap_height
+                        ):
+                            my_mobility += 1
+                else:
+                    for adj_key in get_adj(pos_key, board_type):
+                        if adj_key in collapsed:
+                            continue
+                        target = stacks_get(adj_key)
+                        if target is None or (
+                            target.controlling_player == player_idx
+                            and cap >= target.cap_height
+                        ):
+                            opp_mobility += 1
+
+        return (my_mobility - opp_mobility) * self.weights.mobility
     
     def _evaluate_stack_mobility(
         self,
@@ -377,62 +398,70 @@ class MobilityEvaluator:
         
         Made symmetric: computes (my_mobility - max_opponent_mobility) so
         that the evaluation sums to approximately zero across all players.
-        
-        Args:
-            state: Current game state.
-            player_idx: Player number.
-            
-        Returns:
-            Stack mobility score (symmetric: my_value - max_opponent_value).
         """
         board = state.board
-        board_type = board.type
         stacks = board.stacks
+        if not stacks:
+            return 0.0
+
+        board_type = board.type
         collapsed = board.collapsed_spaces
-        
-        def compute_mobility_for_player(player_num: int) -> float:
-            """Compute raw mobility score for a player."""
-            player_stacks = [
-                s for s in stacks.values()
-                if s.controlling_player == player_num
-            ]
-            mobility = 0.0
-            for stack in player_stacks:
-                pos_key = stack.position.to_key()
-                adjacent_keys = self.fast_geo.get_adjacent_keys(
-                    pos_key, board_type
-                )
+        stacks_get = stacks.get
+        blocked_penalty = self.weights.blocked_stack_penalty
+        adj_dict = self._get_adj_dict(board_type)
+
+        mob_by_player: dict[int, float] = {}
+        if adj_dict is not None:
+            adj_get = adj_dict.get
+            for pos_key, stack in stacks.items():
+                owner = stack.controlling_player
+                cap = stack.cap_height
                 valid_moves = 0
-                for adj_key in adjacent_keys:
+                for adj_key in adj_get(pos_key, ()):
                     if adj_key in collapsed:
                         continue
-                    if adj_key in stacks:
-                        target = stacks[adj_key]
-                        if (target.controlling_player != player_num
-                                and stack.cap_height >= target.cap_height):
-                            valid_moves += 1
-                        continue
-                    valid_moves += 1
-                mobility += valid_moves
+                    target = stacks_get(adj_key)
+                    if target is None or (
+                        target.controlling_player != owner
+                        and cap >= target.cap_height
+                    ):
+                        valid_moves += 1
+                cur = mob_by_player.get(owner, 0.0) + valid_moves
                 if valid_moves == 0:
-                    mobility -= self.weights.blocked_stack_penalty
-            return mobility
-        
-        my_mobility = compute_mobility_for_player(player_idx)
+                    cur -= blocked_penalty
+                mob_by_player[owner] = cur
+        else:
+            get_adj = self.fast_geo.get_adjacent_keys
+            for pos_key, stack in stacks.items():
+                owner = stack.controlling_player
+                cap = stack.cap_height
+                valid_moves = 0
+                for adj_key in get_adj(pos_key, board_type):
+                    if adj_key in collapsed:
+                        continue
+                    target = stacks_get(adj_key)
+                    if target is None or (
+                        target.controlling_player != owner
+                        and cap >= target.cap_height
+                    ):
+                        valid_moves += 1
+                cur = mob_by_player.get(owner, 0.0) + valid_moves
+                if valid_moves == 0:
+                    cur -= blocked_penalty
+                mob_by_player[owner] = cur
 
-        # Find max opponent mobility for symmetric evaluation
-        # NOTE: We use float('-inf') as initial value to correctly handle
-        # negative opponent mobilities (e.g., when opponent has only blocked
-        # stacks). This ensures P1+P2 evals sum to 0 for true symmetry.
-        opp_mobilities = [
-            compute_mobility_for_player(p.player_number)
-            for p in state.players
-            if p.player_number != player_idx
-        ]
-        # If opponents have no stacks, their mobility is 0
-        max_opp_mobility = max(opp_mobilities) if opp_mobilities else 0.0
+        my_mobility = mob_by_player.get(player_idx, 0.0)
+        has_opp = False
+        max_opp_mobility = 0.0
+        for p in state.players:
+            pn = p.player_number
+            if pn == player_idx:
+                continue
+            val = mob_by_player.get(pn, 0.0)
+            if not has_opp or val > max_opp_mobility:
+                max_opp_mobility = val
+                has_opp = True
 
-        # Symmetric: advantage over best opponent
         advantage = my_mobility - max_opp_mobility
         return advantage * self.weights.stack_mobility
     

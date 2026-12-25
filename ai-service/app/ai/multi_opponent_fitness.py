@@ -17,7 +17,8 @@ Fitness aggregation: 0.4 * min(win_rates) + 0.6 * mean(win_rates)
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -25,10 +26,10 @@ import torch
 
 from app.ai.gpu_parallel_games import evaluate_candidate_fitness_gpu
 from app.ai.heuristic_weights import (
-    HEURISTIC_V1_BALANCED,
     HEURISTIC_V1_AGGRESSIVE,
-    HEURISTIC_V1_TERRITORIAL,
+    HEURISTIC_V1_BALANCED,
     HEURISTIC_V1_DEFENSIVE,
+    HEURISTIC_V1_TERRITORIAL,
 )
 
 logger = logging.getLogger(__name__)
@@ -54,7 +55,7 @@ class MultiOpponentResult:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "MultiOpponentResult":
+    def from_dict(cls, data: dict[str, Any]) -> MultiOpponentResult:
         """Reconstruct from dict."""
         return cls(
             per_opponent=data["per_opponent"],
@@ -152,10 +153,13 @@ def evaluate_multi_opponent(
     win_rates = list(results.values())
     aggregate = compute_aggregate_fitness(win_rates, min_weight)
 
-    logger.info(
-        f"Multi-opponent fitness: {aggregate:.3f} "
-        f"(min={min(win_rates):.1%}, mean={np.mean(win_rates):.1%})"
-    )
+    if win_rates:
+        logger.info(
+            f"Multi-opponent fitness: {aggregate:.3f} "
+            f"(min={min(win_rates):.1%}, mean={np.mean(win_rates):.1%})"
+        )
+    else:
+        logger.info(f"Multi-opponent fitness: {aggregate:.3f} (no opponents evaluated)")
 
     return MultiOpponentResult(
         per_opponent=results,
@@ -180,6 +184,8 @@ def compute_aggregate_fitness(
     Returns:
         Aggregate fitness score (0.0 to 1.0)
     """
+    if not math.isfinite(min_weight) or not (0.0 <= min_weight <= 1.0):
+        raise ValueError(f"min_weight must be a finite float in [0.0, 1.0], got {min_weight!r}")
     if not win_rates:
         return 0.0
 
@@ -219,6 +225,11 @@ def evaluate_multi_opponent_parallel(
     Returns:
         List of MultiOpponentResult, one per candidate
     """
+    if max_workers <= 0:
+        raise ValueError(f"max_workers must be positive, got {max_workers}")
+    if not candidates:
+        return []
+
     from concurrent.futures import ThreadPoolExecutor
 
     def evaluate_single(idx_weights: tuple[int, dict[str, float]]) -> tuple[int, MultiOpponentResult]:
@@ -259,7 +270,8 @@ def get_opponent_names() -> list[str]:
 
 def get_opponent_weights(name: str) -> dict[str, float] | None:
     """Get weights for a specific opponent persona."""
-    return BASELINE_OPPONENTS.get(name)
+    weights = BASELINE_OPPONENTS.get(name)
+    return dict(weights) if weights is not None else None
 
 
 # Convenience function for testing

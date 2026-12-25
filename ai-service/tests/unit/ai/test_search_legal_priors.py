@@ -67,11 +67,11 @@ def priors(method, state, moves, net):
         ai._update_node_policy(node, state, net.rows[0], False)
         return [node.policy_map[str(m)] for m in moves]
     if method == "cpu":
-        ai = SimpleNamespace(
-            neural_net=net, board_type=state.board_type,
-            _get_value_head=lambda state: None, _apply_dirichlet_noise=lambda logits, board: logits,
-        )
-        logits = torch.as_tensor(GumbelMCTSAI._get_policy_logits(ai, state, moves))
+        ai = GumbelMCTSAI.__new__(GumbelMCTSAI)  # Without loading a network
+        ai.neural_net, ai.board_type = net, state.board_type
+        ai._get_value_head = lambda state: None
+        ai._apply_dirichlet_noise = lambda logits, board: logits
+        logits = torch.as_tensor(ai._get_policy_logits(state, moves))
     elif method == "batch":
         logits = batch()._evaluate_positions_batch([state], [moves], net, len(moves))[0]
     elif method == "root":

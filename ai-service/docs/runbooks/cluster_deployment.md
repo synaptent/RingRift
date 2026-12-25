@@ -1,5 +1,10 @@
 # Cluster Deployment Runbook
 
+> **Out of date (December 2026). Do not start the cluster from this page.** Its firewall steps open
+> cluster ports to everyone, and it calls the cluster password optional. The password is now
+> required, and the services listen on Tailscale only. Use
+> [CLUSTER_RESTART_CHECKLIST.md](CLUSTER_RESTART_CHECKLIST.md) instead.
+
 This runbook covers the complete process for deploying and managing the RingRift distributed training cluster, from initial setup to health verification.
 
 **Last Updated:** December 2025
@@ -26,12 +31,12 @@ This runbook covers the complete process for deploying and managing the RingRift
 #### On Control Node (Coordinator)
 
 ```bash
-# Python 3.10+ with dependencies
-python3 --version  # Should be 3.10 or higher
+# Python 3.11 or newer with dependencies
+python3 --version  # Must be 3.11 or higher
 
 # Install core dependencies
 cd ai-service
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # Verify PyYAML for config parsing
 python3 -c "import yaml; print('PyYAML OK')"
@@ -46,8 +51,8 @@ ssh -V
 #### On Worker Nodes
 
 ```bash
-# Python 3.10+ with PyTorch
-python3 --version
+# Python 3.11 or newer with PyTorch
+python3 --version  # Must be 3.11 or higher
 
 # Virtual environment (recommended)
 python3 -m venv ~/ringrift/ai-service/venv
@@ -55,7 +60,7 @@ source ~/ringrift/ai-service/venv/bin/activate
 
 # Install dependencies
 cd ~/ringrift/ai-service
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # Verify PyTorch installation
 python3 -c "import torch; print(f'PyTorch {torch.__version__}')"
@@ -727,9 +732,11 @@ ssh worker-node "ls -lh ~/ringrift/ai-service/models/"
    # Check disk space
    ssh worker-node "df -h ~/ringrift/ai-service"
 
-   # Clean up old models/data
-   ssh worker-node "cd ~/ringrift/ai-service && python3 scripts/cleanup_old_data.py"
+   # See what uses the space
+   ssh worker-node "cd ~/ringrift/ai-service && du -sh data/* models | sort -h"
    ```
+
+   To free space without losing games, follow [Disk Space Management](DISK_SPACE_MANAGEMENT.md#emergency-cleanup).
 
 2. **rsync not installed:**
 
@@ -795,12 +802,13 @@ ssh worker-node "df -h"
 3. **Disk space critical:**
 
    ```bash
-   # Clean up old training data
-   ssh worker-node "cd ~/ringrift/ai-service && python3 scripts/cleanup_old_data.py --keep-days 7"
-
-   # Archive old databases
-   ssh worker-node "cd ~/ringrift/ai-service/data/games && tar czf old_$(date +%Y%m%d).tar.gz *.db && rm *.db"
+   # See what uses the space
+   ssh worker-node "cd ~/ringrift/ai-service && du -sh data/* | sort -h"
    ```
+
+   Don't delete game databases, also not after packing them with `tar` as an older version of this page did: the
+   archive misses games that are still in a `-wal` file. Follow
+   [Disk Space Management](DISK_SPACE_MANAGEMENT.md#emergency-cleanup).
 
 ### Leader Election Failures
 
@@ -859,17 +867,25 @@ done
 # Verify database integrity
 ssh worker-node "sqlite3 ~/ringrift/ai-service/data/games/selfplay.db 'PRAGMA integrity_check;'"
 
-# Export to SQL and rebuild
+# Save what can be read to a new file. The damaged database stays as it is
 ssh worker-node "
 cd ~/ringrift/ai-service/data/games
-sqlite3 selfplay.db .dump > backup.sql
-mv selfplay.db selfplay.db.corrupt
-sqlite3 selfplay.db < backup.sql
+sqlite3 selfplay.db .recover | sqlite3 selfplay.recovered.db
+sqlite3 selfplay.recovered.db 'PRAGMA integrity_check; SELECT COUNT(*) FROM games; SELECT COUNT(*) FROM game_moves;'
+sqlite3 selfplay.recovered.db .tables
 "
 
-# Or restore from another node
-rsync -avz worker-node-2:~/ringrift/ai-service/data/games/selfplay.db data/games/
+# Or fetch the copy of another node, under a name of its own
+ssh worker-node-2 "cd ~/ringrift/ai-service/data/games && sqlite3 selfplay.db \".backup 'selfplay.node2.db'\""
+rsync -avz --ignore-existing worker-node-2:~/ringrift/ai-service/data/games/selfplay.node2.db data/games/
 ```
+
+`ok` and the right number of games are not enough: the moves can be missing all the same. The third line is the
+number of moves. If it is too low, or a table `lost_and_found` is listed, moves were not put back in their place.
+
+Keep the damaged database: the two may hold different games. Which one to use is the owner's decision. An older
+version of this page rebuilt it from `.dump`, which can end in an empty database, and wrote the other node's
+file over the local one.
 
 ---
 
@@ -899,7 +915,7 @@ rsync -avz worker-node-2:~/ringrift/ai-service/data/games/selfplay.db data/games
    cd ~/ringrift/ai-service
    python3 -m venv venv
    source venv/bin/activate
-   pip install -r requirements.txt
+   pip install -r requirements-dev.txt
    "
    ```
 
@@ -952,7 +968,7 @@ for name in config.get('hosts', {}).keys():
     print(name)
 "); do
     echo "Updating $node..."
-    ssh $node "cd ~/ringrift/ai-service && git pull && source venv/bin/activate && pip install -r requirements.txt"
+    ssh $node "cd ~/ringrift/ai-service && git pull && source venv/bin/activate && pip install -r requirements-dev.txt"
 done
 ```
 

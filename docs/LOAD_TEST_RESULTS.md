@@ -13,9 +13,7 @@ DATABASE_URL=postgresql://ringrift:password@localhost:5432/ringrift
 # Redis (local or docker container)
 REDIS_URL=redis://localhost:6379
 
-# JWT Authentication
-JWT_SECRET=dev-jwt-secret-for-local-testing-only-32chars
-JWT_REFRESH_SECRET=dev-refresh-secret-for-local-testing-32chars
+# JWT Authentication (a local server makes its own secrets)
 JWT_EXPIRES_IN=15m
 JWT_REFRESH_EXPIRES_IN=7d
 

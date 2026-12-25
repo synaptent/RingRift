@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -308,7 +309,7 @@ class AtomicConfigDeployer:
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url,
+                    url, headers=cluster_auth_headers(url),
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=PREPARE_TIMEOUT),
                 ) as response:
@@ -426,7 +427,7 @@ class AtomicConfigDeployer:
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url,
+                    url, headers=cluster_auth_headers(url),
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=COMMIT_TIMEOUT),
                 ) as response:
@@ -498,7 +499,7 @@ class AtomicConfigDeployer:
 
                 async with aiohttp.ClientSession() as session:
                     await session.post(
-                        url,
+                        url, headers=cluster_auth_headers(url),
                         json={"source_node": self._get_local_node_id()},
                         timeout=aiohttp.ClientTimeout(total=30),
                     )

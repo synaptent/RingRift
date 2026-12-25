@@ -1,15 +1,18 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react';
+import { z } from 'zod';
+import { readWithDeadline } from '../utils/replayRead';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { formatVictoryReason } from '../adapters/gameViewModels';
 import { BoardView } from './BoardView';
 import { MoveHistory } from './MoveHistory';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
+import { ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
 import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
-import type { GameState, Move } from '../../shared/types/game';
-import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
+import type { Move } from '../../shared/types/game';
+import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -18,6 +21,8 @@ import { formatMoveTypeLabel } from '../utils/moveTypeLabels';
 export interface GameHistoryPanelProps {
   /** Game ID to fetch history for */
   gameId: string;
+  /** Changes when a live move or the game result changes. */
+  historyRevision?: string;
   /** Whether the panel is initially collapsed */
   defaultCollapsed?: boolean;
   /** Optional class name for additional styling */
@@ -37,11 +42,53 @@ function formatMoveType(moveType: string): string {
   return formatMoveTypeLabel(moveType as Move['type']);
 }
 
+// Check only the fields the panel renders. Keep the original payload for
+// strict replay, including legacy fields and actions unknown to this client.
+const displayPosition = z
+  .object({
+    x: z.number().int(),
+    y: z.number().int(),
+    z: z.number().int().nullish(),
+  })
+  .nullish();
+const displayHistory = z.object({
+  totalMoves: z.number().int().nonnegative(),
+  moves: z.array(
+    z.object({
+      moveNumber: z.number().int().positive(),
+      playerId: z.string(),
+      playerName: z.string(),
+      moveType: z
+        .string()
+        .min(1)
+        .refine((type) => typeof formatMoveType(type) === 'string'),
+      moveData: z.object({ from: displayPosition, to: displayPosition }),
+      timestamp: z.string(),
+      autoResolved: z
+        .object({
+          reason: z.string(),
+          choiceKind: z.string().nullish(),
+          choiceType: z.string().nullish(),
+        })
+        .nullish(),
+    })
+  ),
+  result: z
+    .object({
+      reason: z.string(),
+      winner: z.number().int().min(1).max(4).nullish(),
+    })
+    .nullish(),
+});
+
 /**
  * Format timestamp for display
  */
 function formatTimestamp(timestamp: string): string {
   const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) {
+    return '—';
+  }
   return date.toLocaleTimeString(undefined, {
     hour: '2-digit',
     minute: '2-digit',
@@ -72,6 +119,23 @@ function getPositionDescription(moveData: Record<string, unknown>): string {
 // Sub-Components
 // ═══════════════════════════════════════════════════════════════════════════
 
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      className={`h-4 w-4 shrink-0 transition-transform ${open ? 'rotate-90' : ''}`}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m7 4 6 6-6 6" />
+    </svg>
+  );
+}
+
 interface MoveItemProps {
   move: GameHistoryMove;
 }
@@ -79,7 +143,16 @@ interface MoveItemProps {
 function MoveItem({ move }: MoveItemProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const positionDesc = getPositionDescription(move.moveData);
+  // As in readStoredMove, older imports may group several actions under one row type.
+  const stored = move.moveData.type;
+  const moveType =
+    typeof stored === 'string' &&
+    stored !== move.moveType &&
+    ZodMoveTypeSchema.safeParse(stored).success
+      ? stored
+      : move.moveType;
+  const action = positionlessMoveLabel(moveType as Move['type']);
+  const positionDesc = action ? '' : getPositionDescription(move.moveData);
   const hasDetails =
     Object.keys(move.moveData).length > 0 &&
     Object.keys(move.moveData).some((k) => !['id', 'type', 'player', 'from', 'to'].includes(k));
@@ -91,13 +164,12 @@ function MoveItem({ move }: MoveItemProps) {
   if (isAutoResolved && move.autoResolved) {
     const reason = move.autoResolved.reason;
 
-    let reasonDisplay: string;
-    if (reason === 'timeout') reasonDisplay = 'timeout';
-    else if (reason === 'disconnected') reasonDisplay = 'disconnect';
-    else if (reason === 'fallback') reasonDisplay = 'fallback move';
-    else reasonDisplay = reason;
-
-    const baseLabel = `Auto-resolved (${reasonDisplay})`;
+    const baseLabel =
+      reason === 'timeout'
+        ? 'Chosen by the game: time ran out'
+        : reason === 'disconnected'
+          ? 'Chosen by the game: connection lost'
+          : 'Chosen by the game';
     autoResolvedText = baseLabel;
 
     const detailParts: string[] = [];
@@ -109,37 +181,37 @@ function MoveItem({ move }: MoveItemProps) {
     }
 
     if (detailParts.length > 0) {
-      autoResolvedAriaLabel = `${baseLabel} – ${detailParts.join(' ')} decision`;
+      autoResolvedAriaLabel = `${baseLabel} (${detailParts.join(' ')})`;
     } else {
       autoResolvedAriaLabel = baseLabel;
     }
   }
 
   return (
-    <div className="border-b border-slate-700/50 last:border-b-0">
+    <div className="border-b border-line/50 last:border-b-0">
       <div
-        className={`px-3 py-2 flex items-center gap-2 ${hasDetails ? 'cursor-pointer hover:bg-slate-800/50' : ''}`}
-        onClick={() => hasDetails && setExpanded(!expanded)}
+        className={`flex min-h-11 flex-wrap items-center gap-x-3 px-3 py-1.5 ${hasDetails ? 'cursor-pointer hover:bg-raised' : ''}`}
+        onClick={() => hasDetails && setExpanded((prev) => !prev)}
         role={hasDetails ? 'button' : undefined}
         tabIndex={hasDetails ? 0 : undefined}
         onKeyDown={(e) => {
           if (hasDetails && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
-            setExpanded(!expanded);
+            setExpanded((prev) => !prev);
           }
         }}
       >
         {/* Move Number */}
-        <span className="text-xs font-mono text-slate-500 w-8">#{move.moveNumber}</span>
+        <span className="w-7 text-right text-soft tabular-nums">{move.moveNumber}.</span>
 
         {/* Player */}
-        <span className="text-xs font-semibold text-blue-400 w-16 truncate" title={move.playerName}>
+        <span className="max-w-32 truncate font-bold" title={move.playerName}>
           {move.playerName}
         </span>
 
         {/* Move Type + Auto-resolve badge (if present) */}
-        <div className="text-xs text-slate-300 flex-1 flex items-center gap-2 min-w-0">
-          <span className="truncate">{formatMoveType(move.moveType)}</span>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="truncate">{action ?? formatMoveType(moveType)}</span>
           {autoResolvedText && (
             <Badge
               variant="warning"
@@ -154,20 +226,23 @@ function MoveItem({ move }: MoveItemProps) {
 
         {/* Position (if available) */}
         {positionDesc && (
-          <span className="text-xs text-slate-400 hidden sm:inline">{positionDesc}</span>
+          <span className="hidden text-sm text-soft sm:inline lg:hidden">{positionDesc}</span>
         )}
 
         {/* Timestamp */}
-        <span className="text-[10px] text-slate-500">{formatTimestamp(move.timestamp)}</span>
+        <span className="text-sm text-soft tabular-nums">{formatTimestamp(move.timestamp)}</span>
 
         {/* Expand indicator */}
-        {hasDetails && <span className="text-slate-500 text-xs">{expanded ? '▼' : '▶'}</span>}
+        {hasDetails && <Chevron open={expanded} />}
       </div>
 
       {/* Expanded details */}
       {expanded && hasDetails && (
-        <div className="px-3 py-2 bg-slate-800/30 text-xs">
-          <pre className="text-slate-400 overflow-x-auto whitespace-pre-wrap">
+        <div className="bg-raised px-3 py-2 text-sm">
+          {action && (move.moveData.from != null || move.moveData.to != null) && (
+            <p className="mb-1">Stored coordinates are placeholders for this action.</p>
+          )}
+          <pre className="overflow-x-auto whitespace-pre-wrap text-soft">
             {JSON.stringify(move.moveData, null, 2)}
           </pre>
         </div>
@@ -198,14 +273,25 @@ function MoveItem({ move }: MoveItemProps) {
  */
 export function GameHistoryPanel({
   gameId,
+  historyRevision,
   defaultCollapsed = false,
   className = '',
   onError,
 }: GameHistoryPanelProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [loading, setLoading] = useState(false);
-  const [history, setHistory] = useState<GameHistoryResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // A new turn or room renders before the previous request's effects are
+  // cleaned up. Neither its recording nor its error belongs to that render.
+  const [response, setResponse] = useState<{
+    gameId: string;
+    revision: string | undefined;
+    history: GameHistoryResponse | null;
+    error: string | null;
+  } | null>(null);
+  const current =
+    response?.gameId === gameId && response.revision === historyRevision ? response : null;
+  const history = current?.history ?? null;
+  const error = current?.error ?? null;
   const [reloadVersion, setReloadVersion] = useState(0);
 
   // Backend replay state (single-game, backend-history based).
@@ -213,44 +299,73 @@ export function GameHistoryPanel({
   const [replayLoading, setReplayLoading] = useState(false);
   const [replayRecord, setReplayRecord] = useState<GameRecord | null>(null);
   const [replayMoves, setReplayMoves] = useState<Move[]>([]);
-  const [replayGameState, setReplayGameState] = useState<GameState | null>(null);
-  const [replayError, setReplayError] = useState<string | null>(null);
+  const [metadataError, setMetadataError] = useState<string | null>(null);
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
+  const pausePlayback = useRef<(() => void) | null>(null);
   const [isViewingHistory, setIsViewingHistory] = useState(false);
 
-  const replayRequest = useRef(0);
-  useEffect(() => {
-    setHistory(null);
+  // A new parent error handler should receive pending failures without
+  // invalidating the history request on every host render.
+  const latestOnError = useRef(onError);
+  useLayoutEffect(() => {
+    latestOnError.current = onError;
+  }, [onError]);
+
+  const replayRequest = useRef<AbortController | null>(null);
+  const resetReplay = useEffectEvent(() => {
     setReplayOpen(false);
     setReplayLoading(false);
-    setReplayError(null);
+    setMetadataError(null);
     setReplayRecord(null);
     setReplayMoves([]);
-    return () => {
-      replayRequest.current += 1;
-    };
-  }, [gameId, reloadVersion]);
+    setCurrentMoveIndex(0);
+    setIsViewingHistory(false);
+  });
 
-  // Fetch history when panel is expanded or gameId changes
+  useEffect(() => {
+    setResponse(null);
+    resetReplay();
+  }, [gameId, historyRevision, reloadVersion]);
+
+  const reconcileReplay = useEffectEvent((data: GameHistoryResponse) => {
+    // Reopening refetches the JSON even without a new live revision. Retain a
+    // scrubbed replay only for an identical response, including rules and result.
+    if ((replayRecord || metadataError) && JSON.stringify(history) !== JSON.stringify(data)) {
+      resetReplay();
+    }
+  });
+
+  // Refresh the expanded panel on a live update, game change or explicit retry.
   useEffect(() => {
     if (collapsed || !gameId) return;
 
     let cancelled = false;
+    const controller = new AbortController();
+    setReplayLoading(false);
 
     async function fetchHistory() {
       setLoading(true);
-      setError(null);
 
       try {
-        const data = await gameApi.getGameHistory(gameId);
-        if (!cancelled) {
-          setHistory(data);
+        const data = await readWithDeadline(
+          controller,
+          'The move history request timed out.',
+          (signal) => gameApi.getGameHistory(gameId, signal)
+        );
+        if (cancelled) return;
+        if (data?.gameId !== gameId) {
+          throw new Error('The move history does not match this game.');
         }
+        if (!displayHistory.safeParse(data).success || data.moves.length !== data.totalMoves) {
+          throw new Error('The move history is incomplete or invalid.');
+        }
+        reconcileReplay(data);
+        setResponse({ gameId, revision: historyRevision, history: data, error: null });
       } catch (err) {
         if (!cancelled) {
           const errorMessage = err instanceof Error ? err.message : 'Failed to load history';
-          setError(errorMessage);
-          onError?.(err instanceof Error ? err : new Error(errorMessage));
+          setResponse({ gameId, revision: historyRevision, history: null, error: errorMessage });
+          latestOnError.current?.(err instanceof Error ? err : new Error(errorMessage));
         }
       } finally {
         if (!cancelled) {
@@ -263,42 +378,54 @@ export function GameHistoryPanel({
 
     return () => {
       cancelled = true;
+      controller.abort();
+      // Pending metadata belongs to this particular expanded history.
+      replayRequest.current?.abort();
+      replayRequest.current = null;
     };
-  }, [gameId, collapsed, onError, reloadVersion]);
+  }, [gameId, collapsed, historyRevision, reloadVersion]);
 
-  // Recompute reconstructed GameState when replay record or index changes.
-  useEffect(() => {
-    if (!replayRecord || !replayOpen) {
-      setReplayGameState(null);
-      return;
-    }
-
-    const effectiveIndex = isViewingHistory ? currentMoveIndex : replayRecord.moves.length;
-
+  // Commit the selected step and its board together. A passive rebuild briefly
+  // pairs the new move with the previous position.
+  const position = useMemo(() => {
+    if (!replayRecord || !replayOpen) return null;
+    const index = isViewingHistory ? currentMoveIndex : replayRecord.moves.length;
     try {
-      const next = reconstructStateAtMove(replayRecord, effectiveIndex);
-      setReplayGameState(next);
-      setReplayError(null);
-    } catch (err) {
-      // Log for devs while surfacing a compact message in the UI.
-
-      console.error('Failed to reconstruct replay state from backend history', err);
-      setReplayGameState(null);
-      setReplayError(
-        err instanceof Error && err.message.startsWith('Cannot replay move')
-          ? err.message
-          : 'Failed to reconstruct game state for replay.'
-      );
+      return { state: reconstructStateAtMove(replayRecord, index) };
+    } catch (error) {
+      return {
+        error,
+        message:
+          error instanceof Error && error.message.startsWith('Cannot replay move')
+            ? error.message
+            : 'Failed to reconstruct game state for replay.',
+      };
     }
   }, [replayRecord, replayOpen, currentMoveIndex, isViewingHistory]);
 
+  useEffect(() => {
+    if (position?.message) {
+      console.error('Failed to reconstruct replay state from backend history', position.error);
+    }
+  }, [position]);
+
+  const replayGameState = position?.state;
+  const replayError = metadataError ?? position?.message;
+  // Fetch the moves again when the cached list itself could not be replayed.
+  // Retrying metadata alone would keep rejecting the same recording.
+  const reloadHistory = () => {
+    setResponse(null);
+    setReloadVersion((v) => v + 1);
+  };
+
+  const retryMetadata = replayOpen && !replayRecord && !!replayError;
   const handleToggleReplay = async () => {
     if (!history || history.moves.length === 0) {
       return;
     }
 
     // Simple toggle when already initialized
-    if (replayOpen) {
+    if (replayOpen && !retryMetadata) {
       setReplayOpen(false);
       return;
     }
@@ -309,12 +436,17 @@ export function GameHistoryPanel({
       return;
     }
 
-    const request = ++replayRequest.current;
+    const request = new AbortController();
+    replayRequest.current?.abort();
+    replayRequest.current = request;
+    setReplayOpen(false);
     setReplayLoading(true);
-    setReplayError(null);
+    setMetadataError(null);
 
     try {
-      const details = await gameApi.getGameDetails(gameId);
+      const details = await readWithDeadline(request, 'The replay request timed out.', (signal) =>
+        gameApi.getGameDetails(gameId, signal)
+      );
       if (request !== replayRequest.current) return;
       const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
       setReplayRecord(record);
@@ -327,16 +459,19 @@ export function GameHistoryPanel({
       setReplayOpen(true);
       const message =
         err instanceof Error ? err.message : 'Failed to load replay metadata for this game';
-      setReplayError(message);
-      onError?.(err instanceof Error ? err : new Error(message));
+      setMetadataError(message);
+      latestOnError.current?.(err instanceof Error ? err : new Error(message));
     } finally {
-      if (request === replayRequest.current) setReplayLoading(false);
+      if (request === replayRequest.current) {
+        replayRequest.current = null;
+        setReplayLoading(false);
+      }
     }
   };
 
   const handleMoveIndexChange = (index: number) => {
-    if (!replayRecord) return;
-    const clamped = Math.max(0, Math.min(index, replayRecord.moves.length));
+    if (!replayRecord || !Number.isFinite(index)) return;
+    const clamped = Math.max(0, Math.min(Math.round(index), replayRecord.moves.length));
     setCurrentMoveIndex(clamped);
   };
 
@@ -352,37 +487,43 @@ export function GameHistoryPanel({
   };
 
   const handleMoveClick = (index: number) => {
-    if (!replayRecord) return;
+    if (!replayRecord || !Number.isFinite(index)) return;
+    pausePlayback.current?.();
     setIsViewingHistory(true);
-    setCurrentMoveIndex(index + 1);
+    setCurrentMoveIndex(Math.max(0, Math.min(Math.round(index) + 1, replayRecord.moves.length)));
   };
 
   const hasReplaySnapshots = !!replayRecord && !!replayGameState;
 
-  const activeMoveIndex =
-    isViewingHistory && currentMoveIndex > 0 && replayRecord
-      ? currentMoveIndex - 1
-      : replayRecord
-        ? replayRecord.moves.length - 1
-        : undefined;
+  // At step zero no move has been played. MoveHistory reserves undefined
+  // for following the most recent move, so the opening uses index -1.
+  const activeMoveIndex = isViewingHistory ? currentMoveIndex - 1 : undefined;
 
   return (
     <div
-      className={`border border-slate-700 rounded-lg bg-slate-900/70 overflow-hidden ${className}`}
+      className={`overflow-hidden rounded-xl bg-deep ${className}`}
       data-testid="game-history-panel"
     >
       {/* Header */}
       <button
-        className="w-full px-4 py-3 flex items-center justify-between bg-slate-800/50 hover:bg-slate-800/70 transition-colors"
-        onClick={() => setCollapsed(!collapsed)}
+        className="flex min-h-11 w-full items-center justify-between gap-2 px-3 py-2 font-display font-bold hover:bg-raised"
+        onClick={() => {
+          // Keep the previous board off screen until the refresh is accepted.
+          if (collapsed && gameId) setLoading(true);
+          setCollapsed(!collapsed);
+        }}
         aria-expanded={!collapsed}
         aria-controls="game-history-content"
       >
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-semibold text-slate-200">Move History</span>
-          {history && <span className="text-xs text-slate-400">({history.totalMoves} moves)</span>}
-        </div>
-        <span className="text-slate-400">{collapsed ? '▶' : '▼'}</span>
+        <span>
+          Every move, with times
+          {history && (
+            <span className="ml-2 font-sans font-normal text-soft">
+              {history.totalMoves} {history.totalMoves === 1 ? 'move' : 'moves'}
+            </span>
+          )}
+        </span>
+        <Chevron open={!collapsed} />
       </button>
 
       {/* Content */}
@@ -395,47 +536,62 @@ export function GameHistoryPanel({
         >
           {/* Terminal result summary, when available */}
           {history?.result && !loading && !error && (
-            <div className="px-4 py-2 border-b border-slate-700/50 bg-slate-900/60 text-xs text-slate-200 flex items-center justify-between">
-              <span className="font-semibold">
-                Result: {formatVictoryReason(history.result.reason)}
-              </span>
-              {history.result.winner !== undefined && history.result.winner !== null && (
-                <span className="text-slate-400">Winner: P{history.result.winner}</span>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line/50 px-3 py-2">
+              {/* Older saves can group a decided game under draw without the tiebreak reason. */}
+              {(history.result.reason !== 'draw' || history.result.winner == null) && (
+                <span className="font-bold">
+                  Result: {formatVictoryReason(history.result.reason)}
+                </span>
+              )}
+              {history.result.winner != null && (
+                <span className="text-soft">Won by player {history.result.winner}</span>
               )}
             </div>
           )}
 
           {/* Backend replay entry point for finished games */}
           {history && history.result && history.moves.length > 0 && !loading && !error && (
-            <div className="px-4 py-3 border-b border-slate-700/50 bg-slate-900/50 space-y-2">
+            <div className="grid gap-2 border-b border-line/50 px-3 py-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-200">Replay this game</span>
+                <span className="font-bold">Replay this game</span>
                 <button
                   type="button"
-                  className="px-2 py-1 text-[11px] rounded bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="min-h-11 rounded-xl bg-raised px-4 font-display font-bold hover:bg-line disabled:cursor-not-allowed disabled:opacity-55"
                   onClick={handleToggleReplay}
                   disabled={replayLoading}
                   data-testid="open-replay-button"
                 >
-                  {replayOpen ? 'Hide replay' : 'Replay'}
+                  {retryMetadata ? 'Retry replay' : replayOpen ? 'Hide replay' : 'Replay'}
                 </button>
               </div>
 
-              {replayOpen && (
+              {(replayOpen || replayLoading) && (
                 <div className="mt-2 space-y-3" data-testid="backend-replay-panel">
                   {replayLoading && (
-                    <div className="text-[11px] text-slate-400">Preparing replay…</div>
+                    <div role="status" className="text-soft">
+                      Preparing replay…
+                    </div>
                   )}
 
                   {replayError && !replayLoading && (
-                    <div className="text-[11px] text-red-400">
-                      Replay unavailable: {replayError}
+                    <div className="text-red-300">
+                      <p>Replay unavailable: {replayError}</p>
+                      <button
+                        type="button"
+                        className="min-h-11 font-bold underline underline-offset-4"
+                        onClick={reloadHistory}
+                      >
+                        Reload history
+                      </button>
                     </div>
                   )}
 
                   {!replayLoading && !replayError && replayRecord && (
                     <>
                       <HistoryPlaybackPanel
+                        reviewOnly
+                        shortcutScope="sidebar"
+                        pauseRef={pausePlayback}
                         totalMoves={replayRecord.moves.length}
                         currentMoveIndex={currentMoveIndex}
                         isViewingHistory={isViewingHistory}
@@ -448,11 +604,11 @@ export function GameHistoryPanel({
 
                       {replayGameState && (
                         <div className="flex flex-col md:flex-row gap-3">
-                          <div className="flex flex-1 justify-center items-start min-w-0 overflow-clip border-t border-slate-800 pt-3 md:border-t-0 md:border-r md:pr-3">
+                          <div className="flex flex-1 justify-center items-start min-w-0 overflow-clip pt-3">
                             <BoardView
-                              fitParent
                               boardType={replayGameState.boardType}
                               board={replayGameState.board}
+                              squareRankFromBottom
                               showCoordinateLabels={replayGameState.boardType === 'square8'}
                               showMovementGrid={false}
                               showLineOverlays={false}
@@ -463,6 +619,10 @@ export function GameHistoryPanel({
                             <MoveHistory
                               moves={replayMoves}
                               boardType={replayRecord.boardType}
+                              notationOptions={{
+                                boardType: replayRecord.boardType,
+                                squareRankFromBottom: true,
+                              }}
                               currentMoveIndex={activeMoveIndex}
                               onMoveClick={handleMoveClick}
                               maxHeight="max-h-48"
@@ -479,24 +639,18 @@ export function GameHistoryPanel({
 
           {/* Loading state */}
           {loading && (
-            <div className="px-4 py-8 text-center">
-              <div className="animate-spin w-6 h-6 border-2 border-slate-600 border-t-blue-500 rounded-full mx-auto mb-2"></div>
-              <span className="text-xs text-slate-400">Loading history...</span>
-            </div>
+            <p role="status" className="px-3 py-4 text-soft">
+              Loading the moves…
+            </p>
           )}
 
           {/* Error state */}
           {error && !loading && (
-            <div className="px-4 py-6 text-center">
-              <div className="text-red-400 text-sm mb-2">⚠ {error}</div>
+            <div className="grid justify-items-start gap-1 px-3 py-3">
+              <p className="text-red-300">{error}</p>
               <button
-                className="text-xs text-blue-400 hover:text-blue-300 underline"
-                onClick={() => {
-                  // Clear previous history and error, then trigger a refetch.
-                  setHistory(null);
-                  setError(null);
-                  setReloadVersion((v) => v + 1);
-                }}
+                className="min-h-11 font-bold underline underline-offset-4"
+                onClick={reloadHistory}
               >
                 Retry
               </button>
@@ -505,14 +659,12 @@ export function GameHistoryPanel({
 
           {/* Empty state */}
           {!loading && !error && history && history.moves.length === 0 && (
-            <div className="px-4 py-6 text-center text-slate-400 text-sm">
-              No moves recorded yet.
-            </div>
+            <div className="px-3 py-4 text-soft">No moves recorded yet.</div>
           )}
 
           {/* Move list */}
           {!loading && !error && history && history.moves.length > 0 && (
-            <div className="divide-y divide-slate-700/30">
+            <div>
               {history.moves.map((move) => (
                 <MoveItem key={`${move.moveNumber}-${move.playerId}`} move={move} />
               ))}

@@ -1,4 +1,5 @@
 import { useRef, useEffect } from 'react';
+import { positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { formatMove, formatPosition, MoveNotationOptions } from '../../shared/engine/notation';
 import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
 import type { Move, BoardType, GameHistoryEntry } from '../../shared/types/game';
@@ -82,11 +83,26 @@ function getMoveTypeSymbol(move: Move): string {
     case 'choose_line_option':
       return '━'; // Line
     case 'choose_territory_option':
-    case 'eliminate_rings_from_stack':
       return '◼'; // Territory
     default:
       return '•';
   }
+}
+
+function safeFormatPosition(
+  pos: Move['to'] | Move['from'] | Move['captureTarget'],
+  options: MoveNotationOptions
+): string {
+  if (
+    !pos ||
+    typeof pos.x !== 'number' ||
+    typeof pos.y !== 'number' ||
+    !Number.isFinite(pos.x) ||
+    !Number.isFinite(pos.y)
+  ) {
+    return '?';
+  }
+  return formatPosition(pos, options);
 }
 
 /**
@@ -106,47 +122,58 @@ function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
   switch (canonicalType) {
     case 'place_ring': {
       const count = move.placementCount && move.placementCount > 1 ? `×${move.placementCount}` : '';
-      const pos = formatPosition(move.to, options);
+      const pos = safeFormatPosition(move.to, options);
       return `${typeSymbol}${pos}${count}`;
     }
     case 'move_stack': {
       if (move.from) {
-        return `${formatPosition(move.from, options)}${typeSymbol}${formatPosition(move.to, options)}`;
+        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}`;
       }
-      return `${typeSymbol}${formatPosition(move.to, options)}`;
+      return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
     }
     case 'overtaking_capture':
     case 'continue_capture_segment': {
       if (move.from && move.captureTarget) {
-        return `${formatPosition(move.from, options)}${typeSymbol}${formatPosition(move.captureTarget, options)}→${formatPosition(move.to, options)}`;
+        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.captureTarget, options)}→${safeFormatPosition(move.to, options)}`;
       }
       if (move.from) {
-        return `${formatPosition(move.from, options)}${typeSymbol}${formatPosition(move.to, options)}`;
+        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}`;
       }
-      return `${typeSymbol}${formatPosition(move.to, options)}`;
+      return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
     }
-    case 'swap_sides':
-      return `${typeSymbol} Swap`;
-    case 'skip_placement':
-      return `${typeSymbol} Pass`;
-    case 'skip_recovery':
-      return `${typeSymbol} Skip`;
     case 'recovery_slide': {
       // Recovery: ↻ a3→b3 or ↻ a3→b3 (min) for Option 2
       if (move.from) {
         const optionSuffix = move.recoveryOption === 2 ? ' (min)' : '';
-        return `${typeSymbol}${formatPosition(move.from, options)}→${formatPosition(move.to, options)}${optionSuffix}`;
+        return `${typeSymbol}${safeFormatPosition(move.from, options)}→${safeFormatPosition(move.to, options)}${optionSuffix}`;
       }
-      return `${typeSymbol}${formatPosition(move.to, options)}`;
+      return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
     }
     case 'process_line':
     case 'choose_line_option':
       return `${typeSymbol} Line`;
     case 'choose_territory_option':
-    case 'eliminate_rings_from_stack':
       return `${typeSymbol} Territory`;
+    case 'eliminate_rings_from_stack': {
+      // Line and territory payments both have their own recorded stack choice.
+      const stack = safeFormatPosition(move.to, options);
+      const payment = move.eliminatedRings?.length === 1 ? move.eliminatedRings[0] : undefined;
+      if (
+        !payment ||
+        payment.player !== move.player ||
+        !Number.isSafeInteger(payment.count) ||
+        payment.count < 1
+      ) {
+        return `${stack} · Remove rings`;
+      }
+      return `${stack} · Remove ${payment.count} ${payment.count === 1 ? 'ring' : 'rings'}`;
+    }
     default:
-      return formatMove(move, options);
+      try {
+        return formatMove(move, options);
+      } catch {
+        return `${typeSymbol} ${move.type}`;
+      }
   }
 }
 
@@ -173,20 +200,36 @@ function MoveItem({
   notationOptions: explicitOptions,
 }: MoveItemProps) {
   // Merge explicit notation options with boardType fallback
-  const notationOptions: MoveNotationOptions = explicitOptions ?? { boardType };
-  const notation = formatMoveCompact(move, notationOptions);
+  const notationOptions: MoveNotationOptions = {
+    ...explicitOptions,
+    boardType: explicitOptions?.boardType ?? boardType,
+  };
+  const action = positionlessMoveLabel(move.type);
+  const notation = action
+    ? `${getMoveTypeSymbol(move)} ${action}`
+    : formatMoveCompact(move, notationOptions);
+  const label = move.type === 'eliminate_rings_from_stack' ? notation : action;
+  const description = label
+    ? `P${move.player}: ${label}`
+    : (() => {
+        try {
+          return formatMove(move, notationOptions);
+        } catch {
+          return `P${move.player}: ${notation}`;
+        }
+      })();
 
   // Get player indicator color class
   const playerColorClass = (() => {
     switch (move.player) {
       case 1:
-        return 'bg-emerald-500';
+        return 'bg-p1';
       case 2:
-        return 'bg-sky-500';
+        return 'bg-p2';
       case 3:
-        return 'bg-amber-500';
+        return 'bg-p3';
       case 4:
-        return 'bg-fuchsia-500';
+        return 'bg-p4';
       default:
         return 'bg-slate-500';
     }
@@ -196,33 +239,26 @@ function MoveItem({
     <button
       type="button"
       className={`
-        flex items-center gap-1.5 px-2 py-1 rounded text-xs font-mono transition-colors
-        ${
-          isCurrentMove
-            ? 'bg-blue-900/50 border border-blue-500/60 text-blue-100'
-            : 'hover:bg-slate-800/50 text-slate-300 border border-transparent'
-        }
-        ${onClick ? 'cursor-pointer' : 'cursor-default'}
+        flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left tabular-nums
+        ${isCurrentMove ? 'bg-raised font-bold' : ''}
+        ${onClick ? 'min-h-11 cursor-pointer hover:bg-raised' : 'cursor-default'}
       `}
       onClick={() => onClick?.(index)}
       disabled={!onClick}
       aria-current={isCurrentMove ? 'true' : undefined}
-      title={`Move ${index + 1}: ${formatMove(move, notationOptions)}`}
+      title={`Move ${index + 1}: ${description}`}
     >
       {/* Move number */}
-      <span className="text-slate-500 w-5 text-right">{index + 1}.</span>
+      <span className="w-7 text-right text-soft">{index + 1}.</span>
 
       {/* Player indicator */}
       <span
-        className={`w-2 h-2 rounded-full ${playerColorClass} shrink-0`}
+        className={`h-3 w-3 shrink-0 rounded-full ${playerColorClass}`}
         aria-label={`Player ${move.player}`}
       />
 
       {/* Move notation */}
       <span className="truncate">{notation}</span>
-
-      {/* Current move indicator */}
-      {isCurrentMove && <span className="ml-auto text-blue-400 text-[10px]">◀</span>}
     </button>
   );
 }
@@ -259,7 +295,11 @@ export function MoveHistory({
   const scrollRef = useRef<HTMLDivElement>(null);
   const currentMoveRef = useRef<HTMLDivElement>(null);
 
-  // Auto-scroll to current move when it changes (within container only)
+  // Follow the latest move by default. A replacement game can change the
+  // highlighted row without changing its index. Cloned lists should not scroll.
+  const effectiveCurrentIndex = currentMoveIndex ?? (moves?.length ?? 0) - 1;
+  const currentMoveId = moves?.[effectiveCurrentIndex]?.id;
+
   useEffect(() => {
     if (currentMoveRef.current && scrollRef.current) {
       const container = scrollRef.current;
@@ -273,7 +313,7 @@ export function MoveHistory({
       const isBelowViewport = elementRect.bottom > containerRect.bottom;
 
       // Only scroll within the container, don't affect page scroll
-      if (isAboveViewport || isBelowViewport) {
+      if ((isAboveViewport || isBelowViewport) && typeof container.scrollTo === 'function') {
         const scrollTop = element.offsetTop - container.offsetTop;
         container.scrollTo({
           top: Math.max(0, scrollTop - container.clientHeight / 2 + element.clientHeight / 2),
@@ -281,35 +321,24 @@ export function MoveHistory({
         });
       }
     }
-  }, [currentMoveIndex]);
+  }, [effectiveCurrentIndex, currentMoveId]);
 
   if (!moves || moves.length === 0) {
     return (
-      <div
-        className={`p-3 border border-slate-700 rounded-xl bg-slate-900/70 ${className}`}
-        data-testid="move-history"
-      >
-        <h2 className="font-semibold mb-2 text-sm text-slate-200">Moves</h2>
-        <div className="text-slate-400 text-xs">No moves yet.</div>
+      <div className={`grid gap-2 ${className}`} data-testid="move-history">
+        <h3 className="text-lg">Moves</h3>
+        <p className="text-soft">No moves yet.</p>
       </div>
     );
   }
 
-  const effectiveCurrentIndex = currentMoveIndex ?? moves.length - 1;
-
   return (
-    <div
-      className={`p-3 border border-slate-700 rounded-xl bg-slate-900/70 ${className}`}
-      data-testid="move-history"
-    >
-      <div className="flex items-center justify-between mb-2">
-        <h2 className="font-semibold text-sm text-slate-200">Moves</h2>
-        <span className="text-[10px] text-slate-500">{moves.length} total</span>
-      </div>
+    <div className={`grid gap-2 ${className}`} data-testid="move-history">
+      <h3 className="text-lg">Moves</h3>
 
       <div
         ref={scrollRef}
-        className={`${maxHeight} overflow-y-auto pr-1 space-y-0.5`}
+        className={`${maxHeight} overflow-y-auto rounded-xl bg-deep p-1.5`}
         role="list"
         aria-label="Move history"
       >
@@ -348,8 +377,12 @@ export function MoveHistoryFromEntries({
   maxHeight = 'max-h-48',
   className = '',
 }: MoveHistoryFromEntriesProps) {
-  // Extract moves from entries
-  const moves = entries.map((entry) => entry.action);
+  // Extract moves from entries safely
+  const moves = Array.isArray(entries)
+    ? entries
+        .filter((entry): entry is GameHistoryEntry => Boolean(entry?.action))
+        .map((entry) => entry.action)
+    : [];
 
   return (
     <MoveHistory

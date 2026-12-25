@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { Server as SocketIOServer } from 'socket.io';
 import { GameSession } from './GameSession';
+import { GamePersistenceService } from '../services/GamePersistenceService';
 import { PythonRulesClient } from '../services/PythonRulesClient';
 import { getCacheService } from '../cache/redis';
 import { logger } from '../utils/logger';
@@ -20,6 +21,7 @@ interface SessionEntry {
 export class GameSessionManager {
   private draining = false;
   private sessions: Map<string, SessionEntry> = new Map();
+  private pendingInitializations: Map<string, Promise<GameSession>> = new Map();
   private pythonRulesClient: PythonRulesClient;
   private cleanupIntervalHandle: NodeJS.Timeout | null = null;
 
@@ -81,7 +83,16 @@ export class GameSessionManager {
 
     for (const [gameId, entry] of this.sessions.entries()) {
       const age = now - entry.lastActivityAt;
-      const snapshot = entry.session.getSessionStatusSnapshot();
+      let snapshot: ReturnType<GameSession['getSessionStatusSnapshot']>;
+      try {
+        snapshot = entry.session.getSessionStatusSnapshot();
+      } catch (err) {
+        logger.warn('Failed to read session status snapshot during stale session cleanup', {
+          gameId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        continue;
+      }
       const isTerminal = snapshot?.kind === 'completed' || snapshot?.kind === 'abandoned';
 
       // Evict completed/abandoned sessions after 24h, any session after 48h
@@ -133,12 +144,17 @@ export class GameSessionManager {
     this.draining = true;
     this.stopCleanupInterval();
     const saves: Array<() => Promise<void>> = [];
-    for (const { session } of this.sessions.values()) {
-      const save = session.suspendForRestart();
-      if (save) saves.push(save);
+    let failures = 0;
+    for (const [gameId, { session }] of this.sessions.entries()) {
+      try {
+        const save = session.suspendForRestart();
+        if (save) saves.push(save);
+      } catch (error) {
+        ++failures;
+        logger.error('Failed to suspend game session during shutdown', { gameId, error });
+      }
     }
     await Promise.all(this.localLockTails.values());
-    let failures = 0;
     for (const save of saves) {
       try {
         await save();
@@ -160,6 +176,9 @@ export class GameSessionManager {
     const existing = this.getSession(gameId);
     if (existing) return existing;
 
+    const pendingInit = this.pendingInitializations.get(gameId);
+    if (pendingInit) return pendingInit;
+
     // Create a bound lock function for this specific game
     const withLockForGame = <T>(operation: () => Promise<T>): Promise<T> => {
       return this.withGameLock(gameId, operation);
@@ -173,19 +192,57 @@ export class GameSessionManager {
       withLockForGame
     );
 
-    await session.initialize();
-    if (this.draining) {
-      session.suspendForRestart();
-      throw new Error('Game server is shutting down');
+    const initPromise = (async () => {
+      await session.initialize();
+      if (this.draining) {
+        session.suspendForRestart();
+        throw new Error('Game server is shutting down');
+      }
+      return session;
+    })();
+
+    this.pendingInitializations.set(gameId, initPromise);
+    try {
+      const initialized = await initPromise;
+      if (this.pendingInitializations.get(gameId) === initPromise && !this.sessions.has(gameId)) {
+        this.sessions.set(gameId, {
+          session: initialized,
+          lastActivityAt: Date.now(),
+        });
+      }
+      return initialized;
+    } finally {
+      if (this.pendingInitializations.get(gameId) === initPromise) {
+        this.pendingInitializations.delete(gameId);
+      }
     }
+  }
 
-    const entry: SessionEntry = {
-      session,
-      lastActivityAt: Date.now(),
-    };
-    this.sessions.set(gameId, entry);
-
-    return session;
+  /**
+   * Load the games a restart interrupted that nobody has opened again, so that
+   * their clocks run and they can finish. Games left alone for longer than a
+   * session is kept are not touched. Returns how many could not be loaded.
+   */
+  public async resumeUnfinishedGames(): Promise<number> {
+    const since = new Date(Date.now() - GameSessionManager.MAX_SESSION_AGE_MS);
+    let resumed = 0;
+    let failed = 0;
+    for (const gameId of await GamePersistenceService.getActiveGames(since)) {
+      if (this.draining) break;
+      if (this.hasSession(gameId)) continue;
+      try {
+        await this.withGameLock(gameId, () => this.getOrCreateSession(gameId));
+        resumed++;
+      } catch (error) {
+        failed++;
+        logger.error('Could not resume an unfinished game', {
+          gameId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (resumed || failed) logger.info('Resumed unfinished games', { resumed, failed });
+    return failed;
   }
 
   /**
@@ -197,7 +254,7 @@ export class GameSessionManager {
    * "Game is not active". A waiting session is rebuilt from the database,
    * which starts the game once all seats are filled, and the new state is
    * sent to everyone already in the room. Sessions of started games are left
-   * alone.
+   * alone, unless the game was closed in the database.
    */
   public async refreshSeatsAfterJoin(
     gameId: string,
@@ -212,7 +269,7 @@ export class GameSessionManager {
       if (!existing) {
         return undefined;
       }
-      if (existing.session.getGameState().gameStatus !== 'waiting') {
+      if (!closed && existing.session.getGameState().gameStatus !== 'waiting') {
         return existing.session;
       }
       existing.session.terminate('session_cleanup');
@@ -270,6 +327,7 @@ export class GameSessionManager {
       }
     }
 
+    this.pendingInitializations.delete(gameId);
     this.sessions.delete(gameId);
     globalAIEngine.clearGame(gameId);
   }
@@ -386,18 +444,28 @@ export class GameSessionManager {
 
         const heartbeat = setInterval(
           () => {
-            void cacheService.extendLock(lockKey, token, ttlSeconds).then((ok) => {
-              if (!ok) {
-                logger.warn('Lost the game lock while holding it', { gameId });
-              }
-            });
+            void cacheService
+              .extendLock(lockKey, token, ttlSeconds)
+              .then((ok) => {
+                if (!ok) {
+                  logger.warn('Lost the game lock while holding it', { gameId });
+                }
+              })
+              .catch((err) => {
+                logger.warn('Failed to extend game lock heartbeat', {
+                  gameId,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              });
           },
           Math.max(10, (ttlSeconds * 1000) / 3)
         );
         const startTime = Date.now();
         try {
           this.assertRunning();
-          const result = await operation();
+          return await operation();
+        } finally {
+          clearInterval(heartbeat);
           const elapsed = Date.now() - startTime;
           metrics.recordLockHoldDuration(elapsed);
           if (elapsed > ttlSeconds * 500) {
@@ -407,10 +475,15 @@ export class GameSessionManager {
               ttlSeconds,
             });
           }
-          return result;
-        } finally {
-          clearInterval(heartbeat);
-          await cacheService.releaseLock(lockKey, token);
+          try {
+            await cacheService.releaseLock(lockKey, token);
+          } catch (releaseErr) {
+            logger.warn('Failed to release game lock', {
+              gameId,
+              lockKey,
+              error: releaseErr instanceof Error ? releaseErr.message : String(releaseErr),
+            });
+          }
         }
       }
 

@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.db.game_replay import GameReplayDB, _compute_state_hash, _serialize_state
+from app.db.replay_serialization import UnreadableMovesError
 from app.db.replay_serialization import _decompress_json, _deserialize_state, _simple_hash
 from app.models import GameState, Move
 from app.rules.core import hash_game_state, legacy_game_fingerprint
@@ -54,13 +56,21 @@ class ValidationResult:
     error: str | None = None
 
 
-def _matches_snapshot(snapshot: dict, replay: GameState, saved: GameState) -> bool:
+def _matches_snapshot(
+    snapshot: dict,
+    replay: GameState,
+    saved: GameState,
+    *,
+    computed_hash: str | None = None,
+) -> bool:
     """Compare the full ordered state even when a v1 digest or no digest was saved."""
     if hash_game_state(replay) != hash_game_state(saved):
         return False
     stored = snapshot["hash"]
-    return (stored is None or stored == _compute_state_hash(replay)
-            or stored == _simple_hash(legacy_game_fingerprint(replay)))
+    if stored is None:
+        return True
+    actual_hash = computed_hash if computed_hash is not None else _compute_state_hash(replay)
+    return stored == actual_hash or stored == _simple_hash(legacy_game_fingerprint(replay))
 
 
 def validate_game(
@@ -95,7 +105,16 @@ def validate_game(
         )
 
     # Get all moves
-    moves = db.get_moves(game_id)
+    try:
+        moves = db.get_moves(game_id)
+    except UnreadableMovesError as e:
+        return ValidationResult(
+            game_id=game_id,
+            valid=False,
+            total_moves=0,
+            validated_moves=0,
+            error=str(e),
+        )
     if not moves:
         return ValidationResult(
             game_id=game_id,
@@ -118,17 +137,22 @@ def validate_game(
             # Apply move with trace_mode=True since recorded sequences include
             # explicit forced elimination moves
             next_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
-            computed_hash = _compute_state_hash(next_state)
             moves_applied.append(move)
 
             # Check against stored snapshot if available
             if i in snapshots:
+                computed_hash = _compute_state_hash(next_state)
                 stored_hash = snapshots[i]["hash"]
                 payload = snapshots[i]["state_json"]
                 if snapshots[i]["compressed"]:
                     payload = _decompress_json(payload)
                 stored_state = _deserialize_state(payload)
-                if not _matches_snapshot(snapshots[i], next_state, stored_state):
+                if not _matches_snapshot(
+                    snapshots[i],
+                    next_state,
+                    stored_state,
+                    computed_hash=computed_hash,
+                ):
                     return ValidationResult(
                         game_id=game_id,
                         valid=False,
@@ -147,7 +171,7 @@ def validate_game(
 
             current_state = next_state
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return ValidationResult(
                 game_id=game_id,
                 valid=False,
@@ -187,17 +211,19 @@ def validate_all_games(
     """
     db = GameReplayDB(db_path)
     results = []
+    try:
+        games = db.query_games(limit=max_games or 10000)
+        for game_meta in games:
+            game_id = game_meta["game_id"]
+            result = validate_game(db, game_id, stop_on_first_divergence)
+            results.append(result)
 
-    games = db.query_games(limit=max_games or 10000)
-    for game_meta in games:
-        game_id = game_meta["game_id"]
-        result = validate_game(db, game_id, stop_on_first_divergence)
-        results.append(result)
-
-        if not result.valid:
-            logger.warning(
-                f"Game {game_id}: divergence at move {result.divergence_move}"
-            )
+            if not result.valid:
+                logger.warning(
+                    f"Game {game_id}: divergence at move {result.divergence_move}"
+                )
+    finally:
+        db.close()
 
     return results
 
@@ -230,7 +256,11 @@ def export_fixture(
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
 
-    fixture_name = f"divergence_{result.game_id}_move{result.divergence_move}.json"
+    safe_game_id = (
+        re.sub(r"[^A-Za-z0-9._-]", "_", result.game_id).replace("..", "_").lstrip(".")
+        or "game"
+    )
+    fixture_name = f"divergence_{safe_game_id}_move{result.divergence_move}.json"
     fixture_path = output_path / fixture_name
 
     fixture_data = {

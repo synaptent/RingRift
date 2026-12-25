@@ -143,7 +143,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -326,7 +326,7 @@ jobs:
       - name: Upload SLO report artifacts
         id: upload-report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: slo-gate-report-${{ github.run_id }}
           path: |
@@ -413,7 +413,7 @@ jobs:
     steps:
       - name: Create issue for blocked gate
         if: github.event_name == 'schedule'
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             const title = `🚨 Nightly SLO Gate BLOCKED - ${new Date().toISOString().split('T')[0]}`;

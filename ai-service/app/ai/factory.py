@@ -29,10 +29,12 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, TypedDict, Union
+from typing import TYPE_CHECKING, Any, TypedDict, Union, cast
 
+from app.errors import NetworkRequiredError
 from app.models.core import AIConfig, AIType
 
 if TYPE_CHECKING:
@@ -40,6 +42,12 @@ if TYPE_CHECKING:
     from app.models import BoardType
 
 logger = logging.getLogger(__name__)
+
+
+def neural_demo_enabled() -> bool:
+    """Whether AI_ENGINE_NEURAL_DEMO_ENABLED switches the NEURAL_DEMO player on."""
+    return os.getenv("AI_ENGINE_NEURAL_DEMO_ENABLED", "").lower() in {"1", "true", "yes", "on"}
+
 
 # -----------------------------------------------------------------------------
 # Type definitions
@@ -529,30 +537,35 @@ def get_difficulty_profile(
     # Enabled via RINGRIFT_USE_IG_GMO=1 environment variable
     if effective == 3 and os.environ.get("RINGRIFT_USE_IG_GMO", "").lower() in {"1", "true", "yes"}:
         logger.debug("Using experimental IG-GMO at D3 (RINGRIFT_USE_IG_GMO=1)")
-        return IG_GMO_DIFFICULTY_OVERRIDE
+        return cast(DifficultyProfile, dict(IG_GMO_DIFFICULTY_OVERRIDE))
 
     # Check for experimental EBMO override at D3
     # Enabled via RINGRIFT_USE_EBMO=1 environment variable
     if effective == 3 and os.environ.get("RINGRIFT_USE_EBMO", "").lower() in {"1", "true", "yes"}:
         logger.debug("Using experimental EBMO at D3 (RINGRIFT_USE_EBMO=1)")
-        return EBMO_DIFFICULTY_OVERRIDE
+        return cast(DifficultyProfile, dict(EBMO_DIFFICULTY_OVERRIDE))
 
     # Check for HybridNN override at D7 for fast human games
     # Enabled via RINGRIFT_USE_HYBRID_D7=1 environment variable
     # Provides 5-10x speedup with <500ms latency
     if effective == 7 and os.environ.get("RINGRIFT_USE_HYBRID_D7", "").lower() in {"1", "true", "yes"}:
         logger.debug("Using HybridNN at D7 for fast response (RINGRIFT_USE_HYBRID_D7=1)")
-        return HYBRID_NN_D7_OVERRIDE
+        return cast(DifficultyProfile, dict(HYBRID_NN_D7_OVERRIDE))
 
     # Check for multiplayer override (3-4 players)
     if num_players >= 3 and effective in MULTIPLAYER_DIFFICULTY_OVERRIDES:
-        return MULTIPLAYER_DIFFICULTY_OVERRIDES[effective]
+        return cast(DifficultyProfile, dict(MULTIPLAYER_DIFFICULTY_OVERRIDES[effective]))
 
     # Check for large board override (Minimax too slow)
-    if board_type and board_type.lower() in LARGE_BOARD_TYPES and effective in LARGE_BOARD_DIFFICULTY_OVERRIDES:
-        return LARGE_BOARD_DIFFICULTY_OVERRIDES[effective]
+    board_key = (
+        str(getattr(board_type, "value", board_type)).strip().lower()
+        if board_type is not None
+        else ""
+    )
+    if board_key in LARGE_BOARD_TYPES and effective in LARGE_BOARD_DIFFICULTY_OVERRIDES:
+        return cast(DifficultyProfile, dict(LARGE_BOARD_DIFFICULTY_OVERRIDES[effective]))
 
-    return profile
+    return cast(DifficultyProfile, dict(profile))
 
 
 def select_ai_type(difficulty: int) -> AIType:
@@ -641,6 +654,13 @@ class AIFactory:
             constructor: Callable that creates AI instances.
                          Should accept (player_number, config) arguments.
         """
+        if not isinstance(identifier, str) or not identifier.strip():
+            raise ValueError("Custom AI identifier must be a non-empty string")
+        if not callable(constructor):
+            raise TypeError(
+                f"Custom AI constructor for '{identifier}' must be callable, "
+                f"got {type(constructor).__name__}"
+            )
         if identifier in cls._custom_registry:
             logger.warning(f"Overwriting existing custom AI: {identifier}")
         cls._custom_registry[identifier] = constructor
@@ -839,20 +859,16 @@ class AIFactory:
             Configured AI instance
 
         Raises:
-            ValueError: If the AI type is not supported or NEURAL_DEMO is blocked
+            ValueError: If the AI type is not supported
+            NetworkRequiredError: If NEURAL_DEMO is switched off
         """
         # Handle NEURAL_DEMO gating
         if ai_type == AIType.NEURAL_DEMO:
             if allow_neural_demo is None:
-                flag = os.getenv("AI_ENGINE_NEURAL_DEMO_ENABLED", "").lower()
-                allow_neural_demo = flag in {"1", "true", "yes", "on"}
+                allow_neural_demo = neural_demo_enabled()
 
             if not allow_neural_demo:
-                logger.warning(
-                    "AIType.NEURAL_DEMO requested but AI_ENGINE_NEURAL_DEMO_ENABLED "
-                    "is not set; falling back to HeuristicAI."
-                )
-                ai_type = AIType.HEURISTIC
+                raise NetworkRequiredError("neural_demo cannot play: AI_ENGINE_NEURAL_DEMO_ENABLED is not set")
 
         ai_class = cls._get_ai_class(ai_type)
         if ai_type == AIType.GUMBEL_MCTS and board_type is not None:
@@ -873,6 +889,24 @@ class AIFactory:
                 else _tournament_board_type(str(board_type))
             )
             return ai_class(player_number, config, bt_enum)
+        if ai_type in (
+            AIType.NNUE_GUMBEL,
+            AIType.NNUE_MCTS,
+            AIType.NNUE_BRS,
+            AIType.NNUE_MAXN,
+        ) and board_type is not None:
+            from app.models import BoardType as _BT
+
+            bt_enum = (
+                board_type if isinstance(board_type, _BT)
+                else _tournament_board_type(str(board_type))
+            )
+            return ai_class(
+                player_number,
+                config,
+                board_type=bt_enum,
+                num_players=getattr(config, "num_players", None),
+            )
         return ai_class(player_number, config)
 
     @classmethod
@@ -917,7 +951,7 @@ class AIFactory:
 
         config = AIConfig(
             difficulty=max(1, min(11, difficulty)),
-            think_time=think_time_override or profile["think_time_ms"],
+            think_time=think_time_override if think_time_override is not None else profile["think_time_ms"],
             randomness=randomness_override if randomness_override is not None else profile["randomness"],
             rng_seed=rng_seed,
             heuristic_profile_id=heuristic_profile_id,
@@ -1005,8 +1039,14 @@ class AIFactory:
             config = AIConfig(difficulty=5, rng_seed=rng_seed, nn_model_id=nn_model_id)
             return cls.create_custom(agent_id, player_number, config)
 
-        # Parse built-in agent IDs
-        agent_lower = agent_id.lower()
+        # Parse built-in agent IDs (strip surrounding whitespace while preserving
+        # original casing in stripped_id for case-sensitive model file paths)
+        stripped_id = agent_id.strip()
+        if stripped_id in cls._custom_registry:
+            config = AIConfig(difficulty=5, rng_seed=rng_seed, nn_model_id=nn_model_id)
+            return cls.create_custom(stripped_id, player_number, config)
+
+        agent_lower = stripped_id.lower()
         agent_key = agent_lower.replace("-", "_")
 
         if agent_key == "random":
@@ -1022,6 +1062,8 @@ class AIFactory:
             # Parse simulation count: mcts_100, mcts_500, etc.
             try:
                 sims = int(agent_key.split("_")[1])
+                if sims <= 0:
+                    raise ValueError("mcts simulation count must be positive")
                 # Map simulation count to approximate difficulty
                 if sims <= 100:
                     difficulty = 5
@@ -1041,21 +1083,24 @@ class AIFactory:
                     rng_seed=rng_seed,
                     nn_model_id=nn_model_id,
                     use_neural_net=use_nn,
+                    allow_fresh_weights=allow_fresh_weights,
+                    num_players=max(2, min(4, num_players)),
                 )
-                return cls.create(AIType.MCTS, player_number, config)
+                return cls.create(AIType.MCTS, player_number, config, board_type=board_type)
             except (ValueError, IndexError):
                 pass
 
         # Policy-only AI (direct NN policy without search)
         if agent_key == "policy_only" or agent_key.startswith("policy_"):
-            from app.models import BoardType as BT
             bt = _tournament_board_type(board_type)
 
             # Parse optional temperature: policy_0.5, policy_1.0, etc.
             temperature = 1.0
             if "_" in agent_key:
                 with contextlib.suppress(ValueError, IndexError):
-                    temperature = float(agent_key.split("_")[1])
+                    parsed_temp = float(agent_key.split("_")[1])
+                    if math.isfinite(parsed_temp) and parsed_temp > 0:
+                        temperature = parsed_temp
 
             config = AIConfig(
                 difficulty=5,
@@ -1070,7 +1115,6 @@ class AIFactory:
 
         # Gumbel MCTS AI (sample-efficient search)
         if agent_key == "gumbel_mcts" or agent_key.startswith("gumbel_"):
-            from app.models import BoardType as BT
             bt = _tournament_board_type(board_type)
 
             # Parse optional budget: gumbel_100, gumbel_200, etc.
@@ -1079,7 +1123,9 @@ class AIFactory:
                 try:
                     parts = agent_key.split("_")
                     if parts[1] != "mcts":
-                        budget = int(parts[1])
+                        parsed_budget = int(parts[1])
+                        if parsed_budget > 0:
+                            budget = parsed_budget
                 except (ValueError, IndexError):
                     pass
 
@@ -1103,15 +1149,12 @@ class AIFactory:
                 DeprecationWarning,
                 stacklevel=2,
             )
-            # Parse optional model path: ebmo_modelpath
+            # Parse optional model path preserving original case: ebmo_modelpath
             model_path = None
-            if "_" in agent_lower:
-                try:
-                    parts = agent_lower.split("_", 1)
-                    if len(parts) > 1:
-                        model_path = parts[1]
-                except (ValueError, IndexError):
-                    pass
+            if "_" in stripped_id:
+                parts = stripped_id.split("_", 1)
+                if len(parts) > 1 and parts[1]:
+                    model_path = parts[1]
 
             config = AIConfig(
                 difficulty=5,
@@ -1131,7 +1174,9 @@ class AIFactory:
                 try:
                     parts = agent_key.split("_")
                     if len(parts) >= 3:
-                        num_simulations = int(parts[2])
+                        parsed_sims = int(parts[2])
+                        if parsed_sims > 0:
+                            num_simulations = parsed_sims
                 except (ValueError, IndexError):
                     pass
 
@@ -1154,7 +1199,9 @@ class AIFactory:
                 try:
                     parts = agent_key.split("_")
                     if len(parts) >= 3:
-                        simulation_budget = int(parts[2])
+                        parsed_budget = int(parts[2])
+                        if parsed_budget > 0:
+                            simulation_budget = parsed_budget
                 except (ValueError, IndexError):
                     pass
 
@@ -1202,15 +1249,12 @@ class AIFactory:
 
         # CAGE AI (Constraint-Aware Graph Energy-based optimization)
         if agent_key == "cage" or agent_key.startswith("cage_"):
-            # Parse optional model path: cage_modelpath
+            # Parse optional model path preserving original case: cage_modelpath
             model_path = None
-            if "_" in agent_lower:
-                try:
-                    parts = agent_lower.split("_", 1)
-                    if len(parts) > 1:
-                        model_path = parts[1]
-                except (ValueError, IndexError):
-                    pass
+            if "_" in stripped_id:
+                parts = stripped_id.split("_", 1)
+                if len(parts) > 1 and parts[1]:
+                    model_path = parts[1]
 
             config = AIConfig(
                 difficulty=6,
@@ -1222,15 +1266,12 @@ class AIFactory:
 
         # GNN AI (Graph Neural Network - message passing for territory connectivity)
         if agent_key == "gnn" or agent_key.startswith("gnn_"):
-            # Parse optional model path: gnn_modelpath
+            # Parse optional model path preserving original case: gnn_modelpath
             model_path = "models/gnn_hex8_2p/gnn_policy_best.pt"  # Default
-            if "_" in agent_lower and agent_lower != "gnn":
-                try:
-                    parts = agent_lower.split("_", 1)
-                    if len(parts) > 1:
-                        model_path = parts[1]
-                except (ValueError, IndexError):
-                    pass
+            if "_" in stripped_id and agent_lower != "gnn":
+                parts = stripped_id.split("_", 1)
+                if len(parts) > 1 and parts[1]:
+                    model_path = parts[1]
 
             config = AIConfig(
                 difficulty=6,
@@ -1243,13 +1284,10 @@ class AIFactory:
         # Hybrid CNN-GNN AI (combines CNN local patterns with GNN connectivity)
         if agent_key == "hybrid" or agent_key.startswith("hybrid_"):
             model_path = "models/hybrid_hex8_2p/hybrid_policy_best.pt"  # Default
-            if "_" in agent_lower and agent_lower != "hybrid":
-                try:
-                    parts = agent_lower.split("_", 1)
-                    if len(parts) > 1:
-                        model_path = parts[1]
-                except (ValueError, IndexError):
-                    pass
+            if "_" in stripped_id and agent_lower != "hybrid":
+                parts = stripped_id.split("_", 1)
+                if len(parts) > 1 and parts[1]:
+                    model_path = parts[1]
 
             config = AIConfig(
                 difficulty=6,
@@ -1267,7 +1305,9 @@ class AIFactory:
                 try:
                     parts = agent_key.split("_")
                     if len(parts) >= 3:
-                        num_simulations = int(parts[2])
+                        parsed_sims = int(parts[2])
+                        if parsed_sims > 0:
+                            num_simulations = parsed_sims
                 except (ValueError, IndexError):
                     pass
 
@@ -1311,8 +1351,10 @@ class AIFactory:
                 think_time=profile["think_time_ms"],
                 rng_seed=rng_seed,
                 nn_model_id=nn_model_id,
+                allow_fresh_weights=allow_fresh_weights,
+                num_players=max(2, min(4, num_players)),
             )
-            return cls.create(ai_type, player_number, config)
+            return cls.create(ai_type, player_number, config, board_type=board_type)
         except ValueError:
             pass
 
@@ -1395,6 +1437,17 @@ class AIFactory:
             batch_mcts = AIFactory.create_mcts("hex8", mode="batch", batch_size=16)
             moves = batch_mcts.select_moves_batch(game_states)
         """
+        if simulation_budget < 1:
+            raise ValueError(f"simulation_budget must be >= 1, got {simulation_budget}")
+        if num_sampled_actions < 1:
+            raise ValueError(f"num_sampled_actions must be >= 1, got {num_sampled_actions}")
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        if top_k < 1:
+            raise ValueError(f"top_k must be >= 1, got {top_k}")
+        if not math.isfinite(temperature) or temperature <= 0:
+            raise ValueError(f"temperature must be finite and > 0, got {temperature}")
+
         import torch
 
         # Resolve device
@@ -1416,7 +1469,17 @@ class AIFactory:
         from ..models import BoardType, AIConfig
 
         if isinstance(board_type, str):
-            board_type_enum = BoardType(board_type.lower())
+            bt_key = board_type.strip().lower()
+            if bt_key == "hex":
+                board_type_enum = BoardType.HEXAGONAL
+            else:
+                try:
+                    board_type_enum = BoardType(bt_key)
+                except ValueError:
+                    try:
+                        board_type_enum = BoardType[bt_key.upper()]
+                    except KeyError as exc:
+                        raise ValueError(f"Unknown board type: {board_type!r}") from exc
         else:
             board_type_enum = board_type
 
@@ -1473,7 +1536,7 @@ class AIFactory:
             from .hybrid_gpu import HybridNNValuePlayer
 
             return HybridNNValuePlayer(
-                board_type=board_type if isinstance(board_type, str) else board_type.value,
+                board_type=board_type_enum.value,
                 num_players=num_players,
                 player_number=player_number,
                 top_k=top_k,
@@ -1512,12 +1575,15 @@ create_mcts = AIFactory.create_mcts
 
 
 def get_all_difficulties() -> dict[int, DifficultyProfile]:
-    """Get all canonical difficulty profiles.
+    """Get all canonical difficulty profiles (defensive copies).
 
     Returns:
-        Dict mapping difficulty levels (1-11) to profiles
+        Dict mapping difficulty levels (1-24) to profiles
     """
-    return CANONICAL_DIFFICULTY_PROFILES.copy()
+    return cast(
+        dict[int, DifficultyProfile],
+        {k: dict(v) for k, v in CANONICAL_DIFFICULTY_PROFILES.items()},
+    )
 
 
 def get_difficulty_description(difficulty: int) -> str:

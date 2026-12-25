@@ -94,13 +94,13 @@ type RulesUxEvent = {
 
 - `anm_forced_elimination` – Active‑No‑Moves + forced elimination semantics ([`RR-CANON-R072`](../../RULES_CANONICAL_SPEC.md), [`RR-CANON-R100`](../../RULES_CANONICAL_SPEC.md)).
 - `structural_stalemate` – global stalemate / tiebreak per [`RR-CANON-R173`](../../RULES_CANONICAL_SPEC.md).
-- `last_player_standing` – R172 semantics and compromises.
+- `last_player_standing` – R172 semantics.
 - `territory_mini_region` – Q23 mini‑region archetype, 2×2 region processing ([`tests/scenarios/RulesMatrix.Territory.MiniRegion.test.ts`](../../tests/scenarios/RulesMatrix.Territory.MiniRegion.test.ts)).
 - `territory_multi_region` – multiple disconnected regions & self‑elimination budget.
 - `line_reward_exact` – exact‑length line with mandatory elimination.
 - `line_reward_overlength` – graduated line reward Options 1 vs 2.
 - `capture_chain_mandatory` – chain capture continuation constraints ([`RR-CANON-R103`](../../RULES_CANONICAL_SPEC.md)).
-- `landing_on_own_marker` – move / capture landing on own marker and forced self‑elimination ([`RR-CANON-R092`](../../RULES_CANONICAL_SPEC.md)).
+- `landing_on_own_marker` – move / capture landing on any marker and forced self‑elimination ([`RR-CANON-R092`](../../RULES_CANONICAL_SPEC.md)).
 - `pie_rule_swap` – 2‑player first‑move balancing.
 - `placement_cap` – per‑player ring cap and placement/no‑dead‑placement issues.
 

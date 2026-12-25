@@ -14,13 +14,22 @@ import json
 import logging
 import os
 import sqlite3
+import zlib
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
 from app.db.game_replay import GameReplayDB
+from app.db.replay_choice_queries import read_recorded_choices
+from app.db.replay_serialization import _serialize_state
+from app.db.replay_snapshot_queries import (
+    read_recorded_final_state,
+    read_recorded_initial_state,
+    read_recorded_phases,
+)
 from app.db.replay_validation import ReplayIntegrityError, apply_recorded_action
+from app.models import GameState
 from app.utils.error_utils import sanitize_error_detail
 
 logger = logging.getLogger(__name__)
@@ -236,6 +245,12 @@ async def list_games(
     Returns paginated list of games matching the specified criteria.
     Games are ordered by creation date (newest first).
     """
+    if min_moves is not None and max_moves is not None and min_moves > max_moves:
+        raise HTTPException(
+            status_code=400,
+            detail=f"min_moves ({min_moves}) cannot exceed max_moves ({max_moves})",
+        )
+
     try:
         db = get_replay_db()
 
@@ -293,6 +308,8 @@ async def list_games(
 
         return GameListResponse(games=game_list, total=total, hasMore=has_more)
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error listing games: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=sanitize_error_detail(e))
@@ -309,9 +326,21 @@ async def get_game(game_id: str):
         if game is None:
             raise HTTPException(status_code=404, detail=f"Game {game_id} not found")
 
-        # Convert player data
+        # Older archives may omit player details entirely. When present, the
+        # query orders rows by seat. Validate before overlaying opponent data.
+        count = game["num_players"]
+        winner = game.get("winner")
+        rows = game.get("players", [])
+        if (
+            type(count) is not int
+            or not 2 <= count <= 4
+            or (winner is not None and (type(winner) is not int or not 1 <= winner <= count))
+            or (rows and [row.get("playerNumber") for row in rows] != list(range(1, count + 1)))
+        ):
+            raise HTTPException(status_code=409, detail="Inconsistent replay player details.")
+
         players = []
-        for p in game.get("players", []):
+        for p in rows:
             players.append(
                 PlayerMetadata(
                     playerNumber=p["playerNumber"],
@@ -344,8 +373,8 @@ async def get_game(game_id: str):
         return GameMetadata(
             gameId=game["game_id"],
             boardType=game["board_type"],
-            numPlayers=game["num_players"],
-            winner=game.get("winner"),
+            numPlayers=count,
+            winner=winner,
             terminationReason=game.get("termination_reason"),
             totalMoves=game["total_moves"],
             totalTurns=game["total_turns"],
@@ -458,21 +487,32 @@ async def get_moves(
         if meta is None:
             raise HTTPException(status_code=404, detail=f"Game {game_id} not found")
 
-        # Compute effective end
-        effective_end = end if end is not None else start + limit
+        if end is not None and end < start:
+            raise HTTPException(
+                status_code=400,
+                detail=f"end ({end}) cannot be less than start ({start})",
+            )
+
+        effective_end = start + limit
+        if end is not None:
+            effective_end = min(end, effective_end)
 
         # Fetch moves - wrap blocking SQLite call
         move_records = await asyncio.to_thread(
             db.get_move_records, game_id, start=start, end=effective_end
         )
 
-        # Determine if there are more
-        has_more = effective_end < meta["total_moves"]
+        # The player seeks by totalMoves. A short final page would let it seek
+        # past its move list. Validate the zero-based DB rows, not the payload IDs.
+        total_moves = meta["total_moves"]
+        expected_count = max(0, min(effective_end, total_moves) - start)
+        if len(move_records) != expected_count or any(
+            record["moveNumber"] != number for number, record in enumerate(move_records, start)
+        ):
+            raise HTTPException(status_code=409, detail="Replay moves do not match the requested range.")
 
-        # Convert to response format
         moves = [MoveRecord(**r) for r in move_records]
-
-        return MovesResponse(moves=moves, hasMore=has_more)
+        return MovesResponse(moves=moves, hasMore=effective_end < total_moves)
 
     except HTTPException:
         raise
@@ -586,6 +626,56 @@ class StoreGameResponse(BaseModel):
     matchedContent: bool = False
 
 
+def _choice_values(choice: dict[str, Any]) -> dict[str, Any]:
+    """Project the persisted fields with the same defaults as GameReplayDB."""
+    return {
+        "choiceType": choice["choice_type"],
+        "player": choice.get("player", 0),
+        "options": choice.get("options", []),
+        "selected": choice.get("selected", {}),
+        "reasoning": choice.get("reasoning"),
+    }
+
+
+def _choices_for_storage(choices: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """Resolve wire and DB keys without altering the submitted recording digest."""
+    if not choices:
+        return choices
+
+    normalized = []
+    seen: set[tuple[int, str]] = set()
+    for index, choice in enumerate(choices):
+        number = choice.get("move_number", choice.get("moveNumber", 0))
+        kind = choice.get("choice_type", choice.get("choiceType", "unknown"))
+        # Check both spellings before comparing. True and 1.0 compare equal
+        # to 1 in Python, and SQLite binds signed 64-bit integer keys.
+        for value in (number, choice.get("moveNumber", number)):
+            if type(value) is not int or not 0 <= value < 2**63 or value != number:
+                raise HTTPException(status_code=400, detail=f"choices[{index}]: invalid or conflicting move number")
+        for value in (kind, choice.get("choiceType", kind)):
+            if not isinstance(value, str) or not value.strip() or value != kind:
+                raise HTTPException(status_code=400, detail=f"choices[{index}]: invalid or conflicting choice type")
+
+        # game_choices uses INSERT OR REPLACE, keyed independently of player.
+        key = (number, kind)
+        if key in seen:
+            raise HTTPException(status_code=400, detail=f"choices[{index}]: duplicate move and choice type")
+        seen.add(key)
+        entry = {**choice, "move_number": number, "choice_type": kind}
+        values = _choice_values(entry)
+        try:
+            record = ChoiceRecord.model_validate(values, strict=True)
+            if not -(2**63) <= record.player < 2**63:
+                raise ValueError("Player does not fit a SQLite integer")
+            # Nested option data is arbitrary JSON. Reject non-finite numbers
+            # and lone surrogates that would fail or change on a UTF-8 GET.
+            json.dumps(values, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail=f"choices[{index}]: invalid choice content") from None
+        normalized.append(entry)
+    return normalized
+
+
 def _recording_digest(request: StoreGameRequest) -> str:
     """Identify the submitted trajectory, independent of key order and upload intent."""
     recording = [request.initialState, request.moves, request.choices or [], request.finalState]
@@ -593,9 +683,190 @@ def _recording_digest(request: StoreGameRequest) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _stored_moves_match(
+    db: GameReplayDB,
+    game_id: str,
+    submitted: list[dict[str, Any]],
+    initial: GameState,
+    total_turns: int,
+    quarantined: bool,
+) -> bool:
+    """Check the stored actions without requiring a quarantined game to replay."""
+    from app.models import Move
+    from app.rules.history_contract import derive_phase_from_move_type, validate_canonical_move
+
+    try:
+        # Include stray negative row keys, which normal paging skips.
+        records = db.get_move_records(game_id, start=-(2**63))
+        if len(records) != len(submitted):
+            return False
+        turn, player = 0, initial.current_player
+        phases = None
+        for number, (record, raw) in enumerate(zip(records, submitted, strict=True)):
+            move = Move.model_validate(raw)
+            # Also require that the stored row is readable by GET /moves.
+            row = MoveRecord.model_validate(record, strict=True)
+            if move.player != player:
+                turn += 1
+                player = move.player
+            # Mirror GameReplayDB.store_game. A tracked capture may belong to
+            # either movement or capture. Only untracked uploads infer by type.
+            phase = move.phase
+            if phase is None and not quarantined:
+                if phases is None:
+                    phases = read_recorded_phases(db, game_id)
+                expected_phase = phases[number]
+            else:
+                expected_phase = (phase or "").strip() or derive_phase_from_move_type(move.type.value)
+            if (
+                row.moveNumber != number
+                or row.turnNumber != turn
+                or row.player != move.player
+                or row.moveType != move.type.value
+                or row.timestamp != (move.timestamp.isoformat() if move.timestamp else None)
+                or row.thinkTimeMs != move.think_time
+                or not row.phase
+                or row.phase != expected_phase
+                or not validate_canonical_move(row.phase, move.type.value).ok
+            ):
+                return False
+            # Mirror storage aliases/defaults. Comparing JSON preserves the
+            # difference between true and 1, which Python dict equality loses.
+            expected = move.model_dump(mode="json", by_alias=True)
+            if json.dumps(record["move"], sort_keys=True) != json.dumps(expected, sort_keys=True):
+                return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    return total_turns == turn + 1
+
+
+def _upload_initial_state(raw: dict[str, Any]) -> GameState:
+    # The separate moves list supplies the trajectory. Only the submitted
+    # state gets normalized here, never the stored row being checked.
+    state = GameState.model_validate(raw)
+    if state.move_history:
+        return state.model_copy(update={"move_history": []})
+    return state
+
+
+def _snapshot_matches(stored: str | None, state: GameState) -> bool:
+    """Compare writer JSON without restoring missing fields or coercing stored values."""
+    if stored is None:
+        return False
+    expected = _serialize_state(state)
+    return stored == expected or json.dumps(json.loads(stored), sort_keys=True) == json.dumps(
+        json.loads(expected), sort_keys=True
+    )
+
+
+def _valid_upload_seats(initial: GameState, final: GameState) -> bool:
+    count = len(initial.players)
+    seats = list(range(1, count + 1))
+    return (
+        2 <= count <= 4
+        and initial.board.type == initial.board_type == final.board_type == final.board.type
+        and sorted(p.player_number for p in initial.players) == seats
+        and sorted(p.player_number for p in final.players) == seats
+        and (final.winner is None or final.winner in seats)
+    )
+
+
+def _stored_players_match(db: GameReplayDB, game_id: str, final: GameState, request: StoreGameRequest) -> bool:
+    # A legacy GET can omit the entire roster. The HTTP writer always records
+    # every seat, even for quarantined uploads, before issuing a receipt.
+    game = db.get_game_with_players(game_id)
+    if game is None or len(game["players"]) != len(final.players):
+        return False
+    opponents: dict[str, Any] = {}
+    _record_opponents(opponents, request.finalState, final, len(request.moves))
+    # The rules model omits aiProfile. Replay restores it from the separate
+    # identity-based overlay, where a boolean switch index is not an integer.
+    saved = _decoded_metadata(game)
+    if saved is None or json.dumps(saved.get("players"), sort_keys=True) != json.dumps(
+        opponents["players"], sort_keys=True
+    ):
+        return False
+    players = sorted(final.players, key=lambda p: p.player_number)
+    for raw, player in zip(game["players"], players, strict=True):
+        row = PlayerMetadata.model_validate(raw, strict=True)
+        number = player.player_number
+        local = opponents.get(f"player_{number}_ai_mode") == "local_heuristic"
+        if (
+            row.playerNumber != number
+            or row.playerType != player.type
+            or row.aiType != opponents.get(f"player_{number}_ai_type")
+            or row.aiDifficulty != (player.ai_difficulty if player.type == "ai" and not local else None)
+            or row.finalEliminatedRings != player.eliminated_rings
+            or row.finalTerritorySpaces != player.territory_spaces
+            or row.finalRingsInHand != player.rings_in_hand
+        ):
+            return False
+    return True
+
+
+def _stored_recording_matches(
+    db: GameReplayDB, game_id: str, existing: dict[str, Any], request: StoreGameRequest, *, quarantined: bool
+) -> bool:
+    try:
+        initial = _upload_initial_state(request.initialState)
+        final = GameState.model_validate(request.finalState)
+        winner = existing["winner"]
+        return (
+            _valid_upload_seats(initial, final)
+            and existing["board_type"] == initial.board_type.value
+            and existing["num_players"] == len(initial.players)
+            and existing["game_status"] == final.game_status.value
+            and (winner is None or type(winner) is int)
+            and winner == final.winner
+            and _stored_players_match(db, game_id, final, request)
+            and _snapshot_matches(read_recorded_initial_state(db, game_id), initial)
+            and _snapshot_matches(read_recorded_final_state(db, game_id, len(request.moves)), final)
+            and _stored_moves_match(db, game_id, request.moves, initial, existing["total_turns"], quarantined)
+            and _stored_choices_match(db, game_id, request.choices)
+        )
+    except (EOFError, HTTPException, KeyError, OSError, TypeError, ValueError, zlib.error):
+        return False
+
+
+def _stored_choices_match(db: GameReplayDB, game_id: str, submitted: list[dict[str, Any]] | None) -> bool:
+    try:
+        choices = _choices_for_storage(submitted) or []
+    except HTTPException:
+        # Older uploads could overwrite choices or store unreadable payloads.
+        return False
+
+    rows = read_recorded_choices(db, game_id, len(choices))
+    if len(rows) != len(choices):
+        return False
+    expected = {(c["move_number"], c["choice_type"]): c for c in choices}
+    try:
+        for row in rows:
+            choice = expected.pop((row["move_number"], row["choice_type"]))
+            stored = ChoiceRecord.model_validate(
+                {
+                    "choiceType": row["choice_type"],
+                    "player": row["player"],
+                    "options": json.loads(row["options_json"]),
+                    "selected": json.loads(row["selected_option_json"]),
+                    "reasoning": row["ai_reasoning"],
+                },
+                strict=True,
+            )
+            # Compare the fields persisted by the writer, including its defaults.
+            # Sorted JSON ignores object key order but distinguishes true, 1 and 1.0.
+            if json.dumps(stored.model_dump(), sort_keys=True, allow_nan=False) != json.dumps(
+                _choice_values(choice), sort_keys=True, allow_nan=False
+            ):
+                return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
 def _confirm_identical_upload(
-    existing: dict[str, Any], game_id: str, digest: str, move_count: int
+    db: GameReplayDB, existing: dict[str, Any], game_id: str, digest: str, request: StoreGameRequest
 ) -> StoreGameResponse:
+    move_count = len(request.moves)
     # An acknowledgement allows the client to discard its offline copy. Never
     # acknowledge a different recording or an older row we cannot verify.
     try:
@@ -607,6 +878,9 @@ def _confirm_identical_upload(
         or metadata.get("upload_sha256_v1") != digest
         or existing.get("total_moves") != move_count
         or existing.get("game_status") == "in_progress"
+        or not _stored_recording_matches(
+            db, game_id, existing, request, quarantined=metadata.get("parity_status") == "non_canonical_history"
+        )
     ):
         raise HTTPException(
             status_code=409,
@@ -790,7 +1064,7 @@ async def store_game(request: StoreGameRequest):
     try:
         import uuid
 
-        from app.models import GameState, Move
+        from app.models import Move
 
         db = get_replay_db()
 
@@ -798,19 +1072,17 @@ async def store_game(request: StoreGameRequest):
         digest = await asyncio.to_thread(_recording_digest, request)
         existing = await asyncio.to_thread(db.get_game_metadata, game_id)
         if existing is not None:
-            return _confirm_identical_upload(existing, game_id, digest, len(request.moves))
+            return await asyncio.to_thread(_confirm_identical_upload, db, existing, game_id, digest, request)
 
-        # Parse states. For recording we treat the provided initial state as
-        # the start of the stored sequence and rely on the moves list for the
-        # full trajectory. To keep replay semantics and parity harnesses
-        # consistent, we clear any pre-populated move history here.
-        initial_state = GameState.model_validate(request.initialState)
-        if initial_state.move_history:
-            initial_state = initial_state.model_copy(update={"move_history": []})
+        initial_state = _upload_initial_state(request.initialState)
         final_state = GameState.model_validate(request.finalState)
+
+        if not _valid_upload_seats(initial_state, final_state):
+            raise HTTPException(status_code=400, detail="Inconsistent replay board or player seats.")
 
         # Parse moves
         moves = [Move.model_validate(m) for m in request.moves]
+        choices = _choices_for_storage(request.choices)
 
         # Prepare metadata and classify human/sandbox provenance before validation.
         metadata = _normalize_store_metadata(request.metadata or {})
@@ -858,7 +1130,7 @@ async def store_game(request: StoreGameRequest):
                 initial_state=initial_state,
                 final_state=final_state,
                 moves=moves,
-                choices=request.choices,
+                choices=choices,
                 metadata=metadata,
                 store_history_entries=replay_ok,
                 snapshot_interval=20 if replay_ok else 0,
@@ -868,7 +1140,7 @@ async def store_game(request: StoreGameRequest):
             existing = await asyncio.to_thread(db.get_game_metadata, game_id)
             if existing is None:
                 raise
-            return _confirm_identical_upload(existing, game_id, digest, len(moves))
+            return await asyncio.to_thread(_confirm_identical_upload, db, existing, game_id, digest, request)
 
         source_type = metadata.get("source", "sandbox")
         logger.info(f"Stored game {game_id} with {len(moves)} moves (source={source_type})")

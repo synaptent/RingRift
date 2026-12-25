@@ -181,7 +181,7 @@ Read‑side validator:
 CLIs:
 
 - `ai-service/scripts/check_canonical_phase_history.py` – checks one DB by replaying games via `GameEngine.apply_move` and enforcing invariants.
-- `ai-service/scripts/scan_canonical_phase_dbs.py` – scans many DBs, optionally deleting non‑canonical DBs and any models trained on them.
+- `ai-service/scripts/scan_canonical_phase_dbs.py` – scans many DBs and reports the non‑canonical ones; it can delete models trained on them, but never a DB.
 
 **Guidance for agents:**
 
@@ -301,7 +301,7 @@ Core UX/rules alignment:
   - `docs/ux/UX_RULES_TEACHING_SCENARIOS.md`
   - `docs/ux/UX_RULES_EXPLANATION_MODEL_SPEC.md`
 - UI components:
-  - `src/client/components/GameHUD.tsx`
+  - `src/client/components/game/GameTable.tsx`
   - `src/client/components/TeachingOverlay.tsx`
 
 Agent guidance:
@@ -351,7 +351,7 @@ These are **in addition to** any broader system prompts or per‑directory AGENT
 7. **Document non‑obvious behavior in the right place.**
    - Rules semantics → canonical specs + engine comments.
    - Data provenance → `TRAINING_DATA_REGISTRY.md` and script docstrings.
-   - UX behavior → `docs/UX_*` and tests around `GameHUD` / `TeachingOverlay` / `gameEndExplanation`.
+   - UX behavior → `docs/UX_*` and tests around `GameTable` / `TeachingOverlay` / `gameEndExplanation`.
 
 If a future AGENTS file appears deeper in the tree (e.g. under `ai-service/` or `src/`), follow that file's more specific instructions for changes within its subtree, using this root document as background context.
 
@@ -382,7 +382,7 @@ RingRift/
 │   │
 │   └── client/                    # React frontend (TypeScript/TSX)
 │       ├── sandbox/               # ClientSandboxEngine & local game logic
-│       ├── components/            # React UI (BoardView, GameHUD, ChoiceDialog, etc.)
+│       ├── components/            # React UI (BoardView, GameTable, ChoiceDialog, etc.)
 │       ├── pages/                 # Main pages (LobbyPage, GamePage, SandboxPage)
 │       └── contexts/              # React contexts (GameContext, SandboxContext)
 │

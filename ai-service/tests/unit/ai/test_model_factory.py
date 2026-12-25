@@ -230,3 +230,48 @@ class TestModelIntegration:
 
         assert value.shape[0] == batch_size
         assert policy.shape[0] == batch_size
+
+
+
+class TestModelFactoryCorrectnessRegressions:
+    """Regression tests for square num_players forwarding, hex v5 history_length, and tier normalization."""
+
+    @pytest.mark.parametrize("tier", ["v4", "v3-high", "v3-low", "high", "low"])
+    def test_square_model_preserves_num_players_across_all_tiers(self, tier):
+        model = create_model_for_board(
+            BoardType.SQUARE8,
+            memory_tier=tier,
+            num_players=2,
+            num_res_blocks=2,
+            num_filters=32,
+        )
+        assert model.num_players == 2
+
+    def test_hex_v5_model_uses_true_base_in_channels_and_history_length(self):
+        model_no_hist = create_model_for_board(
+            BoardType.HEX8,
+            memory_tier="v5",
+            in_channels=14,
+            history_length=0,
+            num_filters=32,
+            num_players=2,
+        )
+        assert model_no_hist.num_players == 2
+        assert model_no_hist.conv1.in_channels == 14
+
+    def test_memory_tier_override_is_case_and_whitespace_insensitive(self):
+        model = create_model_for_board(
+            BoardType.SQUARE8,
+            memory_tier="  V4  ",
+            num_res_blocks=2,
+            num_filters=32,
+        )
+        assert type(model).__name__ == "RingRiftCNN_v4"
+
+        cfg = get_model_config_for_board(BoardType.SQUARE8, memory_tier="  V4  ")
+        assert cfg["memory_tier"] == "v4"
+        assert cfg["recommended_model"] == "RingRiftCNN_v4"
+
+    def test_get_memory_tier_strips_whitespace(self):
+        with patch.dict(os.environ, {"RINGRIFT_NN_MEMORY_TIER": "  v3-high  "}):
+            assert get_memory_tier() == "v3-high"

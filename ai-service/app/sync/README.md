@@ -107,6 +107,10 @@ elo_sync:
 | `8765` | Model sync server    |
 | `8766` | Data sync / Elo sync |
 
+These servers listen on loopback and Tailscale only and need the cluster token
+for everything except `GET /health`. The helpers here send it; see
+`docs/infrastructure/P2P_ORCHESTRATOR_AUTH.md`.
+
 ---
 
 ## Core Components

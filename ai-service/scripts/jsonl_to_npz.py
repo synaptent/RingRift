@@ -19,6 +19,7 @@ Output NPZ format (compatible with train.py):
 - values: (N,) float32 - Game outcomes (-1 to +1)
 - policy_indices: (N,) object - Sparse action indices per sample
 - policy_values: (N,) object - Sparse action probabilities per sample
+- game_ids: (N,) str - Stable game grouping for train/validation splits
 - move_numbers: (N,) int32 - Move index within game
 - total_game_moves: (N,) int32 - Total moves in source game
 - phases: (N,) object - Game phase at each position
@@ -56,11 +57,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
-import shutil
 import sys
-import time
+import tempfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -77,15 +79,20 @@ os.environ.setdefault("RINGRIFT_FORCE_CPU", "1")
 
 from scripts.lib.cli import BOARD_TYPE_MAP
 from scripts.lib.logging_config import setup_script_logging
+from scripts.lib.simulator_games import SIMULATOR_ROUTE, SIMULATOR_SOURCES
 
 logger = setup_script_logging("jsonl_to_npz")
 
-from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board
+from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board, get_policy_size_for_board
 from app.game_engine import GameEngine
-from app.models import AIConfig, BoardType, GameState, LineInfo, Move, MoveType, Position, Territory
+from app.models import AIConfig, BoardType, GameState, GameStatus, LineInfo, Move, MoveType, Position, Territory
 from app.rules.global_actions import apply_forced_elimination_for_player
 from app.rules.serialization import deserialize_game_state
 from app.training.encoding import HexStateEncoder, HexStateEncoderV3
+from app.training.export_core import compute_multi_player_values as replay_values
+from app.training.export_core import merge_policy_targets, positive_policy_weights
+from app.training.search_policy import policy_moves, policy_slots
+from app.utils.npz_publication import publish_npz
 
 try:
     from app.training.fast_heuristic_features import (
@@ -383,6 +390,12 @@ def _rank_values_by_player(final_state: GameState, num_players: int) -> dict[int
         return {p: 0.0 for p in range(1, num_players + 1)}
 
     winner = getattr(final_state, "winner", None)
+    if num_players == 2:
+        return {p: _value_from_winner(winner, p, 2) for p in (1, 2)}
+    if winner or getattr(final_state, "game_status", None) == GameStatus.COMPLETED:
+        # Use the SQLite exporter's seat and draw semantics on finished games.
+        values = replay_values(final_state, num_players)
+        return {p: values[p - 1] for p in range(1, num_players + 1)}
     players = getattr(final_state, "players", []) or []
     scores_by_player: dict[int, tuple[int, int]] = {}
     for player in players:
@@ -565,6 +578,30 @@ def _gpu_selfplay_scalar_value(
     return _value_from_winner(winner, perspective, num_players)
 
 
+def _verified_jsonl_outcome(state: GameState, record: dict[str, Any], seats: int) -> GameState:
+    """Assign labels only from the replay, never from an unverified stored snapshot."""
+    from app.training.export_core import finish_if_last_with_rings, resolve_multiplayer_outcome
+
+    stored = record.get("winner")
+    if type(seats) is not int or seats not in (2, 3, 4):
+        raise ValueError("Invalid number of seats")
+    if stored is not None and (type(stored) is not int or not 0 <= stored <= seats):
+        raise ValueError("Invalid recorded winner")
+    if state.winner is not None and (type(state.winner) is not int or not 0 <= state.winner <= seats):
+        raise ValueError("Invalid replayed winner")
+    if seats > 2:
+        resolved, reason = resolve_multiplayer_outcome(state, stored, seats)
+        if resolved is None:
+            raise ValueError(f"No usable multiplayer result: {reason}")
+        return resolved
+    if state.game_status != GameStatus.COMPLETED:
+        finished = finish_if_last_with_rings(state, stored)
+        if finished is None:
+            raise ValueError("No completed two-player result")
+        return finished
+    return state
+
+
 def _process_gpu_selfplay_record(
     record: dict[str, Any],
     encoder: NeuralNetAI,
@@ -609,7 +646,6 @@ def _process_gpu_selfplay_record(
     # Extract data from record
     initial_state_dict = record.get("initial_state")
     moves_list = record.get("moves", [])
-    winner = record.get("winner", 0)
     num_players = record.get("num_players", 2)
     board_type_str = record.get("board_type", "square8")
 
@@ -665,14 +701,8 @@ def _process_gpu_selfplay_record(
     move_dicts = moves_list  # Keep original for mcts_policy
     total_moves = len(moves)
 
-    value_targets = _compute_gpu_selfplay_value_targets(
-        initial_state,
-        moves,
-        winner,
-        num_players,
-        record=record,
-    )
-    values_vec = value_targets.values_vec
+    # Delay labels until every move, including skipped policy rows, has replayed.
+    perspectives: list[int] = []
 
     # Replay game and extract features with proper policy targets
     current_state = initial_state
@@ -680,9 +710,8 @@ def _process_gpu_selfplay_record(
     positions_extracted = 0
 
     for move_idx, (move, move_dict) in enumerate(zip(moves, move_dicts)):
-        # Get move type (handle string or enum)
-        move_type = move.type if isinstance(move.type, MoveType) else _move_type_from_str(str(move.type))
-
+        move = _resolve_capture(current_state, move)
+        soft = _policy_target(move_dict, current_state)
         # Sample every N moves
         if sample_every > 1 and (move_idx % sample_every) != 0:
             # Still need to apply move and update history
@@ -694,8 +723,8 @@ def _process_gpu_selfplay_record(
                 # GPU selfplay JSONL has complete bookkeeping moves - apply directly
                 # trace_mode=True handles any phase coercion needed
                 current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
-            except (ValueError, RuntimeError, KeyError, IndexError, AttributeError):
-                break  # Stop on error
+            except (ValueError, RuntimeError, KeyError, IndexError, AttributeError) as exc:
+                raise ValueError(f"GPU bookkeeping failed at move {move_idx}") from exc
             continue
 
         if not _should_train_on_move(move_dict):
@@ -705,8 +734,8 @@ def _process_gpu_selfplay_record(
                 if len(history_frames) > history_length + 1:
                     history_frames.pop(0)
                 current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
-            except (ValueError, RuntimeError, KeyError, IndexError, AttributeError):
-                break
+            except (ValueError, RuntimeError, KeyError, IndexError, AttributeError) as exc:
+                raise ValueError(f"GPU bookkeeping failed at move {move_idx}") from exc
             continue
 
         try:
@@ -729,14 +758,6 @@ def _process_gpu_selfplay_record(
                 current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
                 continue
 
-            # Value from perspective of current player
-            value = _gpu_selfplay_scalar_value(
-                value_targets,
-                winner,
-                current_state.current_player,
-                num_players,
-            )
-
             # Phase string
             phase_str = (
                 str(current_state.current_phase.value)
@@ -744,49 +765,12 @@ def _process_gpu_selfplay_record(
                 else str(current_state.current_phase)
             )
 
-            # Check for mcts_policy soft targets
-            mcts_policy = move_dict.get("mcts_policy") if isinstance(move_dict, dict) else None
-            if mcts_policy and len(mcts_policy) > 1:
-                # Use soft targets from MCTS visit distribution
-                soft_indices = []
-                soft_values = []
-                for key, prob in mcts_policy.items():
-                    if prob > 0:
-                        try:
-                            # Check if key is already a numeric policy index
-                            if key.isdigit() or (key.startswith('-') and key[1:].isdigit()):
-                                soft_idx = int(key)
-                                if soft_idx >= 0:  # Valid policy index
-                                    soft_indices.append(soft_idx)
-                                    soft_values.append(float(prob))
-                            else:
-                                # Try to parse as move key (e.g., "place_ring_2,-4")
-                                soft_move = _parse_mcts_policy_key(key, current_state.board)
-                                if soft_move:
-                                    soft_idx = encode_move_for_board(soft_move, current_state.board)
-                                    if soft_idx != INVALID_MOVE_INDEX:
-                                        soft_indices.append(soft_idx)
-                                        soft_values.append(float(prob))
-                        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-                            pass
-
-                if soft_indices:
-                    policy_idx = np.array(soft_indices, dtype=np.int32)
-                    policy_val = np.array(soft_values, dtype=np.float32)
-                    policy_val = policy_val / policy_val.sum()  # Normalize
-                else:
-                    policy_idx = np.array([action_idx], dtype=np.int32)
-                    policy_val = np.array([1.0], dtype=np.float32)
-            else:
-                # Hard target
-                policy_idx = np.array([action_idx], dtype=np.int32)
-                policy_val = np.array([1.0], dtype=np.float32)
+            policy_idx, policy_val = soft or _hard_target(action_idx)
 
             # Store sample with proper policy target
             features_list.append(stacked)
             globals_list.append(globals_vec)
-            values_list.append(float(value))
-            values_mp_list.append(values_vec.copy())
+            perspectives.append(current_state.current_player)
             num_players_list.append(num_players)
             policy_indices_list.append(policy_idx)
             policy_values_list.append(policy_val)
@@ -809,13 +793,19 @@ def _process_gpu_selfplay_record(
             # Apply move for next iteration (trace_mode for GPU selfplay format)
             current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
 
-        except Exception as e:
-            # Stop on error - state may be desynced
-            import sys
-            print(f"DEBUG: Exception at move {move_idx}: {type(e).__name__}: {e}", file=sys.stderr)
-            import traceback
-            traceback.print_exc()
-            break
+        except Exception as exc:
+            raise ValueError(f"GPU replay failed at move {move_idx}") from exc
+
+    resolved = _verified_jsonl_outcome(current_state, record, num_players)
+    if num_players == 2:
+        values_vec = np.asarray(_compute_multi_player_values_from_winner(resolved.winner, 2), dtype=np.float32)
+    else:
+        values_vec = _rank_aware_targets_from_final_state(resolved, num_players).values_vec
+    for perspective in perspectives:
+        if type(perspective) is not int or not 1 <= perspective <= num_players:
+            raise ValueError("Invalid sample seat")
+        values_list.append(float(values_vec[perspective - 1]))
+        values_mp_list.append(values_vec.copy())
 
     return (features_list, globals_list, values_list, values_mp_list,
             num_players_list, policy_indices_list, policy_values_list,
@@ -857,71 +847,41 @@ def _move_type_from_str(type_str: str) -> MoveType | None:
         return None
 
 
-def _parse_mcts_policy_key(key: str, board) -> Move | None:
-    """Parse MCTS policy key back into a Move object.
+def _hard_target(action_idx: int) -> tuple[np.ndarray, np.ndarray]:
+    return np.array([action_idx], dtype=np.int32), np.array([1.0], dtype=np.float32)
 
-    Key formats:
-    - "place_ring_x,y" -> placement at (x,y)
-    - "move_stack_x1,y1_x2,y2" -> movement from (x1,y1) to (x2,y2)
-    - Other move types follow similar patterns
-    """
-    parts = key.split("_")
-    if len(parts) < 2:
+
+def _policy_target(move_dict: dict[str, Any], state: GameState) -> tuple[np.ndarray, np.ndarray] | None:
+    """Resolve every positive slot before deciding whether to sample the move."""
+    sources = [move_dict]
+    if isinstance(move_dict.get("move"), dict):
+        sources.append(move_dict["move"])
+    supplied = [source[k] for source in sources for k in ("mcts_policy", "mctsPolicy") if k in source]
+    if not supplied:
         return None
-
-    # Determine move type from prefix
-    if key.startswith("place_ring_"):
-        pos_str = key[len("place_ring_"):]
-        x, y = map(int, pos_str.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.PLACE_RING,
-            to=Position(x=x, y=y),
-            player=1,  # Player will be ignored for encoding
-        )
-    elif key.startswith("move_stack_"):
-        rest = key[len("move_stack_"):]
-        from_to = rest.split("_")
-        if len(from_to) >= 2:
-            from_x, from_y = map(int, from_to[0].split(","))
-            to_x, to_y = map(int, from_to[1].split(","))
-            return Move(
-                id="soft",
-                type=MoveType.MOVE_STACK,
-                from_pos=Position(x=from_x, y=from_y),
-                to=Position(x=to_x, y=to_y),
-                player=1,
-            )
-    elif key.startswith("line_formation_"):
-        rest = key[len("line_formation_"):]
-        x, y = map(int, rest.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.LINE_FORMATION,
-            to=Position(x=x, y=y),
-            player=1,
-        )
-    elif key.startswith("territory_claim_"):
-        rest = key[len("territory_claim_"):]
-        x, y = map(int, rest.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.TERRITORY_CLAIM,
-            to=Position(x=x, y=y),
-            player=1,
-        )
-    elif key.startswith("skip_placement_"):
-        pos_str = key[len("skip_placement_"):]
-        x, y = map(int, pos_str.split(","))
-        return Move(
-            id="soft",
-            type=MoveType.SKIP_PLACEMENT,
-            to=Position(x=x, y=y),
-            player=1,
-        )
-
-    # Try generic parsing for other move types
-    return None
+    if len(supplied) != 1:
+        raise ValueError("Multiple MCTS policy fields")
+    policy = supplied[0]
+    if policy == {} and move_dict.get("policy_target") is False:
+        # The random opponent had no search and will not contribute a policy row.
+        return None
+    indices, weights = [], []
+    legal = None
+    for key, weight in positive_policy_weights(policy):
+        if key.isascii() and key.isdecimal():
+            index = int(key)
+        else:
+            if legal is None:
+                legal = policy_slots(
+                    (candidate, encode_move_for_board(candidate, state.board))
+                    for candidate in policy_moves(state)
+                )
+            index = legal.get((key, None), INVALID_MOVE_INDEX)
+        if not 0 <= index < get_policy_size_for_board(state.board.type):
+            raise ValueError("Unmapped or out-of-range MCTS policy action")
+        indices.append(index)
+        weights.append(weight)
+    return merge_policy_targets(indices, weights)
 
 
 class HexEncoderWrapper:
@@ -1080,18 +1040,18 @@ def parse_position(pos_data: dict[str, Any] | list | None) -> Position | None:
     """
     if pos_data is None:
         return None
-    if isinstance(pos_data, list):
+    if isinstance(pos_data, list) and len(pos_data) in (2, 3):
         # GPU selfplay format: [y, x] or [y, x, z]
-        return Position(
-            x=pos_data[1] if len(pos_data) > 1 else 0,
-            y=pos_data[0] if len(pos_data) > 0 else 0,
-            z=pos_data[2] if len(pos_data) > 2 else None,
-        )
-    return Position(
-        x=pos_data.get("x", 0),
-        y=pos_data.get("y", 0),
-        z=pos_data.get("z"),
-    )
+        y, x = pos_data[:2]
+        z = pos_data[2] if len(pos_data) == 3 else None
+    elif isinstance(pos_data, dict):
+        x, y, z = pos_data.get("x"), pos_data.get("y"), pos_data.get("z")
+    else:
+        raise ValueError("Invalid position representation")
+    # A missing coordinate is not an instruction to collapse the origin.
+    if type(x) is not int or type(y) is not int or (z is not None and type(z) is not int):
+        raise ValueError("Position needs integer coordinates")
+    return Position(x=x, y=y, z=z)
 
 
 def _get_field(data: dict[str, Any], *names: str, default: Any = None) -> Any:
@@ -1101,6 +1061,50 @@ def _get_field(data: dict[str, Any], *names: str, default: Any = None) -> Any:
         if name in data:
             return data[name]
     return default
+
+
+def _decision_fields(data: dict[str, Any], move_type: str) -> dict[str, Any]:
+    """Retain wire decisions. Never turn a malformed explicit payment into a default."""
+    fields = {}
+    for name in ("line_index", "claimed_territory", "elimination_context", "eliminated_rings",
+                 "recovery_mode", "recovery_option", "extraction_stacks", "collapse_positions"):
+        alias = Move.model_fields[name].alias or name
+        value = data.get(alias)
+        if value is None:
+            value = data.get(name)
+        elif (alias != name and data.get(name) is not None
+              and json.dumps(value, sort_keys=True) != json.dumps(data[name], sort_keys=True)):
+            raise ValueError(f"Conflicting {name} aliases")
+        if value is not None:
+            fields[name] = value
+
+    if move_type == "recovery_slide" and data.get("option") is not None:
+        if type(data["option"]) is not int or fields.setdefault("recovery_option", data["option"]) != data["option"]:
+            raise ValueError("Conflicting or invalid recovery option")
+    if "recovery_mode" in fields and fields["recovery_mode"] not in ("line", "fallback", "stack_strike"):
+        raise ValueError("Invalid recovery mode")
+    if "recovery_option" in fields:
+        option = fields["recovery_option"]
+        if type(option) is not int or option not in (1, 2):
+            raise ValueError("Invalid recovery option")
+    if "collapse_positions" in fields:
+        if not isinstance(fields["collapse_positions"], (list, tuple)):
+            raise ValueError("Invalid recovery collapse positions")
+        fields["collapse_positions"] = tuple(parse_position(pos) for pos in fields["collapse_positions"])
+    if "eliminated_rings" in fields:
+        if not isinstance(fields["eliminated_rings"], (list, tuple)):
+            raise ValueError("Invalid payment list")
+        for payment in fields["eliminated_rings"]:
+            if not isinstance(payment, dict) or any(
+                type(payment.get(key)) is not int or payment[key] <= 0 for key in ("player", "count")
+            ):
+                raise ValueError("Invalid eliminated ring payment")
+    if move_type == "recovery_slide" and "extraction_stacks" in fields:
+        stacks = fields["extraction_stacks"]
+        free = fields.get("recovery_option") == 2 and fields.get("recovery_mode", "line") == "line"
+        if not isinstance(stacks, (tuple, list)) or len(stacks) != (0 if free else 1):
+            raise ValueError("Invalid recovery payment")
+    return fields
 
 
 def parse_move(move_dict: dict[str, Any]) -> Move:
@@ -1127,6 +1131,7 @@ def parse_move(move_dict: dict[str, Any]) -> Move:
         "MOVEMENT": "move_stack",
         "NO_MOVEMENT_ACTION": "no_movement_action",
         "RECOVERY_SLIDE": "recovery_slide",
+        "SKIP_RECOVERY": "skip_recovery",
         # Capture
         "CAPTURE": "overtaking_capture",
         "OVERTAKING_CAPTURE": "overtaking_capture",
@@ -1155,60 +1160,36 @@ def parse_move(move_dict: dict[str, Any]) -> Move:
     to_pos = parse_position(_get_field(move_dict, "to_pos", "toPos", "to"))
     capture_target = parse_position(_get_field(move_dict, "captureTarget", "capture_target"))
 
-    # Infer capture_target for capture moves if missing (GPU selfplay may not record it)
-    # The capture target is the midpoint between from and to (the stack being jumped over)
-    capture_move_types = (
-        "overtaking_capture",
-        "continue_capture_segment",
-        "chain_capture",
-    )
-    if move_type in capture_move_types and capture_target is None and from_pos and to_pos:
-        mid_x = (from_pos.x + to_pos.x) // 2
-        mid_y = (from_pos.y + to_pos.y) // 2
-        mid_z = None
-        if from_pos.z is not None and to_pos.z is not None:
-            mid_z = (from_pos.z + to_pos.z) // 2
-        capture_target = Position(x=mid_x, y=mid_y, z=mid_z)
-
     # Parse line and territory data (Dec 2025: required for replay)
     formed_lines_raw = move_dict.get("formed_lines") or move_dict.get("formedLines")
     formed_lines = None
     if formed_lines_raw:
-        try:
-            formed_lines = tuple(
-                LineInfo(
-                    positions=[parse_position(p) for p in line.get("positions", [])],
-                    player=line.get("player", 0),
-                    length=line.get("length", 0),
-                    direction=parse_position(line.get("direction")) or Position(x=0, y=0),
-                ) if isinstance(line, dict) else line
-                for line in formed_lines_raw
-            )
-        except (TypeError, ValueError, KeyError, AttributeError):
-            formed_lines = None
+        formed_lines = tuple(
+            LineInfo(
+                positions=[parse_position(p) for p in line.get("positions", [])],
+                player=line.get("player", 0),
+                length=line.get("length", 0),
+                direction=parse_position(line.get("direction")) or Position(x=0, y=0),
+            ) if isinstance(line, dict) else line
+            for line in formed_lines_raw
+        )
 
     collapsed_markers_raw = move_dict.get("collapsed_markers") or move_dict.get("collapsedMarkers")
     collapsed_markers = None
     if collapsed_markers_raw:
-        try:
-            collapsed_markers = tuple(parse_position(p) for p in collapsed_markers_raw if p)
-        except (TypeError, ValueError, KeyError, AttributeError):
-            collapsed_markers = None
+        collapsed_markers = tuple(parse_position(p) for p in collapsed_markers_raw)
 
     disconnected_regions_raw = move_dict.get("disconnected_regions") or move_dict.get("disconnectedRegions")
     disconnected_regions = None
     if disconnected_regions_raw:
-        try:
-            disconnected_regions = tuple(
-                Territory(
-                    spaces=[parse_position(p) for p in region.get("spaces", [])],
-                    controlling_player=region.get("controlling_player", region.get("controllingPlayer", 0)),
-                    is_disconnected=region.get("is_disconnected", region.get("isDisconnected", True)),
-                ) if isinstance(region, dict) else region
-                for region in disconnected_regions_raw
-            )
-        except (TypeError, ValueError, KeyError, AttributeError):
-            disconnected_regions = None
+        disconnected_regions = tuple(
+            Territory(
+                spaces=[parse_position(p) for p in region.get("spaces", [])],
+                controlling_player=region.get("controlling_player", region.get("controllingPlayer", 0)),
+                is_disconnected=region.get("is_disconnected", region.get("isDisconnected", True)),
+            ) if isinstance(region, dict) else region
+            for region in disconnected_regions_raw
+        )
 
     return Move(
         id=move_dict.get("id", "imported"),
@@ -1232,7 +1213,28 @@ def parse_move(move_dict: dict[str, Any]) -> Move:
         thinkTime=move_dict.get("think_time", move_dict.get("thinkTime", 0)),
         moveNumber=move_dict.get("move_number", move_dict.get("moveNumber", 0)),
         phase=move_dict.get("phase"),
+        **_decision_fields(move_dict, move_type),
     )
+
+
+def _resolve_capture(state: GameState, move: Move) -> Move:
+    """Recover a missing jump target from the pre-move board, never its midpoint."""
+    if move.type not in (MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT, MoveType.CHAIN_CAPTURE):
+        return move
+    if move.capture_target is not None:
+        return move
+    if move.from_pos is None or move.to is None:
+        raise ValueError("A capture needs both endpoints")
+    from app.rules.capture_chain import enumerate_capture_moves_py
+
+    candidates = [
+        candidate.capture_target
+        for candidate in enumerate_capture_moves_py(state, move.player, move.from_pos)
+        if candidate.to == move.to and candidate.capture_target is not None
+    ]
+    if len(candidates) != 1:
+        raise ValueError("Cannot identify a unique legal target for capture")
+    return move.model_copy(update={"capture_target": candidates[0]})
 
 
 def encode_state_with_history(
@@ -1292,6 +1294,52 @@ class ConversionStats:
     positions_extracted: int = 0
 
 
+class ConversionError(ValueError):
+    """Input or output integrity failed. No final dataset was published."""
+
+
+
+
+def _publish(output: Path, columns: dict[str, Any]) -> None:
+    """Stage beside the destination so a failed write preserves the last good dataset."""
+    from app.training.training_exclusions import check_original, is_reserved_id
+
+    check_original(output)
+    if output.name.startswith(("experimental_", "legacy_")):
+        columns = dict(columns, analysis_only=np.asarray(True))
+    if "game_ids" in columns and any(
+        is_reserved_id(k.decode() if isinstance(k, bytes) else str(k)) for k in columns["game_ids"]
+    ):
+        raise ConversionError("Reserved evaluation game in JSONL export")
+    rows = len(columns["features"])
+    for name in ("globals", "values", "values_mp", "num_players", "policy_indices", "policy_values",
+                 "move_numbers", "total_game_moves", "phases", "heuristics", "game_ids"):
+        if name in columns and len(columns[name]) != rows:
+            raise ConversionError(f"Misaligned {name} rows")
+    if not rows or columns["features"].shape[-2:] != (int(columns["spatial_size"]),) * 2:
+        raise ConversionError("Empty dataset or inconsistent spatial dimensions")
+
+    def write(path: Path) -> None:
+        with path.open("wb") as stream:
+            np.savez_compressed(stream, **columns)
+
+    def validate(path: Path) -> None:
+        with zipfile.ZipFile(path) as archive:
+            if set(archive.namelist()) != {key + ".npy" for key in columns} or archive.testzip():
+                raise ConversionError("Incomplete NPZ write")
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    publish_npz(output, write, validate, archive_existing=True)
+
+
+def _digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 class CheckpointManager:
     """Manages checkpointing for long-running NPZ conversions.
 
@@ -1314,7 +1362,6 @@ class CheckpointManager:
         self.enabled = enabled and self.checkpoint_dir is not None
         self.chunk_count = 0
         self.progress_file: Path | None = None
-        self.progress: dict[str, Any] = {}
         self.history_length = int(history_length)
         self.feature_version = int(feature_version)
         self.policy_encoding = policy_encoding
@@ -1325,41 +1372,35 @@ class CheckpointManager:
             self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
             self.progress_file = self.checkpoint_dir / "progress.json"
 
-    def load_progress(self) -> dict[str, Any]:
-        """Load progress from checkpoint if exists."""
-        if not self.enabled or not self.progress_file.exists():
-            return {"games_completed": 0, "chunks": [], "stats": {}}
-
-        try:
-            with open(self.progress_file) as f:
-                self.progress = json.load(f)
-                logger.info(f"Loaded checkpoint: {self.progress.get('games_completed', 0)} games completed")
-                return self.progress
-        except Exception as e:
-            logger.warning(f"Failed to load checkpoint: {e}")
-            return {"games_completed": 0, "chunks": [], "stats": {}}
-
-    def save_progress(self, games_completed: int, stats: ConversionStats):
-        """Save current progress."""
+    def restore(self, resume: bool, job: dict[str, Any]) -> ConversionStats:
+        """Each checkpoint ends at a file boundary, including filtered records."""
+        self.job = job
+        self.chunks: dict[str, str] = {}
         if not self.enabled:
-            return
-
-        self.progress = {
-            "games_completed": games_completed,
-            "chunks": [f"chunk_{i:04d}.npz" for i in range(self.chunk_count)],
-            "stats": {
-                "files_processed": stats.files_processed,
-                "games_processed": stats.games_processed,
-                "games_skipped_filter": stats.games_skipped_filter,
-                "games_skipped_no_data": stats.games_skipped_no_data,
-                "games_skipped_error": stats.games_skipped_error,
-                "positions_extracted": stats.positions_extracted,
-            },
-            "timestamp": time.time(),
-        }
-
-        with open(self.progress_file, "w") as f:
-            json.dump(self.progress, f, indent=2)
+            if resume:
+                raise ConversionError("--resume requires --checkpoint-dir")
+            return ConversionStats()
+        existing = {p.name for p in self.checkpoint_dir.glob("chunk_*.npz")}
+        if not resume:
+            if existing or self.progress_file.exists():
+                raise ConversionError("Checkpoint exists. Use --resume or an empty directory")
+            return ConversionStats()
+        if not self.progress_file.is_file():
+            raise ConversionError("No saved checkpoint for --resume")
+        progress = json.loads(self.progress_file.read_text())
+        if progress.get("job") != job:
+            raise ConversionError("Checkpoint inputs, settings, or version do not match")
+        stats = ConversionStats(**progress["stats"])
+        self.chunks = progress["chunks"]
+        self.chunk_count = len(self.chunks)
+        expected = {f"chunk_{i:04d}.npz" for i in range(self.chunk_count)}
+        if (not expected or existing != expected or set(self.chunks) != expected
+                or stats.games_skipped_error or not 0 < stats.files_processed <= len(job["inputs"])):
+            raise ConversionError("Invalid or incomplete checkpoint")
+        for name, digest in self.chunks.items():
+            if _digest(self.checkpoint_dir / name) != digest:
+                raise ConversionError("Checkpoint chunk changed")
+        return stats
 
     def save_chunk(
         self,
@@ -1374,6 +1415,9 @@ class CheckpointManager:
         total_game_moves: list[int],
         phases: list[str],
         heuristics: list[np.ndarray] | None = None,
+        *,
+        stats: ConversionStats,
+        game_ids: list[str],
     ) -> Path | None:
         """Save a chunk of data to disk."""
         if not self.enabled or not features:
@@ -1391,6 +1435,7 @@ class CheckpointManager:
                 "policy_indices": np.array(policy_indices, dtype=object),
                 "policy_values": np.array(policy_values, dtype=object),
                 "move_numbers": np.array(move_numbers, dtype=np.int32),
+                "game_ids": np.asarray(game_ids, dtype=str),
                 "total_game_moves": np.array(total_game_moves, dtype=np.int32),
                 "phases": np.array(phases, dtype=object),
                 "history_length": np.asarray(int(self.history_length)),
@@ -1409,22 +1454,44 @@ class CheckpointManager:
                 save_kwargs["heuristics"] = np.stack(heuristics, axis=0).astype(np.float32)
                 save_kwargs["num_heuristic_features"] = np.asarray(NUM_HEURISTIC_FEATURES_FULL)
                 save_kwargs["heuristic_mode"] = np.asarray("full")
-            np.savez_compressed(chunk_path, **save_kwargs)
-
+            # Finish both files out of sight. Publish the chunk exclusively and
+            # commit the cursor last, keeping the previous boundary on I/O errors.
+            with tempfile.TemporaryDirectory(dir=self.checkpoint_dir) as temp:
+                staged = Path(temp) / "batch"
+                with staged.open("xb") as stream:
+                    np.savez_compressed(stream, **save_kwargs)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                with zipfile.ZipFile(staged) as archive:
+                    if set(archive.namelist()) != {key + ".npy" for key in save_kwargs} or archive.testzip():
+                        raise ConversionError("Incomplete checkpoint write")
+                chunks = {**self.chunks, chunk_path.name: _digest(staged)}
+                progress = Path(temp) / "progress"
+                with progress.open("x") as stream:
+                    json.dump({"job": self.job, "chunks": chunks, "stats": vars(stats)}, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.link(staged, chunk_path)
+                try:
+                    os.replace(progress, self.progress_file)
+                except OSError:
+                    if staged.samefile(chunk_path):
+                        chunk_path.unlink()
+                    raise
+                self.chunks = chunks
             self.chunk_count += 1
             logger.info(f"Saved checkpoint chunk {self.chunk_count}: {len(features)} samples to {chunk_path}")
             return chunk_path
 
         except Exception as e:
-            logger.error(f"Failed to save chunk: {e}")
-            return None
+            raise ConversionError(f"Failed to save chunk: {e}") from e
 
-    def merge_chunks(self, output_path: Path) -> bool:
+    def merge_chunks(self, output_path: Path, expected_rows: int) -> bool:
         """Merge all chunks into final NPZ file."""
         if not self.enabled:
             return False
 
-        chunk_files = sorted(self.checkpoint_dir.glob("chunk_*.npz"))
+        chunk_files = [self.checkpoint_dir / f"chunk_{i:04d}.npz" for i in range(self.chunk_count)]
         if not chunk_files:
             logger.warning("No chunks to merge")
             return False
@@ -1439,6 +1506,7 @@ class CheckpointManager:
         all_num_players = []
         all_policy_indices = []
         all_policy_values = []
+        all_game_ids = []
         all_move_numbers = []
         all_total_game_moves = []
         all_phases = []
@@ -1446,6 +1514,8 @@ class CheckpointManager:
 
         for chunk_file in chunk_files:
             try:
+                if _digest(chunk_file) != self.chunks[chunk_file.name]:
+                    raise ConversionError("Checkpoint changed during conversion")
                 with np.load(chunk_file, allow_pickle=True) as data:
                     all_features.append(data["features"])
                     all_globals.append(data["globals"])
@@ -1454,6 +1524,7 @@ class CheckpointManager:
                     all_num_players.append(data["num_players"])
                     all_policy_indices.extend(data["policy_indices"])
                     all_policy_values.extend(data["policy_values"])
+                    all_game_ids.append(data["game_ids"])
                     all_move_numbers.append(data["move_numbers"])
                     all_total_game_moves.append(data["total_game_moves"])
                     all_phases.extend(data["phases"])
@@ -1489,6 +1560,7 @@ class CheckpointManager:
             "policy_indices": policy_indices_arr,
             "policy_values": policy_values_arr,
             "move_numbers": move_numbers_arr,
+            "game_ids": np.concatenate(all_game_ids),
             "total_game_moves": total_game_moves_arr,
             "phases": phases_arr,
             "values_mp": values_mp_arr,
@@ -1509,19 +1581,83 @@ class CheckpointManager:
             save_kwargs["heuristics"] = heuristics_arr
             save_kwargs["num_heuristic_features"] = np.asarray(NUM_HEURISTIC_FEATURES_FULL)
             save_kwargs["heuristic_mode"] = np.asarray("full")
-        np.savez_compressed(output_path, **save_kwargs)
+        if len(features_arr) != expected_rows:
+            raise ConversionError("Checkpoint row count does not match progress")
+        _publish(output_path, save_kwargs)
 
         logger.info(f"Merged {len(features_arr)} samples into {output_path}")
         return True
 
     def cleanup(self):
-        """Remove checkpoint directory after successful completion."""
-        if self.enabled and self.checkpoint_dir.exists():
+        """Only retire files created by this job. Preserve unrelated files."""
+        try:
+            for name in self.chunks:
+                (self.checkpoint_dir / name).unlink()
+            self.progress_file.unlink()
+        except OSError as exc:
+            logger.warning("Could not retire checkpoint files: %s", exc)
+
+
+def _split_facts(record: dict[str, Any]) -> tuple[set[str], bool]:
+    from app.training.export_source_policy import _is_truthy_db_value
+    from app.training.training_exclusions import ID_FIELDS, has_reserved_id, source_is_reserved
+
+    identifiers = set()
+    excluded = False
+    for row in (record, record.get("metadata"), record.get("metadata_json")):
+        if isinstance(row, str):
             try:
-                shutil.rmtree(self.checkpoint_dir)
-                logger.info(f"Cleaned up checkpoint directory: {self.checkpoint_dir}")
-            except Exception as e:
-                logger.warning(f"Failed to cleanup checkpoint dir: {e}")
+                row = json.loads(row)
+            except ValueError as exc:
+                raise ConversionError("Malformed JSONL source metadata") from exc
+        if not isinstance(row, dict):
+            continue
+        for key in ID_FIELDS:
+            value = row.get(key)
+            if type(value) in (str, int) and str(value).strip():
+                identifiers.add(str(value).strip().lower())
+        if (source_is_reserved(row.get("source")) or has_reserved_id(row)
+                or _is_truthy_db_value(row.get("excluded_from_training"))):
+            excluded = True
+    return identifiers or {_game_id(record)}, excluded
+
+
+def _check_split(record: dict[str, Any], reserved: set[str] | None = None) -> None:
+    identifiers, excluded = _split_facts(record)
+    if excluded or (reserved and not identifiers.isdisjoint(reserved)):
+        raise ConversionError("Reserved evaluation game in JSONL input")
+
+
+def _reserved_members(inputs: list[Path]) -> set[str]:
+    """A later copy can disqualify a selected row even past a cap or checkpoint."""
+    reserved = set()
+    for source in inputs:
+        with open(source) as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # normal conversion still reports malformed selected rows
+                if isinstance(row, dict):
+                    identifiers, excluded = _split_facts(row)
+                    if excluded:
+                        reserved.update(identifiers)
+    return reserved
+
+
+def _game_id(record: dict[str, Any]) -> str:
+    """Keep copies of an unlabelled replay together across files and checkpoints."""
+    from app.training.training_exclusions import ID_FIELDS
+
+    for name in ID_FIELDS:
+        identifier = record.get(name)
+        if isinstance(identifier, str) and identifier.strip():
+            return identifier
+        if type(identifier) is int:
+            return str(identifier)
+    identity = [record.get(k) for k in ("board_type", "num_players", "initial_state", "moves")]
+    material = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+    return "jsonl:" + hashlib.sha256(material).hexdigest()
 
 
 def process_jsonl_file(
@@ -1536,6 +1672,9 @@ def process_jsonl_file(
     current_games: int,
     gpu_selfplay_mode: bool = False,
     include_heuristics: bool = False,
+    *,
+    row_game_ids: list[str] | None = None,
+    reserved: set[str] | None = None,
 ) -> tuple[
     list[np.ndarray],  # features
     list[np.ndarray],  # globals
@@ -1580,11 +1719,17 @@ def process_jsonl_file(
             except json.JSONDecodeError:
                 stats.games_skipped_error += 1
                 continue
+            if not isinstance(record, dict):
+                stats.games_skipped_error += 1
+                continue
 
             # Apply filters
             board_type_str = record.get("board_type", "square8")
             num_players = record.get("num_players", 2)
 
+            if not isinstance(board_type_str, str) or type(num_players) is not int:
+                stats.games_skipped_error += 1
+                continue
             if board_filter and board_type_str != board_filter:
                 stats.games_skipped_filter += 1
                 continue
@@ -1592,20 +1737,28 @@ def process_jsonl_file(
                 stats.games_skipped_filter += 1
                 continue
 
+            _check_split(record, reserved)
+
             # Check required data
             initial_state_dict = record.get("initial_state")
             moves_list = record.get("moves", [])
 
-            if not moves_list:
+            if not isinstance(moves_list, list) or not moves_list:
                 stats.games_skipped_no_data += 1
                 continue
 
             # Create initial state from board_type/num_players if not provided
             # (fallback for older gumbel selfplay data without initial_state)
             if not initial_state_dict:
-                board_size = record.get("board_size")
                 initial_state_dict = "__create_fresh__"  # Marker for fallback
 
+            # All columns are appended in place. Roll back the entire current game on
+            # a late encoding, bookkeeping, or second-pass replay failure.
+            columns = (features_list, globals_list, values_list, values_mp_list, num_players_list,
+                       policy_indices_list, policy_values_list, move_numbers_list, total_game_moves_list,
+                       phases_list, heuristics_list)
+            starts = [len(column) for column in columns]
+            previous_count = stats.positions_extracted
             try:
                 # GPU selfplay mode: use simplified processing without FSM validation
                 if gpu_selfplay_mode:
@@ -1622,6 +1775,8 @@ def process_jsonl_file(
                         include_heuristics=include_heuristics,
                     )
 
+                    if not extracted:
+                        raise ValueError("Selected game has no sampled policy targets")
                     features_list.extend(gpu_features)
                     globals_list.extend(gpu_globals)
                     values_list.extend(gpu_values)
@@ -1634,6 +1789,8 @@ def process_jsonl_file(
                     phases_list.extend(gpu_phases)
                     heuristics_list.extend(gpu_heuristics)
 
+                    if row_game_ids is not None:
+                        row_game_ids.extend([_game_id(record)] * extracted)
                     stats.positions_extracted += extracted
                     games_in_file += 1
                     stats.games_processed += 1
@@ -1665,17 +1822,13 @@ def process_jsonl_file(
                 current_state = initial_state
                 history_frames: list[np.ndarray] = []
 
-                # Compute final state for value targets
-                # Replay until we hit an error, use that as "final" state
+                # A successful prefix is not a completed game.
                 final_state = initial_state
-                moves_succeeded = 0
-                for move in moves:
-                    try:
-                        final_state = GameEngine.apply_move(final_state, move, trace_mode=gpu_selfplay_mode, recorded_replay=True)
-                        moves_succeeded += 1
-                    except (ValueError, RuntimeError, KeyError, IndexError, AttributeError):
-                        # Stop at first error - state is now desynced
-                        break
+                for index, move in enumerate(moves):
+                    move = moves[index] = _resolve_capture(final_state, move)
+                    final_state = GameEngine.apply_move(final_state, move, trace_mode=False, recorded_replay=True)
+                final_state = _verified_jsonl_outcome(final_state, record, num_players)
+                moves_succeeded = len(moves)
 
                 min_moves_threshold = int(os.environ.get("RINGRIFT_MIN_MOVES", "6"))
                 if moves_succeeded < min_moves_threshold:
@@ -1688,11 +1841,8 @@ def process_jsonl_file(
                     dtype=np.float32,
                 )
 
-                # Only process up to moves_succeeded moves
-                for move_idx, (move, move_dict) in enumerate(zip(moves[:moves_succeeded], move_dicts[:moves_succeeded])):
-                    # Get move type for phase completion
-                    move_type_for_phase = move.type if isinstance(move.type, MoveType) else _move_type_from_str(str(move.type))
-
+                for move_idx, (move, move_dict) in enumerate(zip(moves, move_dicts)):
+                    soft = _policy_target(move_dict, current_state)
                     # Sample every N moves
                     if sample_every > 1 and (move_idx % sample_every) != 0:
                         # Still need to apply move and update history
@@ -1730,6 +1880,8 @@ def process_jsonl_file(
                         continue
 
                     # Value from perspective of current player
+                    if type(current_state.current_player) is not int or not 1 <= current_state.current_player <= num_players:
+                        raise ValueError("Invalid sample seat")
                     value = value_from_final_ranking(
                         final_state, current_state.current_player, num_players
                     )
@@ -1741,45 +1893,7 @@ def process_jsonl_file(
                         else str(current_state.current_phase)
                     )
 
-                    # Check for mcts_policy soft targets
-                    mcts_policy = move_dict.get("mcts_policy") if isinstance(move_dict, dict) else None
-                    if mcts_policy and len(mcts_policy) > 1:
-                        # Use soft targets from MCTS visit distribution
-                        soft_indices = []
-                        soft_values = []
-                        for key, prob in mcts_policy.items():
-                            if prob > 0:
-                                try:
-                                    # Check if key is already a numeric policy index
-                                    if key.isdigit() or (key.startswith('-') and key[1:].isdigit()):
-                                        soft_idx = int(key)
-                                        if soft_idx >= 0:  # Valid policy index
-                                            soft_indices.append(soft_idx)
-                                            soft_values.append(float(prob))
-                                    else:
-                                        # Parse key to get move, encode to action index
-                                        soft_move = _parse_mcts_policy_key(key, current_state.board)
-                                        if soft_move:
-                                            soft_idx = encode_move_for_board(soft_move, current_state.board)
-                                            if soft_idx != INVALID_MOVE_INDEX:
-                                                soft_indices.append(soft_idx)
-                                                soft_values.append(float(prob))
-                                except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-                                    pass
-
-                        if soft_indices:
-                            policy_idx = np.array(soft_indices, dtype=np.int32)
-                            policy_val = np.array(soft_values, dtype=np.float32)
-                            # Normalize probabilities
-                            policy_val = policy_val / policy_val.sum()
-                        else:
-                            # Fallback to hard target
-                            policy_idx = np.array([action_idx], dtype=np.int32)
-                            policy_val = np.array([1.0], dtype=np.float32)
-                    else:
-                        # Hard target: single action with probability 1.0
-                        policy_idx = np.array([action_idx], dtype=np.int32)
-                        policy_val = np.array([1.0], dtype=np.float32)
+                    policy_idx, policy_val = soft or _hard_target(action_idx)
 
                     # Store sample
                     features_list.append(stacked)
@@ -1802,10 +1916,19 @@ def process_jsonl_file(
                     # Apply move for next iteration
                     current_state = GameEngine.apply_move(current_state, move, trace_mode=gpu_selfplay_mode, recorded_replay=True)
 
+                if stats.positions_extracted == previous_count:
+                    raise ValueError("Selected game has no sampled policy targets")
+                if row_game_ids is not None:
+                    row_game_ids.extend([_game_id(record)] * (stats.positions_extracted - previous_count))
                 games_in_file += 1
                 stats.games_processed += 1
 
             except Exception as e:
+                for column, start in zip(columns, starts):
+                    del column[start:]
+                stats.positions_extracted = previous_count
+                if record.get("source") in SIMULATOR_SOURCES:
+                    raise ConversionError(f"{filepath.name}: {e}. {SIMULATOR_ROUTE}. No dataset published") from e
                 stats.games_skipped_error += 1
                 if stats.games_skipped_error <= 3:
                     import traceback
@@ -1862,7 +1985,18 @@ def convert_jsonl_to_npz(
         checkpoint_interval: Save checkpoint every N games
         resume: Resume from existing checkpoint
     """
-    board_type = BOARD_TYPE_MAP.get(board_type_str, BoardType.SQUARE8)
+    if sample_every < 1 or checkpoint_interval < 1 or (max_games is not None and max_games < 1):
+        raise ConversionError("Sampling interval, checkpoint interval and game cap must be positive")
+    if board_type_str not in BOARD_TYPE_MAP:
+        raise ConversionError(f"Unknown board type {board_type_str}")
+    input_paths = list(dict.fromkeys(Path(path).resolve() for path in input_paths))
+    if output_path.resolve() in input_paths:
+        raise ConversionError("Output would overwrite input")
+    if checkpoint_dir and output_path.resolve().parent == checkpoint_dir.resolve() and (
+        output_path.name == "progress.json" or output_path.match("chunk_*.npz")
+    ):
+        raise ConversionError("Output collides with checkpoint files")
+    board_type = BOARD_TYPE_MAP[board_type_str]
     encoder = build_encoder(
         board_type,
         encoder_version=encoder_version,
@@ -1892,14 +2026,15 @@ def convert_jsonl_to_npz(
         encoder_metadata=encoder_metadata,
     )
 
-    # Check for resume
-    games_to_skip = 0
-    if resume and checkpoint_mgr.enabled:
-        progress = checkpoint_mgr.load_progress()
-        games_to_skip = progress.get("games_completed", 0)
-        checkpoint_mgr.chunk_count = len(progress.get("chunks", []))
-        if games_to_skip > 0:
-            logger.info(f"Resuming from checkpoint: skipping first {games_to_skip} games")
+    job = {}
+    if checkpoint_mgr.enabled:
+        job = dict(version=6, inputs=[[str(p.resolve()), _digest(p)] for p in input_paths],
+                   board=board_type_str, players=players_filter, max_games=max_games,
+                   sample_every=sample_every, history=history_length, features=feature_version,
+                   gpu=gpu_selfplay_mode, encoder=encoder_version, heuristics=include_heuristics,
+                   min_moves=os.environ.get("RINGRIFT_MIN_MOVES", "6"))
+    reserved = _reserved_members(input_paths)
+    total_stats = checkpoint_mgr.restore(resume, job)
 
     all_features = []
     all_globals = []
@@ -1908,12 +2043,12 @@ def convert_jsonl_to_npz(
     all_num_players = []
     all_policy_indices = []
     all_policy_values = []
+    all_game_ids = []
     all_move_numbers = []
     all_total_game_moves = []
     all_phases = []
     all_heuristics = []
 
-    total_stats = ConversionStats()
     games_since_checkpoint = 0
 
     logger.info(f"Processing {len(input_paths)} JSONL files...")
@@ -1922,6 +2057,8 @@ def convert_jsonl_to_npz(
         logger.info(f"Checkpointing enabled: saving every {checkpoint_interval} games to {checkpoint_dir}")
 
     for i, filepath in enumerate(input_paths):
+        if i < total_stats.files_processed:
+            continue
         if max_games and total_stats.games_processed >= max_games:
             break
 
@@ -1937,6 +2074,8 @@ def convert_jsonl_to_npz(
             sample_every=sample_every,
             history_length=history_length,
             current_games=total_stats.games_processed,
+            row_game_ids=all_game_ids,
+            reserved=reserved,
             gpu_selfplay_mode=gpu_selfplay_mode,
             include_heuristics=include_heuristics,
         )
@@ -1960,17 +2099,26 @@ def convert_jsonl_to_npz(
         total_stats.games_skipped_error += stats.games_skipped_error
         total_stats.positions_extracted += stats.positions_extracted
 
+        lost = stats.games_skipped_error + stats.games_skipped_no_data
+        if lost:
+            raise ConversionError(
+                f"{filepath.name}: {lost} invalid, empty or malformed record(s). "
+                "No dataset published"
+            )
+        logger.info("%s: %d games, %d filtered, %d without moves, %d rows", filepath.name,
+                    stats.games_processed, stats.games_skipped_filter, stats.games_skipped_no_data,
+                    stats.positions_extracted)
         games_since_checkpoint += stats.games_processed
 
         # Save checkpoint if interval reached
-        if checkpoint_mgr.enabled and games_since_checkpoint >= checkpoint_interval:
+        if checkpoint_mgr.enabled and all_features and games_since_checkpoint >= checkpoint_interval:
             checkpoint_mgr.save_chunk(
                 all_features, all_globals, all_values, all_values_mp,
                 all_num_players, all_policy_indices, all_policy_values,
                 all_move_numbers, all_total_game_moves, all_phases,
                 all_heuristics if include_heuristics else None,
+                stats=total_stats, game_ids=all_game_ids,
             )
-            checkpoint_mgr.save_progress(total_stats.games_processed, total_stats)
 
             # Clear buffers after saving chunk
             all_features.clear()
@@ -1980,6 +2128,7 @@ def convert_jsonl_to_npz(
             all_num_players.clear()
             all_policy_indices.clear()
             all_policy_values.clear()
+            all_game_ids.clear()
             all_move_numbers.clear()
             all_total_game_moves.clear()
             all_phases.clear()
@@ -2000,17 +2149,18 @@ def convert_jsonl_to_npz(
             all_num_players, all_policy_indices, all_policy_values,
             all_move_numbers, all_total_game_moves, all_phases,
             all_heuristics if include_heuristics else None,
+            stats=total_stats, game_ids=all_game_ids,
         )
-        checkpoint_mgr.save_progress(total_stats.games_processed, total_stats)
 
     # Merge chunks or save directly
     if checkpoint_mgr.enabled and checkpoint_mgr.chunk_count > 0:
         # Merge all chunks into final output
-        if checkpoint_mgr.merge_chunks(output_path):
+        if any(_digest(Path(path)) != digest for path, digest in job["inputs"]):
+            raise ConversionError("Checkpoint input changed during conversion")
+        if checkpoint_mgr.merge_chunks(output_path, total_stats.positions_extracted):
             checkpoint_mgr.cleanup()
         else:
-            logger.error("Failed to merge chunks - checkpoint data preserved")
-            return total_stats
+            raise ConversionError("Failed to merge chunks - checkpoint data preserved")
     elif all_features:
         # No checkpointing - save directly (original behavior)
         logger.info("Converting to numpy arrays...")
@@ -2051,6 +2201,7 @@ def convert_jsonl_to_npz(
             "policy_indices": policy_indices_arr,
             "policy_values": policy_values_arr,
             "move_numbers": move_numbers_arr,
+            "game_ids": np.asarray(all_game_ids, dtype=str),
             "total_game_moves": total_game_moves_arr,
             "phases": phases_arr,
             "values_mp": values_mp_arr,
@@ -2072,10 +2223,9 @@ def convert_jsonl_to_npz(
             save_kwargs["num_heuristic_features"] = np.asarray(NUM_HEURISTIC_FEATURES_FULL)
             save_kwargs["heuristic_mode"] = np.asarray("full")
 
-        np.savez_compressed(output_path, **save_kwargs)
+        _publish(output_path, save_kwargs)
     else:
-        logger.warning("No training data extracted!")
-        return total_stats
+        raise ConversionError("No training data extracted. No dataset published")
 
     output_size_mb = output_path.stat().st_size / (1024 * 1024)
     logger.info(f"Output file size: {output_size_mb:.2f} MB")
@@ -2089,8 +2239,9 @@ def main():
     )
     parser.add_argument(
         "--input",
+        action="append",
         type=str,
-        help="Input JSONL file path",
+        help="Input JSONL file (repeatable, distinct paths processed in order)",
     )
     parser.add_argument(
         "--input-dir",
@@ -2145,7 +2296,10 @@ def main():
     parser.add_argument(
         "--gpu-selfplay",
         action="store_true",
-        help="Enable GPU selfplay mode: auto-inject phase transitions for simplified move format",
+        help=(
+            "Replay records as written, without phase checks. Not for run_gpu_selfplay.py games: "
+            "use import_gpu_selfplay_to_db.py, then export_replay_dataset.py"
+        ),
     )
     parser.add_argument(
         "--encoder-version",
@@ -2181,10 +2335,10 @@ def main():
     args = parser.parse_args()
 
     # Collect input files
-    input_paths = []
-    if args.input:
-        input_paths.append(Path(args.input))
+    input_paths = [Path(name) for name in args.input or []]
     if args.input_dir:
+        if not Path(args.input_dir).is_dir():
+            parser.error("--input-dir does not exist or is not a directory")
         input_paths.extend(find_jsonl_files(Path(args.input_dir)))
 
     if not input_paths:
@@ -2222,4 +2376,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ConversionError, OSError) as exc:
+        logger.error("Conversion failed: %s", exc)
+        sys.exit(1)

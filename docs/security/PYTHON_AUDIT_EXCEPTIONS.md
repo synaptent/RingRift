@@ -30,8 +30,10 @@ exception a short review window, not a permanent audit bypass.
 4. Before expiry, remove the exception after upgrading or renew it through a reviewed change with
    current evidence and a new approval window.
 
-The supported installation has no exceptions as of 2026-12-17. The previous
-exception for `PYSEC-2026-1325` expired. The default requirements now omit
+There is one exception as of 2026-12-21: `CVE-2026-137940` in `pillow`, which has no
+fixed release. It expires on 2027-02-04. See [#195](https://github.com/synaptent/RingRift/issues/195).
+
+The previous exception for `PYSEC-2026-1325` expired. The default requirements now omit
 `p2pd` and its transitive `ecdsa` dependency. The optional NAT detection and
 transport adapters handle missing imports and the mesh, tunnel, and relay
 paths remain available. Rebuild existing environments from a clean install to

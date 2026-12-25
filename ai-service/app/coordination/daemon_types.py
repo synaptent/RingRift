@@ -330,7 +330,7 @@ class DaemonType(Enum):
     # Cluster watchdog (December 2025) - self-healing cluster utilization monitor
     CLUSTER_WATCHDOG = "cluster_watchdog"
 
-    # Data cleanup (December 2025) - auto-quarantine/delete poor quality databases
+    # Data cleanup (December 2025) - report poor quality databases
     DATA_CLEANUP = "data_cleanup"
 
     # Data consolidation (December 2025) - consolidate scattered selfplay games into canonical DBs
@@ -505,7 +505,7 @@ class DaemonType(Enum):
     # Online Model Merge Daemon (January 2026)
     # =========================================================================
     # Validates and merges shadow models (from online learning) into canonical.
-    # Part of human game training pipeline - learns from human wins against AI.
+    # Human games no longer update shadow models: they stay out of training.
     # Runs mini-gauntlet before merge to ensure shadow model improves quality.
     # =========================================================================
     ONLINE_MERGE = "online_merge"

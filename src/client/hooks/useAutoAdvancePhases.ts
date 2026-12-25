@@ -12,6 +12,7 @@
  */
 
 import { useEffect, useRef } from 'react';
+import { isMoveValidInPhase } from '../../shared/engine/phaseValidation';
 import type { GameState, Move } from '../../shared/types/game';
 import type { PartialMove } from './useGameActions';
 
@@ -19,7 +20,7 @@ import type { PartialMove } from './useGameActions';
  * Move types that should be auto-submitted when they're the only valid option.
  * These represent situations where the player has no meaningful choice.
  */
-const NO_ACTION_MOVE_TYPES = [
+export const NO_ACTION_MOVE_TYPES = [
   'no_placement_action',
   'no_movement_action',
   'no_line_action',
@@ -70,14 +71,29 @@ export function useAutoAdvancePhases(
 
     const onlyMove = validMoves[0];
 
-    // Guard: Must be a no-action move type
-    if (!NO_ACTION_MOVE_TYPES.includes(onlyMove.type as (typeof NO_ACTION_MOVE_TYPES)[number])) {
+    // A stale move list must never advance a different player's turn.
+    if (
+      onlyMove.player !== gameState.currentPlayer ||
+      !NO_ACTION_MOVE_TYPES.includes(onlyMove.type as (typeof NO_ACTION_MOVE_TYPES)[number])
+    ) {
       submittedRef.current = null;
       return;
     }
 
-    // Create a unique key for this phase to prevent double-submission
-    const phaseKey = `${gameState.currentPhase}-${gameState.moveHistory.length}-${onlyMove.type}`;
+    // A stale list for the same player can describe a different phase. Keep the
+    // submitted key so a matching refresh cannot repeat an earlier pass.
+    if (!isMoveValidInPhase(onlyMove.type, gameState.currentPhase)) {
+      return;
+    }
+
+    // Equivalent refreshes can replace the move ID. Deduplicate per game and turn.
+    const phaseKey = JSON.stringify([
+      gameState.id,
+      gameState.currentPlayer,
+      gameState.currentPhase,
+      gameState.moveHistory.length,
+      onlyMove.type,
+    ]);
     if (submittedRef.current === phaseKey) {
       return; // Already submitted for this phase
     }

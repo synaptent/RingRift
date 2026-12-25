@@ -1,11 +1,21 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { toast } from 'react-hot-toast';
+import { GameIdParamSchema } from '../../shared/validation/schemas';
 import {
   reportClientError,
   isErrorReportingEnabled,
   extractErrorMessage,
 } from '../utils/errorReporting';
 import { SocketGameConnection } from '../services/GameConnection';
+import { ServerUnreachableError } from '../services/socketSession';
 import type {
   GameConnection,
   GameEventHandlers,
@@ -51,9 +61,26 @@ export interface DisconnectedPlayer {
   disconnectedAt: number;
 }
 
+export type AIFallbackStatus = 'idle' | 'sending' | 'failed';
+
+// This bounds confirmation of the host's choice, not the AI's thinking time.
+const FALLBACK_CONFIRMATION_MS = 30_000;
+interface LiveFallback {
+  offer: AIFallbackMeta;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+function cancelFallbackWait(pending: LiveFallback | null) {
+  if (pending?.timer == null) return;
+  clearTimeout(pending.timer);
+  pending.timer = null;
+}
+
 interface GameContextType {
   gameId: string | null;
   gameState: GameState | null;
+  /** Active snapshots since the last successful join. Aborted immediately on loss. */
+  boardSession: AbortSignal | null;
   /**
    * Optional list of valid moves for the current player, as provided by the
    * backend GameEngine in the latest game_state payload. Currently this is
@@ -84,7 +111,7 @@ interface GameContextType {
   submitMoveById: (moveId: string) => void;
 
   // Chat
-  sendChatMessage: (text: string) => void;
+  sendChatMessage: (text: string) => boolean;
   chatMessages: { sender: string; text: string }[];
   connectionStatus: ConnectionStatus;
   /** Timestamp of the most recent game_state heartbeat (ms since epoch). */
@@ -93,6 +120,7 @@ interface GameContextType {
   decisionAutoResolved: DecisionAutoResolvedMeta | null;
   /** Set while the latest AI move came from a weaker engine than its level promises. */
   aiFallback: AIFallbackMeta | null;
+  aiFallbackStatus: AIFallbackStatus;
   respondToAIFallback: (offerId: string, action: 'local' | 'retry') => void;
   /**
    * Optional payload for an in-progress decision-phase timeout warning, if the
@@ -119,7 +147,7 @@ interface GameContextType {
   // Opponent connection state (Wave 2.2)
   /**
    * List of players who have disconnected from the game but may still reconnect.
-   * Cleared when game ends or when player_reconnected is received.
+   * Cleared on room connection loss, game end, or the player returning to the room.
    */
   disconnectedOpponents: DisconnectedPlayer[];
   /**
@@ -130,6 +158,44 @@ interface GameContextType {
 }
 
 const GameContext = createContext<GameContextType | null>(null);
+
+// Analysis requests run independently of gameplay. Keep one response per
+// move in board order even when a slower, earlier evaluation finishes last.
+function mergeEvaluation(
+  history: PositionEvaluationPayload[],
+  incoming: PositionEvaluationPayload
+) {
+  const move = incoming.data.moveNumber;
+  const index = history.findIndex((sample) => sample.data.moveNumber >= move);
+  if (index === -1) return [...history, incoming];
+
+  const prior = history[index];
+  const duplicate = prior.data.moveNumber === move;
+  if (duplicate) {
+    const before = Date.parse(prior.timestamp);
+    const after = Date.parse(incoming.timestamp);
+    if (Number.isFinite(before) && (!Number.isFinite(after) || after < before)) return history;
+  }
+  const next = history.slice();
+  next.splice(index, duplicate ? 1 : 0, incoming);
+  return next;
+}
+
+// Validate socket rows before reserving an ID. A later history or live event may repair it.
+function isNonBlankId(id: unknown): id is string {
+  return typeof id === 'string' && id.trim().length > 0;
+}
+
+function isReadableChat(row: ChatMessagePersisted) {
+  return (
+    isNonBlankId(row.id) && typeof row.username === 'string' && typeof row.message === 'string'
+  );
+}
+
+function chatEntry(timestamp: unknown, sender: string, text: string) {
+  const time = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN;
+  return { time: Number.isFinite(time) ? time : Infinity, message: { sender, text } };
+}
 
 // Hydrate a BoardState coming over the wire, where Maps have been
 // serialized to plain objects.
@@ -199,57 +265,148 @@ function hydrateGameState(rawState: GameState | Record<string, unknown>): GameSt
 export function GameProvider({ children }: { children: React.ReactNode }) {
   const [gameId, setGameId] = useState<string | null>(null);
   const [gameState, setGameState] = useState<GameState | null>(null);
+  // Submissions belong to the rendered board. The socket is reused across
+  // rooms and can receive another snapshot before React renders it.
+  const activeBoard = useRef<GameState | null>(null);
+  // The socket connects before join_game returns. Keep the previous board
+  // visible, but retire its actions even if React batches the whole reconnect.
+  const liveSession = useRef<AbortController | null>(null);
+  const [boardSession, setBoardSession] = useState<AbortSignal | null>(null);
+  const retireSession = useCallback(() => {
+    liveSession.current?.abort();
+    liveSession.current = null;
+    setBoardSession(null);
+  }, []);
   const [validMoves, setValidMoves] = useState<Move[] | null>(null);
+  const [disconnectedOpponents, setDisconnectedOpponents] = useState<DisconnectedPlayer[]>([]);
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingChoice, setPendingChoice] = useState<PlayerChoice | null>(null);
   const [choiceDeadline, setChoiceDeadline] = useState<number | null>(null);
+  const [decisionPhaseTimeoutWarning, setDecisionPhaseTimeoutWarning] =
+    useState<DecisionPhaseTimeoutWarningPayload | null>(null);
+  // Events and clicks can arrive before the next render. A reissued prompt
+  // has its own object even when the server reuses its choice ID.
+  const liveChoice = useRef<{ choice: PlayerChoice; sending: boolean } | null>(null);
+  const updateChoice = useCallback((choice: PlayerChoice | null) => {
+    const previous = liveChoice.current?.choice;
+    if (previous && previous !== choice) {
+      // The HUD reads the warning independently of the dialog countdown.
+      // Clear only the retiring prompt's alert, including older events without an ID.
+      setDecisionPhaseTimeoutWarning((warning) => {
+        const data = warning?.data;
+        return data &&
+          data.gameId === previous.gameId &&
+          data.playerNumber === previous.playerNumber &&
+          (!data.choiceId || data.choiceId === previous.id)
+          ? null
+          : warning;
+      });
+    }
+    liveChoice.current = choice ? { choice, sending: false } : null;
+    setPendingChoice(choice);
+    setChoiceDeadline(choice?.timeoutMs ? Date.now() + choice.timeoutMs : null);
+  }, []);
   const [victoryState, setVictoryState] = useState<GameResult | null>(null);
   const receivedChat = useRef(new Set<string>());
   const legacyMirror = useRef<ChatMessagePersisted | null>(null);
-  const [chatMessages, setChatMessages] = useState<{ sender: string; text: string }[]>([]);
+  const [chatEntries, setChatEntries] = useState<ReturnType<typeof chatEntry>[]>([]);
+  // Reconnect history can overlap both older messages and live arrivals.
+  // Stable sorting keeps the received order when timestamps tie.
+  const chatMessages = useMemo(
+    () => [...chatEntries].sort((a, b) => a.time - b.time).map((entry) => entry.message),
+    [chatEntries]
+  );
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
   const [lastHeartbeatAt, setLastHeartbeatAt] = useState<number | null>(null);
   const [decisionAutoResolved, setDecisionAutoResolved] = useState<DecisionAutoResolvedMeta | null>(
     null
   );
   const [aiFallback, setAiFallback] = useState<AIFallbackMeta | null>(null);
-  const [decisionPhaseTimeoutWarning, setDecisionPhaseTimeoutWarning] =
-    useState<DecisionPhaseTimeoutWarningPayload | null>(null);
+  const [aiFallbackStatus, setAiFallbackStatus] = useState<AIFallbackStatus>('idle');
+  // Socket updates and clicks can share a render batch. Keep the pending
+  // decision across retransmissions, but retire it when the offer changes.
+  const liveFallback = useRef<LiveFallback | null>(null);
+  const updateFallback = useCallback((offer: AIFallbackMeta | null) => {
+    const prior = liveFallback.current;
+    if (prior && offer?.offerId && prior.offer.offerId === offer.offerId) {
+      prior.offer = offer;
+    } else {
+      cancelFallbackWait(prior);
+      liveFallback.current = offer?.offerId ? { offer, timer: null } : null;
+      setAiFallbackStatus('idle');
+    }
+    setAiFallback(offer);
+  }, []);
+  // Leave the board visible on reconnect, but cancel automatic passes and
+  // manual actions until the server sends the next authoritative snapshot.
+  const retireLiveBoard = useCallback(() => {
+    activeBoard.current = null;
+    retireSession();
+    setValidMoves(null);
+    // Presence is event-only. A return can be missed while offline, so
+    // discard old notices before the new connection delivers fresh ones.
+    setDisconnectedOpponents([]);
+    // Do not let an old click queue a response during reconnection.
+    // The server reissues any surviving choice after its fresh snapshot.
+    updateChoice(null);
+    setDecisionPhaseTimeoutWarning(null);
+  }, [retireSession, updateChoice]);
   const [pendingRematchRequest, setPendingRematchRequest] = useState<RematchRequestPayload | null>(
     null
   );
+  // Room events can arrive in one render batch. Correlate them synchronously
+  // and remember superseded offers until leaving this game.
+  const activeRematch = useRef<string | null>(null);
+  const retiredRematches = useRef(new Set<string>());
   const [rematchGameId, setRematchGameId] = useState<string | null>(null);
   const [rematchLastStatus, setRematchLastStatus] = useState<
     'accepted' | 'declined' | 'expired' | null
   >(null);
-  const [evaluationHistory, setEvaluationHistory] = useState<PositionEvaluationPayload['data'][]>(
-    []
-  );
-  const [disconnectedOpponents, setDisconnectedOpponents] = useState<DisconnectedPlayer[]>([]);
+  const [evaluations, setEvaluations] = useState<PositionEvaluationPayload[]>([]);
+  const evaluationHistory = useMemo(() => evaluations.map((sample) => sample.data), [evaluations]);
   const connectionRef = useRef<GameConnection | null>(null);
   const lastStatusRef = useRef<ConnectionStatus | null>(null);
   const hasEverConnectedRef = useRef(false);
-  // Ref to track current gameId without causing connectToGame to re-create on gameId changes
-  const gameIdRef = useRef<string | null>(null);
-
-  // Keep gameIdRef in sync with state (for use in callbacks without deps)
-  useEffect(() => {
-    gameIdRef.current = gameId;
-  }, [gameId]);
+  // A join starts before the server supplies the first board. Track the
+  // request separately from the displayed game, including same-room retries.
+  const requestedGame = useRef<{ gameId: string; failed: boolean } | null>(null);
 
   const getConnection = useCallback((): GameConnection => {
     if (connectionRef.current) {
       return connectionRef.current;
     }
 
+    const isCurrentGame = (id: string | undefined) => !!id && id === requestedGame.current?.gameId;
+
+    // Older result messages can omit the board ID. If the server supplies
+    // both identities, they must agree before we touch the current room.
+    const matchesRoom = (data: GameStateUpdateMessage['data'] | GameOverMessage['data']) =>
+      isCurrentGame(data?.gameId) &&
+      (data.gameState?.id === undefined || data.gameState.id === data.gameId);
+
     const handlers: GameEventHandlers = {
       onGameState: (payload: GameStateUpdateMessage) => {
         const { data } = payload || ({} as GameStateUpdateMessage);
-        if (!data?.gameId || !data.gameState) return;
+        if (!data?.gameState || !matchesRoom(data)) return;
 
         setGameId(data.gameId);
-        setGameState(hydrateGameState(data.gameState));
+        const board = hydrateGameState(data.gameState);
+        activeBoard.current = board.gameStatus === 'active' ? board : null;
+        if (!activeBoard.current) {
+          retireSession();
+        } else if (!liveSession.current) {
+          liveSession.current = new AbortController();
+          setBoardSession(liveSession.current.signal);
+        }
+        if (
+          board.gameStatus === 'completed' ||
+          board.gameStatus === 'finished' ||
+          board.gameStatus === 'abandoned'
+        ) {
+          setDisconnectedOpponents([]);
+        }
+        setGameState(board);
         setValidMoves(Array.isArray(data.validMoves) ? data.validMoves : null);
         setIsConnecting(false);
         setError(null);
@@ -258,18 +415,21 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         // Any fresh game_state snapshot is treated as authoritative and
         // clears any previously pending choices/deadlines so the HUD does
         // not display stale decision banners after a reconnect or resync.
-        setPendingChoice(null);
-        setChoiceDeadline(null);
+        updateChoice(null);
         // Each fresh game_state diff summary replaces any prior auto-resolve
         // metadata and clears outstanding timeout warnings.
         setDecisionAutoResolved(data.meta?.diffSummary?.decisionAutoResolved ?? null);
-        setAiFallback(data.meta?.aiFallback ?? null);
+        const fallback = data.meta?.aiFallback;
+        updateFallback(
+          fallback?.offerId && data.gameState.gameStatus !== 'active' ? null : (fallback ?? null)
+        );
         setDecisionPhaseTimeoutWarning(null);
       },
       onGameOver: (payload: GameOverMessage) => {
         const { data } = payload || ({} as GameOverMessage);
-        if (!data?.gameId) return;
+        if (!matchesRoom(data)) return;
 
+        retireLiveBoard();
         setGameId(data.gameId);
         if (data.gameState) {
           setGameState(hydrateGameState(data.gameState));
@@ -277,34 +437,23 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         if (data.gameResult) {
           setVictoryState(data.gameResult as GameResult);
         }
-        setValidMoves(null);
         setIsConnecting(false);
         setError(null);
-        setPendingChoice(null);
-        setChoiceDeadline(null);
+        updateFallback(null);
         setDecisionAutoResolved(null);
-        setDecisionPhaseTimeoutWarning(null);
       },
       onChoiceRequired: (choice: PlayerChoice) => {
-        setPendingChoice(choice);
-        const deadline = choice.timeoutMs ? Date.now() + choice.timeoutMs : null;
-        setChoiceDeadline(deadline);
+        if (!isCurrentGame(choice?.gameId)) return;
+        updateChoice(choice);
       },
       onChoiceCanceled: (choiceId: string) => {
-        // Only clear deadline if we're actually clearing the matching pending choice
-        setPendingChoice((current) => {
-          if (current && current.id === choiceId) {
-            // Choice matches - clear it and also clear the deadline
-            setChoiceDeadline(null);
-            return null;
-          }
-          return current;
-        });
+        if (liveChoice.current?.choice.id === choiceId) updateChoice(null);
       },
       onChatMessage: (payload: ChatMessageServerPayload) => {
+        if (typeof payload?.sender !== 'string' || typeof payload.text !== 'string') return;
         const mirror = legacyMirror.current;
         legacyMirror.current = null;
-        if (payload.id) {
+        if (isNonBlankId(payload.id)) {
           if (receivedChat.current.has(payload.id)) return;
           receivedChat.current.add(payload.id);
         } else if (
@@ -316,7 +465,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
           // Pre-ID servers mirror a persisted line immediately with the exact same timestamp.
           return;
         }
-        setChatMessages((prev) => [...prev, { sender: payload.sender, text: payload.text }]);
+        const entry = chatEntry(payload.timestamp, payload.sender, payload.text);
+        setChatEntries((prev) => [...prev, entry]);
       },
       onError: (payload: WebSocketErrorPayload | unknown) => {
         let message: string;
@@ -329,6 +479,12 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
           (payload as WebSocketErrorPayload).code
         ) {
           const err = payload as WebSocketErrorPayload;
+          if (err.event === 'ai_fallback_response') {
+            // No outstanding reply means this error belongs to a retired offer.
+            if (liveFallback.current?.timer == null) return;
+            cancelFallbackWait(liveFallback.current);
+            setAiFallbackStatus('failed');
+          }
           console.warn('Game socket error', err.code, err.event, err.message);
           message = err.message || 'Game error';
         } else {
@@ -337,41 +493,50 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
             (typeof asRecord?.message === 'string' ? asRecord.message : null) || 'Game error';
         }
 
+        // The game page already shows a lost connection, and the status update
+        // that follows says whether it is still being retried.
+        const unreachable = payload instanceof ServerUnreachableError;
         setError(message);
-        toast.error(message);
-        setIsConnecting(false);
+        if (!unreachable) {
+          toast.error(message);
+          setIsConnecting(false);
+        }
 
         if (isErrorReportingEnabled()) {
-          void reportClientError(payload, {
+          void reportClientError(unreachable ? payload.original : payload, {
             type: 'game_socket_error',
             code: typeof asRecord?.code === 'string' ? asRecord.code : undefined,
             event: typeof asRecord?.event === 'string' ? asRecord.event : undefined,
-            gameId: gameIdRef.current,
+            gameId: requestedGame.current?.gameId ?? null,
             message,
           });
         }
       },
       onDisconnect: (reason: string) => {
         console.warn('Socket disconnected:', reason);
+        retireLiveBoard();
+        if (liveFallback.current) updateFallback(null);
         setLastHeartbeatAt(null);
         if (reason !== 'io client disconnect' && isErrorReportingEnabled()) {
           void reportClientError(new Error(`Socket disconnected: ${reason}`), {
             type: 'socket_disconnect',
-            gameId: gameIdRef.current,
+            gameId: requestedGame.current?.gameId ?? null,
             reason,
           });
         }
       },
+      // A board has to arrive first: until then the page is still joining.
+      onHeartbeat: () => setLastHeartbeatAt((prior) => (prior === null ? prior : Date.now())),
       onConnectionStatusChange: (status: ConnectionStatus) => {
         const previous = lastStatusRef.current;
         lastStatusRef.current = status;
+        if (status !== 'connected') retireLiveBoard();
 
         setConnectionStatus(status);
         setIsConnecting(status === 'connecting' || status === 'reconnecting');
 
-        if (status === 'reconnecting') {
-          toast('Reconnecting...', { icon: '🔄', id: 'reconnecting' });
-        } else if (status === 'connected') {
+        // The game page's own banner says when the connection is lost.
+        if (status === 'connected') {
           // Clear any connection-related error when we successfully reconnect.
           // While onGameState will also clear the error, this provides more
           // immediate feedback and handles edge cases where game_state may
@@ -386,57 +551,118 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         }
       },
       onDecisionPhaseTimeoutWarning: (payload) => {
+        if (!isCurrentGame(payload?.data?.gameId)) return;
         // Surface the latest timeout warning; BackendGameHost and other
         // consumers can use this for HUD banners and diagnostics logs.
         setDecisionPhaseTimeoutWarning(payload);
       },
-      onDecisionPhaseTimedOut: () => {
+      onDecisionPhaseTimedOut: (payload) => {
+        if (!isCurrentGame(payload?.data?.gameId)) return;
         // Once a decision has timed out and been auto-resolved, clear any
         // outstanding warning; the resulting game_state update carries the
         // decisionAutoResolved metadata instead.
         setDecisionPhaseTimeoutWarning(null);
       },
       onChatMessagePersisted: (payload: ChatMessagePersisted) => {
+        if (!isCurrentGame(payload?.gameId)) return;
+        if (!isReadableChat(payload)) {
+          legacyMirror.current = null;
+          return;
+        }
         legacyMirror.current = payload;
         if (receivedChat.current.has(payload.id)) return;
         receivedChat.current.add(payload.id);
-        setChatMessages((prev) => [...prev, { sender: payload.username, text: payload.message }]);
+        const entry = chatEntry(payload.createdAt, payload.username, payload.message);
+        setChatEntries((prev) => [...prev, entry]);
       },
       onChatHistory: (payload: ChatHistoryPayload) => {
+        if (!isCurrentGame(payload?.gameId) || !Array.isArray(payload.messages)) return;
         const fresh = payload.messages
           .filter((m) => {
-            if (receivedChat.current.has(m.id)) return false;
+            if (
+              m?.gameId !== payload.gameId ||
+              !isReadableChat(m) ||
+              receivedChat.current.has(m.id)
+            )
+              return false;
             receivedChat.current.add(m.id);
             return true;
           })
-          .map((m) => ({ sender: m.username, text: m.message }));
-        if (fresh.length) setChatMessages((prev) => [...fresh, ...prev]);
+          .map((m) => chatEntry(m.createdAt, m.username, m.message));
+        if (fresh.length) setChatEntries((prev) => [...prev, ...fresh]);
       },
       onRematchRequested: (payload: RematchRequestPayload) => {
-        setPendingRematchRequest(payload);
+        if (
+          !isCurrentGame(payload?.gameId) ||
+          !isNonBlankId(payload.id) ||
+          !isNonBlankId(payload.requesterId) ||
+          typeof payload.expiresAt !== 'string' ||
+          !Number.isFinite(Date.parse(payload.expiresAt)) ||
+          retiredRematches.current.has(payload.id)
+        )
+          return;
+        const prior = activeRematch.current;
+        if (prior && prior !== payload.id) retiredRematches.current.add(prior);
+        activeRematch.current = payload.id;
+        setPendingRematchRequest(
+          typeof payload.requesterUsername === 'string'
+            ? payload
+            : { ...payload, requesterUsername: '' }
+        );
         setRematchGameId(null); // Clear any previous rematch game ID
         setRematchLastStatus(null);
       },
       onRematchResponse: (payload: RematchResponsePayload) => {
-        if (payload.status === 'accepted' && payload.newGameId) {
-          setRematchGameId(payload.newGameId);
-          setRematchLastStatus('accepted');
-          toast.success('Rematch accepted! Redirecting to new game...');
-        } else if (payload.status === 'declined') {
-          setRematchLastStatus('declined');
-          toast('Rematch declined', { icon: '❌' });
-        } else if (payload.status === 'expired') {
-          setRematchLastStatus('expired');
-          toast('Rematch request expired', { icon: '⏰' });
+        if (!isCurrentGame(payload?.gameId)) return;
+        const { requestId, status } = payload;
+        if (!isNonBlankId(requestId) || retiredRematches.current.has(requestId)) return;
+
+        let nextGame: string | undefined;
+        if (status === 'accepted') {
+          // The host navigates immediately. Leave this offer open for a corrected event.
+          const destination = GameIdParamSchema.safeParse({ gameId: payload.newGameId });
+          if (!destination.success || destination.data.gameId === payload.gameId) return;
+          nextGame = destination.data.gameId;
+        } else if (status !== 'declined' && status !== 'expired') {
+          return;
         }
+
+        // An answer can beat the offer lookup on rejoin. Retire that ID even if
+        // a different offer is on screen, without changing the visible decision.
+        retiredRematches.current.add(requestId);
+        if (activeRematch.current !== null && activeRematch.current !== requestId) return;
+        if (nextGame !== undefined) {
+          setRematchGameId(nextGame);
+          setRematchLastStatus('accepted');
+          toast.success('Rematch accepted!');
+        } else if (status === 'declined') {
+          setRematchLastStatus('declined');
+          toast('The rematch was declined');
+        } else {
+          setRematchLastStatus('expired');
+          toast('The rematch request ran out of time');
+        }
+        activeRematch.current = null;
         setPendingRematchRequest(null);
+      },
+      onPlayerJoined: (payload) => {
+        // After grace expires the server announces an ordinary join. Clear
+        // a matching absence silently, including when other seats are away.
+        if (!isCurrentGame(payload?.data?.gameId)) return;
+        const id = payload.data.player?.id;
+        if (!isNonBlankId(id)) return;
+        setDisconnectedOpponents((prev) =>
+          prev.some((p) => p.id === id) ? prev.filter((p) => p.id !== id) : prev
+        );
       },
       onPositionEvaluation: (payload: PositionEvaluationPayload) => {
         const { data } = payload || ({} as PositionEvaluationPayload);
-        if (!data?.gameId) return;
-        setEvaluationHistory((prev) => [...prev, data]);
+        if (!data?.gameId || data.gameId !== requestedGame.current?.gameId) return;
+        if (!Number.isSafeInteger(data.moveNumber) || data.moveNumber < 0) return;
+        setEvaluations((prev) => mergeEvaluation(prev, payload));
       },
       onPlayerDisconnected: (payload: PlayerDisconnectedPayload) => {
+        if (!isCurrentGame(payload?.data?.gameId)) return;
         // Add the disconnected player to our tracking list
         const { player, reconnectionWindowMs } = payload.data;
         setDisconnectedOpponents((prev) => {
@@ -453,13 +679,16 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         });
         // Show a toast notification for UX with reconnection window info
         const windowSecs = reconnectionWindowMs ? Math.round(reconnectionWindowMs / 1000) : 30;
-        toast(`${player.username ?? 'A player'} disconnected (${windowSecs}s to reconnect)`, {
-          icon: '⚠️',
-          id: `disconnect-${player.id}`,
-          duration: 5000,
-        });
+        toast(
+          `${player.username ?? 'A player'} lost their connection. They have ${windowSecs} seconds to return.`,
+          {
+            id: `disconnect-${player.id}`,
+            duration: 5000,
+          }
+        );
       },
       onPlayerReconnected: (payload: PlayerReconnectedPayload) => {
+        if (!isCurrentGame(payload?.data?.gameId)) return;
         // Remove the reconnected player from our tracking list
         const { player } = payload.data;
         setDisconnectedOpponents((prev) => prev.filter((p) => p.id !== player.id));
@@ -473,46 +702,47 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     const connection = new SocketGameConnection(handlers);
     connectionRef.current = connection;
     return connection;
-  }, []);
+  }, [updateChoice, updateFallback, retireLiveBoard, retireSession]);
 
   const disconnect = useCallback(() => {
+    retireLiveBoard();
+    requestedGame.current = null;
     if (connectionRef.current) {
       connectionRef.current.disconnect();
     }
     setGameId(null);
     setGameState(null);
-    setValidMoves(null);
     setIsConnecting(false);
     setError(null);
-    setPendingChoice(null);
-    setChoiceDeadline(null);
     setVictoryState(null);
     receivedChat.current.clear();
     legacyMirror.current = null;
-    setChatMessages([]);
+    setChatEntries([]);
     setConnectionStatus('disconnected');
     setLastHeartbeatAt(null);
     setDecisionAutoResolved(null);
-    setAiFallback(null);
-    setDecisionPhaseTimeoutWarning(null);
+    updateFallback(null);
+    activeRematch.current = null;
+    retiredRematches.current.clear();
     setPendingRematchRequest(null);
     setRematchGameId(null);
     setRematchLastStatus(null);
-    setEvaluationHistory([]);
-    setDisconnectedOpponents([]);
-  }, []);
+    setEvaluations([]);
+  }, [updateFallback, retireLiveBoard]);
 
   const connectToGame = useCallback(
     async (targetGameId: string) => {
       const connection = getConnection();
 
-      // Use ref instead of state to avoid re-creating this callback when gameId changes
-      if (gameIdRef.current === targetGameId && connection.status !== 'disconnected') {
-        return;
-      }
+      const previous = requestedGame.current;
+      const sameGame = previous?.gameId === targetGameId;
+      if (sameGame && !previous.failed && connection.status !== 'disconnected') return;
 
       // A retry for this game preserves chat, the board and evaluation history.
-      if (gameIdRef.current !== targetGameId) disconnect();
+      if (!sameGame) disconnect();
+      else retireLiveBoard();
+      const request = { gameId: targetGameId, failed: false };
+      requestedGame.current = request;
 
       setIsConnecting(true);
       setError(null);
@@ -521,6 +751,9 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       try {
         await connection.connect(targetGameId);
       } catch (error: unknown) {
+        if (requestedGame.current !== request) return;
+        // Setup can throw before the transport resets its own status.
+        request.failed = true;
         // Any connection errors should also surface via onError, but we
         // defensively set local state here as well.
 
@@ -530,11 +763,17 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         setConnectionStatus('disconnected');
       }
     },
-    [disconnect, getConnection]
+    [disconnect, getConnection, retireLiveBoard]
   );
   // Clean up on unmount
   useEffect(() => {
     return () => {
+      cancelFallbackWait(liveFallback.current);
+      liveFallback.current = null;
+      activeBoard.current = null;
+      liveSession.current?.abort();
+      liveSession.current = null;
+      requestedGame.current = null;
       if (connectionRef.current) {
         connectionRef.current.disconnect();
       }
@@ -544,14 +783,11 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   // Show toast when a decision is auto-resolved due to timeout
   useEffect(() => {
     if (decisionAutoResolved) {
-      const reason =
-        decisionAutoResolved.reason === 'timeout'
-          ? 'timed out'
-          : decisionAutoResolved.reason === 'disconnected'
-            ? 'disconnected'
-            : 'auto-resolved';
-      toast(`Decision ${reason} - move applied automatically`, {
-        icon: '⏱️',
+      const why = {
+        timeout: 'Time ran out, so the game',
+        disconnected: 'The connection was lost, so the game',
+      }[decisionAutoResolved.reason as string];
+      toast(`${why ?? 'The game'} made the choice.`, {
         id: 'decision-auto-resolved',
         duration: 4000,
       });
@@ -566,11 +802,26 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      connection.respondToChoice(choice, selectedOption);
-      setPendingChoice(null);
-      setChoiceDeadline(null);
+      const current = liveChoice.current;
+      if (
+        !current ||
+        current.choice !== choice ||
+        current.sending ||
+        choice.gameId !== gameId ||
+        requestedGame.current?.gameId !== gameId
+      )
+        return;
+
+      current.sending = true;
+      try {
+        connection.respondToChoice(choice, selectedOption);
+      } finally {
+        current.sending = false;
+      }
+      // A synchronous replacement belongs to the next decision.
+      if (liveChoice.current === current) updateChoice(null);
     },
-    [gameId]
+    [gameId, updateChoice]
   );
 
   const submitMove = useCallback(
@@ -580,6 +831,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         console.warn('submitMove called without active connection/game');
         return;
       }
+
+      if (!gameState || activeBoard.current !== gameState) return;
 
       // Spread all fields from partialMove (includes placementCount, placedOnStack,
       // captureTarget, recoveryOption, etc.) and override auto-generated fields
@@ -609,20 +862,25 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      if (!gameState || activeBoard.current !== gameState) return;
       connection.submitMoveById(moveId);
     },
-    [gameId]
+    [gameId, gameState]
   );
 
   const sendChatMessage = useCallback(
     (text: string) => {
       const connection = connectionRef.current;
-      if (!connection || !gameId) {
+      if (!connection || !gameId || requestedGame.current?.gameId !== gameId) {
         console.warn('sendChatMessage called without active connection/game');
-        return;
+        return false;
       }
 
-      connection.sendChatMessage(text);
+      const sent = connection.sendChatMessage(text);
+      if (sent === false) {
+        toast.error('Message not sent. Reconnect and try again.', { id: 'chat-offline' });
+      }
+      return sent;
     },
     [gameId]
   );
@@ -634,30 +892,48 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    connection.requestRematch();
+    if (requestedGame.current?.gameId === gameId) connection.requestRematch();
   }, [gameId]);
 
-  const acceptRematch = useCallback((requestId: string) => {
-    const connection = connectionRef.current;
-    if (!connection) {
-      console.warn('acceptRematch called without active connection');
-      return;
-    }
+  // Receiving a terminal event can be valid without an offer. Answering
+  // requires the displayed offer to still be active in this room.
+  const canAnswerRematch = useCallback(
+    (id: string) =>
+      pendingRematchRequest !== null &&
+      pendingRematchRequest.gameId === requestedGame.current?.gameId &&
+      pendingRematchRequest.id === id &&
+      activeRematch.current === id,
+    [pendingRematchRequest]
+  );
 
-    connection.respondToRematch(requestId, true);
-  }, []);
+  const acceptRematch = useCallback(
+    (requestId: string) => {
+      const connection = connectionRef.current;
+      if (!connection) {
+        console.warn('acceptRematch called without active connection');
+        return;
+      }
 
-  const declineRematch = useCallback((requestId: string) => {
-    const connection = connectionRef.current;
-    if (!connection) {
-      console.warn('declineRematch called without active connection');
-      return;
-    }
+      if (canAnswerRematch(requestId)) connection.respondToRematch(requestId, true);
+    },
+    [canAnswerRematch]
+  );
 
-    connection.respondToRematch(requestId, false);
-  }, []);
+  const declineRematch = useCallback(
+    (requestId: string) => {
+      const connection = connectionRef.current;
+      if (!connection) {
+        console.warn('declineRematch called without active connection');
+        return;
+      }
+
+      if (canAnswerRematch(requestId)) connection.respondToRematch(requestId, false);
+    },
+    [canAnswerRematch]
+  );
 
   const value: GameContextType = {
+    boardSession,
     gameId,
     gameState,
     isConnecting,
@@ -677,7 +953,39 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     lastHeartbeatAt,
     decisionAutoResolved,
     aiFallback,
-    respondToAIFallback: (id, action) => connectionRef.current?.respondToAIFallback(id, action),
+    aiFallbackStatus,
+    respondToAIFallback: (id, action) => {
+      const pending = liveFallback.current;
+      const connection = connectionRef.current;
+      if (
+        !pending ||
+        pending.timer !== null ||
+        pending.offer !== aiFallback ||
+        pending.offer.offerId !== id ||
+        (pending.offer.retryOnly && action !== 'retry') ||
+        !gameId ||
+        requestedGame.current?.gameId !== gameId ||
+        connection?.status !== 'connected'
+      )
+        return;
+      // A lost response must not lock both choices. Never resend on timeout.
+      const timer = setTimeout(() => {
+        if (liveFallback.current !== pending || pending.timer !== timer) return;
+        pending.timer = null;
+        setAiFallbackStatus('failed');
+      }, FALLBACK_CONFIRMATION_MS);
+      pending.timer = timer;
+      setAiFallbackStatus('sending');
+      try {
+        connection.respondToAIFallback(id, action);
+      } catch (error) {
+        if (liveFallback.current === pending && pending.timer === timer) {
+          cancelFallbackWait(pending);
+          setAiFallbackStatus('failed');
+        }
+        throw error;
+      }
+    },
     decisionPhaseTimeoutWarning,
     pendingRematchRequest,
     requestRematch,

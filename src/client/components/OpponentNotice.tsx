@@ -1,49 +1,65 @@
 import React from 'react';
+import type { AIFallbackStatus } from '../contexts/GameContext';
 import type { AIFallbackMeta } from '../../shared/types/websocket';
 import { describeAiFallback } from '../../shared/utils/aiFallbackText';
+import { Button } from './ui/Button';
 import { StatusBanner } from './ui/StatusBanner';
 
 interface Props {
   fallback: AIFallbackMeta;
+  /** Who the notice is about, as the page names them. */
+  name: string;
+  status?: AIFallbackStatus;
   userId: string | undefined;
   respond: (offerId: string, action: 'retry' | 'local') => void;
 }
 
-export function OpponentNotice({ fallback, userId, respond }: Props) {
+export function OpponentNotice({ fallback, name, userId, respond, status }: Props) {
   const { offerId, hostId, aiTier, reason } = fallback;
   if (!offerId) {
     return (
-      <StatusBanner variant="warning" title="Weaker AI opponent" className="mb-4">
+      <StatusBanner variant="warning" title={`${name} is weaker than usual`}>
         {describeAiFallback(aiTier, reason)}
       </StatusBanner>
     );
   }
   return (
-    <StatusBanner variant="warning" title="AI turn paused" className="mb-4">
-      <p>Level {aiTier} is unavailable. No substitute move has been played.</p>
+    <StatusBanner variant="warning" title={`${name} can't move yet`}>
+      <p>
+        The level {aiTier} computer is not answering.
+        {(!status || status === 'idle') && ' Nothing has been played in its place.'}
+      </p>
       {hostId && userId === hostId ? (
         <div className="mt-3 flex flex-wrap gap-3">
-          <button
-            type="button"
-            className="rounded bg-amber-100 px-3 py-2 font-medium text-slate-900"
+          {status === 'sending' && <p className="w-full">Sending your choice…</p>}
+          {status === 'failed' && (
+            <p className="w-full">
+              Your choice may not have gone through. Try again, or reload the page to check the
+              game.
+            </p>
+          )}
+          <Button
+            size="sm"
+            disabled={status === 'sending'}
             onClick={() => respond(offerId, 'retry')}
           >
-            Retry level {aiTier}
-          </button>
+            Try level {aiTier} again
+          </Button>
           {fallback.retryOnly ? (
-            <p>Calibration requires the selected level.</p>
+            <p>This game only counts at the level you chose.</p>
           ) : (
-            <button
-              type="button"
-              className="rounded border border-current px-3 py-2"
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={status === 'sending'}
               onClick={() => respond(offerId, 'local')}
             >
-              Switch to weaker local AI for this game
-            </button>
+              Play a weaker opponent
+            </Button>
           )}
         </div>
       ) : (
-        <p>Waiting for the host to choose an opponent.</p>
+        <p>Waiting for the player who set up the game to choose what to do.</p>
       )}
     </StatusBanner>
   );

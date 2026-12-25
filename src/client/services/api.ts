@@ -10,8 +10,10 @@ import {
   RulesOptions,
   Move,
 } from '../../shared/types/game';
+import { isUnconfirmed } from '../utils/errorReporting';
 import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
+import { tokenAccount } from '../utils/tokenAccount';
 
 /**
  * Response format for game history endpoint
@@ -107,6 +109,8 @@ export interface GameSummary {
   playerCount: number;
   maxPlayers: number;
   winnerId?: string | null;
+  /** Explicit false distinguishes a missing result from a winnerless draw. */
+  outcomeAvailable?: boolean;
   /** A winning AI has a seat but no human account. */
   winnerSeat?: number;
   winnerName?: string | null;
@@ -190,33 +194,281 @@ const api = axios.create({
   withCredentials: true,
 });
 
+function safeGetToken(): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSetToken(token: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('token', token);
+    }
+  } catch {
+    // Storage unavailable (private browsing / sandboxed iframe / SSR)
+  }
+}
+
+function safeRemoveToken(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('token');
+    }
+  } catch {
+    // Storage unavailable
+  }
+}
+
+// A request may outlive logout or another sign-in. Store only a generation
+// on the Axios config, so even a queued retry can check its original owner.
+let session = { id: 0, token: null as string | null };
+
+function readSession() {
+  const token = safeGetToken();
+  if (session.token !== token) {
+    const account = token && tokenAccount(token);
+    // Another tab renews the sign-in for all of them. That is the same session.
+    if (account && session.token && account === tokenAccount(session.token)) session.token = token;
+    else session = { id: session.id + 1, token };
+  }
+  return session;
+}
+
+function checkOwner(owner: number | undefined) {
+  const active = readSession();
+  if (owner !== undefined && owner !== active.id) {
+    // A stale 401 must not tell callers to sign the new user out.
+    throw new axios.CanceledError('Session changed');
+  }
+  return active;
+}
+
+// All tabs share one refresh cookie, and the server takes a second use of it for
+// theft: it then signs the account out everywhere. So one tab at a time renews
+// or ends the session. A closed tab gives up its turn, but a frozen one may not,
+// so no tab waits longer than `patience`. If a browser lacks or blocks the Web
+// Locks API, each tab is on its own.
+const RENEWAL_PATIENCE_MS = 15_000; // One slow renewal and one slow sign-out.
+const SIGN_OUT_PATIENCE_MS = 4_000;
+async function inTurn<T>(patience: number, work: (haveTurn: boolean) => Promise<T>): Promise<T> {
+  if (typeof navigator === 'undefined' || !navigator.locks) return work(false);
+  const wait = new AbortController();
+  const timer = setTimeout(() => wait.abort(), patience);
+  let started = false;
+  let result!: T;
+  try {
+    await navigator.locks.request('ringrift-session', { signal: wait.signal }, async () => {
+      started = true;
+      clearTimeout(timer);
+      result = await work(true);
+    });
+    return result;
+  } catch (error) {
+    if (started) throw error;
+    return work(false);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The server cannot renew the sign-in just now. The sign-in itself is still good. */
+export class RenewalUnavailableError extends Error {
+  constructor(readonly original?: unknown) {
+    super('The server is having a problem. You are still signed in. Please try again in a moment.');
+    this.name = 'RenewalUnavailableError';
+  }
+}
+
+// Only a clear answer from RingRift's own server shows that the session was not
+// renewed. After a lost reply, a timeout or a proxy's error page it may have
+// been. Sending the same cookie again would then look like theft.
+function isTemporaryRefusal(error: unknown): boolean {
+  if (!axios.isAxiosError<{ error?: { code?: unknown } } | null>(error) || !error.response)
+    return false;
+  const { status, data } = error.response;
+  return (status === 429 || status >= 500) && typeof data?.error?.code === 'string';
+}
+
+// After a temporary refusal, no tab tries again before a pause is over. Each
+// further refusal doubles it. The tabs share it through the storage.
+const FIRST_PAUSE_MS = 1_000;
+const LONGEST_PAUSE_MS = 8_000;
+const RENEWAL_LIMIT_MS = 20_000;
+const PAUSE_KEY = 'renewalPause';
+
+// Used only while the storage is full.
+let ownPause = { until: 0, length: 0 };
+
+function readPause(): { until: number; length: number } {
+  let shared = ownPause;
+  try {
+    shared = JSON.parse(localStorage.getItem(PAUSE_KEY) ?? 'null') ?? ownPause;
+  } catch {
+    // Storage unavailable
+  }
+  const pause = shared.until > ownPause.until ? shared : ownPause;
+  // An end far in the future means that the clock was set back.
+  return pause.until - Date.now() <= LONGEST_PAUSE_MS ? pause : { until: 0, length: 0 };
+}
+
+function startPause() {
+  const last = readPause();
+  const recent = Date.now() - last.until < LONGEST_PAUSE_MS;
+  const length = recent ? Math.min(last.length * 2, LONGEST_PAUSE_MS) : FIRST_PAUSE_MS;
+  const pause = { until: Date.now() + length, length };
+  ownPause = { until: 0, length: 0 };
+  try {
+    localStorage.setItem(PAUSE_KEY, JSON.stringify(pause));
+  } catch {
+    ownPause = pause;
+  }
+}
+
 // The refresh cookie rotates. Share a single request across the HTTP client
 // and all open sockets. A late response must never restore a signed-out user.
+let refreshOwner: number | undefined;
 let pendingRefresh: Promise<string | null> | undefined;
+let refreshRequest: Promise<unknown> | undefined;
+// The last session that a failed renewal ended.
+let endedSession: number | undefined;
+/**
+ * The new token, or null if the sign-in is over. Rejects with a
+ * RenewalUnavailableError if the server could not say.
+ */
 export function refreshAccessToken(): Promise<string | null> {
   if (!pendingRefresh) {
-    const previous = localStorage.getItem('token');
-    pendingRefresh = axios
-      .post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true, timeout: 10000 })
-      .then((response) => {
-        const next = response.data?.data?.accessToken;
-        if (typeof next !== 'string' || !next || localStorage.getItem('token') !== previous)
-          return null;
-        localStorage.setItem('token', next);
-        return next;
+    const owner = readSession();
+    const old = owner.token;
+    // The cookie can outlive a sign-out. It must not sign that account back in.
+    if (!old) return Promise.resolve(null);
+    refreshOwner = owner.id;
+    pendingRefresh = renew(owner, old)
+      .catch((error: unknown) => {
+        if (error instanceof RenewalUnavailableError) throw error;
+        return null;
       })
-      .catch(() => null)
       .finally(() => {
         pendingRefresh = undefined;
+        refreshOwner = undefined;
       });
   }
   return pendingRefresh;
 }
 
+async function renew(owner: typeof session, old: string): Promise<string | null> {
+  const giveUpAt = Date.now() + RENEWAL_LIMIT_MS;
+  let refusal: unknown;
+  // Another tab may end or renew the session while this one waits.
+  const settled = () => {
+    if (readSession() !== owner) return null;
+    return owner.token === old ? undefined : owner.token;
+  };
+  for (;;) {
+    const next = await inTurn(RENEWAL_PATIENCE_MS, async (haveTurn) => {
+      let result = settled();
+      if (result !== undefined) return result;
+      if (readPause().until <= Date.now()) {
+        try {
+          result = await sendRenewal(owner, old);
+          if (result) return result;
+        } catch (error) {
+          if (isTemporaryRefusal(error)) refusal = error;
+          else result = null;
+        }
+        if (result === null) {
+          result = settled();
+          if (result !== undefined) return result;
+          // The server may have used up the cookie, even if no answer came. End the
+          // sign-in before another tab gets its turn, so that nothing sends it again.
+          endedSession = owner.id;
+          safeRemoveToken();
+          announceSignOut();
+          return null;
+        }
+        startPause();
+      }
+      // Tabs without turns would all wake after the pause and send the same
+      // cookie together. Leave the next try to the next request.
+      if (!haveTurn) throw new RenewalUnavailableError(refusal);
+      return undefined;
+    });
+    if (next !== undefined) return next;
+
+    const resumeAt = Math.max(Date.now(), readPause().until) + Math.random() * 500;
+    if (resumeAt > giveUpAt) throw new RenewalUnavailableError(refusal);
+    while (Date.now() < resumeAt) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(500, resumeAt - Date.now())));
+      const result = settled();
+      if (result !== undefined) return result;
+    }
+  }
+}
+
+async function sendRenewal(owner: typeof session, old: string): Promise<string | null> {
+  const request = axios.post(
+    `${API_BASE_URL}/auth/refresh`,
+    {},
+    { withCredentials: true, timeout: 10000 }
+  );
+  refreshRequest = request.catch(() => undefined);
+  const response = await request.finally(() => (refreshRequest = undefined));
+  const next = response.data?.data?.accessToken;
+  if (typeof next !== 'string' || !next || readSession() !== owner) return null;
+  // A sign-in that lost a race can leave its cookie behind. Never go on
+  // as another account than the one this session belongs to.
+  const account = tokenAccount(old);
+  const renewed = tokenAccount(next);
+  if (account && renewed && account !== renewed) return null;
+  safeSetToken(next);
+  if (safeGetToken() !== next) return null;
+  // Only a renewal of the same sign-in preserves the request's owner.
+  owner.token = next;
+  return next;
+}
+
+/** Tells the page that its sign-in is over. */
+function announceSignOut(url?: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(AUTH_UNAUTHORIZED_EVENT, { detail: { url } }));
+  } catch {
+    window.location.href = '/login';
+  }
+}
+
+// The sign-out reply clears the refresh cookie by name. A new sign-in waits for
+// it, or a late reply would clear the new account's cookie.
+let pendingSignOut: Promise<void> = Promise.resolve();
+function endServerSession(previous: Promise<void>) {
+  // Queue at once, ahead of a sign-in that another tab starts after this.
+  return inTurn(SIGN_OUT_PATIENCE_MS, async () => {
+    await previous;
+    // A refresh already sent still sets a new cookie. End that one too. One that
+    // still waits for its turn finds the session gone and sends nothing.
+    await refreshRequest;
+    // The cookie alone names the session: the access token may have expired.
+    // This bypasses `api`, whose requests belong to the stored session.
+    await axios.post(`${API_BASE_URL}/auth/logout`, {}, { withCredentials: true, timeout: 5000 });
+  }).catch(() => {
+    // The page is signed out already, and refreshes need a stored token.
+  });
+}
+
+async function signOutsFinished() {
+  await pendingSignOut;
+  await inTurn(SIGN_OUT_PATIENCE_MS, async () => {});
+}
+
 // Add auth token to requests
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('token');
+  const request = config as typeof config & { _sessionId?: number };
+  const { id, token } = checkOwner(request._sessionId);
+  request._sessionId = id;
   if (token) {
+    config.headers = config.headers ?? ({} as typeof config.headers);
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
@@ -226,27 +478,39 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
-    const originalRequest = error.config;
+    const originalRequest = error?.config;
     const url: string = originalRequest?.url || '';
 
     // Don't try to refresh for auth endpoints (login, register, refresh itself)
     const isAuthEndpoint = url.startsWith('/auth');
 
-    if (error.response?.status === 401 && !isAuthEndpoint && !originalRequest._retry) {
-      originalRequest._retry = true;
-      const previous = localStorage.getItem('token');
-      const next = await refreshAccessToken();
-      if (next && localStorage.getItem('token') === next) {
-        originalRequest.headers.Authorization = `Bearer ${next}`;
-        return api(originalRequest);
+    if (error?.response?.status === 401 && originalRequest) {
+      const owner = checkOwner(originalRequest._sessionId);
+      const rotated =
+        originalRequest._sessionId !== undefined &&
+        owner.token &&
+        originalRequest.headers?.Authorization !== `Bearer ${owner.token}`;
+      if (rotated && (originalRequest._retry || isAuthEndpoint)) {
+        throw new axios.CanceledError('Credentials already refreshed');
       }
-      // Do not clear the credentials of a user who has since signed in.
-      if (localStorage.getItem('token') !== previous) return Promise.reject(error);
+      if (!isAuthEndpoint && !originalRequest._retry) {
+        originalRequest._retry = true;
+        // A simultaneous request may already have refreshed this session.
+        // Never join another session's refresh or consume its failure.
+        if (refreshOwner !== undefined && refreshOwner !== owner.id) {
+          throw new axios.CanceledError('Refresh belongs to another session');
+        }
+        const next = rotated ? owner.token : await refreshAccessToken();
+        // The page knows by now. The caller still gets the refusal itself.
+        if (endedSession === owner.id && !readSession().token) throw error;
+        const current = checkOwner(owner.id);
+        if (next && current.token === next) return api(originalRequest);
+      }
     }
 
     // If we get here with a 401, refresh failed or wasn't attempted
-    if (error.response?.status === 401) {
-      localStorage.removeItem('token');
+    if (error?.response?.status === 401) {
+      safeRemoveToken();
 
       // For most 401s (profile, protected game APIs, etc.) we redirect back
       // to /login so that expired/invalid tokens bounce the user cleanly
@@ -263,20 +527,9 @@ api.interceptors.response.use(
       //   flow when no user is logged in): callers fall back to a pure
       //   local sandbox rather than being forced to /login.
       const isGameEndpoint = url.startsWith('/games');
-      const isAuthEndpoint = url.startsWith('/auth');
       const isRulesUxTelemetryEndpoint = url.startsWith('/telemetry/rules-ux');
 
-      if (!isGameEndpoint && !isAuthEndpoint && !isRulesUxTelemetryEndpoint) {
-        try {
-          window.dispatchEvent(
-            new CustomEvent(AUTH_UNAUTHORIZED_EVENT, {
-              detail: { url },
-            })
-          );
-        } catch {
-          window.location.href = '/login';
-        }
-      }
+      if (!isGameEndpoint && !isAuthEndpoint && !isRulesUxTelemetryEndpoint) announceSignOut(url);
     }
     return Promise.reject(error);
   }
@@ -289,6 +542,7 @@ export const authApi = {
     password: string,
     rememberMe?: boolean
   ): Promise<{ user: User; token: string }> {
+    await signOutsFinished();
     const response = await api.post('/auth/login', { email, password, rememberMe });
     const { data } = response.data;
     return {
@@ -303,6 +557,7 @@ export const authApi = {
     password: string,
     confirmPassword: string
   ): Promise<{ user: User; token: string }> {
+    await signOutsFinished();
     const response = await api.post('/auth/register', {
       email,
       username,
@@ -316,20 +571,63 @@ export const authApi = {
     };
   },
 
-  async getProfile(): Promise<User> {
+  /** Ends the session on the server. Never rejects: the caller has signed the page out. */
+  logout(): Promise<void> {
+    pendingSignOut = endServerSession(pendingSignOut);
+    return pendingSignOut;
+  },
+
+  async getProfile(signal?: AbortSignal): Promise<User> {
     // Backend exposes the authenticated user profile under /api/users/profile
     // and wraps it in the standard { success, data: { user } } envelope.
-    const response = await api.get('/users/profile');
+    const response = signal
+      ? await api.get('/users/profile', { signal })
+      : await api.get('/users/profile');
     const { data } = response.data;
     return data.user as User;
   },
 
   async updateProfile(userData: UpdateProfileRequest): Promise<User> {
-    const response = await api.put('/users/profile', userData);
+    const response = await api.put('/users/profile', userData, { timeout: 30_000 });
     const { data } = response.data;
     return data.user as User;
   },
+
+  /** Deletes the signed-in account and ends its sessions on every device. */
+  async deleteAccount(): Promise<void> {
+    await api.delete('/users/me', { timeout: 30_000 });
+  },
 };
+
+interface InvitedGame {
+  id: string;
+  inviteCode: string;
+  boardType: string;
+  maxPlayers: number;
+  status: string;
+  isRated: boolean;
+  allowSpectators: boolean;
+  playerCount: number;
+  players: { id: string; username: string; rating: number }[];
+  createdAt: string;
+}
+
+// Launch and invitation callers use the returned id as a route segment.
+// An invalid response to a POST cannot tell us whether it committed.
+function confirmedGame<T extends { id: string }>(
+  body: { success?: unknown; data?: { game?: T } } | null | undefined,
+  failureMessage: string
+): T {
+  const game = body?.data?.game;
+  if (
+    (body?.success !== undefined && body.success !== true) ||
+    typeof game?.id !== 'string' ||
+    !/^[A-Za-z0-9._~-]{3,64}$/.test(game.id)
+  ) {
+    throw new Error(failureMessage);
+  }
+  return game;
+}
 
 // Game API
 export const gameApi = {
@@ -339,42 +637,62 @@ export const gameApi = {
    * form { success, data: { game }, message }.
    */
   async createGame(gameData: CreateGameRequest): Promise<Game> {
-    const response = await api.post('/games', gameData);
-    return response.data.data.game as Game;
+    const unconfirmed = 'Could not confirm the new game. Check your games before trying again.';
+    let response;
+    try {
+      response = await api.post('/games', gameData, { timeout: 30_000 });
+    } catch (error) {
+      // The server may have created the game before the connection failed.
+      // Leave the decision to retry to the player.
+      if (isUnconfirmed(error)) throw new Error(unconfirmed);
+      throw error;
+    }
+    return confirmedGame<Game>(response.data, unconfirmed);
   },
 
-  async getGame(gameId: string): Promise<Game> {
-    const response = await api.get(`/games/${gameId}`);
+  async getGame(gameId: string, signal?: AbortSignal): Promise<Game> {
+    const url = `/games/${encodeURIComponent(gameId)}`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data?.game ?? response.data;
   },
 
   async getGames(params?: {
+    signal?: AbortSignal;
     status?: string;
     boardType?: string;
     page?: number;
     limit?: number;
   }): Promise<{ games: Game[]; total: number; page: number; totalPages: number }> {
+    const { signal, ...filters } = params ?? {};
     const query =
-      params?.page && params.page > 1
-        ? { ...params, offset: (params.page - 1) * (params.limit ?? 20) }
-        : params;
-    const response = await api.get('/games', { params: query });
+      filters.page && filters.page > 1
+        ? { ...filters, offset: (filters.page - 1) * (filters.limit ?? 20) }
+        : params && filters;
+    const response = await api.get('/games', { params: query, ...(signal && { signal }) });
     const list = response.data.data;
     if (!list?.pagination) return response.data;
     const { offset, total, limit } = list.pagination;
+    const safeTotal = Number.isFinite(total) && total > 0 ? total : 0;
+    const safeOffset = Number.isFinite(offset) && offset > 0 ? offset : 0;
+    const hasValidLimit = Number.isFinite(limit) && limit > 0;
     return {
       games: list.games,
-      total,
-      page: Math.floor(offset / limit) + 1,
-      totalPages: Math.ceil(total / limit),
+      total: safeTotal,
+      page: hasValidLimit ? Math.floor(safeOffset / limit) + 1 : 1,
+      totalPages: hasValidLimit ? Math.ceil(safeTotal / limit) : safeTotal > 0 ? 1 : 0,
     };
   },
 
   async getAvailableGames(params?: {
+    signal?: AbortSignal;
     boardType?: string;
     maxPlayers?: number;
   }): Promise<{ games: Game[] }> {
-    const response = await api.get('/games/lobby/available', { params });
+    const { signal, ...filters } = params ?? {};
+    const response = await api.get('/games/lobby/available', {
+      params: params && filters,
+      ...(signal && { signal }),
+    });
     const { data } = response.data;
     return {
       games: (data?.games || []) as Game[],
@@ -382,41 +700,49 @@ export const gameApi = {
   },
 
   async joinGame(gameId: string): Promise<Game> {
-    const response = await api.post(`/games/${gameId}/join`);
-    return response.data.data?.game ?? response.data;
+    const { data: body } = await api.post(`/games/${encodeURIComponent(gameId)}/join`);
+    const message = 'Could not confirm your seat. Check your games in the lobby.';
+    // Older servers returned the game directly. Never reinterpret a failed envelope as a room.
+    const envelope =
+      body?.data === undefined && body?.success === undefined ? { data: { game: body } } : body;
+    const game = confirmedGame<Game>(envelope, message);
+    if (game.id !== gameId) throw new Error(message);
+    return game;
   },
 
-  async getGameByInvite(inviteCode: string): Promise<{
-    id: string;
-    inviteCode: string;
-    boardType: string;
-    maxPlayers: number;
-    status: string;
-    isRated: boolean;
-    allowSpectators: boolean;
-    playerCount: number;
-    players: { id: string; username: string; rating: number }[];
-    createdAt: string;
-  }> {
-    const response = await api.get(`/games/invite/${inviteCode}`);
-    return response.data.data.game;
+  async getGameByInvite(inviteCode: string, signal?: AbortSignal): Promise<InvitedGame> {
+    const url = `/games/invite/${encodeURIComponent(inviteCode)}`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
+    return confirmedGame<InvitedGame>(
+      response.data,
+      'Could not verify the invitation. Please reopen the link.'
+    );
   },
 
-  async joinByInvite(inviteCode: string): Promise<{ id: string }> {
-    const response = await api.post(`/games/invite/${inviteCode}/join`);
-    return response.data.data.game;
+  async joinByInvite(inviteCode: string, signal?: AbortSignal): Promise<{ id: string }> {
+    const url = `/games/invite/${encodeURIComponent(inviteCode)}/join`;
+    const response = signal ? await api.post(url, undefined, { signal }) : await api.post(url);
+    return confirmedGame(
+      response.data,
+      'Could not confirm your seat. Check your games in the lobby.'
+    );
   },
 
   async leaveGame(gameId: string, expectedStatus?: 'waiting' | 'active'): Promise<void> {
-    if (expectedStatus !== undefined) {
-      await api.post('/games/' + gameId + '/leave', { expectedStatus });
-      return;
+    const url = `/games/${encodeURIComponent(gameId)}/leave`;
+    const response =
+      expectedStatus === undefined ? await api.post(url) : await api.post(url, { expectedStatus });
+    // Older hosts returned no body or {}. An error page can also arrive with HTTP 200.
+    const body = response.data;
+    if (body === undefined || body === '') return;
+    if (body !== null && typeof body === 'object' && !Array.isArray(body)) {
+      if (body.success === true || Object.keys(body).length === 0) return;
     }
-    await api.post(`/games/${gameId}/leave`);
+    throw new Error('Could not confirm you left the game. Check the game before trying again.');
   },
 
   async makeMove(gameId: string, move: Move): Promise<void> {
-    await api.post(`/games/${gameId}/moves`, { move });
+    await api.post(`/games/${encodeURIComponent(gameId)}/moves`, { move });
   },
 
   /**
@@ -424,8 +750,9 @@ export const gameApi = {
    * @param gameId - The ID of the game
    * @returns GameHistoryResponse with all moves
    */
-  async getGameHistory(gameId: string): Promise<GameHistoryResponse> {
-    const response = await api.get(`/games/${gameId}/history`);
+  async getGameHistory(gameId: string, signal?: AbortSignal): Promise<GameHistoryResponse> {
+    const url = `/games/${encodeURIComponent(gameId)}/history`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data as GameHistoryResponse;
   },
 
@@ -434,8 +761,9 @@ export const gameApi = {
    * @param gameId - The ID of the game
    * @returns GameDetailsResponse with full game details
    */
-  async getGameDetails(gameId: string): Promise<GameDetailsResponse> {
-    const response = await api.get(`/games/${gameId}`);
+  async getGameDetails(gameId: string, signal?: AbortSignal): Promise<GameDetailsResponse> {
+    const url = `/games/${encodeURIComponent(gameId)}`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     const game = response.data.data.game;
 
     // Transform the response to match our typed format
@@ -472,6 +800,7 @@ export const gameApi = {
       limit?: number;
       offset?: number;
       status?: string;
+      signal?: AbortSignal;
     }
   ): Promise<UserGamesResponse> {
     const params = new URLSearchParams();
@@ -479,8 +808,10 @@ export const gameApi = {
     if (options?.offset) params.set('offset', options.offset.toString());
     if (options?.status) params.set('status', options.status);
 
-    const url = `/games/user/${userId}${params.toString() ? `?${params.toString()}` : ''}`;
-    const response = await api.get(url);
+    const url = `/games/user/${encodeURIComponent(userId)}${params.toString() ? `?${params.toString()}` : ''}`;
+    const response = options?.signal
+      ? await api.get(url, { signal: options.signal })
+      : await api.get(url);
     return response.data.data as UserGamesResponse;
   },
 };
@@ -546,19 +877,25 @@ export interface UserStatsResponse {
 }
 
 export const userApi = {
-  async getLeaderboard(params?: LeaderboardParams): Promise<LeaderboardResponse> {
-    const response = await api.get('/users/leaderboard', { params });
+  async getLeaderboard(
+    params?: LeaderboardParams,
+    signal?: AbortSignal
+  ): Promise<LeaderboardResponse> {
+    const response = await api.get('/users/leaderboard', { params, ...(signal && { signal }) });
     return response.data.data as LeaderboardResponse;
   },
 
-  async getStats(): Promise<UserStatsResponse> {
-    const response = await api.get('/users/stats');
+  async getStats(signal?: AbortSignal): Promise<UserStatsResponse> {
+    const response = signal
+      ? await api.get('/users/stats', { signal })
+      : await api.get('/users/stats');
     return response.data.data as UserStatsResponse;
   },
 
   async searchUsers(
     q: string,
-    limit?: number
+    limit?: number,
+    signal?: AbortSignal
   ): Promise<{
     users: Array<{
       id: string;
@@ -570,11 +907,14 @@ export const userApi = {
   }> {
     const params: Record<string, string | number> = { q };
     if (limit) params.limit = limit;
-    const response = await api.get('/users/search', { params });
+    const response = await api.get('/users/search', { params, ...(signal && { signal }) });
     return response.data.data;
   },
 
-  async getPublicProfile(userId: string): Promise<{
+  async getPublicProfile(
+    userId: string,
+    signal?: AbortSignal
+  ): Promise<{
     user: {
       id: string;
       username: string;
@@ -585,11 +925,15 @@ export const userApi = {
       isProvisional: boolean;
       memberSince: string;
     };
+    recentGamesAvailable?: boolean;
     recentGames: Array<{
       id: string;
       boardType: string;
       winnerId: string | null;
+      outcomeAvailable?: boolean;
       winnerSeat?: number;
+      /** Set only for a game abandoned without a winner. */
+      resultReason?: string;
       endedAt: string | null;
       maxPlayers: number;
       player1: { id: string; username: string } | null;
@@ -603,7 +947,8 @@ export const userApi = {
       change: number;
     }>;
   }> {
-    const response = await api.get(`/users/${userId}/public-profile`);
+    const url = `/users/${encodeURIComponent(userId)}/public-profile`;
+    const response = signal ? await api.get(url, { signal }) : await api.get(url);
     return response.data.data;
   },
 };

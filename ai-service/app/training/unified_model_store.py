@@ -42,13 +42,21 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
+import pickle
+import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from app.utils.torch_utils import safe_load_checkpoint
+from app.utils.torch_utils import (
+    InvalidCheckpointFormatError,
+    ModelCorruptionError,
+    safe_load_checkpoint,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +80,6 @@ def _parse_config_from_name(name: str) -> tuple[str, int] | None:
     Returns:
         Tuple of (board_type, num_players) or None if not parseable
     """
-    import re
-
     name_lower = name.lower()
 
     # Common board type mappings (check longer patterns first)
@@ -97,13 +103,22 @@ def _parse_config_from_name(name: str) -> tuple[str, int] | None:
     if not board_type:
         return None
 
-    # Find player count (e.g., 2p, 3p, 4p, _2p_, etc.)
-    player_match = re.search(r'(\d)p(?:_|$|\b)', name_lower)
+    # Find valid RingRift player count (2p, 3p, or 4p only)
+    player_match = re.search(r'(?:^|[_-])([234])p(?:[_.-]|$|\b)', name_lower)
     if player_match:
         num_players = int(player_match.group(1))
         return (board_type, num_players)
 
     return None
+
+
+def _matches_config_key(name: str, config_key: str) -> bool:
+    """Check whether a model name matches a config_key filter (e.g. 'square8_2p')."""
+    parsed_name = _parse_config_from_name(name)
+    parsed_key = _parse_config_from_name(config_key)
+    if parsed_name is not None and parsed_key is not None:
+        return parsed_name == parsed_key
+    return config_key.lower() in name.lower()
 
 
 class ModelStoreStage(Enum):
@@ -230,6 +245,20 @@ class UnifiedModelStore:
         Returns:
             Tuple of (model_id, version)
         """
+        if elo is not None and (
+            not isinstance(elo, (int, float))
+            or isinstance(elo, bool)
+            or not math.isfinite(elo)
+        ):
+            raise ValueError(f"elo must be a finite number, got {elo!r}")
+        if win_rate is not None and (
+            not isinstance(win_rate, (int, float))
+            or isinstance(win_rate, bool)
+            or not math.isfinite(win_rate)
+            or not (0.0 <= float(win_rate) <= 1.0)
+        ):
+            raise ValueError(f"win_rate must be a finite number in [0.0, 1.0], got {win_rate!r}")
+
         model_path = Path(model_path)
 
         registry = self._get_registry()
@@ -237,39 +266,25 @@ class UnifiedModelStore:
             raise RuntimeError("ModelRegistry not available")
 
         try:
-            # Map stage to registry enum
+            # Map stage to registry enum (ModelStage may not define ROLLBACK)
             from app.training.model_registry import ModelMetrics, ModelStage, ModelType
 
-            stage_map = {
-                ModelStoreStage.DEVELOPMENT: ModelStage.DEVELOPMENT,
-                ModelStoreStage.STAGING: ModelStage.STAGING,
-                ModelStoreStage.PRODUCTION: ModelStage.PRODUCTION,
-                ModelStoreStage.ARCHIVED: ModelStage.ARCHIVED,
-                ModelStoreStage.ROLLBACK: ModelStage.ROLLBACK,
-            }
-
-            type_map = {
-                ModelStoreType.POLICY_VALUE: ModelType.POLICY_VALUE,
-                ModelStoreType.NNUE: ModelType.NNUE,
-                ModelStoreType.HEURISTIC: ModelType.HEURISTIC,
-            }
-
-            # Build metrics if available
+            # Build metrics if available (preserve explicit 0.0 values)
             metrics = None
             if elo is not None or win_rate is not None:
                 metrics = ModelMetrics(
-                    elo=elo or 1500.0,
-                    win_rate=win_rate or 0.5,
+                    elo=float(elo) if elo is not None else 1500.0,
+                    win_rate=float(win_rate) if win_rate is not None else 0.5,
                 )
 
             model_id, version = registry.register_model(
                 name=name,
                 model_path=model_path,
-                model_type=type_map.get(model_type, ModelType.POLICY_VALUE),
+                model_type=self._to_registry_type(model_type, ModelType),
                 description=description,
                 metrics=metrics,
                 tags=tags,
-                initial_stage=stage_map.get(initial_stage, ModelStage.DEVELOPMENT),
+                initial_stage=self._to_registry_stage(initial_stage, ModelStage),
             )
 
             self._models_registered += 1
@@ -319,18 +334,8 @@ class UnifiedModelStore:
             if model is None:
                 return None
 
-            return ModelInfo(
-                model_id=model.model_id,
-                version=model.version,
-                name=model.name,
-                model_type=self._map_model_type(model.model_type),
-                stage=self._map_stage(model.stage),
-                model_path=str(model.storage_path) if model.storage_path else "",
-                elo=model.metrics.elo if model.metrics else None,
-                win_rate=model.metrics.win_rate if model.metrics else None,
-                created_at=model.created_at,
-            )
-        except Exception as e:
+            return self._to_model_info(model)
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[UnifiedModelStore] Error getting model: {e}")
             return None
 
@@ -352,20 +357,17 @@ class UnifiedModelStore:
 
         try:
             model = registry.get_production_model()
-            if model is None:
-                return None
+            if model is not None:
+                info = self._to_model_info(model, default_stage=ModelStoreStage.PRODUCTION)
+                if config_key is None or _matches_config_key(info.name, config_key):
+                    return info
 
-            return ModelInfo(
-                model_id=model.model_id,
-                version=model.version,
-                name=model.name,
-                model_type=self._map_model_type(model.model_type),
-                stage=ModelStoreStage.PRODUCTION,
-                model_path=str(model.storage_path) if model.storage_path else "",
-                elo=model.metrics.elo if model.metrics else None,
-                win_rate=model.metrics.win_rate if model.metrics else None,
-            )
-        except Exception as e:
+            if config_key is not None:
+                for candidate in self.list_models(stage=ModelStoreStage.PRODUCTION, limit=1000):
+                    if _matches_config_key(candidate.name, config_key):
+                        return candidate
+            return None
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[UnifiedModelStore] Error getting production model: {e}")
             return None
 
@@ -396,27 +398,32 @@ class UnifiedModelStore:
             if isinstance(target_stage, str):
                 target_stage = ModelStoreStage(target_stage)
 
-            stage_map = {
-                ModelStoreStage.DEVELOPMENT: ModelStage.DEVELOPMENT,
-                ModelStoreStage.STAGING: ModelStage.STAGING,
-                ModelStoreStage.PRODUCTION: ModelStage.PRODUCTION,
-                ModelStoreStage.ARCHIVED: ModelStage.ARCHIVED,
-                ModelStoreStage.ROLLBACK: ModelStage.ROLLBACK,
-            }
+            registry_stage = self._to_registry_stage(target_stage, ModelStage)
+            resolved_version = version
+            if resolved_version is None and hasattr(registry, "get_model"):
+                latest = registry.get_model(model_id)
+                if latest is None:
+                    return False
+                resolved_version = latest.version
 
-            registry.promote_model(model_id, stage_map[target_stage], version)
+            if hasattr(registry, "promote") and resolved_version is not None:
+                registry.promote(model_id, resolved_version, registry_stage)
+            elif hasattr(registry, "promote_model"):
+                registry.promote_model(model_id, registry_stage, resolved_version)
+            else:
+                return False
 
             self._models_promoted += 1
 
             # Emit promotion event
-            self._emit_model_event("promoted", model_id, version or 0, {
+            self._emit_model_event("promoted", model_id, resolved_version or 0, {
                 "stage": target_stage.value,
             })
 
             logger.info(f"[UnifiedModelStore] Promoted {model_id} to {target_stage.value}")
             return True
 
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.error(f"[UnifiedModelStore] Promotion failed: {e}")
             return False
 
@@ -436,6 +443,9 @@ class UnifiedModelStore:
         Returns:
             List of ModelInfo
         """
+        if limit <= 0:
+            return []
+
         registry = self._get_registry()
         if registry is None:
             return []
@@ -443,42 +453,18 @@ class UnifiedModelStore:
         try:
             from app.training.model_registry import ModelStage, ModelType
 
-            stage_filter = None
-            type_filter = None
-
-            if stage:
-                stage_map = {
-                    ModelStoreStage.DEVELOPMENT: ModelStage.DEVELOPMENT,
-                    ModelStoreStage.STAGING: ModelStage.STAGING,
-                    ModelStoreStage.PRODUCTION: ModelStage.PRODUCTION,
-                    ModelStoreStage.ARCHIVED: ModelStage.ARCHIVED,
-                }
-                stage_filter = stage_map.get(stage)
-
-            if model_type:
-                type_map = {
-                    ModelStoreType.POLICY_VALUE: ModelType.POLICY_VALUE,
-                    ModelStoreType.NNUE: ModelType.NNUE,
-                    ModelStoreType.HEURISTIC: ModelType.HEURISTIC,
-                }
-                type_filter = type_map.get(model_type)
+            stage_filter = self._to_registry_stage(stage, ModelStage) if stage is not None else None
+            type_filter = (
+                self._to_registry_type(model_type, ModelType)
+                if model_type is not None
+                else None
+            )
 
             models = registry.list_models(stage=stage_filter, model_type=type_filter)
 
-            return [
-                ModelInfo(
-                    model_id=m.model_id,
-                    version=m.version,
-                    name=m.name,
-                    model_type=self._map_model_type(m.model_type),
-                    stage=self._map_stage(m.stage),
-                    model_path=str(m.storage_path) if m.storage_path else "",
-                    elo=m.metrics.elo if m.metrics else None,
-                )
-                for m in models[:limit]
-            ]
+            return [self._to_model_info(m) for m in models[:limit]]
 
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[UnifiedModelStore] Error listing models: {e}")
             return []
 
@@ -504,9 +490,23 @@ class UnifiedModelStore:
             model_info = self.get(model_id, version)
             if model_info and model_info.model_path:
                 try:
+                    loaded = safe_load_checkpoint(
+                        model_info.model_path,
+                        map_location=device,
+                        warn_on_unsafe=False,
+                    )
                     self._models_loaded += 1
-                    return safe_load_checkpoint(model_info.model_path, map_location=device, warn_on_unsafe=False)
-                except Exception as e:
+                    return loaded
+                except (
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    TypeError,
+                    EOFError,
+                    pickle.PickleError,
+                    InvalidCheckpointFormatError,
+                    ModelCorruptionError,
+                ) as e:
                     logger.error(f"[UnifiedModelStore] Direct load failed: {e}")
             return None
 
@@ -514,12 +514,98 @@ class UnifiedModelStore:
             model = loader.load(model_id, version, device=device)
             self._models_loaded += 1
             return model
-        except Exception as e:
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            pickle.PickleError,
+        ) as e:
             logger.error(f"[UnifiedModelStore] Load failed: {e}")
             return None
 
-    def _map_stage(self, stage) -> ModelStoreStage:
-        """Map internal stage enum to unified stage."""
+    @staticmethod
+    def _to_registry_stage(stage: ModelStoreStage, model_stage_cls: Any) -> Any:
+        """Map unified ModelStoreStage to registry ModelStage (with safe ROLLBACK fallback)."""
+        stage_map = {
+            ModelStoreStage.DEVELOPMENT: model_stage_cls.DEVELOPMENT,
+            ModelStoreStage.STAGING: model_stage_cls.STAGING,
+            ModelStoreStage.PRODUCTION: model_stage_cls.PRODUCTION,
+            ModelStoreStage.ARCHIVED: model_stage_cls.ARCHIVED,
+            ModelStoreStage.ROLLBACK: getattr(model_stage_cls, "ROLLBACK", model_stage_cls.ARCHIVED),
+        }
+        return stage_map.get(stage, model_stage_cls.DEVELOPMENT)
+
+    @staticmethod
+    def _to_registry_type(model_type: ModelStoreType, model_type_cls: Any) -> Any:
+        """Map unified ModelStoreType to registry ModelType (with safe NNUE fallback)."""
+        type_map = {
+            ModelStoreType.POLICY_VALUE: model_type_cls.POLICY_VALUE,
+            ModelStoreType.NNUE: getattr(
+                model_type_cls,
+                "NNUE",
+                getattr(model_type_cls, "EXPERIMENTAL", model_type_cls.POLICY_VALUE),
+            ),
+            ModelStoreType.HEURISTIC: model_type_cls.HEURISTIC,
+        }
+        return type_map.get(model_type, model_type_cls.POLICY_VALUE)
+
+    def _to_model_info(
+        self,
+        model: Any,
+        default_stage: ModelStoreStage | None = None,
+    ) -> ModelInfo:
+        """Convert either a ModelVersion dataclass or a registry dict into ModelInfo."""
+        if isinstance(model, dict):
+            raw_metrics = model.get("metrics") or {}
+            elo = raw_metrics.get("elo") if isinstance(raw_metrics, dict) else getattr(raw_metrics, "elo", None)
+            win_rate = (
+                raw_metrics.get("win_rate")
+                if isinstance(raw_metrics, dict)
+                else getattr(raw_metrics, "win_rate", None)
+            )
+            raw_path = model.get("file_path") or model.get("storage_path") or ""
+            raw_created = model.get("created_at") or model.get("updated_at")
+            created_str = raw_created.isoformat() if isinstance(raw_created, datetime) else raw_created
+            return ModelInfo(
+                model_id=model["model_id"],
+                version=int(model["version"]),
+                name=model.get("name", ""),
+                model_type=self._map_model_type(model.get("model_type")),
+                stage=default_stage or self._map_stage(model.get("stage")),
+                model_path=str(raw_path) if raw_path else "",
+                elo=elo,
+                win_rate=win_rate,
+                created_at=created_str,
+            )
+
+        raw_path = getattr(model, "file_path", None) or getattr(model, "storage_path", None) or ""
+        raw_created = getattr(model, "created_at", None)
+        created_str = raw_created.isoformat() if isinstance(raw_created, datetime) else raw_created
+        metrics = getattr(model, "metrics", None)
+        return ModelInfo(
+            model_id=model.model_id,
+            version=int(model.version),
+            name=model.name,
+            model_type=self._map_model_type(model.model_type),
+            stage=default_stage or self._map_stage(model.stage),
+            model_path=str(raw_path) if raw_path else "",
+            elo=metrics.elo if metrics is not None else None,
+            win_rate=metrics.win_rate if metrics is not None else None,
+            created_at=created_str,
+        )
+
+    def _map_stage(self, stage: Any) -> ModelStoreStage:
+        """Map internal stage enum or string value to unified stage."""
+        if isinstance(stage, ModelStoreStage):
+            return stage
+        if isinstance(stage, str):
+            try:
+                return ModelStoreStage(stage.lower())
+            except ValueError:
+                return ModelStoreStage.DEVELOPMENT
         try:
             from app.training.model_registry import ModelStage
             mapping = {
@@ -527,21 +613,32 @@ class UnifiedModelStore:
                 ModelStage.STAGING: ModelStoreStage.STAGING,
                 ModelStage.PRODUCTION: ModelStoreStage.PRODUCTION,
                 ModelStage.ARCHIVED: ModelStoreStage.ARCHIVED,
-                ModelStage.ROLLBACK: ModelStoreStage.ROLLBACK,
             }
+            rollback_member = getattr(ModelStage, "ROLLBACK", None)
+            if rollback_member is not None:
+                mapping[rollback_member] = ModelStoreStage.ROLLBACK
             return mapping.get(stage, ModelStoreStage.DEVELOPMENT)
         except ImportError:
             return ModelStoreStage.DEVELOPMENT
 
-    def _map_model_type(self, model_type) -> ModelStoreType:
-        """Map internal type enum to unified type."""
+    def _map_model_type(self, model_type: Any) -> ModelStoreType:
+        """Map internal type enum or string value to unified type."""
+        if isinstance(model_type, ModelStoreType):
+            return model_type
+        if isinstance(model_type, str):
+            try:
+                return ModelStoreType(model_type.lower())
+            except ValueError:
+                return ModelStoreType.POLICY_VALUE
         try:
             from app.training.model_registry import ModelType
             mapping = {
                 ModelType.POLICY_VALUE: ModelStoreType.POLICY_VALUE,
-                ModelType.NNUE: ModelStoreType.NNUE,
                 ModelType.HEURISTIC: ModelStoreType.HEURISTIC,
             }
+            nnue_member = getattr(ModelType, "NNUE", None)
+            if nnue_member is not None:
+                mapping[nnue_member] = ModelStoreType.NNUE
             return mapping.get(model_type, ModelStoreType.POLICY_VALUE)
         except ImportError:
             return ModelStoreType.POLICY_VALUE
@@ -592,7 +689,7 @@ class UnifiedModelStore:
                 f"({board_type}/{num_players}p): {participant_id}"
             )
 
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
             # Don't fail model registration if composite registration fails
             logger.debug(f"[CompositeELO] Failed to register composite participant: {e}")
 
@@ -626,7 +723,7 @@ class UnifiedModelStore:
             bus = get_event_bus()
             bus.publish_sync(event)
 
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
             logger.debug(f"Failed to emit model event: {e}")
 
     def get_stats(self) -> dict[str, Any]:

@@ -24,7 +24,7 @@ import {
 } from '../../shared/types/gameRecord';
 import { verifyHostedHistory } from './hostedHistory';
 import { readStoredMove } from '../../shared/replay/storedMove';
-import { replayOpponents, replayMetadata } from './replayMetadata';
+import { removedPlayers, replayOpponents, replayMetadata } from './replayMetadata';
 import { GameState } from '../../shared/types/game';
 import { logger } from '../utils/logger';
 
@@ -203,10 +203,20 @@ export class GameRecordRepository {
     return this.gameToGameRecord(game as GameWithRelations);
   }
 
+  private validatePagination(limit?: number, offset?: number): void {
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 0)) {
+      throw new RangeError(`Invalid pagination limit: ${String(limit)}`);
+    }
+    if (offset !== undefined && (!Number.isInteger(offset) || offset < 0)) {
+      throw new RangeError(`Invalid pagination offset: ${String(offset)}`);
+    }
+  }
+
   /**
    * List game records with optional filtering.
    */
   async listGameRecords(filter: GameRecordFilter = {}): Promise<GameRecordSummary[]> {
+    this.validatePagination(filter.limit, filter.offset);
     const db = this.getDb();
 
     const where = this.buildCompletedGamesWhereClause(filter);
@@ -231,6 +241,7 @@ export class GameRecordRepository {
    * Returns an async generator that yields one JSONL line per game.
    */
   async *exportAsJsonl(filter: GameRecordFilter = {}): AsyncGenerator<string> {
+    this.validatePagination(filter.limit, filter.offset);
     const db = this.getDb();
     const batchSize = 100;
     const where = this.buildCompletedGamesWhereClause(filter);
@@ -371,9 +382,11 @@ export class GameRecordRepository {
     const playerRefs = [game.player1, game.player2, game.player3, game.player4];
 
     const opponents = replayOpponents(game, game.moves.length);
+    const removed = removedPlayers(game);
     for (let i = 0; i < game.maxPlayers; i++) {
       const user = playerRefs[i];
       const opponent = opponents.find((p) => p.playerNumber === i + 1);
+      const gone = removed.get(i + 1);
       if (user && opponent) throw new Error('Conflicting replay opponent seat');
       if (user) {
         // Human player
@@ -383,6 +396,8 @@ export class GameRecordRepository {
           playerType: 'human',
           ratingBefore: user.rating,
         });
+      } else if (gone) {
+        players.push({ playerNumber: i + 1, username: gone.username, playerType: 'human' });
       } else {
         players.push(
           opponent ?? { playerNumber: i + 1, username: 'AI Player ' + (i + 1), playerType: 'ai' }
@@ -396,7 +411,8 @@ export class GameRecordRepository {
     if (players.some((p) => p.playerType === 'human')) publicMetadata.eligibleForTraining = false;
     if (opponents.some((p) => p.aiMode === 'local_heuristic')) {
       publicMetadata.eligibleForTraining = false;
-      publicMetadata.tags = Array.from(new Set([...(metadata.tags ?? []), 'local_opponent']));
+      const existingTags = Array.isArray(metadata.tags) ? metadata.tags : [];
+      publicMetadata.tags = Array.from(new Set([...existingTags, 'local_opponent']));
       delete publicMetadata.aiType;
       delete publicMetadata.aiDifficulty;
     }
@@ -408,7 +424,7 @@ export class GameRecordRepository {
       if (!id) return undefined;
       const index = ids.indexOf(id);
       if (index < 0) return undefined;
-      return swapped ? 2 - index : index + 1;
+      return swapped && index < 2 ? 2 - index : index + 1;
     };
     const moves: MoveRecord[] = game.moves.map((move, i) => {
       const record = readStoredMove(move, i + 1, game.maxPlayers, currentSeat(move.playerId));
@@ -428,7 +444,7 @@ export class GameRecordRepository {
 
     const startedAt = game.startedAt ?? game.createdAt;
     const endedAt = game.endedAt ?? new Date();
-    const durationMs = endedAt.getTime() - startedAt.getTime();
+    const durationMs = Math.max(0, endedAt.getTime() - startedAt.getTime());
 
     const record: GameRecord = {
       id: game.id,
@@ -484,7 +500,7 @@ export class GameRecordRepository {
       winner: recorded ?? inferred,
       outcome: (game.outcome ?? 'abandonment') as GameOutcome,
       totalMoves: game._count.moves,
-      totalDurationMs: endedAt.getTime() - startedAt.getTime(),
+      totalDurationMs: Math.max(0, endedAt.getTime() - startedAt.getTime()),
       startedAt,
       endedAt,
       source: metadata.source ?? 'online_game',
@@ -493,7 +509,7 @@ export class GameRecordRepository {
 
   // ────────────────────────────────────────────────────────────────────────────
   // Human vs AI Game Export (January 2026)
-  // Used by training cluster to import valuable human game data
+  // For review by administrators only. Human games stay out of training.
   // ────────────────────────────────────────────────────────────────────────────
 
   /** Only spectator-visible review games with a declared mixed roster.
@@ -501,7 +517,7 @@ export class GameRecordRepository {
    * The lobby fills human seats first and AI seats last. */
   private buildHumanVsAiWhereClause(filter: GameRecordFilter = {}): Prisma.GameWhereInput {
     return {
-      status: 'completed',
+      status: { in: ['completed', 'finished'] },
       allowSpectators: true,
       player1Id: { not: null },
       recordMetadata: { path: ['source'], equals: 'human_vs_ai' },
@@ -534,6 +550,7 @@ export class GameRecordRepository {
   async *exportHumanVsAiGamesAsJsonl(
     filter: GameRecordFilter = {}
   ): AsyncGenerator<string, void, unknown> {
+    this.validatePagination(filter.limit, filter.offset);
     const db = this.getDb();
     const where = this.buildHumanVsAiWhereClause(filter);
     const limit = filter.limit ?? 500;

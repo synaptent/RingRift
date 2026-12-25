@@ -39,20 +39,20 @@ Usage:
 
 from __future__ import annotations
 
-import json
+import asyncio
 import logging
+import math
 import shutil
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from app.training.composite_participant import (
-    BASELINE_PARTICIPANTS,
     extract_ai_type,
     extract_nn_id,
     is_baseline_participant,
-    is_composite_id,
 )
 from app.training.elo_service import get_elo_service
 
@@ -67,6 +67,35 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_non_negative_int(value: Any) -> bool:
+    """Return True if value is a non-negative integer (excluding bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _safe_rating(participant: dict[str, Any], default: float = float("-inf")) -> float:
+    """Extract a finite float rating from a participant dict, or return default."""
+    raw = participant.get("rating")
+    if _is_finite_number(raw):
+        return float(raw)
+    return default
+
+
+def _safe_games_played(participant: dict[str, Any]) -> int:
+    """Extract a non-negative games_played count from a participant dict."""
+    raw = participant.get("games_played")
+    if isinstance(raw, bool) or raw is None:
+        return 0
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 0
+
+
 @dataclass
 class CullingConfig:
     """Configuration for hierarchical culling."""
@@ -78,6 +107,33 @@ class CullingConfig:
     nn_cull_threshold: float = 0.5          # Cull NNs in bottom 50%
     algo_keep_per_nn: int = 2               # Keep top 2 algorithms per NN
     standard_keep_fraction: float = 0.25    # Keep top 25% in final pass
+
+    def __post_init__(self) -> None:
+        if not _is_non_negative_int(self.min_games_for_cull):
+            raise ValueError(
+                f"min_games_for_cull must be an integer >= 0, got {self.min_games_for_cull!r}"
+            )
+        if not _is_non_negative_int(self.min_participants_keep):
+            raise ValueError(
+                f"min_participants_keep must be an integer >= 0, got {self.min_participants_keep!r}"
+            )
+        if not _is_non_negative_int(self.diversity_min_algos):
+            raise ValueError(
+                f"diversity_min_algos must be an integer >= 0, got {self.diversity_min_algos!r}"
+            )
+        if not _is_finite_number(self.nn_cull_threshold) or not (0.0 <= self.nn_cull_threshold <= 1.0):
+            raise ValueError(
+                f"nn_cull_threshold must be a finite number in [0.0, 1.0], got {self.nn_cull_threshold!r}"
+            )
+        if isinstance(self.algo_keep_per_nn, bool) or not isinstance(self.algo_keep_per_nn, int) or self.algo_keep_per_nn < 1:
+            raise ValueError(
+                f"algo_keep_per_nn must be an integer >= 1, got {self.algo_keep_per_nn!r}"
+            )
+        if not _is_finite_number(self.standard_keep_fraction) or not (0.0 < self.standard_keep_fraction <= 1.0):
+            raise ValueError(
+                "standard_keep_fraction must be a finite number in (0.0, 1.0], "
+                f"got {self.standard_keep_fraction!r}"
+            )
 
 
 @dataclass
@@ -151,24 +207,24 @@ class CullingReport:
             f"Culling Report: {self.board_type}/{self.num_players}p",
             f"{'[DRY RUN]' if self.dry_run else '[EXECUTED]'}",
             "",
-            f"Level 1 (NN Culling):",
+            "Level 1 (NN Culling):",
             f"  Evaluated: {self.level1_nns_evaluated} NNs",
             f"  Culled: {self.level1_nns_culled} NNs (all their algorithm variants)",
             "",
-            f"Level 2 (Algorithm Combination Culling):",
+            "Level 2 (Algorithm Combination Culling):",
             f"  Evaluated: {self.level2_combinations_evaluated} combinations",
             f"  Culled: {self.level2_combinations_culled} combinations",
             "",
-            f"Level 3 (Standard Elo Culling):",
+            "Level 3 (Standard Elo Culling):",
             f"  Evaluated: {self.level3_participants_evaluated} participants",
             f"  Culled: {self.level3_participants_culled} participants",
             "",
-            f"Summary:",
+            "Summary:",
             f"  Before: {self.total_participants_before}",
             f"  After: {self.total_participants_after}",
             f"  Total Culled: {self.total_culled}",
             "",
-            f"Protected:",
+            "Protected:",
             f"  Baselines: {len(self.protected_baselines)}",
             f"  Best per Algorithm: {len(self.protected_best_per_algo)}",
         ]
@@ -199,10 +255,15 @@ class HierarchicalCullingController:
             config: Culling configuration
             model_dir: Directory for model archival
         """
-        self.board_type = board_type
+        if not isinstance(board_type, str) or not board_type.strip():
+            raise ValueError(f"board_type must be a non-empty string, got {board_type!r}")
+        if isinstance(num_players, bool) or not isinstance(num_players, int) or num_players < 2:
+            raise ValueError(f"num_players must be an integer >= 2, got {num_players!r}")
+
+        self.board_type = board_type.strip()
         self.num_players = num_players
         self.config = config or CullingConfig()
-        self.model_dir = model_dir or Path("models")
+        self.model_dir = Path(model_dir) if model_dir is not None else Path("models")
         self.elo_service = get_elo_service()
 
     def run_culling(self, dry_run: bool = True) -> CullingReport:
@@ -236,10 +297,17 @@ class HierarchicalCullingController:
         protected_set = set(protected["baselines"] + protected["best_per_algo"])
 
         # Level 1: Cull weak NNs
+        nn_groups = self._group_by_nn(all_participants)
         surviving_participants, level1_culled = self._level1_nn_culling(
             all_participants, protected_set
         )
-        report.level1_nns_evaluated = len(self._group_by_nn(all_participants))
+        level1_culled_set = set(level1_culled)
+        level1_culled_participant_ids = [
+            p["participant_id"]
+            for nn_id in level1_culled
+            for p in nn_groups.get(nn_id, [])
+        ]
+        report.level1_nns_evaluated = len(nn_groups)
         report.level1_nns_culled = len(level1_culled)
         report.level1_culled_nn_ids = level1_culled
 
@@ -259,26 +327,18 @@ class HierarchicalCullingController:
         report.level3_participants_culled = len(level3_culled)
         report.level3_culled_participant_ids = level3_culled
 
-        # Compute totals
+        # Compute totals (counting actual participants removed across all 3 levels)
         report.total_participants_after = len(final_participants)
         report.total_culled = (
-            len(level1_culled) +  # NN culling removes multiple participants
-            len(level2_culled) +
-            len(level3_culled)
+            len(level1_culled_participant_ids)
+            + len(level2_culled)
+            + len(level3_culled)
         )
 
         # Execute culling if not dry run
         if not dry_run:
-            all_culled = level2_culled + level3_culled
-            # For level 1, we need to get all participant IDs for culled NNs
-            for nn_id in level1_culled:
-                nn_participants = [
-                    p["participant_id"] for p in all_participants
-                    if extract_nn_id(p["participant_id"]) == nn_id
-                ]
-                all_culled.extend(nn_participants)
-
-            self._execute_culling(all_culled)
+            all_culled = level1_culled_participant_ids + level2_culled + level3_culled
+            self._execute_culling(all_culled, culled_nn_ids=level1_culled_set)
 
         return report
 
@@ -308,13 +368,15 @@ class HierarchicalCullingController:
             ]
 
         if self.config.protect_best_per_algo:
-            # Group by algorithm and find best NN for each
+            # Group by algorithm and find best NN for each (ignoring non-finite/None ratings)
             algo_best: dict[str, tuple[str, float]] = {}
             for p in participants:
                 algo = p.get("ai_algorithm")
                 if not algo:
                     continue
-                rating = p.get("rating", 0)
+                rating = _safe_rating(p, default=float("-inf"))
+                if not math.isfinite(rating):
+                    continue
                 if algo not in algo_best or rating > algo_best[algo][1]:
                     algo_best[algo] = (p["participant_id"], rating)
 
@@ -341,24 +403,31 @@ class HierarchicalCullingController:
         participants: list[dict[str, Any]],
         protected: set[str],
     ) -> tuple[list[dict[str, Any]], list[str]]:
-        """Level 1: Cull NNs where ALL variants are in bottom 50%."""
+        """Level 1: Cull NNs where ALL variants are below the configured Elo quantile."""
         # Group by NN
         nn_groups = self._group_by_nn(participants)
 
-        # Calculate median Elo
-        all_ratings = [p.get("rating", 1500) for p in participants]
-        if not all_ratings:
+        # Calculate cutoff Elo using finite ratings and config.nn_cull_threshold
+        finite_ratings = sorted(
+            r for r in (_safe_rating(p) for p in participants) if math.isfinite(r)
+        )
+        if not finite_ratings or self.config.nn_cull_threshold <= 0.0:
             return participants, []
 
-        median_rating = sorted(all_ratings)[len(all_ratings) // 2]
+        cutoff_idx = min(
+            len(finite_ratings) - 1,
+            max(0, int(len(finite_ratings) * self.config.nn_cull_threshold)),
+        )
+        cutoff_rating = finite_ratings[cutoff_idx]
 
-        culled_nns = []
-        surviving_participants = []
+        # Separate cullable candidate NNs from non-cullable ones
+        candidate_nns: list[tuple[float, str, list[dict[str, Any]]]] = []
+        surviving_participants: list[dict[str, Any]] = []
 
         for nn_id, nn_participants in nn_groups.items():
-            # Check if all variants are below median
-            all_below_median = all(
-                p.get("rating", 1500) < median_rating
+            # Check if all variants have finite ratings strictly below cutoff
+            all_below_cutoff = all(
+                math.isfinite(_safe_rating(p)) and _safe_rating(p) < cutoff_rating
                 for p in nn_participants
             )
 
@@ -370,12 +439,13 @@ class HierarchicalCullingController:
 
             # Check if enough games
             enough_games = all(
-                p.get("games_played", 0) >= self.config.min_games_for_cull
+                _safe_games_played(p) >= self.config.min_games_for_cull
                 for p in nn_participants
             )
 
-            if all_below_median and not any_protected and enough_games:
-                culled_nns.append(nn_id)
+            if all_below_cutoff and not any_protected and enough_games:
+                best_nn_rating = max(_safe_rating(p) for p in nn_participants)
+                candidate_nns.append((best_nn_rating, nn_id, nn_participants))
             else:
                 surviving_participants.extend(nn_participants)
 
@@ -384,6 +454,17 @@ class HierarchicalCullingController:
         for p in participants:
             if p["participant_id"] not in nn_participant_ids:
                 surviving_participants.append(p)
+
+        # Cull weakest NNs first while strictly honoring min_participants_keep floor
+        candidate_nns.sort(key=lambda item: item[0])
+        remaining_count = len(participants)
+        culled_nns: list[str] = []
+        for _, nn_id, nn_participants in candidate_nns:
+            if remaining_count - len(nn_participants) >= self.config.min_participants_keep:
+                culled_nns.append(nn_id)
+                remaining_count -= len(nn_participants)
+            else:
+                surviving_participants.extend(nn_participants)
 
         return surviving_participants, culled_nns
 
@@ -396,14 +477,14 @@ class HierarchicalCullingController:
         # Group by NN
         nn_groups = self._group_by_nn(participants)
 
-        surviving = []
-        culled_ids = []
+        surviving: list[dict[str, Any]] = []
+        cull_candidates: list[dict[str, Any]] = []
 
-        for nn_id, nn_participants in nn_groups.items():
-            # Sort by rating
+        for _nn_id, nn_participants in nn_groups.items():
+            # Sort by rating (highest first; non-finite ratings last)
             sorted_variants = sorted(
                 nn_participants,
-                key=lambda p: p.get("rating", 0),
+                key=lambda p: _safe_rating(p, default=float("-inf")),
                 reverse=True,
             )
 
@@ -411,19 +492,33 @@ class HierarchicalCullingController:
             for p in sorted_variants:
                 pid = p["participant_id"]
                 is_protected = pid in protected
-                enough_games = p.get("games_played", 0) >= self.config.min_games_for_cull
+                enough_games = (
+                    _safe_games_played(p) >= self.config.min_games_for_cull
+                    and math.isfinite(_safe_rating(p))
+                )
 
                 if kept < self.config.algo_keep_per_nn or is_protected or not enough_games:
                     surviving.append(p)
                     if not is_protected:
                         kept += 1
                 else:
-                    culled_ids.append(pid)
+                    cull_candidates.append(p)
 
         # Add back non-NN participants (baselines)
         nn_participant_ids = {p["participant_id"] for g in nn_groups.values() for p in g}
         for p in participants:
             if p["participant_id"] not in nn_participant_ids:
+                surviving.append(p)
+
+        # Honor min_participants_keep floor by culling lowest-rated excess variants first
+        cull_candidates.sort(key=lambda p: _safe_rating(p, default=float("-inf")))
+        remaining_count = len(participants)
+        culled_ids: list[str] = []
+        for p in cull_candidates:
+            if remaining_count - 1 >= self.config.min_participants_keep:
+                culled_ids.append(p["participant_id"])
+                remaining_count -= 1
+            else:
                 surviving.append(p)
 
         return surviving, culled_ids
@@ -440,10 +535,10 @@ class HierarchicalCullingController:
             int(len(participants) * self.config.standard_keep_fraction),
         )
 
-        # Sort by rating
+        # Sort by rating (highest first; non-finite ratings last)
         sorted_participants = sorted(
             participants,
-            key=lambda p: p.get("rating", 0),
+            key=lambda p: _safe_rating(p, default=float("-inf")),
             reverse=True,
         )
 
@@ -454,9 +549,12 @@ class HierarchicalCullingController:
 
         for p in sorted_participants:
             pid = p["participant_id"]
-            algo = p.get("ai_algorithm", "unknown")
+            algo = p.get("ai_algorithm") or "unknown"
             is_protected = pid in protected
-            enough_games = p.get("games_played", 0) >= self.config.min_games_for_cull
+            enough_games = (
+                _safe_games_played(p) >= self.config.min_games_for_cull
+                and math.isfinite(_safe_rating(p))
+            )
 
             # Check if we need this for algorithm diversity
             need_for_diversity = (
@@ -477,12 +575,42 @@ class HierarchicalCullingController:
 
         return surviving, culled_ids
 
-    def _execute_culling(self, participant_ids: list[str]) -> None:
-        """Execute the actual culling by archiving participants."""
+    def _safe_model_path(self, nn_id: str) -> Path | None:
+        """Resolve <model_dir>/<nn_id>.pth only if it stays strictly inside model_dir."""
+        if not nn_id:
+            return None
+        filename = nn_id if nn_id.endswith(".pth") else f"{nn_id}.pth"
+        if Path(filename).is_absolute():
+            return None
+        model_dir_resolved = self.model_dir.resolve()
+        path = self.model_dir / filename
+        if path.name in ("", ".."):
+            return None
+        # Resolve the folder only, so a symlink is archived instead of its target.
+        candidate = path.parent.resolve() / path.name
+        if not candidate.is_relative_to(model_dir_resolved) or candidate == model_dir_resolved:
+            return None
+        return candidate
+
+    def _execute_culling(
+        self,
+        participant_ids: list[str],
+        culled_nn_ids: set[str] | None = None,
+    ) -> None:
+        """Execute the actual culling by archiving participants.
+
+        Args:
+            participant_ids: Participant IDs to mark archived in elo_ratings.
+            culled_nn_ids: Set of NN IDs fully culled at Level 1 whose shared
+                .pth checkpoint file may be archived. When provided, Level-2/3
+                participant archival will NOT move .pth files still used by
+                surviving algorithm variants.
+        """
         logger.info(f"Archiving {len(participant_ids)} participants")
 
         # Mark as archived in database
         conn = self.elo_service._get_connection()
+        archived_nn_files: set[str] = set()
 
         for pid in participant_ids:
             try:
@@ -500,28 +628,35 @@ class HierarchicalCullingController:
                     WHERE participant_id = ? AND board_type = ? AND num_players = ?
                 """, (time.time(), pid, self.board_type, self.num_players))
 
-                # Try to archive the model file if it exists
+                # Only archive the shared .pth model file for fully culled NNs (Level 1)
                 nn_id = extract_nn_id(pid)
                 ai_type = extract_ai_type(pid)
-                if nn_id:
-                    model_path = self.model_dir / f"{nn_id}.pth"
-                    if model_path.exists():
-                        archive_dir = self.model_dir / "archived"
-                        archive_dir.mkdir(exist_ok=True)
-                        archive_path = archive_dir / f"{nn_id}_{int(time.time())}.pth"
-                        shutil.move(str(model_path), str(archive_path))
-                        logger.debug(f"Archived model: {model_path} -> {archive_path}")
+                should_archive_file = (
+                    nn_id is not None
+                    and nn_id not in archived_nn_files
+                    and (culled_nn_ids is None or nn_id in culled_nn_ids)
+                )
+                if should_archive_file and nn_id is not None:
+                    model_path = self._safe_model_path(nn_id)
+                    if model_path is not None and model_path.exists():
+                        archive_dir = (self.model_dir / "archived").resolve()
+                        archive_dir.mkdir(parents=True, exist_ok=True)
+                        archive_path = (archive_dir / f"{model_path.stem}_{int(time.time())}.pth").resolve()
+                        if archive_path.is_relative_to(archive_dir):
+                            shutil.move(str(model_path), str(archive_path))
+                            archived_nn_files.add(nn_id)
+                            logger.debug(f"Archived model: {model_path} -> {archive_path}")
 
                 # Emit culling event (Sprint 5)
                 if HAS_EVENTS and publish_composite_nn_culled is not None:
-                    import asyncio
+                    coro = None
                     try:
                         coro = publish_composite_nn_culled(
                             nn_id=nn_id or pid,
                             reason="hierarchical_culling",
                             final_elo=final_elo,
                             games_played=games_played,
-                            cull_level=1,  # Could be 1, 2, or 3 - simplified to 1
+                            cull_level=1 if (culled_nn_ids is None or nn_id in culled_nn_ids) else 2,
                             algorithms_tested=[ai_type] if ai_type else [],
                             board_type=self.board_type,
                             num_players=self.num_players,
@@ -532,9 +667,10 @@ class HierarchicalCullingController:
                         except RuntimeError:
                             asyncio.run(coro)
                     except (RuntimeError, OSError, TypeError, ValueError):
-                        pass
+                        if coro is not None:
+                            coro.close()
 
-            except Exception as e:
+            except (sqlite3.Error, OSError, shutil.Error, RuntimeError, ValueError, TypeError) as e:
                 logger.error(f"Failed to archive {pid}: {e}")
 
         conn.commit()

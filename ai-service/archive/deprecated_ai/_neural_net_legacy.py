@@ -45,9 +45,11 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import time
 import warnings
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 
 # Runtime deprecation warning - emit once per session
 warnings.warn(
@@ -1146,6 +1148,7 @@ def _infer_board_size(board: BoardState | GameState) -> int:
     return int(size)
 
 
+@lru_cache(maxsize=2048)
 def _pos_from_key(pos_key: str) -> Position:
     """Parse a BoardState dict key like 'x,y' or 'x,y,z' into a Position."""
     parts = pos_key.split(",")
@@ -1156,6 +1159,21 @@ def _pos_from_key(pos_key: str) -> Position:
         x, y, z = int(parts[0]), int(parts[1]), int(parts[2])
         return Position(x=x, y=y, z=z)
     raise ValueError(f"Invalid position key: {pos_key!r}")
+
+
+@lru_cache(maxsize=2048)
+def _feature_neighbor_keys(
+    pos_key: str,
+    board_type: BoardType,
+    size: int,
+) -> tuple[str, ...]:
+    """Cache only immutable neighbor keys, never board contents."""
+    pos = _pos_from_key(pos_key)
+    return tuple(
+        n.to_key()
+        for n in BoardGeometry.get_adjacent_positions(pos, board_type, size)
+        if BoardGeometry.is_within_bounds(n, board_type, size)
+    )
 
 
 def _to_canonical_xy(board: BoardState, pos: Position) -> tuple[int, int]:
@@ -3281,6 +3299,7 @@ class NeuralNetAI(BaseAI):
         self.feature_version = int(getattr(config, "feature_version", 1) or 1)
         # Dict[str, List[np.ndarray]] - Keyed by game_id
         self.game_history = {}
+        self._position_history: Any = None  # app/ai/position_history.py
 
         # Track which board type we're initialized for
         self._initialized_board_type: BoardType | None = None
@@ -3359,6 +3378,16 @@ class NeuralNetAI(BaseAI):
             if num_players is None:
                 num_players = getattr(config, "num_players", None)
             self._ensure_model_initialized(board_type, num_players)
+
+    @property
+    def per_player_value_heads_trained(self) -> bool:
+        """Whether the loaded network has one trained value column per seat."""
+        return getattr(self.model, "per_player_value_heads_trained", False) is True
+
+    def _restore_value_head_marker(self, metadata: Any) -> None:
+        from app.training.model_versioning import restore_value_head_marker
+
+        restore_value_head_marker(self.model, metadata)
 
     def _record_loaded_checkpoint(self, path: str, digest: str | None) -> None:
         """Keep the identity of the weights that entered this module."""
@@ -4624,6 +4653,7 @@ class NeuralNetAI(BaseAI):
             # wrong architectures, leaving random-initialized layers. (Mar 30, 2026)
             try:
                 self.model.load_state_dict(state_dict, strict=True)
+                self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
                 self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V5-Heavy weights from %s", model_path)
             except RuntimeError as e:
@@ -4825,6 +4855,7 @@ class NeuralNetAI(BaseAI):
             # Load weights — strict only (Mar 30, 2026)
             try:
                 self.model.load_state_dict(state_dict, strict=True)
+                self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
                 self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V3 weights from %s", model_path)
             except RuntimeError as e:
@@ -4964,6 +4995,7 @@ class NeuralNetAI(BaseAI):
             # Load weights — strict only (Mar 30, 2026)
             try:
                 self.model.load_state_dict(state_dict, strict=True)
+                self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
                 self._record_loaded_checkpoint(model_path, digest)
                 logger.info("Loaded V4 weights from %s", model_path)
             except RuntimeError as e:
@@ -5566,6 +5598,7 @@ class NeuralNetAI(BaseAI):
                         raise RuntimeError(msg)
 
                 self.model.load_state_dict(state_dict)
+                self._restore_value_head_marker(metadata)
                 # Mar 2026: Re-apply device after load_state_dict — PyTorch MPS
                 # doesn't reliably preserve device placement during load, causing
                 # "Input type (MPSFloatType) and weight type (torch.FloatTensor)"
@@ -5640,6 +5673,7 @@ class NeuralNetAI(BaseAI):
                         if isinstance(state_dict, dict):
                             state_dict = _strip_module_prefix(state_dict)
                         self.model.load_state_dict(state_dict)
+                        self._restore_value_head_marker(metadata)
                         self.model.to(self.device)
                         self.model.eval()
                         logger.info(
@@ -5855,6 +5889,45 @@ class NeuralNetAI(BaseAI):
         values, _ = self.evaluate_batch([game_state])
         return values[0] if values else 0.0
 
+    def _history_mode(self, state: Any) -> str | None:
+        from app.ai.position_history import history_mode
+
+        return history_mode(self.config, state.board_type, len(state.players))
+
+    def begin_search(self, state: GameState) -> float:
+        """Note the position a search starts from (app/ai/position_history.py).
+
+        Returns the seconds this took, without loading the network.
+        """
+        if self._history_mode(state) != "real":
+            return 0.0
+        self._ensure_model_initialized(state.board.type, num_players=infer_num_players(state))
+        started = time.perf_counter()
+        self._history().begin(state)
+        return time.perf_counter() - started
+
+    def _history(self) -> Any:
+        if self._position_history is None:
+            from app.ai.position_history import PositionHistory
+
+            self._position_history = PositionHistory(self._extract_features, self.history_length)
+        return self._position_history
+
+    def earlier_frames(self, state: GameState, frame: np.ndarray) -> list[np.ndarray] | None:
+        """Frames before ``state``, newest first; None leaves the caller's own filling."""
+        mode = self._history_mode(state)
+        if mode is None:
+            return None
+        if mode == "real":
+            return self._history().frames(state, frame)
+        from app.ai.position_history import fill
+
+        return fill(frame, self.history_length, mode)
+
+    def history_signature(self, state: Any) -> tuple | None:
+        """What tells apart two inputs with the same position now; None if nothing does."""
+        return self._history().signature(state) if self._history_mode(state) == "real" else None
+
     def evaluate_batch(
         self,
         game_states: list[GameState],
@@ -5909,8 +5982,8 @@ class NeuralNetAI(BaseAI):
 
                 # Try to get history
                 game_id = state.id
-                history: list[np.ndarray] = []
-                if game_id in self.game_history:
+                history: list[np.ndarray] = self.earlier_frames(state, features) or []
+                if not history and game_id in self.game_history:
                     # History list is [oldest, ..., newest]; we want
                     # newest-first for stacking.
                     hist_list = self.game_history[game_id][::-1]
@@ -6789,20 +6862,8 @@ class NeuralNetAI(BaseAI):
             if not (0 <= cx < board_size and 0 <= cy < board_size):
                 continue
 
-            neighbors = BoardGeometry.get_adjacent_positions(
-                pos,
-                board.type,
-                board.size,
-            )
             liberties = 0
-            for npos in neighbors:
-                if not BoardGeometry.is_within_bounds(
-                    npos,
-                    board.type,
-                    board.size,
-                ):
-                    continue
-                n_key = npos.to_key()
+            for n_key in _feature_neighbor_keys(pos_key, board.type, board.size):
                 if n_key in board.stacks or n_key in board.collapsed_spaces:
                     continue
                 liberties += 1
@@ -6826,20 +6887,8 @@ class NeuralNetAI(BaseAI):
             if not (0 <= cx < board_size and 0 <= cy < board_size):
                 continue
 
-            neighbors = BoardGeometry.get_adjacent_positions(
-                pos,
-                board.type,
-                board.size,
-            )
             neighbor_count = 0
-            for npos in neighbors:
-                if not BoardGeometry.is_within_bounds(
-                    npos,
-                    board.type,
-                    board.size,
-                ):
-                    continue
-                n_key = npos.to_key()
+            for n_key in _feature_neighbor_keys(pos_key, board.type, board.size):
                 neighbor_marker = board.markers.get(n_key)
                 if neighbor_marker is not None and neighbor_marker.player == marker.player:
                     neighbor_count += 1

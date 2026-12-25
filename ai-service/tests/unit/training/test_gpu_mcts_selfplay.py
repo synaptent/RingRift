@@ -25,6 +25,7 @@ from app.training.gpu_mcts_selfplay import (
     GPUMCTSSelfplayRunner,
     run_gpu_mcts_selfplay,
 )
+from scripts.generate_final_ranking_cases import build_position
 
 
 # =============================================================================
@@ -284,16 +285,12 @@ class TestGPUMCTSSelfplayRunner:
         """Test move-to-key conversion with positions."""
         runner = GPUMCTSSelfplayRunner(hex8_2p_config)
 
-        # Create mock move with positions
         from app.models import Move, MoveType, Position
 
-        move = MagicMock(spec=Move)
-        move.type = MoveType.PLACE_RING
-        move.from_pos = Position(x=2, y=3)
-        move.to = Position(x=4, y=5)
-
-        # No placement_count attribute
-        del move.placement_count
+        move = Move(
+            id="m", type=MoveType.PLACE_RING, player=1,
+            from_pos=Position(x=2, y=3), to=Position(x=4, y=5),
+        )
 
         key = runner._move_to_key(move)
         assert key == "place_ring_2,3_4,5"
@@ -304,11 +301,7 @@ class TestGPUMCTSSelfplayRunner:
 
         from app.models import Move, MoveType, Position
 
-        move = MagicMock(spec=Move)
-        move.type = MoveType.PLACE_RING
-        move.from_pos = None
-        move.to = Position(x=4, y=5)
-        del move.placement_count
+        move = Move(id="m", type=MoveType.PLACE_RING, player=1, to=Position(x=4, y=5))
 
         key = runner._move_to_key(move)
         assert key == "place_ring_none_4,5"
@@ -319,11 +312,9 @@ class TestGPUMCTSSelfplayRunner:
 
         from app.models import Move, MoveType, Position
 
-        move = MagicMock(spec=Move)
-        move.type = MoveType.PLACE_RING
-        move.from_pos = None
-        move.to = Position(x=1, y=2)
-        move.placement_count = 3
+        move = Move(
+            id="m", type=MoveType.PLACE_RING, player=1, to=Position(x=1, y=2), placement_count=3
+        )
 
         key = runner._move_to_key(move)
         assert key == "place_ring_none_1,2_3"
@@ -436,20 +427,10 @@ class TestGPUMCTSSelfplayRunnerValueAssignment:
             )
         game = GameRecord(game_id="test", samples=samples)
 
-        # Player 3 wins
-        final_state = MagicMock()
-        final_state.game_status = GameStatus.COMPLETED
-        final_state.winner = 3
-
-        # Rankings: P3=1st, P1=2nd, P4=3rd, P2=4th
-        players = []
-        for pn, territory, rings in [(1, 15, 0), (2, 5, 3), (3, 0, 0), (4, 10, 1)]:
-            p = MagicMock()
-            p.player_number = pn
-            p.territory_spaces = territory
-            p.eliminated_rings = rings
-            players.append(p)
-        final_state.players = players
+        # Player 3 wins. Rankings: P3=1st, P1=2nd, P4=3rd, P2=4th. P4 and P2 have
+        # the same territory, and more eliminated rings rank higher.
+        final_state = build_position(3, [(15, 0), (5, 1), (0, 0), (5, 3)])
+        assert final_state.game_status == GameStatus.COMPLETED
 
         runner._assign_values(game, final_state)
 

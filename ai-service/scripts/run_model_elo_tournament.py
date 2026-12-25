@@ -1331,6 +1331,7 @@ def run_model_matchup(
             continue
 
         if result.get("error") or result.get("winner") == "error":
+            print(f"Game {game_num} not counted: {result.get('error')}")
             results["errors"] += 1
             continue
 

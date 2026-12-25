@@ -22,13 +22,19 @@ Usage:
 
 import argparse
 import asyncio
+import contextlib
 import logging
+import math
 import sqlite3
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 logging.basicConfig(
     level=logging.INFO,
@@ -109,9 +115,9 @@ def parse_config_key(config_key: str) -> tuple[str, int]:
     return board_type, num_players
 
 
-def get_canonical_model_path(config_key: str) -> Path:
+def get_canonical_model_path(config_key: str, models_dir: Path | None = None) -> Path:
     """Get path to canonical model for a config."""
-    model_dir = Path("models")
+    model_dir = Path(models_dir) if models_dir is not None else AI_SERVICE_ROOT / "models"
     patterns = [
         f"canonical_{config_key}.pth",
         f"ringrift_best_{config_key}.pth",
@@ -161,7 +167,7 @@ async def run_evaluation_games(
 
     # Try to import game gauntlet
     try:
-        from app.training.game_gauntlet import run_baseline_gauntlet, BaselineOpponent
+        from app.training.game_gauntlet import BaselineOpponent, run_baseline_gauntlet
     except ImportError:
         logger.error("Cannot import game_gauntlet - evaluation not available")
         return {"error": "game_gauntlet not available"}
@@ -170,8 +176,10 @@ async def run_evaluation_games(
     logger.info(f"  Model: {model_path}")
     logger.info(f"  Harness: {harness}, Budget: {budget}")
 
-    # Run games vs random
-    random_results = {"wins": 0, "losses": 0, "games": games_vs_random}
+    # Run games vs random — only count completed games from successful evaluations
+    # (never convert a gauntlet crash into bogus draws!).
+    random_results: dict[str, Any] = {"wins": 0, "losses": 0, "draws": 0, "games": 0}
+    errors: list[str] = []
     if games_vs_random > 0:
         try:
             result = await asyncio.to_thread(
@@ -185,22 +193,26 @@ async def run_evaluation_games(
                 verbose=True,
                 check_baseline_gating=False,  # Skip gating for refresh
             )
-            # Extract RANDOM-specific results from the gauntlet result
-            # opponent_results uses string keys like "random", "heuristic"
             if hasattr(result, 'opponent_results') and "random" in result.opponent_results:
                 opp_result = result.opponent_results["random"]
-                random_results["wins"] = opp_result.get("wins", 0)
-                random_results["losses"] = opp_result.get("losses", 0)
+                r_wins = int(opp_result.get("wins", 0))
+                r_losses = int(opp_result.get("losses", 0))
+                r_games = int(opp_result.get("games", r_wins + r_losses + int(opp_result.get("draws", 0))))
+                r_draws = int(opp_result.get("draws", max(0, r_games - r_wins - r_losses)))
             else:
-                # Fall back to total counts
-                random_results["wins"] = getattr(result, 'total_wins', 0)
-                random_results["losses"] = getattr(result, 'total_losses', 0)
-            logger.info(f"  vs Random: {random_results['wins']}/{games_vs_random} wins")
+                r_wins = int(getattr(result, 'total_wins', 0))
+                r_losses = int(getattr(result, 'total_losses', 0))
+                r_draws = int(getattr(result, 'total_draws', 0))
+                r_games = int(getattr(result, 'total_games', r_wins + r_losses + r_draws))
+            random_results = {"wins": r_wins, "losses": r_losses, "draws": r_draws, "games": r_games}
+            logger.info(f"  vs Random: {r_wins}/{r_games} wins")
         except Exception as e:
             logger.warning(f"  vs Random failed: {e}")
+            random_results["error"] = str(e)
+            errors.append(f"random: {e}")
 
     # Run games vs heuristic
-    heuristic_results = {"wins": 0, "losses": 0, "games": games_vs_heuristic}
+    heuristic_results: dict[str, Any] = {"wins": 0, "losses": 0, "draws": 0, "games": 0}
     if games_vs_heuristic > 0:
         try:
             result = await asyncio.to_thread(
@@ -214,29 +226,45 @@ async def run_evaluation_games(
                 verbose=True,
                 check_baseline_gating=False,  # Skip gating for refresh
             )
-            # Extract HEURISTIC-specific results from the gauntlet result
-            # opponent_results uses string keys like "random", "heuristic"
             if hasattr(result, 'opponent_results') and "heuristic" in result.opponent_results:
                 opp_result = result.opponent_results["heuristic"]
-                heuristic_results["wins"] = opp_result.get("wins", 0)
-                heuristic_results["losses"] = opp_result.get("losses", 0)
+                h_wins = int(opp_result.get("wins", 0))
+                h_losses = int(opp_result.get("losses", 0))
+                h_games = int(opp_result.get("games", h_wins + h_losses + int(opp_result.get("draws", 0))))
+                h_draws = int(opp_result.get("draws", max(0, h_games - h_wins - h_losses)))
             else:
-                # Fall back to total counts
-                heuristic_results["wins"] = getattr(result, 'total_wins', 0)
-                heuristic_results["losses"] = getattr(result, 'total_losses', 0)
-            logger.info(f"  vs Heuristic: {heuristic_results['wins']}/{games_vs_heuristic} wins")
+                h_wins = int(getattr(result, 'total_wins', 0))
+                h_losses = int(getattr(result, 'total_losses', 0))
+                h_draws = int(getattr(result, 'total_draws', 0))
+                h_games = int(getattr(result, 'total_games', h_wins + h_losses + h_draws))
+            heuristic_results = {"wins": h_wins, "losses": h_losses, "draws": h_draws, "games": h_games}
+            logger.info(f"  vs Heuristic: {h_wins}/{h_games} wins")
         except Exception as e:
             logger.warning(f"  vs Heuristic failed: {e}")
+            heuristic_results["error"] = str(e)
+            errors.append(f"heuristic: {e}")
 
     total_wins = random_results["wins"] + heuristic_results["wins"]
     total_losses = random_results["losses"] + heuristic_results["losses"]
-    total_games = games_vs_random + games_vs_heuristic
+    total_draws = random_results["draws"] + heuristic_results["draws"]
+    total_games = random_results["games"] + heuristic_results["games"]
+
+    if total_games == 0 and errors:
+        return {
+            "error": "; ".join(errors),
+            "games_played": 0,
+            "wins": 0,
+            "losses": 0,
+            "draws": 0,
+            "vs_random": random_results,
+            "vs_heuristic": heuristic_results,
+        }
 
     return {
         "games_played": total_games,
         "wins": total_wins,
         "losses": total_losses,
-        "draws": total_games - total_wins - total_losses,
+        "draws": total_draws,
         "vs_random": random_results,
         "vs_heuristic": heuristic_results,
     }
@@ -258,57 +286,57 @@ def record_elo_result(
     Creates or updates composite participant ID with full harness metadata.
     Returns the new Elo rating.
     """
+    if games_played <= 0:
+        raise ValueError(f"games_played must be positive, got {games_played}")
+    if wins < 0 or losses < 0 or draws < 0 or wins + losses + draws > games_played:
+        raise ValueError(
+            f"Inconsistent match counts: wins={wins}, losses={losses}, draws={draws}, games={games_played}"
+        )
+
     board_type, num_players = parse_config_key(config_key)
 
-    conn = sqlite3.connect(db_path)
+    # Credit draws as 0.5 points rather than treating them as full losses
+    score_rate = (wins + 0.5 * draws) / games_played
 
-    # Check if entry exists
-    cur = conn.execute("""
-        SELECT rating, games_played, wins, losses, draws
-        FROM elo_ratings
-        WHERE participant_id = ? AND board_type = ? AND num_players = ?
-    """, (composite_id, board_type, num_players))
-
-    row = cur.fetchone()
-
-    if row:
-        # Update existing entry
-        old_rating, old_games, old_wins, old_losses, old_draws = row
-        new_games = old_games + games_played
-        new_wins = old_wins + wins
-        new_losses = old_losses + losses
-        new_draws = old_draws + draws
-
-        # Simple Elo update based on win rate vs baseline
-        # Baseline (random) is 400 Elo, Heuristic is ~1200 Elo
-        win_rate = wins / games_played if games_played > 0 else 0.5
-        expected_elo = 400 + (win_rate * 1200)  # Scale 400-1600 based on win rate
-        new_rating = old_rating + 32 * (win_rate - 0.5)  # K=32 adjustment
-
-        conn.execute("""
-            UPDATE elo_ratings
-            SET rating = ?, games_played = ?, wins = ?, losses = ?, draws = ?,
-                last_update = ?
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        cur = conn.execute("""
+            SELECT rating, games_played, wins, losses, draws
+            FROM elo_ratings
             WHERE participant_id = ? AND board_type = ? AND num_players = ?
-        """, (new_rating, new_games, new_wins, new_losses, new_draws,
-              time.time(), composite_id, board_type, num_players))
+        """, (composite_id, board_type, num_players))
 
-    else:
-        # Create new entry
-        # Start at 1500 and adjust based on win rate
-        win_rate = wins / games_played if games_played > 0 else 0.5
-        new_rating = 1500 + 100 * (win_rate - 0.5)  # Scale around 1500
+        row = cur.fetchone()
 
-        conn.execute("""
-            INSERT INTO elo_ratings
-            (participant_id, board_type, num_players, rating, games_played,
-             wins, losses, draws, last_update)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (composite_id, board_type, num_players, new_rating, games_played,
-              wins, losses, draws, time.time()))
+        if row:
+            old_rating, old_games, old_wins, old_losses, old_draws = row
+            if old_rating is None or not math.isfinite(float(old_rating)):
+                raise ValueError(f"Non-finite existing rating {old_rating!r} for {composite_id}")
+            new_games = old_games + games_played
+            new_wins = old_wins + wins
+            new_losses = old_losses + losses
+            new_draws = old_draws + draws
+            new_rating = float(old_rating) + 32.0 * (score_rate - 0.5)
 
-    conn.commit()
-    conn.close()
+            conn.execute("""
+                UPDATE elo_ratings
+                SET rating = ?, games_played = ?, wins = ?, losses = ?, draws = ?,
+                    last_update = ?
+                WHERE participant_id = ? AND board_type = ? AND num_players = ?
+            """, (new_rating, new_games, new_wins, new_losses, new_draws,
+                  time.time(), composite_id, board_type, num_players))
+
+        else:
+            new_rating = 1500.0 + 100.0 * (score_rate - 0.5)
+
+            conn.execute("""
+                INSERT INTO elo_ratings
+                (participant_id, board_type, num_players, rating, games_played,
+                 wins, losses, draws, last_update)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (composite_id, board_type, num_players, new_rating, games_played,
+                  wins, losses, draws, time.time()))
+
+        conn.commit()
 
     logger.info(f"Recorded Elo for {composite_id}: {new_rating:.1f} ({games_played} games)")
     return new_rating

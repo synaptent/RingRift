@@ -3,6 +3,7 @@ import { PlayerChoice, PlayerChoiceResponse, positionToString } from '../../shar
 import { PlayerInteractionHandler } from './PlayerInteractionManager';
 import { logger } from '../utils/logger';
 import {
+  type ChoiceCancelReason,
   type ChoiceStatus,
   makePendingChoiceStatus,
   markChoiceCanceled,
@@ -83,6 +84,10 @@ function timeoutDefault(choice: PlayerChoice): { selection: unknown; label: stri
  */
 export class WebSocketInteractionHandler implements PlayerInteractionHandler {
   private readonly pending = new Map<string, PendingChoice>();
+  private readonly inFlightBeforeChoice = new Map<
+    string,
+    { playerNumber: number; cancel: (reason: ChoiceCancelReason) => void }
+  >();
 
   /**
    * Diagnostic record of the last known lifecycle state for each choice,
@@ -118,7 +123,7 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
   async requestChoice(choice: PlayerChoice): Promise<PlayerChoiceResponse<unknown>> {
     const key = this.getKey(choice.gameId, choice.id, choice.playerNumber);
 
-    if (this.pending.has(key)) {
+    if (this.pending.has(key) || this.inFlightBeforeChoice.has(key)) {
       throw new Error(`WebSocketInteractionHandler: choice already pending for key ${key}`);
     }
 
@@ -130,8 +135,32 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
     // RR-FIX-2026-01-18: Call onBeforeChoice callback to broadcast intermediate
     // game state before showing the choice UI. This ensures the client sees the
     // board update (e.g., piece moved) while they're deciding (e.g., territory claim).
-    if (this.onBeforeChoice) {
-      await this.onBeforeChoice(choice);
+    const beforeChoice = this.onBeforeChoice;
+    if (beforeChoice) {
+      // A broadcast can outlive the session. Make it cancellable without
+      // exposing an unannounced choice to reconnect or starting its clock.
+      let cancellation: Error | undefined;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          this.inFlightBeforeChoice.set(key, {
+            playerNumber: choice.playerNumber,
+            cancel: (reason) => {
+              this.inFlightBeforeChoice.delete(key);
+              const status = makePendingChoiceStatus(choice, timeoutMs);
+              this.lastChoiceStatuses.set(key, markChoiceCanceled(status, reason));
+              const cause = reason === 'DISCONNECT' ? 'due to player disconnect' : 'by server';
+              cancellation = new Error(`Choice ${choice.id} was cancelled ${cause}`);
+              reject(cancellation);
+            },
+          });
+          Promise.resolve(beforeChoice.call(this, choice)).then(resolve, reject);
+        });
+        // The broadcast may have resolved just before cancellation.
+        if (cancellation) throw cancellation;
+      } finally {
+        // Cancellation released the key synchronously. A retry may own it now.
+        if (!cancellation) this.inFlightBeforeChoice.delete(key);
+      }
     }
 
     const target = this.getTargetForPlayer(choice.playerNumber);
@@ -202,8 +231,15 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
       // Emit the choice to the client. This can target a specific socket id,
       // a per-user room, or any other Socket.IO namespace configured by
       // WebSocketServer.
-      if (target)
-        this.io.to(target).emit('player_choice_required', this.wireChoice(choice, timeoutMs));
+      if (target) {
+        try {
+          this.io.to(target).emit('player_choice_required', this.wireChoice(choice, timeoutMs));
+        } catch (emitErr) {
+          clearTimeout(timeoutHandle);
+          this.pending.delete(key);
+          reject(emitErr instanceof Error ? emitErr : new Error(String(emitErr)));
+        }
+      }
     });
   }
 
@@ -271,6 +307,7 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
    */
   cancelChoice(gameId: string, choiceId: string, playerNumber: number): void {
     const key = this.getKey(gameId, choiceId, playerNumber);
+    this.inFlightBeforeChoice.get(key)?.cancel('SERVER_CANCEL');
     const pending = this.pending.get(key);
     if (!pending) return;
 
@@ -299,6 +336,9 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
    * This ensures stale choices don't block game progression.
    */
   cancelAllChoicesForPlayer(playerNumber: number): void {
+    for (const request of this.inFlightBeforeChoice.values()) {
+      if (request.playerNumber === playerNumber) request.cancel('DISCONNECT');
+    }
     const keysToCancel: string[] = [];
 
     for (const [key, pending] of this.pending.entries()) {
@@ -338,6 +378,9 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
    * no in-flight decision promises or client UI remain after completion.
    */
   cancelAllChoices(): void {
+    for (const request of this.inFlightBeforeChoice.values()) {
+      request.cancel('SERVER_CANCEL');
+    }
     const pendings = Array.from(this.pending.values());
     for (const pending of pendings) {
       const { choice } = pending;
@@ -388,13 +431,28 @@ export class WebSocketInteractionHandler implements PlayerInteractionHandler {
   }
 
   private shallowOptionEquals(a: unknown, b: unknown): boolean {
-    // For now, rely on JSON stringification for simple structural equality.
-    // This is sufficient for the current PlayerChoice option shapes and
-    // mirrors the behaviour of many lightweight deep-equality helpers.
-    try {
-      return JSON.stringify(a) === JSON.stringify(b);
-    } catch {
+    if (a === b) {
+      return true;
+    }
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
       return false;
     }
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+        return false;
+      }
+      return a.every((item, idx) => this.shallowOptionEquals(item, b[idx]));
+    }
+    const aObj = a as Record<string, unknown>;
+    const bObj = b as Record<string, unknown>;
+    const aKeys = Object.keys(aObj).filter((k) => aObj[k] !== undefined);
+    const bKeys = Object.keys(bObj).filter((k) => bObj[k] !== undefined);
+    if (aKeys.length !== bKeys.length) {
+      return false;
+    }
+    return aKeys.every(
+      (k) =>
+        Object.prototype.hasOwnProperty.call(bObj, k) && this.shallowOptionEquals(aObj[k], bObj[k])
+    );
   }
 }

@@ -185,6 +185,33 @@ const getAllowedOrigins = (): (string | RegExp)[] => {
  * Cookie-based auth (refresh tokens) uses sameSite: 'strict' which provides
  * CSRF protection for cookie-carrying requests.
  */
+const normalizeOriginString = (value: string): string => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.origin !== 'null' ? parsed.origin : trimmed;
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+};
+
+const matchesAllowedOrigin = (origin: string, allowedOrigins: (string | RegExp)[]): boolean => {
+  const normalizedOrigin = normalizeOriginString(origin);
+  return allowedOrigins.some((allowed) => {
+    if (typeof allowed === 'string') {
+      return allowed === origin || normalizeOriginString(allowed) === normalizedOrigin;
+    }
+    // Reset lastIndex so global/sticky RegExp entries remain deterministic across calls.
+    allowed.lastIndex = 0;
+    const matched = allowed.test(origin);
+    allowed.lastIndex = 0;
+    return matched;
+  });
+};
+
 export const corsMiddleware: RequestHandler = cors({
   // Origin validation - uses the allowedOrigins from config
   origin: (origin, callback) => {
@@ -197,13 +224,7 @@ export const corsMiddleware: RequestHandler = cors({
     const allowedOrigins = getAllowedOrigins();
 
     // Check if origin matches any allowed origin (string or regex)
-    const isAllowed = allowedOrigins.some((allowed) => {
-      if (typeof allowed === 'string') {
-        return allowed === origin;
-      }
-      // RegExp pattern
-      return allowed.test(origin);
-    });
+    const isAllowed = matchesAllowedOrigin(origin, allowedOrigins);
 
     if (isAllowed) {
       callback(null, true);
@@ -239,6 +260,7 @@ export const corsMiddleware: RequestHandler = cors({
     'X-RateLimit-Limit',
     'X-RateLimit-Remaining',
     'X-RateLimit-Reset',
+    'Retry-After',
   ],
 
   // Preflight request cache duration (in seconds)
@@ -252,82 +274,10 @@ export const corsMiddleware: RequestHandler = cors({
 });
 
 // ====================================================================
-// Origin Validation Middleware
-// ====================================================================
-
-/**
- * Additional origin validation for state-changing requests.
- * This provides defense-in-depth by validating Origin/Referer headers
- * on mutating requests.
- *
- * NOTE: This is complementary to CORS. CORS handles browser preflight and
- * response headers, while this validates the actual Origin header on the
- * request for defense-in-depth.
- */
-export const originValidationMiddleware: RequestHandler = (req, res, next) => {
-  // Skip for safe HTTP methods (GET, HEAD, OPTIONS)
-  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
-    return next();
-  }
-
-  // Skip origin validation in development for easier testing
-  if (config.isDevelopment) {
-    return next();
-  }
-
-  const origin = req.get('Origin');
-  const referer = req.get('Referer');
-
-  // If no Origin header, check Referer (some older browsers)
-  // An unparsable Referer fails closed: it is treated as a disallowed origin.
-  let refererUnparsable = false;
-  let refererOrigin: string | null = null;
-  if (!origin && referer) {
-    try {
-      refererOrigin = new URL(referer).origin;
-    } catch {
-      refererUnparsable = true;
-    }
-  }
-  const requestOrigin = origin || refererOrigin;
-
-  // Allow requests without origin (server-to-server, mobile apps)
-  if (!requestOrigin && !refererUnparsable) {
-    return next();
-  }
-
-  const allowedOrigins = getAllowedOrigins();
-
-  const isAllowed =
-    requestOrigin !== null &&
-    allowedOrigins.some((allowed) => {
-      if (typeof allowed === 'string') {
-        return allowed === requestOrigin;
-      }
-      return allowed.test(requestOrigin);
-    });
-
-  if (!isAllowed) {
-    res.status(403).json({
-      success: false,
-      error: {
-        message: 'Origin not allowed',
-        code: 'FORBIDDEN_ORIGIN',
-        timestamp: new Date(),
-      },
-    });
-    return;
-  }
-
-  next();
-};
-
-// ====================================================================
 // Export all security middleware
 // ====================================================================
 
 export const securityMiddleware = {
   headers: securityHeaders,
   cors: corsMiddleware,
-  originValidation: originValidationMiddleware,
 };

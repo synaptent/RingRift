@@ -8,6 +8,7 @@ import { AuthenticatedRequest, getAuthUserId } from '../middleware/auth';
 import { createError, asyncHandler } from '../middleware/errorHandler';
 import { adaptiveRateLimiter, sandboxAiRateLimiter } from '../middleware/rateLimiter';
 import { logger } from '../utils/logger';
+import { routeParam } from '../utils/routeParam';
 import { ErrorCodes, ErrorCodeMessages } from '../errors';
 import {
   GameIdParamSchema,
@@ -19,7 +20,11 @@ import {
 } from '../../shared/validation/schemas';
 import { getValidatedQuery, validateQuery, validateParams } from '../middleware/validateRequest';
 import { GameState } from '../../shared/types/game';
-import { getDisplayUsername } from './user';
+import {
+  DELETED_USER_DISPLAY_NAME,
+  getDisplayUsername,
+  withDisplayName,
+} from '../utils/deletedUsers';
 import { config } from '../config';
 import { createDecisionPhaseFixtureGame } from '../game/testFixtures/decisionPhaseFixtures';
 import { getAIServiceClient, type LadderHealthQuery } from '../services/AIServiceClient';
@@ -31,6 +36,7 @@ import {
 import type { WebSocketServer } from '../websocket/server';
 import { assertUserCanViewGame } from './game/accessControl';
 import type { GameRouteContext } from './game/routeContext';
+import { toGameReply } from './game/gameReply';
 import { joinGame } from './game/joinGame';
 import { registerCreateGameRoute } from './game/createGameRoute';
 import { registerLeaveGameRoute } from './game/leaveGameRoute';
@@ -150,12 +156,21 @@ router.post(
     // Validate timeout overrides if provided (only allow in test/dev)
     const shortTimeoutMs = body.shortTimeoutMs;
     const shortWarningBeforeMs = body.shortWarningBeforeMs;
-    if (shortTimeoutMs !== undefined && (shortTimeoutMs < 1000 || shortTimeoutMs > 60000)) {
+    if (
+      shortTimeoutMs !== undefined &&
+      (typeof shortTimeoutMs !== 'number' ||
+        !Number.isFinite(shortTimeoutMs) ||
+        shortTimeoutMs < 1000 ||
+        shortTimeoutMs > 60000)
+    ) {
       throw createError('shortTimeoutMs must be between 1000 and 60000', 400, 'INVALID_TIMEOUT');
     }
     if (
       shortWarningBeforeMs !== undefined &&
-      (shortWarningBeforeMs < 500 || shortWarningBeforeMs > 30000)
+      (typeof shortWarningBeforeMs !== 'number' ||
+        !Number.isFinite(shortWarningBeforeMs) ||
+        shortWarningBeforeMs < 500 ||
+        shortWarningBeforeMs > 30000)
     ) {
       throw createError(
         'shortWarningBeforeMs must be between 500 and 30000',
@@ -275,7 +290,7 @@ sandboxHelperRoutes.post(
     }
 
     const body = (req.body || {}) as { state?: SerializedGameState };
-    if (!body.state) {
+    if (!body.state || typeof body.state !== 'object' || Array.isArray(body.state)) {
       throw createError('Missing serialized sandbox state', 400, 'INVALID_REQUEST');
     }
 
@@ -289,7 +304,12 @@ sandboxHelperRoutes.post(
       );
     }
 
-    const gameState = deserializeGameState(body.state);
+    let gameState: GameState;
+    try {
+      gameState = deserializeGameState(body.state);
+    } catch {
+      throw createError('Invalid serialized sandbox state', 400, 'INVALID_REQUEST');
+    }
     const aiClient = getAIServiceClient();
     try {
       const response = await aiClient.evaluatePositionMulti(gameState);
@@ -393,7 +413,7 @@ sandboxHelperRoutes.post(
       playerNumber?: number;
     };
 
-    if (!body.state) {
+    if (!body.state || typeof body.state !== 'object' || Array.isArray(body.state)) {
       throw createError('Missing serialized sandbox state', 400, 'INVALID_REQUEST');
     }
 
@@ -407,7 +427,12 @@ sandboxHelperRoutes.post(
       );
     }
 
-    const gameState = deserializeGameState(body.state);
+    let gameState: GameState;
+    try {
+      gameState = deserializeGameState(body.state);
+    } catch {
+      throw createError('Invalid serialized sandbox state', 400, 'INVALID_REQUEST');
+    }
     const playerNumber = body.playerNumber ?? gameState.currentPlayer;
     if (
       !Number.isInteger(playerNumber) ||
@@ -419,7 +444,9 @@ sandboxHelperRoutes.post(
 
     const difficultyRaw = body.difficulty;
     const difficulty =
-      typeof difficultyRaw === 'number' ? Math.max(1, Math.min(10, Math.round(difficultyRaw))) : 5;
+      typeof difficultyRaw === 'number' && Number.isFinite(difficultyRaw)
+        ? Math.max(1, Math.min(10, Math.round(difficultyRaw)))
+        : 5;
 
     const aiClient = getAIServiceClient();
     const controller = new AbortController();
@@ -669,7 +696,9 @@ router.get(
       ],
     };
 
-    if (status) {
+    if (status === PrismaGameStatus.completed) {
+      whereClause.status = { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] };
+    } else if (status) {
       whereClause.status = status;
     }
 
@@ -705,7 +734,7 @@ router.get(
       }
 
       return {
-        ...game,
+        ...toGameReply(game),
         ...(resultReason && { resultReason }),
       };
     });
@@ -755,7 +784,7 @@ router.get(
   '/invite/:inviteCode',
   validateParams(InviteCodeParamSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { inviteCode } = req.params;
+    const inviteCode = routeParam(req, 'inviteCode');
 
     const prisma = getDatabaseClient();
     if (!prisma) {
@@ -779,8 +808,18 @@ router.get(
     const humans = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
       Boolean
     ).length;
-    const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: number } | undefined;
-    const playerCount = humans + (ai?.count ?? 0);
+    let aiCount = 0;
+    try {
+      const rawAi = (
+        readGameSnapshot(game.gameState).aiOpponents as { count?: unknown } | undefined
+      )?.count;
+      if (typeof rawAi === 'number' && Number.isInteger(rawAi) && rawAi > 0) {
+        aiCount = rawAi;
+      }
+    } catch {
+      logger.warn('Invite preview snapshot unavailable', { gameId: game.id });
+    }
+    const playerCount = Math.min(game.maxPlayers, humans + aiCount);
 
     res.json({
       success: true,
@@ -794,7 +833,9 @@ router.get(
           status: game.status,
           isRated: game.isRated,
           playerCount,
-          players: [game.player1, game.player2, game.player3, game.player4].filter(Boolean),
+          players: [game.player1, game.player2, game.player3, game.player4]
+            .filter(Boolean)
+            .map(withDisplayName),
           createdAt: game.createdAt,
         },
       },
@@ -828,7 +869,7 @@ router.post(
   '/invite/:inviteCode/join',
   validateParams(InviteCodeParamSchema),
   asyncHandler((req: AuthenticatedRequest, res: Response) =>
-    joinGame(req, res, routeContext, { inviteCode: req.params.inviteCode })
+    joinGame(req, res, routeContext, { inviteCode: routeParam(req, 'inviteCode') })
   )
 );
 
@@ -947,12 +988,17 @@ router.get(
     // The winner carries the same public profile fields as the seated players
     // and nothing else; an unfinished game (or a draw) has no winner.
     const winner = game.winner
-      ? { id: game.winner.id, username: game.winner.username, rating: game.winner.rating }
+      ? withDisplayName({
+          id: game.winner.id,
+          username: game.winner.username,
+          rating: game.winner.rating,
+        })
       : null;
+    const moves = game.moves.map((move) => ({ ...move, player: withDisplayName(move.player) }));
 
     res.json({
       success: true,
-      data: { game: { ...game, winner } },
+      data: { game: { ...toGameReply(game), winner, moves } },
     });
   })
 );
@@ -1133,7 +1179,7 @@ router.post(
   '/:gameId/join',
   validateParams(GameIdParamSchema),
   asyncHandler((req: AuthenticatedRequest, res: Response) =>
-    joinGame(req, res, routeContext, { id: req.params.gameId })
+    joinGame(req, res, routeContext, { id: routeParam(req, 'gameId') })
   )
 );
 
@@ -1282,7 +1328,7 @@ router.get(
   '/:gameId/moves',
   validateParams(GameIdParamSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { gameId } = req.params;
+    const gameId = routeParam(req, 'gameId');
     const userId = getAuthUserId(req);
 
     const prisma = getDatabaseClient();
@@ -1323,7 +1369,9 @@ router.get(
 
     res.json({
       success: true,
-      data: { moves },
+      data: {
+        moves: moves.map((move) => ({ ...move, player: withDisplayName(move.player) })),
+      },
     });
   })
 );
@@ -1430,8 +1478,9 @@ router.post(
     // Apply timeout protection to prevent unbounded hangs on lock contention or
     // rules engine deadlocks. Returns 504 Gateway Timeout if exceeded.
     const timeoutMs = config.featureFlags.httpMoveHarness.timeoutMs;
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('HTTP_MOVE_HARNESS_TIMEOUT')), timeoutMs);
+      timeoutHandle = setTimeout(() => reject(new Error('HTTP_MOVE_HARNESS_TIMEOUT')), timeoutMs);
     });
 
     let rulesResult: import('../game/RulesBackendFacade').RulesResult | undefined;
@@ -1556,6 +1605,10 @@ router.post(
         },
       });
       return;
+    } finally {
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
     }
 
     // Defensive: handle an explicit non-success RulesResult if the host path
@@ -1665,7 +1718,7 @@ router.get(
   '/:gameId/history',
   validateParams(GameIdParamSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { gameId } = req.params;
+    const gameId = routeParam(req, 'gameId');
     const userId = getAuthUserId(req);
 
     const prisma = getDatabaseClient();
@@ -1710,23 +1763,54 @@ router.get(
       },
     });
 
+    const historyConflict = () =>
+      createError(
+        'Game history is inconsistent. Reload the game to try again.',
+        409,
+        'HISTORY_CONFLICT'
+      );
     try {
       await verifyHostedHistory(game, moves);
     } catch (error) {
-      if (error instanceof HostedHistoryConflict)
-        throw createError(
-          'Game history is inconsistent. Reload the game to try again.',
-          409,
-          'HISTORY_CONFLICT'
-        );
+      if (error instanceof HostedHistoryConflict) throw historyConflict();
       throw error;
     }
 
-    // Format response according to the API specification
-    // Player names are transformed to show "Deleted Player" for anonymized users
+    // An import can store the uploader's account on moves by several seats.
+    // Keep the original id, but avoid crediting that account for someone else's turn.
+    const seats = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].slice(
+      0,
+      game.maxPlayers
+    );
+    let swapped = false;
     const formattedMoves = moves.map((move) => {
-      const moveData = move.moveData as Prisma.JsonObject | null;
-      const rawAutoResolved = moveData?.decisionAutoResolved as Prisma.JsonObject | undefined;
+      // Older saves can contain JSON text. Use the same object shape for
+      // replay and the badge, after verifying the original rows.
+      let moveData: Record<string, unknown>;
+      try {
+        moveData = readGameSnapshot(move.moveData);
+      } catch {
+        throw historyConflict();
+      }
+
+      const seat = moveData.player;
+      let playerName = getDisplayUsername(move.player?.username);
+      if (
+        playerName !== DELETED_USER_DISPLAY_NAME &&
+        typeof seat === 'number' &&
+        Number.isInteger(seat) &&
+        seat >= 1 &&
+        seat <= seats.length &&
+        move.playerId &&
+        seats.includes(move.playerId) &&
+        seats[swapped ? 2 - seat : seat - 1] !== move.playerId
+      ) {
+        playerName = `Player ${seat}`;
+      }
+      // The swap itself belongs to the original seat. Only subsequent moves change sides.
+      if (game.maxPlayers === 2 && moveData.type === 'swap_sides') swapped = true;
+
+      const rawAutoResolved = moveData.decisionAutoResolved as Prisma.JsonObject | undefined;
 
       // Project any persisted decisionAutoResolved metadata into a compact
       // autoResolved badge payload for the history API. This intentionally
@@ -1743,9 +1827,9 @@ router.get(
       return {
         moveNumber: move.moveNumber,
         playerId: move.playerId,
-        playerName: getDisplayUsername(move.player.username),
+        playerName,
         moveType: move.moveType,
-        moveData: moveData || {},
+        moveData,
         timestamp: move.timestamp.toISOString(),
         ...(autoResolved && { autoResolved }),
       };
@@ -1955,7 +2039,7 @@ router.get(
   '/:gameId/diagnostics/session',
   validateParams(GameIdParamSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const { gameId } = req.params;
+    const gameId = routeParam(req, 'gameId');
     const userId = getAuthUserId(req);
 
     const prisma = getDatabaseClient();
@@ -2140,7 +2224,7 @@ router.get(
 
     res.json({
       success: true,
-      data: { games },
+      data: { games: games.map(toGameReply) },
     });
   })
 );
@@ -2198,7 +2282,7 @@ router.get(
 
     for (const entry of searching) {
       byBoardType[entry.boardType] = (byBoardType[entry.boardType] || 0) + 1;
-      totalWaitTime += now - entry.joinedAt.getTime();
+      totalWaitTime += Math.max(0, now - entry.joinedAt.getTime());
     }
 
     // Wait time is measured per player. Match counts are per game,

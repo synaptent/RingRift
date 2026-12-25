@@ -21,6 +21,53 @@ import type { BoardType as DomainBoardType, GameState } from '../../shared/types
 import { verifiedSelfPlayRecord } from './verifiedSelfPlayRecord';
 import type { RecordSource } from '../../shared/types/gameRecord';
 import { replayRecordedActions } from '../../shared/replay/recordedActions';
+
+type RecordingPart = 'initial state' | 'move';
+
+export class SelfPlayRecordDamagedError extends Error {
+  constructor(
+    readonly gameId: string,
+    readonly part: RecordingPart
+  ) {
+    super('This recording is damaged and cannot be opened.');
+    this.name = 'SelfPlayRecordDamagedError';
+  }
+}
+
+const MAX_DECOMPRESSED_RECORDING_BYTES = 16 * 1024 * 1024;
+
+function parseRecordingJson(
+  gameId: string,
+  part: RecordingPart,
+  data: string | Buffer | Uint8Array | null | undefined,
+  compressed = false
+): unknown {
+  const isBinary = Buffer.isBuffer(data) || ArrayBuffer.isView(data);
+  if (typeof data !== 'string' && !isBinary) {
+    throw new SelfPlayRecordDamagedError(gameId, part);
+  }
+  try {
+    const json =
+      compressed && isBinary
+        ? gunzipSync(data, { maxOutputLength: MAX_DECOMPRESSED_RECORDING_BYTES })
+        : data;
+    return JSON.parse(typeof json === 'string' ? json : Buffer.from(json).toString('utf8'));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (
+      error instanceof SyntaxError ||
+      code === 'Z_DATA_ERROR' ||
+      code === 'Z_BUF_ERROR' ||
+      code === 'Z_NEED_DICT' ||
+      code === 'ERR_BUFFER_TOO_LARGE' ||
+      code === 'ERR_BUFFER_OUT_OF_RANGE'
+    ) {
+      throw new SelfPlayRecordDamagedError(gameId, part);
+    }
+    throw error;
+  }
+}
+
 // Types for game data
 export interface SelfPlayGameSummary {
   gameId: string;
@@ -31,6 +78,8 @@ export interface SelfPlayGameSummary {
   totalTurns: number;
   createdAt: string;
   completedAt: string | null;
+  /** Null means the archive has no completion evidence. Older readers omit this field. */
+  completed?: boolean | null;
   source: string | null;
   terminationReason: string | null;
   durationMs: number | null;
@@ -79,24 +128,96 @@ export interface DatabaseInfo {
   createdAt: string | null;
 }
 
+// Keep recent archive switches fast without retaining one file descriptor per recording database.
+const MAX_PLAYBACK_READERS = 16;
+
+// GameReplayDB writes the last move time into completed_at even for active
+// games. Prefer the explicit status. With neither column a recorded winner
+// still requires terminal verification, but a missing winner is inconclusive.
+function completionSql(db: Database.Database) {
+  const columns = db.pragma('table_info(games)') as Array<{ name: string }>;
+  const names = new Set(columns.map(({ name }) => name.toLowerCase()));
+  const legacy = names.has('completed_at')
+    ? "NULLIF(completed_at, '') IS NOT NULL"
+    : 'CASE WHEN winner IS NOT NULL THEN 1 END';
+  const completed = names.has('game_status')
+    ? `COALESCE(NULLIF(game_status, '') IN ('completed', 'finished'), ${legacy})`
+    : legacy;
+  return { completed, timestamp: names.has('completed_at') ? 'completed_at' : 'NULL' };
+}
+
+function summaryColumns(db: Database.Database): string {
+  const { timestamp, completed } = completionSql(db);
+  return `
+        game_id as gameId,
+        board_type as boardType,
+        num_players as numPlayers,
+        winner,
+        total_moves as totalMoves,
+        total_turns as totalTurns,
+        created_at as createdAt,
+        ${timestamp} as completedAt,
+        ${completed} as completed,
+        source,
+        termination_reason as terminationReason,
+        duration_ms as durationMs`;
+}
+
+type SummaryRow = Omit<SelfPlayGameSummary, 'completed'> & { completed: number | null };
+
+function gameSummary(row: SummaryRow): SelfPlayGameSummary {
+  return { ...row, completed: row.completed === null ? null : row.completed === 1 };
+}
+
 /**
  * Service for querying self-play game databases.
  */
 export class SelfPlayGameService {
-  private dbCache: Map<string, Database.Database> = new Map();
+  private dbCache = new Map<string, { db: Database.Database; dev: bigint; ino: bigint }>();
 
-  /**
-   * Get or open a database connection.
-   */
-  private getDb(dbPath: string): Database.Database {
-    if (!fs.existsSync(dbPath)) {
-      throw new Error(`Database not found: ${dbPath}`);
+  private getDb(dbPath: string, cache = true): Database.Database {
+    // An archive can be atomically replaced. The open SQLite handle still
+    // refers to the old inode, even when the file name and size are unchanged.
+    const cached = this.dbCache.get(dbPath);
+    let file: fs.BigIntStats | undefined;
+    try {
+      file = fs.statSync(dbPath, { bigint: true });
+    } catch {
+      // Discard an unreachable reader before reporting the missing archive.
     }
+    if (cached) {
+      if (file && file.dev === cached.dev && file.ino === cached.ino) {
+        // Map insertion order tracks playback visits only, never discovery scans.
+        if (cache) {
+          this.dbCache.delete(dbPath);
+          this.dbCache.set(dbPath, cached);
+        }
+        return cached.db;
+      }
+      this.dbCache.delete(dbPath);
+      try {
+        cached.db.close();
+      } catch {
+        // Best-effort cleanup of replaced database reader.
+      }
+    }
+    if (!file) throw new Error(`Database not found: ${dbPath}`);
 
-    let db = this.dbCache.get(dbPath);
-    if (!db) {
-      db = new Database(dbPath, { readonly: true });
-      this.dbCache.set(dbPath, db);
+    const db = new Database(dbPath, { readonly: true });
+    if (cache) {
+      this.dbCache.set(dbPath, { db, dev: file.dev, ino: file.ino });
+      if (this.dbCache.size > MAX_PLAYBACK_READERS) {
+        const oldest = this.dbCache.entries().next();
+        if (!oldest.done) {
+          const [key, reader] = oldest.value;
+          this.dbCache.delete(key);
+          try {
+            reader.db.close();
+          } catch {
+            // Best-effort cleanup of evicted database reader.
+          }
+        }
+      }
     }
     return db;
   }
@@ -105,10 +226,15 @@ export class SelfPlayGameService {
    * Close all open database connections.
    */
   closeAll(): void {
-    for (const db of this.dbCache.values()) {
-      db.close();
-    }
+    const entries = Array.from(this.dbCache.values());
     this.dbCache.clear();
+    for (const { db } of entries) {
+      try {
+        db.close();
+      } catch {
+        // Best-effort cleanup so one failing handle cannot leak remaining readers.
+      }
+    }
   }
 
   /**
@@ -144,8 +270,10 @@ export class SelfPlayGameService {
         if (entry.isDirectory()) {
           this.findDatabasesRecursive(fullPath, results, maxDepth - 1);
         } else if (entry.name === 'games.db' || entry.name.endsWith('.db')) {
+          // Scanning a directory must not pin every file in the playback cache.
+          let db: Database.Database | undefined;
           try {
-            const db = this.getDb(fullPath);
+            db = this.getDb(fullPath, false);
             const countResult = db.prepare('SELECT COUNT(*) as count FROM games').get() as {
               count: number;
             };
@@ -173,6 +301,8 @@ export class SelfPlayGameService {
             });
           } catch {
             // Skip invalid databases
+          } finally {
+            if (db && db !== this.dbCache.get(fullPath)?.db) db.close();
           }
         }
       }
@@ -189,17 +319,7 @@ export class SelfPlayGameService {
 
     let sql = `
       SELECT
-        game_id as gameId,
-        board_type as boardType,
-        num_players as numPlayers,
-        winner,
-        total_moves as totalMoves,
-        total_turns as totalTurns,
-        created_at as createdAt,
-        completed_at as completedAt,
-        source,
-        termination_reason as terminationReason,
-        duration_ms as durationMs
+        ${summaryColumns(db)}
       FROM games
       WHERE 1=1
     `;
@@ -224,11 +344,31 @@ export class SelfPlayGameService {
       sql += options.hasWinner ? ' AND winner IS NOT NULL' : ' AND winner IS NULL';
     }
 
-    sql += ' ORDER BY created_at DESC';
+    // Batch recordings can share a timestamp. Keep page boundaries
+    // independent of which index SQLite uses for that archive.
+    sql += ' ORDER BY created_at DESC, game_id DESC';
 
-    if (options.limit) {
+    if (options.limit !== undefined) {
+      if (!Number.isSafeInteger(options.limit) || options.limit < 0) {
+        throw new RangeError(`Invalid limit: ${options.limit}`);
+      }
+    }
+    if (options.offset !== undefined) {
+      if (!Number.isSafeInteger(options.offset) || options.offset < 0) {
+        throw new RangeError(`Invalid offset: ${options.offset}`);
+      }
+    }
+
+    if (options.limit === 0) {
+      return [];
+    }
+
+    if (options.limit !== undefined) {
       sql += ' LIMIT ?';
       params.push(options.limit);
+    } else if (options.offset) {
+      // SQLite requires a LIMIT before OFFSET. A negative limit is unbounded.
+      sql += ' LIMIT -1';
     }
 
     if (options.offset) {
@@ -236,7 +376,7 @@ export class SelfPlayGameService {
       params.push(options.offset);
     }
 
-    return db.prepare(sql).all(...params) as SelfPlayGameSummary[];
+    return (db.prepare(sql).all(...params) as SummaryRow[]).map(gameSummary);
   }
 
   /**
@@ -250,22 +390,12 @@ export class SelfPlayGameService {
       .prepare(
         `
       SELECT
-        game_id as gameId,
-        board_type as boardType,
-        num_players as numPlayers,
-        winner,
-        total_moves as totalMoves,
-        total_turns as totalTurns,
-        created_at as createdAt,
-        completed_at as completedAt,
-        source,
-        termination_reason as terminationReason,
-        duration_ms as durationMs
+        ${summaryColumns(db)}
       FROM games
       WHERE game_id = ?
     `
       )
-      .get(gameId) as SelfPlayGameSummary | undefined;
+      .get(gameId) as SummaryRow | undefined;
 
     if (!game) return null;
 
@@ -282,14 +412,17 @@ export class SelfPlayGameService {
 
     let initialState: unknown = null;
     if (stateRow) {
-      let stateJson = stateRow.initial_state_json;
-      if (stateRow.compressed && Buffer.isBuffer(stateJson)) {
-        stateJson = gunzipSync(stateJson).toString('utf-8');
+      const parsed = parseRecordingJson(
+        gameId,
+        'initial state',
+        stateRow.initial_state_json,
+        Boolean(stateRow.compressed)
+      );
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new SelfPlayRecordDamagedError(gameId, 'initial state');
       }
-      const raw = JSON.parse(
-        typeof stateJson === 'string' ? stateJson : stateJson.toString()
-      ) as SerializedGameState;
-      if (raw?.board?.stacks) raw.board.stacks = reverseStackOrder(raw.board.stacks);
+      const raw = parsed as SerializedGameState;
+      if (raw.board?.stacks) raw.board.stacks = reverseStackOrder(raw.board.stacks);
       initialState = raw;
     }
 
@@ -328,7 +461,7 @@ export class SelfPlayGameService {
       player: m.player,
       phase: m.phase,
       moveType: m.moveType,
-      move: JSON.parse(m.moveJson),
+      move: parseRecordingJson(gameId, 'move', m.moveJson),
       thinkTimeMs: m.thinkTimeMs,
       engineEval: m.engineEval,
     }));
@@ -353,7 +486,7 @@ export class SelfPlayGameService {
       .all(gameId) as SelfPlayPlayer[];
 
     return {
-      ...game,
+      ...gameSummary(game),
       initialState,
       moves: parsedMoves,
       players,
@@ -380,7 +513,9 @@ export class SelfPlayGameService {
           ...game,
           rows: game.moves,
           moves: game.moves.map((row) => row.move),
-          completed: !!game.completedAt,
+          // Require a terminal match if the archive cannot establish status.
+          completed:
+            game.completed === undefined ? Boolean(game.completedAt) : game.completed !== false,
         },
         moveNumber
       );
@@ -391,7 +526,10 @@ export class SelfPlayGameService {
   }
 
   /**
-   * Get aggregate statistics for a database.
+   * Get aggregate statistics for a database. byWinner separates player wins
+   * (p1, p2, ...) from completed games with no winner (draw) and recordings
+   * marked unfinished. Archives lacking both completion columns retain the
+   * historical draw bucket for missing winners. Empty buckets are omitted.
    */
   getStats(dbPath: string): {
     totalGames: number;
@@ -429,7 +567,11 @@ export class SelfPlayGameService {
       .prepare(
         `
       SELECT
-        CASE WHEN winner IS NULL THEN 'draw' ELSE 'p' || winner END as winner_key,
+        CASE
+          WHEN winner IS NOT NULL THEN 'p' || winner
+          WHEN COALESCE(${completionSql(db).completed}, 1) THEN 'draw'
+          ELSE 'unfinished'
+        END as winner_key,
         COUNT(*) as count
       FROM games
       GROUP BY winner_key
@@ -453,7 +595,7 @@ export class SelfPlayGameService {
       byBoardType: Object.fromEntries(byBoard.map((r) => [r.board_type, r.count])),
       byNumPlayers: Object.fromEntries(byPlayers.map((r) => [r.num_players, r.count])),
       byWinner: Object.fromEntries(byWinner.map((r) => [r.winner_key, r.count])),
-      avgMoves: avgStats.avgMoves,
+      avgMoves: avgStats.avgMoves ?? 0,
       avgDuration: avgStats.avgDuration,
     };
   }
@@ -503,7 +645,7 @@ export async function importSelfPlayGameAsGameRecord(
     throw new Error(`Self-play game ${options.gameId} not found in DB ${resolvedDbPath}`);
   }
 
-  if (!detail.completedAt) {
+  if (detail.completed === false || !detail.completedAt) {
     throw new Error(`Self-play game ${options.gameId} is not completed and cannot be imported`);
   }
 

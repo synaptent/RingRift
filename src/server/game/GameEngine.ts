@@ -1,11 +1,16 @@
 import {
+  isLastPlayerWithRings,
   startsNextTurn,
   trackTurnStartLps,
   hasRealActionAtTurnStart,
 } from '../../shared/engine/turnStartLps';
 import { isDeepStrictEqual } from 'node:util';
 import { matchesFinalScore, scorePosition } from '../../shared/engine/finalScore';
+import { rankingForResult } from '../../shared/engine/finalRanking';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
+import { departedSeats, isDeparture, playsOnAfterDeparture } from '../../shared/engine/departures';
+import { atTurnBoundary } from '../../shared/engine/recordedDeparture';
+import { countRingsInPlayForPlayer } from '../../shared/engine/core';
 import type {
   GameState,
   Move,
@@ -116,6 +121,9 @@ type DepartureResult =
   | { success: false; gameResult?: never }
   | { success: true; gameResult: GameResult };
 
+/** No gameResult: the game goes on without the player who left. */
+export type PlayOnResult = { success: boolean; gameResult?: GameResult };
+
 export class GameEngine {
   private gameState: GameState;
   private boardManager: BoardManager;
@@ -199,6 +207,11 @@ export class GameEngine {
    */
   private readonly replayMode: boolean;
   private recovering = false;
+  /** Recorded moves still to come during recovery. */
+  private recordedMovesLeft = 0;
+  /** Seats that resigned or were removed during another player's turn (RR-CANON-R185). */
+  private pendingLeavers: number[] = [];
+  private resolvingBlockedMoves = false;
 
   /**
    * Optional callback invoked when a player's clock expires.
@@ -233,14 +246,16 @@ export class GameEngine {
     // Initialize clock manager with forfeit callback
     this.clockManager = new ClockManager({
       ...(withClockLock && { withLock: withClockLock }),
-      onTimeout: (playerNumber) => {
+      onTimeout: async (playerNumber) => {
         if (
           this.gameState.currentPlayer !== playerNumber ||
           !this.gameState.players.some((p) => p.playerNumber === playerNumber && p.type === 'human')
         )
           return;
-        const result = this.forfeitGame(playerNumber.toString());
-        if (result.success) return this.onTimeoutCallback?.(result);
+        const result = playsOnAfterDeparture(this.gameState)
+          ? await this.playOnWithout(playerNumber, 'timeout')
+          : this.forfeitGame(playerNumber.toString());
+        if (result.success) await this.onTimeoutCallback?.(result);
       },
     });
 
@@ -649,7 +664,9 @@ export class GameEngine {
             const selectedMoveId = response.selectedOption.moveId;
 
             const chosen =
-              eliminationMoves.find((m) => m.id === selectedMoveId) ??
+              (selectedMoveId
+                ? eliminationMoves.find((m) => Boolean(m.id) && m.id === selectedMoveId)
+                : undefined) ??
               eliminationMoves.find((m) => {
                 const to = m.to as Position | undefined;
                 return (
@@ -757,12 +774,18 @@ export class GameEngine {
             const response: PlayerChoiceResponseFor<RegionOrderChoice> =
               await interaction.requestChoice(choice);
             const selectedMoveId = response.selectedOption.moveId;
-            if (skipMove && selectedMoveId === skipMove.id) {
+            if (
+              skipMove &&
+              ((selectedMoveId && skipMove.id && selectedMoveId === skipMove.id) ||
+                response.selectedOption.regionId === 'skip')
+            ) {
               return skipMove;
             }
 
             const chosen =
-              territoryMoves.find((m) => m.id === selectedMoveId) ??
+              (selectedMoveId
+                ? territoryMoves.find((m) => Boolean(m.id) && m.id === selectedMoveId)
+                : undefined) ??
               territoryMoves.find((m) => {
                 const to = m.to as Position | undefined;
                 return (
@@ -967,6 +990,10 @@ export class GameEngine {
       // The adapter has already updated this.gameState via stateAccessor.
       // Now handle post-processing that GameEngine is responsible for:
 
+      // A player may leave in the middle of their own turn.
+      const departure = isDeparture(fullMove.type);
+      if (departure) this.clearTurnInProgress();
+
       // Add move to history
       this.gameState.moveHistory.push(fullMove);
       this.gameState.lastMoveAt = new Date();
@@ -998,19 +1025,26 @@ export class GameEngine {
 
       // Check for game end - victoryResult is set if game is over
       if (result.victoryResult) {
+        // The winning turn may have begun with a capture chain. Saving it as
+        // still open would disagree with the replay when the game is reopened.
+        this.chainCaptureState = undefined;
+
         // Game is over - update the player who made the final move's time (for accurate final state)
-        // but don't start any new timers
-        const elapsed = this.clockManager.stopTimerAndGetElapsed(fullMove.player);
-        const player = this.gameState.players.find((p) => p.playerNumber === fullMove.player);
-        if (player && elapsed > 0) {
-          const incrementMs = (this.gameState.timeControl?.increment ?? 0) * 1000;
-          player.timeRemaining = Math.max(0, player.timeRemaining - elapsed + incrementMs);
+        // but don't touch clocks while recovering and always stop all timers on live victory.
+        if (!this.recovering) {
+          const elapsed = this.clockManager.stopTimerAndGetElapsed(fullMove.player);
+          this.stopClocks();
+          const player = this.gameState.players.find((p) => p.playerNumber === fullMove.player);
+          if (player && elapsed > 0) {
+            const incrementMs = (this.gameState.timeControl?.increment ?? 0) * 1000;
+            player.timeRemaining = Math.max(0, player.timeRemaining - elapsed + incrementMs);
+          }
         }
 
         return {
           success: true,
           gameState: this.getGameState(),
-          gameResult: result.victoryResult,
+          gameResult: this.withRanking(result.victoryResult),
         };
       }
 
@@ -1098,7 +1132,8 @@ export class GameEngine {
       // had real actions for the required number of full rounds.
       if (startsNextTurn(this.gameState, fullMove)) {
         const lpsWinner = this.lastPlayerStandingWinnerAtTurnStart();
-        if (lpsWinner !== undefined) {
+        // An older recording may go on past a win: see isLastPlayerWithRings.
+        if (lpsWinner !== undefined && this.recordedMovesLeft === 0) {
           const elapsed = this.recovering
             ? 0
             : this.clockManager.stopTimerAndGetElapsed(fullMove.player);
@@ -1119,7 +1154,11 @@ export class GameEngine {
 
       // Transition timer: stop previous player's timer (updating their time with increment),
       // then start the next player's timer
-      if (!this.recovering)
+      // When someone leaves off turn, the running clock is another player's.
+      if (
+        !this.recovering &&
+        !(departure && beforeStateForHistory.currentPlayer === this.gameState.currentPlayer)
+      )
         this.transitionPlayerTimer(fullMove.player, this.gameState.currentPlayer);
 
       return {
@@ -1150,11 +1189,40 @@ export class GameEngine {
     const board = state.board;
     const clonedBoard = {
       ...board,
-      stacks: new Map(board.stacks),
-      markers: new Map(board.markers),
+      stacks: new Map(
+        Array.from(board.stacks.entries(), ([key, stack]) => [
+          key,
+          {
+            ...stack,
+            position: { ...stack.position },
+            rings: [...stack.rings],
+          },
+        ])
+      ),
+      markers: new Map(
+        Array.from(board.markers.entries(), ([key, marker]) => [
+          key,
+          {
+            ...marker,
+            position: { ...marker.position },
+          },
+        ])
+      ),
       collapsedSpaces: new Map(board.collapsedSpaces),
-      territories: new Map(board.territories),
-      formedLines: [...board.formedLines],
+      territories: new Map(
+        Array.from(board.territories.entries(), ([key, territory]) => [
+          key,
+          {
+            ...territory,
+            spaces: territory.spaces.map((p) => ({ ...p })),
+          },
+        ])
+      ),
+      formedLines: board.formedLines.map((line) => ({
+        ...line,
+        positions: line.positions.map((p) => ({ ...p })),
+        direction: { ...line.direction },
+      })),
       eliminatedRings: { ...board.eliminatedRings },
     };
 
@@ -1216,17 +1284,38 @@ export class GameEngine {
       pendingTerritorySelfElimination: this.pendingTerritorySelfElimination,
       pendingLineRewardElimination: this.pendingLineRewardElimination,
       swapSidesApplied: this._swapSidesApplied,
+      pendingLeavers: this.pendingLeavers.length ? [...this.pendingLeavers] : undefined,
     };
+  }
+
+  public getPendingLeavers(): readonly number[] {
+    return this.pendingLeavers;
+  }
+
+  /** The moves do not show who is waiting to leave, so replay cannot rebuild it. */
+  public restorePendingLeavers(saved: unknown): void {
+    if (saved === undefined) return;
+    if (
+      !Array.isArray(saved) ||
+      new Set(saved).size !== saved.length ||
+      !saved.every((seat) => this.canStillLeave(seat))
+    )
+      throw new Error('Invalid saved departures');
+    this.pendingLeavers = [...saved];
   }
 
   /** Older checkpoints omit some checks and include lossy JSON caches.
    * Never replace validated engine state with the serialized object. */
   public verifyInternalStateAfterReplay(
-    snapshot: Partial<ReturnType<GameEngine['getInternalStateForPersistence']>>
+    snapshot: Partial<ReturnType<GameEngine['getInternalStateForPersistence']>>,
+    finished = false
   ): void {
     const actual = this.getInternalStateForPersistence();
     for (const key of Object.keys(actual) as (keyof typeof actual)[]) {
       if (snapshot[key] === undefined) continue;
+      // Games won in the turn of a capture chain used to be saved with that chain
+      // still open. In a finished game nothing can follow from it, so ignore it.
+      if (finished && key === 'chainCaptureState' && !actual[key]) continue;
       let saved = snapshot[key];
       if (key === 'chainCaptureState' && snapshot.chainCaptureState) {
         const { playerNumber, startPosition, currentPosition, segments } =
@@ -1267,9 +1356,11 @@ export class GameEngine {
         if (
           this.gameState.gameStatus !== 'active' ||
           move.moveNumber !== index + 1 ||
-          move.player !== this.gameState.currentPlayer
+          (move.player !== this.gameState.currentPlayer &&
+            !(isDeparture(move.type) && playsOnAfterDeparture(this.gameState)))
         )
           throw new Error('Invalid replay sequence at move ' + (index + 1));
+        this.recordedMovesLeft = moves.length - index - 1;
         const result = await this.makeMove(move);
         if (!result.success || this.gameState.moveHistory.length !== index + 1) {
           throw new Error(
@@ -1282,6 +1373,7 @@ export class GameEngine {
       }
     } finally {
       this.recovering = false;
+      this.recordedMovesLeft = 0;
     }
     return terminal;
   }
@@ -1302,7 +1394,9 @@ export class GameEngine {
       if (s.winner !== result.winner || replayed.winner !== result.winner)
         throw new Error('Recorded winner disagrees with replay');
     } else {
-      if (!['timeout', 'resignation', 'abandonment'].includes(result.reason))
+      const olderLastPlayerWin =
+        result.reason === 'last_player_standing' && isLastPlayerWithRings(s, result.winner);
+      if (!olderLastPlayerWin && !['timeout', 'resignation', 'abandonment'].includes(result.reason))
         throw new Error('Recorded result requires a terminal replay');
       if (result.reason !== 'abandonment' && result.winner === undefined)
         throw new Error('Missing winner for host result');
@@ -1333,6 +1427,7 @@ export class GameEngine {
   ): void {
     if (!Array.isArray(players) || players.length !== this.gameState.players.length)
       throw new Error('Incomplete saved clocks');
+    const validatedUpdates: Array<{ player: Player; timeRemaining: number }> = [];
     for (const player of this.gameState.players) {
       const saved = players.find((p) => p?.id === player.id);
       if (
@@ -1343,11 +1438,22 @@ export class GameEngine {
         saved.timeRemaining < 0
       )
         throw new Error('Invalid saved player clock');
-      player.timeRemaining = saved.timeRemaining;
+      validatedUpdates.push({ player, timeRemaining: saved.timeRemaining });
+    }
+    for (const { player, timeRemaining } of validatedUpdates) {
+      player.timeRemaining = timeRemaining;
     }
   }
 
   startGame(): boolean {
+    if (
+      this.gameState.gameStatus === 'completed' ||
+      this.gameState.gameStatus === 'abandoned' ||
+      this.gameState.players.length === 0
+    ) {
+      return false;
+    }
+
     // Check if all players are ready
     const allReady = this.gameState.players.every((p) => p.isReady);
     if (!allReady) {
@@ -1607,6 +1713,13 @@ export class GameEngine {
       return this.applySwapSidesMove(move.player);
     }
 
+    // Nobody can leave by submitting a move: see playOnWithout.
+    if (isDeparture(move.type)) {
+      return this.recovering
+        ? this.processMoveViaAdapter(move)
+        : { success: false, error: 'Leaving a game is not a move' };
+    }
+
     // When a chain capture is in progress, only follow-up capture segments
     // chosen as explicit continue_capture_segment moves from the current
     // chain position are legal until no options remain.
@@ -1669,7 +1782,10 @@ export class GameEngine {
     // canonical shared orchestrator (processTurnAsync). The legacy
     // RuleEngine-based pipeline has been removed.
     // ═══════════════════════════════════════════════════════════════════════
-    return this.processMoveViaAdapter(move);
+    const result = await this.processMoveViaAdapter(move);
+    return result.success && this.pendingLeavers.length > 0
+      ? { ...result, ...(await this.applyPendingLeavers(result)), gameState: this.getGameState() }
+      : result;
   }
 
   /**
@@ -1960,7 +2076,8 @@ export class GameEngine {
 
   private endGame(
     winner?: number,
-    reason?: string
+    reason?: string,
+    leaver?: number
   ): {
     success: true;
     gameResult: GameResult;
@@ -1984,8 +2101,14 @@ export class GameEngine {
 
     return {
       success: true,
-      gameResult,
+      gameResult: this.withRanking(gameResult, leaver),
     };
+  }
+
+  /** Places are fixed once, when the game ends, and saved with the result. */
+  private withRanking(result: GameResult, leaver?: number): GameResult {
+    const finalRanking = rankingForResult(this.gameState, result, leaver);
+    return finalRanking ? { ...result, finalRanking } : result;
   }
 
   private updatePlayerRatings(gameResult: GameResult): void {
@@ -2063,7 +2186,7 @@ export class GameEngine {
     // resignation. This keeps GameResult.reason semantics aligned with
     // P18.3-1 decision/timeout spec while allowing rating logic to treat
     // timeouts and resignations equivalently if desired.
-    return this.endGame(winner, 'timeout');
+    return this.endGame(winner, 'timeout', loser.playerNumber);
   }
 
   /**
@@ -2072,6 +2195,95 @@ export class GameEngine {
    */
   public resignPlayer(playerNumber: number): DepartureResult {
     return this.endAfterDeparture(playerNumber, 'resignation');
+  }
+
+  private canStillLeave(playerNumber: number): boolean {
+    const state = this.gameState;
+    return (
+      state.gameStatus === 'active' &&
+      playsOnAfterDeparture(state) &&
+      state.players.some((p) => p.playerNumber === playerNumber) &&
+      !departedSeats(state).includes(playerNumber) &&
+      countRingsInPlayForPlayer(state, playerNumber) > 0
+    );
+  }
+
+  /**
+   * RR-CANON-R185, three or four players: this player's rings come off and the
+   * others play on. During another player's turn the departure waits for that
+   * turn to end. Ends the game only when one player has not left.
+   */
+  public async playOnWithout(
+    playerNumber: number,
+    type: 'resign' | 'timeout' = 'resign'
+  ): Promise<PlayOnResult> {
+    if (!this.canStillLeave(playerNumber) || this.pendingLeavers.includes(playerNumber))
+      return { success: false };
+    if (this.gameState.currentPlayer !== playerNumber && !this.betweenTurns()) {
+      this.pendingLeavers.push(playerNumber);
+      return { success: true };
+    }
+    const result = await this.recordDeparture(playerNumber, type);
+    return result.success ? this.applyPendingLeavers(result) : result;
+  }
+
+  private betweenTurns(): boolean {
+    return (
+      atTurnBoundary(this.gameState) &&
+      !this.chainCaptureState &&
+      !this.mustMoveFromStackKey &&
+      !this.pendingTerritorySelfElimination &&
+      !this.pendingLineRewardElimination
+    );
+  }
+
+  private clearTurnInProgress(): void {
+    this.hasPlacedThisTurn = false;
+    this.mustMoveFromStackKey = undefined;
+    this.chainCaptureState = undefined;
+    this.pendingTerritorySelfElimination = false;
+    this.pendingLineRewardElimination = false;
+  }
+
+  /** The last recorded result stands unless a departure ends the game. */
+  private async applyPendingLeavers(result: PlayOnResult): Promise<PlayOnResult> {
+    let latest = result;
+    while (this.pendingLeavers.length > 0) {
+      // The game ended in that turn: nobody has to leave it any more.
+      if (this.gameState.gameStatus !== 'active') {
+        this.pendingLeavers = [];
+        break;
+      }
+      if (!this.betweenTurns()) break;
+      const seat = this.pendingLeavers.shift() as number;
+      // They lost their last ring in that turn and only watch now.
+      if (!this.canStillLeave(seat)) continue;
+      const departure = await this.recordDeparture(seat, 'resign');
+      if (!departure.success) throw new Error('Could not record the departure of seat ' + seat);
+      latest = departure;
+    }
+    return latest;
+  }
+
+  private async recordDeparture(
+    playerNumber: number,
+    type: 'resign' | 'timeout'
+  ): Promise<PlayOnResult> {
+    // This clock stops for good, without an increment.
+    const elapsed = this.clockManager.stopTimerAndGetElapsed(playerNumber);
+    const leaver = this.gameState.players.find((p) => p.playerNumber === playerNumber);
+    if (leaver) {
+      leaver.timeRemaining =
+        type === 'timeout' ? 0 : Math.max(0, leaver.timeRemaining - Math.max(0, elapsed));
+    }
+    const hex = this.gameState.boardType === 'hex8' || this.gameState.boardType === 'hexagonal';
+    const { success, gameResult } = await this.processMoveViaAdapter({
+      player: playerNumber,
+      type,
+      to: hex ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 },
+      thinkTime: 0,
+    });
+    return { success, ...(gameResult && { gameResult }) };
   }
 
   private endAfterDeparture(
@@ -2083,20 +2295,20 @@ export class GameEngine {
       !this.gameState.players.some((seat) => seat.playerNumber === playerNumber)
     )
       return { success: false };
-    return this.endGame(winnerAfterDeparture(this.gameState, playerNumber), reason);
+    return this.endGame(winnerAfterDeparture(this.gameState, playerNumber), reason, playerNumber);
   }
 
   /**
    * Abandonment induced by a specific player's disconnect / expired reconnect
-   * window in a rated game. This credits a remaining opponent as the winner.
+   * window. This credits a remaining opponent as the winner.
    */
   public abandonPlayer(playerNumber: number): DepartureResult {
     return this.endAfterDeparture(playerNumber, 'abandonment');
   }
 
   /**
-   * Abandonment without a specific winner (for example, unrated games or
-   * scenarios where all human players have disconnected/expired).
+   * Abandonment without a specific winner. Only for unrated games of three or
+   * four that were started before the others could play on.
    */
   public abandonGameAsDraw(): DepartureResult {
     if (this.gameState.gameStatus !== 'active') return { success: false };
@@ -2214,52 +2426,58 @@ export class GameEngine {
         this.gameState.currentPhase === 'capture') &&
       moves.length === 0
     ) {
-      // Record an orchestrator invariant-violation signal before we attempt
-      // to resolve the blocked state. This should be extremely rare in
-      // orchestrator-backed hosts and is used to back SLOs for
-      // "ACTIVE_NO_MOVES" incidents in staging/production.
-      getMetricsService().recordOrchestratorInvariantViolation('ACTIVE_NO_MOVES');
-
-      const TRACE_DEBUG_ENABLED = flagEnabled('RINGRIFT_TRACE_DEBUG');
-
-      const beforeState = this.getGameState();
-
-      debugLog(
-        TRACE_DEBUG_ENABLED,
-        '[GameEngine.getValidMoves] resolving blocked interactive state',
-        {
-          currentPlayer: beforeState.currentPlayer,
-          currentPhase: beforeState.currentPhase,
-          gameStatus: beforeState.gameStatus,
-          moveCount: moves.length,
-          totalRingsEliminated: beforeState.totalRingsEliminated,
-        }
-      );
-
-      this.resolveBlockedStateForCurrentPlayerForTesting();
-
-      // If the resolver ended the game, there are no further moves to surface.
-      if (this.gameState.gameStatus !== 'active') {
+      if (this.resolvingBlockedMoves) {
         return [];
       }
+      this.resolvingBlockedMoves = true;
+      try {
+        // Record an orchestrator invariant-violation signal before we attempt
+        // to resolve the blocked state. This should be extremely rare in
+        // orchestrator-backed hosts and is used to back SLOs for
+        // "ACTIVE_NO_MOVES" incidents in staging/production.
+        getMetricsService().recordOrchestratorInvariantViolation('ACTIVE_NO_MOVES');
 
-      const afterState = this.getGameState();
+        const TRACE_DEBUG_ENABLED = flagEnabled('RINGRIFT_TRACE_DEBUG');
 
-      debugLog(TRACE_DEBUG_ENABLED, '[GameEngine.getValidMoves] blocked state resolved', {
-        previousPlayer: beforeState.currentPlayer,
-        previousPhase: beforeState.currentPhase,
-        currentPlayer: afterState.currentPlayer,
-        currentPhase: afterState.currentPhase,
-        gameStatus: afterState.gameStatus,
-        totalRingsEliminated: afterState.totalRingsEliminated,
-      });
+        const beforeState = this.getGameState();
 
-      // Re-enter getValidMoves for the new active-player/phase selection. The
-      // resolver guarantees either:
-      //   - the game is now terminal, or
-      //   - at least one player has a legal placement/movement/capture, in
-      //     which case this recursive call will observe a non-empty move list.
-      return this.getValidMoves(this.gameState.currentPlayer);
+        debugLog(
+          TRACE_DEBUG_ENABLED,
+          '[GameEngine.getValidMoves] resolving blocked interactive state',
+          {
+            currentPlayer: beforeState.currentPlayer,
+            currentPhase: beforeState.currentPhase,
+            gameStatus: beforeState.gameStatus,
+            moveCount: moves.length,
+            totalRingsEliminated: beforeState.totalRingsEliminated,
+          }
+        );
+
+        this.resolveBlockedStateForCurrentPlayerForTesting();
+
+        // If the resolver ended the game, there are no further moves to surface.
+        if (this.gameState.gameStatus !== 'active') {
+          return [];
+        }
+
+        const afterState = this.getGameState();
+
+        debugLog(TRACE_DEBUG_ENABLED, '[GameEngine.getValidMoves] blocked state resolved', {
+          previousPlayer: beforeState.currentPlayer,
+          previousPhase: beforeState.currentPhase,
+          currentPlayer: afterState.currentPlayer,
+          currentPhase: afterState.currentPhase,
+          gameStatus: afterState.gameStatus,
+          totalRingsEliminated: afterState.totalRingsEliminated,
+        });
+
+        // Re-enter getValidMoves for the new active-player/phase selection. The
+        // re-entry guard ensures we never recurse infinitely if the resolver
+        // could not leave a blocked active state.
+        return this.getValidMoves(this.gameState.currentPlayer);
+      } finally {
+        this.resolvingBlockedMoves = false;
+      }
     }
 
     // Layer in the swap_sides meta-move (pie rule) for Player 2 when enabled.
@@ -2302,8 +2520,11 @@ export class GameEngine {
         captureMovesFromKeys: [
           ...new Set(
             moves
-              .filter((m) => m.type === 'overtaking_capture' && m.from)
-              .map((m) => positionToString(m.from!))
+              .filter(
+                (m): m is Move & { from: Position } =>
+                  m.type === 'overtaking_capture' && Boolean(m.from)
+              )
+              .map((m) => positionToString(m.from))
           ),
         ],
       });
@@ -2526,6 +2747,8 @@ export class GameEngine {
             ...this.gameState,
             currentPlayer: playerNumber,
             currentPhase: 'movement',
+            // The previous player's placement does not limit this player.
+            mustMoveFromStackKey: undefined,
           };
 
           const movementMoves = this.ruleEngine.getValidMoves(tempMovementState);
@@ -2614,10 +2837,11 @@ export class GameEngine {
       const currentIndex = players.findIndex(
         (p) => p.playerNumber === this.gameState.currentPlayer
       );
+      const startIndex = currentIndex >= 0 ? currentIndex : 0;
       let eliminatedThisIteration = false;
 
       for (let offset = 0; offset < playerCount; offset++) {
-        const idx = (currentIndex + offset) % playerCount;
+        const idx = (startIndex + offset) % playerCount;
         const playerNumber = players[idx].playerNumber;
         const stacksForPlayer = this.boardManager.getPlayerStacks(
           this.gameState.board,
@@ -2683,17 +2907,31 @@ export class GameEngine {
    */
   public async stepAutomaticPhasesForTesting(): Promise<void> {
     // First, handle line_processing and territory_processing automatic phases
+    const maxSteps = 64;
+    let steps = 0;
     while (
       this.gameState.gameStatus === 'active' &&
       (this.gameState.currentPhase === 'line_processing' ||
-        this.gameState.currentPhase === 'territory_processing')
+        this.gameState.currentPhase === 'territory_processing') &&
+      steps < maxSteps
     ) {
+      steps++;
       const moves = this.getValidMoves(this.gameState.currentPlayer);
       if (moves.length === 0) {
         // No moves available in an automatic phase. This implies there is
         // no work to do (no lines, no disconnected regions). We must
         // manually advance the phase/game to prevent getting stuck.
+        const prevPhase = this.gameState.currentPhase;
+        const prevPlayer = this.gameState.currentPlayer;
+        const prevStatus = this.gameState.gameStatus;
         this.advanceGame();
+        if (
+          this.gameState.currentPhase === prevPhase &&
+          this.gameState.currentPlayer === prevPlayer &&
+          this.gameState.gameStatus === prevStatus
+        ) {
+          return;
+        }
         continue;
       }
 

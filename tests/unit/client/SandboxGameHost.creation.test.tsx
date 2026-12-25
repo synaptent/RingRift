@@ -12,6 +12,8 @@ import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import type { GameResult, GameState, Move, Player, Position } from '../../../src/shared/types/game';
 import type { LocalConfig, LocalPlayerType } from '../../../src/client/contexts/SandboxContext';
+import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { gameApi } from '../../../src/client/services/api';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -183,17 +185,9 @@ jest.mock('../../../src/client/components/TerritoryRegionChoiceDialog', () => ({
   __esModule: true,
   TerritoryRegionChoiceDialog: () => null,
 }));
-jest.mock('../../../src/client/components/LineRewardPanel', () => ({
-  __esModule: true,
-  LineRewardPanel: () => null,
-}));
 jest.mock('../../../src/client/components/OnboardingModal', () => ({
   __esModule: true,
   OnboardingModal: () => null,
-}));
-jest.mock('../../../src/client/components/tutorial/TutorialHintBanner', () => ({
-  __esModule: true,
-  TutorialHintBanner: () => null,
 }));
 jest.mock('../../../src/client/components/TeachingOverlay', () => ({
   __esModule: true,
@@ -224,6 +218,7 @@ jest.mock('../../../src/client/hooks/useSandboxInteractions', () => ({
       },
       handleCellDoubleClick: jest.fn(),
       handleCellContextMenu: jest.fn(),
+      recoveryChoices: [],
       maybeRunSandboxAiIfNeeded: () => mockMaybeRunSandboxAiIfNeeded(),
       clearSelection: () => {
         options.setSelected(undefined);
@@ -341,23 +336,9 @@ jest.mock('../../../src/client/contexts/AccessibilityContext', () => ({
   }),
 }));
 
-jest.mock('../../../src/client/hooks/useMoveAnimation', () => ({
-  __esModule: true,
-  useAutoMoveAnimation: () => ({
-    animationData: null,
-    isAnimating: false,
-    triggerAnimation: jest.fn(),
-    clearAnimation: jest.fn(),
-  }),
-}));
-
 jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},
-}));
-jest.mock('../../../src/client/hooks/useTutorialHints', () => ({
-  __esModule: true,
-  useTutorialHints: () => ({ currentHint: null, dismissHint: jest.fn(), isHintsEnabled: false }),
 }));
 jest.mock('../../../src/client/hooks/useKeyboardNavigation', () => ({
   __esModule: true,
@@ -431,6 +412,124 @@ describe('SandboxGameHost - Creation & Selection', () => {
   // 1. Local sandbox start & backend game creation
   // ─────────────────────────────────────────────────────────────────────────────
 
+  it.each(['guest', 'signed-in'])(
+    'opens an active import locally from %s setup only after a valid preview',
+    async (access) => {
+      if (access === 'guest') mockAuthUser = null;
+      const engine = new ClientSandboxEngine({
+        config: { boardType: 'hex8', numPlayers: 2, playerKinds: ['human', 'ai'] },
+        interactionHandler: { requestChoice: jest.fn() },
+        traceMode: false,
+      });
+      const localId = engine.getGameState().id;
+      const configureOpponents = jest.spyOn(engine, 'configureOpponents');
+      const initFromSerializedState = jest.spyOn(engine, 'initFromSerializedState');
+      mockSandboxValue = createMockSandboxContext({
+        initLocalSandboxEngine: jest.fn(() => engine),
+      });
+      render(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Import notation (.rgn)' }));
+      const sample = () =>
+        fireEvent.click(screen.getByRole('button', { name: 'Load sample Hex8 game' }));
+      sample();
+      expect(screen.getByTestId('notation-import-preview')).toHaveTextContent('9 moves');
+      fireEvent.change(screen.getByLabelText('RingRift Game Notation input'), {
+        target: { value: '[Board "hex8"]\n[Players "2"]\n1. P1:R z99' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Validate & Preview' }));
+      expect(screen.getByTestId('notation-import-error')).toHaveTextContent(/out of bounds/i);
+      expect(screen.queryByRole('button', { name: 'Load into Sandbox' })).toBeNull();
+      expect(checkOpponents).not.toHaveBeenCalled();
+      expect(mockSandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      sample();
+      fireEvent.click(screen.getByRole('button', { name: 'Load into Sandbox' }));
+      await waitFor(() => expect(configureOpponents).toHaveBeenCalledWith(false));
+      expect(checkOpponents).toHaveBeenCalledTimes(1);
+      // Both seats are people here, so there is no computer level to check.
+      expect(checkOpponents).toHaveBeenCalledWith('hex8', 2, [], false, expect.any(AbortSignal));
+      expect(initFromSerializedState).toHaveBeenCalledTimes(1);
+      expect(initFromSerializedState.mock.calls[0][0]).toMatchObject({
+        gameId: localId,
+        board: { type: 'hex8' },
+        gameStatus: 'active',
+        currentPlayer: 1,
+      });
+      expect(engine.getGameState().moveHistory).toHaveLength(9);
+      expect(engine.getGameState().board.stacks.size).toBe(2);
+      expect(gameApi.createGame).not.toHaveBeenCalled();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['two people', ['human', 'human'], 2, ['human', 'human']],
+    ['a person against the computer', ['human', 'ai'], 2, ['human', 'ai']],
+    ['the computer first', ['ai', 'human'], 2, ['ai', 'human']],
+    ['two people and a file for three', ['human', 'human'], 3, ['human', 'human', 'human']],
+  ] as const)('keeps the chosen seats of %s for an imported game', async (_, chosen, n, seats) => {
+    const engine = new ClientSandboxEngine({
+      config: { boardType: 'hex8', numPlayers: n, playerKinds: [...seats] },
+      interactionHandler: { requestChoice: jest.fn() },
+      traceMode: false,
+    });
+    const init = jest.fn(() => engine);
+    const base = createMockSandboxContext();
+    mockSandboxValue = createMockSandboxContext({
+      initLocalSandboxEngine: init,
+      config: { ...base.config, numPlayers: 2, playerTypes: [...chosen, 'ai', 'ai'] },
+    });
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Import notation (.rgn)' }));
+    fireEvent.change(screen.getByLabelText('RingRift Game Notation input'), {
+      target: { value: `[Board "hex8"]\n[Players "${n}"]\n1. P1:R e5` },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Validate & Preview' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Load into Sandbox' }));
+    await waitFor(() => expect(init).toHaveBeenCalled());
+    expect(init).toHaveBeenCalledWith(expect.objectContaining({ playerTypes: [...seats] }));
+    const levels = (checkOpponents as jest.Mock).mock.calls[0][2];
+    expect(levels).toHaveLength(seats.filter((seat) => seat === 'ai').length);
+  });
+
+  it.each([
+    ['square8', 2, 'RESIGN'],
+    ['hex8', 2, 'RESIGN'],
+    ['hex8', 3, 'TIMEOUT'],
+    ['hex8', 4, 'RESIGN'],
+  ] as const)(
+    'keeps %s %i-seat %s imports available for review without starting another turn',
+    async (board, seats, ending) => {
+      render(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Import notation (.rgn)' }));
+      fireEvent.change(screen.getByLabelText('RingRift Game Notation input'), {
+        target: { value: `[Board "${board}"]\n[Players "${seats}"]\n1. P1:${ending} *` },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Validate & Preview' }));
+      expect(screen.getByTestId('notation-import-preview')).toHaveTextContent('Finished');
+      expect(screen.queryByRole('button', { name: 'Load into Sandbox' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+      expect(await screen.findByRole('button', { name: 'Export notation' })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Back to import' }));
+      expect(screen.getByTestId('notation-import-preview')).toHaveTextContent('Finished');
+      expect(screen.queryByRole('button', { name: 'Load into Sandbox' })).toBeNull();
+      expect(checkOpponents).not.toHaveBeenCalled();
+      expect(mockSandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+      expect(gameApi.createGame).not.toHaveBeenCalled();
+    }
+  );
+
   it('attempts backend sandbox creation and navigates to /game/:id on success', async () => {
     (gameApi.createGame as jest.Mock).mockResolvedValue({ id: 'backend-123' });
 
@@ -440,7 +539,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
       </MemoryRouter>
     );
 
-    const quickStartButtons = screen.getAllByRole('button', { name: /Learn the Basics/i });
+    const quickStartButtons = screen.getAllByRole('button', { name: /Start the guided game/i });
     fireEvent.click(quickStartButtons[0]);
 
     await waitFor(() => {
@@ -491,7 +590,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
       </MemoryRouter>
     );
 
-    const quickStartButtons = screen.getAllByRole('button', { name: /Learn the Basics/i });
+    const quickStartButtons = screen.getAllByRole('button', { name: /Start the guided game/i });
     fireEvent.click(quickStartButtons[0]);
 
     await waitFor(() => {
@@ -499,7 +598,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
     });
 
     expect(mockSandboxValue.setBackendSandboxError).toHaveBeenCalledWith(
-      'Backend sandbox game could not be created; falling back to local-only board only.'
+      'Started local practice. Check your games in the lobby. An online game may also have started with its clock running.'
     );
 
     expect(mockMaybeRunSandboxAiIfNeeded).toHaveBeenCalled();
@@ -509,7 +608,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
   // 2. Active sandbox game: selection + touch controls wiring
   // ─────────────────────────────────────────────────────────────────────────────
 
-  it('wires BoardView clicks into sandbox selection and touch controls panel', () => {
+  it('wires board clicks into the selection and what to do next', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'movement',
       gameStatus: 'active',
@@ -531,19 +630,16 @@ describe('SandboxGameHost - Creation & Selection', () => {
       </MemoryRouter>
     );
 
-    const panel = screen.getByTestId('sandbox-touch-controls');
-    expect(panel).toHaveTextContent('Selection');
-    expect(panel).toHaveTextContent('Targets: 0');
-    expect(panel).toHaveTextContent('Tap any stack or empty cell to begin.');
+    const guide = screen.getByTestId('turn-guide');
+    expect(guide).toHaveTextContent('pick a stack');
 
     const sourceCell = getSquareCell(0, 0);
     fireEvent.click(sourceCell);
 
-    expect(panel).toHaveTextContent('(0, 0)');
-    expect(panel).toHaveTextContent('Targets: 1');
+    expect(guide).toHaveTextContent(/Now move \d or more spaces/);
   });
 
-  it('shows the chain-capture continuation chip when chain_capture has legal continuation segments', () => {
+  it('tells the player to keep jumping when chain_capture has legal continuation segments', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'chain_capture',
       gameStatus: 'active',
@@ -577,6 +673,6 @@ describe('SandboxGameHost - Creation & Selection', () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByText('Continue Chain Capture')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Keep jumping' })).toBeInTheDocument();
   });
 });

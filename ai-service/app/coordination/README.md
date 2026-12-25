@@ -236,7 +236,7 @@ Representative daemon types organized by category (120 total; see `docs/DAEMON_R
 | Daemon Type | Purpose |
 |-------------|---------|
 | `MAINTENANCE` | Log rotation, DB vacuum, cleanup |
-| `DATA_CLEANUP` | Quarantine/delete poor quality DBs |
+| `DATA_CLEANUP` | Report poor quality DBs |
 | `ORPHAN_DETECTION` | Detect orphaned games not in manifest |
 | `S3_BACKUP` | Backup models to S3 after promotion |
 | `CACHE_COORDINATION` | Coordinates model caching |

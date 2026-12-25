@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.core.async_context import safe_create_task
 from scripts.p2p.orchestrators.base_orchestrator import BaseOrchestrator, HealthCheckResult
+from scripts.p2p.selfplay_pauses import QUICK_FAILURE_SECONDS, pause_key, selfplay_pauses
 
 if TYPE_CHECKING:
     from scripts.p2p_orchestrator import P2POrchestrator
@@ -274,6 +275,29 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         self._log_error("No job spawning method available")
         return None
 
+    def _spawn_selfplay_job(
+        self, *, board_type: str, num_players: int, engine_mode: str, **options: Any
+    ) -> tuple[Any, Any] | None:
+        """Spawn and track a self-play job, unless its combination is paused on this node."""
+        key = pause_key(board_type, num_players, engine_mode)
+        if (wait := selfplay_pauses.remaining(key)) > 0:
+            self._log_info(f"Not starting self-play {key}: paused for {wait:.0f} more seconds")
+            return None
+        result = self._spawn_and_track_job(
+            board_type=board_type, num_players=num_players, engine_mode=engine_mode, **options
+        )
+        if result is not None:
+            safe_create_task(self._watch_selfplay_start(key, result[1]), name=f"spawner-watch-start-{key}")
+        return result
+
+    @staticmethod
+    async def _watch_selfplay_start(key: str, proc: Any) -> None:
+        """Record whether a new self-play process gets past its first minute."""
+        started_at = selfplay_pauses.now()
+        while proc.poll() is None and selfplay_pauses.now() - started_at < QUICK_FAILURE_SECONDS:
+            await asyncio.sleep(1.0)
+        selfplay_pauses.record(key, started_at, succeeded=proc.poll() in (None, 0))
+
     def _save_state(self) -> None:
         """Save P2P state."""
         if hasattr(self._p2p, "_save_state"):
@@ -461,7 +485,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             *extra_args,
         ]
 
-        result = self._spawn_and_track_job(
+        result = self._spawn_selfplay_job(
             job_id=job_id,
             job_type=job_type,
             board_type=board_type,
@@ -544,7 +568,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             *extra_args,
         ]
 
-        result = self._spawn_and_track_job(
+        result = self._spawn_selfplay_job(
             job_id=job_id,
             job_type=job_type,
             board_type=board_type,
@@ -617,7 +641,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             effective_cuda_devices = self._auto_select_gpu("gpu_selfplay")
 
         gpu_engine_mode = "gumbel-mcts"
-        result = self._spawn_and_track_job(
+        result = self._spawn_selfplay_job(
             job_id=job_id,
             job_type=job_type,
             board_type=board_type,
@@ -733,7 +757,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         if effective_cuda_devices is None or not str(effective_cuda_devices).strip():
             effective_cuda_devices = self._auto_select_gpu("hybrid_selfplay")
 
-        result = self._spawn_and_track_job(
+        result = self._spawn_selfplay_job(
             job_id=job_id,
             job_type=job_type,
             board_type=board_type,
@@ -862,7 +886,7 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
         if effective_cuda_devices is None or not str(effective_cuda_devices).strip():
             effective_cuda_devices = self._auto_select_gpu("gumbel_selfplay")
 
-        result = self._spawn_and_track_job(
+        result = self._spawn_selfplay_job(
             job_id=job_id,
             job_type=job_type,
             board_type=board_type,
@@ -927,10 +951,11 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
 
         if is_jsonl:
             export_script = self._get_script_path("jsonl_to_npz.py")
+            input_flag = "--input-dir" if Path(input_path).is_dir() else "--input"
             cmd = [
                 python_exec,
                 export_script,
-                "--input", str(input_path),
+                input_flag, str(input_path),
                 "--output", str(output_path),
                 "--board-type", board_type,
                 "--num-players", str(num_players),

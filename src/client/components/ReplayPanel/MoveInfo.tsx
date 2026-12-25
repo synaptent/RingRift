@@ -3,12 +3,17 @@
  */
 
 import type { ReplayMoveRecord } from '../../types/replay';
-import type { MoveType } from '../../../shared/types/game';
-import { formatMoveTypeLabel } from '../../utils/moveTypeLabels';
+import {
+  formatPosition as formatBoardPosition,
+  type MoveNotationOptions,
+} from '../../../shared/engine/notation';
+import type { MoveType, Position } from '../../../shared/types/game';
+import { formatMoveTypeLabel, positionlessMoveLabel } from '../../utils/moveTypeLabels';
 
 export interface MoveInfoProps {
   move: ReplayMoveRecord | null;
   moveNumber: number;
+  notationOptions?: MoveNotationOptions | undefined;
   className?: string;
 }
 
@@ -16,8 +21,8 @@ function formatMoveType(moveType: string): string {
   return formatMoveTypeLabel(moveType as MoveType);
 }
 
-function formatPosition(pos: { x: number; y: number; z?: number } | null | undefined): string {
-  if (!pos) return '—';
+function formatPosition(pos: Position, options?: MoveNotationOptions): string {
+  if (options) return formatBoardPosition(pos, options);
   if (pos.z !== undefined && pos.z !== null) {
     return `(${pos.x},${pos.y},${pos.z})`;
   }
@@ -25,12 +30,12 @@ function formatPosition(pos: { x: number; y: number; z?: number } | null | undef
 }
 
 function formatEval(value: number | undefined | null): string {
-  if (value === undefined || value === null) return '—';
+  if (value === undefined || value === null || !Number.isFinite(value)) return '—';
   const sign = value >= 0 ? '+' : '';
   return `${sign}${value.toFixed(2)}`;
 }
 
-export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
+export function MoveInfo({ move, moveNumber, notationOptions, className = '' }: MoveInfoProps) {
   if (moveNumber === 0) {
     return (
       <div className={`text-xs text-slate-400 ${className}`}>
@@ -43,8 +48,9 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
     return <div className={`text-xs text-slate-400 ${className}`}>No move data available</div>;
   }
 
-  const fromPos = move.move?.from as { x: number; y: number; z?: number } | undefined;
-  const toPos = move.move?.to as { x: number; y: number; z?: number } | undefined;
+  const action = positionlessMoveLabel(move.moveType as MoveType);
+  const fromPos = move.move?.from as Position | undefined;
+  const toPos = move.move?.to as Position | undefined;
 
   return (
     <div className={`space-y-1 ${className}`}>
@@ -55,31 +61,33 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
             Move {moveNumber}
           </span>
           <span className="text-xs text-slate-200">
-            P{move.player}: {formatMoveType(move.moveType)}
+            P{move.player}: {action ?? formatMoveType(move.moveType)}
           </span>
         </div>
-        {move.thinkTimeMs !== null && (
-          <span className="text-[10px] text-slate-500">{move.thinkTimeMs}ms</span>
-        )}
+        {typeof move.thinkTimeMs === 'number' &&
+          Number.isFinite(move.thinkTimeMs) &&
+          move.thinkTimeMs >= 0 && (
+            <span className="text-[10px] text-slate-500">{move.thinkTimeMs}ms</span>
+          )}
       </div>
 
       {/* Position info */}
-      {(fromPos || toPos) && (
+      {!action && (fromPos || toPos) && (
         <div className="text-[10px] text-slate-400">
-          {fromPos && <span>{formatPosition(fromPos)}</span>}
+          {fromPos && <span>{formatPosition(fromPos, notationOptions)}</span>}
           {fromPos && toPos && <span className="mx-1">→</span>}
-          {toPos && <span>{formatPosition(toPos)}</span>}
+          {toPos && <span>{formatPosition(toPos, notationOptions)}</span>}
         </div>
       )}
 
       {/* Engine evaluation (if available) */}
-      {move.engineEval !== undefined && move.engineEval !== null && (
+      {typeof move.engineEval === 'number' && Number.isFinite(move.engineEval) && (
         <div className="flex items-center gap-2 text-[10px]">
           <span className="text-slate-500">Eval:</span>
           <span
             className={`font-mono ${
               move.engineEval > 0
-                ? 'text-emerald-400'
+                ? 'text-green-400'
                 : move.engineEval < 0
                   ? 'text-red-400'
                   : 'text-slate-300'
@@ -88,9 +96,9 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
             {formatEval(move.engineEval)}
           </span>
           {move.engineEvalType && <span className="text-slate-600">({move.engineEvalType})</span>}
-          {move.engineDepth !== undefined && move.engineDepth !== null && (
-            <span className="text-slate-600">d{move.engineDepth}</span>
-          )}
+          {typeof move.engineDepth === 'number' &&
+            Number.isFinite(move.engineDepth) &&
+            move.engineDepth >= 0 && <span className="text-slate-600">d{move.engineDepth}</span>}
         </div>
       )}
 
@@ -104,9 +112,9 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
       )}
 
       {/* Time remaining (if available) */}
-      {move.timeRemainingMs !== undefined && move.timeRemainingMs !== null && (
+      {typeof move.timeRemainingMs === 'number' && Number.isFinite(move.timeRemainingMs) && (
         <div className="text-[10px] text-slate-500">
-          Clock: {Math.floor(move.timeRemainingMs / 1000)}s remaining
+          Clock: {Math.floor(Math.max(0, move.timeRemainingMs) / 1000)}s remaining
         </div>
       )}
     </div>

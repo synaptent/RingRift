@@ -665,7 +665,7 @@ describe('Multi-step contract sequences', () => {
       expect(state.currentPlayer).toBe(1 + Math.floor(i / 4));
       const next = processTurn(state, move).nextState;
       expect(next.totalRingsEliminated).toBe(40 + 8 * Math.floor((i + 1) / 4));
-      expect(next.winner).toBe(i === 11 ? 4 : undefined);
+      expect(next.winner).toBeUndefined();
       state = { ...next, moveHistory: [...state.moveHistory, move] };
     }
   });

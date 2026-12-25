@@ -14,8 +14,10 @@ December 2025.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import sqlite3
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -23,8 +25,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohttp import web
 
+from app.tournament.elo_sync_manager import EloSyncManager
+from app.training.elo_service import EloService
 from scripts.p2p.handlers.elo_sync import EloSyncHandlersMixin
-
 
 # =============================================================================
 # Test Class Implementation
@@ -419,19 +422,30 @@ class TestHandleEloSyncUpload:
             assert body["success"] is True
 
     @pytest.mark.asyncio
-    async def test_upload_merge_disabled_replaces(self, handler):
-        """Upload replaces when merge disabled."""
-        handler.elo_sync_manager.enable_merge = False
-        with patch.dict(os.environ, {}, clear=True):
-            os.environ.pop("RINGRIFT_ADMIN_TOKEN", None)
-            with patch("shutil.copy") as mock_copy:
-                request = MockRequest(raw_body=b"database content")
+    @pytest.mark.parametrize("enable_merge", [True, False])
+    async def test_upload_keeps_what_is_already_there(self, tmp_path, monkeypatch, enable_merge):
+        """Matches and ratings that the sender lacks stay, whether or not merging is on."""
+        monkeypatch.delenv("RINGRIFT_ADMIN_TOKEN", raising=False)
+        monkeypatch.setattr("app.tournament.elo_sync_manager.SYNC_STATE_PATH", tmp_path / "state.json")
+        for name, winner in (("here", "m1"), ("sent", "m2")):
+            service = EloService(db_path=tmp_path / f"{name}.db", enforce_single_writer=False, use_raft=False)
+            service.record_match("m1", "m2", winner, "square8", 2, tournament_id=name)
+            service.record_match(name, "m2", name, "square8", 2, tournament_id=name)
+        with contextlib.closing(sqlite3.connect(tmp_path / "sent.db")) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE")
+        handler = EloSyncHandlersTestClass(
+            elo_sync_manager=EloSyncManager(db_path=tmp_path / "here.db", enable_merge=enable_merge)
+        )
 
-                response = await handler.handle_elo_sync_upload(request)
+        response = await handler.handle_elo_sync_upload(
+            MockRequest(raw_body=(tmp_path / "sent.db").read_bytes())
+        )
 
-                mock_copy.assert_called_once()
-                body = json.loads(response.body)
-                assert body["success"] is True
+        assert json.loads(response.body) == {"success": True, "match_count": 4}
+        with contextlib.closing(sqlite3.connect(tmp_path / "here.db")) as conn:
+            assert dict(conn.execute("SELECT participant_id, games_played FROM elo_ratings")) == {
+                "m1": 2, "m2": 4, "here": 1, "sent": 1,
+            }
 
 
 # =============================================================================

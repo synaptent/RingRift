@@ -4,32 +4,38 @@ import type { AIFallbackMeta } from '../types/websocket';
  * Player-facing wording for AI engine downgrades (shared by the sandbox and
  * hosted-game screens).
  */
+const PART_MISSING = 'part of it could not be loaded';
+const UNREACHABLE = 'the strong computer player cannot be reached right now';
+const BAD_MOVE = 'it suggested a move the rules do not allow';
+const TROUBLE = 'something went wrong while it was thinking';
+const SIMPLE_ONLY = 'only a simpler computer player is available here';
+
 const REASON_TEXT: Record<string, string> = {
-  requested_neural_net_unavailable: 'its neural network could not be loaded',
-  configured_model_not_active: 'its configured model is not active',
-  timeout: 'the AI service took too long to answer',
-  overloaded: 'the AI service is overloaded',
-  service_unavailable: 'the AI service is unavailable',
-  circuit_open: 'the AI service is temporarily unavailable',
-  local_mode: 'it is running in local mode',
-  service_unreachable: 'the AI service cannot be reached, so a simple built-in AI would play',
-  nnue_model_missing: 'its NNUE evaluation model is missing or cannot be loaded',
-  connection_refused: 'the AI service is unavailable',
-  python_error: 'the AI service hit an internal error',
-  server_error: 'the AI service hit an internal error',
-  client_error: 'the AI service rejected the request',
-  validation_failed: 'the AI service suggested a move the rules do not allow',
-  move_rejected: 'the AI service suggested a move the rules do not allow',
-  service_move_not_in_candidates: 'the AI service suggested a move the rules do not allow',
-  no_move: 'the AI service returned no move',
-  neural_network_unavailable: 'its neural network could not be loaded',
-  heuristic_profile_missing: 'its tuned evaluation profile is missing',
-  level_not_configured: 'this level is not set up for this board',
-  sandbox_ai_disabled: 'this server runs practice games with a simple built-in AI',
+  requested_neural_net_unavailable: PART_MISSING,
+  configured_model_not_active: PART_MISSING,
+  neural_network_unavailable: PART_MISSING,
+  nnue_model_missing: PART_MISSING,
+  heuristic_profile_missing: PART_MISSING,
+  timeout: 'it took too long to answer',
+  overloaded: 'it is still busy with other moves',
+  service_unavailable: UNREACHABLE,
+  service_unreachable: UNREACHABLE,
+  connection_refused: UNREACHABLE,
+  circuit_open: UNREACHABLE,
+  python_error: TROUBLE,
+  server_error: TROUBLE,
+  client_error: TROUBLE,
+  no_move: TROUBLE,
+  validation_failed: BAD_MOVE,
+  move_rejected: BAD_MOVE,
+  service_move_not_in_candidates: BAD_MOVE,
+  local_mode: SIMPLE_ONLY,
+  sandbox_ai_disabled: SIMPLE_ONLY,
+  level_not_configured: 'this level is not ready for this board',
 };
 
 function reasonText(reason: string | null | undefined): string {
-  return reason ? (REASON_TEXT[reason] ?? reason.replace(/_/g, ' ')) : 'a service problem';
+  return (reason && REASON_TEXT[reason]) || 'of a problem on our side';
 }
 
 /**
@@ -38,17 +44,13 @@ function reasonText(reason: string | null | undefined): string {
  */
 export function describeWeakerLevel(difficulty: number, reason: string | null | undefined): string {
   return (
-    `Level ${difficulty} cannot play at full strength here: ${reasonText(reason)}. ` +
+    `Level ${difficulty} cannot play at full strength here, because ${reasonText(reason)}. ` +
     `If you start, you will face a weaker opponent than level ${difficulty} should be.`
   );
 }
 
 export function describeAiFallback(aiTier: number, reason: string | null | undefined): string {
-  const why = reasonText(reason);
-  return (
-    `The level ${aiTier} AI is playing without its full engine (${why}), ` +
-    'so it is weaker than that level should be.'
-  );
+  return `Level ${aiTier} is not at full strength, because ${reasonText(reason)}.`;
 }
 
 /**

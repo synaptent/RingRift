@@ -1,6 +1,7 @@
 """The optional vote may not use stale, duplicated or unverified weights."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +11,7 @@ from fastapi.testclient import TestClient
 from app import main
 from app.ai.serving_checkpoint import checkpoint_digest
 from app.game_engine import GameEngine
-from app.models import BoardType
+from app.models import AIType, BoardType
 from app.training.initial_state import create_initial_state
 
 
@@ -20,6 +21,14 @@ def setup_vote(monkeypatch, tmp_path):
     extra = tmp_path / "other.pth"
     primary.write_bytes(b"test-only primary")
     extra.write_bytes(b"test-only other")
+    # The vote splits a simulation budget, which only Gumbel tiers have. No
+    # level 1-10 is Gumbel now, so make level 10 one here.
+    ladder_tier = main.get_ladder_tier_config
+    monkeypatch.setattr(
+        main,
+        "get_ladder_tier_config",
+        lambda *key: replace(ladder_tier(*key), ai_type=AIType.GUMBEL_MCTS),
+    )
     monkeypatch.setattr(main, "serving_path", lambda *args: primary)
     monkeypatch.setattr(main, "_should_cache_ai", lambda *args: True)
     monkeypatch.setattr(main, "ai_instances", {})
@@ -29,6 +38,7 @@ def setup_vote(monkeypatch, tmp_path):
 
     class Player:
         def __init__(self, config):
+            self.player_number, self.config = 1, config
             self.path = Path(config.nn_model_id)
             self.simulation_budget = config.gumbel_simulation_budget
             self.digest = checkpoint_digest(self.path)
@@ -38,6 +48,9 @@ def setup_vote(monkeypatch, tmp_path):
             activity.constructed.append((self.path, self.digest, self.simulation_budget))
             if self.path == extra and activity.fault == "wrong_module":
                 self.neural_net.loaded_checkpoint_sha256 = checkpoint_digest(primary)
+
+        def get_valid_moves(self, state):
+            return GameEngine.get_valid_moves(state, 1)
 
         def select_move(self, state):
             activity.selected.append((self.path, self.digest, self.simulation_budget))

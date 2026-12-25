@@ -1,6 +1,6 @@
 # RingRift Canonical Rules Specification
 
-> **Version:** 1.0 | **Last Updated:** 2025-12-17 | **Status:** Active
+> **Version:** 1.0 | **Last Updated:** 2026-12-23 | **Status:** Active
 >
 > - This document is the **rules-level canonical spec** for RingRift semantics and the single source of truth for rules behaviour. It normalizes the narrative sources into precise, implementation-ready constraints.
 > - It defines **RR-CANON-RXXX** rule IDs for core invariants, resources, turn/phase structure, line/territory semantics, and victory conditions.
@@ -15,7 +15,7 @@
 >   - **Client sandbox, replay, and other hosts** similarly derive from the canonical rules via the shared engine; they must not introduce independent rules semantics.
 >
 > **How to use this doc.** Start with the quick map below, then jump to the relevant section; keep the Compact Spec open for concise semantics and use the Complete Rules for narrative/examples.
-> **Change log anchor.** When rules change, record the delta in §14 (“Change log & traceability”) with pointers into commits/tests that enforced the change.
+> **Recording changes.** When rules change, edit the RR-CANON rule itself and keep its ID; the history is in version control.
 >
 > **Purpose.** This document is a normalization of the RingRift rules for engine/AI implementation and verification. It reconciles [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) ("Complete Rules") and [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) ("Compact Spec") into a single canonical, implementation-ready ruleset.
 
@@ -28,17 +28,17 @@ The canonical rules here are binding whenever the two source documents diverge. 
 
 **Quick navigation**
 
-- §1–2 Resources & setup
-- §3 Turn/phase structure
-- §4 Movement & captures
-- §5 Lines
-- §6 Territory
-- §7 Victory & LPS
-- §8–9 Hashing & invariants
-- §10–12 Edge cases & judgment calls
-- §14 Change log & traceability
+- §1–2 Components and game state
+- §3 Resources and scoring thresholds
+- §4 Turn/phase structure (and §4.5: blocked players and forced elimination)
+- §5 Placement, movement, capture and recovery
+- §6 Lines
+- §7 Territory
+- §8 Victory, game end and ranking
+- §9 Determinism and termination
+- §10–12 Variants, relationship to the other documents, judgment calls
 
-The Compact Spec is generally treated as primary for formal semantics, and the Complete Rules as primary for examples, motivation, and prose. Explicit exceptions and judgment calls are documented in Sections 12 and 13.
+**Which document wins.** This document wins over every other rules text. If it is silent, the Compact Spec comes next, then the Complete Rules. `docs/rules/HUMAN_RULES.md`, `docs/GAME_RULES.md` and all in-app help are summaries: they never define or override a rule. Judgment calls are explained in Sections 11 and 12.
 
 ---
 
@@ -56,7 +56,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
   - "Eliminated ring" = ring permanently removed from the board and credited to a player.
   - "Collapsed space" = permanently claimed territory cell, impassable to movement and capture.
 - **Version parameters.** Unless otherwise stated, all numeric length thresholds (line length, victory thresholds, etc.) come from the board-type configuration in RR-CANON-R001.
-- **2-player balancing (pie rule).** In 2‑player games only, after Player 1’s first completed turn from the canonical empty starting position, Player 2 has a one-time option to **swap sides** (RR‑CANON‑R180): seats and colours for players 1 and 2 are exchanged with no change to board geometry, and it remains Player 2’s turn.
+- **2-player balancing (pie rule).** In 2‑player games only, after Player 1’s first completed turn from the canonical empty starting position, Player 2 has a one-time option to **swap sides** (RR‑CANON‑R180). It is an optional rule and is off by default.
 
 ---
 
@@ -128,6 +128,9 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - Removing an **entire cap** via territory processing (any controlled stack eligible, including standalone rings).
     - Removing an **entire cap** via forced elimination (any controlled stack eligible, including standalone rings).
     - Removing all rings in a region during territory collapse.
+    - Removing the **top ring** of a stack that has just landed on a marker (RR-CANON-R092, R102).
+    - Extracting a player's **bottommost buried ring** as a recovery cost (RR-CANON-R113, R114).
+    - Removing the **top ring** of a stack hit by a stack-strike (RR-CANON-R112(b2)).
   - Stacks may **never** be split or reordered in any other way.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§2–4, 5, 6; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§5–7, 9–12, 15.4 Q1.
 
@@ -136,7 +139,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
 - **[RR-CANON-R030] Marker definition.**
   - A marker is a color token occupying a cell that is not currently a stack or collapsed space.
   - Each marker belongs to exactly one player.
-  - Markers are created only as departure markers from movement/capture (RR-CANON-R082).
+  - Markers are created only as departure markers from movement/capture (RR-CANON-R092, R102). A recovery slide moves an existing marker (RR-CANON-R111).
   - Markers may be flipped to another player or collapsed into Territory as movement/capture passes over them.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.3, 3.2, 4.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§3.2.2, 8, 11, 12, 16.5–16.6.
 
@@ -144,15 +147,17 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
   - A collapsed space is a cell permanently claimed as Territory by exactly one player.
   - Collapsed spaces may not contain stacks or markers, may not be moved through, and act as barriers for both movement and Territory connectivity.
   - Collapsed spaces are created only by:
-    - Line processing (RR-CANON-R120–R122).
-    - Territory region processing (RR-CANON-R140–R146).
+    - A stack passing over one of its mover's own markers (RR-CANON-R092, R102).
+    - Line processing (RR-CANON-R120–R122), including a line collapsed by a recovery slide (RR-CANON-R112).
+    - Territory region processing (RR-CANON-R140–R145).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.3, 3–6; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§2.4, 3.1, 11–12, 16.8.
 
 ### 1.5 Regions and Territories
 
 - **[RR-CANON-R040] Region for Territory processing.**
-  - For a given board state, a **region** is a maximal set of non-collapsed cells connected via `territoryAdjacency`.
-  - Regions may contain empty cells, markers, and stacks.
+  - Regions are found once for each possible **wall colour** B: "no colour", and each player who has markers on the board.
+  - For a given B, a **region** is a maximal set of cells, connected via `territoryAdjacency`, that are neither collapsed nor occupied by a marker of B. Collapsed spaces of any owner, board edges and B's markers are therefore its walls.
+  - Regions may contain empty cells, markers of colours other than B, and stacks. Stacks never act as walls.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.1–12.2, 15.4 Q15.
 
 - **[RR-CANON-R041] Territory counts.**
@@ -201,10 +206,11 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
 ## 3. Resources and Scoring
 
 - **[RR-CANON-R060] Ring-elimination accounting.**
-  - When a ring is eliminated (via line, region, forced elimination, or stalemate conversion of rings in hand), it is:
+  - When a ring is eliminated (via a line cost, a region collapse and its cost, landing on a marker, forced elimination, a recovery cost, a stack-strike, or stalemate conversion of rings in hand), it is:
     - Removed from the board or from `ringsInHand`.
     - Credited to a **causing player** `P` as part of `P.eliminatedRingsTotal`.
-  - Eliminated rings from any color (including self-elimination) contribute to the causing player's elimination total.
+  - Eliminated rings from any color (including self-elimination) contribute to the causing player's elimination total. The causing player is always the player whose turn it is; stalemate conversion credits each player with their own hand.
+  - **Rings you pay count for you.** Every ring P pays as a cost (line, region, marker landing, forced elimination or recovery) moves P closer to P's own elimination victory. This is deliberate: a sacrifice also scores (Section 12.8).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.3, 5–7, 9; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§9.2, 11–13, 15.4 Q6, Q11–Q12.
 
 - **[RR-CANON-R061] Ring-elimination victory threshold.**
@@ -219,6 +225,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
       - 2 players: `round(18 × (2/3 + 1/3 × 1)) = round(18 × 1) = 18`
       - 3 players: `round(18 × (2/3 + 1/3 × 2)) = round(18 × 4/3) = 24`
       - 4 players: `round(18 × (2/3 + 1/3 × 3)) = round(18 × 5/3) = 30`
+    - `hex8` (18 rings/player): the same as `square8` (18, 24, 30).
     - `square19` (72 rings/player):
       - 2 players: `round(72 × 1) = 72`
       - 3 players: `round(72 × 4/3) = 96`
@@ -251,7 +258,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     3. Optional start of **overtaking capture from the moved stack's landing position only** (see RR-CANON-R093), then mandatory chain continuation while legal.
     4. **Line processing** (zero or more lines).
     5. **Territory disconnection processing** (zero or more regions).
-    6. **Forced elimination** (conditional): entered only if P had no actions available in all prior phases (placement, movement, capture, line processing, territory processing) but still controls at least one stack. P must eliminate the entire cap of one controlled stack per RR-CANON-R100.
+    6. **Forced elimination** (conditional): entered only if P is blocked (RR-CANON-R072), changed nothing on the board in the earlier phases of this turn, and still controls at least one stack. P must eliminate the entire cap of one controlled stack per RR-CANON-R100.
     7. **Victory / termination check**.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4, 11–13, 15.2.
 
@@ -261,8 +268,9 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
   - References: same as RR-CANON-R070.
 
 - **[RR-CANON-R072] Legal-action requirement and forced elimination entry.**
-  - At the start of P's action, after accounting for any mandatory placement:
-    - If P has at least one controlled stack and **no legal placement, no legal non-capture movement, and no legal overtaking capture**, P must attempt a **forced elimination** per RR-CANON-R100.
+  - P is **blocked** if P controls at least one stack and has **no legal placement, no legal non-capture movement, and no legal overtaking capture**.
+    - A blocked P still passes through line and territory processing. If P changes nothing on the board there (no line processed and no region claimed), P must then perform a **forced elimination** per RR-CANON-R100, in the `forced_elimination` phase. Declining an available region does not avoid it.
+    - A blocked P who claims a region has acted, so no forced elimination follows on that turn.
     - This ensures that as long as any stacks exist on the board, some player always has a legal action (movement or forced elimination) on their turn.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §2.2–2.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4.2–4.4, 13.4, 13.5, 15.4 Q24.
 
@@ -283,20 +291,21 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - Consistent move history recording
     - Replay parity between TS and Python engines
     - Proper FSM state tracking
-    - LPS (Least Playing Seat) round tracking accuracy
+    - Last-player-standing round tracking accuracy
   - Note: The `skip_capture` move type exists for cases where a player declines an optional capture opportunity; it explicitly transitions from `capture` to `line_processing` without executing a capture.
   - References: RR-CANON-R070, RR-CANON-R093, RR-CANON-R100, RR-CANON-R103; TS `turnOrchestrator.ts` `processPostMovePhases` and FSM in `src/shared/engine/fsm/` (canonical orchestrator).
 
 - **[RR-CANON-R074] Explicit recording of all turn actions and voluntary skips.**
   - At the rules level, a **turn action** for player P is any state change that:
     - places one or more rings for P,
-    - moves a stack or ring controlled by P (capture or non-capture),
+    - moves a stack controlled by P (capture or non-capture),
+    - performs a recovery slide (RR-CANON-R110–R115),
     - processes a line owned by P (RR-CANON-R120–R122),
     - processes a Territory region or applies required self-elimination for P (RR-CANON-R140–R145), or
     - performs a forced elimination or explicit elimination decision (RR-CANON-R100, RR-CANON-R205).
   - A **voluntary forgo decision** is any choice by P to decline an otherwise legal action that the rules allow them to take at that point in the turn (for example, `skip_placement` when placements are legal, or `skip_capture` when a capture is optional).
   - Canonical constraint:
-    - Whenever P performs a turn action **or** voluntarily forgoes an available action, that decision MUST be represented as an explicit, player-visible move or choice in the game record and engine APIs (e.g., `place_ring`, `move_stack`, `overtaking_capture`, `process_line`, `choose_line_option`, `choose_territory_option`, `eliminate_rings_from_stack`, `skip_placement`, `skip_capture`, `skip_territory_processing`).
+    - Whenever P performs a turn action **or** voluntarily forgoes an available action, that decision MUST be represented as an explicit, player-visible move or choice in the game record and engine APIs (e.g., `place_ring`, `move_stack`, `overtaking_capture`, `process_line`, `choose_line_option`, `choose_territory_option`, `eliminate_rings_from_stack`, `recovery_slide`, `skip_placement`, `skip_capture`, `skip_recovery`, `skip_territory_processing`).
     - Engines and hosts MUST NOT treat such actions or voluntary skips as implicit side effects of other moves or silently "assume" them without recording a corresponding decision.
     - Internal helper steps that are logically equivalent to a rules-level action (for example, auto-collapsing a single exact-length line, auto-processing a single Territory region, or auto-selecting a self-elimination target) are permitted **only** as UX conveniences when they also surface and persist a concrete move/choice in the canonical history.
   - This applies uniformly to:
@@ -316,6 +325,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
       - `place_ring`, `skip_placement`,
       - `move_stack`,
       - `overtaking_capture`, `continue_capture_segment`,
+      - `recovery_slide`,
       - `process_line`, `choose_line_option`,
       - `choose_territory_option`,
       - `eliminate_rings_from_stack`, or
@@ -362,8 +372,8 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - A legal **ring placement** move for P, as defined by RR-CANON-R080–R082, on the current board type. This is evaluated using the hypothetical effect of `place_ring` on `state` (respecting `ringsInHand[P]`, `ringsPerPlayer`, and the no-dead-placement rule), and does **not** depend on `currentPhase`; placements are considered globally available whenever they would be legal when P next enters `ring_placement`.
     - A legal **interactive move** for P in the current phase:
       - In `ring_placement`: any legal `place_ring` or explicit `skip_placement` move.
-      - In `movement`: any legal non-capture movement, overtaking capture segment/chain under RR-CANON-R090–R103, and (when recovery-eligible) any legal `recovery_slide` under RR-CANON-R110–R115. `skip_recovery` is offered only when at least one legal `recovery_slide` exists, so it is never the only choice and a recovery-eligible player with no slide has no action here.
-      - In `capture` or `chain_capture`: any legal overtaking capture segment/chain under RR-CANON-R090–R103. The `capture` phase is entered only when the landing stack has a legal overtaking capture (RR-CANON-R073, R093), so it is never entered without a capture and there is no "no action" move for it; only a capture from the landing counts, not a move or capture from another stack, and `skip_capture` alone is not an action.
+      - In `movement`: any legal non-capture movement under RR-CANON-R090–R092, overtaking capture segment/chain under RR-CANON-R101–R103, and (when recovery-eligible) any legal `recovery_slide` under RR-CANON-R110–R115. `skip_recovery` is offered only when at least one legal `recovery_slide` exists, so it is never the only choice and a recovery-eligible player with no slide has no action here.
+      - In `capture` or `chain_capture`: any legal overtaking capture segment/chain under RR-CANON-R101–R103. The `capture` phase is entered only when the landing stack has a legal overtaking capture (RR-CANON-R073, R093), so it is never entered without a capture and there is no "no action" move for it; only a capture from the landing counts, not a move or capture from another stack, and `skip_capture` alone is not an action.
       - In `line_processing`: any legal `process_line` or `choose_line_option` decision for P under RR-CANON-R120–R122.
       - In `territory_processing`: any legal `choose_territory_option` or `eliminate_rings_from_stack` decision for P under RR-CANON-R140–R145.
     - A legal **forced-elimination** action for P under RR-CANON-R100 (see RR-CANON-R205).
@@ -378,8 +388,9 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - A recovery-eligible player with `ringsInHand[P] > 0` may still reach `movement` without placing by voluntarily recording `skip_placement` in `ring_placement`, and may then attempt recovery in `movement`.
   - A player P is **permanently eliminated** if they have no rings anywhere: no controlled stacks, no rings in hand, and no buried rings. Permanently eliminated players are removed from turn rotation entirely.
   - **Turn rotation rule:** In any state with `gameStatus == ACTIVE`, the turn rotates to the next player in seat order who is not permanently eliminated. This includes:
-    - Players with turn-material (who can place rings, move stacks, etc.); AND
-    - Players who are recovery-eligible (who can only perform recovery actions in movement phase).
+    - Players with turn-material (who can place rings, move stacks, etc.);
+    - Players who are recovery-eligible; AND
+    - Players who have only buried rings and cannot recover. They take their turn and record the no-action moves.
   - **Recovery-eligible player turn flow:** When a recovery-eligible player receives their turn:
     - **Ring placement phase**:
       - If `ringsInHand[P] > 0` and at least one legal placement exists, P may `place_ring` or voluntarily `skip_placement`.
@@ -414,31 +425,29 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
 - **[RR-CANON-R204] Phase-local behaviour and decision-phase exits.**
   - In addition to RR-CANON-R070–R072, the following phase-specific rules must hold for the current player P in any `GameState` with `gameStatus == ACTIVE`:
     - **Line-processing exit.**
-      - If `currentPhase == line_processing` and P has no legal line decisions (no `process_line` or `choose_line_option` moves), the engine must immediately advance out of `line_processing`:
-        - to `territory_processing` if any Territory decisions exist for P; otherwise
-        - to victory evaluation and turn rotation per RR-CANON-R170–R173.
+      - If `currentPhase == line_processing` and P has no legal line decisions (no `process_line` or `choose_line_option` moves), P records `no_line_action` and the engine advances to `territory_processing` (RR-CANON-R073, R075), whether or not any Territory decision exists there.
       - It is illegal to leave the game in `gameStatus == ACTIVE` and `currentPhase == line_processing` with `ANM(state, P) == true`.
     - **Territory-processing exit.**
-      - If `currentPhase == territory_processing` and P has no legal Territory decisions (no `choose_territory_option` or `eliminate_rings_from_stack` moves), the engine must:
-        - transition to `forced_elimination` phase if P had no actions in all prior phases (placement, movement, capture, line, territory) but still controls at least one stack; or
+      - If `currentPhase == territory_processing` and P has no legal Territory decisions (no `choose_territory_option` or `eliminate_rings_from_stack` moves), P records `no_territory_action` and the engine must:
+        - transition to `forced_elimination` phase if P changed nothing on the board this turn but still controls at least one stack (RR-CANON-R072, R073); or
         - call end-of-turn, rotate `currentPlayer` to the next non-permanently-eliminated player per RR-CANON-R201, and evaluate victory per RR-CANON-R170–R173.
       - It is illegal to leave the game in `gameStatus == ACTIVE` and `currentPhase == territory_processing` with `ANM(state, P) == true`.
     - **Forced-elimination phase.**
-      - Entered only when P had no actions in all prior phases but still controls stacks.
+      - Entered only when P is blocked, changed nothing on the board in the earlier phases of this turn, and still controls a stack (RR-CANON-R072).
       - P must execute a `forced_elimination` move that eliminates the entire cap of one controlled stack per RR-CANON-R100.
       - After the `forced_elimination` move, the engine evaluates victory and rotates to the next player.
     - **Other phases.**
       - For `ring_placement`, `movement`, `capture`, and `chain_capture`, ANM avoidance is already enforced by RR-CANON-R070–R072, RR-CANON-R080–R082, and RR-CANON-R090–R103:
-        - If P has rings in hand but no legal placements, P must effectively skip placement and proceed to movement.
-        - **If P has no rings in hand (`ringsInHand == 0`) but controls stacks, placement is forbidden (RR-CANON-R080) and the engine must immediately transition to `movement` phase and enumerate movement/capture moves for P's controlled stacks.** This scenario commonly arises mid-game when a player has placed all their rings but still has board presence. The `getValidMoves` enumeration must return movement moves, not `skip_placement` (which requires `ringsInHand > 0`).
+        - If P has rings in hand but no legal placements, P records `no_placement_action` (not `skip_placement`) and proceeds to movement.
+        - **If P has no rings in hand (`ringsInHand == 0`), placement is forbidden (RR-CANON-R080): P records `no_placement_action` and proceeds to the `movement` phase, where movement/capture moves are enumerated for P's controlled stacks.** This scenario commonly arises mid-game when a player has placed all their rings but still has board presence. `skip_placement` is never offered here (it requires a legal placement to decline).
         - If P controls stacks but has no legal placement, movement, or capture, forced elimination must be applied (RR-CANON-R072/RR-CANON-R100).
-        - If P has no turn-material but is recovery-eligible (has buried rings), they may perform recovery actions in the movement phase per RR-CANON-R110–R114.
+        - If P controls no stacks but is recovery-eligible (RR-CANON-R110), they may perform recovery actions in the movement phase per RR-CANON-R110–R114.
         - If P is permanently eliminated (no rings anywhere), they must not remain `currentPlayer` in an ACTIVE state (RR-CANON-R201).
 
 - **[RR-CANON-R205] Forced-elimination action taxonomy.**
   - Forced elimination appears in two distinct but related forms:
     - **Phase-level forced elimination (`forced_elimination` phase).**
-      - Triggered when player P traverses all turn phases (placement, movement, capture, line, territory) with no available actions but still controls at least one stack.
+      - Triggered when player P is blocked and passes through all earlier phases without changing the board, but still controls at least one stack (RR-CANON-R072).
       - The engine transitions to the `forced_elimination` phase and P must execute a `forced_elimination` move that eliminates the entire cap of some P-controlled stack per RR-CANON-R100.
       - Phase-level forced elimination is treated as a **global legal action** for ANM purposes (RR-CANON-R200–R203) but is **not** a "real action" for Last-Player-Standing under RR-CANON-R172.
       - The `forced_elimination` phase is the canonical location for recording this action, ensuring clear phase semantics and replay consistency.
@@ -461,13 +470,13 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - Hosts **must not** unilaterally apply a hidden deterministic tie-breaker (such as "smallest cap first" or "first in scan order") to select the target on behalf of a human player.
     - Deterministic policies are permitted only as part of an **agent’s own** decision-making (for example, an AI, bot, or invariant harness that always chooses the smallest cap), not as an invisible host-level rule that bypasses player choice.
     - When deterministic behaviour is desired for reproducibility (e.g., strict-invariant soaks or AI self-play), agents and harnesses should use **seeded RNG or stable policies** to select among eligible targets; the host’s role is to expose the full choice set and apply the selected `eliminate_rings_from_stack` move, not to override that selection.
-  - Current TS and Python engines still auto-select an eligible stack to eliminate in some forced-elimination situations (see [`KNOWN_ISSUES.md` P0.1](KNOWN_ISSUES.md)). This behaviour is treated as a **known deviation** from RR-CANON-R206 and must be corrected over time; until then, engines must at least remain aligned with each other and clearly document the heuristic in use.
+  - Both engines offer every eligible stack as a separate choice. Automatic selection survives only in fallback code that normal play does not reach.
 
 - **[RR-CANON-R207] Real actions, ANM, and progress.**
   - For Last-Player-Standing victory (RR-CANON-R172), a player's **real actions** are exactly those listed in RR-CANON-R172:
     - Ring placements (RR-CANON-R080–R082).
     - Non-capture movements (RR-CANON-R090–R092).
-    - Overtaking capture segments and chains (RR-CANON-R100–R103).
+    - Overtaking capture segments and chains (RR-CANON-R101–R103).
     - Pure forced-elimination actions from RR-CANON-R100 do **not** count as real actions for the purposes of RR-CANON-R172.
     - Recovery actions (RR-CANON-R110–R115) do **not** count as real actions for LPS. Recovery is a survival mechanism, not an offensive play.
   - For ANM invariants and termination analysis:
@@ -478,9 +487,9 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
 - **[RR-CANON-R208] Multi-phase turn sequence for line→Territory turns.**
   - For any turn in which an interactive action by the current player P (placement, movement, capture, or chain-capture segment) creates at least one new line owned by P and/or disconnects a Territory region they control, the canonical sequence of phases is:
     1. **Interactive phase:** `ring_placement`, `movement`, or `capture` in which the triggering action occurs. A chain-capture may immediately follow per RR-CANON-R209.
-    2. **Chain capture (if any):** zero or more `chain_capture` segments while additional overtaking segments remain from the current chain origin (RR-CANON-R090–R103, RR-CANON-R209).
+    2. **Chain capture (if any):** zero or more `chain_capture` segments while additional overtaking segments remain from the current chain origin (RR-CANON-R103, RR-CANON-R209).
     3. **Line processing:** a single `line_processing` phase in which P may apply `process_line` / `choose_line_option` decisions for any eligible lines they own (RR-CANON-R120–R122).
-    4. **Territory processing:** upon exiting `line_processing`, if any disconnected regions for P satisfy the Q23 prerequisite (RR-CANON-R140–R145 and §7.3), a `territory_processing` phase is entered and Territory decisions are applied; otherwise, the engine skips directly to victory evaluation and turn rotation (RR-CANON-R170–R173).
+    4. **Territory processing:** upon exiting `line_processing`, the `territory_processing` phase is always entered (RR-CANON-R073, R075). If any disconnected regions satisfy the self-elimination prerequisite (RR-CANON-R143), P decides which to claim; otherwise P records `no_territory_action`. Victory evaluation and turn rotation follow (RR-CANON-R170–R173).
   - Within a single turn, no other interactive phase may interleave between `line_processing` and `territory_processing`, and the engine must not re-enter `movement` or `capture` before the line+Territory consequences of the triggering action have been fully resolved. RR-CANON-R204’s phase-exit rules must be applied so that ANM states are never left pending between these phases.
   - References:
     - TS contract vectors `tests/fixtures/contract-vectors/v2/multi_phase_turn.vectors.json` (e.g. `multi_phase.placement_capture_line`, `multi_phase.full_sequence_with_territory` tagged `sequence:turn.line_then_territory.*`).
@@ -494,14 +503,12 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
         - set `currentPhase` to `chain_capture`; and
         - record a chain state whose origin and owner define which `continue_capture_segment` moves are legal.
     - **During `chain_capture`.**
-      - The only legal interactive moves for P are `continue_capture_segment` moves whose `from` matches the current chain origin and whose geometry is validated by the capture segment rules (RR-CANON-R100–R103).
+      - The only legal interactive moves for P are `continue_capture_segment` moves whose `from` matches the current chain origin and whose geometry is validated by the capture segment rules (RR-CANON-R101–R103).
       - It is illegal to accept any placement, non-capture movement, Territory decision, or line-processing decision for P while `currentPhase == chain_capture`.
     - **Exit.**
       - When the canonical capture aggregate reports that no further segments are available (`mustContinue == false`), the engine must immediately:
         - clear the internal chain-capture state; and
-        - transition either:
-          - to `line_processing` (if any lines for P exist, per RR-CANON-R208 and RR-CANON-R120–R122); or
-          - directly to the next applicable phase per RR-CANON-R204 when no lines exist.
+        - transition to `line_processing` (RR-CANON-R073), whether or not any lines for P exist.
       - It is illegal to leave the game in `gameStatus == ACTIVE` and `currentPhase == chain_capture` if P has no legal `continue_capture_segment` moves.
   - References:
     - Shared capture chain helpers and aggregates under `src/shared/engine/**`.
@@ -522,10 +529,11 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
 - **[RR-CANON-R080] Placement mandatory/optional/forbidden.**
   - Let P be current player.
   - Placement is **forbidden** if `P.ringsInHand == 0`.
-  - Placement is **mandatory** if:
-    - `P.ringsInHand > 0` and P controls **no stacks** on the board; or
-    - `P.ringsInHand > 0`, P controls at least one stack, but **no legal movement or capture** is available from any controlled stack.
-  - Placement is **optional** (may be skipped) if `P.ringsInHand > 0` and P controls at least one stack with a legal movement or capture.
+  - Otherwise, if P has no legal placement (RR-CANON-R081, R082), P records `no_placement_action` and continues to movement.
+  - If P has rings in hand and at least one legal placement, placement is **mandatory** when:
+    - P controls **no stacks** on the board. Exception: a recovery-eligible P may record `skip_placement` (RR-CANON-R110, R201). Eligibility is enough: the skip does not require that a legal recovery slide exists; or
+    - P controls at least one stack, but **no legal movement or capture** is available from any controlled stack.
+  - Placement is **optional** (may be skipped) if P controls at least one stack with a legal movement or capture.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §2.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4.1, 6.1, 15.2.
 
 - **[RR-CANON-R081] Placement on empty cell.**
@@ -545,9 +553,10 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
 ### 5.2 Non-capture movement
 
 - **[RR-CANON-R090] Movement availability.**
-  - After placement (if any), let S be the set of stacks with `controllingPlayer = P`.
-  - If S is empty and placement was impossible or forbidden, P has no legal movement and either becomes temporarily inactive or proceeds to forced elimination per RR-CANON-R100 (if they control a stack via some edge case such as future control change).
-  - If S is non-empty, any stack in S that satisfies RR-CANON-R091–R092 for at least one direction has at least one legal move.
+  - If P placed this turn, the **only** stack P may move or capture with is the stack P just placed on. RR-CANON-R081–R082 guarantee that it has a legal move or capture.
+  - Otherwise, P may use any stack with `controllingPlayer = P`. If at least one such stack has a legal non-capture move (RR-CANON-R091) or capture (RR-CANON-R101), P **must** move or capture.
+  - If P controls no stacks, P has no legal movement; P may recover if eligible (RR-CANON-R110) and otherwise records `no_movement_action`.
+  - If P controls stacks but none can move or capture and P did not place, P is blocked (RR-CANON-R072).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§2.2, 3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4.2, 8, 16.5.1.
 
 - **[RR-CANON-R091] Path and distance for non-capture movement.**
@@ -563,7 +572,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - Landing cell `pk`:
       - Not collapsed.
       - Contains no stack.
-      - May contain any marker (own or opponent); landing on markers is always legal but incurs a cap-elimination cost per RR-CANON-R092.
+      - May contain any marker (own or opponent); landing on markers is always legal but costs the top ring of the moving stack per RR-CANON-R092.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §3.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§8.1–8.2, 16.9.4.1, 15.4 Q2.
 
 - **[RR-CANON-R092] Marker interaction during non-capture movement.**
@@ -574,7 +583,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
   - At landing cell:
     - If there is any marker (own or opponent), remove that marker (do **not** collapse it).
     - Then place the moving stack.
-    - If a marker was present (regardless of owner), immediately eliminate the top ring of the moving stack's cap and credit it to P.
+    - If a marker was present (regardless of owner), immediately eliminate the top ring of the moving stack and credit it to P. Control passes to the new top ring's owner; a one-ring stack is removed.
   - P is **not required** to stop at the first legal landing after markers; any landing that satisfies RR-CANON-R091 is legal.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §3.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4.2.1, 8.2, 8.3, 15.4 Q2.
 
@@ -587,20 +596,20 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - If no such capture segment exists from `landing`, the turn proceeds directly to line processing (RR-CANON-R070 phase 4).
   - Importantly: captures from **other** stacks controlled by P (stacks that were not the subject of the movement) are **not** available as the optional post-movement capture; they may only be used on a subsequent turn when those stacks are moved.
   - This constraint ensures that the "optional capture after movement" decision is tied to the stack that was moved, making the post-movement phase deterministic based on the landing position.
-  - References: TS `turnOrchestrator.ts` `processPostMovePhases` (capture detection from landing position); Python `game_engine.py` `_update_phase` (alignment required).
+  - References: TS `turnOrchestrator.ts` `processPostMovePhases` (capture detection from landing position); Python `game_engine.py` `_update_phase`.
 
 ### 5.3 Overtaking capture
 
 - **[RR-CANON-R100] Forced elimination when blocked.**
-  - Condition (start of P's action after placement checks):
+  - Condition: P is blocked and has changed nothing on the board by the end of territory processing (RR-CANON-R070, R072):
     - P controls at least one stack (some cell whose top ring belongs to P), and
-    - There exists **no** legal placement, non-capture movement, or overtaking capture for P.
+    - There existed **no** legal placement, non-capture movement, or overtaking capture for P this turn.
   - Action:
     - P must choose one controlled stack and eliminate its entire cap (all consecutive top rings of P on that stack).
     - Those rings are credited to P as eliminated.
     - If the stack becomes empty, remove it.
-  - If after this elimination P still has no legal action, P's turn ends.
-  - Control-flip edge case: If P's only control over a stack was a cap of height 1 (a single ring of P on top of opponent rings), forced elimination removes that cap and flips stack control to the opponent. If this causes P to have **zero controlled stacks** and **zero rings in hand**, P becomes "temporarily inactive" (per RR-CANON-R170) immediately.
+  - P's turn then ends, whatever the elimination opened up: victory is checked and play passes to the next player.
+  - Control-flip edge case: If P's only control over a stack was a cap of height 1 (a single ring of P on top of opponent rings), forced elimination removes that cap and flips stack control to the opponent. If this causes P to have **zero controlled stacks** and **zero rings in hand**, P becomes temporarily inactive (RR-CANON-R172) immediately.
     - Temporarily inactive players are **not** skipped during turn rotation; only permanently eliminated players are removed from rotation (RR-CANON-R201).
   - Note (canonical choice): text in the Complete Rules suggesting that caps might already be eliminated while stacks remain is treated as unreachable; the forced-elimination rule is always applicable whenever P controls any stack.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §2.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§4.4, 13.4, 13.5, 15.4 Q24.
@@ -617,7 +626,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - On from→target (excluding endpoints): no stacks, no collapsed spaces.
     - On target→landing (excluding endpoints): no stacks, no collapsed spaces.
     - Distance `distance(from, landing) ≥ H`.
-    - Landing cell not collapsed; may contain any marker (landing on markers incurs cap-elimination cost per RR-CANON-R102).
+    - Landing cell not collapsed; may contain any marker (landing on a marker costs the top ring of the attacking stack per RR-CANON-R102).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §4.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§9–10, 15.3, 15.4 Q2–Q5.
 
 - **[RR-CANON-R102] Applying a capture segment.**
@@ -627,7 +636,8 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - Pop the top ring from the target stack and append it to the **bottom** of the attacking stack's ring list.
     - Recompute stackHeight and capHeight for both stacks.
     - If the target stack becomes empty, remove it.
-    - If landing on any marker (own or opponent), remove the marker (do **not** collapse it), then land and immediately eliminate the top ring of the attacking stack's cap, crediting it to P (before line/territory processing).
+    - If landing on any marker (own or opponent), remove the marker (do **not** collapse it), then land and immediately eliminate the top ring of the attacking stack, crediting it to P (before line/territory processing). The captured ring has already been added at the bottom, so the stack never becomes empty.
+    - If that elimination hands control of the attacking stack to another player, P can no longer capture with it and the chain ends.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §4.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§9–10, 15.3, 15.4 Q4–Q6.
 
 - **[RR-CANON-R103] Chain overtaking rule.**
@@ -677,15 +687,12 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - **(b) Fallback-class recovery:** If no slide anywhere on the board satisfies condition (a), one of the following adjacent recovery actions is permitted:
       - **(b1) Fallback repositioning:** Slide a marker to an adjacent empty cell (including slides that cause territory disconnection).
       - **(b2) Stack-strike:** Slide a marker onto an adjacent stack; the marker is removed from play and the attacked stack's top ring is eliminated and credited to P.
-  - The minimum required length for line formation:
-    - `square8` 2-player: 4 markers.
-    - `square8` 3-4 player: 3 markers.
-    - `square19`: 4 markers.
-    - `hexagonal`: 4 markers.
+  - The minimum required length for line formation is the ordinary one (RR-CANON-R120): 3 markers on `square8` and `hex8` with 3–4 players, 4 markers otherwise.
   - **Line recovery (condition a):** Overlength lines (longer than `lineLength`) are permitted. When an overlength line is formed:
     - **Option 1** (if chosen): Collapse all markers in the line to territory and pay the self-elimination cost (one buried ring extraction).
-    - **Option 2** (if chosen): Collapse exactly `lineLength` consecutive markers of the player's choice to territory **without** paying any self-elimination cost. The remaining markers stay on the board.
-    - This mirrors normal line reward semantics (RR-CANON-R130–R134).
+    - **Option 2** (if chosen): Collapse exactly `lineLength` consecutive markers of the player's choice to territory **without** paying any self-elimination cost. The chosen markers must include the one that just moved, on the cell where it landed. The remaining markers stay on the board.
+    - This mirrors normal line reward semantics (RR-CANON-R122).
+    - **Several lines at once:** If the slide completes two or more lines of at least `lineLength`, P chooses which one to collapse, whatever their lengths, as RR-CANON-R121 provides for ordinary moves. The choices above then apply to the chosen line: an exact-length line costs one buried ring; an overlength line is either collapsed whole at that cost or collapsed to `lineLength` for free. The recovery slide collapses only the chosen line.
   - **Fallback-class recovery (condition b):** If no line-forming slide exists, P may either:
     - **Fallback repositioning (b1):** Slide any marker to an adjacent empty cell (including slides that cause territory disconnection).
     - **Stack-strike (b2):** Slide any marker onto an adjacent stack, sacrificing the marker to eliminate that stack's top ring.
@@ -695,19 +702,19 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §2.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §4.5.3.
 
 - **[RR-CANON-R113] Recovery action buried ring extraction.**
-  - To pay the mandatory self-elimination cost for the line formed by the recovery slide, P must **extract a buried ring**:
+  - To pay a recovery cost (a collapsed line under Option 1 or of exact length, a fallback slide, or a stack-strike), P must **extract a buried ring**. The stack that pays must already hold a buried ring of P's before the slide; a stack-strike removes the struck ring first, then the payment is taken:
     - P selects any stack (controlled by any player) that contains at least one buried ring of P's colour.
     - The **bottommost** ring belonging to P in that stack is removed.
     - That ring is credited to P as a self-eliminated ring (contributes to P's `eliminatedRingsTotal`).
     - The stack's height decreases by 1; all rings above the extracted position shift down.
-    - Stack control is determined by the new top ring (which is unchanged unless the stack becomes empty).
+    - Stack control is determined by the resulting top ring. Extracting a buried ring does not change the top ring, unless a stack-strike on the same stack has just exposed the ring being paid.
     - If the stack becomes empty after extraction, remove it from the board.
   - This extraction increases the global `E` (eliminated rings) component of the S-invariant, ensuring termination progress.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §2.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §4.5.4.
 
 - **[RR-CANON-R114] Recovery action cascade processing.**
   - After the recovery slide (line or fallback), if it creates one or more **disconnected territory regions** that P could claim:
-    - Each claimable region is processed per standard territory rules (RR-CANON-R140–R146).
+    - Each claimable region is processed per standard territory rules (RR-CANON-R140–R145).
     - Each territory claim requires its own self-elimination cost.
     - For recovery actions, **each territory self-elimination is paid by extracting one buried ring** from a stack **outside** the region being claimed.
     - If P has no buried rings in stacks outside a given region, that region cannot be claimed and remains unprocessed.
@@ -727,7 +734,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
         "to": Position,                    // adjacent destination
         "recoveryMode": "line" | "fallback" | "stack_strike",
         "recoveryOption": 1 | 2,           // line mode only (overlength); exact-length uses Option 1
-        "collapsePositions": Position[],   // Option 2 only (exactly lineLength positions)
+        "collapsePositions": Position[],   // Option 2: exactly lineLength positions, including `to`. Option 1: the whole chosen line, only when the slide completes several lines
         "extractionStacks": PosKey[]       // 1 stack for Option 1/fallback/stack_strike; empty for Option 2
       }
       ```
@@ -744,12 +751,13 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
       - **When `recoveryMode == 'line'`:**
         - Marker moves from `from` to `to`.
         - Original cell becomes empty (no departure marker).
-        - Line of at least `lineLength` is detected and collapsed.
+        - Line of at least `lineLength` is detected and collapsed. If the slide completes several, `collapsePositions` names the one P chose (RR-CANON-R112).
+        - Older records with `recoveryOption == 1` and no `collapsePositions` still replay as they were played: the engine collapses the first completed line in its own line-direction order. New records must name the line.
         - If `recoveryOption == 2` (overlength only):
           - Collapse exactly `lineLength` markers specified by `collapsePositions`.
           - No buried ring extraction occurs (`extractionStacks` is empty).
         - Otherwise (Option 1, including all exact-length lines):
-          - Collapse all markers in the formed line.
+          - Collapse all markers in the formed line (the chosen line, if there are several).
           - Extract one buried ring from the single stack in `extractionStacks` (self-elimination for the recovery line).
         - P's `territorySpaces` increases by the number of collapsed markers.
         - P's `eliminatedRingsTotal` increases by 1 exactly when a buried ring extraction occurs (Option 1).
@@ -823,7 +831,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
           decision for overlength lines when a reward choice is available).
       - Apply collapse/elimination for L per RR-CANON-R122 as a consequence
         of that explicit decision.
-      - Recompute eligible lines; continue until none remain or P cannot pay required eliminations.
+      - Recompute eligible lines; continue until none remain. Processing is mandatory, and it never stops for lack of a ring to pay with (see the waiver in RR-CANON-R122).
   - Engines and hosts MUST NOT auto-collapse lines as a silent side effect of
     movement or capture moves, even when there is only a single eligible line
     for P. Every processed line (exact-length or overlength) corresponds to
@@ -841,6 +849,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
       - P chooses Option 1 or Option 2:
         - **Option 1 (max Territory):** collapse **all len** markers in the line and then eliminate one ring from a controlled stack as above.
         - **Option 2 (ring preservation):** choose any contiguous subsegment of length requiredLen within the line; collapse exactly those requiredLen markers; eliminate **no** rings.
+      - The free Option 2 is a deliberate reward for building a longer line than required, and gives P a real choice between territory and rings (Section 12.8).
       - This choice between Option 1 and Option 2 is always an explicit,
         player-visible decision (typically via `choose_line_option`); engines
         must not silently default to either option for overlength lines.
@@ -871,7 +880,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - The engine's role is to enumerate all legal targets; the agent chooses one.
   - **Implementation note (parity enforcement):**
     - All engines (Python, GPU, TypeScript) must use the two-move sequence (collapse then eliminate).
-    - Python and GPU engines that currently apply elimination inline must be updated to return a pending state and wait for an explicit elimination move.
+
   - References: RR-CANON-R022, RR-CANON-R075, RR-CANON-R206.
 
 > **Example E1 – Exact-length line with elimination (8×8).**
@@ -886,8 +895,8 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
 >   3. P1 must choose which stack to eliminate from via an explicit `eliminate_rings_from_stack` move:
 >      - One `eliminate_rings_from_stack` move is recorded, eliminating one ring from the chosen stack.
 >      - The engine clears `pendingLineRewardElimination`.
->   4. No other lines remain; the engine proceeds to territory_processing (or skips if no regions exist).
->   5. Because no Territory regions were disconnected, the engine proceeds directly to victory checks and turn rotation.
+>   4. No other lines remain; the engine proceeds to territory_processing.
+>   5. Because no Territory regions were disconnected, P1 records `no_territory_action`; victory checks and turn rotation follow.
 > - Replay behaviour:
 >   - A canonical GameReplayDB for this turn records:
 >     - the original `move_stack` (or `overtaking_capture`),
@@ -900,7 +909,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
 ## 7. Territory Disconnection and Region Processing
 
 - **[RR-CANON-R140] Region discovery.**
-  - Using `territoryAdjacency`, compute all maximal regions of non-collapsed cells as in RR-CANON-R040.
+  - Using `territoryAdjacency`, compute all regions for each wall colour B as in RR-CANON-R040. The same set of cells found for more than one B is one region.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.1–12.2, 16.8, 16.9.6.
 
 - **[RR-CANON-R141] Physical disconnection criterion.**
@@ -909,13 +918,15 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - Board edge (off-board), and/or
     - Markers belonging to exactly **one** player B (the border color).
   - All non-collapsed marker cells that participate in blocking paths must belong to B; if markers of multiple players are required to block all paths, R is not physically disconnected.
+  - Every region of RR-CANON-R040 meets this test by construction, with B as its border colour (or no border colour, if it is enclosed only by collapsed spaces and board edges).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.1–12.2, 15.4 Q15, Q20.
 
 - **[RR-CANON-R142] Color-representation criterion.**
-  - Let ActiveColors be the set of players that currently have at least one ring anywhere on the board (in any stack).
+  - Let ActiveColors be the set of players that currently have at least one ring anywhere on the board (in any stack, at any depth; rings in hand do not count).
   - Let RegionColors be the set of players that control at least one stack (by top ring) whose cell lies in R.
   - R is **color-disconnected** if RegionColors is a **strict subset** of ActiveColors.
   - If RegionColors == ActiveColors, R is **never** treated as disconnected, regardless of physical barriers.
+  - The two sets are measured differently on purpose. A player whose only rings on the board are buried counts as active but cannot represent themselves in any region, so while such a player exists every enclosed region is color-disconnected.
   - **Empty regions:** If a region contains no stacks at all (only empty cells and/or markers), then RegionColors = ∅ (empty set). Since the empty set is always a strict subset of any non-empty ActiveColors set, an empty region automatically satisfies the color-disconnection criterion. Such regions are fully eligible for processing, subject to physical disconnection (RR-CANON-R141) and the self-elimination prerequisite (RR-CANON-R143).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.1–12.2, 15.4 Q10, Q15.
 
@@ -933,8 +944,8 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - Compute all regions R that are both physically disconnected and color-disconnected.
     - In any order chosen by P:
       - For each R, check the self-elimination prerequisite.
-      - If it fails, skip R.
-      - If it passes, process R per RR-CANON-R145.
+      - If it fails, P may not claim R; R remains unchanged.
+      - If it passes, P **may** process R per RR-CANON-R145, or decline. Declining is recorded as `skip_territory_processing` (RR-CANON-R075); R stays as it is and may be claimed later, by any player who then qualifies on their own turn.
       - After processing each region, recompute candidate regions (new disconnections may appear).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.2–12.3, 16.8–16.9.8.
 
@@ -966,7 +977,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
 
 - **[RR-CANON-R170] Ring-elimination victory.**
   - After completing all phases of a player's turn (including line and Territory processing), if any player P has `P.eliminatedRingsTotal ≥ victoryThreshold`, that player wins immediately by elimination.
-  - Multiple players cannot simultaneously satisfy this because total eliminated rings cannot exceed 100% of rings in play.
+  - Two players cannot reach the threshold together: only the player whose turn it is gains eliminated rings, and the game ends at the end of the turn on which a player first reaches it.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.1, 16.9.4.5.
 
 - **[RR-CANON-R171] Territory-control victory.**
@@ -981,7 +992,7 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
   - For the purposes of this rule, a **real action** for a player P on their own turn means any legal:
     - ring placement (RR-CANON-R080–R082),
     - non-capture movement (RR-CANON-R090–R092),
-    - overtaking capture segment or chain (RR-CANON-R100–R103),
+    - overtaking capture segment or chain (RR-CANON-R101–R103),
       and **does not** include:
       - pure forced-elimination actions from RR-CANON-R100, or
       - recovery actions from RR-CANON-R110–R115.
@@ -1008,11 +1019,30 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - Convert all rings in hand for each player into eliminated rings credited to that player.
     - Rank players by, in order:
       1. Most collapsed spaces (Territory).
-      2. If tied, most eliminated rings (including converted rings in hand).
+      2. If tied, most eliminated rings (including converted rings in hand). Counting rings in hand is a deliberate reward for holding them back (Section 12.8).
       3. If still tied, most markers on the board.
       4. If still tied, the tied player who most recently completed a turn action (RR-CANON-R074, including `recovery_slide`; bookkeeping no-action moves and skips do not count).
     - Highest rank wins.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.4, 15.4 Q11.
+
+### 8.4 Players Who Leave
+
+- **[RR-CANON-R185] Leaving a game.**
+  - A player **leaves** by resigning, by running out of time, or by being removed (for example after staying disconnected). Leaving is final. A player who is already permanently eliminated has no part left to give up, so closing the game then is not a departure.
+  - **Staying disconnected.** A player who has lost the connection and not returned in time is removed only while a human opponent who is still in the game is connected. Computer players and spectators do not count. While no such opponent is connected, nobody is removed: the game stays open, the clock keeps running, and the player to move can run out of time. When a player returns to a game in which nobody was connected, the players still missing get the full time to return again, even if their earlier time had not ended yet. After a restart of the server, a player who has not reconnected since is not removed for being absent and can lose only on time. This holds for rated and unrated games. (Decision of 24 December 2026.)
+  - **Two players.** The game ends at once and the other player wins.
+  - **Three or four players: the others play on.** (Decision of 23 December 2026.)
+    1. **When it takes effect.** On the leaver's own turn, at once, even in the middle of the turn. What was already completed in that turn stands, and nothing further is processed for it. On another player's turn, as soon as that turn is complete, or at once if that player has not acted yet. If that turn ends the game, nobody has to leave it any more.
+    2. **The leaver's rings come off.** Remove every ring of the leaver's colour from hand and from every stack, including rings buried under or lying between other rings. The remaining rings keep their order. A stack that still has rings belongs to the owner of its new top ring, and an emptied stack is gone.
+    3. **Nobody is credited.** These rings are removed from the game, not eliminated. They count towards no player's victory and no player's score.
+    4. **Everything else stays.** The leaver's markers and collapsed spaces remain on the board and keep their colour. The spaces still count as an opponent's Territory in RR-CANON-R171. The victory thresholds stay as they were at the start.
+    5. **The leaver cannot win** under any victory condition, including the stalemate tiebreaks of RR-CANON-R173. They take no more turns.
+    6. **Whose turn it is.** After a departure on the leaver's own turn, the next player in seat order with any rings in the game starts a new turn. After any other departure, the player whose turn was about to start still starts it.
+    7. **Last-player-standing starts again.** The three rounds of RR-CANON-R172 are counted afresh from the next turn, because removing rings can free or block the players who remain.
+  - **When only one player has not left,** that player wins at once. This is the only case in which leaving ends the game by itself. A player who did not leave but has no rings still counts as having stayed.
+  - **When nobody who stayed has a legal action,** the game is decided by RR-CANON-R173 among the players who stayed.
+  - **Ranking.** Players who left are ranked by the first step of RR-CANON-R177.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.5; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.7; [`docs/rules/HUMAN_RULES.md`](docs/rules/HUMAN_RULES.md) §5.6.
 
 ### 8.5 Player Ranking
 
@@ -1038,11 +1068,14 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - Territory-control victory (RR-CANON-R171).
     - Last-player-standing victory (RR-CANON-R172).
     - Global stalemate (RR-CANON-R173).
-  - The winner is always the player who triggered the victory condition. The ranking cascade determines only the **relative ordering** of all other players (and is used to break ties when multiple players are otherwise equal).
+    - Everyone else left (RR-CANON-R185).
+  - The winner is always the player who met the victory condition, in a global stalemate the player chosen by the RR-CANON-R173 tiebreaks, or the only player who has not left. The cascade orders only the **other** players. The two ladders share their first three steps. They differ in the fourth: R173 must name a single winner, so it uses the most recent turn action; R177 may leave players tied.
+  - Leaving the game affects the ranking whoever wins: see the first step of RR-CANON-R177.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §8.2.
 
 - **[RR-CANON-R177] Ranking tiebreaker cascade.**
-  - To rank players from best to worst, evaluate the following criteria in strict priority order:
+  - **Players who left come last.** A player who resigned, ran out of time or was removed from the game ranks below every player who did not, including players with no rings left. Nothing they had on the board changes this. Among several such players, the one who left later ranks higher. Players who left at the same moment share a rank. (Decision of 23 December 2026: leaving must never give a better place than playing on.)
+  - To rank the other players apart from the winner from best to worst, evaluate the following criteria in strict priority order:
     1. **Territory (collapsed spaces)**: More is better.
     2. **Eliminated rings total**: More is better. Includes rings converted from hand at game end (RR-CANON-R173).
     3. **Markers on board**: Count of markers belonging to player P specifically (not total markers). More is better.
@@ -1055,7 +1088,10 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
   - Define the comparison function:
 
     ```text
+    // leftAt = when the player left the game, or STAYED (later than any departure)
     compareRankingScore(A, B):
+      if A.leftAt ≠ B.leftAt: return sign(A.leftAt − B.leftAt)
+      if A.leftAt ≠ STAYED: return 0  // left at the same moment
       if A.territorySpaces ≠ B.territorySpaces: return sign(A.territorySpaces − B.territorySpaces)
       if A.eliminatedRingsTotal ≠ B.eliminatedRingsTotal: return sign(A.eliminatedRingsTotal − B.eliminatedRingsTotal)
       if A.markersOnBoard ≠ B.markersOnBoard: return sign(A.markersOnBoard − B.markersOnBoard)
@@ -1065,11 +1101,11 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
       return 0  // tied on all criteria
     ```
 
-  - Sort all players by `compareRankingScore` in descending order (highest score = rank 1).
-  - Assign ranks using **standard competition ranking** (1224 ranking):
+  - The winner has rank 1, always alone. Sort the other players by `compareRankingScore` in descending order (highest score = rank 2).
+  - Assign ranks using **standard competition ranking**:
     - Players with equal scores share the same rank.
     - The next distinct rank skips by the count of tied players.
-    - Example: If players A, B share rank 1, the next player gets rank 3 (not rank 2).
+    - Example: If players A and B share rank 2, the next player gets rank 4 (not rank 3).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §8.4.
 
 - **[RR-CANON-R179] Rank assignment examples.**
@@ -1099,6 +1135,10 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - P1: territory=12, elimRings=15, markers=6.
     - P2: territory=12, elimRings=15, markers=6.
     - Tied on territory, eliminated rings and markers → the winner is the tied player who most recently completed a turn action (RR-CANON-R074, including `recovery_slide`; bookkeeping no-action moves and skips do not count) (RR-CANON-R173). If that is P2, P2 ranks 1 and P1 ranks 2: no shared first place and no seat-number tie-break.
+  - **Example 6 (A player leaves, 4 players):**
+    - P3 runs out of time holding the most territory, and P1 is the winner.
+    - P2: territory=2. P4: territory=0, permanently eliminated.
+    - P3 left → P3 is last. Final: P1=1, P2=2, P4=3, P3=4.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §8.5.
 
 ---
@@ -1122,16 +1162,25 @@ The Compact Spec is generally treated as primary for formal semantics, and the C
     - Any elimination strictly increases E.
     - Forced elimination strictly increases E.
     - No rule ever decreases C or E.
-  - Because S is bounded above by `2 * totalSpaces + totalRingsInPlay`, only finitely many real actions are possible and every legal game terminates in finite time.
+  - Two actions can leave S unchanged. A **placement** does, but it uses up rings in hand, which are never refilled, and it is always followed by a movement or capture in the same turn. A **free recovery line** (Option 2) turns markers into the same number of collapsed spaces without eliminating a ring; it still raises C, which never falls.
+  - A **departure** (RR-CANON-R185) takes rings off without eliminating them, so it leaves S unchanged. It can happen at most once per player.
+  - So `S + C` strictly increases on every board-changing action except a placement or a departure. It is bounded above by `2 * totalSpaces + totalRingsInPlay`, so only finitely many such actions are possible. Turns on which nobody can change the board lead to the global stalemate (RR-CANON-R173) or a last-player-standing win (RR-CANON-R172), so every legal game terminates in finite time.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §9; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.5.
 
 ---
 
 ## 10. Optional / Variant Rules and Version Differences
 
-> Private replay qualification uses the explicit-v2 protocol to test RR-CANON-R075, R172 and R204. A cycle can begin at any seat. Evaluate the completed cycle after its last required action, counting a real action actually taken in each qualifying round. Record an empty territory step before a forced elimination. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
+> Private replay qualification uses the explicit-v2 protocol to test RR-CANON-R075, R172 and R204. A cycle can begin at any seat. Evaluate the completed cycle after its last required action, counting a real action actually taken in each qualifying round. Record an empty territory step before a forced elimination. An optional r185-v1 recording applies a departure when it takes effect. It ends the game as soon as only one player has rings, which RR-CANON-R185 does not. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
 
-The canonical ruleset is **parameterized** by board type. No separate optional rules are defined here; instead, the board-type configuration (RR-CANON-R001) encodes all standard variants.
+The canonical ruleset is **parameterized** by board type: the board-type configuration (RR-CANON-R001) encodes all standard variants. The one optional rule is the pie rule:
+
+- **[RR-CANON-R180] Pie rule (swap sides).**
+  - Optional, 2-player games only, **off by default** (`rulesOptions.swapRuleEnabled`).
+  - Player 2 may swap exactly once, at the start of their first turn, after Player 1's first completed turn and before Player 2 takes any other action.
+  - Swapping exchanges which **person** plays which colour. The board, rings in hand, eliminated-ring counts, territory and clocks all stay with their colour.
+  - Turn order by colour does not change: the second colour is still to move. That colour now belongs to the person who made the opening move. The person who swapped therefore owns the opening position and waits for the reply; nobody moves twice in a row.
+  - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.1; `src/shared/engine/swapSidesHelpers.ts`.
 
 Key version-dependent parameters:
 
@@ -1152,19 +1201,12 @@ Any localized prose that diverges from these parameterized values in the Complet
 
 ### 11.1 General relationship
 
-- The Compact Spec is designed as an implementation-oriented restatement of the Complete Rules.
-- In almost all cases, it:
-  - Preserves the semantics of the Complete Rules.
-  - Removes narrative redundancies and clarifies edge cases.
-  - Parameterizes version differences cleanly via board-type configuration.
-- Canonical priority:
-  - When the two sources are clearly consistent, this spec simply restates their common meaning.
-  - When the Complete Rules and Compact Spec appear to diverge, this spec generally follows the **Compact Spec** where it is more precise or explicitly labeled as implementation guidance.
-  - Explicit exceptions and judgment calls are listed below.
+- The Compact Spec restates these rules for engine and AI authors. The Complete Rules teach them with prose and examples. Neither may add or change a rule.
+- If either differs from an RR-CANON rule here, the RR-CANON rule wins and the other text must be corrected.
 
-### 11.2 Notable differences
+### 11.2 Points that earlier texts stated differently
 
-Below are the most important differences, categorized by type, with canonical interpretation.
+The Complete and Compact Rules now agree with this document on all of the points below. They are kept because older notes, tests and discussions may still use the earlier readings.
 
 1. **Landing flexibility (movement + capture).**
    - Complete Rules: FAQ Q3 and simplified 8×8 / quick-comparison sections now align with the unified landing rule (landing on any marker is legal).
@@ -1173,14 +1215,14 @@ Below are the most important differences, categorized by type, with canonical in
    - Canonical: Follow the unified rule from the Compact Spec (RR-CANON-R091–R092).
 
 2. **Line-length wording ("4 or 5" vs required length).**
-   - Complete Rules: §4.5 and some examples sometimes speak of "lines of exactly the required length (4 or 5)" in a way that conflates 8×8 and 19×19 requirements.
-   - Compact Spec: §5 uses parameterized `lineLength` (square8: 4 for 2-player, 3 for 3–4 player; square19/hexagonal: 4), and treats any len > lineLength as "overlength".
+   - Older text spoke of "lines of exactly the required length (4 or 5)".
+   - Compact Spec: §5 uses parameterized `lineLength` (square8/hex8: 4 for 2-player, 3 for 3–4 player; square19/hexagonal: 4), and treats any len > lineLength as "overlength".
    - Category: **Simplification / correction**.
    - Canonical: Use parameterized `lineLength` only; RR-CANON-R120–R122 control.
 
 3. **Graduated line rewards threshold on 8×8.**
-   - Complete Rules: Some prose suggests the "graduated rewards" choice on 8×8 begins at 4+ markers; elsewhere it mentions 5+ as the start of the more interesting tradeoff.
-   - Compact Spec: Treats any len > lineLength as overlength with Options 1 and 2 (i.e., >4 on 8×8 in 2-player, >3 on 8×8 in 3–4 player).
+   - Older text gave different starting lengths for the "graduated rewards" choice on 8×8.
+   - Compact Spec: Treats any len > lineLength as overlength with Options 1 and 2 (i.e., >4 on 8×8 and hex8 in 2-player, >3 in 3–4 player).
    - Category: **Simplification** (compact version generalizes rule).
    - Canonical: Follow the general rule: any len > lineLength is overlength with Options 1 and 2 (RR-CANON-R122).
 
@@ -1205,18 +1247,15 @@ Below are the most important differences, categorized by type, with canonical in
    - Canonical: Treat forced elimination as always applicable whenever a player controls any stack (RR-CANON-R100).
 
 6. **Territory border marker collapse scope.**
-   - Complete Rules: §12.2 states that only spaces occupied by markers of the single color that "actually forms the disconnecting border" are collapsed, but does not fully define "actually forms".
-   - Compact Spec: §6.4 clarifies that border markers "that participate in the disconnection (i.e., contiguous along the border path)" are collapsed.
-   - Category: **Alternative presentation / clarification**.
-   - Canonical: Follow the Compact Spec interpretation (RR-CANON-R145): collapse only those border markers of the single border color that are part of at least one minimal blocking path around the region.
-
-Overall, **[`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md)** is treated as the authoritative source when conflicts arise, except where noted otherwise in this section.
+   - Older text spoke of the markers that "actually form" the border, or of a "minimal blocking path", without defining either.
+   - Category: **Resolved doc drift** (no remaining divergence).
+   - Canonical: RR-CANON-R145. The markers that collapse are exactly the border-colour markers territory-adjacent to the region.
 
 ---
 
 ## 12. Ambiguities and Underspecified Behaviors
 
-This section lists remaining areas where the prose rules allow multiple reasonable readings. For each, we state plausible interpretations and the canonical choice used in RR-CANON rules.
+Sections 12.1–12.5 record questions the prose once left open and the canonical choice for each. Section 12.6 records a decision of 23 December 2026, Section 12.7 the known engine differences, and Section 12.8 choices that are deliberate.
 
 ### 12.1 Forced elimination reachability
 
@@ -1231,16 +1270,14 @@ This section lists remaining areas where the prose rules allow multiple reasonab
 - **Sources.** Complete §12.2, §16.8; Compact §6.1–6.4.
 - **Ambiguity.** When collapsing a disconnected region, do **all** markers of the single border color collapse, or only those that are part of the minimal enclosing barrier?
 - **Interpretation A.** Collapse all markers of the border color that are orthogonally adjacent to the region, even if some are not necessary for disconnection.
-- **Interpretation B (canonical).** Collapse exactly those markers of the border color that participate in at least one blocked path from the region to the rest of the board (i.e., are on some minimal enclosing "border path").
-- **Canonical choice.** Interpretation B, as formalized in RR-CANON-R145, consistent with Compact §6.4. This avoids surprising collapses of distant, non-enclosing markers.
+- **Interpretation B.** Collapse only the markers on some minimal enclosing "border path".
+- **Canonical choice.** Interpretation A, as stated in RR-CANON-R145 and Compact §6.4: exactly the border-colour markers territory-adjacent to the region (orthogonal on square boards, any of the 6 neighbours on hex boards). Diagonal corners and distant markers stay. Interpretation B gives the same result in most positions but needs a path search and is hard to check by eye.
 
-### 12.3 Overlength line processing when elimination is impossible
+### 12.3 Line processing when elimination is impossible
 
-- **Sources.** Complete §11.2–11.3, FAQ Q7; Compact §5.2–5.3.
-- **Ambiguity.** If a player has overlength lines but no eliminable rings/caps (e.g., all rings are buried under opposing caps), can they still partially collapse lines using Option 2?
-- **Interpretation A (strict).** Any overlength line processing still requires the ability to eliminate a ring, even if Option 2 is chosen, because the "line processing" concept is globally guarded by elimination capability.
-- **Interpretation B (canonical).** For overlength lines, Option 2 explicitly allows collapsing exactly `requiredLen` markers with **no elimination**, regardless of the player's ability to eliminate rings otherwise.
-- **Canonical choice.** Interpretation B, as encoded in RR-CANON-R122 and supported by FAQ Q7: players may always use Option 2 for overlength lines even when short on rings.
+- **Sources.** Complete §11.2–11.3, FAQ Q7, Q8, Q22; Compact §5.2–5.3.
+- **Ambiguity.** If a player forms a line but controls no stack to pay with (e.g., all rings are buried under opposing caps), is the line processed?
+- **Canonical choice.** Yes. RR-CANON-R122 waives the cost, so exact-length lines and Option 1 collapse the line for free, and Option 2 never costs a ring in any case.
 
 ### 12.4 Simultaneous multi-region disconnections
 
@@ -1258,14 +1295,37 @@ This section lists remaining areas where the prose rules allow multiple reasonab
 - **Interpretation B (canonical).** Attribute eliminated rings to the player whose turn is currently being processed and who chooses to process the region (i.e., who pays the self-elimination cost).
 - **Canonical choice.** Interpretation B, encoded in RR-CANON-R145 and RR-CANON-R170, and consistent with Compact §6.4 / §7.1: the "moving player" who processes a region is always the credited cause.
 
+### 12.6 Decided: the last player with any rings
+
+- **Situation.** One player controls every stack on the board, and every other player has no rings anywhere (none in hand, none buried).
+- **What the rules say.** The game goes on until a victory in RR-CANON-R170–R173 is reached. That is usually a last-player-standing win three rounds later. If the remaining player runs out of moves first, a stalemate follows, and an opponent with more territory can win it.
+- **Decision (23 December 2026).** There is no immediate win. The remaining player needs the same three full rounds as anyone else under RR-CANON-R172.
+- **What the engines do.** The TypeScript and Python engines follow this rule since 23 December 2026. Before that they ended the game at once and gave the win to the remaining player. Only games recorded with the optional explicit-v2 protocol still end that way.
+
+### 12.7 Known differences between the engines and these rules
+
+- **Territory phase before forced elimination (RR-CANON-R072, R204).** When a player is blocked, has changed nothing and has no region to process, both engines go from `line_processing` straight to `forced_elimination` and record no `no_territory_action`. Play is the same either way; only the phase record differs.
+- **Final ranking (RR-CANON-R175–R179).** Implemented for games of three and four players that have a winner. Two limits remain:
+  - The elimination turn is not part of the game state. It is found by replaying the moves, and only when a tie needs it. If the moves are missing or do not lead to the final position, the tied players share a place and the result says that their order is unknown.
+  - Games that were cut off without a winner have no final ranking. Tools that still need an order for them use their own.
+- **Leaving a game of three or four (RR-CANON-R185).** Online and local games follow the rule since 23 December 2026 and store `departureProtocol: "play-on-v1"` with the game. Before that the whole game ended at the first departure, and the first remaining player in seat order won whatever the position. Those older games keep the result they were given.
+
+### 12.8 Deliberate trade-offs
+
+These can look like oversights. They are intended, and engines must not "correct" them.
+
+- **Rings you pay score for you (RR-CANON-R060, R061).** Every cost paid in rings also counts towards the payer's elimination victory. Paying weakens you on the board and brings you closer to winning by elimination.
+- **A longer line can be taken for free (RR-CANON-R122).** The reward for building past the required length is a choice: all the territory for one ring, or the required length for nothing.
+- **Rings in hand count at a stalemate (RR-CANON-R173).** Rings held back give up board presence during play. In return they count as eliminated rings if the game ends in a stalemate, ahead of markers in the tiebreak order.
+
 ---
 
 ## 13. Summary for Downstream Agents
 
 - The **core, authoritative transition rules** are those encoded as RR-CANON rules in Sections 1–9.
 - Board-type differences are fully captured by RR-CANON-R001 and the parameterized use of `lineLength`, adjacency, and ring counts.
-- Victory, last-player-standing, and stalemate behavior follow RR-CANON-R170–R173; no other implicit termination conditions exist.
-- When discrepancies between prose sources arise, treat [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) as primary, except for the explicitly documented judgment calls in Section 11–12.
+- Victory, last-player-standing, and stalemate behavior follow RR-CANON-R170–R173. The rules define no other way for a game to end by play; Section 12.6 records an engine shortcut that was removed on 23 December 2026 and remains only in the optional explicit-v2 protocol.
+- When discrepancies between prose sources arise, this document wins, then [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md), then [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md).
 - The progress invariant RR-CANON-R191 guarantees finite termination and is useful for static and dynamic verification.
 
 This canonical spec is intended to be stable; future rule changes should be expressed as additions or replacements of specific RR-CANON rule IDs, preserving traceability back to the original narrative and compact documents.

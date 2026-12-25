@@ -13,13 +13,15 @@ scp ubuntu@100.121.230.110:/home/ubuntu/ringrift/ai-service/data/selfplay/qualit
 
 echo ""
 echo "=== Step 2: Convert JSONL to SQLite database ==="
+conversion_failed=0
+
 # square8_2p
 python scripts/chunked_jsonl_converter.py \
   --input-dir data/selfplay/quality \
   --output-dir data/games/quality \
   --board-type square8 \
   --num-players 2 \
-  --force
+  --force || conversion_failed=1
 
 # hex8_2p
 python scripts/chunked_jsonl_converter.py \
@@ -27,7 +29,12 @@ python scripts/chunked_jsonl_converter.py \
   --output-dir data/games/quality \
   --board-type hex8 \
   --num-players 2 \
-  --force
+  --force || conversion_failed=1
+
+if [ "$conversion_failed" -ne 0 ]; then
+  echo "Conversion failed or refused a file (see above). Stopping before export and training." >&2
+  exit 1
+fi
 
 echo ""
 echo "=== Step 3: Export to NPZ training data ==="

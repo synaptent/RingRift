@@ -45,6 +45,7 @@ from app.ai.heuristic_weights import (
     BASE_V1_BALANCED_WEIGHTS,
     HeuristicWeights,
 )
+from app.distributed.aria2_transport import data_server_headers
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,20 @@ class WorkerClient:
         else:
             self._base_url = f"http://{worker_url}"
 
+    def _request(self, path: str, payload: dict[str, Any] | None = None) -> Request:
+        """Build a request that carries the cluster token, or a POST if there is a payload.
+
+        The token stays behind if the worker redirects elsewhere, and is left out
+        altogether if the address is not a private one.
+        """
+        request = Request(f"{self._base_url}{path}")
+        if payload is not None:
+            request.data = json.dumps(payload).encode("utf-8")
+            request.add_header("Content-Type", "application/json")
+        for name, value in data_server_headers(self._base_url).items():
+            request.add_unredirected_header(name, value)
+        return request
+
     def health_check(self) -> HealthCheckResult:
         """
         Check worker health.
@@ -249,9 +264,7 @@ class WorkerClient:
     def get_stats(self) -> dict[str, Any]:
         """Get detailed worker statistics."""
         try:
-            url = f"{self._base_url}/stats"
-            request = Request(url, method="GET")
-            with urlopen(request, timeout=5.0) as response:
+            with urlopen(self._request("/stats"), timeout=5.0) as response:
                 return json.loads(response.read().decode("utf-8"))
         except HTTPError as e:
             return {"status": "error", "error": f"HTTP {e.code}"}
@@ -288,18 +301,11 @@ class WorkerClient:
             Response with pool info or error
         """
         try:
-            url = f"{self._base_url}/preload-pool"
-            data = json.dumps({
+            request = self._request("/preload-pool", {
                 "board_type": board_type,
                 "num_players": num_players,
                 "pool_id": pool_id,
-            }).encode("utf-8")
-            request = Request(
-                url,
-                data=data,
-                method="POST",
-                headers={"Content-Type": "application/json"},
-            )
+            })
             with urlopen(request, timeout=30.0) as response:
                 return json.loads(response.read().decode("utf-8"))
         except HTTPError as e:
@@ -328,15 +334,7 @@ class WorkerClient:
             Evaluation result
         """
         try:
-            url = f"{self._base_url}/evaluate"
-            data = json.dumps(task).encode("utf-8")
-            request = Request(
-                url,
-                data=data,
-                method="POST",
-                headers={"Content-Type": "application/json"},
-            )
-            with urlopen(request, timeout=self.timeout) as response:
+            with urlopen(self._request("/evaluate", task), timeout=self.timeout) as response:
                 result_data = json.loads(response.read().decode("utf-8"))
                 return TaskResult.from_dict(result_data)
         except HTTPError as e:

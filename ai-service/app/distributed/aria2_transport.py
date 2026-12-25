@@ -27,13 +27,16 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import logging
+import math
 import shutil
-import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
+from app.config.cluster_auth import cluster_auth_headers, may_receive_cluster_token
 from app.utils.checksum_utils import (
     LARGE_CHUNK_SIZE,
     compute_file_checksum,
@@ -42,17 +45,11 @@ from app.utils.checksum_utils import (
 
 # Import torrent generator and cluster manifest for P2P sync
 try:
-    from app.distributed.torrent_generator import TorrentGenerator, get_torrent_generator
-    from app.distributed.cluster_manifest import (
-        ClusterManifest,
-        TorrentMetadata,
-        get_cluster_manifest,
-    )
+    from app.distributed.cluster_manifest import get_cluster_manifest
+    from app.distributed.torrent_generator import get_torrent_generator, usable_web_seeds
     HAS_TORRENT_SUPPORT = True
 except ImportError:
     HAS_TORRENT_SUPPORT = False
-    TorrentGenerator = None  # type: ignore
-    TorrentMetadata = None  # type: ignore
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +66,115 @@ except ImportError:
 # Maximum total timeout for batch operations (prevent hour-long stalls)
 MAX_BATCH_TIMEOUT = 1800  # 30 minutes max for any batch operation
 MAX_PER_FILE_TIMEOUT = 120  # 2 minutes per file max
+
+
+def _is_safe_filename(name: str) -> bool:
+    """Return True if name is a safe single-component filename (no traversal or CLI flag injection)."""
+    if not isinstance(name, str) or not name:
+        return False
+    if any(ch in name for ch in ("/", "\\", "\x00", "\r", "\n", "\t")):
+        return False
+    return name not in (".", "..") and not name.startswith("-")
+
+
+def is_safe_relative_path(path_str: str) -> bool:
+    """Return True if path_str is a safe relative path with no traversal or control chars."""
+    if not isinstance(path_str, str) or not path_str:
+        return False
+    if any(ch in path_str for ch in ("\\", "\x00", "\r", "\n", "\t")):
+        return False
+    cleaned = path_str.lstrip("/")
+    if not cleaned:
+        return False
+    parts = Path(cleaned).parts
+    return bool(parts) and all(part not in ("", ".", "..") for part in parts)
+
+
+def _is_safe_url(url: str) -> bool:
+    """Return True if url is a safe HTTP/HTTPS/FTP URL with no aria2 input-file control chars."""
+    if not isinstance(url, str) or not url or url.startswith("-"):
+        return False
+    if any(ch in url for ch in ("\x00", "\r", "\n", "\t")):
+        return False
+    parsed = urlsplit(url)
+    return parsed.scheme.lower() in ("http", "https", "ftp") and bool(parsed.netloc)
+
+
+def data_server_headers(*urls: str) -> dict[str, str]:
+    """Return the cluster token header for requests to these data servers.
+
+    Empty if one of them must not receive the token.
+    """
+    return cluster_auth_headers(urls[0]) if urls and all(map(may_receive_cluster_token, urls)) else {}
+
+
+def aria2_input_entry(
+    urls: list[str],
+    filename: str,
+    directory: Path | None = None,
+    headers: dict[str, str] | None = None,
+) -> str:
+    """Build one download for aria2c's input list.
+
+    Feed the list to ``aria2c --input-file=-`` on standard input. That keeps the
+    cluster token in the headers off the disk and out of the process list.
+
+    Args:
+        urls: mirrors of the same file. All of them get the headers.
+        filename: name to save as
+        directory: folder to save in, if not the one given with --dir
+        headers: HTTP headers to send
+
+    Raises:
+        ValueError: if a value has a control character. The list is line-based,
+            so a line break could add options.
+    """
+    options = [("dir", str(directory))] if directory else []
+    options.append(("out", filename))
+    options += [("header", f"{name}: {value}") for name, value in (headers or {}).items()]
+    for value in (*urls, *(value for _, value in options)):
+        if any(ch in value for ch in "\x00\r\n\t"):
+            raise ValueError("control character in an aria2c download")
+    lines = ["\t".join(urls), *(f"  {name}={value}" for name, value in options)]
+    return "\n".join(lines) + "\n"
+
+
+def _extract_host(source_url: str) -> str:
+    """Extract hostname from URL cleanly, including IPv6 literals like http://[::1]:8766."""
+    parsed = urlsplit(source_url if "://" in source_url else f"http://{source_url}")
+    if parsed.hostname:
+        return parsed.hostname
+    return source_url.split("://")[-1].split(":")[0].split("/")[0]
+
+
+def _extract_filename_from_url(url: str) -> str:
+    """Extract filename from URL path, stripping query string and fragment."""
+    return Path(unquote(urlsplit(url).path)).name
+
+
+def _seed_time_minutes(duration_seconds: int | float) -> int:
+    """Convert positive seed duration in seconds to aria2 minutes (>= 1 when positive)."""
+    if duration_seconds <= 0:
+        return 0
+    return max(1, math.ceil(duration_seconds / 60))
+
+
+def _decode_stderr(stderr: bytes | None, limit: int = 200) -> str:
+    """Safely decode subprocess stderr bytes without raising UnicodeDecodeError."""
+    if not stderr:
+        return "Unknown error"
+    return stderr.decode("utf-8", errors="replace")[:limit]
+
+
+async def _reap_process(process: asyncio.subprocess.Process | None) -> None:
+    """Kill and reap an active subprocess to prevent zombie/orphan leaks on timeout or cancel."""
+    if process is None:
+        return
+    if process.returncode is None:
+        with suppress(ProcessLookupError, OSError):
+            process.kill()
+    with suppress(ProcessLookupError, OSError):
+        await process.wait()
 
 
 @dataclass
@@ -169,6 +275,8 @@ class Aria2Transport:
         self.config = config or Aria2Config()
         self._aria2_available: bool | None = None
         self._session: Any | None = None
+        # (scheme, host, port) of the data servers that callers named
+        self._data_servers: set[tuple[str, str | None, int | None]] = set()
 
     def is_available(self) -> bool:
         """Check if aria2 transport is available."""
@@ -176,9 +284,24 @@ class Aria2Transport:
             self._aria2_available = check_aria2_available()
         return self._aria2_available
 
+    def _is_data_server(self, url: str) -> bool:
+        """True if the URL leads to a cluster data server, which may see the token."""
+        try:
+            parsed = urlsplit(url)
+            origin = (parsed.scheme, parsed.hostname, parsed.port)
+        except ValueError:
+            return False
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        return origin in self._data_servers or parsed.port == self.config.data_server_port
+
+    def _auth_headers(self, *urls: str) -> dict[str, str]:
+        """Return the cluster token header, unless a URL leads outside the cluster."""
+        return data_server_headers(*urls) if all(map(self._is_data_server, urls)) else {}
+
     async def _get_session(self):
         """Get or create aiohttp session for inventory fetches."""
-        if self._session is None:
+        if self._session is None or getattr(self._session, "closed", False):
             try:
                 import aiohttp
                 timeout = aiohttp.ClientTimeout(
@@ -211,8 +334,8 @@ class Aria2Transport:
         Returns:
             NodeInventory if successful, None otherwise
         """
-        # Extract host for circuit breaker tracking
-        host = source_url.split("://")[-1].split(":")[0].split("/")[0]
+        # Extract host for circuit breaker tracking (handles IPv6 literals)
+        host = _extract_host(source_url)
 
         # Circuit breaker check
         if HAS_CIRCUIT_BREAKER:
@@ -223,36 +346,44 @@ class Aria2Transport:
             timeout = int(get_adaptive_timeout("aria2", host, float(timeout)))
 
         inventory_url = f"{source_url.rstrip('/')}/inventory.json"
+        with suppress(ValueError):
+            parsed = urlsplit(source_url)
+            self._data_servers.add((parsed.scheme, parsed.hostname, parsed.port))
+        headers = self._auth_headers(source_url)
 
         try:
             session = await self._get_session()
             if session:
-                async with session.get(inventory_url, timeout=timeout) as resp:
+                async with session.get(inventory_url, headers=headers, timeout=timeout) as resp:
                     if resp.status == 200:
                         data = await resp.json()
-                        # Record success
-                        if HAS_CIRCUIT_BREAKER:
-                            get_operation_breaker("aria2").record_success(host)
-                        return self._parse_inventory(source_url, data)
+                        if isinstance(data, dict):
+                            inventory = self._parse_inventory(source_url, data)
+                            if HAS_CIRCUIT_BREAKER:
+                                get_operation_breaker("aria2").record_success(host)
+                            return inventory
             else:
                 # Fallback to requests
                 import requests
                 resp = await asyncio.to_thread(
                     requests.get,
                     inventory_url,
+                    headers=headers,
                     timeout=timeout,
                 )
                 if resp.status_code == 200:
-                    # Record success
-                    if HAS_CIRCUIT_BREAKER:
-                        get_operation_breaker("aria2").record_success(host)
-                    return self._parse_inventory(source_url, resp.json())
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        inventory = self._parse_inventory(source_url, data)
+                        if HAS_CIRCUIT_BREAKER:
+                            get_operation_breaker("aria2").record_success(host)
+                        return inventory
 
-            # Non-200 response is a failure
+            # Non-200 or malformed response is a failure
             if HAS_CIRCUIT_BREAKER:
                 get_operation_breaker("aria2").record_failure(host)
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"Failed to fetch inventory from {source_url}: {e}")
             # Record failure
             if HAS_CIRCUIT_BREAKER:
@@ -262,42 +393,59 @@ class Aria2Transport:
 
     def _parse_inventory(self, source_url: str, data: dict) -> NodeInventory:
         """Parse inventory JSON into NodeInventory object."""
-        files = {}
+        if not isinstance(data, dict):
+            return NodeInventory(url=source_url, reachable=False)
+
+        files: dict[str, FileInfo] = {}
         total_size = 0
         base_url = source_url.rstrip("/")
 
-        def add_file(path: str, file_data: dict[str, Any], category_hint: str | None = None) -> None:
+        def add_file(path: str, file_data: Any, category_hint: str | None = None) -> None:
             nonlocal total_size
-            if not path:
+            if not isinstance(file_data, dict) or not is_safe_relative_path(path):
                 return
-            path = path.lstrip("/")
-            name = file_data.get("name") or Path(path).name
+            clean_path = path.lstrip("/")
+            name = file_data.get("name") or Path(clean_path).name
+            if not _is_safe_filename(name):
+                return
             category = file_data.get("category") or category_hint or "unknown"
+            raw_size = file_data.get("size_bytes", 0)
+            size_bytes = int(raw_size) if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool) and math.isfinite(raw_size) and raw_size >= 0 else 0
+            raw_mtime = file_data.get("mtime", 0)
+            mtime = float(raw_mtime) if isinstance(raw_mtime, (int, float)) and not isinstance(raw_mtime, bool) and math.isfinite(raw_mtime) else 0.0
             file_info = FileInfo(
                 name=name,
-                path=path,
-                size_bytes=file_data.get("size_bytes", 0),
-                mtime=file_data.get("mtime", 0),
+                path=clean_path,
+                size_bytes=size_bytes,
+                mtime=mtime,
                 category=category,
                 checksum=file_data.get("checksum"),
-                sources=[f"{base_url}/{path}"],
+                sources=[f"{base_url}/{clean_path}"],
             )
-            if path not in files:
-                files[path] = file_info
+            if clean_path not in files:
+                files[clean_path] = file_info
                 total_size += file_info.size_bytes
 
-        files_map = data.get("files", {}) or {}
-        for path, file_data in files_map.items():
-            add_file(path, file_data, file_data.get("category"))
+        files_map = data.get("files")
+        if isinstance(files_map, dict):
+            for path, file_data in files_map.items():
+                if isinstance(path, str) and isinstance(file_data, dict):
+                    add_file(path, file_data, file_data.get("category"))
 
         for category in ["games", "models", "training", "elo"]:
-            for file_data in data.get(category, []):
+            entries = data.get(category)
+            if not isinstance(entries, list):
+                continue
+            for file_data in entries:
+                if not isinstance(file_data, dict):
+                    continue
                 path = file_data.get("path") or f"{category}/{file_data.get('name', '')}"
-                add_file(path, file_data, category)
+                if isinstance(path, str):
+                    add_file(path, file_data, category)
 
         return NodeInventory(
             url=source_url,
-            hostname=data.get("hostname", ""),
+            hostname=data.get("hostname", "") if isinstance(data.get("hostname"), str) else "",
             files=files,
             reachable=True,
             total_size_mb=total_size / (1024 * 1024),
@@ -313,8 +461,14 @@ class Aria2Transport:
         Returns:
             Tuple of (list of NodeInventory, dict mapping filename to list of source URLs)
         """
-        # Fetch inventories in parallel
-        tasks = [self.fetch_inventory(url) for url in source_urls]
+        semaphore = asyncio.Semaphore(max(1, int(parallel)))
+
+        async def _bounded_fetch(url: str) -> NodeInventory | None:
+            async with semaphore:
+                return await self.fetch_inventory(url)
+
+        # Fetch inventories with bounded concurrency
+        tasks = [_bounded_fetch(url) for url in source_urls]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         inventories = []
@@ -324,9 +478,10 @@ class Aria2Transport:
             if isinstance(result, NodeInventory) and result.reachable:
                 inventories.append(result)
                 for file_info in result.files.values():
-                    if file_info.name not in file_sources:
-                        file_sources[file_info.name] = []
-                    file_sources[file_info.name].extend(file_info.sources)
+                    bucket = file_sources.setdefault(file_info.name, [])
+                    for src in file_info.sources:
+                        if src not in bucket:
+                            bucket.append(src)
 
         logger.info(
             f"Discovered {len(inventories)} reachable nodes with {len(file_sources)} unique files"
@@ -382,7 +537,7 @@ class Aria2Transport:
             # Seeding configuration for cluster resilience
             cmd.append(f"--seed-ratio={self.config.seed_ratio}")
             if self.config.seed_time > 0:
-                cmd.append(f"--seed-time={self.config.seed_time // 60}")  # aria2 uses minutes
+                cmd.append(f"--seed-time={_seed_time_minutes(self.config.seed_time)}")  # aria2 uses minutes
 
         if torrent_file:
             cmd.append(str(torrent_file))
@@ -430,30 +585,36 @@ class Aria2Transport:
         if not sources:
             return False, 0, "No sources provided"
 
+        safe_sources = [src for src in sources if _is_safe_url(src)]
+        if not safe_sources:
+            return False, 0, "No valid download URLs provided"
+
+        target_name = filename if filename is not None else _extract_filename_from_url(safe_sources[0])
+        if not _is_safe_filename(target_name):
+            return False, 0, f"Invalid filename: {target_name!r}"
+
         output_dir.mkdir(parents=True, exist_ok=True)
 
-        cmd = self._build_aria2_command(output_dir, urls=sources)
-        if filename:
-            cmd.append(f"--out={filename}")
+        cmd = self._build_aria2_command(output_dir, url_file=Path("-"))
+        entry = aria2_input_entry(
+            safe_sources, target_name, headers=self._auth_headers(*safe_sources)
+        )
 
+        process: asyncio.subprocess.Process | None = None
         try:
             process = await asyncio.create_subprocess_exec(
                 *cmd,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
             _stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
+                process.communicate(input=entry.encode()),
                 timeout=self.config.timeout,
             )
 
             if process.returncode == 0:
-                # Get file path and size
-                if filename:
-                    filepath = output_dir / filename
-                else:
-                    # Extract filename from first URL
-                    filepath = output_dir / Path(sources[0]).name
+                filepath = output_dir / target_name
 
                 if not filepath.exists():
                     return False, 0, f"Download completed but file not found: {filepath}"
@@ -461,25 +622,29 @@ class Aria2Transport:
                 size = filepath.stat().st_size
 
                 # Verify checksum if provided and verification is enabled
-                if expected_checksum and self.config.verify_checksum:
-                    if not verify_file_checksum(filepath, expected_checksum):
-                        actual = compute_file_checksum(filepath, chunk_size=LARGE_CHUNK_SIZE, truncate=len(expected_checksum))
-                        logger.warning(
-                            f"Checksum mismatch for {filepath.name}: "
-                            f"expected {expected_checksum[:16]}..., got {actual[:16]}..."
-                        )
-                        # Delete corrupted file
-                        filepath.unlink(missing_ok=True)
-                        return False, 0, f"Checksum mismatch: expected {expected_checksum[:16]}, got {actual[:16]}"
+                if expected_checksum and self.config.verify_checksum and not verify_file_checksum(filepath, expected_checksum):
+                    actual = compute_file_checksum(filepath, chunk_size=LARGE_CHUNK_SIZE, truncate=len(expected_checksum))
+                    logger.warning(
+                        f"Checksum mismatch for {filepath.name}: "
+                        f"expected {expected_checksum[:16]}..., got {actual[:16]}..."
+                    )
+                    # Delete corrupted file
+                    filepath.unlink(missing_ok=True)
+                    return False, 0, f"Checksum mismatch: expected {expected_checksum[:16]}, got {actual[:16]}"
 
                 return True, size, ""
             else:
-                error = stderr.decode()[:200] if stderr else "Unknown error"
+                error = _decode_stderr(stderr)
                 return False, 0, error
 
         except asyncio.TimeoutError:
+            await _reap_process(process)
             return False, 0, "Download timeout"
-        except Exception as e:
+        except asyncio.CancelledError:
+            await _reap_process(process)
+            raise
+        except Exception as e:  # noqa: BLE001
+            await _reap_process(process)
             return False, 0, str(e)[:200]
 
     async def download_torrent(
@@ -548,7 +713,7 @@ class Aria2Transport:
         if seed_after:
             cmd.append(f"--seed-ratio={self.config.seed_ratio}")
             if self.config.seed_time > 0:
-                cmd.append(f"--seed-time={self.config.seed_time // 60}")
+                cmd.append(f"--seed-time={_seed_time_minutes(self.config.seed_time)}")
         else:
             cmd.append("--seed-ratio=0.0")  # Don't seed
 
@@ -568,8 +733,9 @@ class Aria2Transport:
                 return False, 0, f"Torrent file not found: {torrent_path}"
             cmd.append(str(torrent_path))
 
-        effective_timeout = timeout or self.config.timeout
+        effective_timeout = self.config.timeout if timeout is None else timeout
 
+        process: asyncio.subprocess.Process | None = None
         try:
             logger.info(f"Starting BitTorrent download: {torrent_str[:60]}...")
             process = await asyncio.create_subprocess_exec(
@@ -590,12 +756,17 @@ class Aria2Transport:
                 logger.info(f"BitTorrent download complete: {total_size / 1024 / 1024:.1f} MB")
                 return True, total_size, ""
             else:
-                error = stderr.decode()[:200] if stderr else "Unknown error"
+                error = _decode_stderr(stderr)
                 return False, 0, error
 
         except asyncio.TimeoutError:
+            await _reap_process(process)
             return False, 0, f"BitTorrent download timeout after {effective_timeout}s"
-        except Exception as e:
+        except asyncio.CancelledError:
+            await _reap_process(process)
+            raise
+        except Exception as e:  # noqa: BLE001
+            await _reap_process(process)
             return False, 0, str(e)[:200]
 
     async def download_with_torrent_fallback(
@@ -638,14 +809,18 @@ class Aria2Transport:
         # Determine if we should prefer BitTorrent based on file size
         # Large files (>50MB) benefit from piece-level verification
         use_torrent_preference = prefer_torrent
-        if use_torrent_preference is None and self.config.prefer_torrent_for_large_files:
-            if expected_size and expected_size > self.config.large_file_threshold_bytes:
-                use_torrent_preference = True
-                logger.info(
-                    f"Large file detected ({expected_size / 1024 / 1024:.1f}MB > "
-                    f"{self.config.large_file_threshold_bytes / 1024 / 1024:.0f}MB threshold), "
-                    f"preferring BitTorrent"
-                )
+        if (
+            use_torrent_preference is None
+            and self.config.prefer_torrent_for_large_files
+            and expected_size
+            and expected_size > self.config.large_file_threshold_bytes
+        ):
+            use_torrent_preference = True
+            logger.info(
+                f"Large file detected ({expected_size / 1024 / 1024:.1f}MB > "
+                f"{self.config.large_file_threshold_bytes / 1024 / 1024:.0f}MB threshold), "
+                f"preferring BitTorrent"
+            )
 
         # Try BitTorrent first if torrent support available
         if HAS_TORRENT_SUPPORT and (use_torrent_preference or use_torrent_preference is None):
@@ -666,9 +841,21 @@ class Aria2Transport:
                             seed_after=True,
                         )
                         if success:
-                            # Register as seeder after successful download
-                            await self._register_as_seeder(torrent_meta.info_hash)
-                            return success, size, error
+                            downloaded_path = output_dir / Path(file_path).name
+                            if (
+                                expected_checksum
+                                and self.config.verify_checksum
+                                and downloaded_path.exists()
+                                and not verify_file_checksum(downloaded_path, expected_checksum)
+                            ):
+                                logger.warning(
+                                    f"BitTorrent checksum mismatch for {downloaded_path.name}, falling back to HTTP"
+                                )
+                                downloaded_path.unlink(missing_ok=True)
+                            else:
+                                # Register as seeder after successful download
+                                await self._register_as_seeder(torrent_meta.info_hash)
+                                return success, size, error
                         else:
                             logger.warning(
                                 f"BitTorrent download failed, falling back to HTTP: {error}"
@@ -682,7 +869,7 @@ class Aria2Transport:
                         logger.debug(
                             f"Insufficient seeders ({len(torrent_meta.seeders)}) for {file_path}, using HTTP"
                         )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.debug(f"Error checking torrent availability: {e}")
 
         # Fall back to HTTP
@@ -709,7 +896,7 @@ class Aria2Transport:
             manifest = get_cluster_manifest()
             manifest.add_seeder(info_hash, manifest.node_id)
             logger.debug(f"Registered as seeder for {info_hash[:16]}...")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"Failed to register as seeder: {e}")
 
     async def seed_file(
@@ -753,17 +940,18 @@ class Aria2Transport:
                     torrent_path=str(torrent_path),
                     file_size=file_size,
                 )
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return False, f"Failed to create torrent: {e}"
 
         if torrent_path is None or not torrent_path.exists():
             return False, "No torrent file available"
 
         # Seed the file
+        seed_minutes = _seed_time_minutes(duration)
         cmd = [
             "aria2c",
             f"--dir={file_path.parent}",
-            f"--seed-time={duration // 60}",  # Convert to minutes
+            f"--seed-time={seed_minutes}",  # Convert to minutes
             "--seed-ratio=0.0",  # No ratio limit, use time limit
             "--bt-seed-unverified=true",  # Seed without re-verifying
             "--console-log-level=warn",
@@ -786,7 +974,7 @@ class Aria2Transport:
         cmd.append(str(torrent_path))
 
         try:
-            logger.info(f"Seeding {file_path.name} for {duration // 60} minutes...")
+            logger.info(f"Seeding {file_path.name} for {seed_minutes} minutes...")
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
@@ -798,12 +986,13 @@ class Aria2Transport:
             await asyncio.sleep(1)  # Let it start
 
             if process.returncode is not None and process.returncode != 0:
-                stderr = (await process.stderr.read()).decode()[:200] if process.stderr else ""
+                stderr_bytes = await process.stderr.read() if process.stderr else b""
+                stderr = _decode_stderr(stderr_bytes) if stderr_bytes else ""
                 return False, f"Seeding failed to start: {stderr}"
 
             return True, ""
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return False, str(e)[:200]
 
     async def create_and_register_torrent(
@@ -831,6 +1020,7 @@ class Aria2Transport:
 
         try:
             generator = get_torrent_generator()
+            web_seeds = usable_web_seeds(web_seeds)
             torrent_path, info_hash = generator.create_torrent(
                 file_path,
                 web_seeds=web_seeds,
@@ -839,7 +1029,7 @@ class Aria2Transport:
             # Register in manifest
             manifest = get_cluster_manifest()
             file_size = file_path.stat().st_size
-            piece_size = generator.piece_size or 262144
+            piece_size = max(1, int(generator.piece_size or 262144))
 
             manifest.register_torrent(
                 info_hash=info_hash,
@@ -854,7 +1044,7 @@ class Aria2Transport:
             logger.info(f"Created and registered torrent: {info_hash[:16]}... for {file_path.name}")
             return torrent_path, info_hash, ""
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return None, None, str(e)
 
     async def download_batch(
@@ -889,49 +1079,80 @@ class Aria2Transport:
         category_dir.mkdir(parents=True, exist_ok=True)
         checksums = expected_checksums or {}
 
-        # Create URL list file for aria2
-        # Format: URL\n  out=filename\n
-        url_file = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=".txt", delete=False
-            ) as f:
-                url_file = Path(f.name)
-                for filename, sources in file_sources.items():
-                    # Write all sources for this file (aria2 will try them in order)
-                    for source in sources:
-                        f.write(f"{source}\n")
-                    f.write(f"  out={filename}\n")
+        # Validate filenames and URLs before building aria2 input file to prevent
+        # path traversal and aria2 option-line injection (e.g. embedded newlines).
+        valid_entries: dict[str, list[str]] = {}
+        rejected_errors: list[str] = []
+        rejected_count = 0
+        for filename, sources in file_sources.items():
+            if not _is_safe_filename(filename):
+                rejected_count += 1
+                rejected_errors.append(f"Rejected unsafe filename: {filename!r}")
+                continue
+            safe_urls = [src for src in sources if _is_safe_url(src)]
+            if not safe_urls:
+                rejected_count += 1
+                rejected_errors.append(f"No valid URLs for: {filename}")
+                continue
+            valid_entries[filename] = safe_urls
 
-            cmd = self._build_aria2_command(category_dir, url_file=url_file)
+        if not valid_entries:
+            return SyncResult(
+                success=False,
+                files_failed=rejected_count,
+                duration_seconds=time.time() - start_time,
+                errors=rejected_errors,
+                method="aria2",
+            )
+
+        # Remember files that were already here: a failed download must not cost
+        # us the local copy.
+        existing_files: dict[str, tuple[int, int]] = {}
+        for filename in valid_entries:
+            try:
+                info = (category_dir / filename).stat()
+            except OSError:
+                continue
+            existing_files[filename] = (info.st_size, info.st_mtime_ns)
+
+        # Mirrors of one file only get the token if all of them are data servers
+        input_list = "".join(
+            aria2_input_entry(sources, filename, headers=self._auth_headers(*sources))
+            for filename, sources in valid_entries.items()
+        )
+        process: asyncio.subprocess.Process | None = None
+        try:
+            cmd = self._build_aria2_command(category_dir, url_file=Path("-"))
 
             # Calculate reasonable timeout: base timeout + per-file overhead
             # Cap at MAX_BATCH_TIMEOUT to prevent hour-long stalls
             per_file_timeout = min(self.config.timeout, MAX_PER_FILE_TIMEOUT)
             total_timeout = min(
-                self.config.timeout + (per_file_timeout * min(len(file_sources), 50)),
+                self.config.timeout + (per_file_timeout * min(len(valid_entries), 50)),
                 MAX_BATCH_TIMEOUT
             )
 
             process = await asyncio.create_subprocess_exec(
                 *cmd,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
             _stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
+                process.communicate(input=input_list.encode()),
                 timeout=total_timeout,
             )
 
             # Count successful downloads and verify checksums
             files_synced = 0
-            files_failed = 0
+            files_failed = rejected_count
             bytes_transferred = 0
-            errors = []
+            errors = list(rejected_errors)
 
-            for filename in file_sources:
+            for filename in valid_entries:
                 filepath = category_dir / filename
-                if filepath.exists():
+                control_file = category_dir / f"{filename}.aria2"
+                if filepath.exists() and not control_file.exists():
                     # Verify checksum if provided and verification is enabled
                     if filename in checksums and self.config.verify_checksum:
                         expected = checksums[filename]
@@ -943,8 +1164,10 @@ class Aria2Transport:
                                 f"Checksum mismatch for {filename}: "
                                 f"expected {expected[:16]}..., got {actual[:16]}..."
                             )
-                            # Delete corrupted file
-                            filepath.unlink(missing_ok=True)
+                            # Delete the file only if this download wrote it
+                            info = filepath.stat()
+                            if existing_files.get(filename) != (info.st_size, info.st_mtime_ns):
+                                filepath.unlink(missing_ok=True)
                             files_failed += 1
                             errors.append(f"Checksum mismatch: {filename}")
                             continue
@@ -953,10 +1176,13 @@ class Aria2Transport:
                     bytes_transferred += filepath.stat().st_size
                 else:
                     files_failed += 1
-                    errors.append(f"Failed to download: {filename}")
+                    if control_file.exists():
+                        errors.append(f"Incomplete download: {filename}")
+                    else:
+                        errors.append(f"Failed to download: {filename}")
 
             if stderr and files_failed > 0:
-                errors.append(stderr.decode()[:500])
+                errors.append(_decode_stderr(stderr, 500))
 
             return SyncResult(
                 success=files_failed == 0,
@@ -969,22 +1195,26 @@ class Aria2Transport:
             )
 
         except asyncio.TimeoutError:
+            await _reap_process(process)
             return SyncResult(
                 success=False,
+                files_failed=len(file_sources),
                 duration_seconds=time.time() - start_time,
-                errors=["Batch download timeout"],
+                errors=[*rejected_errors, "Batch download timeout"],
                 method="aria2",
             )
-        except Exception as e:
+        except asyncio.CancelledError:
+            await _reap_process(process)
+            raise
+        except Exception as e:  # noqa: BLE001
+            await _reap_process(process)
             return SyncResult(
                 success=False,
+                files_failed=len(file_sources),
                 duration_seconds=time.time() - start_time,
-                errors=[str(e)],
+                errors=[*rejected_errors, str(e)],
                 method="aria2",
             )
-        finally:
-            if url_file and url_file.exists():
-                url_file.unlink()
 
     async def sync_games(
         self,
@@ -1019,6 +1249,7 @@ class Aria2Transport:
         # Filter to games category and by age
         cutoff_time = time.time() - (max_age_hours * 3600)
         games_to_sync: dict[str, list[str]] = {}
+        game_checksums: dict[str, str] = {}
 
         category_dir = self._resolve_category_dir(local_dir, "games")
 
@@ -1036,9 +1267,12 @@ class Aria2Transport:
                     if local_mtime >= file_info.mtime:
                         continue
 
-                if file_info.name not in games_to_sync:
-                    games_to_sync[file_info.name] = []
-                games_to_sync[file_info.name].extend(file_info.sources)
+                bucket = games_to_sync.setdefault(file_info.name, [])
+                for src in file_info.sources:
+                    if src not in bucket:
+                        bucket.append(src)
+                if file_info.checksum and file_info.name not in game_checksums:
+                    game_checksums[file_info.name] = file_info.checksum
 
         if not games_to_sync:
             return SyncResult(
@@ -1056,7 +1290,12 @@ class Aria2Transport:
                 duration_seconds=time.time() - start_time,
             )
 
-        return await self.download_batch(games_to_sync, category_dir, None)
+        return await self.download_batch(
+            games_to_sync,
+            category_dir,
+            None,
+            expected_checksums=game_checksums or None,
+        )
 
     async def sync_models(
         self,
@@ -1078,6 +1317,7 @@ class Aria2Transport:
             )
 
         models_to_sync: dict[str, list[str]] = {}
+        model_checksums: dict[str, str] = {}
 
         category_dir = self._resolve_category_dir(local_dir, "models")
 
@@ -1092,12 +1332,16 @@ class Aria2Transport:
                 if local_path.exists():
                     # Check if remote is newer or different size
                     local_stat = local_path.stat()
-                    if local_stat.st_mtime >= file_info.mtime:
+                    same_size = file_info.size_bytes <= 0 or local_stat.st_size == file_info.size_bytes
+                    if local_stat.st_mtime >= file_info.mtime and same_size:
                         continue
 
-                if file_info.name not in models_to_sync:
-                    models_to_sync[file_info.name] = []
-                models_to_sync[file_info.name].extend(file_info.sources)
+                bucket = models_to_sync.setdefault(file_info.name, [])
+                for src in file_info.sources:
+                    if src not in bucket:
+                        bucket.append(src)
+                if file_info.checksum and file_info.name not in model_checksums:
+                    model_checksums[file_info.name] = file_info.checksum
 
         if not models_to_sync:
             return SyncResult(
@@ -1114,7 +1358,12 @@ class Aria2Transport:
                 duration_seconds=time.time() - start_time,
             )
 
-        return await self.download_batch(models_to_sync, category_dir, None)
+        return await self.download_batch(
+            models_to_sync,
+            category_dir,
+            None,
+            expected_checksums=model_checksums or None,
+        )
 
     async def sync_training_data(
         self,
@@ -1137,6 +1386,7 @@ class Aria2Transport:
 
         cutoff_time = time.time() - (max_age_hours * 3600)
         training_to_sync: dict[str, list[str]] = {}
+        training_checksums: dict[str, str] = {}
 
         category_dir = self._resolve_category_dir(local_dir, "training")
 
@@ -1151,9 +1401,12 @@ class Aria2Transport:
                 if local_path.exists():
                     continue
 
-                if file_info.name not in training_to_sync:
-                    training_to_sync[file_info.name] = []
-                training_to_sync[file_info.name].extend(file_info.sources)
+                bucket = training_to_sync.setdefault(file_info.name, [])
+                for src in file_info.sources:
+                    if src not in bucket:
+                        bucket.append(src)
+                if file_info.checksum and file_info.name not in training_checksums:
+                    training_checksums[file_info.name] = file_info.checksum
 
         if not training_to_sync:
             return SyncResult(
@@ -1170,7 +1423,12 @@ class Aria2Transport:
                 duration_seconds=time.time() - start_time,
             )
 
-        return await self.download_batch(training_to_sync, category_dir, None)
+        return await self.download_batch(
+            training_to_sync,
+            category_dir,
+            None,
+            expected_checksums=training_checksums or None,
+        )
 
     async def full_cluster_sync(
         self,
@@ -1255,6 +1513,9 @@ class Aria2Transport:
         if not self.is_available():
             return False, 0, "aria2c not available"
 
+        if not _is_safe_url(url):
+            return False, 0, f"Invalid download URL: {url!r}"
+
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1272,10 +1533,13 @@ class Aria2Transport:
                         logger.warning(
                             f"Existing file checksum mismatch, re-downloading: {output_path.name}"
                         )
-                        output_path.unlink()
+                        output_path.unlink(missing_ok=True)
                         start_byte = 0
-                else:
+                elif start_byte == expected_size:
                     return True, start_byte, ""
+                else:
+                    output_path.unlink(missing_ok=True)
+                    start_byte = 0
             elif start_byte > 0:
                 logger.info(
                     f"Resuming download from byte {start_byte} "
@@ -1293,28 +1557,33 @@ class Aria2Transport:
             f"--retry-wait={self.config.retry_wait}",
             f"--max-tries={self.config.max_tries}",
             f"--dir={output_path.parent}",
-            f"--out={output_path.name}",
+            "--input-file=-",
             "--file-allocation=falloc",
             "--console-log-level=warn",
             "--summary-interval=0",
-            "--continue=true",  # Enable resume
+            "--continue=true" if resume else "--continue=false",
             "--auto-file-renaming=false",  # Don't rename on conflict
         ]
+        if not resume:
+            cmd.append("--allow-overwrite=true")
 
         # Add Range header if resuming
-        if start_byte > 0:
-            cmd.append(f"--header=Range: bytes={start_byte}-")
+        headers = self._auth_headers(url)
+        if resume and start_byte > 0:
+            headers["Range"] = f"bytes={start_byte}-"
 
-        cmd.append(url)
+        entry = aria2_input_entry([url], output_path.name, headers=headers)
 
+        process: asyncio.subprocess.Process | None = None
         try:
             process = await asyncio.create_subprocess_exec(
                 *cmd,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
             _stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
+                process.communicate(input=entry.encode()),
                 timeout=self.config.timeout,
             )
 
@@ -1322,29 +1591,34 @@ class Aria2Transport:
                 final_size = output_path.stat().st_size
 
                 # Verify checksum if provided
-                if expected_checksum:
-                    if not verify_file_checksum(output_path, expected_checksum):
-                        actual = compute_file_checksum(
-                            output_path, chunk_size=LARGE_CHUNK_SIZE, truncate=len(expected_checksum)
-                        )
-                        logger.warning(
-                            f"Checksum mismatch for {output_path.name}: "
-                            f"expected {expected_checksum[:16]}..., got {actual[:16]}..."
-                        )
-                        return False, final_size, f"Checksum mismatch"
+                if expected_checksum and self.config.verify_checksum and not verify_file_checksum(output_path, expected_checksum):
+                    actual = compute_file_checksum(
+                        output_path, chunk_size=LARGE_CHUNK_SIZE, truncate=len(expected_checksum)
+                    )
+                    logger.warning(
+                        f"Checksum mismatch for {output_path.name}: "
+                        f"expected {expected_checksum[:16]}..., got {actual[:16]}..."
+                    )
+                    output_path.unlink(missing_ok=True)
+                    return False, 0, "Checksum mismatch"
 
                 return True, final_size, ""
             else:
-                error = stderr.decode()[:200] if stderr else "Unknown error"
+                error = _decode_stderr(stderr)
                 return False, 0, error
 
         except asyncio.TimeoutError:
+            await _reap_process(process)
             # Save progress for resume
             if output_path.exists():
                 current_size = output_path.stat().st_size
                 return False, current_size, f"Download timeout (saved {current_size} bytes for resume)"
             return False, 0, "Download timeout"
-        except Exception as e:
+        except asyncio.CancelledError:
+            await _reap_process(process)
+            raise
+        except Exception as e:  # noqa: BLE001
+            await _reap_process(process)
             return False, 0, str(e)[:200]
 
     async def check_range_support(self, url: str) -> bool:
@@ -1359,16 +1633,17 @@ class Aria2Transport:
         try:
             session = await self._get_session()
             if session:
-                headers = {"Range": "bytes=0-0"}
+                headers = {"Range": "bytes=0-0", **self._auth_headers(url)}
                 async with session.head(url, headers=headers, timeout=10) as resp:
                     # 206 = Partial Content (Range supported)
                     # 200 with Accept-Ranges header also indicates support
                     if resp.status == 206:
                         return True
-                    if resp.status == 200 and resp.headers.get("Accept-Ranges") == "bytes":
+                    accept_ranges = (resp.headers.get("Accept-Ranges") or "").strip().lower()
+                    if resp.status == 200 and accept_ranges == "bytes":
                         return True
             return False
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"Range support check failed for {url}: {e}")
             return False
 
@@ -1407,9 +1682,15 @@ class Aria2Transport:
         if output_path.exists():
             existing_size = output_path.stat().st_size
             if expected_size and existing_size >= expected_size:
-                # File appears complete, verify
-                if expected_checksum and verify_file_checksum(output_path, expected_checksum):
-                    return True, existing_size, ""
+                if expected_checksum:
+                    if verify_file_checksum(output_path, expected_checksum):
+                        return True, existing_size, ""
+                    # Oversized or corrupted file: remove so we don't send invalid Range past EOF
+                    output_path.unlink(missing_ok=True)
+                    existing_size = 0
+                elif existing_size > expected_size:
+                    output_path.unlink(missing_ok=True)
+                    existing_size = 0
 
         # Try each source until success
         for url in sources:
@@ -1439,7 +1720,7 @@ class Aria2Transport:
                     if success:
                         return success, size, error
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.debug(f"Download from {url} failed: {e}")
                 continue
 

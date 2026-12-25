@@ -68,22 +68,46 @@ class PairSpec:
         return f"{self.a}__vs__{self.b}"
 
 
-def _score_from_counts(a_wins: int, b_wins: int, draws: int) -> float:
+def _score_from_counts(
+    a_wins: int,
+    b_wins: int,
+    draws: int,
+    *,
+    num_players: int = 2,
+) -> float:
+    if num_players < 2:
+        raise ValueError(f"num_players must be >= 2, got {num_players}")
     games = a_wins + b_wins + draws
+    draw_share = 1.0 / num_players
     if games <= 0:
-        return 0.5
-    return (a_wins + 0.5 * draws) / games
+        return draw_share
+    return (a_wins + draw_share * draws) / games
 
 
-def _elo_diff_from_score(score: float, *, clamp: float = 0.01) -> float:
-    """Convert pairwise score into Elo difference.
+def _elo_diff_from_score(
+    score: float,
+    *,
+    clamp: float = 0.01,
+    num_players: int = 2,
+) -> float:
+    """Convert 1-vs-(N-1) pairwise score into Elo difference.
+
+    Under the generalized Bradley-Terry / Plackett-Luce Elo model with 1 seat
+    of participant ``a`` against ``N - 1`` seats of participant ``b``:
+
+        p = s_a / (s_a + (N - 1) * s_b) = 1 / (1 + (N - 1) * 10^(-dElo / 400))
+        dElo = 400 * log10((N - 1) * p / (1 - p))
+
+    For ``num_players == 2`` this reduces identically to ``400 * log10(p / (1 - p))``.
+    For any ``N >= 2``, equal-strength players (``p == 1 / N``) map to ``0.0`` Elo.
 
     Scores at exactly 0 or 1 are clamped for finite reporting; callers should
     preserve the raw score alongside this value.
     """
-
+    if num_players < 2:
+        raise ValueError(f"num_players must be >= 2, got {num_players}")
     bounded = min(max(float(score), clamp), 1.0 - clamp)
-    return 400.0 * math.log10(bounded / (1.0 - bounded))
+    return 400.0 * math.log10((num_players - 1) * bounded / (1.0 - bounded))
 
 
 def _wilson_interval(wins: float, games: int, *, z: float = 1.96) -> tuple[float, float]:
@@ -170,11 +194,23 @@ def _build_pairs(
         pairs = [PairSpec(a, b) for a, b in combinations(participants, 2)]
 
     for pair in pairs:
+        if pair.a == pair.b:
+            raise ValueError(f"self-pair is not allowed in --pair: {pair.a}:{pair.b}")
         if pair.a not in participants:
             raise ValueError(f"unknown participant in --pair: {pair.a}")
         if pair.b not in participants:
             raise ValueError(f"unknown participant in --pair: {pair.b}")
     return pairs
+
+
+def _validate_fixed_ratings(
+    participants: dict[str, Participant],
+    fixed_ratings: dict[str, float],
+) -> dict[str, float]:
+    for name in fixed_ratings:
+        if name not in participants:
+            raise ValueError(f"fixed rating names unknown participant: {name}")
+    return fixed_ratings
 
 
 def _configure_minimal_loop(
@@ -203,11 +239,19 @@ def _make_ai(
     *,
     budget: int,
     seed: int,
+    num_players: int | None = None,
 ):
+    effective_num_players = loop.NUM_PLAYERS if num_players is None else int(num_players)
     if participant.kind == "model":
         if not participant.path:
             raise ValueError(f"model participant {participant.name!r} has no path")
-        return loop._make_ai(player, participant.path, budget)
+        return loop._make_ai(
+            player,
+            participant.path,
+            budget,
+            rng_seed=seed,
+            num_players=effective_num_players,
+        )
 
     if participant.kind == "random":
         return RandomAI(
@@ -216,6 +260,7 @@ def _make_ai(
                 difficulty=1,
                 randomness=1.0,
                 rng_seed=seed,
+                num_players=effective_num_players,
                 use_neural_net=False,
             ),
         )
@@ -227,6 +272,7 @@ def _make_ai(
                 difficulty=2,
                 randomness=0.0,
                 rng_seed=seed,
+                num_players=effective_num_players,
                 use_neural_net=False,
             ),
         )
@@ -290,6 +336,7 @@ def _play_pair_game(
                 player,
                 budget=budget,
                 seed=ai_seed,
+                num_players=num_players,
             )
         ais[player] = ai_cache[cache_key]
         reset = getattr(ais[player], "reset_for_new_game", None)
@@ -356,7 +403,7 @@ def run_pair(
             budget=budget,
             seed_base=seed_base,
         )
-        scores.append(0.5 if winner is None else float(winner == a_player))
+        scores.append((1.0 / players) if winner is None else float(winner == a_player))
         seat_key = str(a_player)
         seat_outcomes.setdefault(seat_key, {"a_wins": 0, "b_wins": 0, "draws": 0})
         if winner is None:
@@ -381,8 +428,8 @@ def run_pair(
                 draws,
             )
 
-    score = _score_from_counts(a_wins, b_wins, draws)
-    ci_low, ci_high = _wilson_interval(a_wins + 0.5 * draws, games)
+    score = _score_from_counts(a_wins, b_wins, draws, num_players=players)
+    ci_low, ci_high = _wilson_interval(a_wins + (1.0 / players) * draws, games)
     lower, upper = _block_interval(scores, players, seed_base)
     return {
         "seat_rotations": games // players,
@@ -396,10 +443,10 @@ def run_pair(
         "draws": draws,
         "score": score,
         "score_wilson_95": [ci_low, ci_high],
-        "elo_diff_a_minus_b": _elo_diff_from_score(score),
+        "elo_diff_a_minus_b": _elo_diff_from_score(score, num_players=players),
         "elo_diff_a_minus_b_ci_95": [
-            _elo_diff_from_score(lower),
-            _elo_diff_from_score(upper),
+            _elo_diff_from_score(lower, num_players=players),
+            _elo_diff_from_score(upper, num_players=players),
         ],
         "seat_outcomes": seat_outcomes,
         "elapsed_s": time.time() - start,
@@ -545,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
 
     participants = _validate_participants([*args.model, *args.baseline])
     pairs = _build_pairs(participants, args.pair)
-    fixed_ratings = dict(args.fixed_rating)
+    fixed_ratings = _validate_fixed_ratings(participants, dict(args.fixed_rating))
 
     _configure_minimal_loop(
         board_type=args.board_type,

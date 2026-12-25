@@ -106,8 +106,8 @@ export function logRulesMismatch(
   details: Record<string, unknown>
 ): void {
   logger.warn('rules_parity_mismatch', {
-    kind,
     ...details,
+    kind,
   });
 }
 
@@ -133,5 +133,9 @@ export function recordRulesParityMismatch(params: {
   mismatchType: 'validation' | 'hash' | 's_invariant' | 'game_status';
   suite: string;
 }): void {
-  metricsService.recordRulesParityMismatch(params.mismatchType, params.suite);
+  const normalizedSuite =
+    typeof params.suite === 'string' && params.suite.trim().length > 0
+      ? params.suite.trim()
+      : 'unknown';
+  metricsService.recordRulesParityMismatch(params.mismatchType, normalizedSuite);
 }

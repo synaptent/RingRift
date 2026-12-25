@@ -26,11 +26,14 @@ export function verifiedSelfPlayRecord(
   ) {
     throw new Error('Self-play replay did not reproduce the recorded terminal result');
   }
-  const result = evaluateVictory(state);
+  // The board alone does not show a last-player win: the replay counted its rounds.
+  const board = evaluateVictory(state);
+  const result = board.isGameOver
+    ? board
+    : { winner: state.winner, reason: 'last_player_standing' as const };
   const reason =
     detail.terminationReason === 'territory' ? 'territory_control' : detail.terminationReason;
   if (
-    !result.isGameOver ||
     result.winner !== state.winner ||
     result.reason !== reason ||
     (reason !== 'ring_elimination' &&
@@ -70,7 +73,7 @@ export function verifiedSelfPlayRecord(
   if (
     !Number.isFinite(elapsed) ||
     elapsed < 0 ||
-    (detail.durationMs !== null && (!Number.isFinite(detail.durationMs) || detail.durationMs < 0))
+    (detail.durationMs != null && (!Number.isFinite(detail.durationMs) || detail.durationMs < 0))
   ) {
     throw new Error('Invalid self-play timing');
   }
@@ -80,7 +83,7 @@ export function verifiedSelfPlayRecord(
     numPlayers: detail.numPlayers,
     isRated: false,
     ...(state.rngSeed !== undefined && { rngSeed: state.rngSeed }),
-    ...(state.rulesOptions && { rulesOptions: state.rulesOptions }),
+    ...(state.rulesOptions && { rulesOptions: { ...state.rulesOptions } }),
     players: detail.players.map((p) => ({
       playerNumber: p.playerNumber,
       username: `Player ${p.playerNumber}`,

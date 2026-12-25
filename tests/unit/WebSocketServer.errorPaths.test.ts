@@ -1009,6 +1009,153 @@ describe('WebSocket Server - Error Paths', () => {
       );
     });
 
+    async function acceptFrom(gameState: unknown, maxPlayers = 2, isRated = false) {
+      const tx = {
+        game: {
+          findUnique: jest.fn(async ({ select }: { select: { gameState?: boolean } }) => ({
+            boardType: 'square8',
+            maxPlayers,
+            isRated,
+            allowSpectators: true,
+            player1Id: userId,
+            player2Id: 'second',
+            player3Id: null,
+            player4Id: null,
+            ...(select.gameState && { gameState }),
+          })),
+          create: jest.fn().mockResolvedValue({ id: 'new-game-id' }),
+        },
+      };
+      mockRematchService.acceptRematch.mockImplementationOnce(
+        async (
+          _requestId: string,
+          _userId: string,
+          create: (id: string, client: typeof tx) => Promise<string>
+        ) => ({
+          success: true,
+          request: { id: 'req-1', gameId },
+          newGameId: await create(gameId, tx),
+        })
+      );
+      connectionHandler?.(socket);
+      const respond = socket.on.mock.calls.find(
+        ([event]: [string]) => event === 'rematch_respond'
+      )?.[1];
+      await respond({ requestId: 'req-1', accept: true });
+      expect(tx.game.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: gameId } })
+      );
+      return tx.game.create;
+    }
+
+    it('keeps the swap setting without copying the completed game or old protocols', async () => {
+      const create = await acceptFrom(
+        {
+          rulesOptions: {
+            swapRuleEnabled: true,
+            turnProtocol: 'explicit-v2',
+            departureProtocol: 'r185-v1',
+          },
+          players: ['old'],
+          board: {},
+          moveHistory: [{}],
+          result: { winner: 1 },
+          rngSeed: 17,
+          calibration: { isCalibrationGame: true },
+          _checkpoint: {},
+          _internalState: {},
+          _restartClock: {},
+          _pendingAI: {},
+          _localOpponents: ['old'],
+        },
+        2,
+        true
+      );
+      expect(create.mock.calls[0][0].data.gameState).toStrictEqual({
+        rulesOptions: { swapRuleEnabled: true },
+      });
+    });
+
+    it.each([false, true])(
+      'preserves reserved AI seats without fallback consent (serialized=%s)',
+      async (serialized) => {
+        const aiOpponents = {
+          count: 1,
+          difficulty: [7],
+          mode: 'service',
+          aiType: 'mcts',
+          aiTypes: ['descent'],
+          personaIds: ['balanced'],
+        };
+        const prior = {
+          aiOpponents: { ...aiOpponents, internal: true },
+          _localOpponents: ['ai-1'],
+          _pendingAI: {},
+          rulesOptions: { swapRuleEnabled: true },
+        };
+        const create = await acceptFrom(serialized ? JSON.stringify(prior) : prior, 3);
+        const { data } = create.mock.calls[0][0];
+        expect(data).toMatchObject({
+          status: 'waiting',
+          player1Id: 'second',
+          player2Id: userId,
+          player3Id: null,
+          maxPlayers: 3,
+          isRated: false,
+        });
+        expect(data.gameState).toStrictEqual({
+          aiOpponents,
+          // With three seats the others play on when someone leaves (RR-CANON-R185).
+          rulesOptions: { departureProtocol: 'play-on-v1' },
+        });
+      }
+    );
+
+    it('keeps a disabled swap setting and supported development overrides', async () => {
+      const rulesOptions = { swapRuleEnabled: false, ringsPerPlayer: 12, lpsRoundsRequired: 3 };
+      const create = await acceptFrom(JSON.stringify({ rulesOptions }));
+      expect(create.mock.calls[0][0].data.gameState).toStrictEqual({ rulesOptions });
+    });
+
+    it('persists a fresh replay seed per rematch, including zero', async () => {
+      const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+      try {
+        const snapshot = { rngSeed: 17 };
+        const first = (await acceptFrom(snapshot)).mock.calls[0][0].data;
+        random.mockReturnValue(0.5);
+        const second = (await acceptFrom(snapshot)).mock.calls[0][0].data;
+
+        expect(first.rngSeed).toBe(0);
+        expect(second.rngSeed).toBe(Math.floor(0.5 * 0x7fffffff));
+        for (const game of [first, second]) {
+          expect(game.gameState).not.toHaveProperty('rngSeed');
+          expect(game.rngSeed).not.toBe(snapshot.rngSeed);
+        }
+      } finally {
+        random.mockRestore();
+      }
+    });
+
+    it('creates an empty rematch with no invented options for legacy games', async () => {
+      const create = await acceptFrom({});
+      expect(create.mock.calls[0][0].data.gameState ?? {}).toStrictEqual({});
+    });
+
+    it.each([
+      'malformed',
+      { aiOpponents: { count: 1, difficulty: [] } },
+      { aiOpponents: { count: 1, difficulty: [42] } },
+      { rulesOptions: { swapRuleEnabled: 'false' } },
+    ])('does not create a rematch from invalid setup %j', async (setup) => {
+      const create = await acceptFrom(setup, 3);
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('does not start a rated game with a saved AI seat', async () => {
+      const create = await acceptFrom({ aiOpponents: { count: 1, difficulty: [7] } }, 3, true);
+      expect(create).not.toHaveBeenCalled();
+    });
+
     it('should broadcast accepted rematch_response when accept=true', async () => {
       mockRematchService.acceptRematch.mockImplementation(
         async (

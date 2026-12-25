@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -31,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from app.db.game_replay import GameReplayDB, _compute_state_hash
+from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
 from app.models import BoardType
 
@@ -185,7 +187,7 @@ def validate_game_auto(
                 "error": divergence.mismatch_context if divergence else None,
                 "details": divergence.to_dict() if divergence else {},
             }
-        except ParityValidationError as e:
+        except ParityValidationError:
             raise  # Re-raise in strict mode
         except RuntimeError as e:
             # npx not available - fall back to Python-only
@@ -438,6 +440,7 @@ def _parse_board_type(board_type_str: str) -> BoardType:
     mapping = {
         "square8": BoardType.SQUARE8,
         "square19": BoardType.SQUARE19,
+        "hex8": BoardType.HEX8,
         "hexagonal": BoardType.HEXAGONAL,
     }
     return mapping.get(board_type_str.lower(), BoardType.SQUARE8)
@@ -712,13 +715,13 @@ def dump_divergence_bundle(
                         with ts_path.open("r") as f:
                             ts_states[ts_k] = json.load(f)
                         logger.debug(f"Loaded TS state from {ts_path}")
-                    except Exception as e:
+                    except Exception as e:  # noqa: BLE001
                         logger.warning(f"Failed to parse TS state file {ts_path}: {e}")
                 else:
                     logger.warning(f"TS state file not found: {ts_path}")
         except subprocess.TimeoutExpired:
             logger.warning(f"TS replay timed out for game {divergence.game_id}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.warning(f"Failed to dump TS states: {e}", exc_info=True)
 
     # Get move metadata around divergence
@@ -736,7 +739,7 @@ def dump_divergence_bundle(
                     moves_window.append(move_dict)
                 except (json.JSONDecodeError, TypeError, ValueError, AttributeError):
                     continue
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to get moves window: {e}")
 
     # Assemble bundle
@@ -759,7 +762,8 @@ def dump_divergence_bundle(
         "moves_window": moves_window,
     }
 
-    safe_game_id = divergence.game_id.replace("/", "_")
+    safe_game_id = re.sub(r"[^A-Za-z0-9._-]", "_", divergence.game_id).lstrip(".") or "game"
+    safe_game_id = safe_game_id.replace("..", "_")
     bundle_name = f"{Path(db_path).stem}__{safe_game_id}__k{div_k}.parity_failure.json"
     bundle_path = output_dir / bundle_name
 
@@ -811,7 +815,7 @@ def validate_game_parity(
 
     try:
         total_moves_ts, ts_summaries = _run_ts_replay(db_path_obj, game_id)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         # Treat TS harness failures as structural divergences in strict mode
         logger.warning(f"TS replay failed for {game_id}: {e}")
         if effective_mode == ParityMode.STRICT:
@@ -868,7 +872,7 @@ def validate_game_parity(
 
             try:
                 state = GameEngine.apply_move(state, moves[py_move_index], trace_mode=True, recorded_replay=True)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 py_summary = StateSummary(
                     move_index=py_move_index,
                     current_player=state.current_player,
@@ -1107,7 +1111,16 @@ def validate_game_python_only(
             error_message=f"Game {game_id} not found",
         )
 
-    moves = db.get_moves(game_id)
+    try:
+        moves = db.get_moves(game_id)
+    except UnreadableMovesError as e:
+        return PythonParityResult(
+            game_id=game_id,
+            passed=False,
+            moves_replayed=0,
+            total_moves=int(meta.get("total_moves") or 0),
+            error_message=str(e),
+        )
     total_moves = len(moves)
 
     if total_moves == 0:
@@ -1127,8 +1140,12 @@ def validate_game_python_only(
     for i, move in enumerate(moves):
         try:
             # Check for corrupted move data
-            if hasattr(move, 'to') and move.to is None:
-                if hasattr(move, 'type') and move.type in ('PLACE_RING', 'place_ring'):
+            if (
+                hasattr(move, 'to')
+                and move.to is None
+                and hasattr(move, 'type')
+                and move.type in ('PLACE_RING', 'place_ring')
+            ):
                     return PythonParityResult(
                         game_id=game_id,
                         passed=False,
@@ -1145,7 +1162,7 @@ def validate_game_python_only(
             if verbose and (i + 1) % 10 == 0:
                 logger.debug(f"[PythonParity] Game {game_id}: replayed {i + 1}/{total_moves} moves")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return PythonParityResult(
                 game_id=game_id,
                 passed=False,
@@ -1281,7 +1298,7 @@ def _update_parity_status(
                 (status, now, divergence_move, game_id),
             )
             conn.commit()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to update parity status for {game_id}: {e}")
 
 
@@ -1328,7 +1345,7 @@ def _update_database_parity_gate(
             )
             conn.commit()
             logger.info(f"Updated parity gate status: {status} (passed={passed_count}, failed={failed_count})")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to update database parity gate: {e}")
 
 
@@ -1373,7 +1390,7 @@ def _ensure_ts_hashes_table(db: GameReplayDB) -> None:
         with db._get_conn() as conn:
             conn.executescript(TS_PARITY_HASHES_SCHEMA)
             conn.commit()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to create ts_parity_hashes table: {e}")
 
 
@@ -1434,7 +1451,7 @@ def store_ts_hashes(
 
             conn.commit()
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to store TS hashes for {game_id}: {e}")
 
     return stored
@@ -1482,7 +1499,7 @@ def get_ts_hashes(
 
             return result
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         logger.debug(f"Failed to get TS hashes for {game_id}: {e}")
         return None
 
@@ -1568,7 +1585,16 @@ def validate_game_against_ts_hashes(
     total_ts_hashes = len(ts_hashes)
 
     # Get moves
-    moves = db.get_moves(game_id)
+    try:
+        moves = db.get_moves(game_id)
+    except UnreadableMovesError as e:
+        return TSHashParityResult(
+            game_id=game_id,
+            passed=False,
+            moves_checked=0,
+            total_ts_hashes=total_ts_hashes,
+            error_message=str(e),
+        )
     if not moves:
         return TSHashParityResult(
             game_id=game_id,
@@ -1604,7 +1630,7 @@ def validate_game_against_ts_hashes(
 
         try:
             state = GameEngine.apply_move(state, move, trace_mode=False, recorded_replay=True)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return TSHashParityResult(
                 game_id=game_id,
                 passed=False,
@@ -1661,12 +1687,45 @@ def validate_game_against_ts_hashes(
                     error_message=f"Player mismatch: py={state.current_player}, ts={ts_summary.current_player}",
                 )
 
+            # Compare game status when recorded
+            if ts_summary.game_status is not None:
+                py_status = (
+                    state.game_status.value
+                    if hasattr(state.game_status, "value")
+                    else str(state.game_status)
+                )
+                if py_status != ts_summary.game_status:
+                    return TSHashParityResult(
+                        game_id=game_id,
+                        passed=False,
+                        moves_checked=checked,
+                        total_ts_hashes=total_ts_hashes,
+                        diverged_at=k,
+                        mismatch_kind="game_status",
+                        error_message=f"Status mismatch: py={py_status}, ts={ts_summary.game_status}",
+                    )
+
             checked += 1
 
         if verbose and (i + 1) % 20 == 0:
             logger.debug(
                 f"[TSHashParity] Game {game_id}: verified {checked}/{total_ts_hashes} hashes"
             )
+
+    # Detect TS reference hashes that extend past Python's recorded move count
+    max_ts_k = max(ts_hashes.keys(), default=0)
+    if max_ts_k > len(moves):
+        return TSHashParityResult(
+            game_id=game_id,
+            passed=False,
+            moves_checked=checked,
+            total_ts_hashes=total_ts_hashes,
+            diverged_at=len(moves) + 1,
+            mismatch_kind="move_count",
+            error_message=(
+                f"TS hashes extend to move {max_ts_k}, but only {len(moves)} moves recorded"
+            ),
+        )
 
     elapsed_ms = (time.time() - start_time) * 1000
 
@@ -1873,7 +1932,7 @@ def populate_ts_hashes_from_validation(
     for i, game_id in enumerate(game_ids):
         try:
             # Run TS replay to get hashes
-            total_moves_ts, ts_summaries = _run_ts_replay(db_path, game_id)
+            _total_moves_ts, ts_summaries = _run_ts_replay(db_path, game_id)
 
             # Store the hashes
             stored = store_ts_hashes(db, game_id, ts_summaries)
@@ -1889,7 +1948,7 @@ def populate_ts_hashes_from_validation(
                     f"{hashes_stored} hashes stored"
                 )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             failed += 1
             logger.warning(f"[PopulateTSHashes] Game {game_id} failed: {e}")
             _update_parity_status(db, game_id, "error")

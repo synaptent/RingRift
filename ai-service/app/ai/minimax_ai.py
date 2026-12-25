@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 from .inference_evidence import record_fallback
 from ..models import AIConfig, BoardType, GamePhase, GameState, Move, MoveType
 from ..rules.legacy.move_type_aliases import convert_legacy_move_type
-from ..rules.mutable_state import MutableGameState
+from ..rules.exact_mutable_state import ExactMutableGameState
 from .bounded_transposition_table import BoundedTranspositionTable
 from .game_state_utils import infer_num_players
 from .heuristic_ai import HeuristicAI
@@ -50,12 +50,13 @@ MINIMAX_ZERO_SUM_EVAL = os.getenv(
 
 logger = logging.getLogger(__name__)
 
-# Most consecutive single-move positions searched without spending depth.
-MAX_FORCED_EXTENSIONS = 8
-# Turn-based depth on the legacy (apply_move) path: actions that leave the
+# Turn-based depth: actions that leave the
 # turn with the same player keep the depth, but only for this many steps in
 # a row, so a seat that keeps the move (others blocked) cannot recurse forever.
 MAX_SAME_TURN_STEPS = 16
+
+# How far past the think time a search may run until its first root move is finished.
+FIRST_MOVE_EXTRA_SECONDS = 1.0
 
 # Interactive phases where player actions (and thus quiescence search) are valid.
 # Non-interactive phases (LINE_PROCESSING, TERRITORY_PROCESSING, FORCED_ELIMINATION)
@@ -71,12 +72,13 @@ _INTERACTIVE_PHASES = frozenset({
 class MinimaxAI(HeuristicAI):
     """AI that uses minimax with alpha‑beta pruning.
 
-    When ``config.use_incremental_search`` is True (default: False, since
-    the make/unmake phase model is simplified and lost 44-76 at level 4),
-    :class:`MinimaxAI` uses the make/unmake pattern on
-    :class:`MutableGameState` for faster search by avoiding object
-    allocation overhead. When False, it falls back to the legacy
-    immutable state cloning via :meth:`RulesEngine.apply_move`.
+    When ``config.use_incremental_search`` is True (default: False),
+    :class:`MinimaxAI` searches with make/unmake on
+    :class:`ExactMutableGameState`. Its ``make_move`` applies each action with
+    the rules engine, as the legacy path does, so both paths follow the same
+    rules. (The simplified MutableGameState phase model does not, and lost
+    44-76 at level 4.) When False, it uses the legacy immutable search via
+    :meth:`RulesEngine.apply_move`.
 
     Difficulty and depth:
         The :attr:`AIConfig.difficulty` field controls the maximum search
@@ -132,7 +134,8 @@ class MinimaxAI(HeuristicAI):
         should_use_nnue = (
             config.difficulty >= 4 and
             (use_nn_config if use_nn_config is not None else True) and
-            not disable_nn_env
+            not disable_nn_env and
+            not config.race_scoring
         )
 
         self.nnue_evaluator: NNUEEvaluator | None = None
@@ -163,6 +166,8 @@ class MinimaxAI(HeuristicAI):
         self.policy_model: RingRiftNNUEWithPolicy | None = None
         self.use_policy_ordering: bool = False
         self._pending_policy_init: bool = False
+        # Its file name, once looked for and found unusable.
+        self.optional_network_missing: str | None = None
 
         use_policy_config = getattr(config, "use_policy_ordering", None)
         should_use_policy = (
@@ -195,14 +200,11 @@ class MinimaxAI(HeuristicAI):
         self.turn_based_depth: bool = getattr(config, 'turn_based_depth', True)
         # Max moves to consider at each node (None = all moves)
         self.max_branching_factor: int | None = getattr(config, 'max_branching_factor', None)
-        # Skip search for single-move positions (forced moves)
-        self.forced_move_extension: bool = getattr(config, 'forced_move_extension', True)
 
         logger.debug(
             f"MinimaxAI(player={player_number}): quiescence_enabled={self.quiescence_enabled}, "
             f"turn_based_depth={self.turn_based_depth}, "
-            f"max_branching_factor={self.max_branching_factor}, "
-            f"forced_move_extension={self.forced_move_extension}"
+            f"max_branching_factor={self.max_branching_factor}"
         )
 
     def _get_quiescence_depth(self) -> int:
@@ -270,6 +272,8 @@ class MinimaxAI(HeuristicAI):
                 )
         except Exception as e:
             logger.warning(f"Failed to load policy model: {e}")
+        if not self.use_policy_ordering:
+            self.optional_network_missing = f"nnue_policy_{board_type.value}_{num_players}p.pt"
 
     def evaluate_position(self, game_state: GameState) -> float:
         """
@@ -297,6 +301,13 @@ class MinimaxAI(HeuristicAI):
                 return -100000.0
             else:
                 return 0.0
+
+        if self.config.race_scoring:
+            from .turn_race import scored_value
+
+            value = scored_value(self, game_state)
+            if value is not None:
+                return 100.0 * value
 
         # Full-rules minimax calls this path for ordering and search leaves.
         # The evaluator already combines perspectives on its own score scale.
@@ -485,6 +496,11 @@ class MinimaxAI(HeuristicAI):
         self.transposition_table.clear()
         self.killer_moves.clear()
 
+        # On a busy host the first root move may not be finished in time.
+        # A slightly late move is better than none: the host rejects that.
+        time_limit = self.time_limit
+        self.time_limit += FIRST_MOVE_EXTRA_SECONDS
+
         self._search_aborted = False
         for depth in range(1, max_depth + 1):
             if time.time() - self.start_time > self.time_limit:
@@ -520,6 +536,7 @@ class MinimaxAI(HeuristicAI):
                 if self._search_aborted:
                     break  # this move's search was cut off; its score is meaningless
 
+                self.time_limit = time_limit  # one root move is finished
                 if score > current_best_score:
                     current_best_score = score
                     current_best_move = move
@@ -538,6 +555,7 @@ class MinimaxAI(HeuristicAI):
             if self._search_aborted:
                 break
 
+        self.time_limit = time_limit
         if best_move is None:
             # No root reply finished. Preserve the best ordering score for
             # offline callers and let the host reject a degraded move.
@@ -548,11 +566,11 @@ class MinimaxAI(HeuristicAI):
     def _select_move_incremental(
         self, game_state: GameState, valid_moves: list[Move]
     ) -> Move:
-        """Incremental search using make/unmake on MutableGameState.
+        """Incremental search using make/unmake on ExactMutableGameState.
 
-        This provides 10-50x speedup by avoiding object allocation overhead
-        during tree search. The MutableGameState is modified in-place and
-        restored using MoveUndo tokens.
+        The ExactMutableGameState is modified in place and restored using
+        MoveUndo tokens; each action is applied by the rules engine, so the
+        searched positions are the ones the legacy path would see.
         """
         # Iterative Deepening
         self.start_time = time.time()
@@ -575,8 +593,13 @@ class MinimaxAI(HeuristicAI):
         self.transposition_table.clear()
         self.killer_moves.clear()
 
+        # On a busy host the first root move may not be finished in time.
+        # A slightly late move is better than none: the host rejects that.
+        time_limit = self.time_limit
+        self.time_limit += FIRST_MOVE_EXTRA_SECONDS
+
         # Create mutable state once for the entire search
-        mutable_state = MutableGameState.from_immutable(game_state)
+        mutable_state = ExactMutableGameState.from_immutable(game_state)
 
         self._search_aborted = False
         for depth in range(1, max_depth + 1):
@@ -600,10 +623,8 @@ class MinimaxAI(HeuristicAI):
                 # line/territory choices) does not use up a depth unit.
                 # Previously the root always did, so depth 1 evaluated right
                 # after a placement, before the turn's movement.
-                root_next_depth = (
-                    depth
-                    if self.turn_based_depth and mutable_state.current_player == self.player_number
-                    else depth - 1
+                root_next_depth, root_steps = self._legacy_next_depth(
+                    depth, game_state.current_player, mutable_state.current_player, 0
                 )
                 score = self._alpha_beta_mutable(
                     mutable_state,
@@ -611,11 +632,13 @@ class MinimaxAI(HeuristicAI):
                     alpha,
                     beta,
                     (mutable_state.current_player == self.player_number),
+                    root_steps,
                 )
                 mutable_state.unmake_move(undo)
                 if self._search_aborted:
                     break  # this move's search was cut off; its score is meaningless
 
+                self.time_limit = time_limit  # one root move is finished
                 if score > current_best_score:
                     current_best_score = score
                     current_best_move = move
@@ -634,6 +657,7 @@ class MinimaxAI(HeuristicAI):
             if self._search_aborted:
                 break
 
+        self.time_limit = time_limit
         if best_move is None:
             # No root reply finished. Preserve the best ordering score for
             # offline callers and let the host reject a degraded move.
@@ -975,18 +999,20 @@ class MinimaxAI(HeuristicAI):
 
     def _alpha_beta_mutable(
         self,
-        state: MutableGameState,
+        state: ExactMutableGameState,
         depth: int,
         alpha: float,
         beta: float,
-        maximizing_player: bool
+        maximizing_player: bool,
+        turn_steps: int = 0,
     ) -> float:
         """
-        Alpha-beta search using make/unmake pattern on MutableGameState.
+        Alpha-beta search using make/unmake pattern on ExactMutableGameState.
 
-        This is the core of the incremental search implementation,
-        providing significant speedup by avoiding object allocation
-        during tree traversal.
+        ``turn_steps`` counts consecutive actions by the same player on the
+        current path, as on the legacy path (see ``_legacy_next_depth``): with
+        exact rules a seat whose opponents are all blocked keeps the move, so
+        same-turn steps must be capped to end the recursion.
         """
         check_search_cancelled()
         self.nodes_visited += 1
@@ -1005,6 +1031,10 @@ class MinimaxAI(HeuristicAI):
             return 0.0
 
         state_hash = tt_key(state, state.zobrist_hash)
+        # Positions reached with different intra-turn extension budgets have
+        # different horizons. Only reuse bounds for the same budget.
+        if turn_steps:
+            state_hash = hash((state_hash, turn_steps))
         entry = self.transposition_table.get(state_hash)
         if entry is not None and entry['depth'] >= depth:
             if entry['flag'] == 'exact':
@@ -1058,26 +1088,9 @@ class MinimaxAI(HeuristicAI):
         if not valid_moves:
             return self._evaluate_mutable(state)
 
-        # Forced move extension (Dec 2025): If only one legal move, play it
-        # without decrementing depth. This accelerates forced sequences.
-        # Capped: chains of single forced moves can cycle (e.g. blocked seats in
-        # 3-4p passing in turn), which recursed until RecursionError.
-        if (
-            self.forced_move_extension
-            and len(valid_moves) == 1
-            and getattr(self, "_forced_ext_chain", 0) < MAX_FORCED_EXTENSIONS
-        ):
-            move = valid_moves[0]
-            undo = state.make_move(move)
-            next_is_me = (state.current_player == self.player_number)
-            # Don't decrement depth for forced moves
-            self._forced_ext_chain = getattr(self, "_forced_ext_chain", 0) + 1
-            try:
-                eval_score = self._alpha_beta_mutable(state, depth, alpha, beta, next_is_me)
-            finally:
-                self._forced_ext_chain -= 1
-            state.unmake_move(undo)
-            return eval_score
+        # A single legal move needs no extra depth here: inside a turn the
+        # depth is kept anyway, and extending the forced bookkeeping step that
+        # ends a turn made every turn free (depth 1 searched several turns).
 
         is_me = (current_player_num == self.player_number)
 
@@ -1097,25 +1110,24 @@ class MinimaxAI(HeuristicAI):
                 player_after = state.current_player
                 next_is_me = (player_after == self.player_number)
 
-                # Turn-based depth (Dec 2025): Only decrement depth when player changes
-                # This ensures "depth 3" means 3 full turns, not 3 individual moves
-                if self.turn_based_depth:
-                    next_depth = depth if player_after == player_before else depth - 1
-                else:
-                    next_depth = depth - 1
+                # Turn-based depth: only spend depth when the player changes,
+                # for at most MAX_SAME_TURN_STEPS same-player actions in a row.
+                next_depth, next_steps = self._legacy_next_depth(
+                    depth, player_before, player_after, turn_steps
+                )
 
                 # Principal Variation Search (PVS)
                 if i == 0:
                     eval_score = self._alpha_beta_mutable(
-                        state, next_depth, alpha, beta, next_is_me
+                        state, next_depth, alpha, beta, next_is_me, next_steps
                     )
                 else:
                     eval_score = self._alpha_beta_mutable(
-                        state, next_depth, alpha, alpha + 0.01, next_is_me
+                        state, next_depth, alpha, alpha + 0.01, next_is_me, next_steps
                     )
                     if alpha < eval_score < beta:
                         eval_score = self._alpha_beta_mutable(
-                            state, next_depth, eval_score, beta, next_is_me
+                            state, next_depth, eval_score, beta, next_is_me, next_steps
                         )
 
                 state.unmake_move(undo)
@@ -1146,24 +1158,22 @@ class MinimaxAI(HeuristicAI):
                 player_after = state.current_player
                 next_is_me = (player_after == self.player_number)
 
-                # Turn-based depth (Dec 2025): Only decrement depth when player changes
-                if self.turn_based_depth:
-                    next_depth = depth if player_after == player_before else depth - 1
-                else:
-                    next_depth = depth - 1
+                next_depth, next_steps = self._legacy_next_depth(
+                    depth, player_before, player_after, turn_steps
+                )
 
                 # Principal Variation Search (PVS)
                 if i == 0:
                     eval_score = self._alpha_beta_mutable(
-                        state, next_depth, alpha, beta, next_is_me
+                        state, next_depth, alpha, beta, next_is_me, next_steps
                     )
                 else:
                     eval_score = self._alpha_beta_mutable(
-                        state, next_depth, beta - 0.01, beta, next_is_me
+                        state, next_depth, beta - 0.01, beta, next_is_me, next_steps
                     )
                     if alpha < eval_score < beta:
                         eval_score = self._alpha_beta_mutable(
-                            state, next_depth, alpha, eval_score, next_is_me
+                            state, next_depth, alpha, eval_score, next_is_me, next_steps
                         )
 
                 state.unmake_move(undo)
@@ -1189,14 +1199,14 @@ class MinimaxAI(HeuristicAI):
 
     def _quiescence_search_mutable(
         self,
-        state: MutableGameState,
+        state: ExactMutableGameState,
         alpha: float,
         beta: float,
         maximizing_player: bool,
         depth: int = 3
     ) -> float:
         """
-        Quiescence search using make/unmake pattern on MutableGameState.
+        Quiescence search using make/unmake pattern on ExactMutableGameState.
 
         Explores noisy moves (captures, line formations) to mitigate the
         horizon effect without the overhead of immutable state cloning.
@@ -1321,9 +1331,9 @@ class MinimaxAI(HeuristicAI):
         record_fallback()
         logger.warning("NNUE evaluation failed, falling back to heuristic: %s", exc)
 
-    def _evaluate_mutable(self, state: MutableGameState) -> float:
+    def _evaluate_mutable(self, state: ExactMutableGameState) -> float:
         """
-        Evaluate MutableGameState using NNUE (when available) or heuristic.
+        Evaluate ExactMutableGameState using NNUE (when available) or heuristic.
 
         When NNUE is enabled (D4+ with use_neural_net=True), uses neural
         network evaluation for stronger positional assessment. Falls back
@@ -1363,7 +1373,7 @@ class MinimaxAI(HeuristicAI):
         self,
         valid_moves: list[Move],
         depth: int,
-        state: MutableGameState | None = None,
+        state: ExactMutableGameState | None = None,
     ) -> list[Move]:
         """Order moves with killer heuristic and optional policy scoring.
 
@@ -1438,7 +1448,7 @@ class MinimaxAI(HeuristicAI):
     def _order_by_policy(
         self,
         moves: list[Move],
-        state: MutableGameState,
+        state: ExactMutableGameState,
     ) -> list[Move]:
         """Order moves by policy network scores (best first)."""
         # Lazy imports for neural network components

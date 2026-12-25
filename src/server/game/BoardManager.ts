@@ -223,8 +223,23 @@ export class BoardManager {
     return positions;
   }
 
+  private isHexBoard(): boolean {
+    return this.boardType === 'hexagonal' || this.boardType === 'hex8';
+  }
+
+  private normalizePosition(position: Position): Position {
+    if (this.isHexBoard() && position.z === undefined) {
+      return { x: position.x, y: position.y, z: -position.x - position.y };
+    }
+    return position;
+  }
+
+  private toPositionKey(position: Position): string {
+    return positionToString(this.normalizePosition(position));
+  }
+
   isValidPosition(position: Position): boolean {
-    return this.validPositions.has(positionToString(position));
+    return this.validPositions.has(this.toPositionKey(position));
   }
 
   // Get neighbors based on adjacency type
@@ -244,6 +259,7 @@ export class BoardManager {
 
   private getHexagonalNeighbors(position: Position): Position[] {
     const neighbors: Position[] = [];
+    const effZ = position.z ?? -position.x - position.y;
     // Hexagonal neighbors (6 directions)
     const directions = [
       { x: 1, y: 0, z: -1 }, // East
@@ -258,7 +274,7 @@ export class BoardManager {
       const neighbor: Position = {
         x: position.x + dir.x,
         y: position.y + dir.y,
-        z: (position.z || 0) + dir.z,
+        z: effZ + dir.z,
       };
 
       if (this.isValidPosition(neighbor)) {
@@ -322,11 +338,13 @@ export class BoardManager {
   }
 
   calculateDistance(pos1: Position, pos2: Position): number {
-    if (this.boardType === 'hexagonal' || this.boardType === 'hex8') {
-      // Hexagonal distance using cube coordinates
+    if (this.isHexBoard()) {
+      // Hexagonal distance using cube coordinates (infer z = -x - y for 2D axial inputs)
+      const z1 = pos1.z ?? -pos1.x - pos1.y;
+      const z2 = pos2.z ?? -pos2.x - pos2.y;
       const dx = Math.abs(pos1.x - pos2.x);
       const dy = Math.abs(pos1.y - pos2.y);
-      const dz = Math.abs((pos1.z || 0) - (pos2.z || 0));
+      const dz = Math.abs(z1 - z2);
       return Math.max(dx, dy, dz);
     } else {
       // Chebyshev distance for square boards (Moore adjacency)
@@ -673,15 +691,27 @@ export class BoardManager {
 
   // Pathfinding with obstacles
   findPath(from: Position, to: Position, obstacles: Set<string>): Position[] | null {
+    const startPos = this.normalizePosition(from);
+    const goalPos = this.normalizePosition(to);
+    const startKey = positionToString(startPos);
+    const goalKey = positionToString(goalPos);
+
+    if (!this.validPositions.has(startKey) || !this.validPositions.has(goalKey)) {
+      return null;
+    }
+    if (obstacles.has(goalKey) && startKey !== goalKey) {
+      return null;
+    }
+
     // A* pathfinding algorithm
-    const openSet = new Set<string>([positionToString(from)]);
+    const openSet = new Set<string>([startKey]);
     const closedSet = new Set<string>(); // Track visited nodes to prevent infinite loops
     const cameFrom = new Map<string, string>();
     const gScore = new Map<string, number>();
     const fScore = new Map<string, number>();
 
-    gScore.set(positionToString(from), 0);
-    fScore.set(positionToString(from), this.calculateDistance(from, to));
+    gScore.set(startKey, 0);
+    fScore.set(startKey, this.calculateDistance(startPos, goalPos));
 
     while (openSet.size > 0) {
       // Find node with lowest fScore
@@ -695,7 +725,7 @@ export class BoardManager {
         }
       }
 
-      if (current === positionToString(to)) {
+      if (current === goalKey) {
         // Reconstruct path
         const path: Position[] = [];
         let currentPos = current;
@@ -729,7 +759,7 @@ export class BoardManager {
         if (!gScore.has(neighborKey) || tentativeG < (gScore.get(neighborKey) ?? Infinity)) {
           cameFrom.set(neighborKey, current);
           gScore.set(neighborKey, tentativeG);
-          fScore.set(neighborKey, tentativeG + this.calculateDistance(neighbor, to));
+          fScore.set(neighborKey, tentativeG + this.calculateDistance(neighbor, goalPos));
 
           if (!openSet.has(neighborKey)) {
             openSet.add(neighborKey);
@@ -785,14 +815,11 @@ export class BoardManager {
   }
 
   isOnEdge(position: Position): boolean {
-    if (this.boardType === 'hexagonal' || this.boardType === 'hex8') {
+    if (this.isHexBoard()) {
       // For hex boards: size = bounding box = 2*radius + 1. radius = (size - 1) / 2.
       const radius = (this.size - 1) / 2;
-      const distance = Math.max(
-        Math.abs(position.x),
-        Math.abs(position.y),
-        Math.abs(position.z || 0)
-      );
+      const effZ = position.z ?? -position.x - position.y;
+      const distance = Math.max(Math.abs(position.x), Math.abs(position.y), Math.abs(effZ));
       return distance === radius;
     } else {
       return (
@@ -807,12 +834,9 @@ export class BoardManager {
   isInCenter(position: Position): boolean {
     const center = Math.floor(this.size / 2);
 
-    if (this.boardType === 'hexagonal' || this.boardType === 'hex8') {
-      const distance = Math.max(
-        Math.abs(position.x),
-        Math.abs(position.y),
-        Math.abs(position.z || 0)
-      );
+    if (this.isHexBoard()) {
+      const effZ = position.z ?? -position.x - position.y;
+      const distance = Math.max(Math.abs(position.x), Math.abs(position.y), Math.abs(effZ));
       return distance <= 2;
     } else {
       return Math.abs(position.x - center) <= 2 && Math.abs(position.y - center) <= 2;
@@ -901,8 +925,10 @@ export class BoardManager {
         }
         break;
 
-      case 'hexagonal': // 6-direction for hexagonal boards
-        if (z !== undefined) {
+      case 'hexagonal': {
+        // 6-direction for hexagonal boards
+        const effZ = z !== undefined ? z : this.isHexBoard() ? -x - y : undefined;
+        if (effZ !== undefined) {
           // Cube coordinates for hexagonal
           const hexDirections = [
             { x: 1, y: -1, z: 0 },
@@ -913,13 +939,14 @@ export class BoardManager {
             { x: 0, y: -1, z: 1 },
           ];
           for (const dir of hexDirections) {
-            const newPos = { x: x + dir.x, y: y + dir.y, z: z + dir.z };
+            const newPos = { x: x + dir.x, y: y + dir.y, z: effZ + dir.z };
             if (this.isValidPosition(newPos)) {
               adjacent.push(newPos);
             }
           }
         }
         break;
+      }
     }
 
     return adjacent;

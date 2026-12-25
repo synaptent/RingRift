@@ -52,6 +52,8 @@ from app.training.tournament import infer_victory_reason
 # pool_id="v1" will never see those states. Hex pools target the canonical
 # radius-12 geometry; see ``HEX_DATA_DEPRECATION_NOTICE.md`` for details and
 # generation commands.
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[2]
+
 POOL_PATHS: dict[tuple[BoardType, str], str] = {
     # Canonical 2-player evaluation pools (mid/late-game heavy).
     (BoardType.SQUARE8, "v1"): "data/eval_pools/square8/pool_v1.jsonl",
@@ -278,6 +280,10 @@ def load_state_pool(
 
     rel_path = POOL_PATHS[key]
     path = os.path.abspath(rel_path)
+    if not os.path.isfile(path) and not os.path.isabs(rel_path):
+        root_candidate = str(_AI_SERVICE_ROOT / rel_path)
+        if os.path.isfile(root_candidate):
+            path = root_candidate
 
     if not os.path.isfile(path):
         raise FileNotFoundError(
@@ -332,10 +338,14 @@ def _compute_margins(
     opponent_player: int,
 ) -> dict[str, float]:
     """Compute simple ring/territory margins for a 2-player game."""
-    # Rings eliminated (by causing player id string in eliminated_rings).
+    # Rings eliminated (support both str and int player keys in eliminated_rings).
     rings_eliminated = final_state.board.eliminated_rings
-    cand_rings = int(rings_eliminated.get(str(candidate_player), 0))
-    opp_rings = int(rings_eliminated.get(str(opponent_player), 0))
+    cand_rings = int(
+        rings_eliminated.get(str(candidate_player), rings_eliminated.get(candidate_player, 0))
+    )
+    opp_rings = int(
+        rings_eliminated.get(str(opponent_player), rings_eliminated.get(opponent_player, 0))
+    )
     ring_margin = cand_rings - opp_rings
 
     # Territory spaces from Player models.
@@ -412,16 +422,18 @@ def run_heuristic_tier_eval(
 
     games_requested = tier_spec.num_games
     if max_games is not None:
-        games_to_play = min(games_requested, max_games)
+        games_to_play = max(0, min(games_requested, max_games))
     else:
-        games_to_play = games_requested
+        games_to_play = max(0, games_requested)
 
     max_moves = get_theoretical_max_moves(
         tier_spec.board_type,
         tier_spec.num_players,
     )
+    # An override may raise the cap but never lower it below the proven
+    # maximum game length, so no evaluation game is cut short.
     if max_moves_override is not None and max_moves_override > 0:
-        max_moves = min(max_moves, int(max_moves_override))
+        max_moves = max(max_moves, int(max_moves_override))
 
     wins = 0
     losses = 0
@@ -457,6 +469,8 @@ def run_heuristic_tier_eval(
         baseline_seed = (game_seed * 104729 + baseline_seat * 7919) & 0x7FFFFFFF
         candidate_config = AIConfig(
             difficulty=5,
+            board_type=tier_spec.board_type,
+            num_players=tier_spec.num_players,
             randomness=0.0,
             think_time=0,
             rngSeed=candidate_seed,
@@ -464,6 +478,8 @@ def run_heuristic_tier_eval(
         )
         baseline_config = AIConfig(
             difficulty=5,
+            board_type=tier_spec.board_type,
+            num_players=tier_spec.num_players,
             randomness=0.0,
             think_time=0,
             rngSeed=baseline_seed,
@@ -476,6 +492,7 @@ def run_heuristic_tier_eval(
         done = False
         moves_played = 0
         terminated_by_budget_only = False
+        forfeited_no_moves = False
 
         while not done and moves_played < max_moves:
             current_player = game_state.current_player
@@ -533,6 +550,7 @@ def run_heuristic_tier_eval(
                     )
                     ring_margins.append(margins["ring_margin"])
                     territory_margins.append(margins["territory_margin"])
+                    forfeited_no_moves = True
                     break
 
             # Apply move via canonical GameEngine.
@@ -542,12 +560,14 @@ def run_heuristic_tier_eval(
             if game_state.game_status != GameStatus.ACTIVE:
                 done = True
 
+        total_moves += moves_played
+        if forfeited_no_moves:
+            continue
+
         if not done and moves_played >= max_moves:
             # Max-move cutoff without a terminal engine state.
             terminated_by_budget_only = True
             done = True
-
-        total_moves += moves_played
 
         # Determine winner and victory reason.
         winner = game_state.winner

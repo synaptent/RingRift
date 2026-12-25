@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 
@@ -16,6 +16,8 @@ export interface ResignButtonProps {
   isConfirmOpen?: boolean;
   /** Optional controlled state setter for the confirmation dialog. */
   onConfirmOpenChange?: (isOpen: boolean) => void;
+  /** Three or four players: the game goes on without the player who resigns. */
+  othersPlayOn?: boolean;
 }
 
 /**
@@ -32,20 +34,23 @@ export function ResignButton({
   isResigning,
   isConfirmOpen: controlledIsConfirmOpen,
   onConfirmOpenChange,
+  othersPlayOn = false,
 }: ResignButtonProps) {
   const [uncontrolledIsConfirmOpen, setUncontrolledIsConfirmOpen] = useState(false);
   const isConfirmOpen = controlledIsConfirmOpen ?? uncontrolledIsConfirmOpen;
-  const setIsConfirmOpen = (next: boolean) => {
-    if (onConfirmOpenChange) {
-      onConfirmOpenChange(next);
-      return;
-    }
-    setUncontrolledIsConfirmOpen(next);
-  };
+  const setIsConfirmOpen = onConfirmOpenChange ?? setUncontrolledIsConfirmOpen;
+  const isUnavailable = Boolean(disabled || isResigning);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
 
+  // The keyboard shortcut can also open the dialog. Drop the request so
+  // reconnecting never restores an earlier confirmation.
+  useEffect(() => {
+    if (isUnavailable && isConfirmOpen) setIsConfirmOpen(false);
+  }, [isUnavailable, isConfirmOpen, setIsConfirmOpen]);
+
   const handleConfirm = () => {
+    if (isUnavailable) return;
     setIsConfirmOpen(false);
     onResign();
   };
@@ -58,32 +63,34 @@ export function ResignButton({
     <>
       <Button
         ref={triggerRef}
-        variant="danger"
+        variant="secondary"
         size="sm"
+        className="min-h-11!"
         onClick={() => setIsConfirmOpen(true)}
-        disabled={disabled || isResigning}
+        disabled={isUnavailable}
         aria-haspopup="dialog"
         data-testid="resign-button"
       >
-        {isResigning ? 'Resigning...' : 'Resign'}
+        {isResigning ? 'Resigning…' : 'Resign'}
       </Button>
 
       <Dialog
-        isOpen={isConfirmOpen}
+        isOpen={isConfirmOpen && !isUnavailable}
         onClose={handleCancel}
         role="alertdialog"
         labelledBy="resign-dialog-title"
         describedBy="resign-dialog-description"
         initialFocusRef={cancelButtonRef}
         overlayTestId="resign-dialog-overlay"
-        className="bg-slate-900 border border-slate-700 rounded-lg shadow-xl max-w-sm w-full mx-4 p-6 space-y-4"
+        className="mx-4 w-full max-w-sm space-y-4 rounded-2xl bg-raised p-6 text-ink shadow-xl"
       >
-        <h2 id="resign-dialog-title" className="text-xl font-bold text-slate-100">
-          Resign Game?
+        <h2 id="resign-dialog-title" className="text-2xl">
+          Resign this game?
         </h2>
-        <p id="resign-dialog-description" className="text-sm text-slate-300">
-          Are you sure you want to resign? This will end the game and count as a loss. Your opponent
-          will be declared the winner.
+        <p id="resign-dialog-description" className="text-soft">
+          {othersPlayOn
+            ? 'Your rings come off the board and the others play on. You finish below everyone who stays.'
+            : 'The game ends now and counts as a loss for you.'}
         </p>
         <div className="flex gap-3 justify-end">
           <Button
@@ -93,7 +100,7 @@ export function ResignButton({
             onClick={handleCancel}
             data-testid="resign-cancel-button"
           >
-            Cancel
+            Keep playing
           </Button>
           <Button
             variant="danger"
@@ -101,7 +108,7 @@ export function ResignButton({
             onClick={handleConfirm}
             data-testid="resign-confirm-button"
           >
-            Yes, Resign
+            Resign
           </Button>
         </div>
       </Dialog>

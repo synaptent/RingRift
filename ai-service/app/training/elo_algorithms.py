@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import combinations
 from typing import Callable
 
 
@@ -50,6 +52,30 @@ def adaptive_k_factor(games_a: int, games_b: int, base_k: float) -> float:
     if min_games < 300:
         return base_k
     return base_k * 0.75
+
+
+def pairwise_base_k(k_factor: float, num_players: int) -> float:
+    """Share the K-factor of one game between the pairings of a player.
+
+    In an N-player game each pairing carries 1/(N-1) of the rating information,
+    so ratings move by a similar amount whatever the player count.
+    """
+    return k_factor / (num_players - 1) if num_players > 2 else k_factor
+
+
+def pairwise_results(
+    participant_ids: Sequence[str],
+    rankings: Sequence[float],
+) -> list[tuple[str, str, str | None]]:
+    """Split a ranked game into (player, player, winner) pairings, best players first.
+
+    The lower rank wins a pairing, and equal ranks draw it (winner None).
+    """
+    ordered = sorted(zip(participant_ids, rankings, strict=True), key=lambda entry: entry[1])
+    return [
+        (pid_a, pid_b, pid_a if rank_a < rank_b else None)
+        for (pid_a, rank_a), (pid_b, rank_b) in combinations(ordered, 2)
+    ]
 
 
 @dataclass
@@ -104,11 +130,89 @@ def compute_elo_update(
     )
 
 
+@dataclass(frozen=True)
+class ResolvedEloUpdate:
+    """Resolved primary-row rating delta plus any participating alias IDs."""
+
+    target_id: str
+    new_rating: float
+    games_inc: int
+    win_inc: int
+    loss_inc: int
+    draw_inc: int
+    alias_ids: tuple[str, ...]
+
+
+def build_resolved_elo_updates(
+    *,
+    participant_a: str,
+    participant_b: str,
+    resolved_a: str,
+    resolved_b: str,
+    rating_a: float,
+    rating_b: float,
+    computation: EloComputation,
+    get_pinned_baseline_rating_fn: Callable[[str], float | None],
+) -> tuple[list[ResolvedEloUpdate], dict[str, float], dict[str, float]]:
+    """Build primary-row updates for a match, conserving Elo when both seats share a primary."""
+    if resolved_a == resolved_b:
+        pinned = get_pinned_baseline_rating_fn(resolved_a)
+        combined = (
+            float(pinned)
+            if pinned is not None
+            else rating_a + computation.change_a + computation.change_b
+        )
+        elo_after = {participant_a: combined, participant_b: combined}
+        elo_changes = {participant_a: combined - rating_a, participant_b: combined - rating_b}
+        updates = [
+            ResolvedEloUpdate(
+                target_id=resolved_a,
+                new_rating=combined,
+                games_inc=2,
+                win_inc=int(computation.score_a == 1.0) + int(computation.score_b == 1.0),
+                loss_inc=int(computation.score_a == 0.0) + int(computation.score_b == 0.0),
+                draw_inc=int(computation.score_a == 0.5) + int(computation.score_b == 0.5),
+                alias_ids=tuple(
+                    pid for pid in dict.fromkeys((participant_a, participant_b)) if pid != resolved_a
+                ),
+            )
+        ]
+        return updates, elo_after, elo_changes
+
+    elo_after = {participant_a: computation.new_rating_a, participant_b: computation.new_rating_b}
+    elo_changes = {participant_a: computation.change_a, participant_b: computation.change_b}
+    updates = [
+        ResolvedEloUpdate(
+            target_id=resolved_a,
+            new_rating=computation.new_rating_a,
+            games_inc=1,
+            win_inc=int(computation.score_a == 1.0),
+            loss_inc=int(computation.score_a == 0.0),
+            draw_inc=int(computation.score_a == 0.5),
+            alias_ids=(participant_a,) if participant_a != resolved_a else (),
+        ),
+        ResolvedEloUpdate(
+            target_id=resolved_b,
+            new_rating=computation.new_rating_b,
+            games_inc=1,
+            win_inc=int(computation.score_b == 1.0),
+            loss_inc=int(computation.score_b == 0.0),
+            draw_inc=int(computation.score_b == 0.5),
+            alias_ids=(participant_b,) if participant_b != resolved_b else (),
+        ),
+    ]
+    return updates, elo_after, elo_changes
+
+
 __all__ = [
     "EloComputation",
+    "ResolvedEloUpdate",
     "adaptive_k_factor",
+    "build_resolved_elo_updates",
     "compute_elo_update",
     "expected_scores",
     "is_random_participant",
+    "pairwise_base_k",
+    "pairwise_results",
     "resolve_match_scores",
 ]

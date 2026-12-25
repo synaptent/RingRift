@@ -43,6 +43,7 @@ import logging
 import os
 from datetime import datetime
 from typing import Any
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +111,7 @@ async def _forward_event_to_coordinator(
 
         async with aiohttp.ClientSession() as session:
             async with session.post(
-                url,
+                url, headers=cluster_auth_headers(url),
                 json={
                     "event_type": event_type,
                     "payload": payload,

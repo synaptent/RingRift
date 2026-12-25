@@ -258,17 +258,9 @@ jest.mock('../../../src/client/components/TerritoryRegionChoiceDialog', () => ({
   __esModule: true,
   TerritoryRegionChoiceDialog: () => null,
 }));
-jest.mock('../../../src/client/components/LineRewardPanel', () => ({
-  __esModule: true,
-  LineRewardPanel: () => null,
-}));
 jest.mock('../../../src/client/components/OnboardingModal', () => ({
   __esModule: true,
   OnboardingModal: () => null,
-}));
-jest.mock('../../../src/client/components/tutorial/TutorialHintBanner', () => ({
-  __esModule: true,
-  TutorialHintBanner: () => null,
 }));
 jest.mock('../../../src/client/components/TeachingOverlay', () => ({
   __esModule: true,
@@ -299,7 +291,9 @@ jest.mock('../../../src/client/hooks/useSandboxInteractions', () => ({
       },
       handleCellDoubleClick: jest.fn(),
       handleCellContextMenu: jest.fn(),
+      recoveryChoices: [],
       maybeRunSandboxAiIfNeeded: () => mockMaybeRunSandboxAiIfNeeded(),
+      scheduleFollowUp: jest.fn(),
       clearSelection: () => {
         options.setSelected(undefined);
         options.setValidTargets([]);
@@ -350,6 +344,7 @@ jest.mock('../../../src/client/hooks/useSandboxEvaluation', () => ({
 jest.mock('../../../src/client/hooks/useSandboxClock', () => ({
   __esModule: true,
   useSandboxClock: () => ({
+    timeControl: { initialTimeMs: 900_000, incrementMs: 10_000 },
     clockP1: 300000,
     clockP2: 300000,
     clockP3: 300000,
@@ -442,23 +437,9 @@ jest.mock('../../../src/client/contexts/AccessibilityContext', () => ({
   }),
 }));
 
-jest.mock('../../../src/client/hooks/useMoveAnimation', () => ({
-  __esModule: true,
-  useAutoMoveAnimation: () => ({
-    animationData: null,
-    isAnimating: false,
-    triggerAnimation: jest.fn(),
-    clearAnimation: jest.fn(),
-  }),
-}));
-
 jest.mock('../../../src/client/hooks/useGameSoundEffects', () => ({
   __esModule: true,
   useGameSoundEffects: () => {},
-}));
-jest.mock('../../../src/client/hooks/useTutorialHints', () => ({
-  __esModule: true,
-  useTutorialHints: () => ({ currentHint: null, dismissHint: jest.fn(), isHintsEnabled: false }),
 }));
 jest.mock('../../../src/client/hooks/useKeyboardNavigation', () => ({
   __esModule: true,
@@ -524,7 +505,7 @@ describe('SandboxGameHost - Pending Decisions', () => {
     scenarioPickerProps = null;
   });
 
-  it('renders ChoiceDialog for sandbox pending choice and resolves via stored resolver', () => {
+  it('offers both ways to take a long line and resolves via stored resolver', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'line_processing',
       gameStatus: 'active',
@@ -559,10 +540,9 @@ describe('SandboxGameHost - Pending Decisions', () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByText('Full Collapse + Elimination Bonus')).toBeInTheDocument();
-    expect(screen.getByText('Minimum Collapse')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Take part of it for free' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Full Collapse + Elimination Bonus'));
+    fireEvent.click(screen.getByRole('button', { name: 'Take all of it for a ring' }));
 
     expect(mockChoiceResolve).toHaveBeenCalledTimes(1);
     const response = mockChoiceResolve.mock.calls[0][0];
@@ -574,7 +554,7 @@ describe('SandboxGameHost - Pending Decisions', () => {
     expect(setSandboxPendingChoice).toHaveBeenCalledWith(null);
   });
 
-  it('surfaces capture-direction targets in the touch controls panel and pulses landing cells', () => {
+  it('asks where to land and pulses the landing cells', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'capture',
       gameStatus: 'active',
@@ -619,10 +599,7 @@ describe('SandboxGameHost - Pending Decisions', () => {
       </MemoryRouter>
     );
 
-    const panel = screen.getByTestId('sandbox-touch-controls');
-    expect(panel).toHaveTextContent('Capture segments');
-    expect(panel).toHaveTextContent('(0, 1)');
-    expect(panel).toHaveTextContent('(1, 1)');
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('Choose where to land');
 
     const landingCell = getSquareCell(0, 2);
     expect(landingCell).toHaveAttribute('data-decision-highlight', 'primary');
@@ -704,7 +681,7 @@ describe('SandboxGameHost - Pending Decisions', () => {
     expect(viewModel?.decisionHighlights?.choiceKind).toBe('capture_direction');
   });
 
-  it('surfaces optional capture opportunities in capture phase via pulsing highlights and a HUD chip', () => {
+  it('surfaces optional capture opportunities in capture phase via pulsing highlights and the turn guide', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'capture',
       gameStatus: 'active',
@@ -757,8 +734,53 @@ describe('SandboxGameHost - Pending Decisions', () => {
     expect(landingCell).toHaveAttribute('data-decision-highlight', 'primary');
     expect(landingCell.className).toContain('decision-pulse-capture');
 
-    const chip = screen.getByTestId('hud-decision-status-chip');
-    expect(chip.textContent).toMatch(/Capture available/i);
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('You can jump a stack');
+  });
+
+  it.each([
+    ['human', 'capture'],
+    ['ai', 'capture'],
+    ['ai', 'chain_capture'],
+  ] as const)('marks the jumps of a %s in the %s phase only for a person', (type, phase) => {
+    const from: Position = { x: 0, y: 0 };
+    const landing: Position = { x: 0, y: 2 };
+    const sandboxState = createSandboxGameState({ currentPhase: phase, gameStatus: 'active' });
+    sandboxState.players = sandboxState.players.map((p) =>
+      p.playerNumber === sandboxState.currentPlayer ? { ...p, type } : p
+    );
+    const move = {
+      id: 'm1',
+      type: phase === 'capture' ? 'overtaking_capture' : 'continue_capture_segment',
+      player: sandboxState.currentPlayer,
+      from,
+      captureTarget: { x: 0, y: 1 },
+      to: landing,
+      timestamp: new Date(),
+      thinkTime: 0,
+      moveNumber: 1,
+    } as Move;
+    mockSandboxValue = createMockSandboxContext({
+      isConfigured: true,
+      sandboxEngine: {
+        getGameState: jest.fn(() => sandboxState),
+        getVictoryResult: jest.fn(() => null),
+        getGameEndExplanation: jest.fn(() => null),
+        getValidMoves: jest.fn(() => [move]),
+        getChainCaptureContextForCurrentPlayer: jest.fn(() => ({ from, landings: [landing] })),
+      },
+    });
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    const marked = document.querySelectorAll('[data-decision-highlight]');
+    expect(marked).toHaveLength(type === 'human' ? 2 : 0);
+    if (type === 'ai') {
+      expect(lastBoardViewProps.validTargets).toEqual([]);
+      expect(lastBoardViewProps.selectedPosition).toBeUndefined();
+    }
   });
 
   it('applies decision-phase highlights to the sandbox BoardView when a pending choice is active', () => {
@@ -806,7 +828,7 @@ describe('SandboxGameHost - Pending Decisions', () => {
     expect(stackPulse).toBeInTheDocument();
   });
 
-  it('surfaces territory region_order chip and highlights the full region in the sandbox BoardView and touch controls', () => {
+  it('asks for the area to claim and highlights all of it on the board', () => {
     const board = createEmptySquareBoard(8);
     const regionSpaces: Position[] = [
       { x: 3, y: 3 },
@@ -862,13 +884,7 @@ describe('SandboxGameHost - Pending Decisions', () => {
       </MemoryRouter>
     );
 
-    const decisionHintText = 'Territory claimed \u2014 choose a region to claim or skip';
-
-    const hintElements = screen.getAllByText(decisionHintText);
-    expect(hintElements.length).toBeGreaterThanOrEqual(2);
-
-    const touchControls = screen.getByTestId('sandbox-touch-controls');
-    expect(touchControls).toHaveTextContent(decisionHintText);
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('Claim an area');
 
     for (const p of regionSpaces) {
       const cell = getSquareCell(p.x, p.y);

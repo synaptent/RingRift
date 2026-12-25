@@ -40,6 +40,7 @@ import {
   getWeirdStateReasonForGameResult,
   getTeachingTopicForReason,
 } from './weirdStateReasons';
+import { checkScoreThreshold } from './aggregates/VictoryAggregate';
 import type { VictoryResult as AggregateVictoryResult } from './aggregates/VictoryAggregate';
 import type { PlayerScore, VictoryState } from './orchestration/types';
 
@@ -201,15 +202,16 @@ export function hasForcedEliminationMove(state: GameState): boolean {
 /**
  * Detect if a territory victory involves mini-regions (Q23-style scenarios).
  *
- * A territory mini-region ending is detected when the winner's controlled
- * collapsed territory consists of 2+ disconnected regions, or when they
- * have collapsed multiple small (≤4 cells) isolated regions.
+ * A territory mini-region ending is detected when the winner's collapsed
+ * territory includes at least one small (≤4 cells) area cut off from the rest.
+ * Several large areas are an ordinary territory win. The board does not record
+ * how a space was won, so a collapsed 4-space line also counts as small.
  *
  * This is a UX-level detection for explanation enrichment; it does not
  * affect game rules or victory semantics.
  *
  * @param board - The final board state
- * @param winnerPlayer - Player number of the winner (may be null/undefined for draws)
+ * @param winnerPlayer - Player number of the winner (null/undefined when not known; the rules have no draws)
  * @returns Detection result with region information
  */
 export function detectTerritoryMiniRegions(
@@ -235,15 +237,11 @@ export function detectTerritoryMiniRegions(
   // Group collapsed spaces into connected regions using flood-fill
   const regions = groupIntoConnectedRegions(winnerCollapsedPositions, board);
 
-  // Mini-region detection criteria:
-  // 1. Winner has 2+ disconnected territory regions, OR
-  // 2. Winner has at least one small (≤4 cells) isolated region
   const MINI_REGION_SIZE_THRESHOLD = 4;
   const hasMiniRegion = regions.some((region) => region.length <= MINI_REGION_SIZE_THRESHOLD);
-  const isMiniRegionVictory = regions.length >= 2 || hasMiniRegion;
 
   return {
-    isMiniRegionVictory,
+    isMiniRegionVictory: hasMiniRegion,
     regionCount: regions.length,
     hasMiniRegion,
   };
@@ -253,10 +251,11 @@ export function detectTerritoryMiniRegions(
  * Parse a position key string back into a Position object.
  */
 function parsePositionKey(key: string, boardType: string): Position {
-  // Position keys are "x,y" for square boards or "x,y,z" for hexagonal
+  // Position keys are "x,y" for square boards or "x,y,z" for hex boards (hexagonal / hex8)
   const parts = key.split(',').map(Number);
-  if (boardType === 'hexagonal' && parts.length >= 3) {
-    return { x: parts[0], y: parts[1], z: parts[2] };
+  if ((boardType === 'hexagonal' || boardType === 'hex8') && parts.length >= 2) {
+    const z = parts.length >= 3 && !Number.isNaN(parts[2]) ? parts[2] : -parts[0] - parts[1];
+    return { x: parts[0], y: parts[1], z };
   }
   return { x: parts[0], y: parts[1] };
 }
@@ -332,11 +331,12 @@ function getTerritoryNeighborsForMiniRegion(pos: Position, board: BoardState): P
       { x: -1, y: 1, z: 0 },
       { x: 0, y: 1, z: -1 },
     ];
+    const baseZ = z ?? -x - y;
     for (const dir of directions) {
       neighbors.push({
         x: x + dir.x,
         y: y + dir.y,
-        z: (z ?? 0) + dir.z,
+        z: baseZ + dir.z,
       });
     }
   } else if (adjacencyType === 'von_neumann') {
@@ -360,6 +360,74 @@ function getTerritoryNeighborsForMiniRegion(pos: Position, board: BoardState): P
   }
 
   return neighbors;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Structural Stalemate Helpers
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** Weird-state, teaching and telemetry details shared by every stalemate ending. */
+function describeStalemate(hadForcedEliminationSequence: boolean): {
+  weirdStateContext: GameEndWeirdStateContext;
+  teaching: GameEndTeachingLink;
+  telemetryTags: GameEndRulesContextTag[];
+} {
+  const info = getWeirdStateReasonForType('structural-stalemate');
+  const infos = [info];
+  if (hadForcedEliminationSequence) {
+    infos.push(
+      getWeirdStateReasonForType('active-no-moves-movement'),
+      getWeirdStateReasonForType('forced-elimination')
+    );
+  }
+  const rulesContextTags = Array.from(new Set(infos.map((i) => i.rulesContext)));
+  const teachingTopicIds = Array.from(
+    new Set(infos.map((i) => getTeachingTopicForReason(i.reasonCode)))
+  );
+  return {
+    weirdStateContext: {
+      reasonCodes: infos.map((i) => i.reasonCode),
+      primaryReasonCode: info.reasonCode,
+      rulesContextTags,
+      teachingTopicIds,
+    },
+    teaching: { teachingTopics: teachingTopicIds },
+    telemetryTags: rulesContextTags,
+  };
+}
+
+/**
+ * The step that decided a stalemate still level on territory and eliminated
+ * rings (RR-CANON-R173): most markers among the tied players, or else the tied
+ * player who most recently completed a turn action.
+ */
+function lateTiebreakStep(
+  winnerPlayerId: string,
+  scores: PlayerScore[],
+  handCountsAsEliminated: boolean
+): GameEndTiebreakStep {
+  const ringScore = (s: PlayerScore) =>
+    s.eliminatedRings + (handCountsAsEliminated ? s.ringsInHand : 0);
+  const winner = scores.find((s) => toPlayerId(s.player) === winnerPlayerId);
+  const wonOnMarkers =
+    winner !== undefined &&
+    scores.every(
+      (s) =>
+        s === winner ||
+        s.territorySpaces !== winner.territorySpaces ||
+        ringScore(s) !== ringScore(winner) ||
+        s.markerCount < winner.markerCount
+    );
+  return {
+    kind: wonOnMarkers ? 'markers' : 'last_real_action',
+    winnerPlayerId,
+    valuesByPlayer: Object.fromEntries(
+      scores.map((s) => {
+        const playerId = toPlayerId(s.player);
+        return [playerId, wonOnMarkers ? s.markerCount : Number(playerId === winnerPlayerId)];
+      })
+    ),
+  };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -395,9 +463,6 @@ export function buildGameEndExplanationForVictory(
   let teaching: GameEndTeachingLink | undefined;
 
   const primaryRingWinner = players.find((p) => p.eliminatedRings >= state.victoryThreshold);
-  const primaryTerritoryWinner = players.find(
-    (p) => p.territorySpaces >= state.territoryVictoryThreshold
-  );
   const noStacksLeft = state.board.stacks.size === 0;
 
   const aggReason = aggregate.reason;
@@ -433,70 +498,41 @@ export function buildGameEndExplanationForVictory(
         },
       ];
 
-      const info = getWeirdStateReasonForType('structural-stalemate');
-      const reasonCodes: GameEndRulesWeirdStateReasonCode[] = [info.reasonCode];
-      const rulesContextTags: GameEndRulesContextTag[] = [info.rulesContext];
-      const teachingTopicIds: string[] = [getTeachingTopicForReason(info.reasonCode)];
-
-      if (hadForcedEliminationSequence) {
-        const anmInfo = getWeirdStateReasonForType('active-no-moves-movement');
-        const feInfo = getWeirdStateReasonForType('forced-elimination');
-        reasonCodes.push(anmInfo.reasonCode, feInfo.reasonCode);
-        rulesContextTags.push(anmInfo.rulesContext, feInfo.rulesContext);
-        teachingTopicIds.push(
-          getTeachingTopicForReason(anmInfo.reasonCode),
-          getTeachingTopicForReason(feInfo.reasonCode)
-        );
-      }
-
-      const dedupRulesContexts = Array.from(new Set(rulesContextTags));
-      const dedupTeaching = Array.from(new Set(teachingTopicIds));
-
-      weirdStateContext = {
-        reasonCodes,
-        primaryReasonCode: info.reasonCode,
-        rulesContextTags: dedupRulesContexts,
-        teachingTopicIds: dedupTeaching,
-      };
-      teaching = {
-        teachingTopics: dedupTeaching,
-      };
-      telemetryTags = dedupRulesContexts;
+      ({ weirdStateContext, teaching, telemetryTags } = describeStalemate(
+        hadForcedEliminationSequence
+      ));
     } else {
       // Fallback: treat as standard ring-elimination.
       outcomeType = 'ring_elimination';
       victoryReasonCode = 'victory_ring_majority';
     }
   } else if (aggReason === 'territory_control') {
-    if (primaryTerritoryWinner && !noStacksLeft) {
+    // A bare board may be a normal R171 win or the R173 tiebreak.
+    // R062 uses player count and strict dominance over all opponents.
+    if (!noStacksLeft) {
       outcomeType = 'territory_control';
       victoryReasonCode = 'victory_territory_majority';
 
       // Detect if this is a mini-region territory victory (Q23-style scenario)
       const miniRegionInfo = detectTerritoryMiniRegions(state.board, winnerNumber);
       if (miniRegionInfo.isMiniRegionVictory) {
+        // No weird-state reason code: ANM_TERRITORY_NO_ACTIONS means the player
+        // had nothing to claim, which is never how a territory win ends.
         primaryConceptId = 'territory_mini_regions';
-        weirdStateContext = {
-          reasonCodes: ['ANM_TERRITORY_NO_ACTIONS'],
-          primaryReasonCode: 'ANM_TERRITORY_NO_ACTIONS',
-          rulesContextTags: ['territory_mini_region'],
-          teachingTopicIds: ['teaching.territory'],
-        };
         telemetryTags = ['territory_mini_region'];
         teaching = {
           teachingTopics: ['teaching.territory'],
         };
       }
-    } else if (noStacksLeft && !primaryTerritoryWinner) {
+    } else if (checkScoreThreshold(state)?.reason !== 'territory_control') {
       // Bare-board structural stalemate resolved via territory tiebreak.
       outcomeType = 'structural_stalemate';
       victoryReasonCode = 'victory_structural_stalemate_tiebreak';
       primaryConceptId = 'structural_stalemate';
 
       const valuesByPlayer: Record<string, number> = {};
-      for (const p of players) {
-        const pid = toPlayerId(p.playerNumber);
-        valuesByPlayer[pid] = p.territorySpaces;
+      for (const score of scores) {
+        valuesByPlayer[toPlayerId(score.player)] = score.territorySpaces;
       }
       tiebreakSteps = [
         {
@@ -506,39 +542,34 @@ export function buildGameEndExplanationForVictory(
         },
       ];
 
-      const info = getWeirdStateReasonForType('structural-stalemate');
-      const reasonCodes: GameEndRulesWeirdStateReasonCode[] = [info.reasonCode];
-      const rulesContextTags: GameEndRulesContextTag[] = [info.rulesContext];
-      const teachingTopicIds: string[] = [getTeachingTopicForReason(info.reasonCode)];
-
-      if (hadForcedEliminationSequence) {
-        const anmInfo = getWeirdStateReasonForType('active-no-moves-movement');
-        const feInfo = getWeirdStateReasonForType('forced-elimination');
-        reasonCodes.push(anmInfo.reasonCode, feInfo.reasonCode);
-        rulesContextTags.push(anmInfo.rulesContext, feInfo.rulesContext);
-        teachingTopicIds.push(
-          getTeachingTopicForReason(anmInfo.reasonCode),
-          getTeachingTopicForReason(feInfo.reasonCode)
-        );
-      }
-
-      const dedupRulesContexts = Array.from(new Set(rulesContextTags));
-      const dedupTeaching = Array.from(new Set(teachingTopicIds));
-
-      weirdStateContext = {
-        reasonCodes,
-        primaryReasonCode: info.reasonCode,
-        rulesContextTags: dedupRulesContexts,
-        teachingTopicIds: dedupTeaching,
-      };
-      teaching = {
-        teachingTopics: dedupTeaching,
-      };
-      telemetryTags = dedupRulesContexts;
+      ({ weirdStateContext, teaching, telemetryTags } = describeStalemate(
+        hadForcedEliminationSequence
+      ));
     } else {
       outcomeType = 'territory_control';
       victoryReasonCode = 'victory_territory_majority';
     }
+  } else if (
+    aggReason === 'last_player_standing' &&
+    noStacksLeft &&
+    aggregate.handCountsAsEliminated !== undefined
+  ) {
+    // The stalemate ladder reports its last two steps (markers, then the last
+    // turn action, R173) with the reason 'last_player_standing'. They are not
+    // Last Player Standing (R172): the immediate win for the only player
+    // with rings left (explicit-v2) needs a stack on the board, and the
+    // three-round result carries no handCountsAsEliminated.
+    outcomeType = 'structural_stalemate';
+    victoryReasonCode = 'victory_structural_stalemate_tiebreak';
+    primaryConceptId = 'structural_stalemate';
+    if (winnerPlayerId !== null) {
+      tiebreakSteps = [
+        lateTiebreakStep(winnerPlayerId, scores, !!aggregate.handCountsAsEliminated),
+      ];
+    }
+    ({ weirdStateContext, teaching, telemetryTags } = describeStalemate(
+      hadForcedEliminationSequence
+    ));
   } else if (aggReason === 'last_player_standing') {
     outcomeType = 'last_player_standing';
     victoryReasonCode = 'victory_last_player_standing';
@@ -609,35 +640,9 @@ export function buildGameEndExplanationForVictory(
     victoryReasonCode = 'victory_structural_stalemate_tiebreak';
     primaryConceptId = 'structural_stalemate';
 
-    const info = getWeirdStateReasonForType('structural-stalemate');
-    const reasonCodes: GameEndRulesWeirdStateReasonCode[] = [info.reasonCode];
-    const rulesContextTags: GameEndRulesContextTag[] = [info.rulesContext];
-    const teachingTopicIds: string[] = [getTeachingTopicForReason(info.reasonCode)];
-
-    if (hadForcedEliminationSequence) {
-      const anmInfo = getWeirdStateReasonForType('active-no-moves-movement');
-      const feInfo = getWeirdStateReasonForType('forced-elimination');
-      reasonCodes.push(anmInfo.reasonCode, feInfo.reasonCode);
-      rulesContextTags.push(anmInfo.rulesContext, feInfo.rulesContext);
-      teachingTopicIds.push(
-        getTeachingTopicForReason(anmInfo.reasonCode),
-        getTeachingTopicForReason(feInfo.reasonCode)
-      );
-    }
-
-    const dedupRulesContexts = Array.from(new Set(rulesContextTags));
-    const dedupTeaching = Array.from(new Set(teachingTopicIds));
-
-    weirdStateContext = {
-      reasonCodes,
-      primaryReasonCode: info.reasonCode,
-      rulesContextTags: dedupRulesContexts,
-      teachingTopicIds: dedupTeaching,
-    };
-    teaching = {
-      teachingTopics: dedupTeaching,
-    };
-    telemetryTags = dedupRulesContexts;
+    ({ weirdStateContext, teaching, telemetryTags } = describeStalemate(
+      hadForcedEliminationSequence
+    ));
   } else {
     return undefined;
   }

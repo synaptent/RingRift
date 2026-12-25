@@ -1,4 +1,13 @@
 {
   "schema_version": 1,
-  "exceptions": []
+  "exceptions": [
+    {
+      "advisory_id": "CVE-2026-137940",
+      "package": "pillow",
+      "rationale": "No fixed Pillow release exists. ImageMath integer division or modulo by -1 on a crafted 32-bit image can crash the process. RingRift does not import Pillow; it arrives through matplotlib, tensorboard and torchvision, and none of them uses ImageMath in the installed versions.",
+      "tracking_issue": "https://github.com/synaptent/RingRift/issues/195",
+      "approved_on": "2026-12-21",
+      "expires_on": "2027-02-04"
+    }
+  ]
 }

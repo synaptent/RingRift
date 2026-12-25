@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.fixtures.module_state import preserve_modules
+
 # =============================================================================
 # Test OrchestratorConfig Dataclass
 # =============================================================================
@@ -22,7 +24,10 @@ class TestOrchestratorConfig:
 
     def test_import_does_not_emit_quality_bridge_deprecation_warning(self):
         """Unified orchestrator import should not warn about internal quality-bridge compatibility."""
-        with warnings.catch_warnings(record=True) as caught:
+        with (
+            warnings.catch_warnings(record=True) as caught,
+            preserve_modules("app.training.unified_orchestrator"),
+        ):
             warnings.simplefilter("always")
             module = importlib.import_module("app.training.unified_orchestrator")
             importlib.reload(module)

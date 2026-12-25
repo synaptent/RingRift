@@ -14,6 +14,7 @@ import winston from 'winston';
 import path from 'path';
 import { config } from '../config';
 import { redactEmail, getRequestContext } from './logger';
+import { redactInvitePath } from './redactInvite';
 
 // ============================================================================
 // Types
@@ -150,11 +151,8 @@ function extractClientInfo(
 ): Pick<AuditLogEntry, 'ip' | 'userAgent' | 'method' | 'path'> {
   if (!req) return {};
 
-  const forwardedFor = req.headers?.['x-forwarded-for'];
-  const ip =
-    (typeof forwardedFor === 'string' ? forwardedFor.split(',')[0]?.trim() : undefined) ||
-    req.ip ||
-    'unknown';
+  // req.ip already applies the trust proxy setting. The raw header can be forged.
+  const ip = req.ip || 'unknown';
 
   const userAgent = req.headers?.['user-agent'];
 
@@ -168,7 +166,8 @@ function extractClientInfo(
   }
   const pathValue = req.originalUrl || req.path;
   if (pathValue) {
-    result.path = pathValue;
+    const pathWithoutQuery = pathValue.split(/[?#]/, 1)[0] ?? '';
+    result.path = redactInvitePath(pathWithoutQuery);
   }
 
   return result;
@@ -216,11 +215,16 @@ export function audit(
   if (options.reason) entry.reason = options.reason;
   if (options.details) entry.details = options.details;
 
-  // Log at appropriate level based on result
-  if (result === 'success') {
-    auditLogger.info(entry);
-  } else {
-    auditLogger.warn(entry);
+  // Log at appropriate level based on result; audit transport failures must
+  // never break live authentication or request handling.
+  try {
+    if (result === 'success') {
+      auditLogger.info(entry);
+    } else {
+      auditLogger.warn(entry);
+    }
+  } catch {
+    // Best-effort forensic logging; do not disrupt caller control flow.
   }
 }
 

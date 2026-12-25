@@ -13,24 +13,34 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from app.core.async_context import safe_create_task
+from scripts.lib.simulator_games import (
+    SIMULATOR_ROUTE,
+    RefusedFiles,
+    SimulatorFileError,
+    refuse_simulator_file,
+)
 from scripts.p2p.db_helpers import p2p_db_connection
 
 if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger(__name__)
+
+BACKGROUND_CONVERTER_LOG = Path("/tmp/chunked_converter.log")
 
 
 # ============================================================================
@@ -45,6 +55,51 @@ def open_jsonl_file(path: Path):
     if str(path).endswith(".gz"):
         return gzip.open(path, "rt", encoding="utf-8")
     return open(path, encoding="utf-8")
+
+
+def _stage_jsonl_batch(
+    sources: list[Path], board: str, seats: int, progress: dict, stream,
+) -> tuple[int, dict]:
+    """Freeze at most ten sources and 100 matching games without consuming the tail.
+
+    Each cursor commits the exact source prefix including nonmatching rows. An
+    append is safe, but rewriting that prefix requires explicit reconciliation.
+    """
+    updates = {}
+    games = 0
+    for source in sources:
+        name = str(source)
+        cursor = progress.get(name)
+        consumed = cursor["lines"] if cursor is not None else 0
+        digest = hashlib.sha256()
+        if cursor is not None and (type(consumed) is not int or consumed < 1):
+            raise ValueError(f"Invalid JSONL cursor for {name}")
+        with source.open("rb") as records:
+            line_no = 0
+            for line_no, raw in enumerate(records, 1):
+                digest.update(raw)
+                if line_no <= consumed:
+                    if line_no == consumed and digest.hexdigest() != cursor["sha256"]:
+                        raise ValueError(f"Previously exported JSONL prefix changed in {name}")
+                    continue
+                if not raw.strip():
+                    continue
+                record = json.loads(raw)
+                if not isinstance(record, dict):
+                    raise ValueError(f"Invalid game at {name} line {line_no}")
+                if record.get("board_type", "square8") != board or record.get("num_players", 2) != seats:
+                    continue
+                stream.write(raw.rstrip(b"\r\n") + b"\n")
+                games += 1
+                updates[name] = {"lines": line_no, "sha256": digest.hexdigest(),
+                                 "games": updates.get(name, cursor or {}).get("games", 0) + 1}
+                if games == 100:
+                    return games, updates
+            if line_no < consumed:
+                raise ValueError(f"Previously exported JSONL source truncated in {name}")
+        if len(updates) == 10:
+            break
+    return games, updates
 
 
 def safe_db_connection(db_path: Path, timeout: float = 5.0):
@@ -94,6 +149,7 @@ class DataPipelineStats:
     last_conversion_time: float = 0.0
     last_consolidation_time: float = 0.0
     conversion_errors: int = 0
+    files_refused: int = 0  # GPU simulator files, which only the importer can translate
     consolidation_errors: int = 0
 
 
@@ -247,6 +303,7 @@ class DataPipelineManager:
         - Chunked reading to handle large files without memory issues
         - Limited files per cycle to avoid blocking the event loop
         - Spawns external converter for large backlogs
+        - Refuses GPU simulator files, reports each once and leaves them unmarked
 
         Returns:
             Number of games converted.
@@ -285,6 +342,9 @@ class DataPipelineManager:
         if not jsonl_files:
             return 0
 
+        refused = RefusedFiles(data_dir / ".jsonl_refused")
+        self._stats.files_refused = len(refused.paths())
+
         # Filter to unconverted files and sort by size (smallest first for quick wins)
         unconverted_files = []
         for jsonl_file in jsonl_files:
@@ -293,7 +353,7 @@ class DataPipelineManager:
                 if file_size < 100:
                     continue
                 file_key = str(jsonl_file.relative_to(data_dir))
-                if file_key not in converted_files:
+                if file_key not in converted_files and not refused.unchanged(jsonl_file):
                     unconverted_files.append((jsonl_file, file_size, file_key))
             except (AttributeError, OSError):
                 continue
@@ -317,22 +377,30 @@ class DataPipelineManager:
             )
             if converter_script.exists():
                 try:
-                    subprocess.Popen(
-                        [
-                            "python3",
-                            str(converter_script),
-                            "--input-dir",
-                            str(selfplay_dir),
-                            "--output-dir",
-                            str(games_dir),
-                            "--workers",
-                            "2",
-                            "--chunk-size",
-                            "500",
-                        ],
-                        stdout=open("/tmp/chunked_converter.log", "a"),
-                        stderr=subprocess.STDOUT,
-                        cwd=str(Path(self._get_ai_service_path())),
+                    with open(BACKGROUND_CONVERTER_LOG, "a") as log:
+                        log_start = log.tell()
+                        converter = subprocess.Popen(
+                            [
+                                "python3",
+                                str(converter_script),
+                                "--input-dir",
+                                str(selfplay_dir),
+                                "--output-dir",
+                                str(games_dir),
+                                "--workers",
+                                "2",
+                                "--chunk-size",
+                                "500",
+                                "--refused-record",
+                                str(refused.record),
+                            ],
+                            stdout=log,
+                            stderr=subprocess.STDOUT,
+                            cwd=str(Path(self._get_ai_service_path())),
+                        )
+                    safe_create_task(
+                        self._report_background_converter(converter, log_start, refused),
+                        name="jsonl-background-converter",
                     )
                 except Exception as e:  # noqa: BLE001
                     logger.error(f"Failed to spawn background converter: {e}")
@@ -379,9 +447,12 @@ class DataPipelineManager:
                 files,
                 games_dir,
                 config.chunk_size,
+                refused,
             )
             total_converted += games_added
             newly_converted.extend(converted)
+
+        self._stats.files_refused = len(refused.paths())
 
         # Update converted files marker
         if newly_converted:
@@ -401,12 +472,52 @@ class DataPipelineManager:
 
         return total_converted
 
+    async def _report_background_converter(
+        self, converter: subprocess.Popen, log_start: int, refused: RefusedFiles
+    ) -> None:
+        """Wait for the background converter, and report a failure or refused files as an error."""
+        while (code := converter.poll()) is None:
+            await asyncio.sleep(1)
+        if code == 0:
+            return
+
+        with open(BACKGROUND_CONVERTER_LOG, encoding="utf-8", errors="replace") as log:
+            log.seek(log_start)
+            refusals = [line.strip() for line in log if "REFUSED" in line]
+        self._stats.files_refused = len(refused.paths())
+        # The converter names the importer last, once every other file is done.
+        if not any(SIMULATOR_ROUTE in line for line in refusals):
+            self._stats.conversion_errors += 1
+        logger.error(
+            "\n".join(
+                [
+                    f"Background converter failed (exit code {code}), see {BACKGROUND_CONVERTER_LOG}",
+                    *refusals,
+                ]
+            )
+        )
+
+    def _can_convert(self, jsonl_file: Path, refused: RefusedFiles) -> bool:
+        """False for a GPU simulator file, which is reported the first time, or an unreadable one."""
+        try:
+            refuse_simulator_file(jsonl_file)
+            return True
+        except SimulatorFileError as e:
+            if refused.add(jsonl_file):
+                logger.error(
+                    f"REFUSED {jsonl_file}: {e}. Nothing was converted from this file. {SIMULATOR_ROUTE}"
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"converting {jsonl_file.name}: {e}")
+        return False
+
     def _convert_board_type_to_db(
         self,
         board_key: str,
         files: list[tuple[Path, str]],
         games_dir: Path,
         chunk_size: int,
+        refused: RefusedFiles,
     ) -> tuple[int, list[str]]:
         """Convert one board type's JSONL files to SQLite DB.
 
@@ -415,6 +526,10 @@ class DataPipelineManager:
         Returns:
             (games_added, newly_converted_file_keys)
         """
+        files = [entry for entry in files if self._can_convert(entry[0], refused)]
+        if not files:
+            return 0, []
+
         db_path = games_dir / f"jsonl_converted_{board_key}.db"
         games_added = 0
         converted = []
@@ -548,17 +663,17 @@ class DataPipelineManager:
 
         config = self.config
         selfplay_dir = data_dir / "selfplay"
-        canonical_dir = selfplay_dir / "canonical"
-
-        # Track converted files
-        npz_marker_file = data_dir / ".jsonl_to_npz_converted"
-        converted_files: set = set()
-        if npz_marker_file.exists():
-            with contextlib.suppress(Exception):
-                converted_files = set(npz_marker_file.read_text().strip().split("\n"))
-
+        # A legacy whole-config marker cannot tell us which games were exported.
+        # Keep these holds until the owner reconciles the existing dataset.
+        legacy = data_dir / ".jsonl_to_npz_converted"
+        holds = set(legacy.read_text().splitlines()) if legacy.exists() else set()
+        sources = sorted({p.resolve() for root in (selfplay_dir, data_dir / "games")
+                          for p in root.rglob("*.jsonl")})
+        if not sources:
+            return 0
+        training_dir.mkdir(parents=True, exist_ok=True)
+        script = Path(self._get_ai_service_path()) / "scripts" / "jsonl_to_npz.py"
         conversions_done = 0
-        newly_converted = []
 
         # Board configs to check
         board_configs = [
@@ -582,148 +697,70 @@ class DataPipelineManager:
 
             config_key = f"{board_type}_{num_players}p"
 
-            # Skip if already converted recently
-            if config_key in converted_files:
+            if config_key in holds:
+                logger.warning("Legacy JSONL marker for %s requires reconciliation", config_key)
                 continue
-
-            # Find JSONL files for this config
-            jsonl_files = []
-            search_dirs = [canonical_dir, selfplay_dir, data_dir / "games"]
-
-            for search_dir in search_dirs:
-                if not search_dir.exists():
-                    continue
-                for jsonl_file in search_dir.rglob("*.jsonl"):
-                    try:
-                        if jsonl_file.stat().st_size < 100:
-                            continue
-                        jsonl_files.append(jsonl_file)
-                    except (OSError, AttributeError):
-                        continue
-
-            if not jsonl_files:
-                continue
-
-            # Count games matching this config (quick check)
-            game_count = 0
-            valid_files = []
-            for jsonl_file in jsonl_files:
-                try:
-                    with open_jsonl_file(jsonl_file) as f:
-                        for line in f:
-                            if not line.strip():
-                                continue
-                            try:
-                                game = json.loads(line)
-                                game_board = game.get("board_type", "")
-                                game_players = game.get("num_players", 0)
-                                has_moves = "moves" in game and len(
-                                    game.get("moves", [])
-                                ) > 0
-
-                                # Check if matches config
-                                board_match = (
-                                    board_type in game_board.lower()
-                                    or game_board.lower() in board_type
-                                )
-                                if board_type == "hexagonal":
-                                    board_match = "hex" in game_board.lower()
-
-                                if (
-                                    board_match
-                                    and game_players == num_players
-                                    and has_moves
-                                ):
-                                    game_count += 1
-                                    if jsonl_file not in valid_files:
-                                        valid_files.append(jsonl_file)
-                            except json.JSONDecodeError:
-                                continue
-                except (AttributeError, OSError):
-                    continue
-
-            if game_count < config.jsonl_threshold_games:
-                continue
-
-            if not valid_files:
-                continue
-
-            # Convert to NPZ using jsonl_to_npz.py
-            output_npz = training_dir / f"jsonl_auto_{config_key}_{int(time.time())}.npz"
-            converter_script = (
-                Path(self._get_ai_service_path()) / "scripts" / "jsonl_to_npz.py"
-            )
-
-            if not converter_script.exists():
-                logger.info(f"JSONL->NPZ converter not found: {converter_script}")
-                continue
-
-            cmd = [
-                sys.executable,
-                str(converter_script),
-                "--output",
-                str(output_npz),
-                "--board-type",
-                board_type,
-                "--num-players",
-                str(num_players),
-                "--sample-every",
-                "5",
-                "--max-games",
-                "100",
-            ]
-            for vf in valid_files[:10]:  # Limit input files
-                cmd.extend(["--input", str(vf)])
-
-            env = os.environ.copy()
-            env["PYTHONPATH"] = str(Path(self._get_ai_service_path()))
-
-            def _run_conversion():
-                return subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=600,
-                    env=env,
-                    cwd=str(Path(self._get_ai_service_path())),
-                )
 
             try:
-                logger.info(
-                    f"Converting {game_count} {config_key} JSONL games to NPZ..."
+                created = await asyncio.to_thread(
+                    self._export_jsonl_batch, sources, data_dir, training_dir, script, board_type, num_players
                 )
-                result = await asyncio.to_thread(_run_conversion)
-                if result.returncode == 0 and output_npz.exists():
-                    logger.info(f"Created {output_npz.name} from JSONL")
+                if created:
                     conversions_done += 1
-                    newly_converted.append(config_key)
                     self._stats.npz_files_created += 1
-                else:
-                    logger.info(
-                        f"JSONL->NPZ conversion failed for {config_key}: "
-                        f"{result.stderr[:200] if result.stderr else 'no error'}"
-                    )
-                    self._stats.conversion_errors += 1
-            except subprocess.TimeoutExpired:
-                logger.info(f"JSONL->NPZ conversion timeout for {config_key}")
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+                logger.error("JSONL conversion failed for %s: %s", config_key, exc)
                 self._stats.conversion_errors += 1
-            except Exception as e:  # noqa: BLE001
-                logger.info(f"JSONL->NPZ conversion error for {config_key}: {e}")
-                self._stats.conversion_errors += 1
-
-        # Update marker file
-        if newly_converted:
-            try:
-                all_converted = converted_files | set(newly_converted)
-                npz_marker_file.write_text("\n".join(sorted(all_converted)))
-            except (AttributeError, OSError):
-                pass
 
         if conversions_done > 0:
             self._stats.jsonl_to_npz_conversions += conversions_done
             self._stats.last_conversion_time = time.time()
 
         return conversions_done
+
+    def _export_jsonl_batch(self, sources, data_dir, training_dir, script, board, seats) -> bool:
+        """Publish exactly the staged batch before advancing its per-file cursors."""
+        import fcntl
+
+        key = f"{board}_{seats}p"
+        marker = data_dir / f".jsonl_to_npz_{key}.json"
+        pending = marker.with_suffix(".pending")
+        with marker.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if pending.exists():
+                raise ValueError(f"Interrupted publication for {key} requires reconciliation")
+            progress = json.loads(marker.read_text()) if marker.exists() else {}
+            if not isinstance(progress, dict):
+                raise ValueError(f"Invalid JSONL export progress for {key}")
+            with tempfile.NamedTemporaryFile(dir=training_dir, suffix=".batch") as batch:
+                games, updates = _stage_jsonl_batch(sources, board, seats, progress, batch)
+                if not games or (games < self.config.jsonl_threshold_games and games < 100 and len(updates) < 10):
+                    return False
+                batch.flush()
+                # An interrupted marker write must not trigger a second publication.
+                batch_id = hashlib.sha256(json.dumps(updates, sort_keys=True).encode()).hexdigest()
+                output = training_dir / f"jsonl_auto_{key}_{batch_id}.npz"
+                if os.path.lexists(output):
+                    raise ValueError(f"Unreconciled JSONL batch {output.name}")
+                cmd = [sys.executable, str(script), "--input", batch.name, "--output", str(output),
+                       "--board-type", board, "--num-players", str(seats), "--sample-every", "5"]
+                # A crash after the child publishes, even followed by more input,
+                # must leave a recoverable hold rather than replay the same rows.
+                with pending.open("x") as staged:
+                    json.dump({**progress, **updates}, staged, sort_keys=True)
+                try:
+                    result = subprocess.run(
+                        cmd, capture_output=True, text=True, timeout=600,
+                        env={**os.environ, "PYTHONPATH": str(script.parent.parent)}, cwd=str(script.parent.parent),
+                    )
+                    if result.returncode or not output.is_file() or not output.stat().st_size:
+                        raise ValueError(f"Converter rejected {games} games: {result.stderr[-300:]}")
+                    os.replace(pending, marker)
+                finally:
+                    if not os.path.lexists(output):
+                        pending.unlink(missing_ok=True)
+            logger.info("Exported %d games from %d files to %s", games, len(updates), output.name)
+            return True
 
     # ========================================================================
     # Data consolidation
@@ -1038,6 +1075,7 @@ class DataPipelineManager:
                 "db_consolidations": self._stats.db_consolidations,
                 "games_consolidated": self._stats.games_consolidated,
                 "conversion_errors": self._stats.conversion_errors,
+                "files_refused": self._stats.files_refused,
                 "consolidation_errors": self._stats.consolidation_errors,
             },
             "last_conversion_time": self._stats.last_conversion_time,

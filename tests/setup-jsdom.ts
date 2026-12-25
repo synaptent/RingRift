@@ -60,6 +60,7 @@ if (typeof (globalThis as any).MessageChannel === 'undefined') {
 // bundle, Vite substitutes an explicit allowlist of browser settings.
 // Here we provide a minimal test-friendly subset and also expose it via a
 // synthetic global.importMeta for any code that still references import.meta.
+const clientGlobals = globalThis as typeof globalThis & { __VITE_ENV__?: Record<string, unknown> };
 const viteEnv = {
   MODE: 'test',
   DEV: false,
@@ -67,6 +68,8 @@ const viteEnv = {
   SSR: false,
   // No API override by default. Split-address builds are tested separately.
   VITE_WS_URL: 'http://localhost:3000',
+  // Preserve overrides from Jest --globals without modifying the caller's object.
+  ...clientGlobals.__VITE_ENV__,
 };
 
 Object.defineProperty(global, 'importMeta', {
@@ -77,8 +80,7 @@ Object.defineProperty(global, 'importMeta', {
   configurable: true,
 });
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-(globalThis as any).__VITE_ENV__ = viteEnv;
+clientGlobals.__VITE_ENV__ = viteEnv;
 
 // ═══════════════════════════════════════════════════════════════════════════
 // WebSocket Mock for Client-Side Tests

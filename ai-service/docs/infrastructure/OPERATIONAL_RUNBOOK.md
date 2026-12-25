@@ -63,7 +63,7 @@ python scripts/vast_keepalive.py --keepalive
 | ---------------- | -------------- | ---- | ------------------ |
 | P2P Orchestrator | All nodes      | 8770 | Job coordination   |
 | Model Server     | Training nodes | 8766 | Model distribution |
-| aria2 RPC        | Vast nodes     | 6800 | Parallel downloads |
+| Data Server      | Vast nodes     | 8766 | Parallel downloads |
 | Tailscale SOCKS  | Vast nodes     | 1055 | Mesh connectivity  |
 
 ---
@@ -200,12 +200,15 @@ python scripts/vast_p2p_sync.py --sync
 # 1. Check disk usage remotely
 ssh ubuntu@NODE_IP "df -h"
 
-# 2. Clean up old data
-ssh ubuntu@NODE_IP "cd ~/ringrift/ai-service && find data/games -name '*.db' -mtime +7 -delete"
+# 2. List old game databases. Don't delete them: they may be the only copy
+ssh ubuntu@NODE_IP "cd ~/ringrift/ai-service && find data/games -name '*.db' -mtime +7 -exec ls -lh {} +"
 
 # 3. Clean old models
 ssh ubuntu@NODE_IP "cd ~/ringrift/ai-service && ls -t data/models/*.pth | tail -n +10 | xargs rm -f"
 ```
+
+An older version of this page deleted the databases in step 2. To free space without losing games, follow
+[Disk Space Management](../runbooks/DISK_SPACE_MANAGEMENT.md#emergency-cleanup).
 
 ---
 

@@ -14,6 +14,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { toast } from 'react-hot-toast';
 import type { GameState } from '../../src/shared/types/game';
+import type { SerializedGameState } from '../../src/shared/engine/contracts/serialization';
 import defaultExport, { useSandboxDiagnostics } from '../../src/client/hooks/useSandboxDiagnostics';
 import {
   buildTestFixtureFromGameState,
@@ -239,6 +240,13 @@ const copyCases: CopyCase[] = [
 describe.each(copyCases)('$name', (c) => {
   const render = () => renderHook(() => useSandboxDiagnostics(makeState(0)));
 
+  function expectStructuredExport() {
+    const logged = consoleLogArgs[0][1];
+    expect(logged).toStrictEqual(c.value);
+    if (c.name === 'copyTestFixture') expect(logged).toBe(c.value);
+    else expect(logged).not.toBe(c.value);
+  }
+
   it('writes the two-space JSON to the clipboard then toasts success, in that order', async () => {
     c.arrange(c.value);
     const { result } = render();
@@ -248,7 +256,7 @@ describe.each(copyCases)('$name', (c) => {
     expect(log).toEqual([`write:${c.payload}`, `toast.success:${c.okMessage}`]);
   });
 
-  it('logs the value itself and toasts "logged to console" when navigator.clipboard is undefined', async () => {
+  it('logs structured data and toasts "logged to console" when navigator.clipboard is undefined', async () => {
     c.arrange(c.value);
     setClipboard(undefined);
     const { result } = render();
@@ -259,10 +267,10 @@ describe.each(copyCases)('$name', (c) => {
     expect(consoleLogArgs).toHaveLength(1);
     expect(consoleLogArgs[0]).toHaveLength(2);
     expect(consoleLogArgs[0][0]).toBe(c.label);
-    expect(consoleLogArgs[0][1]).toBe(c.value); // identity, not the serialised string
+    expectStructuredExport();
   });
 
-  it('logs the value itself when navigator.clipboard has no writeText', async () => {
+  it('logs structured data when navigator.clipboard has no writeText', async () => {
     c.arrange(c.value);
     setClipboard({});
     const { result } = render();
@@ -271,10 +279,10 @@ describe.each(copyCases)('$name', (c) => {
     });
     expect(log).toEqual([`console.log:${c.label}`, `toast.success:${c.loggedMessage}`]);
     expect(consoleLogArgs[0]).toHaveLength(2);
-    expect(consoleLogArgs[0][1]).toBe(c.value);
+    expectStructuredExport();
   });
 
-  it('logs the value itself when navigator is undefined', async () => {
+  it('logs structured data when navigator is undefined', async () => {
     c.arrange(c.value);
     const { result } = render();
     // `navigator` resolves through window in jest-environment-jsdom; hide it only for the call.
@@ -294,7 +302,7 @@ describe.each(copyCases)('$name', (c) => {
     }
     expect(log).toEqual([`console.log:${c.label}`, `toast.success:${c.loggedMessage}`]);
     expect(consoleLogArgs[0]).toHaveLength(2);
-    expect(consoleLogArgs[0][1]).toBe(c.value);
+    expectStructuredExport();
   });
 
   it('logs the error and toasts failure, without a success toast, when writeText rejects', async () => {
@@ -341,6 +349,44 @@ describe.each(copyCases)('$name', (c) => {
 // guards itself at sandboxAiDiagnostics.ts:73). Beyond labels and sources, the three copy
 // actions differ only in that guard and in copyTestFixture's null-state check (line 155).
 // The early return is not tested: jsdom always defines window, and no test here removes it.
+describe('AI console snapshots without a clipboard', () => {
+  it('preserves the trace across later turns and buffer trimming', async () => {
+    const trace = [
+      { turn: 1, stats: { visits: 20 } },
+      { turn: 2, stats: { visits: 50 } },
+    ];
+    traceWindow.__RINGRIFT_SANDBOX_TRACE__ = trace;
+    setClipboard(undefined);
+    const { result } = renderHook(() => useSandboxDiagnostics(null));
+    await act(async () => {
+      await result.current.actions.copyAiTrace();
+    });
+    trace.push({ turn: 3, stats: { visits: 100 } });
+    trace.splice(0, 1);
+    trace[0].stats.visits = 60;
+    expect(consoleLogArgs[0][1]).toStrictEqual([
+      { turn: 1, stats: { visits: 20 } },
+      { turn: 2, stats: { visits: 50 } },
+    ]);
+  });
+
+  it('keeps the seat metadata when a later move updates the same store', async () => {
+    const store = { 1: { modelId: 'first' }, 2: { searchStatsSummary: { depth: 4 } } };
+    getDiagnostics.mockReturnValue(store);
+    setClipboard({});
+    const { result } = renderHook(() => useSandboxDiagnostics(null));
+    await act(async () => {
+      await result.current.actions.copyAiMeta();
+    });
+    store[1] = { modelId: 'next' };
+    store[2].searchStatsSummary.depth = 7;
+    expect(consoleLogArgs[0][1]).toStrictEqual({
+      1: { modelId: 'first' },
+      2: { searchStatsSummary: { depth: 4 } },
+    });
+  });
+});
+
 describe('copyAiTrace specifics', () => {
   it('copies the literal [] when the trace global is undefined', async () => {
     const { result } = renderHook(() => useSandboxDiagnostics(null));
@@ -458,6 +504,14 @@ describe('exportScenarioJson', () => {
     expect(exportToFile.mock.calls[0]).toHaveLength(2);
     expect(exportToFile.mock.calls[0][0]).toBe(state);
     expect(exportToFile.mock.calls[0][1]).toBe('Sandbox Scenario - Turn 4');
+  });
+
+  it('exports the opening position too when it is known', () => {
+    const state = makeState(3);
+    const opening = { gameId: 'opening' } as SerializedGameState; // only passed on
+    const { result } = renderHook(() => useSandboxDiagnostics(state, () => opening));
+    act(() => result.current.actions.exportScenarioJson());
+    expect(exportToFile).toHaveBeenCalledWith(state, 'Sandbox Scenario - Turn 4', opening);
   });
 
   it('logs the error and toasts failure, without success, when the export throws', () => {

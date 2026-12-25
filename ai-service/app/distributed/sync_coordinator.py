@@ -48,7 +48,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import socket
+import sys
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -68,6 +70,7 @@ from .unified_manifest import (
 )
 
 # December 2025: Centralized port constants
+from app.config.cluster_auth import AUTH_TOKEN_ENV, load_cluster_auth_token
 from app.config.ports import P2P_DEFAULT_PORT
 
 logger = logging.getLogger(__name__)
@@ -93,7 +96,7 @@ except ImportError:
     HAS_P2P = False
 
 try:
-    from .gossip_sync import GossipPeer, GossipSyncDaemon
+    from .gossip_sync import GossipSyncDaemon, load_peer_config
     HAS_GOSSIP = True
 except ImportError:
     HAS_GOSSIP = False
@@ -376,7 +379,7 @@ class SyncCoordinator:
             logger.debug("P2P transport initialized")
         return self._p2p
 
-    async def _init_gossip(self, peers: list[dict[str, Any]] | None = None) -> GossipSyncDaemon | None:
+    async def _init_gossip(self) -> GossipSyncDaemon | None:
         """Initialize gossip sync daemon if available."""
         if not HAS_GOSSIP or not self._config.enable_gossip:
             return None
@@ -384,17 +387,14 @@ class SyncCoordinator:
             logger.debug("Gossip sync disabled for shared storage provider")
             return None
         if self._gossip is None:
-            gossip_peers = []
-            if peers:
-                for p in peers:
-                    gossip_peers.append(GossipPeer(
-                        host=p.get("host", ""),
-                        port=p.get("port", self._config.gossip_port),
-                    ))
+            from app.coordination.sync_strategies import AutoSyncConfig
+
             self._gossip = GossipSyncDaemon(
-                port=self._config.gossip_port,
-                peers=gossip_peers,
-                data_dir=self._provider.selfplay_dir,
+                node_id=socket.gethostname(),
+                data_dir=self._resolve_games_dir(),
+                peers_config=load_peer_config(),
+                listen_port=self._config.gossip_port,
+                exclude_hosts=AutoSyncConfig.from_config_file().exclude_hosts,
             )
             logger.debug("Gossip sync daemon initialized")
         return self._gossip
@@ -784,8 +784,12 @@ class SyncCoordinator:
                 update_data_server_status(port, False)
                 return False
 
+            # The server refuses everything without the token, which this process
+            # may have been given on its command line only.
+            token = load_cluster_auth_token()
             self._data_server_process = await asyncio.create_subprocess_exec(
-                "python", str(script_path), "serve", "--port", str(port),
+                sys.executable, str(script_path), "serve", "--port", str(port),
+                env={**os.environ, **({AUTH_TOKEN_ENV: token} if token else {})},
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -1674,7 +1678,11 @@ class SyncCoordinator:
         if self._config.enable_gossip and not self._provider.has_shared_storage:
             gossip = await self._init_gossip()
             if gossip:
-                await gossip.start()
+                try:
+                    await gossip.start()
+                except (RuntimeError, OSError) as e:
+                    # No cluster token, or the port is taken. The other transports still work.
+                    logger.error(f"Gossip sync not started: {e}")
 
         # Run sync loop with watchdog
         while self._running:

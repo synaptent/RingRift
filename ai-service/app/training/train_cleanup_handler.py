@@ -38,16 +38,30 @@ Usage:
 
 from __future__ import annotations
 
-import asyncio
 import logging
+import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from app.training.train_context import TrainContext
 
 logger = logging.getLogger(__name__)
+
+
+def _is_finite_number(value: Any) -> bool:
+    """Return True if value is a finite real number (excluding bool)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _finite_or_none(value: Any) -> float | None:
+    """Return float(value) when finite, else None for JSON-safe payloads."""
+    return float(value) if _is_finite_number(value) else None
 
 # Feature flags for optional event emission
 try:
@@ -130,7 +144,7 @@ class TrainingResult:
             "final_train_loss": float(self.final_train_loss),
             "final_val_loss": float(self.final_val_loss),
             "epochs_completed": self.epochs_completed,
-            "epoch_losses": self.epoch_losses,
+            "epoch_losses": [dict(entry) for entry in self.epoch_losses],
             "completed_normally": self.completed_normally,
             "early_stopped": self.early_stopped,
             "duration_seconds": self.duration_seconds,
@@ -195,7 +209,7 @@ class TrainCleanupHandler:
 
     def cleanup(
         self,
-        context: "TrainContext",
+        context: TrainContext,
         completed_normally: bool = False,
         exception: Exception | None = None,
         result: TrainingResult | None = None,
@@ -222,16 +236,20 @@ class TrainCleanupHandler:
         result.completed_normally = completed_normally
         result.exception = exception
 
-        # Calculate duration
-        if start_time is not None:
-            result.duration_seconds = time.time() - start_time
+        # Calculate duration (clamped >= 0.0 against clock skew)
+        if _is_finite_number(start_time) and float(start_time) > 0.0:
+            result.duration_seconds = max(0.0, time.time() - float(start_time))
 
         # Log enhancement summaries
         if context.is_main_process:
             self._log_enhancement_summaries(context)
 
-        # Emit hardened events
-        if self.config.emit_hardened_events and context.is_main_process:
+        # Emit hardened events (only when both emit_events and emit_hardened_events are enabled)
+        if (
+            self.config.emit_events
+            and self.config.emit_hardened_events
+            and context.is_main_process
+        ):
             self._emit_hardened_events(context, result)
 
         # Shutdown async checkpointer
@@ -258,7 +276,7 @@ class TrainCleanupHandler:
 
     def build_result(
         self,
-        context: "TrainContext",
+        context: TrainContext,
         completed_normally: bool = True,
         early_stopped: bool = False,
     ) -> TrainingResult:
@@ -273,16 +291,22 @@ class TrainCleanupHandler:
             TrainingResult with current state
         """
         progress = context.progress
+        start_time = getattr(progress, "start_time", 0.0)
+        duration = (
+            max(0.0, time.time() - float(start_time))
+            if _is_finite_number(start_time) and float(start_time) > 0.0
+            else 0.0
+        )
 
         return TrainingResult(
             best_val_loss=progress.best_val_loss,
             final_train_loss=progress.current_train_loss,
             final_val_loss=progress.current_val_loss,
             epochs_completed=progress.epochs_completed,
-            epoch_losses=progress.epoch_losses,
+            epoch_losses=[dict(entry) for entry in progress.epoch_losses],
             completed_normally=completed_normally,
             early_stopped=early_stopped,
-            duration_seconds=time.time() - progress.start_time,
+            duration_seconds=duration,
             final_checkpoint_path=progress.last_good_checkpoint_path or "",
             best_model_path=context.save_path,
         )
@@ -291,7 +315,7 @@ class TrainCleanupHandler:
     # Private Methods
     # =========================================================================
 
-    def _log_enhancement_summaries(self, context: "TrainContext") -> None:
+    def _log_enhancement_summaries(self, context: TrainContext) -> None:
         """Log enhancement statistics summaries.
 
         Args:
@@ -300,38 +324,53 @@ class TrainCleanupHandler:
         if context.enhancements_manager is None:
             return
 
+        # Reanalysis stats (isolated from distillation stats)
         try:
-            # Reanalysis stats
             reanalysis_stats = context.enhancements_manager.get_reanalysis_stats()
             if (
-                reanalysis_stats.get("enabled")
+                isinstance(reanalysis_stats, dict)
+                and reanalysis_stats.get("enabled")
                 and reanalysis_stats.get("positions_reanalyzed", 0) > 0
             ):
+                blend_ratio = reanalysis_stats.get("blend_ratio")
+                blend_str = (
+                    f"{float(blend_ratio):.2f}"
+                    if _is_finite_number(blend_ratio)
+                    else str(blend_ratio)
+                )
                 logger.info(
                     f"[Reanalysis Summary] "
-                    f"Positions: {reanalysis_stats['positions_reanalyzed']}, "
-                    f"Games: {reanalysis_stats['games_reanalyzed']}, "
-                    f"Blend ratio: {reanalysis_stats['blend_ratio']:.2f}"
+                    f"Positions: {reanalysis_stats.get('positions_reanalyzed', 0)}, "
+                    f"Games: {reanalysis_stats.get('games_reanalyzed', 0)}, "
+                    f"Blend ratio: {blend_str}"
                 )
+        except (AttributeError, TypeError, KeyError, ValueError, RuntimeError, OSError) as e:
+            logger.debug(f"Failed to get reanalysis stats: {e}")
 
-            # Distillation stats
+        # Distillation stats (isolated from reanalysis stats)
+        try:
             distillation_stats = context.enhancements_manager.get_distillation_stats()
             if (
-                distillation_stats.get("enabled")
+                isinstance(distillation_stats, dict)
+                and distillation_stats.get("enabled")
                 and distillation_stats.get("last_distillation_epoch", 0) > 0
             ):
+                temp = distillation_stats.get("temperature")
+                temp_str = (
+                    f"{float(temp):.1f}" if _is_finite_number(temp) else str(temp)
+                )
                 logger.info(
                     f"[Distillation Summary] "
-                    f"Last epoch: {distillation_stats['last_distillation_epoch']}, "
-                    f"Teachers: {distillation_stats['available_teachers']}, "
-                    f"Temperature: {distillation_stats['temperature']:.1f}"
+                    f"Last epoch: {distillation_stats.get('last_distillation_epoch', 0)}, "
+                    f"Teachers: {distillation_stats.get('available_teachers', 0)}, "
+                    f"Temperature: {temp_str}"
                 )
-        except (AttributeError, TypeError, KeyError) as e:
-            logger.debug(f"Failed to get enhancement stats: {e}")
+        except (AttributeError, TypeError, KeyError, ValueError, RuntimeError, OSError) as e:
+            logger.debug(f"Failed to get distillation stats: {e}")
 
     def _emit_hardened_events(
         self,
-        context: "TrainContext",
+        context: TrainContext,
         result: TrainingResult,
     ) -> None:
         """Emit hardened training completion/failure events.
@@ -347,24 +386,30 @@ class TrainCleanupHandler:
             return
 
         try:
-            config_key = f"{context.config.board_type.value}_{context.resolved.num_players}p"
+            board_type_raw = context.config.board_type
+            board_type_str = getattr(board_type_raw, "value", str(board_type_raw))
+            config_key = f"{board_type_str}_{context.resolved.num_players}p"
             router = get_router()
 
             if result.completed_normally:
                 # Training succeeded
-                payload = {
+                payload: dict[str, Any] = {
                     "epochs_completed": result.epochs_completed,
-                    "best_val_loss": float(result.best_val_loss),
-                    "final_train_loss": float(result.final_train_loss),
-                    "final_val_loss": float(result.final_val_loss),
+                    "best_val_loss": _finite_or_none(result.best_val_loss),
+                    "final_train_loss": _finite_or_none(result.final_train_loss),
+                    "final_val_loss": _finite_or_none(result.final_val_loss),
                     "config": config_key,
-                    "board_type": context.config.board_type.value,
+                    "board_type": board_type_str,
                     "num_players": context.resolved.num_players,
-                    "duration_seconds": result.duration_seconds,
+                    "duration_seconds": (
+                        float(result.duration_seconds)
+                        if _is_finite_number(result.duration_seconds)
+                        else 0.0
+                    ),
                     "hardened_emit": True,  # Flag indicating finally block origin
                     "trigger_evaluation": True,
                     "model_path": context.save_path,
-                    "policy_accuracy": result.final_policy_accuracy,
+                    "policy_accuracy": _finite_or_none(result.final_policy_accuracy) or 0.0,
                 }
 
                 if result.final_checkpoint_path:
@@ -392,12 +437,12 @@ class TrainCleanupHandler:
                         "config": config_key,
                         "error": error_msg,
                         "epochs_completed": result.epochs_completed,
-                        "duration_seconds": result.duration_seconds,
-                        "best_val_loss": (
-                            float(result.best_val_loss)
-                            if result.best_val_loss != float("inf")
-                            else None
+                        "duration_seconds": (
+                            float(result.duration_seconds)
+                            if _is_finite_number(result.duration_seconds)
+                            else 0.0
                         ),
+                        "best_val_loss": _finite_or_none(result.best_val_loss),
                     },
                     source="train_cleanup",
                 ))
@@ -405,12 +450,22 @@ class TrainCleanupHandler:
                     f"[train] Hardened TRAINING_FAILED emitted for {config_key}: {error_msg}"
                 )
 
-        except (RuntimeError, ConnectionError, TimeoutError, AttributeError, NameError) as e:
+        except (
+            RuntimeError,
+            ConnectionError,
+            TimeoutError,
+            AttributeError,
+            NameError,
+            ValueError,
+            TypeError,
+            OSError,
+            KeyError,
+        ) as e:
             logger.debug(f"Failed to emit hardened training event: {e}")
 
     def _add_enhancement_stats_to_payload(
         self,
-        context: "TrainContext",
+        context: TrainContext,
         payload: dict[str, Any],
     ) -> None:
         """Add enhancement statistics to event payload.
@@ -424,18 +479,21 @@ class TrainCleanupHandler:
 
         try:
             reanalysis_stats = context.enhancements_manager.get_reanalysis_stats()
-            if reanalysis_stats.get("enabled"):
+            if isinstance(reanalysis_stats, dict) and reanalysis_stats.get("enabled"):
                 payload["reanalysis"] = reanalysis_stats
+        except (AttributeError, TypeError, ValueError, RuntimeError, OSError) as e:
+            logger.debug(f"Failed to get reanalysis stats for payload: {e}")
 
+        try:
             distillation_stats = context.enhancements_manager.get_distillation_stats()
-            if distillation_stats.get("enabled"):
+            if isinstance(distillation_stats, dict) and distillation_stats.get("enabled"):
                 payload["distillation"] = distillation_stats
-        except (AttributeError, TypeError) as e:
-            logger.debug(f"Failed to get enhancement stats for payload: {e}")
+        except (AttributeError, TypeError, ValueError, RuntimeError, OSError) as e:
+            logger.debug(f"Failed to get distillation stats for payload: {e}")
 
     def _emit_curriculum_update(
         self,
-        context: "TrainContext",
+        context: TrainContext,
         result: TrainingResult,
         config_key: str,
     ) -> None:
@@ -450,12 +508,18 @@ class TrainCleanupHandler:
             from app.coordination.event_emission_helpers import safe_emit_event
 
             policy_accuracy_threshold = 0.75
+            policy_acc = result.final_policy_accuracy
 
-            if result.final_policy_accuracy < policy_accuracy_threshold:
+            if (
+                not _is_finite_number(policy_acc)
+                or float(policy_acc) < policy_accuracy_threshold
+                or float(policy_acc) > 1.0
+            ):
                 return
 
+            acc_val = float(policy_acc)
             # Increase curriculum weight for well-performing configs
-            new_weight = 1.0 + (result.final_policy_accuracy - 0.5) * 0.5
+            new_weight = 1.0 + (acc_val - 0.5) * 0.5
 
             safe_emit_event(
                 "CURRICULUM_UPDATED",
@@ -463,16 +527,25 @@ class TrainCleanupHandler:
                     "config_key": config_key,
                     "new_weight": new_weight,
                     "trigger": "training_complete",
-                    "policy_accuracy": result.final_policy_accuracy,
-                    "value_loss": result.final_val_loss,
+                    "policy_accuracy": acc_val,
+                    "value_loss": _finite_or_none(result.final_val_loss),
                 },
-                log_after=f"Triggered reweight for {config_key}: policy_acc={result.final_policy_accuracy:.1%} → weight={new_weight:.3f}",
+                log_after=f"Triggered reweight for {config_key}: policy_acc={acc_val:.1%} → weight={new_weight:.3f}",
                 context="curriculum",
             )
-        except ImportError:
-            pass
+        except (
+            ImportError,
+            RuntimeError,
+            ConnectionError,
+            TimeoutError,
+            AttributeError,
+            ValueError,
+            TypeError,
+            OSError,
+        ) as e:
+            logger.debug(f"Failed to emit curriculum update: {e}")
 
-    def _shutdown_async_checkpointer(self, context: "TrainContext") -> None:
+    def _shutdown_async_checkpointer(self, context: TrainContext) -> None:
         """Shutdown async checkpointer and wait for pending saves.
 
         Args:
@@ -484,10 +557,10 @@ class TrainCleanupHandler:
         try:
             context.async_checkpointer.shutdown()
             logger.info("Async checkpointer shutdown complete")
-        except (RuntimeError, OSError) as e:
+        except (RuntimeError, OSError, TimeoutError, AttributeError, ValueError, TypeError) as e:
             logger.warning(f"Async checkpointer shutdown error: {e}")
 
-    def _stop_heartbeat(self, context: "TrainContext") -> None:
+    def _stop_heartbeat(self, context: TrainContext) -> None:
         """Stop heartbeat monitor.
 
         Args:
@@ -499,10 +572,10 @@ class TrainCleanupHandler:
         try:
             context.heartbeat_monitor.stop()
             logger.info("Heartbeat monitor stopped")
-        except (RuntimeError, AttributeError) as e:
+        except (RuntimeError, OSError, TimeoutError, AttributeError, ValueError, TypeError) as e:
             logger.debug(f"Heartbeat stop error: {e}")
 
-    def _teardown_shutdown_handler(self, context: "TrainContext") -> None:
+    def _teardown_shutdown_handler(self, context: TrainContext) -> None:
         """Teardown graceful shutdown handler.
 
         Args:
@@ -514,10 +587,10 @@ class TrainCleanupHandler:
         try:
             context.shutdown_handler.teardown()
             logger.debug("Graceful shutdown handler teardown complete")
-        except (RuntimeError, AttributeError) as e:
+        except (RuntimeError, OSError, TimeoutError, AttributeError, ValueError, TypeError) as e:
             logger.debug(f"Shutdown handler teardown error: {e}")
 
-    def _stop_enhancements(self, context: "TrainContext") -> None:
+    def _stop_enhancements(self, context: TrainContext) -> None:
         """Stop integrated enhancements background services.
 
         Args:
@@ -529,10 +602,10 @@ class TrainCleanupHandler:
         try:
             context.enhancements_manager.stop_background_services()
             logger.info("Integrated enhancements background services stopped")
-        except (RuntimeError, AttributeError) as e:
+        except (RuntimeError, OSError, TimeoutError, AttributeError, ValueError, TypeError) as e:
             logger.debug(f"Enhancements stop error: {e}")
 
-    def _cleanup_distributed(self, context: "TrainContext") -> None:
+    def _cleanup_distributed(self, context: TrainContext) -> None:
         """Clean up distributed process group.
 
         Args:
@@ -542,12 +615,12 @@ class TrainCleanupHandler:
             return
 
         try:
-            from app.training.distributed_utils import cleanup_distributed
+            from app.training.distributed import cleanup_distributed
             cleanup_distributed()
             logger.info("Distributed process group cleaned up")
         except ImportError:
             pass
-        except (RuntimeError, AttributeError) as e:
+        except (RuntimeError, OSError, TimeoutError, AttributeError, ValueError, TypeError) as e:
             logger.debug(f"Distributed cleanup error: {e}")
 
 
@@ -571,10 +644,14 @@ def create_cleanup_handler(
     Returns:
         Configured TrainCleanupHandler instance
     """
+    valid_extra_fields = {f.name for f in fields(CleanupConfig)} - {
+        "emit_events",
+        "emit_hardened_events",
+    }
     config = CleanupConfig(
         emit_events=emit_events,
         emit_hardened_events=emit_hardened_events,
-        **{k: v for k, v in kwargs.items() if hasattr(CleanupConfig, k)},
+        **{k: v for k, v in kwargs.items() if k in valid_extra_fields},
     )
     return TrainCleanupHandler(config)
 
@@ -607,9 +684,10 @@ def build_training_result(
         final_train_loss=final_train_loss,
         final_val_loss=final_val_loss,
         epochs_completed=epochs_completed,
-        epoch_losses=epoch_losses or [],
+        epoch_losses=[dict(entry) for entry in epoch_losses] if epoch_losses else [],
         completed_normally=kwargs.get("completed_normally", True),
         early_stopped=kwargs.get("early_stopped", False),
+        exception=kwargs.get("exception"),
         duration_seconds=kwargs.get("duration_seconds", 0.0),
         final_checkpoint_path=kwargs.get("final_checkpoint_path", ""),
         best_model_path=kwargs.get("best_model_path", ""),

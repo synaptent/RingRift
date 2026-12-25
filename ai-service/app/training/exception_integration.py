@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from contextlib import contextmanager
 from typing import Any, TypeVar
 
 from app.core.error_handler import (
@@ -189,7 +190,8 @@ class TrainingRetryPolicies:
         """
         return retry(
             **cls.CHECKPOINT_SAVE.to_retry_kwargs(),
-            exceptions=exceptions,
+            jitter=cls.CHECKPOINT_SAVE.strategy == RetryStrategy.EXPONENTIAL_JITTER,
+            exceptions=tuple(exceptions),
         )
 
     @classmethod
@@ -200,7 +202,8 @@ class TrainingRetryPolicies:
         """Get checkpoint load retry decorator."""
         return retry(
             **cls.CHECKPOINT_LOAD.to_retry_kwargs(),
-            exceptions=exceptions,
+            jitter=cls.CHECKPOINT_LOAD.strategy == RetryStrategy.EXPONENTIAL_JITTER,
+            exceptions=tuple(exceptions),
         )
 
     @classmethod
@@ -211,7 +214,8 @@ class TrainingRetryPolicies:
         """Get data load retry decorator."""
         return retry(
             **cls.DATA_LOAD.to_retry_kwargs(),
-            exceptions=exceptions,
+            jitter=cls.DATA_LOAD.strategy == RetryStrategy.EXPONENTIAL_JITTER,
+            exceptions=tuple(exceptions),
         )
 
     @classmethod
@@ -222,7 +226,8 @@ class TrainingRetryPolicies:
         """Get evaluation retry decorator."""
         return retry(
             **cls.EVALUATION.to_retry_kwargs(),
-            exceptions=exceptions,
+            jitter=cls.EVALUATION.strategy == RetryStrategy.EXPONENTIAL_JITTER,
+            exceptions=tuple(exceptions),
         )
 
     @classmethod
@@ -233,7 +238,8 @@ class TrainingRetryPolicies:
         """Get selfplay retry decorator."""
         return retry(
             **cls.SELFPLAY.to_retry_kwargs(),
-            exceptions=exceptions,
+            jitter=cls.SELFPLAY.strategy == RetryStrategy.EXPONENTIAL_JITTER,
+            exceptions=tuple(exceptions),
         )
 
     @classmethod
@@ -244,7 +250,8 @@ class TrainingRetryPolicies:
         """Get training step retry decorator."""
         return retry(
             **cls.TRAINING_STEP.to_retry_kwargs(),
-            exceptions=exceptions,
+            jitter=cls.TRAINING_STEP.strategy == RetryStrategy.EXPONENTIAL_JITTER,
+            exceptions=tuple(exceptions),
         )
 
 
@@ -327,6 +334,19 @@ def retry_training_step(func: F) -> F:
 # Safe Execution Wrappers
 # =============================================================================
 
+def _callable_name(func: Callable[..., Any]) -> str:
+    """Return a display name for any callable (including partials and instances)."""
+    name = getattr(func, "__name__", None)
+    if isinstance(name, str) and name:
+        return name
+    inner = getattr(func, "func", None)
+    if inner is not None:
+        inner_name = getattr(inner, "__name__", None)
+        if isinstance(inner_name, str) and inner_name:
+            return inner_name
+    return type(func).__name__
+
+
 def safe_training_step(
     func: Callable[..., Any],
     *args,
@@ -336,7 +356,8 @@ def safe_training_step(
 ) -> Any:
     """Execute a training step safely.
 
-    Catches CUDA errors and other training exceptions.
+    Catches CUDA errors and other non-fatal training exceptions.
+    FatalError is always reraised.
 
     Args:
         func: Training step function
@@ -350,11 +371,14 @@ def safe_training_step(
     """
     try:
         return func(*args, **kwargs)
+    except FatalError:
+        raise
     except RuntimeError as e:
+        func_name = _callable_name(func)
         # Check for CUDA OOM
         if "out of memory" in str(e).lower():
             if log_errors:
-                logger.warning(f"CUDA OOM in {func.__name__}: {e}")
+                logger.warning(f"CUDA OOM in {func_name}: {e}")
             # Try to free memory
             try:
                 import torch
@@ -362,11 +386,11 @@ def safe_training_step(
             except (ImportError, RuntimeError):
                 pass
         elif log_errors:
-            logger.warning(f"Training step failed: {func.__name__}: {e}")
+            logger.warning(f"Training step failed: {func_name}: {e}")
         return default
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         if log_errors:
-            logger.warning(f"Training step failed: {func.__name__}: {e}")
+            logger.warning(f"Training step failed: {_callable_name(func)}: {e}")
         return default
 
 
@@ -377,6 +401,8 @@ def safe_checkpoint_save(
     **kwargs,
 ) -> bool:
     """Execute a checkpoint save safely.
+
+    FatalError is always reraised.
 
     Args:
         func: Checkpoint save function
@@ -390,9 +416,11 @@ def safe_checkpoint_save(
     try:
         func(*args, **kwargs)
         return True
-    except Exception as e:
+    except FatalError:
+        raise
+    except Exception as e:  # noqa: BLE001
         if log_errors:
-            logger.error(f"Checkpoint save failed: {func.__name__}: {e}")
+            logger.error(f"Checkpoint save failed: {_callable_name(func)}: {e}")
         return False
 
 
@@ -453,12 +481,16 @@ class TrainingErrorAggregator(ErrorAggregator):
             operation: Description of the operation
             max_errors_before_abort: Max errors before recommending abort
         """
+        if max_errors_before_abort < 1:
+            raise ValueError(
+                f"max_errors_before_abort must be >= 1, got {max_errors_before_abort}"
+            )
         super().__init__(operation)
         self.max_errors_before_abort = max_errors_before_abort
 
     def should_abort(self) -> bool:
-        """Check if training should abort due to too many errors."""
-        return self.count >= self.max_errors_before_abort
+        """Check if training should abort due to too many or fatal errors."""
+        return self.count >= self.max_errors_before_abort or self.has_fatal_error()
 
     def has_fatal_error(self) -> bool:
         """Check if any fatal (non-retryable) errors occurred."""
@@ -481,7 +513,14 @@ class TrainingErrorAggregator(ErrorAggregator):
 # Context Managers for Error Handling
 # =============================================================================
 
-from contextlib import contextmanager
+_VALID_LOG_LEVELS = frozenset({"debug", "info", "warning", "error", "critical"})
+
+
+def _resolve_log_func(log_level: str) -> Callable[[str], None]:
+    normalized = log_level.lower() if isinstance(log_level, str) else ""
+    if normalized in _VALID_LOG_LEVELS:
+        return getattr(logger, normalized)
+    return logger.error
 
 
 @contextmanager
@@ -509,9 +548,12 @@ def training_error_context(
     except FatalError:
         # Always reraise fatal errors
         raise
+    except TrainingError as e:
+        _resolve_log_func(log_level)(f"{operation} failed: {e}")
+        if reraise:
+            raise
     except Exception as e:
-        log_func = getattr(logger, log_level, logger.error)
-        log_func(f"{operation} failed: {e}")
+        _resolve_log_func(log_level)(f"{operation} failed: {e}")
 
         if reraise:
             raise TrainingError(f"{operation} failed: {e}") from e
@@ -530,6 +572,12 @@ def checkpoint_error_context(path: str, reraise: bool = True):
     """
     try:
         yield
+    except FatalError:
+        raise
+    except CheckpointError as e:
+        logger.error(f"Checkpoint operation failed for {path}: {e}")
+        if reraise:
+            raise
     except Exception as e:
         logger.error(f"Checkpoint operation failed for {path}: {e}")
         if reraise:
@@ -549,6 +597,12 @@ def evaluation_error_context(config_key: str, reraise: bool = True):
     """
     try:
         yield
+    except FatalError:
+        raise
+    except EvaluationError as e:
+        logger.error(f"Evaluation failed for {config_key}: {e}")
+        if reraise:
+            raise
     except Exception as e:
         logger.error(f"Evaluation failed for {config_key}: {e}")
         if reraise:

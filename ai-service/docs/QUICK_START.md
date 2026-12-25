@@ -4,7 +4,7 @@ This guide will get you up and running with the RingRift AI service in minutes.
 
 ## Prerequisites
 
-- Python 3.10+
+- Python 3.11 or newer
 - PyTorch 2.0+ (with CUDA for GPU training)
 - 64GB+ RAM recommended for training
 - SSH access to cluster nodes (for distributed training)
@@ -21,7 +21,7 @@ python -m venv venv
 source venv/bin/activate
 
 # Install dependencies
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # Install in development mode
 pip install -e .

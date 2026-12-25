@@ -29,9 +29,15 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import math
+import os
+import pickle
 import time
+import uuid
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,12 +52,58 @@ try:
     import torch
     import torch.nn as nn
     from torch.utils.data import Dataset
+
     from app.utils.torch_utils import get_device
+
     HAS_TORCH = True
 except ImportError:
     HAS_TORCH = False
     torch = None
     get_device = None
+
+
+def _atomic_savez_compressed(output_path: Path, **arrays: Any) -> None:
+    """Write a compressed NPZ archive atomically via temp file + os.replace."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = output_path.with_name(
+        f".{output_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    )
+    try:
+        with open(tmp_path, "wb") as f:
+            np.savez_compressed(f, **arrays)
+            f.flush()
+            with contextlib.suppress(OSError):
+                os.fsync(f.fileno())
+        os.replace(tmp_path, output_path)
+    except (OSError, ValueError, RuntimeError, TypeError):
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _as_ragged_object_array(items: list[np.ndarray]) -> np.ndarray:
+    """Pack variable-length 1D arrays into a 1D object array without 2D scalar boxing."""
+    arr = np.empty(len(items), dtype=object)
+    for i, item in enumerate(items):
+        arr[i] = item
+    return arr
+
+
+def _to_probability_distribution(policy: np.ndarray) -> np.ndarray | None:
+    """Convert raw model logits or unnormalized scores to a finite probability vector."""
+    vec = np.asarray(policy, dtype=np.float64)
+    if vec.size == 0 or not np.all(np.isfinite(vec)):
+        return None
+    if np.all(vec >= 0.0):
+        total = float(vec.sum())
+        if abs(total - 1.0) <= 1e-3 and total > 0.0:
+            return (vec / total).astype(np.float32)
+    # Treat as logits: numerically stable softmax
+    shifted = vec - float(np.max(vec))
+    exp_v = np.exp(shifted)
+    total = float(exp_v.sum())
+    if not math.isfinite(total) or total <= 0.0:
+        return None
+    return (exp_v / total).astype(np.float32)
 
 
 @dataclass
@@ -74,6 +126,18 @@ class ReanalysisConfig:
     mcts_temperature: float = 1.0  # Temperature for MCTS policy extraction
     capture_q_values: bool = True  # Capture Q-values for auxiliary training
     capture_uncertainty: bool = True  # Capture uncertainty estimates
+
+    def __post_init__(self) -> None:
+        if self.batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {self.batch_size}")
+        if not math.isfinite(self.value_blend_ratio) or not (0.0 <= self.value_blend_ratio <= 1.0):
+            raise ValueError(
+                f"value_blend_ratio must be in [0.0, 1.0], got {self.value_blend_ratio!r}"
+            )
+        if not math.isfinite(self.policy_blend_ratio) or not (0.0 <= self.policy_blend_ratio <= 1.0):
+            raise ValueError(
+                f"policy_blend_ratio must be in [0.0, 1.0], got {self.policy_blend_ratio!r}"
+            )
 
 
 @dataclass
@@ -133,8 +197,8 @@ class ReanalysisEngine:
 
     def reanalyze_npz(
         self,
-        npz_path: Path,
-        output_path: Path | None = None,
+        npz_path: str | Path,
+        output_path: str | Path | None = None,
     ) -> Path:
         """Reanalyze positions from an NPZ file.
 
@@ -145,26 +209,29 @@ class ReanalysisEngine:
         Returns:
             Path to reanalyzed NPZ file
         """
+        npz_path = Path(npz_path)
         logger.info(f"[Reanalysis] Loading {npz_path}")
 
         with safe_load_npz(npz_path) as data:
             features = data["features"]
-            globals_vec = data.get("globals", np.zeros((len(features), 8)))
+            globals_vec = data["globals"] if "globals" in data else np.zeros((len(features), 8))
             values = data["values"]
-            policy_indices = data.get("policy_indices", None)
-            policy_values = data.get("policy_values", None)
-            move_numbers = data.get("move_numbers", np.zeros(len(features)))
-            total_game_moves = data.get("total_game_moves", np.zeros(len(features)))
-            phases = data.get("phases", None)
-            values_mp = data.get("values_mp", None)
-            num_players = data.get("num_players", None)
+            policy_indices = data.get("policy_indices")
+            policy_values = data.get("policy_values")
+            move_numbers = data["move_numbers"] if "move_numbers" in data else np.zeros(len(features))
+            total_game_moves = (
+                data["total_game_moves"] if "total_game_moves" in data else np.zeros(len(features))
+            )
+            phases = data.get("phases")
+            values_mp = data.get("values_mp")
+            num_players = data.get("num_players")
 
         n_samples = len(features)
         logger.info(f"[Reanalysis] Processing {n_samples} positions")
 
         # Reanalyze in batches
         new_values = np.zeros(n_samples, dtype=np.float32)
-        new_policies = [None] * n_samples
+        new_policies: list[np.ndarray | None] = [None] * n_samples
 
         batch_size = self.config.batch_size
 
@@ -207,7 +274,7 @@ class ReanalysisEngine:
                     # Use player 0's value since training data is from current player's perspective
                     values_np = values_np[:, 0]
                 else:
-                    values_np = values_np.squeeze()
+                    values_np = values_np.reshape(-1)
                 new_values[start_idx:end_idx] = values_np
 
                 # Store reanalyzed policies
@@ -216,38 +283,67 @@ class ReanalysisEngine:
                     for i, policy in enumerate(policies_np):
                         new_policies[start_idx + i] = policy
 
-        # Blend old and new values
+        # Blend old and new values (fall back to original values where model output is non-finite)
         blend_ratio = self.config.value_blend_ratio
-        blended_values = blend_ratio * new_values + (1 - blend_ratio) * values
+        finite_val_mask = np.isfinite(new_values)
+        blended_values = np.where(
+            finite_val_mask,
+            blend_ratio * new_values + (1.0 - blend_ratio) * values,
+            values,
+        ).astype(np.float32)
 
         # Blend policies if available
         blended_policy_indices = policy_indices
         blended_policy_values = policy_values
 
-        if policy_values is not None and new_policies[0] is not None:
+        if n_samples > 0 and policy_values is not None and new_policies[0] is not None:
             policy_blend = self.config.policy_blend_ratio
-            blended_policy_values = []
+            blended_list: list[np.ndarray] = []
             for i in range(n_samples):
                 if new_policies[i] is not None and i < len(policy_values):
-                    old_policy = policy_values[i]
-                    new_policy = new_policies[i]
-                    # Simple blend (could be more sophisticated)
-                    if len(old_policy) == len(new_policy):
-                        blended = policy_blend * new_policy + (1 - policy_blend) * old_policy
-                        blended = blended / (blended.sum() + 1e-8)
-                        blended_policy_values.append(blended.astype(np.float32))
+                    old_policy = np.asarray(policy_values[i], dtype=np.float32)
+                    new_prob = _to_probability_distribution(new_policies[i])
+                    if (
+                        new_prob is not None
+                        and len(old_policy) == len(new_prob)
+                        and np.all(np.isfinite(old_policy))
+                    ):
+                        blended = policy_blend * new_prob + (1.0 - policy_blend) * old_policy
+                        blended = np.maximum(blended, 0.0)
+                        total = float(blended.sum())
+                        if math.isfinite(total) and total > 0.0:
+                            blended = (blended / total).astype(np.float32)
+                            blended_list.append(blended)
+                        else:
+                            blended_list.append(old_policy)
                     else:
-                        blended_policy_values.append(old_policy)
+                        blended_list.append(old_policy)
                 else:
-                    blended_policy_values.append(policy_values[i] if i < len(policy_values) else np.array([]))
-            blended_policy_values = np.array(blended_policy_values, dtype=object)
+                    blended_list.append(
+                        np.asarray(policy_values[i], dtype=np.float32)
+                        if i < len(policy_values)
+                        else np.array([], dtype=np.float32)
+                    )
+
+            # Preserve dense 2D numeric policy array when input was dense and shapes match
+            if (
+                isinstance(policy_values, np.ndarray)
+                and policy_values.dtype != object
+                and policy_values.ndim == 2
+                and all(row.ndim == 1 and len(row) == policy_values.shape[1] for row in blended_list)
+            ):
+                blended_policy_values = np.stack(blended_list, axis=0).astype(np.float32)
+            else:
+                blended_policy_values = _as_ragged_object_array(blended_list)
 
         # Output path
         if output_path is None:
             stem = npz_path.stem
             output_path = npz_path.parent / f"{stem}_reanalyzed.npz"
+        else:
+            output_path = Path(output_path)
 
-        # Save reanalyzed data
+        # Save reanalyzed data atomically
         save_dict = {
             "features": features,
             "globals": globals_vec,
@@ -267,7 +363,7 @@ class ReanalysisEngine:
         if num_players is not None:
             save_dict["num_players"] = num_players
 
-        np.savez_compressed(output_path, **save_dict)
+        _atomic_savez_compressed(output_path, **save_dict)
 
         self.positions_reanalyzed += n_samples
         self.last_reanalysis_time = time.time()
@@ -335,7 +431,7 @@ class ReanalysisEngine:
 
                 except json.JSONDecodeError:
                     continue
-                except Exception as e:
+                except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                     logger.debug(f"Error processing game: {e}")
                     continue
 
@@ -352,6 +448,9 @@ class ReanalysisEngine:
         Returns:
             True if reanalysis should run
         """
+        if not (math.isfinite(current_elo) and math.isfinite(last_reanalysis_elo)):
+            return False
+
         # Check Elo improvement
         elo_delta = current_elo - last_reanalysis_elo
         if elo_delta < self.config.min_model_elo_delta:
@@ -393,10 +492,10 @@ class ReanalysisEngine:
             return None
 
         try:
-            from app.db.game_replay import GameReplayDB
-            from app.rules.engine import create_game, apply_move
-            from app.ai.tensor_gumbel_tree import GPUGumbelMCTS, SearchStats
             from app.ai.feature_encoder import FeatureEncoder
+            from app.ai.tensor_gumbel_tree import GPUGumbelMCTS
+            from app.db.game_replay import GameReplayDB
+            from app.rules.engine import apply_move
         except ImportError as e:
             logger.error(f"[Reanalysis] Missing dependency for MCTS reanalysis: {e}")
             return None
@@ -416,7 +515,7 @@ class ReanalysisEngine:
                 num_simulations=self.config.mcts_simulations,
                 device=self.device,
             )
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, OSError) as e:
             logger.error(f"[Reanalysis] Failed to initialize GPU MCTS: {e}")
             return None
 
@@ -457,14 +556,16 @@ class ReanalysisEngine:
 
                     # Replay game and reanalyze each position
                     game_state = initial_state
+                    game_players: list[int] = []
                     for move_idx, move in enumerate(moves):
+                        game_players.append(game_state.current_player)
                         # Encode current position
                         features = encoder.encode(game_state)
                         globals_vec = encoder.encode_globals(game_state, move_idx, len(moves))
 
                         # Run GPU Gumbel MCTS search with stats
                         try:
-                            best_move, policy_dict, stats = gpu_mcts.search_with_stats(
+                            _best_move, policy_dict, stats = gpu_mcts.search_with_stats(
                                 game_state,
                                 self.model,
                             )
@@ -474,20 +575,24 @@ class ReanalysisEngine:
                             policy_values = []
                             for move_key, prob in policy_dict.items():
                                 idx = encoder.encode_move_index(move_key)
-                                if idx >= 0:
+                                if idx >= 0 and math.isfinite(prob) and prob >= 0.0:
                                     policy_indices.append(idx)
-                                    policy_values.append(prob)
+                                    policy_values.append(float(prob))
 
-                            # Normalize policy values
+                            # Normalize policy values safely (guard zero total)
                             if policy_values:
                                 total = sum(policy_values)
-                                policy_values = [v / total for v in policy_values]
+                                if total > 0.0 and math.isfinite(total):
+                                    policy_values = [v / total for v in policy_values]
+                                else:
+                                    uniform = 1.0 / len(policy_values)
+                                    policy_values = [uniform] * len(policy_values)
 
                             # Collect auxiliary data
                             q_value = stats.root_value if stats else 0.0
                             uncertainty = stats.uncertainty if stats else 0.0
 
-                        except Exception as e:
+                        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                             logger.debug(f"[Reanalysis] MCTS search failed: {e}")
                             # Fall back to model inference
                             with torch.no_grad():
@@ -529,22 +634,13 @@ class ReanalysisEngine:
                         # Apply move to advance game state
                         game_state = apply_move(game_state, move)
 
-                    # Set values based on game outcome
+                    # Set values based on game outcome using actual active player at each position
                     winner = meta.get('winner')
                     if winner is not None:
-                        # Compute values for all positions in this game
                         start_idx = len(all_values) - len(moves)
-                        for i in range(len(moves)):
+                        for i, player_at_pos in enumerate(game_players):
                             pos_idx = start_idx + i
-                            # Simple: winner gets +1, loser gets -1
-                            player_at_pos = initial_state.current_player
-                            # Advance player for each position
-                            for j in range(i):
-                                player_at_pos = (player_at_pos + 1) % num_players
-                            if player_at_pos == winner:
-                                all_values[pos_idx] = 1.0
-                            else:
-                                all_values[pos_idx] = -1.0
+                            all_values[pos_idx] = 1.0 if player_at_pos == winner else -1.0
 
                     games_processed += 1
 
@@ -554,7 +650,7 @@ class ReanalysisEngine:
                             f"{positions_processed} positions"
                         )
 
-                except Exception as e:
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                     logger.debug(f"[Reanalysis] Error processing game {game_id}: {e}")
                     continue
 
@@ -562,16 +658,15 @@ class ReanalysisEngine:
             logger.warning("[Reanalysis MCTS] No positions collected")
             return None
 
-        # Save to NPZ
+        # Save to NPZ atomically
         output_path = Path(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
 
         save_dict = {
             "features": np.array(all_features),
             "globals": np.array(all_globals),
             "values": np.array(all_values, dtype=np.float32),
-            "policy_indices": np.array(all_policy_indices, dtype=object),
-            "policy_values": np.array(all_policy_values, dtype=object),
+            "policy_indices": _as_ragged_object_array(all_policy_indices),
+            "policy_values": _as_ragged_object_array(all_policy_values),
         }
 
         if self.config.capture_q_values and all_q_values:
@@ -579,7 +674,7 @@ class ReanalysisEngine:
         if self.config.capture_uncertainty and all_uncertainty:
             save_dict["uncertainty"] = np.array(all_uncertainty, dtype=np.float32)
 
-        np.savez_compressed(output_path, **save_dict)
+        _atomic_savez_compressed(output_path, **save_dict)
 
         self.positions_reanalyzed += positions_processed
         self.games_reanalyzed += games_processed
@@ -626,7 +721,7 @@ class ReanalyzedDataset(Dataset):
 
         logger.info(f"[ReanalyzedDataset] {self.n_fresh} fresh + {self.n_reanalyzed} reanalyzed samples")
 
-    def _load_npz_files(self, paths: list[Path]) -> dict[str, np.ndarray] | None:
+    def _load_npz_files(self, paths: list[str | Path]) -> dict[str, np.ndarray] | None:
         """Load and concatenate multiple NPZ files."""
         if not paths:
             return None
@@ -635,15 +730,27 @@ class ReanalyzedDataset(Dataset):
         all_globals = []
         all_values = []
 
-        for path in paths:
+        for raw_path in paths:
+            path = Path(raw_path)
             if not path.exists():
                 continue
             try:
                 with safe_load_npz(path) as data:
-                    all_features.append(data["features"])
-                    all_globals.append(data.get("globals", np.zeros((len(data["features"]), 8))))
+                    feats = data["features"]
+                    all_features.append(feats)
+                    all_globals.append(
+                        data["globals"] if "globals" in data else np.zeros((len(feats), 8))
+                    )
                     all_values.append(data["values"])
-            except Exception as e:
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                RuntimeError,
+                EOFError,
+                zipfile.BadZipFile,
+                pickle.PickleError,
+            ) as e:
                 logger.warning(f"Failed to load {path}: {e}")
 
         if not all_features:
@@ -659,11 +766,15 @@ class ReanalyzedDataset(Dataset):
         return self.n_fresh + self.n_reanalyzed
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        # Probabilistically sample from reanalyzed data
-        use_reanalyzed = (
-            self.n_reanalyzed > 0 and
-            np.random.random() < self.reanalyzed_ratio
-        )
+        if self.n_fresh == 0 and self.n_reanalyzed == 0:
+            raise IndexError("ReanalyzedDataset is empty")
+
+        if self.n_fresh == 0:
+            use_reanalyzed = True
+        elif self.n_reanalyzed == 0:
+            use_reanalyzed = False
+        else:
+            use_reanalyzed = np.random.random() < self.reanalyzed_ratio
 
         if use_reanalyzed:
             data = self.reanalyzed_data
@@ -723,12 +834,22 @@ def reanalyze_training_data(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     output_paths = []
-    for npz_path in npz_paths:
+    for raw_npz_path in npz_paths:
+        npz_path = Path(raw_npz_path)
         try:
             output_path = output_dir / f"{npz_path.stem}_reanalyzed.npz"
             engine.reanalyze_npz(npz_path, output_path)
             output_paths.append(output_path)
-        except Exception as e:
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            RuntimeError,
+            TypeError,
+            EOFError,
+            zipfile.BadZipFile,
+            pickle.PickleError,
+        ) as e:
             logger.error(f"Failed to reanalyze {npz_path}: {e}")
 
     return output_paths

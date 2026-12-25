@@ -1,0 +1,293 @@
+import { useState } from 'react';
+import {
+  positionToString,
+  type GameState,
+  type Move,
+  type PlayerChoice,
+  type Position,
+  type RingEliminationChoice,
+} from '../../../shared/types/game';
+import type { DecisionAutoResolvedMeta } from '../../../shared/types/websocket';
+import type { HUDViewModel } from '../../adapters/gameViewModels';
+import type { PendingRingPlacement } from '../../hooks/useBackendBoardHandlers';
+import { useChoiceRevision } from '../../hooks/useChoiceRevision';
+import { useTurnHelp, type RulesUxHelpContext } from '../../hooks/useTurnHelp';
+import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
+import { TeachingOverlay } from '../TeachingOverlay';
+import { LineRewardChoices } from '../game/LineRewardChoices';
+import {
+  DECLINE_LABEL,
+  areasOnOffer,
+  describeChain,
+  describeClaimCost,
+  describeLandings,
+  describeLastTurn,
+  getTurnGuide,
+  whyClaimable,
+  type OptionalStep,
+  type TurnGuide,
+} from '../game/turnGuide';
+import { Button } from '../ui/Button';
+import { TimedTurnGuide } from './BackendDecisionClock';
+
+type LineRewardOption = Extract<PlayerChoice, { type: 'line_reward_option' }>['options'][number];
+
+export interface BackendTurnGuideProps {
+  gameState: GameState;
+  /** Players already carry the names to show on this screen. */
+  viewModel: HUDViewModel;
+  helpContext: RulesUxHelpContext;
+  /** Undefined for someone who only watches. */
+  mySeat: number | undefined;
+  isMyTurn: boolean;
+  isConnected: boolean;
+  /** Set once the game has ended. */
+  result: { title: string; text: string; onShow: (() => void) | undefined } | null;
+  validMoves: readonly Move[];
+  pendingChoice: PlayerChoice | null;
+  onChoose: (choice: PlayerChoice, option: PlayerChoice['options'][number]) => void;
+  selected: Position | undefined;
+  landings: readonly Position[];
+  placement: PendingRingPlacement | null;
+  onPlacementCount: (count: number) => void;
+  onCancelPlacement: () => void;
+  /** Rings have to be given up, and the board already shows which stacks can pay. */
+  mustPay: boolean;
+  optionalStep: OptionalStep | null;
+  onDecline: () => void;
+  onSwapColours: (() => void) | undefined;
+  /** Why the last press did nothing. */
+  warning: string | null;
+  /** The server is about to choose for the player. */
+  isTimeNearlyUp: boolean;
+  autoResolved: DecisionAutoResolvedMeta | null;
+  thinkingAI: GameState['players'][number] | null;
+}
+
+// Mounted once per AI decision. Ordinary socket updates keep the same timer.
+function ComputerProgress({
+  player,
+  gameState,
+}: {
+  player: GameState['players'][number];
+  gameState: GameState;
+}) {
+  const [startedAt] = useState(Date.now);
+  return (
+    <AIThinkTimeProgress
+      isAiThinking
+      thinkingStartedAt={startedAt}
+      aiDifficulty={player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5}
+      boardType={gameState.boardType}
+      playerCount={gameState.players.length}
+    />
+  );
+}
+
+const PAYMENT_REASON: Partial<
+  Record<GameState['currentPhase'], RingEliminationChoice['eliminationContext']>
+> = { territory_processing: 'territory', forced_elimination: 'forced' };
+
+/** Decisions the player makes in the guide or on the board, not in a dialog. */
+export function isAnsweredOnPage(choice: PlayerChoice): boolean {
+  return (
+    choice.type === 'ring_elimination' ||
+    choice.type === 'region_order' ||
+    choice.type === 'line_reward_option'
+  );
+}
+
+/** What to do now in a game that runs on the server. */
+export function BackendTurnGuide({
+  gameState,
+  viewModel,
+  helpContext,
+  mySeat,
+  isMyTurn,
+  isConnected,
+  result,
+  validMoves,
+  pendingChoice,
+  onChoose,
+  selected,
+  landings,
+  placement,
+  onPlacementCount,
+  onCancelPlacement,
+  mustPay,
+  optionalStep,
+  onDecline,
+  onSwapColours,
+  warning,
+  isTimeNearlyUp,
+  autoResolved,
+  thinkingAI,
+}: BackendTurnGuideProps) {
+  const help = useTurnHelp(viewModel, helpContext, false);
+  const { board, currentPhase: phase, currentPlayer, moveHistory } = gameState;
+  const nameOf = (player: number) =>
+    viewModel.players.find((p) => p.playerNumber === player)?.username ?? `Player ${player}`;
+  const isPlaying = mySeat !== undefined;
+  const choice = isPlaying ? pendingChoice : null;
+  const revision = useChoiceRevision(choice);
+  const canAct = isPlaying && isConnected && !result && (isMyTurn || !!choice);
+
+  const guide = ((): TurnGuide => {
+    if (result) return { title: result.title, text: result.text, topic: null };
+    if (!isConnected) {
+      return {
+        title: isPlaying ? 'Moves are paused' : 'The picture is paused',
+        text: 'The game carries on when the connection is back.',
+        topic: null,
+      };
+    }
+    const isComputer = gameState.players.some(
+      (p) => p.playerNumber === currentPlayer && p.type === 'ai'
+    );
+    if (!isPlaying && !isComputer) {
+      return { title: `${nameOf(currentPlayer)} to play`, text: '', topic: null };
+    }
+    const from = placement?.position ?? selected;
+    const height =
+      (from ? (board.stacks.get(positionToString(from))?.stackHeight ?? 0) : 0) +
+      (placement?.currentCount ?? 0);
+    return getTurnGuide({
+      phase,
+      actor: {
+        name: nameOf(currentPlayer),
+        kind: canAct ? 'you' : isComputer ? 'computer' : 'remote',
+      },
+      choice,
+      canPlace: validMoves.some((move) => move.type === 'place_ring'),
+      canMoveNow: phase !== 'ring_placement' || validMoves.some((m) => m.type !== 'place_ring'),
+      picked: from && height > 0 ? { height, ...describeLandings(board, from, landings) } : null,
+      canAddRing:
+        phase === 'ring_placement' &&
+        !placement &&
+        !!selected &&
+        validMoves.some(
+          (move) =>
+            move.type === 'place_ring' && positionToString(move.to) === positionToString(selected)
+        ),
+      mustSlide: validMoves.some((move) => move.type === 'recovery_slide'),
+      chain: describeChain(validMoves, board),
+      ...(mustPay && { owesRingsFor: PAYMENT_REASON[phase] ?? 'line' }),
+      optionalStep,
+      claimReason: whyClaimable(board, areasOnOffer(choice), nameOf),
+      lastStackClaims: describeClaimCost(gameState, areasOnOffer(choice)),
+    });
+  })();
+
+  const { topic } = guide;
+  const showSwap = canAct && onSwapColours;
+  return (
+    <>
+      <TimedTurnGuide
+        phase={phase}
+        guide={guide}
+        warning={canAct ? warning : null}
+        lastTurn={
+          !result && isConnected && !selected && !placement
+            ? describeLastTurn(moveHistory, currentPlayer, nameOf)
+            : null
+        }
+        placement={
+          canAct && placement
+            ? {
+                counts: placement.placeMovesAtPos.map((move) => move.placementCount ?? 1),
+                current: placement.currentCount,
+                onChoose: onPlacementCount,
+              }
+            : null
+        }
+        timed={canAct && !!choice && isAnsweredOnPage(choice)}
+        timeoutAction={choice?.timeoutAction}
+        onHelp={topic ? () => help.showTopic(topic) : undefined}
+        actions={
+          result?.onShow ? (
+            <Button onClick={result.onShow}>See the result</Button>
+          ) : canAct && placement ? (
+            <Button variant="outline" onClick={onCancelPlacement}>
+              Take it back
+            </Button>
+          ) : canAct && optionalStep ? (
+            <Button
+              variant="outline"
+              key={JSON.stringify([
+                gameState.id,
+                currentPlayer,
+                phase,
+                moveHistory.length,
+                optionalStep,
+                revision,
+              ])}
+              onClick={onDecline}
+              data-testid={`backend-skip-${optionalStep}-button`}
+            >
+              {DECLINE_LABEL[optionalStep]}
+            </Button>
+          ) : null
+        }
+      >
+        {canAct && choice?.type === 'line_reward_option' && (
+          <LineRewardChoices
+            choice={choice}
+            // With segments, the id names a move that maps to one of the two rules options.
+            onSelect={(id) => onChoose(choice, id as LineRewardOption)}
+          />
+        )}
+        {canAct && !choice && isTimeNearlyUp && (
+          <p className="font-medium text-red-300">
+            Time is nearly up. If you don't choose, the game chooses for you.
+          </p>
+        )}
+        {showSwap && (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-soft">
+              Or take over the first player's position. You can only do this now.
+            </p>
+            <Button variant="outline" onClick={onSwapColours}>
+              Swap colours
+            </Button>
+          </div>
+        )}
+        {!result && isConnected && thinkingAI && (
+          <ComputerProgress
+            key={[
+              gameState.id,
+              thinkingAI.playerNumber,
+              thinkingAI.id,
+              phase,
+              moveHistory.length,
+              gameState.history?.length,
+            ].join(':')}
+            player={thinkingAI}
+            gameState={gameState}
+          />
+        )}
+        {!result && autoResolved && (
+          <p className="text-soft">
+            {autoResolved.reason === 'timeout' ? 'Time ran out, so the game' : 'The game'} chose for{' '}
+            {autoResolved.actingPlayerNumber === mySeat
+              ? 'you'
+              : nameOf(autoResolved.actingPlayerNumber)}
+            .
+          </p>
+        )}
+        {!result && help.situation && phase !== 'forced_elimination' && (
+          <div className="grid justify-items-start gap-1">
+            <p>
+              <b>{help.situation.title}.</b> {help.situation.body}
+            </p>
+            {help.showSituation && (
+              <Button variant="ghost" onClick={help.showSituation}>
+                Why this happens
+              </Button>
+            )}
+          </div>
+        )}
+      </TimedTurnGuide>
+      {help.overlay && <TeachingOverlay {...help.overlay} position="bottom-right" />}
+    </>
+  );
+}

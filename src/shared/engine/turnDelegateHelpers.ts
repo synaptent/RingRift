@@ -82,10 +82,14 @@ export function hasAnyPlacementForPlayer(state: GameState, player: number): bool
     maxAvailableGlobal,
   };
 
+  const isHex = board.type === 'hexagonal' || board.type === 'hex8';
+
   // 1 ring on a stack; 1-3 on an empty cell. Trying only 1 ring missed cells
   // where only a taller placement is legal (see enumeratePlacementOptions).
   const hasPlacementAt = (pos: Position): boolean => {
-    const stack = board.stacks.get(positionToString(pos));
+    const posKey = positionToString(pos);
+    const stack =
+      board.stacks.get(posKey) ?? (isHex ? board.stacks.get(`${pos.x},${pos.y}`) : undefined);
     const maxCount = Math.min(stack && stack.rings.length > 0 ? 1 : 3, maxAvailableGlobal);
     for (let count = 1; count <= maxCount; count += 1) {
       if (validatePlacementOnBoard(board, pos, count, baseContext).valid) return true;
@@ -106,14 +110,15 @@ export function hasAnyPlacementForPlayer(state: GameState, player: number): bool
     return false;
   }
 
-  if (board.type === 'hexagonal' || board.type === 'hex8') {
-    // For hex boards (hexagonal and hex8), iterate over all cube coordinates
-    // within the board radius. validatePlacementOnBoard will discard off-board
-    // positions. boardSize is the bounding box (2*radius + 1).
+  if (isHex) {
+    // For hex boards (hexagonal and hex8), iterate only over valid cube
+    // coordinates within the board radius (skipping off-board corners).
     const radius = (board.size - 1) / 2;
     for (let q = -radius; q <= radius; q += 1) {
-      for (let r = -radius; r <= radius; r += 1) {
-        const s = -q - r;
+      const r1 = Math.max(-radius, -q - radius);
+      const r2 = Math.min(radius, -q + radius);
+      for (let r = r1; r <= r2; r += 1) {
+        const s = -q - r || 0;
         const pos: Position = { x: q, y: r, z: s };
         if (hasPlacementAt(pos)) {
           return true;
@@ -146,6 +151,32 @@ export function hasAnyPlacementForPlayer(state: GameState, player: number): bool
  * - Delegates to `enumerateSimpleMovesForPlayer` from MovementAggregate
  * - Filters by mustMoveFromStackKey constraint if present in PerTurnState
  */
+function normalizeStackKeyForBoard(key: string, boardType: string): string {
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
+    const parts = key.split(',');
+    if (parts.length === 2) {
+      const x = Number(parts[0]);
+      const y = Number(parts[1]);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        return `${x},${y},${-x - y || 0}`;
+      }
+    }
+  }
+  return key;
+}
+
+function moveFromMatchesStackKey(from: Position, targetKey: string, boardType: string): boolean {
+  const fromKey = positionToString(from);
+  if (fromKey === targetKey) {
+    return true;
+  }
+  if (boardType === 'hexagonal' || boardType === 'hex8') {
+    const canonFrom = `${from.x},${from.y},${from.z ?? (-from.x - from.y || 0)}`;
+    return canonFrom === normalizeStackKeyForBoard(targetKey, boardType);
+  }
+  return false;
+}
+
 export function hasAnyMovementForPlayer(
   state: GameState,
   player: number,
@@ -158,14 +189,13 @@ export function hasAnyMovementForPlayer(
     return false;
   }
 
-  // If there's a must-move-from constraint, filter to only those moves
+  // If there's a must-move-from constraint, filter to only those moves (with 2D/3D hex parity)
   if (turn.mustMoveFromStackKey) {
     const mustMoveFrom = turn.mustMoveFromStackKey;
-    const constrainedMoves = allMoves.filter((move) => {
-      if (!move.from) return false;
-      return positionToString(move.from) === mustMoveFrom;
-    });
-    return constrainedMoves.length > 0;
+    const boardType = state.board.type;
+    return allMoves.some(
+      (move) => move.from != null && moveFromMatchesStackKey(move.from, mustMoveFrom, boardType)
+    );
   }
 
   return true;
@@ -201,14 +231,13 @@ export function hasAnyCaptureForPlayer(
     return false;
   }
 
-  // If there's a must-move-from constraint, filter to only captures from that stack
+  // If there's a must-move-from constraint, filter to only captures from that stack (with 2D/3D hex parity)
   if (turn.mustMoveFromStackKey) {
     const mustMoveFrom = turn.mustMoveFromStackKey;
-    const constrainedCaptures = allCaptures.filter((move) => {
-      if (!move.from) return false;
-      return positionToString(move.from) === mustMoveFrom;
-    });
-    return constrainedCaptures.length > 0;
+    const boardType = state.board.type;
+    return allCaptures.some(
+      (move) => move.from != null && moveFromMatchesStackKey(move.from, mustMoveFrom, boardType)
+    );
   }
 
   return true;
@@ -266,7 +295,13 @@ export function createDefaultTurnLogicDelegates(
       // Minimal adapter returning just the fields required by the sequencer.
       const stacks: Array<{ position: Position; stackHeight: number }> = [];
       for (const stack of state.board.stacks.values()) {
-        if (stack.controllingPlayer !== player) continue;
+        if (
+          stack.controllingPlayer !== player ||
+          stack.stackHeight <= 0 ||
+          stack.rings.length === 0
+        ) {
+          continue;
+        }
         stacks.push({ position: stack.position, stackHeight: stack.stackHeight });
       }
       return stacks;

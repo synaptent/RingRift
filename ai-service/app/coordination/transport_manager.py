@@ -51,6 +51,7 @@ from typing import Any, Callable
 
 from app.config.ports import P2P_DEFAULT_PORT
 from app.utils.retry import RetryConfig
+from app.config.cluster_auth import cluster_auth_headers
 
 logger = logging.getLogger(__name__)
 
@@ -644,7 +645,7 @@ class TransportManager:
 
             async with aiohttp.ClientSession() as session:
                 async with session.post(
-                    url,
+                    url, headers=cluster_auth_headers(url),
                     json=payload,
                     timeout=aiohttp.ClientTimeout(total=self.config.transfer_timeout),
                 ) as response:

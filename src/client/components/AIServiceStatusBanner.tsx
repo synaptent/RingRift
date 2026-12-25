@@ -48,6 +48,15 @@ export const AIServiceStatusBanner: React.FC<AIServiceStatusBannerProps> = ({
   isRetrying = false,
 }) => {
   const [isRetryingLocal, setIsRetryingLocal] = React.useState(false);
+  const mountedRef = React.useRef(true);
+  const retryingRef = React.useRef(false);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Don't show anything if connected or unavailable by design
   if (status === 'connected' || status === 'unknown') {
@@ -59,17 +68,26 @@ export const AIServiceStatusBanner: React.FC<AIServiceStatusBannerProps> = ({
     return null;
   }
 
-  // Don't show anything if no message
-  if (!message) {
+  // Don't show anything if no non-blank message
+  if (!message || !message.trim()) {
     return null;
   }
 
   const handleRetry = async () => {
+    if (isRetrying || retryingRef.current) {
+      return;
+    }
+    retryingRef.current = true;
     setIsRetryingLocal(true);
     try {
       await onRetry();
+    } catch {
+      // Retry errors are handled by caller status updates; avoid unhandled rejections.
     } finally {
-      setIsRetryingLocal(false);
+      retryingRef.current = false;
+      if (mountedRef.current) {
+        setIsRetryingLocal(false);
+      }
     }
   };
 
@@ -79,20 +97,14 @@ export const AIServiceStatusBanner: React.FC<AIServiceStatusBannerProps> = ({
     return (
       <StatusBanner
         variant="warning"
-        title="Weaker AI opponent"
+        title="Your opponent is weaker than usual"
         actions={
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={onDismiss}
-            className="text-[11px] px-3 py-1"
-          >
+          <Button type="button" variant="secondary" size="sm" onClick={onDismiss}>
             Dismiss
           </Button>
         }
       >
-        <span className="text-xs">{message}</span>
+        {message}
       </StatusBanner>
     );
   }
@@ -100,7 +112,7 @@ export const AIServiceStatusBanner: React.FC<AIServiceStatusBannerProps> = ({
   return (
     <StatusBanner
       variant="warning"
-      title="AI Service Fallback"
+      title="The usual opponent can't be reached"
       actions={
         <>
           <Button
@@ -109,23 +121,16 @@ export const AIServiceStatusBanner: React.FC<AIServiceStatusBannerProps> = ({
             size="sm"
             onClick={handleRetry}
             disabled={isLoading}
-            className="text-[11px] px-3 py-1"
           >
-            {isLoading ? 'Retrying...' : 'Retry'}
+            {isLoading ? 'Trying…' : 'Try again'}
           </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={onDismiss}
-            className="text-[11px] px-3 py-1"
-          >
+          <Button type="button" variant="secondary" size="sm" onClick={onDismiss}>
             Dismiss
           </Button>
         </>
       }
     >
-      <span className="text-xs">{message}</span>
+      {message}
     </StatusBanner>
   );
 };

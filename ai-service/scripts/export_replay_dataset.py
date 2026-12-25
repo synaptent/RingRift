@@ -70,13 +70,16 @@ Usage examples (from ai-service/):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
 import shutil
 import sys
 import time
+import zipfile
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
@@ -232,10 +235,34 @@ def _open_db_with_retry(
 
 from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board
 from app.db import GameReplayDB
-from app.models import AIConfig, BoardType, GameState, Move, Position
+from app.models import AIConfig, BoardState, BoardType, GameState, Move, Position
 from app.training.canonical_sources import enforce_canonical_sources
 from app.training.data_quality import embed_checksums_in_save_kwargs
-from app.training.mcts_labeling import build_move_key
+from app.training.equal_games import (
+    EQUALS_EVALUATION,
+    IN_FILE,
+    Copy,
+    Tally,
+    evaluation_keys,
+    game_key,
+    make_copy,
+)
+from app.training.export_source_policy import (
+    _categorize_game_source,
+    _human_or_sandbox_game_is_training_ready,
+    _is_truthy_db_value,
+    _metadata_dict_from_game_meta,
+    source_is_eligible,
+)
+from app.training.replay_filter import (
+    REPLAY_FILTER_VERSION,
+    UNREADABLE_MOVES,
+    filter_marks,
+    first_good_copy,
+    left_out_report,
+    with_right_board_size,
+)
+from app.training.search_policy import policy_moves, policy_slots
 
 # Unified game discovery
 try:
@@ -291,8 +318,6 @@ def _normalize_hex_board_size(board: "BoardState") -> "BoardState":
     Note: This modifies only the size attribute. Position data in board.stacks
     should already be in cube coordinates [-12, 12].
     """
-    from app.models import BoardState, BoardType
-
     if board.type != BoardType.HEXAGONAL:
         return board
 
@@ -381,6 +406,7 @@ def _normalize_hex_move_coords(move: Move, board_type: BoardType, board_size: in
 import re
 
 # Regex patterns for parsing full repr move_probs keys (from descent_ai's str(m) format)
+_RE_PLACEMENT_COUNT = re.compile(r"\bplacement_count=(\d+)\b")
 _RE_MOVE_TYPE = re.compile(r"type=<MoveType\.\w+:\s*'(\w+)'>")
 _RE_FROM_POS = re.compile(r"from_pos=Position\(x=(-?\d+),\s*y=(-?\d+)")
 _RE_TO_POS = re.compile(r"\bto=Position\(x=(-?\d+),\s*y=(-?\d+)")
@@ -418,6 +444,9 @@ from app.training.export_cache import get_export_cache
 from app.training.export_core import (
     compute_multi_player_values,
     encode_state_with_history,
+    merge_policy_targets,
+    positive_policy_weights,
+    resolve_multiplayer_outcome,
     value_from_final_ranking,
     value_from_final_winner,
 )
@@ -603,60 +632,6 @@ def build_encoder(
 # Value computation and encoding functions are now imported from app.training.export_core
 
 
-def _metadata_dict_from_game_meta(meta: dict) -> dict:
-    metadata_json_raw = meta.get("metadata_json")
-    if not metadata_json_raw:
-        return {}
-    try:
-        parsed = json.loads(metadata_json_raw) if isinstance(metadata_json_raw, str) else metadata_json_raw
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
-def _categorize_game_source(source_raw: str) -> str:
-    source = source_raw.lower()
-    if "gauntlet" in source:
-        return "gauntlet"
-    if "tournament" in source:
-        return "tournament"
-    if "human" in source:
-        return "human"
-    if "sandbox" in source:
-        return "sandbox"
-    return "selfplay"
-
-
-def _human_or_sandbox_game_is_training_ready(meta: dict, metadata_dict: dict) -> bool:
-    """Honor the registry's human exclusion and require independent parity for sandbox AI."""
-    if any(
-        _is_truthy_db_value(row.get("excluded_from_training")) for row in (meta, metadata_dict)
-    ):
-        return False
-    sources = [str(row.get("source") or "").lower() for row in (meta, metadata_dict)]
-    if any("quarantine" in source or "human" in source for source in sources):
-        return False
-    types = metadata_dict.get("playerTypes")
-    if isinstance(types, list) and any(str(t).lower() == "human" for t in types):
-        return False
-    players = metadata_dict.get("players")
-    if isinstance(players, list) and any(
-        isinstance(p, dict) and str(p.get("playerType") or p.get("type")).lower() == "human"
-        for p in players
-    ):
-        return False
-    if not any("sandbox" in source for source in sources):
-        return True
-    # Metadata can be submitted by a client. Only a trusted database check counts.
-    return (
-        str(meta.get("parity_status", "")).lower() == "passed"
-        and isinstance(types, list)
-        and len(types) == meta.get("num_players", len(types))
-        and len(types) >= 2
-        and all(str(t).lower() == "ai" for t in types)
-    )
-
-
 def _row_value(row: sqlite3.Row, key: str, default: Any = None) -> Any:
     """Return a row value without assuming every legacy DB has every column."""
     try:
@@ -674,16 +649,6 @@ def _game_metadata_from_row(row: sqlite3.Row) -> dict:
     except (json.JSONDecodeError, TypeError, ValueError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
-
-
-def _is_truthy_db_value(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return value != 0
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "y"}
-    return bool(value)
 
 
 def build_provenance_report(
@@ -894,10 +859,14 @@ def export_replay_dataset_multi(
     quality_weighted: bool = False,  # Use quality-weighted sample weights
     # Quality tier filtering (January 2026 - Training Quality Fix)
     quality_tier: str | None = None,  # Filter by engine mode: bootstrap, standard, quality, ultimate
-) -> None:
+    on_published: Callable[[os.stat_result], None] | None = None,
+) -> bool:
     """
     Export training samples from multiple GameReplayDB files into an NPZ dataset
-    with automatic deduplication by game_id.
+    using each game once, however many copies and ids it has.
+
+    Return True only after publishing a new output. The optional on_published
+    callback receives the committed file stat under the publication lock when available.
 
     This function processes databases in order, tracking game_ids to skip
     duplicates that appear in multiple sources. This enables aggregated training
@@ -927,6 +896,12 @@ def export_replay_dataset_multi(
     Raises:
         MoveDataValidationError: If fail_on_orphans=True and orphan games are found.
     """
+    from app.training.training_exclusions import analysis_output, check_export_path, reserved_in_sources
+
+    check_export_path(output_path, noncanonical=False)
+    if not analysis_output(output_path):
+        include_sources = {"selfplay"} if include_sources is None else include_sources & {"selfplay"}
+    reserved = reserved_in_sources(db_paths) if include_sources == {"selfplay"} else set()
     encoder = build_encoder(
         board_type,
         encoder_version=encoder_version,
@@ -949,6 +924,7 @@ def export_replay_dataset_multi(
     num_players_list: list[int] = []
     policy_indices_list: list[np.ndarray] = []
     policy_values_list: list[np.ndarray] = []
+    game_ids_list: list[str] = []
     move_numbers_list: list[int] = []
     total_game_moves_list: list[int] = []
     phases_list: list[str] = []
@@ -976,15 +952,26 @@ def export_replay_dataset_multi(
     # Determine the heuristic feature count for this export
     effective_num_heuristics = NUM_HEURISTIC_FEATURES_FULL if full_heuristics else NUM_HEURISTIC_FEATURES
 
-    # Track seen game_ids for deduplication across databases
-    seen_game_ids: set = set()
+    # Each game is used once, however many copies and ids it has
+    tally = Tally()
+    databases: dict[str, GameReplayDB] = {}
+    keys: dict[tuple[str, str], str] = {}  # Database and id to the key of the game
+    copies_by_key: dict[str, list[Copy]] = {}
+    refused: set[str] = set()
+    kept_out = evaluation_keys(db_paths, reserved, board_type, num_players)
+    keys_in_file: set[str] = set()
+    if append and os.path.isfile(output_path):
+        # A file that can't be read, or has no keys, is refused below when the rows are joined
+        with contextlib.suppress(ValueError, OSError, KeyError, zipfile.BadZipFile), np.load(output_path) as previous:
+            keys_in_file = set(json.loads(previous["game_keys"].item()))
+        if not kept_out.isdisjoint(keys_in_file):
+            raise ValueError("Append would retain games now excluded from training")
+    keys_used: list[str] = []
     games_processed = 0
     games_skipped = 0
-    games_deduplicated = 0
     games_skipped_recovery = 0
-    games_partial = 0  # Games where replay failed but samples were extracted using DB winner
+    unusable_games: Counter[str] = Counter()  # 3p/4p games without a usable result, by reason
     soft_target_hits = 0  # Moves where MCTS soft targets were successfully matched
-    soft_target_misses = 0  # Moves with move_probs where no keys could be matched
     newest_game_time: str | None = None  # Track newest game timestamp for freshness metadata
 
     # Build query filters
@@ -1002,24 +989,25 @@ def export_replay_dataset_multi(
     parity_cutoffs: dict[str, int] = {}
     if parity_fixtures_dir:
         fixtures_path = os.path.abspath(parity_fixtures_dir)
-        if os.path.isdir(fixtures_path):
-            for name in os.listdir(fixtures_path):
-                if not name.endswith(".json"):
-                    continue
-                path = os.path.join(fixtures_path, name)
-                try:
-                    with open(path, encoding="utf-8") as f:
-                        fixture = json.load(f)
-                except (FileNotFoundError, PermissionError, json.JSONDecodeError, OSError):
-                    continue
-                game_id = fixture.get("game_id")
-                diverged_at = fixture.get("diverged_at")
-                if not isinstance(game_id, str) or not isinstance(diverged_at, int) or diverged_at <= 0:
-                    continue
-                safe_max_move = diverged_at - 1
-                prev = parity_cutoffs.get(game_id)
-                if prev is None or safe_max_move < prev:
-                    parity_cutoffs[game_id] = safe_max_move
+        if not os.path.isdir(fixtures_path):
+            raise FileNotFoundError(f"Missing parity fixture directory: {fixtures_path}")
+        for name in os.listdir(fixtures_path):
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(fixtures_path, name)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    fixture = json.load(f)
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Unreadable parity fixture: {path}") from exc
+            game_id = fixture.get("game_id")
+            diverged_at = fixture.get("diverged_at")
+            if not isinstance(game_id, str) or not isinstance(diverged_at, int) or diverged_at <= 0:
+                continue
+            safe_max_move = diverged_at - 1
+            prev = parity_cutoffs.get(game_id)
+            if prev is None or safe_max_move < prev:
+                parity_cutoffs[game_id] = safe_max_move
 
     # Log filter configuration
     filter_desc = []
@@ -1042,25 +1030,107 @@ def export_replay_dataset_multi(
     if filter_desc:
         print(f"Quality filters: {', '.join(filter_desc)}")
     print(f"Value targets: {'rank-aware' if use_rank_aware_values else 'binary winner/loser'}")
-    print(f"Processing {len(db_paths)} database(s) with deduplication")
+    print(f"Processing {len(db_paths)} database(s), each game once")
 
-    # Process each database
+    def selection(meta: dict, metadata_dict: dict, move_count: int) -> tuple[float, float] | None:
+        """The quality score and generator Elo of a game, or None if the options leave it out."""
+        # Quality tier filtering (January 2026 - Training Quality Fix)
+        # Filter games by engine mode to exclude low-quality heuristic-only data
+        if quality_tier is not None and quality_tier != "bootstrap":
+            source_raw_qt = str(meta.get("source", "") or "").lower()
+            # Determine engine mode from source
+            if "gumbel" in source_raw_qt:
+                qt_engine_mode = "gumbel_mcts"
+            elif "mcts" in source_raw_qt:
+                qt_engine_mode = "mcts"
+            elif "mixed" in source_raw_qt:
+                qt_engine_mode = "mixed"
+            elif "policy" in source_raw_qt:
+                qt_engine_mode = "policy_only"
+            elif "descent" in source_raw_qt:
+                qt_engine_mode = "descent"
+            elif "gpu" in source_raw_qt or "heuristic" in source_raw_qt:
+                qt_engine_mode = "heuristic"
+            else:
+                qt_engine_mode = "unknown"
+
+            # Apply quality tier filter
+            # standard: Exclude heuristic-only data (no tree search)
+            # quality: Only tree search engines (mcts, gumbel-mcts, mixed)
+            # ultimate: Only gumbel-mcts (highest quality)
+            if quality_tier == "standard":
+                # Exclude pure heuristic games (no tree search)
+                if qt_engine_mode == "heuristic":
+                    return None
+            elif quality_tier == "quality":
+                # Only include tree search engines
+                if qt_engine_mode not in ("gumbel_mcts", "mcts", "mixed"):
+                    return None
+            elif quality_tier == "ultimate":
+                # Only include gumbel-mcts (highest quality)
+                if qt_engine_mode != "gumbel_mcts":
+                    return None
+
+        if require_completed:
+            status = str(meta.get("game_status", ""))
+            term = str(meta.get("termination_reason", ""))
+            if status != "completed" or (
+                term and not (term.startswith("status:completed") or term == "env_done_flag")
+            ):
+                return None
+
+        # Quality scoring (December 2025) - always compute for weighted training
+        game_quality_score = 1.0  # Default to max quality if scorer unavailable
+        if HAS_QUALITY_SCORER:
+            quality = compute_game_quality_from_params(
+                game_id=meta.get("game_id") or "unknown",
+                game_status=str(meta.get("game_status", "")),
+                winner=meta.get("winner"),
+                termination_reason=str(meta.get("termination_reason", "")),
+                total_moves=move_count,
+                board_type=board_type.value if hasattr(board_type, "value") else str(board_type),
+                source=str(meta.get("source", "")),
+            )
+            game_quality_score = quality.quality_score
+            # Quality filtering: skip games below threshold
+            if min_quality is not None and game_quality_score < min_quality:
+                return None
+
+        # Extract generator model Elo (January 2026 - quality-weighted sampling)
+        # This is used both for Elo gating (filtering) and sample weighting.
+        # Games from stronger models provide higher quality training data.
+        # Try metadata_json first (new games), then legacy model_elo field
+        game_generator_elo: float = 1500.0  # Default to baseline Elo
+        if metadata_dict:
+            try:
+                if metadata_dict.get("model_elo") is not None:
+                    game_generator_elo = float(metadata_dict.get("model_elo"))
+            except (TypeError, AttributeError, ValueError):
+                pass
+        if game_generator_elo == 1500.0 and meta.get("model_elo") is not None:
+            try:
+                game_generator_elo = float(meta.get("model_elo"))
+            except (TypeError, ValueError):
+                pass
+
+        # Elo gating (January 2026 - iterative strength improvement)
+        # Filter games by the generating model's Elo rating. Games from weaker
+        # models produce lower quality training data. Only train on data from
+        # sufficiently strong models to ensure iterative improvement.
+        if min_elo is not None:
+            # Skip games from weak models (below min_elo threshold)
+            if game_generator_elo < min_elo:
+                return None
+        return game_quality_score, game_generator_elo
+
+    # Read every database once, to find all copies of each game
     for db_idx, db_path in enumerate(db_paths):
         if not os.path.exists(db_path):
-            print(f"  [{db_idx+1}/{len(db_paths)}] Skipping missing: {db_path}")
-            continue
+            raise FileNotFoundError(f"Missing replay source: {db_path}")
 
         print(f"  [{db_idx+1}/{len(db_paths)}] Processing: {os.path.basename(db_path)}...")
-
-        # Dec 27, 2025: Use retry logic for database lock errors during cluster sync
-        try:
-            db = _open_db_with_retry(db_path)
-        except Exception as e:
-            if _is_db_locked_error(e):
-                print(f"    SKIPPED (database locked after retries): {e}")
-            else:
-                print(f"    Error opening database: {e}")
-            continue
+        # A retryable read error must never look like a complete, cacheable export.
+        db = _open_db_with_retry(db_path)
 
         # January 2026: Move data validation gate (Phase 6 Data Integrity)
         # Validate database has no orphan games (games with total_moves > 0 but no move data)
@@ -1098,16 +1168,48 @@ def export_replay_dataset_multi(
                 # Warn and continue - orphan games will be filtered by require_moves
                 print(f"{orphan_msg} (continuing due to --no-strict)")
         elif not validation_result.has_any_move_data:
-            # Database has no move data in any format, skip entirely
-            print(f"    SKIPPED (metadata-only database, no move data)")
-            continue
+            raise ValueError(f"Replay source has no move data: {db_path}")
         elif validation_result.has_inline_moves and not validation_result.has_game_moves_table:
             # Database has inline moves only - will use fallback parsing
             print(f"    Using inline moves: {validation_result.inline_moves_count} games with games.moves data")
 
+        databases[str(db_path)] = db
+        for meta, initial_state, moves, game_move_probs in db.iterate_games_with_probs(**query_filters):
+            game_id = str(meta["game_id"])
+            # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
+            # Filter games by source type (selfplay, gauntlet, tournament, etc.)
+            metadata_dict = _metadata_dict_from_game_meta(meta)
+            if game_id in reserved or not source_is_eligible(meta, metadata_dict, include_sources, exclude_sources):
+                games_skipped += 1
+                refused.add(game_id)
+                continue
+            if selection(meta, metadata_dict, len(moves or ())) is None:
+                games_skipped += 1
+                continue
+            key = game_key(with_right_board_size(initial_state), moves)
+            keys[str(db_path), game_id] = key
+            copies_by_key.setdefault(key, []).append(make_copy(db_path, meta, game_move_probs))
+
+        if db.unreadable_games:
+            message = f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read"
+            if fail_on_orphans:
+                raise MoveDataValidationError(list(db.unreadable_games), message)
+            print(f"    WARNING: {message}")
+            tally.failed(db.unreadable_games, UNREADABLE_MOVES)
+            games_skipped += len(db.unreadable_games)
+
+    for key, copies in list(copies_by_key.items()):
+        # An id refused in one database is refused everywhere, whatever their order
+        copies = sorted((copy for copy in copies if copy.game_id not in refused), key=lambda copy: copy.rank)
+        if copies and (key in kept_out or key in keys_in_file):
+            tally.left_out(copies, EQUALS_EVALUATION if key in kept_out else IN_FILE)
+            copies = []
+        copies_by_key[key] = copies
+
+    # Encode each game once, from its best copy that passes the replay filter
+    for db_path, db in databases.items():
         db_games = 0
         db_samples = 0
-        db_dedup = 0
 
         # Get total game count for progress tracking (January 2026)
         try:
@@ -1123,131 +1225,32 @@ def export_replay_dataset_multi(
         _last_progress_time = _progress_start
 
         for meta, initial_state, moves, game_move_probs in db.iterate_games_with_probs(**query_filters):
-            game_id = meta.get("game_id")
+            game_id = str(meta["game_id"])
+            key = keys.get((db_path, game_id))
+            copies = copies_by_key.pop(key, None)
+            if not copies:
+                continue  # Left out above, or done with an earlier copy
 
-            # Deduplication: skip if we've seen this game_id before
-            if game_id in seen_game_ids:
-                db_dedup += 1
-                games_deduplicated += 1
-                continue
-            seen_game_ids.add(game_id)
-
-            # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
-            # Filter games by source type (selfplay, gauntlet, tournament, etc.)
-            metadata_dict = _metadata_dict_from_game_meta(meta)
-            source_raw = str(meta.get("source") or metadata_dict.get("source") or "").lower()
-            game_source = _categorize_game_source(source_raw)
-
-            if not _human_or_sandbox_game_is_training_ready(meta, metadata_dict):
+            loaded = next((copy for copy in copies if (copy.db_path, copy.game_id) == (db_path, game_id)), None)
+            problem, chosen, initial_state, moves = first_good_copy(
+                copies, loaded, with_right_board_size(initial_state), moves
+            )
+            if problem is not None:
+                logger.debug("Game %s left out: %s", game_id, problem)
+                tally.failed((copy.game_id for copy in copies), problem)
                 games_skipped += 1
                 continue
-
-            if include_sources is not None or exclude_sources is not None:
-                # Apply inclusion filter
-                if include_sources is not None and "all" not in include_sources:
-                    if game_source not in include_sources:
-                        games_skipped += 1
-                        continue
-
-                # Apply exclusion filter
-                if exclude_sources is not None and game_source in exclude_sources:
-                    games_skipped += 1
-                    continue
-
-            # Quality tier filtering (January 2026 - Training Quality Fix)
-            # Filter games by engine mode to exclude low-quality heuristic-only data
-            if quality_tier is not None and quality_tier != "bootstrap":
-                source_raw_qt = str(meta.get("source", "") or "").lower()
-                # Determine engine mode from source
-                if "gumbel" in source_raw_qt:
-                    qt_engine_mode = "gumbel_mcts"
-                elif "mcts" in source_raw_qt:
-                    qt_engine_mode = "mcts"
-                elif "mixed" in source_raw_qt:
-                    qt_engine_mode = "mixed"
-                elif "policy" in source_raw_qt:
-                    qt_engine_mode = "policy_only"
-                elif "descent" in source_raw_qt:
-                    qt_engine_mode = "descent"
-                elif "gpu" in source_raw_qt or "heuristic" in source_raw_qt:
-                    qt_engine_mode = "heuristic"
-                else:
-                    qt_engine_mode = "unknown"
-
-                # Apply quality tier filter
-                # standard: Exclude heuristic-only data (no tree search)
-                # quality: Only tree search engines (mcts, gumbel-mcts, mixed)
-                # ultimate: Only gumbel-mcts (highest quality)
-                if quality_tier == "standard":
-                    # Exclude pure heuristic games (no tree search)
-                    if qt_engine_mode == "heuristic":
-                        games_skipped += 1
-                        continue
-                elif quality_tier == "quality":
-                    # Only include tree search engines
-                    if qt_engine_mode not in ("gumbel_mcts", "mcts", "mixed"):
-                        games_skipped += 1
-                        continue
-                elif quality_tier == "ultimate":
-                    # Only include gumbel-mcts (highest quality)
-                    if qt_engine_mode != "gumbel_mcts":
-                        games_skipped += 1
-                        continue
-
-            if require_completed:
-                status = str(meta.get("game_status", ""))
-                term = str(meta.get("termination_reason", ""))
-                if status != "completed":
-                    games_skipped += 1
-                    continue
-                if term and not (term.startswith("status:completed") or term == "env_done_flag"):
-                    games_skipped += 1
-                    continue
-
-            # Quality scoring (December 2025) - always compute for weighted training
-            game_quality_score = 1.0  # Default to max quality if scorer unavailable
-            if HAS_QUALITY_SCORER:
-                quality = compute_game_quality_from_params(
-                    game_id=game_id or "unknown",
-                    game_status=str(meta.get("game_status", "")),
-                    winner=meta.get("winner"),
-                    termination_reason=str(meta.get("termination_reason", "")),
-                    total_moves=len(moves) if moves else 0,
-                    board_type=board_type.value if hasattr(board_type, "value") else str(board_type),
-                    source=str(meta.get("source", "")),
-                )
-                game_quality_score = quality.quality_score
-                # Quality filtering: skip games below threshold
-                if min_quality is not None and game_quality_score < min_quality:
-                    games_skipped += 1
-                    continue
-
-            # Extract generator model Elo (January 2026 - quality-weighted sampling)
-            # This is used both for Elo gating (filtering) and sample weighting.
-            # Games from stronger models provide higher quality training data.
-            # Try metadata_json first (new games), then legacy model_elo field
-            game_generator_elo: float = 1500.0  # Default to baseline Elo
-            if metadata_dict:
-                try:
-                    if metadata_dict.get("model_elo") is not None:
-                        game_generator_elo = float(metadata_dict.get("model_elo"))
-                except (TypeError, AttributeError, ValueError):
-                    pass
-            if game_generator_elo == 1500.0 and meta.get("model_elo") is not None:
-                try:
-                    game_generator_elo = float(meta.get("model_elo"))
-                except (TypeError, ValueError):
-                    pass
-
-            # Elo gating (January 2026 - iterative strength improvement)
-            # Filter games by the generating model's Elo rating. Games from weaker
-            # models produce lower quality training data. Only train on data from
-            # sufficiently strong models to ensure iterative improvement.
-            if min_elo is not None:
-                # Skip games from weak models (below min_elo threshold)
-                if game_generator_elo < min_elo:
-                    games_skipped += 1
-                    continue
+            tally.used(copies, chosen)
+            if chosen != loaded:
+                game_id, source_db = chosen.game_id, databases[chosen.db_path]
+                meta = source_db.get_game_metadata(game_id)
+                game_move_probs = source_db.get_move_probs_batch([game_id]).get(game_id, {})
+            else:
+                source_db = db
+            selected = selection(meta, _metadata_dict_from_game_meta(meta), len(moves))
+            if selected is None:
+                raise ValueError(f"{chosen.db_path}: game {game_id} changed during the export")
+            game_quality_score, game_generator_elo = selected
 
             # Extract victory type for balanced sampling (normalize to standard categories)
             victory_type_raw = str(meta.get("victory_type", meta.get("termination_reason", "unknown")))
@@ -1325,16 +1328,13 @@ def export_replay_dataset_multi(
                 except Exception:
                     pass  # Keep default of 0.0
 
-            # Store database winner for partial game handling (December 2025)
-            # This allows us to extract training samples even when replay fails partway
+            # The winner, if the replay stops early at a parity cutoff or max_move_index
             db_winner = meta.get("winner")
 
             total_moves = meta.get("total_moves")
             if total_moves is None:
                 total_moves = len(moves) if moves else 0
             total_moves = int(total_moves)
-            if total_moves <= 0 or not moves:
-                continue
 
             if exclude_recovery:
                 has_recovery = any(
@@ -1347,7 +1347,8 @@ def export_replay_dataset_multi(
 
             max_safe_move_index: int | None = None
             if parity_cutoffs:
-                cutoff = parity_cutoffs.get(game_id)
+                # Found in one copy, a divergence is in all of them
+                cutoff = min((parity_cutoffs[c.game_id] for c in copies if c.game_id in parity_cutoffs), default=None)
                 if cutoff is not None:
                     max_safe_move_index = cutoff
                     if max_safe_move_index <= 0:
@@ -1373,7 +1374,7 @@ def export_replay_dataset_multi(
             cached_heuristics: dict[int, np.ndarray] = {}
             if include_heuristics:
                 try:
-                    cached_heuristics = db.get_game_heuristics_batch(game_id)
+                    cached_heuristics = source_db.get_game_heuristics_batch(game_id)
                 except Exception:
                     pass  # Fallback to computing on-the-fly
 
@@ -1382,25 +1383,50 @@ def export_replay_dataset_multi(
             from app.game_engine import GameEngine
 
             current_state = initial_state
-            replay_succeeded = True
-            move_probs_key_map: dict[int, dict[str, int]] = {}  # move_index -> {key: policy_idx}
+            stopped_by: str | None = None  # Why the replay ended before the last recorded move
+            # Validate distributions even on moves excluded by sample_every.
+            if any(type(i) is not int or not 0 <= i < len(moves) for i in game_move_probs):
+                raise ValueError("Orphan move_probs row")
+            soft_weights = {i: positive_policy_weights(raw) for i, raw in game_move_probs.items()}
+            soft_targets: dict[int, tuple[np.ndarray, np.ndarray]] = {}
             for move_index, move in enumerate(moves):
                 if max_safe_move_index is not None and move_index > max_safe_move_index:
+                    stopped_by = "parity_cutoff"
                     break
-                if max_move_index is not None and move_index > max_move_index:
+                past_sample_limit = max_move_index is not None and move_index > max_move_index
+                # For 3 and 4 players, keep replaying: the ranking needs the real finish
+                if past_sample_limit and num_players_in_game == 2:
                     break
 
                 # state_before is the state BEFORE this move is applied
                 state_before = current_state
 
-                # Apply move to get next state (for next iteration)
-                try:
-                    # Use trace_mode=True for canonical replay behavior
-                    current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
-                except Exception as e:
-                    logger.debug(f"Skipping game {game_id} at move {move_index}: {e}")
-                    replay_succeeded = False
-                    break
+                if move_index in soft_weights:
+                    # Do not silently renormalize a subset or hard-label a failed mapping.
+                    norm_board = _normalize_hex_board_size(state_before.board)
+                    size = 25 if board_type == BoardType.HEXAGONAL else initial_state.board.size
+                    encode = encode_move_for_board if use_board_aware_encoding else encoder.encode_move
+                    key_map = policy_slots(
+                        (candidate, encode(_normalize_hex_move_coords(candidate, board_type, size), norm_board))
+                        for candidate in policy_moves(state_before)
+                    )
+                    indices, weights = [], []
+                    for key, weight in soft_weights[move_index]:
+                        match = _RE_PLACEMENT_COUNT.search(key) if key.startswith("id=") else None
+                        count = int(match[1]) if match else None
+                        slot = key_map.get((_normalize_db_move_key(key), count), INVALID_MOVE_INDEX)
+                        if slot == INVALID_MOVE_INDEX:
+                            raise ValueError("Unmapped or ambiguous move_probs action")
+                        indices.append(slot)
+                        weights.append(weight)
+                    soft_targets[move_index] = merge_policy_targets(indices, weights)
+
+                # Apply move to get next state (for next iteration). The replay filter has
+                # already played the whole game this way.
+                current_state = GameEngine.apply_move(current_state, move, trace_mode=True, recorded_replay=True)
+
+                if past_sample_limit:
+                    continue
 
                 # Skip if not sampling this move
                 if sample_every > 1 and (move_index % sample_every) != 0:
@@ -1476,37 +1502,11 @@ def export_replay_dataset_multi(
                             heuristic_vec = np.zeros(effective_num_heuristics, dtype=np.float32)
                             logger.debug(f"Heuristic extraction failed at move {move_index}: {e}")
 
-                # Build key→policy_idx mapping for MCTS soft targets
-                # Maps build_move_key format -> policy index for all legal moves.
-                # DB keys (short or full repr) are normalized to build_move_key format at lookup time.
-                if game_move_probs.get(move_index):
-                    try:
-                        valid_moves = GameEngine.get_valid_moves(state_before, state_before.current_player)
-                        key_map: dict[str, int] = {}
-                        norm_board = _normalize_hex_board_size(state_before.board)
-                        board_size_for_norm = 25 if board_type == BoardType.HEXAGONAL else initial_state.board.size
-                        for m in valid_moves:
-                            short_key = build_move_key(m)
-                            norm_m = _normalize_hex_move_coords(m, board_type, board_size_for_norm)
-                            if use_board_aware_encoding:
-                                p_idx = encode_move_for_board(norm_m, norm_board)
-                            else:
-                                p_idx = encoder.encode_move(norm_m, norm_board)
-                            if p_idx != INVALID_MOVE_INDEX:
-                                key_map[short_key] = p_idx
-                        move_probs_key_map[move_index] = key_map
-                    except Exception as e:
-                        logger.debug(f"Failed to build move key map at move {move_index}: {e}")
-
                 game_samples.append((
                     stacked, globals_vec, idx, state_before.current_player,
                     move_index, phase_str, move_type_str, heuristic_vec
                 ))
 
-            # Handle partial games (December 2025 fix)
-            # Key insight: If replay fails but we collected samples AND have winner from DB,
-            # we can still use those samples for training. This fixes the hex8_4p export
-            # issue where chain capture FSM mismatches caused all games to be skipped.
             if not game_samples:
                 games_skipped += 1
                 continue
@@ -1514,28 +1514,33 @@ def export_replay_dataset_multi(
             # Now we have final_state = current_state from incremental replay
             final_state = current_state
 
-            # Determine winner: prefer replayed final_state, fallback to database winner
+            if num_players_in_game > 2:
+                final_state, skip_reason = resolve_multiplayer_outcome(
+                    final_state, db_winner, num_players_in_game, stopped_by=stopped_by
+                )
+                if skip_reason is not None:
+                    games_skipped += 1
+                    unusable_games[skip_reason] += 1
+                    continue
+                db_winner = final_state.winner
+
             effective_winner = getattr(final_state, 'winner', None)
             if effective_winner is None or effective_winner == 0:
                 effective_winner = db_winner
 
-            # Skip games without a valid winner - these produce value=0 which corrupts training
-            if effective_winner is None or effective_winner == 0:
+            # Skip games without a winner in 1..N - these corrupt the value targets
+            if effective_winner not in range(1, num_players_in_game + 1):
                 games_skipped += 1
                 continue
 
-            # For partial games, patch the winner into final_state for value computation
-            if not replay_succeeded and effective_winner is not None:
-                # Create a mock final state with the correct winner for value computation
-                # This allows value_from_final_winner/ranking to work correctly
-                final_state = type(final_state)(
-                    **{**final_state.__dict__, 'winner': effective_winner}
-                )
-                games_partial += 1
-                logger.debug(
-                    f"Game {game_id}: Partial replay ({len(game_samples)} samples) "
-                    f"using DB winner {effective_winner}"
-                )
+            # Patch effective_winner into final_state if the replay stopped early
+            if getattr(final_state, 'winner', None) != effective_winner:
+                if hasattr(final_state, "model_copy"):
+                    final_state = final_state.model_copy(update={'winner': effective_winner})
+                else:
+                    final_state = type(final_state)(
+                        **{**final_state.__dict__, 'winner': effective_winner}
+                    )
 
             # Compute values using the final replayed state
             if use_rank_aware_values:
@@ -1561,7 +1566,7 @@ def export_replay_dataset_multi(
                 # Use current player's perspective (stored in 'perspective' variable)
                 if use_rank_aware_values:
                     value = value_from_final_ranking(
-                        final_state, perspective=perspective, num_players=num_players
+                        final_state, perspective=perspective, num_players=num_players_in_game
                     )
                 else:
                     value = value_from_final_winner(final_state, perspective=perspective)
@@ -1571,39 +1576,18 @@ def export_replay_dataset_multi(
                 values_list.append(float(value))
 
                 # Use soft targets from move_probs if available, otherwise 1-hot
-                soft_probs = game_move_probs.get(move_index)
-                if soft_probs:
-                    # Look up pre-computed key→policy_idx mapping built during replay
-                    # Normalize DB keys (short or full repr) to build_move_key format
-                    key_map = move_probs_key_map.get(move_index, {})
-                    soft_indices = []
-                    soft_values = []
-                    for move_key, prob in soft_probs.items():
-                        normalized_key = _normalize_db_move_key(move_key)
-                        policy_idx = key_map.get(normalized_key)
-                        if policy_idx is not None and prob > 0:
-                            soft_indices.append(policy_idx)
-                            soft_values.append(float(prob))
-                    if soft_indices:
-                        # Normalize probabilities to sum to 1
-                        total = sum(soft_values)
-                        if total > 0:
-                            soft_values = [v / total for v in soft_values]
-                        policy_indices_list.append(np.array(soft_indices, dtype=np.int32))
-                        policy_values_list.append(np.array(soft_values, dtype=np.float32))
-                        soft_target_hits += 1
-                    else:
-                        # Fallback to 1-hot if no keys matched
-                        policy_indices_list.append(np.array([idx], dtype=np.int32))
-                        policy_values_list.append(np.array([1.0], dtype=np.float32))
-                        soft_target_misses += 1
+                if move_index in soft_targets:
+                    slot_indices, slot_values = soft_targets[move_index]
+                    policy_indices_list.append(slot_indices)
+                    policy_values_list.append(slot_values)
+                    soft_target_hits += 1
                 else:
-                    # No soft targets available - use 1-hot encoding
                     policy_indices_list.append(np.array([idx], dtype=np.int32))
                     policy_values_list.append(np.array([1.0], dtype=np.float32))
 
                 values_mp_list.append(values_vec)
                 num_players_list.append(num_players_in_game)
+                game_ids_list.append(str(game_id))
                 move_numbers_list.append(move_index)
                 total_game_moves_list.append(total_moves)
                 phases_list.append(phase_str)
@@ -1625,6 +1609,7 @@ def export_replay_dataset_multi(
 
             samples_added = len(features_list) - samples_before
             if samples_added > 0:
+                keys_used.append(key)
                 db_games += 1
                 db_samples += samples_added
 
@@ -1658,7 +1643,7 @@ def export_replay_dataset_multi(
                 break
 
         _db_elapsed = _time_module.time() - _progress_start
-        print(f"    -> {db_games} games, {db_samples} samples, {db_dedup} deduplicated ({_db_elapsed:.1f}s)")
+        print(f"  {os.path.basename(db_path)}: {db_games} games, {db_samples} samples ({_db_elapsed:.1f}s)")
 
         if max_games is not None and games_processed >= max_games:
             print(f"  Reached max_games limit ({max_games})")
@@ -1667,10 +1652,15 @@ def export_replay_dataset_multi(
             print(f"  Reached max_samples limit ({max_samples})")
             break
 
+    games_left_out, copies_left_out = tally.games, tally.copies
+    print(f"  {left_out_report(games_left_out, tally.games_used + games_left_out.total(), copies_left_out)}")
+    if unusable_games:
+        print(f"  No usable result: {sum(unusable_games.values())} multiplayer games skipped {dict(unusable_games)}")
+
     if not features_list:
         print(f"No samples generated from {len(db_paths)} database(s) "
               f"(board={board_type}, players={num_players}).")
-        return
+        return False
 
     # Stack into arrays
     features_arr = np.stack(features_list, axis=0).astype(np.float32)
@@ -1693,46 +1683,12 @@ def export_replay_dataset_multi(
 
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
 
-    write_mp = True
-    if os.path.exists(output_path) and not append:
-        archived = f"{output_path}.archived_{time.strftime('%Y%m%d_%H%M%S')}"
-        try:
-            os.rename(output_path, archived)
-            print(f"[export] archived existing output -> {archived}", file=sys.stderr)
-        except OSError as exc:
-            print(f"[export] Warning: failed to archive {output_path}: {exc}", file=sys.stderr)
+    existing_output = os.path.exists(output_path)
+    if append and existing_output:
+        from app.training.training_exclusions import screen_existing
 
-    if os.path.exists(output_path) and append:
-        try:
-            with np.load(output_path, allow_pickle=True) as data:
-                if "features" in data:
-                    existing_features = data["features"]
-                    existing_globals = data["globals"]
-                    existing_values = data["values"]
-                    existing_policy_indices = data["policy_indices"]
-                    existing_policy_values = data["policy_values"]
-
-                    has_mp = "values_mp" in data and "num_players" in data
-                    if has_mp:
-                        existing_values_mp = data["values_mp"]
-                        existing_num_players = data["num_players"]
-                        values_mp_arr = np.concatenate([existing_values_mp, values_mp_arr], axis=0)
-                        num_players_arr = np.concatenate([existing_num_players, num_players_arr], axis=0)
-                    else:
-                        write_mp = False
-
-                    features_arr = np.concatenate([existing_features, features_arr], axis=0)
-                    globals_arr = np.concatenate([existing_globals, globals_arr], axis=0)
-                    values_arr = np.concatenate([existing_values, values_arr], axis=0)
-                    policy_indices_arr = np.concatenate([existing_policy_indices, policy_indices_arr], axis=0)
-                    policy_values_arr = np.concatenate([existing_policy_values, policy_values_arr], axis=0)
-                    # Handle victory_types if present in existing data
-                    if "victory_types" in data:
-                        existing_victory_types = data["victory_types"]
-                        victory_types_arr = np.concatenate([existing_victory_types, victory_types_arr], axis=0)
-                    print(f"Appended to existing dataset at {output_path}; new total samples: {values_arr.shape[0]}")
-        except Exception as exc:
-            print(f"Warning: failed to append to existing {output_path}: {exc}")
+        screen_existing(output_path)
+    expected_output = None
 
     # Phase 5: Compute additional metadata for validation
     # Compute max policy index across all samples
@@ -1780,6 +1736,7 @@ def export_replay_dataset_multi(
         "history_length": np.asarray(int(history_length)),
         "feature_version": np.asarray(int(feature_version)),
         "policy_encoding": np.asarray("board_aware" if use_board_aware_encoding else "legacy_max_n"),
+        "game_ids": np.asarray(game_ids_list, dtype=str),
         "move_numbers": move_numbers_arr,
         "total_game_moves": total_game_moves_arr,
         "phases": phases_arr,
@@ -1834,8 +1791,7 @@ def export_replay_dataset_multi(
         "policies_normalized": np.asarray(True),  # All policy values sum to 1.0
         "export_version": np.asarray("2.1"),  # Mark as having V3 encoder metadata
     })
-    if write_mp:
-        save_kwargs.update({"values_mp": values_mp_arr, "num_players": num_players_arr})
+    save_kwargs.update({"values_mp": values_mp_arr, "num_players": num_players_arr})
 
     # Validate spatial dimensions match expected board type
     actual_spatial = features_arr.shape[-1]
@@ -1872,6 +1828,19 @@ def export_replay_dataset_multi(
         "game_count": games_processed,
         "sample_count": len(features_arr),
     })
+    save_kwargs.update(filter_marks(games_left_out, copies_left_out))
+    save_kwargs["game_keys"] = np.asarray(json.dumps(sorted(keys_used)))
+
+    if analysis_output(output_path):
+        save_kwargs["analysis_only"] = np.asarray(True)
+
+    if append and existing_output:
+        from app.utils.npz_publication import join_replay_rows
+
+        save_kwargs, expected_output = join_replay_rows(output_path, save_kwargs)
+        if not reserved.isdisjoint(map(str, save_kwargs["game_ids"])):
+            raise ValueError("Append would retain games now excluded from training")
+        features_arr = save_kwargs["features"]
 
     # Add data checksums for integrity verification (December 2025)
     save_kwargs = embed_checksums_in_save_kwargs(save_kwargs)
@@ -1886,54 +1855,49 @@ def export_replay_dataset_multi(
         )
     print(f"[Disk Space] {space_msg}")
 
-    # Feb 2026: Cross-process lock prevents concurrent exports to the same file.
-    # Without this, auto_export_daemon + manual exports + P2P exports can all
-    # write simultaneously, causing corruption even with atomic writes below.
-    import fcntl
-    _lock_path = str(output_path) + ".lock"
-    _lock_fd = open(_lock_path, "w")
-    try:
-        fcntl.flock(_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        print(f"[EXPORT SKIPPED] Another export is writing to {output_path}")
-        _lock_fd.close()
-        return None
+    from app.utils.npz_publication import publish_npz
 
-    # Feb 2026: Atomic write — write to temp file, validate, then rename.
-    # Prevents corrupt NPZ files when process is killed mid-write.
-    import tempfile as _tempfile
-    _fd, _tmp_path = _tempfile.mkstemp(suffix=".npz", dir=str(Path(output_path).parent))
-    os.close(_fd)
-    try:
-        np.savez_compressed(_tmp_path, **save_kwargs)
+    def write(temp: Path) -> None:
+        with temp.open("wb") as stream:
+            np.savez_compressed(stream, **save_kwargs)
 
+    def validate(temp: Path) -> None:
         # December 2025: Validate exported NPZ structure before declaring success
         # This catches corruption issues like the 22 billion element array incident
         try:
             from app.coordination.npz_validation import validate_npz_structure
 
-            validation_result = validate_npz_structure(Path(_tmp_path))
+            validation_result = validate_npz_structure(temp)
+        except ImportError as e:
+            # An append replaces the prior file without archiving it.
+            if append and existing_output:
+                raise ValueError(
+                    "NPZ validation could not run. Nothing was published. The existing file was left unchanged."
+                ) from e
+            print("[NPZ VALIDATION] Skipped (npz_validation module not available)")
+        except Exception as e:
+            if append and existing_output:
+                raise ValueError(
+                    "NPZ validation could not run. Nothing was published. The existing file was left unchanged."
+                ) from e
+            print(f"[NPZ VALIDATION] Warning: Validation check failed: {e}")
+        else:
             if not validation_result.valid:
                 print(f"[NPZ VALIDATION FAILED] Export produced corrupted file!")
                 for error in validation_result.errors:
                     print(f"  ERROR: {error}")
                 for warning in validation_result.warnings:
                     print(f"  WARNING: {warning}")
-                os.unlink(_tmp_path)
-                return None  # Signal failure
+                raise ValueError("NPZ structure validation rejected the export")
             else:
                 print(f"[NPZ VALIDATION] Passed: {validation_result.sample_count} samples, "
                       f"{len(validation_result.array_shapes)} arrays")
-        except ImportError:
-            print("[NPZ VALIDATION] Skipped (npz_validation module not available)")
-        except Exception as e:
-            print(f"[NPZ VALIDATION] Warning: Validation check failed: {e}")
 
         # April 2026: Board encoding contract validation
         try:
             from app.training.board_encoding_contract import is_valid_channel_count
             # NPZ files here are trusted local training data generated by this project
-            _exported = np.load(_tmp_path, mmap_mode="r", allow_pickle=True)
+            _exported = np.load(temp, mmap_mode="r", allow_pickle=True)
             if "features" in _exported:
                 _ch = _exported["features"].shape[1]
                 if not is_valid_channel_count(_ch):
@@ -1944,38 +1908,29 @@ def export_replay_dataset_multi(
         except Exception:
             pass  # Contract check is advisory
 
-        # Atomic rename — either the old file stays or the new one replaces it
-        os.replace(_tmp_path, str(output_path))
-    except BaseException:
-        # Clean up temp file on any failure (including KeyboardInterrupt)
-        if os.path.exists(_tmp_path):
-            os.unlink(_tmp_path)
-        raise
-    finally:
-        # Release the cross-process file lock
-        fcntl.flock(_lock_fd, fcntl.LOCK_UN)
-        _lock_fd.close()
-        try:
-            os.unlink(_lock_path)
-        except OSError:
-            pass
+    archived = publish_npz(
+        output_path,
+        write,
+        validate,
+        archive_existing=not append,
+        require_absent=append and not existing_output,
+        expected_output=expected_output,
+        on_published=on_published,
+    )
+    if archived is not None:
+        print(f"[export] archived existing output -> {archived}", file=sys.stderr)
 
     # Log engine mode distribution for sample weighting visibility
-    from collections import Counter
     mode_counts = Counter(engine_modes_list)
     total_samples = len(engine_modes_list)
     gumbel_count = mode_counts.get("gumbel_mcts", 0) + mode_counts.get("mcts", 0)
     gumbel_pct = 100 * gumbel_count / total_samples if total_samples > 0 else 0
 
     print(f"Exported {features_arr.shape[0]} samples from {games_processed} games "
-          f"({games_deduplicated} deduplicated, {games_partial} partial) into {output_path}")
-    if games_partial > 0:
-        print(f"  Partial games: {games_partial} games had replay errors but samples extracted using DB winner")
+          f"({copies_left_out.total()} copies left out) into {output_path}")
     print(f"Engine modes: {dict(mode_counts)} | Gumbel/MCTS: {gumbel_pct:.1f}% (3x weight in training)")
-    if soft_target_hits > 0 or soft_target_misses > 0:
-        total_soft = soft_target_hits + soft_target_misses
-        pct = 100.0 * soft_target_hits / total_soft if total_soft > 0 else 0
-        print(f"  MCTS soft targets: {soft_target_hits}/{total_soft} matched ({pct:.1f}%), {soft_target_misses} fell back to 1-hot")
+    if soft_target_hits:
+        print(f"  MCTS soft targets: {soft_target_hits} matched")
 
     # Phase 4A.4: Register NPZ file with ClusterManifest for cluster-wide discovery
     try:
@@ -1998,6 +1953,7 @@ def export_replay_dataset_multi(
     except Exception as e:
         # Don't fail export if manifest registration fails
         print(f"[ClusterManifest] Warning: Failed to register NPZ: {e}")
+    return True
 
 
 def export_replay_dataset(
@@ -2183,7 +2139,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="db_paths",
         help=(
             "Path to a GameReplayDB SQLite file. Can be specified multiple times "
-            "for multi-source export with automatic deduplication by game_id. "
+            "for multi-source export. Each game is used once, even if copies have other ids. "
             "Example: --db db1.db --db db2.db. "
             "Required unless --use-discovery is specified."
         ),
@@ -2618,13 +2574,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> int:
     args = _parse_args(argv)
 
     # Automation, cluster topology and environment variables cannot promote data.
-    if args.allow_noncanonical and not args.provenance_report:
-        if not Path(args.output).name.startswith(("experimental_", "legacy_")):
-            raise SystemExit("Ungated data requires an experimental_ or legacy_ analysis output")
+    from app.training.training_exclusions import check_export_path
+
+    if not args.provenance_report:
+        check_export_path(args.output, noncanonical=args.allow_noncanonical)
 
     include_sources, exclude_sources = _build_source_filters_from_args(args)
 
@@ -2702,7 +2659,9 @@ def main(argv: list[str] | None = None) -> int:
             print("  Proceeding with specified encoder version...")
 
     # Handle database discovery
-    db_paths = args.db_paths or []
+    # Discovery may add optional candidates. An explicit --db is a required input.
+    required_sources = set(args.db_paths or [])
+    db_paths = list(args.db_paths or [])
 
     if args.use_discovery:
         if not HAS_GAME_DISCOVERY:
@@ -2756,6 +2715,8 @@ def main(argv: list[str] | None = None) -> int:
             num_players=args.num_players,
         )
         if not valid:
+            if db_path in required_sources:
+                raise ValueError(f"Required replay source failed validation: {db_path}: {msg}")
             print(f"  SKIP: {os.path.basename(db_path)}")
             print(f"        {msg}")
         else:
@@ -2860,48 +2821,120 @@ def main(argv: list[str] | None = None) -> int:
     # Determine parallelism: default is parallel unless --single-threaded or --workers=1
     use_parallel = not args.single_threaded and (args.workers is None or args.workers > 1)
 
-    # NOTE: As of Dec 2025, heuristics are now supported in parallel mode!
-    # The parallel encoder extracts heuristics in worker processes (10-20x faster).
+    from app.training.export_source_policy import needs_serial_options
 
-    # Use parallel export by default (10-20x faster on multi-core systems)
+    if use_parallel and needs_serial_options(args) and not args.append:
+        if not os.fspath(args.output).endswith(".npz"):
+            args.output = os.fspath(args.output) + ".npz"
+        print("[EXPORT] Using serial encoding to preserve requested filters and targets.")
+        use_parallel = False
+    elif use_parallel and needs_serial_options(args):
+        raise ValueError("Use --workers 1 for append with serial filters")
+
     if use_parallel:
+        if args.append:
+            # NumPy adds a lowercase suffix even when the supplied name ends in .NPZ.
+            name = os.fspath(args.output)
+            target = Path(name if name.endswith(".npz") else name + ".npz")
+            if target.exists():
+                raise SystemExit(f"Parallel export cannot append to {target}. Choose a new --output path.")
+
         from scripts.export_replay_dataset_parallel import export_parallel
         num_workers = args.workers
         if num_workers is None:
             num_workers = max(1, (os.cpu_count() or 4) - 1)
         print(f"[PARALLEL] Using {num_workers} worker processes for encoding")
-        result = export_parallel(
-            db_paths=db_paths,
-            board_type=board_type,
-            num_players=args.num_players,
-            output_path=args.output,
-            num_workers=num_workers,
-            encoder_version=args.encoder_version,
-            history_length=args.history_length,
-            feature_version=args.feature_version,
-            sample_every=args.sample_every,
-            max_games=args.max_games,
-            max_samples=getattr(args, "max_samples", None),
-            require_completed=args.require_completed,
-            min_moves=args.min_moves,
-            max_moves=args.max_moves,
-            use_board_aware_encoding=args.board_aware_encoding,
-            require_moves=not args.no_require_moves,
-            use_cache=args.use_cache,
-            force_export=args.force_export,
-            include_heuristics=args.include_heuristics,
-            full_heuristics=args.full_heuristics,
-        )
-        # December 2025 fix: result=0 means success, don't treat as falsy
-        return result if result is not None else 1
+        from app.training.export_source_policy import RequiresSerialPolicy
+
+        try:
+            result = export_parallel(
+                archive_existing=archive_existing,
+                require_absent=args.append,
+                include_sources=include_sources,
+                exclude_sources=exclude_sources,
+                db_paths=db_paths,
+                board_type=board_type,
+                num_players=args.num_players,
+                output_path=args.output,
+                num_workers=num_workers,
+                encoder_version=args.encoder_version,
+                history_length=args.history_length,
+                feature_version=args.feature_version,
+                sample_every=args.sample_every,
+                max_games=args.max_games,
+                max_samples=getattr(args, "max_samples", None),
+                require_completed=args.require_completed,
+                min_moves=args.min_moves,
+                max_moves=args.max_moves,
+                use_board_aware_encoding=args.board_aware_encoding,
+                require_moves=not args.no_require_moves,
+                use_cache=args.use_cache,
+                force_export=args.force_export,
+                include_heuristics=args.include_heuristics,
+                full_heuristics=args.full_heuristics,
+            )
+        except RequiresSerialPolicy:
+            # No workers or output writes have begun. Preserve the requested target.
+            if args.append:
+                raise
+            print("[EXPORT] Using serial encoding to preserve stored search probabilities.")
+            if not os.fspath(args.output).endswith(".npz"):
+                args.output = os.fspath(args.output) + ".npz"
+        else:
+            # The exporter returns a sample count, including zero for a cache hit.
+            return 0 if type(result) is int and result >= 0 else 1
 
     # Single-threaded mode (legacy, for debugging or when parallelism causes issues)
     print("[SINGLE-THREADED] Using sequential encoding (use --workers N for parallel mode)")
 
+    # The cache and exporter must agree on every selection and encoding option.
+    options = {
+        "history_length": args.history_length,
+        "feature_version": args.feature_version,
+        "sample_every": args.sample_every,
+        "max_games": args.max_games,
+        "max_samples": getattr(args, "max_samples", None),
+        "require_completed": args.require_completed,
+        "min_moves": args.min_moves,
+        "max_moves": args.max_moves,
+        "max_move_index": args.max_move_index,
+        "use_rank_aware_values": not args.no_rank_aware_values,
+        "parity_fixtures_dir": args.parity_fixtures_dir,
+        "exclude_recovery": args.exclude_recovery,
+        "use_board_aware_encoding": args.board_aware_encoding,
+        "append": bool(args.append),
+        "encoder_version": args.encoder_version,
+        "require_moves": not args.no_require_moves,
+        "min_quality": args.min_quality,
+        "min_elo": args.min_elo,
+        "include_heuristics": args.include_heuristics,
+        "full_heuristics": args.full_heuristics,
+        # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
+        "include_sources": include_sources,
+        "exclude_sources": exclude_sources,
+        # Move data validation (January 2026 - Phase 6 Data Integrity)
+        "fail_on_orphans": args.strict,
+        # Quality-weighted sampling
+        "quality_weighted": args.quality_weighted,
+        # Quality tier filtering (January 2026 - Training Quality Fix)
+        "quality_tier": args.quality_tier,
+    }
+
     # Check cache if enabled
     if args.use_cache:
         cache = get_export_cache()
+        source_snapshot = cache.capture_sources(db_paths)
+        export_context = {
+            **options,
+            "exporter": "serial",
+            "publication_identity_version": 5,
+            "evaluation_exclusions_version": 2,
+            "replay_filter_version": REPLAY_FILTER_VERSION,
+            "include_sources": sorted(include_sources) if include_sources is not None else None,
+            "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
+        }
         if not cache.needs_export(
+            export_context=export_context,
             db_paths=db_paths,
             output_path=args.output,
             board_type=args.board_type,
@@ -2909,7 +2942,8 @@ def main(argv: list[str] | None = None) -> int:
             history_length=args.history_length,
             feature_version=args.feature_version,
             policy_encoding="board_aware" if args.board_aware_encoding else "legacy_max_n",
-            force=args.force_export,
+            # Parity fixture contents can change without modifying the DB.
+            force=args.force_export or args.parity_fixtures_dir is not None,
             # Quality filter params - critical for cache key uniqueness (Dec 28, 2025)
             min_quality=args.min_quality,
             require_completed=args.require_completed,
@@ -2917,6 +2951,9 @@ def main(argv: list[str] | None = None) -> int:
             include_heuristics=args.include_heuristics,
             full_heuristics=args.full_heuristics,
         ):
+            from app.training.training_exclusions import screen_existing
+
+            screen_existing(args.output)
             cache_info = cache.get_cache_info(
                 args.output,
                 args.board_type,
@@ -2938,42 +2975,28 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print("[CACHE MISS] Export needed - source DBs have changed")
 
+        output_identity: list[int] | None = None
+
+        def capture(info: os.stat_result) -> None:
+            nonlocal output_identity
+            output_identity = [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
+
+        # Add the callback only after copying the serializable cache context.
+        options["on_published"] = capture
+
     # Use multi-source export with deduplication
-    export_replay_dataset_multi(
+    published = export_replay_dataset_multi(
         db_paths=db_paths,
         board_type=board_type,
         num_players=args.num_players,
         output_path=args.output,
-        history_length=args.history_length,
-        feature_version=args.feature_version,
-        sample_every=args.sample_every,
-        max_games=args.max_games,
-        max_samples=getattr(args, "max_samples", None),
-        require_completed=args.require_completed,
-        min_moves=args.min_moves,
-        max_moves=args.max_moves,
-        max_move_index=args.max_move_index,
-        use_rank_aware_values=not args.no_rank_aware_values,
-        parity_fixtures_dir=args.parity_fixtures_dir,
-        exclude_recovery=args.exclude_recovery,
-        use_board_aware_encoding=args.board_aware_encoding,
-        append=bool(args.append),
-        encoder_version=args.encoder_version,
-        require_moves=not args.no_require_moves,
-        min_quality=args.min_quality,
-        min_elo=args.min_elo,
-        include_heuristics=args.include_heuristics,
-        full_heuristics=args.full_heuristics,
-        # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
-        include_sources=include_sources,
-        exclude_sources=exclude_sources,
-        # Move data validation (January 2026 - Phase 6 Data Integrity)
-        fail_on_orphans=args.strict,
-        # Quality-weighted sampling
-        quality_weighted=args.quality_weighted,
-        # Quality tier filtering (January 2026 - Training Quality Fix)
-        quality_tier=args.quality_tier,
+        **options,
     )
+
+    # An empty selection leaves any earlier output intact. Never certify or
+    # announce those bytes as the result of this request.
+    if not published:
+        return 1
 
     # Update cache if enabled
     if args.use_cache:
@@ -2987,24 +3010,30 @@ def main(argv: list[str] | None = None) -> int:
         except (FileNotFoundError, PermissionError, OSError, ValueError, KeyError):
             pass
 
-        cache.record_export(
-            db_paths=db_paths,
-            output_path=args.output,
-            board_type=args.board_type,
-            num_players=args.num_players,
-            history_length=args.history_length,
-            feature_version=args.feature_version,
-            policy_encoding="board_aware" if args.board_aware_encoding else "legacy_max_n",
-            samples_exported=samples_exported,
-            games_exported=games_exported,
-            # Quality filter params - critical for cache key uniqueness (Dec 28, 2025)
-            min_quality=args.min_quality,
-            require_completed=args.require_completed,
-            encoder_version=args.encoder_version,
-            include_heuristics=args.include_heuristics,
-            full_heuristics=args.full_heuristics,
-        )
-        print(f"[CACHE] Recorded export: {samples_exported} samples")
+        if output_identity is None:
+            print("[CACHE] Skipping record because the published file identity is unavailable", file=sys.stderr)
+        else:
+            cache.record_export(
+                output_identity=output_identity,
+                source_snapshot=source_snapshot,
+                export_context=export_context,
+                db_paths=db_paths,
+                output_path=args.output,
+                board_type=args.board_type,
+                num_players=args.num_players,
+                history_length=args.history_length,
+                feature_version=args.feature_version,
+                policy_encoding="board_aware" if args.board_aware_encoding else "legacy_max_n",
+                samples_exported=samples_exported,
+                games_exported=games_exported,
+                # Quality filter params - critical for cache key uniqueness (Dec 28, 2025)
+                min_quality=args.min_quality,
+                require_completed=args.require_completed,
+                encoder_version=args.encoder_version,
+                include_heuristics=args.include_heuristics,
+                full_heuristics=args.full_heuristics,
+            )
+            print(f"[CACHE] Submitted export for caching: {samples_exported} samples")
 
     # Emit NPZ_EXPORT_COMPLETE event to trigger training
     try:

@@ -108,7 +108,7 @@ class HybridAI(BaseAI):
         state_dict = ckpt["model_state_dict"]
         uses_fallback_gnn = any(k.startswith("gnn.fallback") for k in state_dict.keys())
 
-        self.model = HybridPolicyNet(
+        model = HybridPolicyNet(
             in_channels=in_channels,
             global_features=ckpt.get("global_features", 20),
             hidden_channels=ckpt.get("hidden_channels", 128),
@@ -124,16 +124,22 @@ class HybridAI(BaseAI):
         # If checkpoint uses fallback but we have PyG, force fallback mode
         if uses_fallback_gnn and HAS_HYBRID_PYG:
             logger.info("Checkpoint uses fallback GNN, disabling PyG layers for compatibility")
-            self.model.gnn.enabled = False
-            self.model.gnn.fallback = torch.nn.Sequential(
+            model.gnn.enabled = False
+            model.gnn.fallback = torch.nn.Sequential(
                 torch.nn.Linear(128, 128),
                 torch.nn.ReLU(),
                 torch.nn.Linear(128, 128),
             )
 
-        self.model.load_state_dict(state_dict, strict=False)
-        self.model.to(self.device)
-        self.model.eval()
+        missing = model.load_state_dict(state_dict, strict=False).missing_keys
+        if missing:
+            raise RuntimeError(
+                f"Hybrid model {model_path} lacks {len(missing)} weights, which would be "
+                f"random: {', '.join(missing)}"
+            )
+        model.to(self.device)
+        model.eval()
+        self.model = model
 
         logger.info(
             f"Loaded Hybrid model: val_acc={ckpt.get('val_acc', 0):.4f}, "
@@ -185,10 +191,23 @@ class HybridAI(BaseAI):
 
             if hasattr(state, 'players') and state.players:
                 for i, player in enumerate(state.players[:4]):
-                    if hasattr(player, 'rings_remaining'):
-                        global_features[7 + i] = (player.rings_remaining or 0) / 10.0
+                    rings = getattr(player, 'rings_in_hand', None)
+                    if rings is None:
+                        rings = getattr(player, 'rings_remaining', None)
+                    if rings is not None:
+                        global_features[7 + i] = rings / 10.0
 
         return full_features, global_features
+
+    def _sample_weighted_index(self, weights: np.ndarray) -> int:
+        """Sample an index from normalized probabilities using BaseAI's seeded rng."""
+        r = self.rng.random()
+        acc = 0.0
+        for i, w in enumerate(weights):
+            acc += float(w)
+            if r <= acc:
+                return i
+        return len(weights) - 1
 
     def select_move(self, state: "GameState") -> "Move | None":
         """Select move using hybrid policy.
@@ -199,7 +218,7 @@ class HybridAI(BaseAI):
         Returns:
             Selected move or None if no legal moves
         """
-        legal_moves = GameEngine.get_valid_moves(state, self.player_number)
+        legal_moves = self.get_valid_moves(state)
 
         if not legal_moves:
             req = GameEngine.get_phase_requirement(state, self.player_number)
@@ -207,11 +226,11 @@ class HybridAI(BaseAI):
                 return GameEngine.synthesize_bookkeeping_move(req, state)
             return None
 
-        if self.model is None:
-            return np.random.choice(legal_moves)
-
         if len(legal_moves) == 1:
             return legal_moves[0]
+
+        if self.model is None:
+            raise RuntimeError("HybridAI has no network; give it model_path")
 
         # Encode state
         features, global_features = self._encode_state(state)
@@ -222,9 +241,26 @@ class HybridAI(BaseAI):
         with torch.no_grad():
             policy_logits, _ = self.model(features_t, globals_t)
 
+        # Greedy selection when temperature <= 0 (avoids ZeroDivisionError / NaN)
+        if self.temperature <= 0.0:
+            raw_logits = policy_logits[0].detach().cpu().numpy()
+            best_idx = 0
+            best_logit = float("-inf")
+            for i, move in enumerate(legal_moves):
+                action_idx = encode_move_for_board(move, state)
+                score = (
+                    float(raw_logits[action_idx])
+                    if 0 <= action_idx < len(raw_logits)
+                    else float("-inf")
+                )
+                if score > best_logit:
+                    best_logit = score
+                    best_idx = i
+            return legal_moves[best_idx]
+
         # Apply temperature and get probabilities
         logits = policy_logits[0] / self.temperature
-        probs = F.softmax(logits, dim=-1).cpu().numpy()
+        probs = F.softmax(logits, dim=-1).detach().cpu().numpy()
 
         # Get probability for each legal move
         move_probs = []
@@ -245,14 +281,14 @@ class HybridAI(BaseAI):
         weights = np.array(move_probs, dtype=np.float64)
         weights_sum = weights.sum()
 
-        if weights_sum < 1e-10:
+        if weights_sum < 1e-10 or not np.isfinite(weights_sum):
             logger.warning("Hybrid policy has near-zero probability, using uniform")
-            idx = np.random.randint(len(valid_moves))
+            idx = self.rng.randrange(len(valid_moves))
         else:
             weights = weights / weights_sum
             weights = np.clip(weights, 0, 1)
             weights = weights / weights.sum()
-            idx = np.random.choice(len(valid_moves), p=weights)
+            idx = self._sample_weighted_index(weights)
 
         return valid_moves[idx]
 
@@ -263,7 +299,7 @@ class HybridAI(BaseAI):
     def get_value(self, state: "GameState") -> float:
         """Get value estimate for current state."""
         if self.model is None:
-            return 0.0
+            raise RuntimeError("HybridAI has no network; give it model_path")
 
         features, global_features = self._encode_state(state)
         features_t = torch.tensor(features, dtype=torch.float32).unsqueeze(0).to(self.device)
@@ -312,11 +348,7 @@ def create_hybrid_ai(
         config = AIConfig(difficulty=6)
 
     if model_path is None:
-        default_path = Path("models/hybrid_hex8_2p/hybrid_policy_best.pt")
-        if default_path.exists():
-            model_path = default_path
-        else:
-            logger.warning("No Hybrid model found, using untrained network")
+        model_path = Path("models/hybrid_hex8_2p/hybrid_policy_best.pt")
 
     return HybridAI(
         player_number=player_number,

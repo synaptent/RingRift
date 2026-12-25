@@ -45,6 +45,7 @@ jest.mock('axios', () => {
     },
   };
   return {
+    isAxiosError: jest.requireActual('axios').isAxiosError,
     create: jest.fn(() => mockAxiosInstance),
     default: {
       create: jest.fn(() => mockAxiosInstance),
@@ -263,6 +264,15 @@ describe('API Client', () => {
     });
 
     describe('getProfile', () => {
+      it('required profile recovery forwards only the requested signal', async () => {
+        const { signal } = new AbortController();
+        mockAxiosInstance.get.mockResolvedValueOnce({ data: { data: { user: mockUser } } });
+        expect(await authApi.getProfile(signal)).toEqual(mockUser);
+        const [url, config] = mockAxiosInstance.get.mock.calls[0];
+        expect(url).toBe('/users/profile');
+        expect(config?.signal === signal).toBe(true);
+      });
+
       it('should fetch user profile successfully', async () => {
         const mockResponse = {
           data: {
@@ -305,9 +315,11 @@ describe('API Client', () => {
 
         const result = await authApi.updateProfile({ username: 'updateduser' });
 
-        expect(mockAxiosInstance.put).toHaveBeenCalledWith('/users/profile', {
-          username: 'updateduser',
-        });
+        expect(mockAxiosInstance.put).toHaveBeenCalledWith(
+          '/users/profile',
+          { username: 'updateduser' },
+          { timeout: 30_000 }
+        );
         expect(result.username).toBe('updateduser');
       });
 
@@ -322,6 +334,17 @@ describe('API Client', () => {
         await expect(authApi.updateProfile({ email: 'invalid-email' })).rejects.toThrow(
           'Invalid data'
         );
+      });
+    });
+
+    describe('deleteAccount', () => {
+      it('asks once for the signed-in account and does not wait forever', async () => {
+        mockAxiosInstance.delete.mockResolvedValue({ data: { success: true } });
+
+        await expect(authApi.deleteAccount()).resolves.toBeUndefined();
+
+        expect(mockAxiosInstance.delete).toHaveBeenCalledTimes(1);
+        expect(mockAxiosInstance.delete).toHaveBeenCalledWith('/users/me', { timeout: 30_000 });
       });
     });
   });
@@ -350,7 +373,9 @@ describe('API Client', () => {
 
         const result = await gameApi.createGame(createRequest);
 
-        expect(mockAxiosInstance.post).toHaveBeenCalledWith('/games', createRequest);
+        expect(mockAxiosInstance.post).toHaveBeenCalledWith('/games', createRequest, {
+          timeout: 30_000,
+        });
         expect(result).toEqual(mockGame);
       });
 
@@ -378,7 +403,9 @@ describe('API Client', () => {
 
         const result = await gameApi.createGame(createRequest);
 
-        expect(mockAxiosInstance.post).toHaveBeenCalledWith('/games', createRequest);
+        expect(mockAxiosInstance.post).toHaveBeenCalledWith('/games', createRequest, {
+          timeout: 30_000,
+        });
         expect(result).toEqual(mockGame);
       });
 
@@ -873,6 +900,16 @@ describe('API Client', () => {
   // USER API TESTS
   // =========================================================================
   describe('userApi', () => {
+    it('profile read boundaries forward the stats cancellation signal', async () => {
+      const { signal } = new AbortController();
+      const stats = { stats: { ratingHistory: [] } };
+      mockAxiosInstance.get.mockResolvedValueOnce({ data: { data: stats } });
+      expect(await userApi.getStats(signal)).toEqual(stats);
+      const [url, config] = mockAxiosInstance.get.mock.calls[0];
+      expect(url).toBe('/users/stats');
+      expect(config?.signal === signal).toBe(true);
+    });
+
     describe('getLeaderboard', () => {
       it('should fetch the leaderboard with limit and offset', async () => {
         const topUsers = ['top1', 'top2', 'top3'].map((username, i) => ({

@@ -23,6 +23,7 @@ export function ratedParticipants(
   if (!game.isRated || snapshot.isRated === false || finalState?.isRated === false) return;
   const ai = snapshot.aiOpponents as { count?: number } | undefined;
   if (ai && ai.count !== 0) return;
+  if (Array.isArray(snapshot._localOpponents) && snapshot._localOpponents.length > 0) return;
   const ids = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
     (id): id is string => !!id
   );
@@ -38,6 +39,7 @@ export function ratedParticipants(
     if (result?.reason !== 'draw' || result.winner != null) return;
   } else {
     if (!ids.includes(winnerId)) return;
+    if (result && result.reason === 'draw') return;
     if (
       result &&
       (!Number.isInteger(result.winner) ||
@@ -54,4 +56,29 @@ export function ratedParticipants(
       return;
   }
   return ids;
+}
+
+/**
+ * Final places by user id for a 3 or 4 player game (RR-CANON-R178), read from
+ * the saved result. `ids` are in seat order: only a two-player game can swap
+ * seats. Undefined when the result carries no places, which is the case for
+ * games that ended before places were recorded.
+ * Null when the places do not fit the roster or the winner.
+ */
+export function seatPlaces(
+  ids: readonly string[],
+  winnerId: string | null,
+  result: Pick<GameResult, 'finalRanking'> | undefined
+): Map<string, number> | null | undefined {
+  const ranks = result?.finalRanking?.ranks;
+  if (!ranks || ids.length < 3) return undefined;
+  const places = new Map(ids.map((id, i) => [id, ranks[i + 1]]));
+  const valid = [...places].every(
+    ([id, place]) =>
+      Number.isInteger(place) &&
+      place >= 1 &&
+      place <= ids.length &&
+      (place === 1) === (id === winnerId)
+  );
+  return valid ? places : null;
 }

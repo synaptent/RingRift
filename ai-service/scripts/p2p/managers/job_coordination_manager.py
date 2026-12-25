@@ -228,10 +228,10 @@ class JobCoordinationManager:
     # Helper Methods (delegate to orchestrator)
     # =========================================================================
 
-    def _auth_headers(self) -> dict[str, str]:
+    def _auth_headers(self, url: str) -> dict[str, str]:
         """Get auth headers from orchestrator."""
         if self._orchestrator and hasattr(self._orchestrator, "_auth_headers"):
-            return self._orchestrator._auth_headers()
+            return self._orchestrator._auth_headers(url)
         return {}
 
     def _url_for_peer(self, peer: Any, path: str) -> str:
@@ -728,50 +728,19 @@ class JobCoordinationManager:
                         "num_players": config.get("num_players", 2),
                         "work_id": work_id,
                     }
-                elif work_type == WorkType.SELFPLAY:
-                    try:
-                        from app.config.node_roles import node_allows_work_type
-
-                        config_key = f"{config.get('board_type', 'square8')}_{config.get('num_players', 2)}p"
-                        if not node_allows_work_type(
-                            peer_node_id,
-                            "selfplay",
-                            config_key=config_key,
-                        ):
-                            logger.info(
-                                "Skipping selfplay push dispatch to %s: node role policy "
-                                "disallows config %s",
-                                peer_node_id,
-                                config_key,
-                            )
-                            return False
-                    except Exception as exc:
-                        logger.debug(
-                            "Selfplay push node-role lookup failed for %s: %s",
-                            peer_node_id,
-                            exc,
-                        )
-
-                    url = self._url_for_peer(peer, "/selfplay/start")
-                    payload = {
-                        "board_type": config.get("board_type", "square8"),
-                        "num_players": config.get("num_players", 2),
-                        "num_games": config.get("num_games", 500),
-                        "work_id": work_id,
-                    }
-                elif work_type == WorkType.GAUNTLET:
-                    # Feb 27, 2026: Gauntlet uses pull model (WorkerPullLoop), not push.
-                    # /gauntlet/start was never implemented on workers (returns 404).
-                    # Work items are added to the work queue and claimed by workers.
+                elif work_type in (WorkType.SELFPLAY, WorkType.GAUNTLET):
+                    # Workers claim these themselves (WorkerPullLoop) and report the
+                    # result. /selfplay/start ignores the work_id, so nobody would
+                    # report a pushed item, and /gauntlet/start doesn't exist.
                     logger.debug(
-                        f"Gauntlet work {work_id} uses pull model, skipping push dispatch"
+                        f"{work_type.value} work {work_id} uses pull model, skipping push dispatch"
                     )
                     return False
                 else:
                     logger.warning(f"Unknown work type: {work_type}")
                     return False
 
-                async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                     if resp.status == 200:
                         logger.info(f"Dispatched {work_type.value} work to {peer_node_id}")
                         self._stats.work_queue_dispatches += 1
@@ -908,7 +877,7 @@ class JobCoordinationManager:
                     "auto_scaled": True,
                     "job_type": job_type,
                 }
-                async with session.post(url, json=payload, headers=self._auth_headers()) as resp:
+                async with session.post(url, json=payload, headers=self._auth_headers(url)) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         logger.info(f"Started diverse selfplay on {node_id}: {board_type} {num_players}p")

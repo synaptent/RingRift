@@ -48,6 +48,7 @@ from app.ai.factory import (
     create_tournament_ai,
     create_mcts,
 )
+from app.errors import NetworkRequiredError
 from app.models.core import AIConfig, AIType
 
 
@@ -437,14 +438,11 @@ class TestAIFactoryCreate:
         AIFactory.create(AIType.RANDOM, player_number=1, config=config)
         assert AIType.RANDOM in AIFactory._class_cache
 
-    def test_neural_demo_fallback_without_env(self):
-        """NEURAL_DEMO falls back to HEURISTIC without env var."""
+    def test_neural_demo_refuses_without_env(self):
+        """NEURAL_DEMO refuses without env var; no other player stands in."""
         config = AIConfig(difficulty=5, think_time=1000)
-        with patch.dict(os.environ, {}, clear=True):
-            ai = AIFactory.create(AIType.NEURAL_DEMO, player_number=1, config=config)
-            # Should fall back to HeuristicAI
-            from app.ai.heuristic_ai import HeuristicAI
-            assert isinstance(ai, HeuristicAI)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(NetworkRequiredError, match="neural_demo"):
+            AIFactory.create(AIType.NEURAL_DEMO, player_number=1, config=config)
 
     def test_unsupported_ai_type_raises(self):
         """Unsupported AI type raises ValueError."""
@@ -769,3 +767,60 @@ def test_tournament_board_type_keeps_hex8_and_square19():
     assert _tournament_board_type("square8") == BoardType.SQUARE8
     assert _tournament_board_type("hexagonal") == BoardType.HEXAGONAL
     assert _tournament_board_type("full_hex") == BoardType.HEXAGONAL
+
+
+def test_create_mcts_accepts_hex_alias_and_whitespace():
+    from app.models import BoardType
+
+    gpu_hex = AIFactory.create_mcts("hex", mode="gpu", device="cpu")
+    assert gpu_hex is not None
+    std_ws = AIFactory.create_mcts(
+        " square8 ", mode="standard", device="cpu", allow_fresh_weights=True
+    )
+    assert std_ws.board_type == BoardType.SQUARE8
+    with pytest.raises(ValueError, match="Unknown board type"):
+        AIFactory.create_mcts("invalid_board_xyz", mode="gpu", device="cpu")
+
+
+def test_create_forwards_board_type_to_nnue_search_agents():
+    from app.models import BoardType
+
+    for ai_type in (
+        AIType.NNUE_GUMBEL,
+        AIType.NNUE_MCTS,
+        AIType.NNUE_BRS,
+        AIType.NNUE_MAXN,
+    ):
+        ai = AIFactory.create(
+            ai_type,
+            player_number=1,
+            config=AIConfig(difficulty=5, num_players=3),
+            board_type=BoardType.HEX8,
+        )
+        assert ai._board_type == BoardType.HEX8
+        assert ai._num_players == 3
+
+
+def test_create_for_tournament_forwards_num_players_and_fresh_weights():
+    from app.models import BoardType
+
+    mcts = AIFactory.create_for_tournament(
+        "mcts_100",
+        player_number=1,
+        board_type="hex8",
+        num_players=4,
+        allow_fresh_weights=True,
+    )
+    assert mcts.config.num_players == 4
+    assert mcts.config.allow_fresh_weights is True
+
+    nnue = AIFactory.create_for_tournament(
+        "nnue_gumbel",
+        player_number=1,
+        board_type="hex8",
+        num_players=3,
+        allow_fresh_weights=True,
+    )
+    assert nnue._board_type == BoardType.HEX8
+    assert nnue._num_players == 3
+    assert nnue.config.allow_fresh_weights is True

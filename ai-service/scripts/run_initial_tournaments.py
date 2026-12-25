@@ -24,6 +24,8 @@ import requests
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from app.config.cluster_auth import cluster_auth_headers  # noqa: E402
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 logger = logging.getLogger(__name__)
 
@@ -79,7 +81,7 @@ def run_tournament(endpoint: str, board_type: str, num_players: int, games_per_p
 
     try:
         resp = requests.post(
-            f"{endpoint}/tournament/start",
+            f"{endpoint}/tournament/start", headers=cluster_auth_headers(endpoint),
             json={
                 "board_type": board_type,
                 "num_players": num_players,

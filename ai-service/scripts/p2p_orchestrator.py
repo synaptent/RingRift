@@ -140,6 +140,7 @@ from scripts.p2p.mixins.http_session_mixin import HttpSessionMixin
 from scripts.p2p.mixins.initialization_phases_mixin import InitializationPhasesMixin
 from scripts.p2p.mixins.peer_discovery_mixin import PeerDiscoveryMixin
 from scripts.p2p.mixins.process_management_mixin import ProcessManagementMixin
+from scripts.p2p.access_policy import AUTO_HOST
 from scripts.p2p.mixins.relay_command_execution_mixin import RelayCommandExecutionMixin
 from scripts.p2p.mixins.runtime_lifecycle_mixin import RuntimeLifecycleMixin
 from scripts.p2p.mixins.state_persistence_mixin import StatePersistenceMixin
@@ -245,7 +246,7 @@ class P2POrchestrator(
     def __init__(
         self,
         node_id: str,
-        host: str = "0.0.0.0",
+        host: str = AUTO_HOST,
         port: int = DEFAULT_PORT,
         known_peers: list[str] | None = None,
         relay_peers: list[str] | None = None,
@@ -253,7 +254,7 @@ class P2POrchestrator(
         advertise_host: str | None = None,
         advertise_port: int | None = None,
         auth_token: str | None = None,
-        require_auth: bool = False,
+        require_auth: bool = True,  # Kept for callers; a token is always required
         storage_type: str = "auto",  # "disk", "ramdrive", or "auto"
         sync_to_disk_interval: int = 300,  # Sync ramdrive to disk every N seconds
     ):
@@ -760,7 +761,7 @@ class P2POrchestrator(
             timeout = ClientTimeout(total=300)
             async with get_client_session(timeout) as session:
                 url = self._url_for_peer(worker, endpoint)
-                await session.post(url, json=payload, headers=self._auth_headers())
+                await session.post(url, json=payload, headers=self._auth_headers(url))
             return True
         except Exception as e:  # noqa: BLE001
             logger.error(f"Failed to send CMA-ES request to {worker_id}: {e}")
@@ -777,7 +778,7 @@ class P2POrchestrator(
             timeout = ClientTimeout(total=30)
             async with get_client_session(timeout) as session:
                 url = self._url_for_peer(leader, endpoint)
-                await session.post(url, json=payload, headers=self._auth_headers())
+                await session.post(url, json=payload, headers=self._auth_headers(url))
             return True
         except Exception as e:  # noqa: BLE001
             logger.error(f"Failed to report CMA-ES result to leader: {e}")
@@ -1576,9 +1577,9 @@ class P2POrchestrator(
 
     # See scripts/p2p/handlers/pipeline.py for implementation.
 
-    def _get_auth_headers(self) -> dict[str, str]:
-        """Get authentication headers for peer requests."""
-        return {"Authorization": f"Bearer {self.auth_token}"} if self.auth_token else {}
+    def _get_auth_headers(self, url: str) -> dict[str, str]:
+        """Get authentication headers for a request to a peer."""
+        return self._auth_headers(url)
 
     # =========================================================================
     # Phase 4: REST API for External Job Submission and Dashboard

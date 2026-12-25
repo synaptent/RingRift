@@ -4,6 +4,7 @@ Tests the core data generation utilities without requiring neural networks or GP
 """
 
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -28,7 +29,9 @@ from app.training.generate_data import (
     calculate_multi_player_outcome,
     _calculate_player_score,
     extract_mcts_visit_distribution,
+    generate_dataset_gpu_parallel,
 )
+from scripts.generate_final_ranking_cases import build_position
 
 
 # =============================================================================
@@ -367,20 +370,15 @@ class TestCalculateMultiPlayerOutcome:
 
     def test_graded_outcomes_second_place(self):
         """Test graded outcomes give intermediate value to second place."""
-        state = MagicMock()
-        state.winner = 1
-        state.finish_order = [1, 3, 2, 4]  # Finish order
-        state.board.collapsed_spaces = {"p1": 1, "p2": 1, "p3": 3, "p4": 2}
-        state.board.eliminated_rings = {}
-        state.board.markers = {}
+        # Territory, then eliminated rings (more is better), then markers.
+        state = build_position(1, [(0, 0), (0, 2, 1), (0, 2, 3), (1, 0)])
 
         result = calculate_multi_player_outcome(
             state, num_players=4, depth=0, graded=True
         )
 
-        assert result[0] > 0.0  # Winner (player 1)
-        # With graded=True, non-winners should have graduated values
-        # based on finish position
+        # Finish order: 1, 4, 3, 2
+        assert result == pytest.approx([1.0, -1.0, -0.33, 0.33], abs=0.02)
 
     def test_depth_discounting_multiplayer(self):
         """Test depth discounting applies to all players."""
@@ -678,3 +676,186 @@ def test_square_policy_transform_compat_matches_legacy(
     )
 
     assert actual == expected
+
+
+class TestGPUParallelWeights:
+    """generate_dataset_gpu_parallel() with the real simulator, on the CPU."""
+
+    @staticmethod
+    def _play_real_games(
+        out_path: Path, board_type: BoardType, num_players: int, weights: dict[str, float]
+    ) -> tuple[int, list[list[dict]]]:
+        """Play real simulated games. Return the simulator's board size and move records."""
+        from app.ai import gpu_parallel_games
+
+        runners = []
+
+        class RecordingRunner(gpu_parallel_games.ParallelGameRunner):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                runners.append(self)
+
+        fake_nn = MagicMock()
+        fake_nn._extract_features.return_value = (
+            np.zeros((1, 9, 9), dtype=np.float32),
+            np.zeros((4,), dtype=np.float32),
+        )
+        with (
+            patch("app.ai.gpu_parallel_games.ParallelGameRunner", RecordingRunner),
+            patch("app.ai.neural_net.NeuralNetAI", return_value=fake_nn),
+            patch(
+                "app.training.generate_data.augment_data",
+                side_effect=lambda f, g, pi, pv, *a, **kw: [(f, g, pi, pv)],
+            ),
+            patch("app.training.generate_data.check_disk_space", return_value=True),
+        ):
+            generate_dataset_gpu_parallel(
+                num_games=2,
+                output_file=str(out_path),
+                board_type=board_type,
+                seed=5,
+                max_moves=40,
+                num_players=num_players,
+                history_length=0,
+                gpu_batch_size=2,
+                heuristic_weights=weights,
+            )
+        (runner,) = runners
+        return runner.board_size, [runner.state.extract_move_history(g) for g in range(2)]
+
+    @pytest.mark.parametrize("num_players", [2, 3, 4])
+    @pytest.mark.parametrize(
+        ("board_type", "board_size"), [(BoardType.SQUARE8, 8), (BoardType.HEX8, 9)]
+    )
+    def test_gpu_parallel_weights_change_the_games(
+        self, tmp_path: Path, board_type: BoardType, board_size: int, num_players: int
+    ) -> None:
+        """Opposite weights must give different games; the same weights must repeat them."""
+        centre = {"WEIGHT_CENTER_CONTROL": 10.0, "WEIGHT_ADJACENCY": 0.0}
+        edge = {"WEIGHT_CENTER_CONTROL": -10.0, "WEIGHT_ADJACENCY": 0.0}
+        out = tmp_path / "games.npz"
+
+        size, centre_games = self._play_real_games(out, board_type, num_players, centre)
+        _, repeated = self._play_real_games(out, board_type, num_players, centre)
+        _, edge_games = self._play_real_games(out, board_type, num_players, edge)
+
+        assert size == board_size
+        assert {m["player"] for m in centre_games[0]} == set(range(1, num_players + 1))
+        assert repeated == centre_games
+        for centre_game, edge_game in zip(centre_games, edge_games, strict=True):
+            assert centre_game != edge_game
+
+    def test_gpu_parallel_marks_its_files_and_names_the_weights_it_reads(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The file says what made it, readable without pickle; unused weights are announced."""
+        from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS
+
+        out = tmp_path / "games.npz"
+        self._play_real_games(out, BoardType.SQUARE8, 2, {"WEIGHT_CENTER_CONTROL": 1.0})
+
+        with np.load(out, allow_pickle=False) as data:
+            assert str(data["generator"]) == "gpu_parallel"
+            assert int(data["generator_version"]) == 3
+        (warning,) = [x for x in capsys.readouterr().out.splitlines() if x.startswith("WARNING")]
+        assert all(name in warning for name in GPU_TUNABLE_WEIGHTS)
+
+
+class TestGPUParallelSavesWholeGames:
+    """The saved positions and moves must be those of the simulated games."""
+
+    @staticmethod
+    def _generate(out_path: Path, board_type: BoardType, num_players: int, num_games: int = 3) -> list:
+        """Write a file from real simulated games. Return the positions it was made from."""
+        positions = []
+
+        def extract(state):
+            positions.append(state)
+            return np.zeros((1, 9, 9), dtype=np.float32), np.zeros((4,), dtype=np.float32)
+
+        fake_nn = MagicMock()
+        fake_nn._extract_features.side_effect = extract
+        with (
+            patch("app.ai.neural_net.NeuralNetAI", return_value=fake_nn),
+            patch(
+                "app.training.generate_data.augment_data",
+                side_effect=lambda f, g, pi, pv, *a, **kw: [(f, g, pi, pv)],
+            ),
+            patch("app.training.generate_data.check_disk_space", return_value=True),
+        ):
+            generate_dataset_gpu_parallel(
+                num_games=num_games,
+                output_file=str(out_path),
+                board_type=board_type,
+                seed=11,
+                num_players=num_players,
+                history_length=0,
+                gpu_batch_size=num_games,
+            )
+        return positions
+
+    @pytest.mark.parametrize(
+        ("board_type", "num_players"),
+        [(BoardType.SQUARE8, 2), (BoardType.SQUARE8, 4), (BoardType.HEX8, 2), (BoardType.HEX8, 3)],
+    )
+    def test_every_decision_is_saved_with_a_legal_move(
+        self, tmp_path: Path, board_type: BoardType, num_players: int
+    ) -> None:
+        from app.ai.neural_net import encode_move_for_board
+        from app.game_engine import GameEngine
+
+        out = tmp_path / "games.npz"
+        positions = self._generate(out, board_type, num_players)
+
+        with np.load(out, allow_pickle=True) as data:
+            indices, values = data["policy_indices"], data["values"]
+        starts = [i for i, state in enumerate(positions) if not state.board.stacks and not state.move_history]
+        assert len(starts) == 3, "one opening position for each game"
+        assert len(positions) == len(indices) == len(values) > 3 * 20
+        assert np.all(values != 0), "every game has a winner"
+        for state, saved in zip(positions, indices, strict=True):
+            legal = {
+                encode_move_for_board(move, state.board)
+                for move in GameEngine.get_valid_moves(state, state.current_player)
+            }
+            assert len(saved) == 1
+            assert saved[0] in legal
+
+        # The winner's positions get positive values, all others negative ones
+        for start, end in zip(starts, [*starts[1:], len(positions)], strict=True):
+            signs = {}
+            for state, value in zip(positions[start:end], values[start:end], strict=True):
+                signs.setdefault(state.current_player, set()).add(value > 0)
+            assert sorted(sign for (sign,) in signs.values()) == [False] * (num_players - 1) + [True]
+
+    def test_a_game_that_does_not_replay_is_left_out_whole(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from app.ai import gpu_canonical_export
+
+        convert = gpu_canonical_export.convert_gpu_history_to_canonical
+
+        def lose_a_move(state, game, board):
+            records = convert(state, game, board)
+            return records[:10] + records[11:] if game == 1 else records
+
+        whole = self._generate(tmp_path / "whole.npz", BoardType.SQUARE8, 2)
+        with patch.object(gpu_canonical_export, "convert_gpu_history_to_canonical", lose_a_move):
+            fewer = self._generate(tmp_path / "fewer.npz", BoardType.SQUARE8, 2)
+
+        assert "WARNING: 1 of 3 games left out" in capsys.readouterr().out
+        starts = [i for i, state in enumerate(whole) if not state.board.stacks and not state.move_history]
+        assert len(fewer) == len(whole) - (starts[2] - starts[1])
+
+    def test_no_file_is_written_when_no_game_replays(self, tmp_path: Path) -> None:
+        from app.ai import gpu_canonical_export
+
+        out = tmp_path / "games.npz"
+        out.write_bytes(b"an earlier file")
+        with (
+            patch.object(gpu_canonical_export, "convert_gpu_history_to_canonical", lambda *args: []),
+            pytest.raises(RuntimeError, match="None of the 2 simulated games"),
+        ):
+            self._generate(out, BoardType.SQUARE8, 2, num_games=2)
+
+        assert out.read_bytes() == b"an earlier file"

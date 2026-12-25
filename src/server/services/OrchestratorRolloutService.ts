@@ -60,6 +60,8 @@ export interface CircuitBreakerState {
  * Prevents premature tripping on small sample sizes.
  */
 const MIN_REQUESTS_FOR_CIRCUIT_BREAKER = 10;
+const DEFAULT_ERROR_WINDOW_MS = 60_000;
+const DEFAULT_ERROR_THRESHOLD_PERCENT = 5;
 
 /**
  * Service for making orchestrator rollout decisions.
@@ -253,6 +255,11 @@ export class OrchestratorRolloutService {
    * @returns Error rate from 0-100, or 0 if no requests recorded
    */
   getErrorRate(): number {
+    this.maybeResetWindow();
+    return this.computeErrorRate();
+  }
+
+  private computeErrorRate(): number {
     if (this.circuitBreakerState.requestCount === 0) {
       return 0;
     }
@@ -267,7 +274,11 @@ export class OrchestratorRolloutService {
    */
   private maybeResetWindow(): void {
     const now = Date.now();
-    const windowMs = config.featureFlags.orchestrator.circuitBreaker.errorWindowSeconds * 1000;
+    const rawWindowSeconds = config.featureFlags.orchestrator.circuitBreaker.errorWindowSeconds;
+    const windowMs =
+      Number.isFinite(rawWindowSeconds) && rawWindowSeconds > 0
+        ? rawWindowSeconds * 1000
+        : DEFAULT_ERROR_WINDOW_MS;
     const windowAge = now - this.circuitBreakerState.windowStart;
 
     if (windowAge >= windowMs) {
@@ -314,10 +325,14 @@ export class OrchestratorRolloutService {
     }
 
     // Calculate error rate
-    const errorRate = this.getErrorRate();
+    const errorRate = this.computeErrorRate();
+    const rawThreshold = cbConfig.errorThresholdPercent;
+    const thresholdPercent = Number.isFinite(rawThreshold)
+      ? Math.max(0, Math.min(100, rawThreshold))
+      : DEFAULT_ERROR_THRESHOLD_PERCENT;
 
     // Check if we should trip
-    if (errorRate > cbConfig.errorThresholdPercent && !this.circuitBreakerState.isOpen) {
+    if (errorRate > thresholdPercent && !this.circuitBreakerState.isOpen) {
       this.circuitBreakerState.isOpen = true;
 
       logger.error('Circuit breaker OPENED - orchestrator disabled', {
@@ -326,7 +341,7 @@ export class OrchestratorRolloutService {
         errorRate: errorRate.toFixed(2),
         errorCount: this.circuitBreakerState.errorCount,
         requestCount: this.circuitBreakerState.requestCount,
-        thresholdPercent: cbConfig.errorThresholdPercent,
+        thresholdPercent,
         windowSeconds: cbConfig.errorWindowSeconds,
       });
 
@@ -339,12 +354,19 @@ export class OrchestratorRolloutService {
    * error rate) for observability.
    */
   private updateMetrics(): void {
-    const metrics = getMetricsService();
-    // Circuit breaker state: 0=closed, 1=open
-    metrics.setOrchestratorCircuitBreakerState(this.circuitBreakerState.isOpen);
-    // Error rate gauge exposed as 0.0–1.0 fraction
-    const errorRatePercent = this.getErrorRate();
-    metrics.setOrchestratorErrorRate(errorRatePercent / 100);
+    try {
+      const metrics = getMetricsService();
+      // Circuit breaker state: 0=closed, 1=open
+      metrics?.setOrchestratorCircuitBreakerState?.(this.circuitBreakerState.isOpen);
+      // Error rate gauge exposed as 0.0–1.0 fraction
+      const errorRatePercent = this.computeErrorRate();
+      metrics?.setOrchestratorErrorRate?.(errorRatePercent / 100);
+    } catch (error) {
+      logger.warn('Failed to update orchestrator rollout metrics', {
+        service: 'OrchestratorRolloutService',
+        error,
+      });
+    }
   }
 }
 

@@ -53,7 +53,7 @@ Repeated failed logins trigger a temporary lockout and a `429 AUTH_LOGIN_LOCKED_
 | POST   | `/auth/register`        | Register a new user account | ❌                                |
 | POST   | `/auth/login`           | Login and obtain tokens     | ❌                                |
 | POST   | `/auth/refresh`         | Refresh access token        | ❌ (refresh token cookie or body) |
-| POST   | `/auth/logout`          | Logout from current device  | ✅                                |
+| POST   | `/auth/logout`          | Logout from current device  | ✅ (or refresh token cookie)      |
 | POST   | `/auth/logout-all`      | Logout from all devices     | ✅                                |
 | POST   | `/auth/verify-email`    | Verify email address        | ❌                                |
 | POST   | `/auth/forgot-password` | Request password reset      | ❌                                |
@@ -132,8 +132,8 @@ Notes:
 - `timeControl.type` is `blitz`, `rapid`, or `classical`; `initialTime` is 60-7200 seconds; `increment` is 0-60 seconds.
 - AI games must set `isRated=false`. `aiOpponents.difficulty` must provide at least `count` entries.
 - `aiOpponents.mode` is `local_heuristic` or `service`. `aiTypes` (per opponent, same ordering as `difficulty`) overrides `aiType` (single value).
-- Allowed AI types (public create-game schema): `random`, `heuristic`, `minimax`, `mcts`, `descent`, `policy_only`, `gumbel_mcts`, `ig_gmo`.
-- `policy_only` and `ig_gmo` are not part of the canonical difficulty ladder; use them only via explicit AI overrides (testing/tournaments).
+- Allowed AI types (public create-game schema): `random`, `heuristic`, `minimax`, `mcts`, `descent`, `gumbel_mcts`.
+- `policy_only` and `ig_gmo` are answered with `400 VALIDATION_FAILED`, because the AI service cannot play them. A game saved with one of them still opens: at the AI's turn the service refuses (`422 ai_type_unavailable`), and the game's host can continue with the local AI.
 - `rulesOptions` overrides per-game rules (swap rule for 2‑player, ring supply, LPS rounds).
 - `seed` pins the RNG for deterministic replays and parity debugging.
 - Calibration fields are optional metadata for AI difficulty studies (typically paired with AI opponents and unrated games).
@@ -684,7 +684,8 @@ const socket = io('http://localhost:3000', {
 
 - `{ moveType, position, moveNumber? }`
 - `position` can be `"x,y"` (string key) or `{ from?: {x,y[,z]}, to: {x,y[,z]} }`
-- `moveType` is one of: `place_ring`, `move_stack`, `overtaking_capture`, `continue_capture_segment`, `skip_placement`, `swap_sides`, `recovery_slide`, `skip_recovery`
+- `moveType` is one of: `place_ring`, `move_stack`, `overtaking_capture`, `continue_capture_segment`, `skip_placement`, `swap_sides`, `recovery_slide`, `skip_recovery`, `no_placement_action`, `no_movement_action`, `no_line_action`, `no_territory_action`, `skip_capture`, `skip_territory_processing`
+- The last six carry no position of their own (send `{ "to": { "x": 0, "y": 0 } }`) and are accepted only while the game lists them as legal moves
 
 **player_choice_response:**
 

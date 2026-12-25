@@ -77,9 +77,8 @@ describe('GameEventLog', () => {
     });
 
     it('has scrollable container with max height', () => {
-      render(<GameEventLog history={[]} />);
-      const container = screen.getByTestId('game-event-log');
-      expect(container).toHaveClass('min-h-20', 'max-h-64', 'overflow-y-auto');
+      render(<GameEventLog history={[]} systemEvents={['Test event']} />);
+      expect(screen.getByText('Test event').closest('.max-h-64')).toHaveClass('overflow-y-auto');
     });
   });
 
@@ -113,9 +112,9 @@ describe('GameEventLog', () => {
       expect(screen.getByText('Player connected')).toBeInTheDocument();
     });
 
-    it('displays "System events" section label when system events exist', () => {
+    it('labels connection and rules events when there are any', () => {
       render(<GameEventLog history={[]} systemEvents={['Test event']} />);
-      expect(screen.getByText('System events')).toBeInTheDocument();
+      expect(screen.getByText('Connection and rules')).toBeInTheDocument();
     });
 
     it('respects maxEntries limit', () => {
@@ -175,11 +174,9 @@ describe('GameEventLog', () => {
       expect(screen.getByText(/Abandonment/)).toBeInTheDocument();
     });
 
-    it('applies victory styling to victory entry', () => {
-      const victory = createVictoryResult();
-      render(<GameEventLog history={[]} victoryState={victory} />);
-      const victoryElement = screen.getByText(/Player P1 wins/);
-      expect(victoryElement.closest('div')).toHaveClass('bg-emerald-900/40');
+    it('makes the result stand out from the other lines', () => {
+      render(<GameEventLog history={[]} victoryState={createVictoryResult()} />);
+      expect(screen.getByText(/Player P1 wins/)).toHaveClass('font-bold');
     });
   });
 
@@ -420,14 +417,7 @@ describe('GameEventLog', () => {
     });
   });
 
-  describe('styling and layout', () => {
-    it('applies correct border and background styling', () => {
-      render(<GameEventLog history={[]} />);
-      const container = screen.getByTestId('game-event-log');
-      // Updated to match current component styling (bg-slate-900/70, with rounded-xl)
-      expect(container).toHaveClass('border', 'border-slate-700', 'bg-slate-900/70', 'rounded-xl');
-    });
-
+  describe('layout', () => {
     it('renders moves in a list', () => {
       const history = [createHistoryEntry(), createHistoryEntry({ moveNumber: 2 })];
       render(<GameEventLog history={history} />);

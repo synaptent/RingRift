@@ -9,13 +9,16 @@ This module provides faster region detection by:
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..models import Position, Territory
+
 if TYPE_CHECKING:
-    from ..models import BoardState, Territory
+    from ..models import BoardState
 
 
 class BoardGeometryCache:
@@ -33,11 +36,15 @@ class BoardGeometryCache:
         # Build position mappings
         self.position_to_idx: dict[str, int] = {}
         self.idx_to_position: list[str] = []
+        self.positions: tuple[Position, ...] = ()
         self.num_positions = 0
 
         # Neighbor arrays (idx -> list of neighbor indices, -1 = invalid)
         self.neighbors: np.ndarray = None
         self.num_neighbors: np.ndarray = None  # Number of valid neighbors per position
+        # Native Python tuples of valid neighbor indices (avoids NumPy scalar
+        # boxing and -1 sentinel checks inside Python BFS inner loops).
+        self.adjacency: tuple[tuple[int, ...], ...] = ()
 
         self._build_geometry()
 
@@ -101,13 +108,18 @@ class BoardGeometryCache:
 
         self.neighbors = np.full((self.num_positions, max_neighbors), -1, dtype=np.int32)
         self.num_neighbors = np.zeros(self.num_positions, dtype=np.int8)
+        parsed_positions: list[Position] = []
+        adjacency_rows: list[tuple[int, ...]] = []
 
         for pos_key, idx in self.position_to_idx.items():
             parts = pos_key.split(",")
             x, y = int(parts[0]), int(parts[1])
-            z = int(parts[2]) if len(parts) > 2 else 0
+            has_z = len(parts) > 2
+            z = int(parts[2]) if has_z else 0
+            parsed_positions.append(Position(x=x, y=y, z=z if has_z else None))
 
             neighbor_count = 0
+            valid_neighbors: list[int] = []
             for dx, dy, dz in directions_3d:
                 nx = x + dx
                 ny = y + dy
@@ -119,12 +131,17 @@ class BoardGeometryCache:
                     nz = z + dz
                     neighbor_key = f"{nx},{ny},{nz}"
 
-                if neighbor_key in self.position_to_idx:
-                    neighbor_idx = self.position_to_idx[neighbor_key]
+                neighbor_idx = self.position_to_idx.get(neighbor_key)
+                if neighbor_idx is not None:
                     self.neighbors[idx, neighbor_count] = neighbor_idx
+                    valid_neighbors.append(neighbor_idx)
                     neighbor_count += 1
 
             self.num_neighbors[idx] = neighbor_count
+            adjacency_rows.append(tuple(valid_neighbors))
+
+        self.positions = tuple(parsed_positions)
+        self.adjacency = tuple(adjacency_rows)
 
 
 @dataclass
@@ -135,6 +152,17 @@ class RegionCache:
     # Keep immutable cell indices. The actor may change the returned Territory.
     key: tuple | None = None
     regions: tuple[tuple[frozenset[int], int], ...] = ()
+
+
+_THREAD_CACHE = threading.local()
+
+
+def thread_region_cache() -> RegionCache:
+    """The calling thread's RegionCache (its two fields are not written atomically)."""
+    cache = getattr(_THREAD_CACHE, "regions", None)
+    if cache is None:
+        cache = _THREAD_CACHE.regions = RegionCache()
+    return cache
 
 
 def _normalize_key_for_hex(key: str, board_type: str) -> str:
@@ -192,12 +220,7 @@ def find_disconnected_regions_fast(
 
     # Note: We do NOT early-exit if len(active_colors) <= 1
     # Even with 1 player's rings on board, empty disconnected regions CAN be processed
-    # because RegionColors = {} is always a strict subset of non-empty ActiveColors
-    # The _is_color_disconnected check inside region detection handles this correctly
-
-    # Keep active_players for color-disconnection checks in helper functions
-    # (they check if region colors are a strict subset of active colors)
-    active_players = active_colors  # Renamed for clarity - these ARE the active colors
+    # because RegionColors = {} is always a strict subset of non-empty ActiveColors.
 
     if cache is not None:
         # Only the top ring of each stack affects RegionColors. All owners
@@ -214,50 +237,100 @@ def find_disconnected_regions_fast(
     # Distinct sets of cells, preserving first discovery order (R144).
     regions: dict[frozenset[int], int] = {}
 
-    # Get marker colors
-    marker_colors = set()
-    for marker in board.markers.values():
-        marker_colors.add(marker.player)
+    num_positions = geo.num_positions
+    pos_to_idx = geo.position_to_idx
+    adjacency = geo.adjacency
+    is_hex = board_type_str in ("hexagonal", "hex8")
 
-    # Build position -> marker color mapping
-    # Normalize keys for hex boards (convert "x,y" to "x,y,z")
-    marker_at = {}
+    # Map active player colors to bitmasks for O(1) subset checks inside BFS.
+    players_ordered = list(active_colors)
+    color_bits = {player: 1 << bit for bit, player in enumerate(players_ordered)}
+    active_mask = (1 << len(players_ordered)) - 1
+
+    # Group markers by player color while resolving cell indices once.
+    markers_by_color: dict[int, list[int]] = {}
     for key, marker in board.markers.items():
-        normalized_key = _normalize_key_for_hex(key, board_type_str)
-        if normalized_key in geo.position_to_idx:
-            marker_at[geo.position_to_idx[normalized_key]] = marker.player
+        norm_key = _normalize_key_for_hex(key, board_type_str) if is_hex else key
+        idx = pos_to_idx.get(norm_key)
+        color = marker.player
+        bucket = markers_by_color.get(color)
+        if bucket is None:
+            bucket = []
+            markers_by_color[color] = bucket
+        if idx is not None:
+            bucket.append(idx)
 
-    # Build collapsed position set
-    collapsed = set()
+    # Pre-mark collapsed cells in a reusable bytearray template (fast C memcpy per pass).
+    base_visited = bytearray(num_positions)
     for key in board.collapsed_spaces:
-        normalized_key = _normalize_key_for_hex(key, board_type_str)
-        if normalized_key in geo.position_to_idx:
-            collapsed.add(geo.position_to_idx[normalized_key])
+        norm_key = _normalize_key_for_hex(key, board_type_str) if is_hex else key
+        idx = pos_to_idx.get(norm_key)
+        if idx is not None:
+            base_visited[idx] = 1
 
-    # Build stack position -> controlling player mapping
-    stack_at = {}
+    # Store stack controlling-player bitmask per cell (0 if empty).
+    stack_bits = [0] * num_positions
     for key, stack in board.stacks.items():
-        normalized_key = _normalize_key_for_hex(key, board_type_str)
-        if normalized_key in geo.position_to_idx:
-            stack_at[geo.position_to_idx[normalized_key]] = stack.controlling_player
+        norm_key = _normalize_key_for_hex(key, board_type_str) if is_hex else key
+        idx = pos_to_idx.get(norm_key)
+        if idx is not None:
+            stack_bits[idx] = color_bits.get(stack.controlling_player, 0)
 
-    # Find regions for each border color
-    for border_color in marker_colors:
-        new_regions = _find_regions_with_border_color_fast(
-            geo, marker_at, collapsed, stack_at, border_color, active_players
-        )
-        for region_positions in new_regions:
-            regions[frozenset(region_positions)] = border_color
+    # Find regions for each border color in deterministic ascending player order.
+    for border_color in sorted(markers_by_color):
+        border_indices = markers_by_color[border_color]
+        visited = bytearray(base_visited)
+        for b_idx in border_indices:
+            visited[b_idx] = 1
 
-    # Find regions without marker borders
-    new_regions = _find_regions_without_marker_border_fast(
-        geo, marker_at, collapsed, stack_at, active_players
-    )
-    for region_positions in new_regions:
-        # A collapsed-only component may have been seen for an unrelated
-        # marker color too. Preserve its place but replace that attribution.
-        represented = {stack_at[idx] for idx in region_positions if idx in stack_at}
-        regions[frozenset(region_positions)] = next(iter(represented)) if len(represented) == 1 else 0
+        for start_idx in range(num_positions):
+            if visited[start_idx]:
+                continue
+            visited[start_idx] = 1
+            queue = [start_idx]
+            region: list[int] = []
+            represented = 0
+            while queue:
+                cell = queue.pop()
+                region.append(cell)
+                sb = stack_bits[cell]
+                if sb:
+                    represented |= sb
+                for neighbor_idx in adjacency[cell]:
+                    if not visited[neighbor_idx]:
+                        visited[neighbor_idx] = 1
+                        queue.append(neighbor_idx)
+
+            if represented != active_mask:
+                regions[frozenset(region)] = border_color
+
+    # Find regions without marker borders (flood stops only at collapsed spaces/edges).
+    visited = bytearray(base_visited)
+    for start_idx in range(num_positions):
+        if visited[start_idx]:
+            continue
+        visited[start_idx] = 1
+        queue = [start_idx]
+        region = []
+        represented = 0
+        while queue:
+            cell = queue.pop()
+            region.append(cell)
+            sb = stack_bits[cell]
+            if sb:
+                represented |= sb
+            for neighbor_idx in adjacency[cell]:
+                if not visited[neighbor_idx]:
+                    visited[neighbor_idx] = 1
+                    queue.append(neighbor_idx)
+
+        if represented != active_mask:
+            # Sole represented controller owns collapsed-only region; 0 if empty or multicolor.
+            if represented and not (represented & (represented - 1)):
+                owner = players_ordered[represented.bit_length() - 1]
+            else:
+                owner = 0
+            regions[frozenset(region)] = owner
 
     if cache is not None:
         cache.regions = tuple(regions.items())
@@ -273,57 +346,36 @@ def _find_regions_with_border_color_fast(
     border_color: int,
     active_players: set[int],
 ) -> list[set[int]]:
-    """
-    Find regions where markers of border_color act as borders.
-    Uses numpy-based flood fill for efficiency.
-    """
-    regions = []
-    visited = np.zeros(geo.num_positions, dtype=np.bool_)
+    """Find regions where markers of border_color act as borders."""
+    regions: list[set[int]] = []
+    num_positions = geo.num_positions
+    adjacency = geo.adjacency
+    visited = bytearray(num_positions)
 
-    # Mark border positions as visited (they can't be part of regions)
-    for idx in range(geo.num_positions):
-        if idx in collapsed or (idx in marker_at and marker_at[idx] == border_color):
-            visited[idx] = True
+    for idx in collapsed:
+        visited[idx] = 1
+    for idx, color in marker_at.items():
+        if color == border_color:
+            visited[idx] = 1
 
-    # Flood fill from each unvisited position
-    for start_idx in range(geo.num_positions):
+    for start_idx in range(num_positions):
         if visited[start_idx]:
             continue
-
-        # BFS flood fill
-        region = set()
+        visited[start_idx] = 1
         queue = [start_idx]
-        visited[start_idx] = True
-
+        region: set[int] = set()
+        players_in_region: set[int] = set()
         while queue:
-            idx = queue.pop()
-            region.add(idx)
+            cell = queue.pop()
+            region.add(cell)
+            owner = stack_at.get(cell)
+            if owner is not None:
+                players_in_region.add(owner)
+            for neighbor_idx in adjacency[cell]:
+                if not visited[neighbor_idx]:
+                    visited[neighbor_idx] = 1
+                    queue.append(neighbor_idx)
 
-            # Check neighbors
-            for n in range(geo.num_neighbors[idx]):
-                neighbor_idx = geo.neighbors[idx, n]
-                if neighbor_idx < 0 or visited[neighbor_idx]:
-                    continue
-
-                # Skip borders
-                if neighbor_idx in collapsed:
-                    visited[neighbor_idx] = True
-                    continue
-                if neighbor_idx in marker_at and marker_at[neighbor_idx] == border_color:
-                    visited[neighbor_idx] = True
-                    continue
-
-                visited[neighbor_idx] = True
-                queue.append(neighbor_idx)
-
-        # Check if region is disconnected (not all active players represented)
-        players_in_region = set()
-        for idx in region:
-            if idx in stack_at:
-                players_in_region.add(stack_at[idx])
-
-        # Match TS + slow-path semantics: empty regions still count as
-        # disconnected if they exclude at least one active player.
         if players_in_region < active_players:
             regions.append(region)
 
@@ -337,40 +389,32 @@ def _find_regions_without_marker_border_fast(
     stack_at: dict[int, int],
     active_players: set[int],
 ) -> list[set[int]]:
-    """
-    Find regions bounded only by collapsed spaces and edges.
-
-    Mirrors TS findRegionsWithoutMarkerBorder and the slow path
-    (BoardManager._find_regions_without_marker_border): the flood stops only
-    at collapsed spaces, so markers inside are part of the region. A
-    component built that way is always bounded by collapsed spaces and edges.
-    This used to treat markers as walls, so a collapsed-bounded region that
-    contained markers was never found (TS and the slow path found it).
-    """
-    regions = []
-    visited = np.zeros(geo.num_positions, dtype=np.bool_)
+    """Find regions bounded only by collapsed spaces and edges."""
+    regions: list[set[int]] = []
+    num_positions = geo.num_positions
+    adjacency = geo.adjacency
+    visited = bytearray(num_positions)
     for idx in collapsed:
-        visited[idx] = True
+        visited[idx] = 1
 
-    for start_idx in range(geo.num_positions):
+    for start_idx in range(num_positions):
         if visited[start_idx]:
             continue
-
-        region = set()
+        visited[start_idx] = 1
         queue = [start_idx]
-        visited[start_idx] = True
+        region: set[int] = set()
+        players_in_region: set[int] = set()
         while queue:
-            idx = queue.pop()
-            region.add(idx)
-            for n in range(geo.num_neighbors[idx]):
-                neighbor_idx = geo.neighbors[idx, n]
-                if neighbor_idx < 0 or visited[neighbor_idx]:
-                    continue
-                visited[neighbor_idx] = True
-                queue.append(neighbor_idx)
+            cell = queue.pop()
+            region.add(cell)
+            owner = stack_at.get(cell)
+            if owner is not None:
+                players_in_region.add(owner)
+            for neighbor_idx in adjacency[cell]:
+                if not visited[neighbor_idx]:
+                    visited[neighbor_idx] = 1
+                    queue.append(neighbor_idx)
 
-        players_in_region = {stack_at[idx] for idx in region if idx in stack_at}
-        # R142 applies to empty and multicolor islands, too.
         if players_in_region < active_players:
             regions.append(region)
 
@@ -382,20 +426,10 @@ def _create_territory(
     region_indices: frozenset[int],
     owner: int,
 ) -> Territory:
-    """Create a Territory object from region indices."""
-    from ..models import Position, Territory
-
-    positions = []
-    for idx in region_indices:
-        pos_key = geo.idx_to_position[idx]
-        parts = pos_key.split(",")
-        x, y = int(parts[0]), int(parts[1])
-        # Handle "x,y,z" format for hexagonal boards
-        z = int(parts[2]) if len(parts) > 2 else None
-        positions.append(Position(x=x, y=y, z=z))
-
+    """Create a Territory object from region indices using cached frozen Positions."""
+    positions = geo.positions
     return Territory(
-        spaces=positions,
+        spaces=[positions[idx] for idx in region_indices],
         controllingPlayer=owner,  # Generator supplies the actor for unowned regions.
         isDisconnected=True,
     )

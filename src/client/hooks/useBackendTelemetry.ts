@@ -73,6 +73,7 @@ export function useBackendTelemetry(
   const weirdStateFirstSeenAtRef = useRef<number | null>(null);
   const weirdStateTypeRef = useRef<RulesUxWeirdStateType | 'none'>('none');
   const weirdStateResignReportedRef = useRef<Set<string>>(new Set());
+  const weirdStateGameIdRef = useRef<string | null>(null);
 
   // Calibration tracking
   const reportedGame = useRef<string | null>(null);
@@ -101,6 +102,14 @@ export function useBackendTelemetry(
   // coarse-grained rules-UX telemetry when the local player resigns while a
   // weird state is active.
   useEffect(() => {
+    const activeGameId = gameState?.id ?? routeGameId;
+    if (weirdStateGameIdRef.current !== null && weirdStateGameIdRef.current !== activeGameId) {
+      weirdStateTypeRef.current = 'none';
+      weirdStateFirstSeenAtRef.current = null;
+      weirdStateResignReportedRef.current.clear();
+    }
+    weirdStateGameIdRef.current = activeGameId;
+
     if (!gameState) {
       weirdStateTypeRef.current = 'none';
       weirdStateFirstSeenAtRef.current = null;
@@ -127,7 +136,7 @@ export function useBackendTelemetry(
       weirdStateTypeRef.current = nextType as RulesUxWeirdStateType;
       weirdStateFirstSeenAtRef.current = Date.now();
     }
-  }, [gameState, victoryState]);
+  }, [gameState, victoryState, routeGameId]);
 
   // On a route change, the last game's state can outlive its URL. Only
   // attribute completion to the selected service opponent in the same game.

@@ -28,6 +28,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import logging
+import threading
 import time
 from typing import Any
 
@@ -46,6 +47,7 @@ logger = logging.getLogger(__name__)
 # Key: (architecture_type, device_str, model_path, checkpoint_signature, board_type)
 # Value: (loaded model instance, creation_timestamp, last_access_timestamp)
 _MODEL_CACHE: dict[tuple[str, str, str, Any, str], tuple[nn.Module, float, float]] = {}
+_MODEL_CACHE_LOCK = threading.RLock()
 
 # Cache configuration
 MODEL_CACHE_TTL_SECONDS = ONE_HOUR  # 1 hour TTL for cached models
@@ -64,10 +66,14 @@ def set_tournament_mode(enabled: bool, max_models: int = 50) -> None:
     """
     global MODEL_CACHE_MAX_SIZE
     if enabled:
-        MODEL_CACHE_MAX_SIZE = max_models
+        if max_models < 1:
+            raise ValueError(f"max_models must be >= 1, got {max_models}")
+        with _MODEL_CACHE_LOCK:
+            MODEL_CACHE_MAX_SIZE = max_models
         logger.info(f"Tournament mode enabled: cache size increased to {max_models}")
     else:
-        MODEL_CACHE_MAX_SIZE = 10  # Restore default
+        with _MODEL_CACHE_LOCK:
+            MODEL_CACHE_MAX_SIZE = 10  # Restore default
         logger.info("Tournament mode disabled: cache size restored to default")
 
 
@@ -89,34 +95,36 @@ def evict_stale_models() -> int:
     """
     now = time.time()
     evicted = 0
-    keys_to_remove = []
 
-    # First pass: remove models older than TTL
-    for key, (_model, _created_at, last_access) in _MODEL_CACHE.items():
-        if now - last_access > MODEL_CACHE_TTL_SECONDS:
-            keys_to_remove.append(key)
+    with _MODEL_CACHE_LOCK:
+        # First pass: remove models older than TTL
+        snapshot = list(_MODEL_CACHE.items())
+        keys_to_remove = [
+            key
+            for key, (_model, _created_at, last_access) in snapshot
+            if now - last_access > MODEL_CACHE_TTL_SECONDS
+        ]
 
-    # Only drop the cache entry. Never move an evicted model to the CPU:
-    # cached AI instances in running games still hold it and send inputs to
-    # the GPU/MPS device, so their next evaluation failed and they fell back
-    # to the heuristic. Memory is released when the last holder lets go.
-    for key in keys_to_remove:
-        del _MODEL_CACHE[key]
-        evicted += 1
-
-    # Second pass: if still over limit, remove least recently used
-    if len(_MODEL_CACHE) > MODEL_CACHE_MAX_SIZE:
-        # Sort by last_access timestamp (oldest first)
-        sorted_items = sorted(
-            _MODEL_CACHE.items(),
-            key=lambda x: x[1][2]  # last_access timestamp
-        )
-        # Remove oldest until under limit
-        while len(_MODEL_CACHE) > MODEL_CACHE_MAX_SIZE and sorted_items:
-            key, _entry = sorted_items.pop(0)
-            if key in _MODEL_CACHE:
-                del _MODEL_CACHE[key]
+        # Only drop the cache entry. Never move an evicted model to the CPU:
+        # cached AI instances in running games still hold it and send inputs to
+        # the GPU/MPS device, so their next evaluation failed and they fell back
+        # to the heuristic. Memory is released when the last holder lets go.
+        for key in keys_to_remove:
+            if _MODEL_CACHE.pop(key, None) is not None:
                 evicted += 1
+
+        # Second pass: if still over limit, remove least recently used
+        max_size = max(0, MODEL_CACHE_MAX_SIZE)
+        excess = len(_MODEL_CACHE) - max_size
+        if excess > 0:
+            # Sort by last_access timestamp (oldest first)
+            sorted_items = sorted(
+                _MODEL_CACHE.items(),
+                key=lambda x: x[1][2],  # last_access timestamp
+            )
+            for key, _entry in sorted_items[:excess]:
+                if _MODEL_CACHE.pop(key, None) is not None:
+                    evicted += 1
 
     if evicted > 0:
         _clear_gpu_caches()
@@ -133,12 +141,13 @@ def clear_model_cache() -> None:
     This is especially important for MPS where memory management is more
     aggressive than CUDA.
     """
-    cache_size = len(_MODEL_CACHE)
+    with _MODEL_CACHE_LOCK:
+        cache_size = len(_MODEL_CACHE)
+        # Models are not moved to the CPU here: searches still running (for
+        # example during /ai/reload_models) may hold them. GPU memory is
+        # released once nothing references a model any more.
+        _MODEL_CACHE.clear()
 
-    # Models are not moved to the CPU here: searches still running (for
-    # example during /ai/reload_models) may hold them. GPU memory is
-    # released once nothing references a model any more.
-    _MODEL_CACHE.clear()
     _clear_gpu_caches()
 
     # Force garbage collection
@@ -150,7 +159,8 @@ def clear_model_cache() -> None:
 
 def get_cached_model_count() -> int:
     """Return the number of models currently in the cache."""
-    return len(_MODEL_CACHE)
+    with _MODEL_CACHE_LOCK:
+        return len(_MODEL_CACHE)
 
 
 def get_cache_ref() -> dict[tuple[str, str, str, Any, str], tuple[nn.Module, float, float]]:

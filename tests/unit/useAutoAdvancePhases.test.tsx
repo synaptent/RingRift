@@ -23,15 +23,18 @@ function makeMove(type: MoveType, extra: Partial<Move> = {}): Move {
   };
 }
 
-// The hook reads only gameStatus, currentPhase and moveHistory.length from the state.
-// A full GameState needs a board, players and many other fields that play no part here,
-// so the three fields are built as a typed Pick and widened with a cast.
+// Use only the state fields that identify the owner and the pending phase.
 function makeState(
   currentPhase: GamePhase,
   historyLength: number,
   gameStatus: GameStatus = 'active'
 ): GameState {
-  const fields: Pick<GameState, 'currentPhase' | 'gameStatus' | 'moveHistory'> = {
+  const fields: Pick<
+    GameState,
+    'id' | 'currentPlayer' | 'currentPhase' | 'gameStatus' | 'moveHistory'
+  > = {
+    id: 'game-a',
+    currentPlayer: 1,
     currentPhase,
     gameStatus,
     moveHistory: Array.from({ length: historyLength }, () => makeMove('place_ring')),
@@ -39,14 +42,25 @@ function makeState(
   return fields as GameState;
 }
 
-const NO_ACTION_TYPES = [
-  'no_placement_action',
-  'no_movement_action',
-  'no_line_action',
-  'no_territory_action',
-  'skip_capture',
-  'skip_recovery',
-] as const;
+const NO_ACTION_CASES: [MoveType, GamePhase][] = [
+  ['no_placement_action', 'ring_placement'],
+  ['no_movement_action', 'movement'],
+  ['no_line_action', 'line_processing'],
+  ['no_territory_action', 'territory_processing'],
+  ['skip_capture', 'capture'],
+  ['skip_recovery', 'movement'],
+];
+
+const phases: GamePhase[] = [
+  'ring_placement',
+  'movement',
+  'capture',
+  'chain_capture',
+  'line_processing',
+  'territory_processing',
+  'forced_elimination',
+  'game_over',
+];
 
 function setup(overrides: Partial<Props> = {}) {
   const submitMove = jest.fn<void, [PartialMove]>();
@@ -78,20 +92,27 @@ describe('useAutoAdvancePhases', () => {
   });
 
   describe('submitting the single no-action move', () => {
-    it.each(NO_ACTION_TYPES)('submits %s once, exactly 150 ms after render', (type) => {
-      const { submitMove } = setup({ validMoves: [makeMove(type)] });
+    it.each(NO_ACTION_CASES)(
+      'submits %s once in %s, exactly 150 ms after render',
+      (type, phase) => {
+        const { submitMove } = setup({
+          gameState: makeState(phase, 4),
+          validMoves: [makeMove(type)],
+        });
 
-      jest.advanceTimersByTime(149);
-      expect(submitMove.mock.calls).toStrictEqual([]);
+        jest.advanceTimersByTime(149);
+        expect(submitMove.mock.calls).toStrictEqual([]);
 
-      jest.advanceTimersByTime(1);
-      expect(submitMove.mock.calls).toStrictEqual([
-        [{ type, player: 1, to: { x: 2, y: 3 }, from: undefined }],
-      ]);
-    });
+        jest.advanceTimersByTime(1);
+        expect(submitMove.mock.calls).toStrictEqual([
+          [{ type, player: 1, to: { x: 2, y: 3 }, from: undefined }],
+        ]);
+      }
+    );
 
     it('passes on only type, player, to and from, not other fields of the move', () => {
       const { submitMove } = setup({
+        gameState: { ...makeState('capture', 4), currentPlayer: 2 },
         validMoves: [
           makeMove('skip_capture', {
             player: 2,
@@ -113,7 +134,10 @@ describe('useAutoAdvancePhases', () => {
     });
 
     it('submits a from key whose value is undefined when the move has no from', () => {
-      const { submitMove } = setup({ validMoves: [makeMove('no_line_action')] });
+      const { submitMove } = setup({
+        gameState: makeState('line_processing', 4),
+        validMoves: [makeMove('no_line_action')],
+      });
 
       jest.advanceTimersByTime(150);
 
@@ -173,7 +197,7 @@ describe('useAutoAdvancePhases', () => {
 
     it('submits nothing when there are two valid moves, even if both are no-action moves', () => {
       const { submitMove } = setup({
-        validMoves: [makeMove('no_movement_action'), makeMove('skip_capture')],
+        validMoves: [makeMove('no_movement_action'), makeMove('skip_recovery')],
       });
 
       jest.advanceTimersByTime(1000);
@@ -184,13 +208,123 @@ describe('useAutoAdvancePhases', () => {
     it.each(['place_ring', 'move_stack'] as const)(
       'submits nothing when the single valid move is an ordinary %s',
       (type) => {
-        const { submitMove } = setup({ validMoves: [makeMove(type)] });
+        const { submitMove } = setup({
+          gameState: makeState(type === 'place_ring' ? 'ring_placement' : 'movement', 4),
+          validMoves: [makeMove(type)],
+        });
 
         jest.advanceTimersByTime(1000);
 
         expect(submitMove.mock.calls).toStrictEqual([]);
       }
     );
+  });
+
+  describe('stale phases', () => {
+    const mismatches = NO_ACTION_CASES.flatMap(([type, expected]) =>
+      phases.filter((phase) => phase !== expected).map((phase) => ({ type, phase }))
+    );
+
+    it.each(mismatches)('does not schedule $type during $phase', ({ type, phase }) => {
+      const { submitMove } = setup({
+        gameState: makeState(phase, 4),
+        validMoves: [makeMove(type)],
+      });
+      const timers = jest.getTimerCount();
+      jest.advanceTimersByTime(1000);
+      expect(submitMove).not.toHaveBeenCalled();
+      expect(timers).toBe(0);
+    });
+
+    it('cancels a pending pass and waits for the new phase’s move', () => {
+      const { rerender, submitMove, initialProps } = setup();
+      jest.advanceTimersByTime(100);
+      const capture = { ...initialProps, gameState: makeState('capture', 4) };
+      rerender(capture);
+      jest.advanceTimersByTime(1000);
+      expect(submitMove).not.toHaveBeenCalled();
+
+      rerender({ ...capture, validMoves: [makeMove('skip_capture')] });
+      jest.advanceTimersByTime(149);
+      expect(submitMove).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(submitMove.mock.calls).toStrictEqual([
+        [{ type: 'skip_capture', player: 1, to: { x: 2, y: 3 }, from: undefined }],
+      ]);
+    });
+
+    it('starts the delay when the phase catches up to the move list', () => {
+      const { rerender, submitMove, initialProps } = setup({ gameState: makeState('capture', 4) });
+      jest.advanceTimersByTime(1000);
+      expect(submitMove).not.toHaveBeenCalled();
+
+      rerender({ ...initialProps, gameState: makeState('movement', 4) });
+      jest.advanceTimersByTime(149);
+      expect(submitMove).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(submitMove).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps duplicate protection across a stale phase but resets it on disconnect', () => {
+      const { rerender, submitMove, initialProps } = setup();
+      jest.advanceTimersByTime(150);
+      expect(submitMove).toHaveBeenCalledTimes(1);
+
+      rerender({ ...initialProps, gameState: makeState('capture', 4) });
+      jest.advanceTimersByTime(1000);
+      rerender(initialProps);
+      jest.advanceTimersByTime(150);
+      expect(submitMove).toHaveBeenCalledTimes(1);
+
+      rerender({ ...initialProps, validMoves: null });
+      rerender(initialProps);
+      jest.advanceTimersByTime(150);
+      expect(submitMove).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('automatic move ownership', () => {
+    it.each([
+      ['game-b', 1],
+      ['game-a', 2],
+    ] as const)(
+      'submits once for a new owner %s player %i at the same phase and history length',
+      (id, currentPlayer) => {
+        const { rerender, initialProps, submitMove } = setup();
+        jest.advanceTimersByTime(150);
+        const props = {
+          ...initialProps,
+          gameState: { ...makeState('movement', 4), id, currentPlayer },
+          validMoves: [makeMove('no_movement_action', { player: currentPlayer })],
+        };
+        rerender(props);
+        jest.advanceTimersByTime(149);
+        expect(submitMove).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(1);
+        rerender({
+          ...props,
+          gameState: { ...props.gameState },
+          validMoves: [{ ...props.validMoves[0], id: 'refresh' }],
+        });
+        jest.advanceTimersByTime(150);
+        expect(submitMove).toHaveBeenCalledTimes(2);
+        expect(submitMove).toHaveBeenLastCalledWith(
+          expect.objectContaining({ player: currentPlayer })
+        );
+      }
+    );
+
+    it('ignores a forced move for another actor until the correct one arrives', () => {
+      const { rerender, initialProps, submitMove } = setup({
+        validMoves: [makeMove('no_movement_action', { player: 2 })],
+      });
+      jest.advanceTimersByTime(150);
+      expect(submitMove).not.toHaveBeenCalled();
+      rerender({ ...initialProps, validMoves: [makeMove('no_movement_action')] });
+      jest.advanceTimersByTime(150);
+      expect(submitMove).toHaveBeenCalledTimes(1);
+      expect(submitMove).toHaveBeenCalledWith(expect.objectContaining({ player: 1 }));
+    });
   });
 
   describe('double submission', () => {
@@ -216,10 +350,17 @@ describe('useAutoAdvancePhases', () => {
       const { submitMove, rerender, initialProps } = setup();
       jest.advanceTimersByTime(150);
 
-      rerender({ ...initialProps, gameState: makeState('capture', 4) });
+      rerender({
+        ...initialProps,
+        gameState: makeState('capture', 4),
+        validMoves: [makeMove('skip_capture')],
+      });
       jest.advanceTimersByTime(150);
 
-      expect(submitMove.mock.calls).toStrictEqual([submittedOnce[0], submittedOnce[0]]);
+      expect(submitMove.mock.calls).toStrictEqual([
+        submittedOnce[0],
+        [{ type: 'skip_capture', player: 1, to: { x: 2, y: 3 }, from: undefined }],
+      ]);
     });
 
     it('submits again when the move history grows', () => {
@@ -236,17 +377,17 @@ describe('useAutoAdvancePhases', () => {
       const { submitMove, rerender, initialProps } = setup();
       jest.advanceTimersByTime(150);
 
-      rerender({ ...initialProps, validMoves: [makeMove('skip_capture')] });
+      rerender({ ...initialProps, validMoves: [makeMove('skip_recovery')] });
       jest.advanceTimersByTime(150);
 
       expect(submitMove.mock.calls).toStrictEqual([
         submittedOnce[0],
-        [{ type: 'skip_capture', player: 1, to: { x: 2, y: 3 }, from: undefined }],
+        [{ type: 'skip_recovery', player: 1, to: { x: 2, y: 3 }, from: undefined }],
       ]);
     });
   });
 
-  describe('the remembered key is cleared by every guard', () => {
+  describe('guards that clear the remembered key', () => {
     const guardedRenders: [string, Partial<Props>][] = [
       ['gameState is null', { gameState: null }],
       ['the game is paused', { gameState: makeState('movement', 4, 'paused') }],
@@ -254,17 +395,12 @@ describe('useAutoAdvancePhases', () => {
       ['validMoves is null', { validMoves: null }],
       [
         'validMoves has two moves',
-        { validMoves: [makeMove('no_movement_action'), makeMove('skip_capture')] },
+        { validMoves: [makeMove('no_movement_action'), makeMove('skip_recovery')] },
       ],
       ['the single move is an ordinary move', { validMoves: [makeMove('move_stack')] }],
     ];
 
-    // NOTE(owner): src/client/hooks/useAutoAdvancePhases.ts:55, :61, :67 and :75 each set
-    // submittedRef.current = null before returning, and the key is only stored when the timer
-    // fires (line 87). Verified here: after a submit, one render that passes through any of these
-    // guards and a return to the same phase, history length and move type submit the same
-    // position a second time. Whether the callers can produce such a render sequence was not
-    // checked.
+    // These guards reset the submitted key so reconnecting can retry the position.
     it.each(guardedRenders)(
       'submits the same position a second time after a render where %s',
       (_name, guarded) => {
@@ -306,6 +442,7 @@ describe('useAutoAdvancePhases', () => {
 
       rerender({
         ...initialProps,
+        gameState: { ...makeState('movement', 4), currentPlayer: 2 },
         validMoves: [makeMove('skip_recovery', { player: 2, to: { x: 7, y: 8 } })],
         submitMove: second,
       });

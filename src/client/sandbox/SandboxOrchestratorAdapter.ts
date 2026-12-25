@@ -53,7 +53,7 @@ import {
   isSandboxAiStallDiagnosticsEnabled,
   isTestEnvironment,
 } from '../../shared/utils/envFlags';
-import { recordSandboxAiDiagnostics } from './sandboxAiDiagnostics';
+import { captureSandboxAiRecorder } from './sandboxAiDiagnostics';
 import type {
   ProcessTurnResult,
   PendingDecision,
@@ -658,6 +658,7 @@ export class SandboxOrchestratorAdapter {
       // RR-FIX-2026-01-12: Invalidate valid moves cache after state change
       this.cachedValidMoves = null;
       this.cachedValidMovesKey = null;
+      this.chainCaptureOptions = undefined;
 
       const hashAfter = hashGameState(result.nextState);
       const durationMs = Date.now() - startTime;
@@ -940,6 +941,7 @@ export class SandboxOrchestratorAdapter {
               ? Math.max(1, Math.min(10, Math.round(difficultyRaw)))
               : 5;
 
+          const recordSandboxAiDiagnostics = captureSandboxAiRecorder();
           const stateForService = this.stateAccessor.getGameState();
           const policy = this.stateAccessor.opponents?.();
           const signal = policy?.signal;
@@ -952,10 +954,11 @@ export class SandboxOrchestratorAdapter {
               },
               signal
             );
+          const opponentId =
+            stateForService.players.find((p) => p.playerNumber === decision.player)?.id ?? playerId;
           const serviceResult = policy
             ? await policy.request(
-                stateForService.players.find((p) => p.playerNumber === decision.player)?.id ??
-                  playerId,
+                opponentId,
                 difficulty,
                 request,
                 (reply) => !!matchServiceMove(reply.move, decision.options)
@@ -986,8 +989,9 @@ export class SandboxOrchestratorAdapter {
               numPlayers: stateForService.players.length,
               playerNumber: decision.player,
               requestedDifficulty: difficulty,
-              source: 'unavailable',
-              error: 'service_unavailable',
+              ...(policy?.localAfterMove(opponentId) !== undefined
+                ? { source: 'local' as const }
+                : { source: 'unavailable' as const, error: 'service_unavailable' }),
             });
           }
 

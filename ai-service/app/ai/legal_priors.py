@@ -10,13 +10,55 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
 
-from app.models import BoardType
+from app.models import BoardType, MoveType
 
 from .inference_evidence import record_fallback
+
+
+@lru_cache(maxsize=16)
+def _policy_index_cache(
+    board_type: BoardType,
+    board_size: int,
+    policy_size: int,
+    encoder_tag: str,
+) -> dict[tuple[Any, ...], int]:
+    """Bounded per-layout cache of canonical ordinary move policy indices."""
+    return {}
+
+
+def _resolve_canonical_index_cache(
+    board: Any,
+    policy_size: int,
+    encode: Any,
+    network: Any,
+    *,
+    hex_encoder: bool,
+) -> dict[tuple[Any, ...], int] | None:
+    """Return a layout-scoped cache only for unpatched canonical small-board encoders."""
+    kind = getattr(board, "type", None)
+    size = getattr(board, "size", None)
+    if kind not in (BoardType.SQUARE8, BoardType.HEX8) or not isinstance(size, int):
+        return None
+    owner = getattr(encode, "__self__", None)
+    if owner is None or "encode_move" in getattr(owner, "__dict__", {}):
+        return None
+    owner_cls = type(owner)
+    if hex_encoder or kind == BoardType.HEX8:
+        if owner_cls.__name__ != "ActionEncoderHex":
+            return None
+        return _policy_index_cache(kind, size, policy_size, f"hex:{owner_cls.__qualname__}")
+    if owner is not network or owner_cls.__name__ != "NeuralNetAI":
+        return None
+    model_policy_size = getattr(getattr(network, "model", None), "policy_size", None)
+    if model_policy_size != policy_size:
+        return None
+    # Key by board_size / policy layout so MAX_N vs compact heads stay separate.
+    return _policy_index_cache(kind, size, policy_size, f"sq:{owner_cls.__qualname__}")
 
 
 def _threshold() -> float:
@@ -107,16 +149,41 @@ def project_policy(
         return uniform_prior(0)
     try:
         vector, encode, special = checked_policy(row, board, network, hex_encoder=hex_encoder)
+        index_cache = _resolve_canonical_index_cache(
+            board, vector.size, encode, network, hex_encoder=hex_encoder
+        )
         groups: dict[int, list[int]] = {}
         ordinary: set[int] = set()
         for i, move in enumerate(moves):
-            idx = encode(move, board)
+            action = getattr(move, "type", None)
+            to_pos = getattr(move, "to", None)
+            if (
+                index_cache is not None
+                and to_pos is not None
+                and action in (MoveType.PLACE_RING, MoveType.MOVE_STACK)
+            ):
+                from_pos = getattr(move, "from_pos", None)
+                geom_key = (
+                    action,
+                    None if from_pos is None else (from_pos.x, from_pos.y, from_pos.z),
+                    (to_pos.x, to_pos.y, to_pos.z),
+                    getattr(move, "placement_count", None),
+                    getattr(move, "placed_on_stack", None),
+                )
+                cached_idx = index_cache.get(geom_key)
+                if cached_idx is not None:
+                    idx = cached_idx
+                else:
+                    idx = encode(move, board)
+                    if 0 <= idx < vector.size and len(index_cache) < vector.size:
+                        index_cache[geom_key] = idx
+            else:
+                idx = encode(move, board)
             if idx < 0:
                 continue
             if idx >= vector.size:
                 return uniform_prior(count, "policy_shape_mismatch")
             groups.setdefault(idx, []).append(i)
-            action = getattr(move, "type", None)
             name = getattr(action, "value", str(action))
             if idx != special and not name.startswith(("skip_", "no_")) and name != "swap_sides":
                 ordinary.add(idx)

@@ -551,6 +551,11 @@ export {
   getMarkerCount,
 } from './aggregates/VictoryAggregate';
 
+// Final ranking of all players (RR-CANON-R175 to R179)
+export { rankPlayers, NEVER_ELIMINATED } from './rankPlayers';
+export type { FinalRanking, RankingScore } from './rankPlayers';
+export { finalRanking, findEliminationTurns, rankingForResult } from './finalRanking';
+
 // =============================================================================
 // RECOVERY AGGREGATE
 // =============================================================================

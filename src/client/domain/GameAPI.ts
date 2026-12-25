@@ -11,6 +11,7 @@ import type {
   RematchRequestPayload,
   RematchResponsePayload,
   PositionEvaluationPayload,
+  PlayerJoinedPayload,
   PlayerDisconnectedPayload,
   PlayerReconnectedPayload,
 } from '../../shared/types/websocket';
@@ -43,6 +44,8 @@ export interface GameEventHandlers {
   onError: (payload: WebSocketErrorPayload | unknown) => void;
   onDisconnect: (reason: string) => void;
   onConnectionStatusChange?: (status: ConnectionStatus) => void;
+  /** The server's regular check arrived, so the connection still works. */
+  onHeartbeat?: () => void;
   /** Optional handler for decision-phase timeout warnings (countdown UX). */
   onDecisionPhaseTimeoutWarning?: (payload: DecisionPhaseTimeoutWarningPayload) => void;
   /** Optional handler for final decision-phase timeout + auto-resolve events. */
@@ -57,6 +60,8 @@ export interface GameEventHandlers {
   onRematchResponse?: (payload: RematchResponsePayload) => void;
   /** Optional handler for AI position evaluation events (analysis mode). */
   onPositionEvaluation?: (payload: PositionEvaluationPayload) => void;
+  /** Ordinary room joins can include a player returning after the grace period. */
+  onPlayerJoined?: (payload: PlayerJoinedPayload) => void;
   /** Optional handler for when another player in the game disconnects. */
   onPlayerDisconnected?: (payload: PlayerDisconnectedPayload) => void;
   /** Optional handler for when a disconnected player reconnects. */
@@ -84,9 +89,10 @@ export interface GameConnection {
   /** Respond to a pending PlayerChoice. */
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): void;
 
-  /** Send a chat message for the current game. */
   respondToAIFallback(offerId: string, action: 'local' | 'retry'): void;
-  sendChatMessage(text: string): void;
+
+  /** True when emitted locally. Delivery is confirmed separately by the server. */
+  sendChatMessage(text: string): boolean;
 
   /** Request a rematch for the current (completed) game. */
   requestRematch(): void;

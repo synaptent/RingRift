@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import os
+import shlex
 import sqlite3
 import subprocess
 import time
@@ -26,6 +27,15 @@ from typing import TYPE_CHECKING, Any
 from app.core.async_context import fire_and_forget
 from app.coordination.sync_mixin_base import SyncMixinBase
 from app.config.coordination_defaults import build_ssh_options
+from app.config.cluster_auth import remote_aria2_command, remote_curl_command
+from app.utils.file_names import SAFE_FILE_NAME as _SAFE_FILE_NAME
+from app.utils.remote_database import (
+    file_md5,
+    install_command,
+    prepare_command,
+    quote_remote_path,
+    staged_path,
+)
 
 if TYPE_CHECKING:
     from app.coordination.sync_strategies import AutoSyncConfig, SyncStats
@@ -82,6 +92,11 @@ class SyncPushMixin(SyncMixinBase):
         
         filtered_databases = []
         for db in databases:
+            if db.is_dir():
+                # Older versions of rsync_push made folders called x.db. rsync would
+                # copy the whole folder to the other nodes.
+                logger.warning(f"[AutoSyncDaemon] Not syncing a folder named like a database: {db}")
+                continue
             try:
                 size = db.stat().st_size
             except OSError:
@@ -336,21 +351,28 @@ class SyncPushMixin(SyncMixinBase):
         if os.path.exists(key_path):
             ssh_opts.extend(["-i", key_path])
 
+        # Not straight to remote_dest, see app/utils/remote_database.py
+        digest = await asyncio.to_thread(file_md5, source)
+        folder = quote_remote_path(f"{games_path}/synced")
+
         # aria2c with: 16 connections, 1MB chunks, auto-resume, checksum after
         # --file-allocation=none avoids pre-allocating disk (faster start)
         # --max-overall-download-limit caps bandwidth to avoid saturating link
         bw_limit = f"{self.get_bandwidth_for_node(target['node_id'])}K"
         aria2_cmd = (
-            f"mkdir -p $(dirname '{remote_dest}') && "
-            f"which aria2c > /dev/null 2>&1 && "
-            f"aria2c --max-connection-per-server=16 --split=16 "
-            f"--min-split-size=1M --file-allocation=none "
-            f"--max-overall-download-limit={bw_limit} "
-            f"--connect-timeout=10 --timeout=300 --max-tries=3 "
-            f"--retry-wait=5 --auto-file-renaming=false "
-            f"--allow-overwrite=true --check-integrity=false "
-            f"-d $(dirname '{remote_dest}') -o $(basename '{remote_dest}') "
-            f"'{pull_url}'"
+            f"which aria2c > /dev/null 2>&1 && ( mkdir -p {folder} && cd {folder} && "
+            + remote_aria2_command(
+                "--max-connection-per-server=16 --split=16 "
+                "--min-split-size=1M --file-allocation=none "
+                f"--max-overall-download-limit={bw_limit} "
+                "--connect-timeout=10 --timeout=300 --max-tries=3 "
+                "--retry-wait=5 --auto-file-renaming=false "
+                "--allow-overwrite=true --check-integrity=false",
+                url=pull_url,
+                directory=".",
+                filename=Path(staged_path(remote_dest, digest)).name,
+            )
+            + ") && " + install_command(remote_dest, digest)
         )
 
         ssh_cmd = [
@@ -374,29 +396,19 @@ class SyncPushMixin(SyncMixinBase):
 
             if proc.returncode == 0:
                 duration = time.time() - start_time
-                # Verify size on remote
-                size_ok = await self._verify_remote_file_size(
-                    target["host"], ssh_user, ssh_opts, remote_dest, file_size,
+                logger.info(
+                    f"[AutoSyncDaemon] aria2c pull succeeded: {source.name} -> "
+                    f"{target['node_id']} ({file_size / 1024 / 1024:.0f} MB "
+                    f"in {duration:.1f}s)"
                 )
-                if size_ok:
-                    logger.info(
-                        f"[AutoSyncDaemon] aria2c pull succeeded: {source.name} -> "
-                        f"{target['node_id']} ({file_size / 1024 / 1024:.0f} MB "
-                        f"in {duration:.1f}s)"
-                    )
-                    return {
-                        "source": str(source),
-                        "target": target["node_id"],
-                        "success": True,
-                        "bytes_transferred": file_size,
-                        "duration_seconds": duration,
-                        "method": "aria2c_pull",
-                    }
-                else:
-                    logger.warning(
-                        f"[AutoSyncDaemon] aria2c pull size mismatch for "
-                        f"{source.name} -> {target['node_id']}"
-                    )
+                return {
+                    "source": str(source),
+                    "target": target["node_id"],
+                    "success": True,
+                    "bytes_transferred": file_size,
+                    "duration_seconds": duration,
+                    "method": "aria2c_pull",
+                }
             else:
                 err = (stderr.decode().strip()[:200] if stderr else "")
                 logger.info(
@@ -412,32 +424,6 @@ class SyncPushMixin(SyncMixinBase):
             logger.info(f"[AutoSyncDaemon] aria2c pull error for {target['node_id']}: {e}")
 
         return None  # Signal caller to try next method
-
-    async def _verify_remote_file_size(
-        self,
-        host: str,
-        ssh_user: str,
-        ssh_opts: list[str],
-        remote_path: str,
-        expected_size: int,
-    ) -> bool:
-        """Verify a file's size on a remote node via SSH stat."""
-        size_cmd = [
-            "ssh", *ssh_opts,
-            f"{ssh_user}@{host}",
-            f"stat -c%s '{remote_path}' 2>/dev/null || stat -f%z '{remote_path}'",
-        ]
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *size_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
-            remote_size = int(stdout.decode().strip())
-            return remote_size == expected_size
-        except (asyncio.TimeoutError, ValueError, OSError):
-            return False
 
     async def broadcast_sync_to_target(
         self,
@@ -456,6 +442,19 @@ class SyncPushMixin(SyncMixinBase):
             Sync result dict with success, bytes_transferred, duration, error
         """
         start_time = time.time()
+
+        # Checked here, before any transfer method, because all of them put the
+        # name into a remote command.
+        if not _SAFE_FILE_NAME.fullmatch(source.name):
+            logger.warning(f"[AutoSyncDaemon] Not syncing file with unsafe name: {source.name!r}")
+            return {
+                "source": str(source),
+                "target": target["node_id"],
+                "success": False,
+                "bytes_transferred": 0,
+                "duration_seconds": 0,
+                "error": f"Unsafe file name: {source.name!r}",
+            }
 
         # NFS optimization: Lambda nodes share storage, no sync needed
         if target.get("is_nfs", False):
@@ -504,7 +503,7 @@ class SyncPushMixin(SyncMixinBase):
         #      P2P file server in 1 MB chunks. Low coordinator memory usage.
         #   2. Remote pull via /sync/pull endpoint — tells remote node to pull.
         #   3. rsync push — only if memory gate allows (≥30% free) and file
-        #      is small enough. Uses --size-only for files >100 MB.
+        #      is small enough. Uses --checksum for files <100 MB.
         # =====================================================================
 
         file_size_bytes = source.stat().st_size if source.exists() else 0
@@ -555,13 +554,17 @@ class SyncPushMixin(SyncMixinBase):
                 "error": "Memory too high for rsync, aria2/pull also failed",
             }
 
-        target_path = f"{ssh_user}@{target['host']}:{games_path}/synced/"
+        # Not straight to remote_dest, see app/utils/remote_database.py
+        remote_dest = f"{games_path}/synced/{source.name}"
+        digest = await asyncio.to_thread(file_md5, source)
+        node = f"{ssh_user}@{target['host']}"
         ssh_opts = build_ssh_options(
             key_path="~/.ssh/id_cluster",
             node_id=target.get("node_id"),
             include_keepalive=True,
         )
-        # Use --size-only for files >100 MB to avoid reading entire file for checksum
+        # Reading files >100 MB for a checksum takes too long. Not --size-only: a download
+        # that aria2c did not finish can already have the full size.
         use_checksum = file_size_mb < 100
 
         cmd = [
@@ -574,28 +577,38 @@ class SyncPushMixin(SyncMixinBase):
         ]
         if use_checksum:
             cmd.append("--checksum")
-        else:
-            cmd.append("--size-only")
-        cmd.extend(["-e", ssh_opts, str(source), target_path])
+        cmd.extend(["-e", ssh_opts, str(source), f"{node}:{staged_path(remote_dest, digest)}"])
         dynamic_timeout = max(120, min(1800, int(60 + file_size_mb * 2)))
+
+        async def run(command: list[str]) -> tuple[int | None, bytes, bytes]:
+            proc = await asyncio.create_subprocess_exec(
+                *command,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=dynamic_timeout)
+            return proc.returncode, stdout, stderr
+
+        async def push() -> tuple[int | None, bytes]:
+            """Copy the database and put it in place. Returns the exit code and the error."""
+            on_node = [*shlex.split(ssh_opts), node]
+            returncode, state, stderr = await run([*on_node, prepare_command(remote_dest, digest)])
+            if state.strip() == b"folder":
+                return 1, f"Remote path is a folder, not a database: {remote_dest}".encode()
+            if returncode == 0 and state.strip() != b"unchanged":
+                returncode, _, stderr = await run(cmd)
+                if returncode == 0:
+                    returncode, _, stderr = await run([*on_node, install_command(remote_dest, digest)])
+            return returncode, stderr
 
         try:
             logger.info(f"[AutoSyncDaemon] Syncing {source.name} to {target['node_id']}")
 
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-
-            _stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=dynamic_timeout,
-            )
+            returncode, stderr = await push()
 
             duration = time.time() - start_time
 
-            if proc.returncode == 0:
+            if returncode == 0:
                 bytes_transferred = source.stat().st_size
 
                 # December 2025: Checksum verification after broadcast sync
@@ -604,24 +617,13 @@ class SyncPushMixin(SyncMixinBase):
                     try:
                         from app.coordination.sync_integrity import verify_and_retry_sync
 
-                        remote_file_path = f"{games_path}/synced/{source.name}"
-
                         async def retry_broadcast():
-                            # Retry with same rsync command
-                            retry_proc = await asyncio.create_subprocess_exec(
-                                *cmd,
-                                stdout=asyncio.subprocess.PIPE,
-                                stderr=asyncio.subprocess.PIPE,
-                            )
-                            _, _ = await asyncio.wait_for(
-                                retry_proc.communicate(),
-                                timeout=dynamic_timeout,
-                            )
-                            return retry_proc.returncode == 0
+                            retry_returncode, _ = await push()
+                            return retry_returncode == 0
 
                         checksum_ok, error = await verify_and_retry_sync(
                             source_path=str(source),
-                            dest_path=remote_file_path,
+                            dest_path=remote_dest,
                             ssh_host=target["host"],
                             ssh_user=ssh_user,
                             ssh_key="~/.ssh/id_cluster",
@@ -874,7 +876,7 @@ class SyncPushMixin(SyncMixinBase):
         1. Determine coordinator's accessible IP (Tailscale or SSH host)
         2. SSH to remote node
         3. Remote runs: curl -o <dest> http://<coordinator>:8770/files/data/games/<file>
-        4. Verify file size matches
+        4. Remote checks the copy and puts it in place
         """
         try:
             # Get coordinator's IP accessible from the remote node
@@ -932,11 +934,20 @@ class SyncPushMixin(SyncMixinBase):
             if os.path.exists(key_path):
                 ssh_opts.extend(["-i", key_path])
 
+            # Not straight to remote_dest, see app/utils/remote_database.py
+            digest = await asyncio.to_thread(file_md5, source)
+            folder = quote_remote_path(f"{games_path}/synced")
+            staged = quote_remote_path(staged_path(remote_dest, digest))
+
             # curl with: create dirs, timeout 30min, retry 2x, output to dest
             curl_cmd = (
-                f"mkdir -p $(dirname '{remote_dest}') && "
-                f"curl -sS --fail --retry 2 --max-time 1800 "
-                f"-o '{remote_dest}' '{pull_url}'"
+                f"mkdir -p {folder} && {{ "
+                + remote_curl_command(
+                    "-sS --fail --retry 2 --max-time 1800 "
+                    f"-o {staged} '{pull_url}'",
+                    url=pull_url,
+                )
+                + "} && " + install_command(remote_dest, digest)
             )
 
             ssh_cmd = [
@@ -959,48 +970,19 @@ class SyncPushMixin(SyncMixinBase):
             )
 
             if proc_result.returncode == 0:
-                # Verify size on remote
-                size_cmd = [
-                    "ssh", *ssh_opts,
-                    f"{ssh_user}@{target['host']}",
-                    f"stat -c%s '{remote_dest}' 2>/dev/null || stat -f%z '{remote_dest}'",
-                ]
-                size_result = await asyncio.get_running_loop().run_in_executor(
-                    None,
-                    lambda: subprocess.run(
-                        size_cmd, capture_output=True, text=True, timeout=30
-                    ),
+                duration = time.time() - start_time
+                logger.info(
+                    f"[AutoSyncDaemon] HTTP pull succeeded: {source.name} -> "
+                    f"{target['node_id']} ({file_size / 1024 / 1024:.0f}MB in {duration:.1f}s)"
                 )
-                remote_size = 0
-                try:
-                    remote_size = int(size_result.stdout.strip())
-                except (ValueError, AttributeError):
-                    pass
-
-                if remote_size == file_size:
-                    duration = time.time() - start_time
-                    logger.info(
-                        f"[AutoSyncDaemon] HTTP pull succeeded: {source.name} -> "
-                        f"{target['node_id']} ({file_size / 1024 / 1024:.0f}MB in {duration:.1f}s)"
-                    )
-                    return {
-                        "source": str(source),
-                        "target": target["node_id"],
-                        "success": True,
-                        "bytes_transferred": file_size,
-                        "duration_seconds": duration,
-                        "method": "http_pull",
-                    }
-                else:
-                    error = f"Size mismatch after HTTP pull: local={file_size}, remote={remote_size}"
-                    logger.warning(f"[AutoSyncDaemon] {error}")
-                    return {
-                        "source": str(source),
-                        "target": target["node_id"],
-                        "success": False,
-                        "duration_seconds": time.time() - start_time,
-                        "error": error,
-                    }
+                return {
+                    "source": str(source),
+                    "target": target["node_id"],
+                    "success": True,
+                    "bytes_transferred": file_size,
+                    "duration_seconds": duration,
+                    "method": "http_pull",
+                }
             else:
                 stderr = proc_result.stderr.strip()[:200] if proc_result.stderr else "Unknown"
                 error = f"HTTP pull failed (rc={proc_result.returncode}): {stderr}"

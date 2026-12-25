@@ -25,6 +25,46 @@ function getAIErrorType(error: unknown): string | undefined {
 }
 
 /**
+ * Match a service-returned choice option against the canonical choice.options array,
+ * tolerating freshly JSON-deserialized clones returned over HTTP from the Python AI service.
+ */
+function findMatchingOption<T>(options: readonly T[], selected: unknown): T | undefined {
+  if (selected === undefined || selected === null) {
+    return undefined;
+  }
+  const exact = options.find((opt) => opt === selected);
+  if (exact !== undefined) {
+    return exact;
+  }
+  if (typeof selected !== 'object') {
+    return undefined;
+  }
+  const selectedMoveId = (selected as { moveId?: unknown }).moveId;
+  if (typeof selectedMoveId === 'string' && selectedMoveId.length > 0) {
+    const byMoveId = options.find(
+      (opt) =>
+        opt && typeof opt === 'object' && (opt as { moveId?: unknown }).moveId === selectedMoveId
+    );
+    if (byMoveId !== undefined) {
+      return byMoveId;
+    }
+  }
+  let serializedSelected: string;
+  try {
+    serializedSelected = JSON.stringify(selected);
+  } catch {
+    return undefined;
+  }
+  return options.find((opt) => {
+    try {
+      return JSON.stringify(opt) === serializedSelected;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
  * AIInteractionHandler
  *
  * Implements PlayerInteractionHandler for AI-controlled players using
@@ -138,9 +178,10 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
           choice.gameId
         );
 
-        if (choice.options.includes(selected)) {
+        const matched = findMatchingOption(choice.options, selected);
+        if (matched !== undefined) {
           this.recordChoiceMetrics(choice.type, outcome, startedAt);
-          return selected;
+          return matched;
         }
 
         logger.warn(
@@ -156,6 +197,9 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
         );
         outcome = 'fallback';
       } catch (error) {
+        if (this.sessionToken?.isCanceled) {
+          throw error;
+        }
         const aiErrorType = getAIErrorType(error);
         outcome = aiErrorType === 'timeout' ? 'timeout' : 'fallback';
         logger.warn('AI service unavailable for line_order; falling back to local heuristic', {
@@ -240,6 +284,9 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
         );
         outcome = 'fallback';
       } catch (error) {
+        if (this.sessionToken?.isCanceled) {
+          throw error;
+        }
         // Service is unavailable or misconfigured for this player. Log a
         // structured warning and fall back to the local heuristic; this is
         // treated as a degraded AI mode for non-move decisions.
@@ -318,11 +365,12 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
           choice.gameId
         );
 
-        // Defensive: ensure the returned option is one of the original
-        // options before accepting it.
-        if (choice.options.includes(selected)) {
+        // Defensive: ensure the returned option matches one of the original
+        // options (including freshly deserialized HTTP JSON clones).
+        const matched = findMatchingOption(choice.options, selected);
+        if (matched !== undefined) {
           this.recordChoiceMetrics(choice.type, outcome, startedAt);
-          return selected;
+          return matched;
         }
 
         logger.warn(
@@ -338,6 +386,9 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
         );
         outcome = 'fallback';
       } catch (error) {
+        if (this.sessionToken?.isCanceled) {
+          throw error;
+        }
         // Service is unavailable or misconfigured for this player. Log a
         // structured warning and fall back to the local heuristic.
         const aiErrorType = getAIErrorType(error);
@@ -423,11 +474,12 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
           choice.gameId
         );
 
-        // Defensive: ensure the returned option is one of the original
-        // options before accepting it.
-        if (choice.options.includes(selected)) {
+        // Defensive: ensure the returned option matches one of the original
+        // options (including freshly deserialized HTTP JSON clones).
+        const matched = findMatchingOption(choice.options, selected);
+        if (matched !== undefined) {
           this.recordChoiceMetrics(choice.type, outcome, startedAt);
-          return selected;
+          return matched;
         }
 
         logger.warn(
@@ -443,6 +495,9 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
         );
         outcome = 'fallback';
       } catch (error) {
+        if (this.sessionToken?.isCanceled) {
+          throw error;
+        }
         // Service is unavailable or misconfigured for this player. Log a
         // structured warning and fall back to the local heuristic.
         const aiErrorType = getAIErrorType(error);
@@ -535,9 +590,10 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
           choice.gameId
         );
 
-        if (choice.options.includes(selected)) {
+        const matched = findMatchingOption(choice.options, selected);
+        if (matched !== undefined) {
           this.recordChoiceMetrics(choice.type, outcome, startedAt);
-          return selected;
+          return matched;
         }
 
         logger.warn(
@@ -553,6 +609,9 @@ export class AIInteractionHandler implements PlayerInteractionHandler {
         );
         outcome = 'fallback';
       } catch (error) {
+        if (this.sessionToken?.isCanceled) {
+          throw error;
+        }
         const aiErrorType = getAIErrorType(error);
         outcome = aiErrorType === 'timeout' ? 'timeout' : 'fallback';
         logger.warn(

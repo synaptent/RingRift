@@ -1,12 +1,12 @@
 # RingRift Compact Rules (Engine / AI Implementation Spec)
 
-> **Version:** 1.0 | **Last Updated:** 2025-12-17 | **Spec Alignment:** RR-CANON v1.0
+> **Version:** 1.0 | **Last Updated:** 2026-12-23 | **Spec Alignment:** RR-CANON v1.0
 
 **Purpose:** This document is a compact, implementation‑oriented specification of the RingRift rules. It is designed for engine/AI authors, not for teaching humans. It encodes the _minimum complete_ rule set needed to implement a correct engine for all supported versions.
 
 - Full, narrative rules: `docs/rules/COMPLETE_RULES.md`
 - This file: focuses on **state**, **version parameters**, and **transition rules**.
-- Omitted here (see Complete Rules for these): flavour prose, extended strategy notes, FAQ-style walkthroughs, and long-form examples. When semantics and prose diverge, this file + `RULES_CANONICAL_SPEC.md` win.
+- Omitted here (see Complete Rules for these): flavour prose, extended strategy notes, FAQ-style walkthroughs, and long-form examples. If texts differ, `RULES_CANONICAL_SPEC.md` wins, then this file, then the Complete Rules.
 
 ---
 
@@ -26,13 +26,13 @@ For each board type, define a static configuration:
 | hexagonal | 25   | 469         | 96             | 4                | Hex (6-dir)       | Hex           | Hex                 | hex coordinates |
 
 - **Ring supply semantics:** For each player P, `ringsPerPlayer` is the maximum number of rings of P's own colour that may ever be in play: all of P's rings currently on the board in any stack (regardless of which player controls those stacks) plus all of P's rings in hand must never exceed this value. Rings of other colours that P has captured and that are buried in stacks P controls do **not** count against P's `ringsPerPlayer` cap; they remain, by colour, part of the original owner's supply for conservation and victory accounting.
-  - Quick supply check: `ringsInHand[P] + ringsOfColorOnBoard[P] + eliminatedRings[P] = ringsPerPlayer` and therefore `ringsInHand[P] + ringsOfColorOnBoard[P] ≤ ringsPerPlayer` once eliminations occur.
+  - Quick supply check: `ringsInHand[P] + ringsOfColorOnBoard[P] + eliminatedRingsOfColor[P] = ringsPerPlayer`. Here `eliminatedRingsOfColor[P]` counts rings **of P's colour** that anyone has eliminated. It is not `eliminatedRings[P]`, the score, which counts rings of any colour that **P** eliminated.
 
 - **Coordinates**:
   - Square boards: integer `(x, y)` in `[0, size-1] × [0, size-1]`.
   - Hex board: cube coordinates `(x, y, z)` with `x + y + z = 0` and `max(|x|,|y|,|z|) ≤ radius`, where `radius = (size - 1) / 2` (so `size = 2 * radius + 1`).
 
-- **2-player pie rule (swap sides):** In 2-player games only, after Player 1 completes their first full turn from the canonical empty starting position, Player 2 may choose a one-time `swap_sides` move instead of taking a normal turn. Seats and colors swap, board geometry is unchanged, and it remains Player 2's turn. This option is available once per game and only at that moment.
+- **2-player pie rule (swap sides, RR-CANON-R180):** Optional and off by default. In 2-player games only, after Player 1's first full turn, Player 2 may choose a one-time `swap_sides` at the start of their first turn. The two people exchange colours; the board and all counts stay with their colour. The second colour is still to move and now belongs to the person who made the opening move.
 
 ### 1.2 Adjacency relations
 
@@ -41,14 +41,14 @@ You must implement three adjacency notions, driven by config:
 - **Movement & capture directions**
   - `movementAdjacency`:
     - Moore for square8/square19: 8 directions (orthogonal + diagonal).
-    - Hex for hexagonal: 6 cube directions.
+    - Hex for hex8/hexagonal: 6 cube directions.
 
 - **Line adjacency**
   - Same as movement adjacency for each board type.
 
 - **Territory adjacency**
   - square8/square19: Von Neumann (4 orthogonals).
-  - hexagonal: same 6 hex directions as movement.
+  - hex8/hexagonal: same 6 hex directions as movement.
 
 You must also support **straight-line rays** along these directions for movement, capture, and line-detection.
 
@@ -56,7 +56,7 @@ You must also support **straight-line rays** along these directions for movement
 
 - **Chain capture continuation:** After an initial capture spawns multiple follow-ups, enter `chain_capture` and require continuation until no capture remains. Legal options must be enumerated explicitly; there is no free skip.
 - **Territory disconnection:** After line resolution, recompute regions using board-type adjacency; any physically+color-disconnected region that the moving player chooses to process collapses (subject to the self-elimination prerequisite). All rings eliminated inside the processed region are credited to the moving player, regardless of original ownership or control.
-- **Forced elimination entry:** Only enter `forced_elimination` when the current player controls ≥1 stack and has zero placements/movements/captures. Record the FE move explicitly; never apply FE silently during territory exit.
+- **Forced elimination entry:** Only enter `forced_elimination` when the current player controls ≥1 stack, had zero legal placements/movements/captures, and changed nothing on the board in line or territory processing. Record the FE move explicitly; never apply FE silently during territory exit.
 
 ### 1.4 Core state
 
@@ -113,16 +113,17 @@ Each turn of `currentPlayer` is a deterministic state machine:
 3. **Optional start of overtaking capture**, followed by **mandatory chain continuation** while legal
 4. **Line processing** (zero or more lines)
 5. **Territory disconnection processing** (zero or more regions)
-6. **Victory/termination check**
-7. Advance `currentPlayer` to the next player. All players always start their turn in `ring_placement` phase. Players with `ringsInHand == 0` emit `no_placement_action` and proceed to `movement`.
+6. **Forced elimination**, only if the player was blocked and changed nothing on the board this turn (Section 2.3)
+7. **Victory/termination check**
+8. Advance `currentPlayer` to the next player. All players always start their turn in `ring_placement` phase. Players with `ringsInHand == 0` emit `no_placement_action` and proceed to `movement`.
 
 ### 2.1 Ring placement legality
 
 Let `P` be `currentPlayer`.
 
-- Placement is **mandatory** if:
-  - `P.ringsInHand > 0` AND `P` controls **no stacks on the board**.
-  - OR: `P.ringsInHand > 0` AND `P` has stacks on the board but **no legal movement or capture** is available from any stack.
+- Placement is **mandatory** if `P.ringsInHand > 0`, a legal placement exists, and either:
+  - `P` controls **no stacks on the board** (exception: a recovery-eligible `P` may `skip_placement`, whether or not a slide is legal, Section 2.4), or
+  - `P` has stacks on the board but **no legal movement or capture** is available from any stack.
 - Placement is **optional** (may be skipped) if: `P.ringsInHand > 0` and `P` controls at least one stack with legal movement/capture.
 - Placement is **forbidden** if: `P.ringsInHand == 0`.
 
@@ -143,7 +144,7 @@ Placement options (if allowed):
 
 > **Note:** Multi-ring placement is only ever allowed on **empty** spaces. When placing onto an existing stack, you may place at most **one** ring per placement action.
 
-If no legal placement exists when placement is mandatory, the player records `no_placement_action` (forced no-op) and proceeds to movement / forced-elimination logic as below.
+If `P` has rings in hand but no legal placement exists, the player records `no_placement_action` (forced no-op) and proceeds to movement / forced-elimination logic as below.
 
 > **Important (ringsInHand == 0 scenario):** When placement is **forbidden** because `P.ringsInHand == 0`, the player still **enters `ring_placement`** at the start of their turn and records an explicit `no_placement_action` (forced no-op), then transitions to the **movement** phase to enumerate movement/capture (or later forced elimination if blocked). The `skip_placement` move type is only valid when `ringsInHand > 0` and a player voluntarily forgoes a legal placement.
 
@@ -155,7 +156,7 @@ After placement step, define the set of **controlled stacks** `S = { stacks wher
   - If you are **recovery-eligible** (you have markers on the board AND at least one buried ring), you may perform a **recovery action** (Section 2.4) instead of a normal movement. Recovery eligibility is independent of rings in hand; a player with rings may reach recovery by voluntarily skipping placement (`skip_placement`).
   - Otherwise, you have no movement/capture actions; record `no_movement_action`, proceed to post‑movement processing (likely with no actions), then your turn ends and play passes to the next player.
 - Otherwise (`S` non‑empty), compute all legal movement/capture moves from stacks in `S` (Section 3 & 4).
-  - If **no legal moves or captures** exist _and_ there is at least one legal placement (per the no‑dead‑placement rule), you must either place (if placement is mandatory) or you may choose to place (if placement is optional).
+  - If **no legal moves or captures** existed before placement but a legal placement did, placement was mandatory (Section 2.1), and the no‑dead‑placement rule guarantees that the placed stack can move.
   - If **no legal moves/captures** and **no legal placements** exist, you are **blocked with stacks** and must go to forced elimination (Section 2.3).
   - If ≥1 legal move/capture exists:
     - Movement is **mandatory**.
@@ -166,17 +167,16 @@ Movement may be **non-capturing** or an **overtaking capture** as its first segm
 
 ### 2.3 Forced elimination when blocked
 
-At the start of your action (after any mandatory placement checks) and before moving:
-
 - If:
   - `P` controls at least one stack **on the board**, AND
-  - There is **no legal placement, movement, or overtaking capture** for `P` (taking the no‑dead‑placement rule into account),
-- Then `P` must **eliminate one entire cap** from any one stack they control:
+  - There was **no legal placement, movement, or overtaking capture** for `P` this turn (taking the no‑dead‑placement rule into account), AND
+  - `P` changed nothing on the board in line or territory processing (a blocked player may still claim a region; if they do, no forced elimination follows),
+- Then, after territory processing, `P` must **eliminate one entire cap** from any one stack they control:
   - Remove the top `capHeight` rings from that stack.
   - Update `board.stacks` and `eliminatedRings` counters.
   - If that stack becomes empty, remove it.
 
-If after this elimination `P` still has no legal action, their turn ends.
+`P`'s turn then ends, whatever the elimination opened up.
 
 **Control-flip edge case:** If `P`'s only control over a stack was a cap of height 1 (a single ring of `P`'s colour on top of opponent rings), forced elimination removes that cap and flips stack control to the opponent. If this causes `P` to have **zero controlled stacks** and **zero rings in hand**, `P` becomes "temporarily inactive" (per Section 7.3) immediately. Temporarily inactive players are **not** skipped during turn rotation; only **permanently eliminated** players are removed from rotation.
 
@@ -197,11 +197,13 @@ A player who controls **zero stacks**, has **at least one marker**, and has **at
 3. **Skip option:** If a recovery slide is legal, you may skip recovery entirely, preserving buried rings for later. With no legal slide you record `no_movement_action` instead.
 4. **Line recovery (condition a):** If the line exceeds `lineLength`:
    - **Option 1:** Collapse all markers and pay self-elimination (one buried ring extraction).
-   - **Option 2:** Collapse exactly `lineLength` consecutive markers of your choice **without** paying self-elimination.
+   - **Option 2:** Collapse exactly `lineLength` consecutive markers of your choice **without** paying self-elimination. They must include the marker that just moved.
+   - **Several lines at once:** If the slide completes two or more lines, choose which one to collapse, whatever their lengths (as in Section 5.2). An exact-length line costs one buried ring; Options 1 and 2 apply to a longer one. Only the chosen line collapses.
 5. **Fallback recovery (condition b):** Costs one buried ring extraction, no line processing (but it may still trigger territory processing if it disconnects regions).
 6. **Buried ring extraction:** Extract your bottommost ring from any stack containing your buried rings:
    - Ring is permanently eliminated (credited to you).
-   - Stack height decreases by 1; control determined by new top ring.
+   - Stack height decreases by 1. The top ring, and so control, does not change, unless a stack-strike has just exposed the ring being paid.
+   - The stack that pays must already hold one of your buried rings before the slide. In a stack-strike the struck ring comes off first, then the payment.
 7. **Cascade processing (territory disconnection):** If the recovery slide (line or fallback) results in disconnected territory regions, process normally. Each territory's self-elimination cost requires extracting another buried ring from a stack **outside** that region. If no buried rings remain outside claimable regions, those territories cannot be claimed.
 
 Move types: `recovery_slide` (with `recoveryMode: 'line' | 'fallback' | 'stack_strike'`), `skip_recovery` (only when a slide is legal; otherwise `no_movement_action`).
@@ -241,7 +243,7 @@ When moving along the path:
   - If marker belongs to opponent `Q ≠ P`: **flip** it to `P`.
   - If marker belongs to `P`: **collapse** it to `collapsedSpaces[pos] = P` and remove marker.
 - At landing cell `pk`:
-  - If there is any marker (own or opponent), **remove** it (do not collapse); then place the stack and immediately eliminate the top ring of that stack's cap, crediting that eliminated ring to `P` for victory-condition purposes.
+  - If there is any marker (own or opponent), **remove** it (do not collapse); then place the stack and immediately eliminate its top ring, crediting it to `P` for victory-condition purposes. Control passes to the new top ring's owner; a one-ring stack is removed.
 
 You are **not required** to stop at the first legal landing after markers; any landing `pk` satisfying distance and landing conditions is allowed.
 
@@ -301,7 +303,7 @@ When a legal `(from, target, landing)` is executed:
 3. Pop the **top ring** from the `target` stack and append it to the **bottom** of the attacking stack's `rings` array.
 4. Recompute `stackHeight` and `capHeight` for the updated stack.
 5. If the `target` stack becomes empty, remove it.
-6. If landing on any marker (own or opponent), remove the marker and eliminate the top ring of the attacking stack's cap.
+6. If landing on any marker (own or opponent), remove the marker and eliminate the top ring of the attacking stack. If that hands the stack to another player, `P` can no longer capture with it and the chain ends.
 
 Capturing from your own stack is allowed; the ring changes vertical position but remains in play.
 
@@ -365,6 +367,7 @@ Two cases:
        - Choose **any contiguous segment** of `requiredLen` positions within `L`.
        - Collapse exactly those `requiredLen` markers to `P`'s collapsed spaces.
        - **No rings are eliminated**.
+     - The free option is a deliberate reward for building a longer line.
 
 Collapsed spaces are permanent: they cannot hold stacks or markers and act as obstacles for movement and capture.
 
@@ -374,16 +377,18 @@ Collapsed spaces are permanent: they cannot hold stacks or markers and act as ob
 
 ### 6.1 Region & border definitions
 
-For territory processing, use `territoryAdjacency` (Von Neumann on square, hex adjacency on hex).
+For territory processing, use `territoryAdjacency` (Von Neumann on square, hex adjacency on hex). Search once for each possible wall colour `B`: "no colour", and each player who has markers on the board.
 
-- **Region**: A maximal set of cells `R` such that:
-  - Each cell in `R` is **not** collapsed.
+- **Region** (for a given `B`): A maximal set of cells `R` such that:
+  - Each cell in `R` is **not** collapsed and does **not** hold a marker of `B`. It may be empty or hold a stack or another colour's marker.
   - Cells in `R` are connected via `territoryAdjacency`.
+  - The same set of cells found for more than one `B` is one region.
 
-- **Border** of `R`: Neighbor cells of `R` (via `territoryAdjacency`) that are **not** in `R`. These can be:
+- **Border** of `R`: whatever adjoins `R` (via `territoryAdjacency`) without being in it. By construction this is only:
   - Board edge (off-board),
   - Collapsed spaces of any color,
-  - Markers, stacks, or empty cells.
+  - Markers of `B`.
+  - Stacks and empty cells are never walls.
 
 A region `R` is **physically disconnected** when **all paths** from any cell in `R` to the rest of the board’s non-collapsed cells must cross:
 
@@ -394,7 +399,7 @@ A region `R` is **physically disconnected** when **all paths** from any cell in 
 
 ### 6.2 Representation criterion
 
-Let `ActiveColors` = set of players that currently have at least one ring on the board (in any stack).
+Let `ActiveColors` = set of players that currently have at least one ring on the board (in any stack, at any depth; rings in hand do not count).
 
 For region `R`, define `RegionColors` = set of players that control at least one **stack** in `R` (top ring ownership). Markers and empties do **not** count.
 
@@ -465,16 +470,17 @@ The game ends immediately if **any** of these is true after a full turn (includi
 
 For player `P`:
 
-- Let `P.eliminatedRingsTotal` be the total number of rings credited to `P` as eliminated (through lines, regions, forced elimination, stalemate conversion of rings in hand, etc.).
+- Let `P.eliminatedRingsTotal` be the total number of rings credited to `P` as eliminated (through line costs, regions and their cost, landing on a marker, forced elimination, recovery costs, stack-strikes, and stalemate conversion of rings in hand).
+- Rings `P` pays as a cost count too. This is deliberate: a sacrifice also moves `P` closer to this victory.
 - If `P.eliminatedRingsTotal ≥ victoryThreshold`, `P` wins.
 - `victoryThreshold` = round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings)
   - Simplified: round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))
   - Note: Use `round()` to avoid floating-point precision errors.
 - For standard board types with N players:
-  - square8 (18 rings/player): 2P = 18, 3P = 24, 4P = 30
+  - square8 and hex8 (18 rings/player): 2P = 18, 3P = 24, 4P = 30
   - square19 (72 rings/player): 2P = 72, 3P = 96, 4P = 120
   - hexagonal (96 rings/player): 2P = 96, 3P = 128, 4P = 160
-- This cannot occur for multiple players simultaneously by construction.
+- Two players cannot reach it together: only the player whose turn it is gains eliminated rings, and the game ends at the end of that turn.
 
 ### 7.2 Territory-control victory (RR-CANON-R062-v2)
 
@@ -505,9 +511,7 @@ A player `P` wins by last-player-standing if all of the following hold:
 
 - There exists a sequence of **three consecutive full rounds** of turns such that:
   - On each of `P`'s turns across those rounds, `P` has at least one legal real action available at the start of their action (taking it is not required); and
-  - On every other player's turns in those same rounds, those players have **no** legal real action available at the start of their action (they may have only forced-elimination actions or no legal actions at all); and
-- After that first round completes, on the following round `P` remains the only player who has any legal real action available.
-- After the second round completes, on the following round `P` remains the only player who has any legal real action available.
+  - On every other player's turns in those same rounds, those players have **no** legal real action available at the start of their action (they may have only forced-elimination actions, recovery, or no legal actions at all).
 - Victory is checked at the start of `P`'s next turn after the third round completes, once every other player has had a turn since `P` last acted: if `P` still has a real action available and no other player with material has one, `P` is declared the winner by last-player-standing.
 
 A player is **temporarily inactive** (has no real actions on their own turn, but remains in the game) when:
@@ -520,7 +524,9 @@ Such a player can potentially become active again if capture or elimination expo
 
 If any temporarily inactive player regains a real action **before** the three-round condition above has been satisfied, the last-player-standing condition effectively resets and must be re-satisfied from that point.
 
-A player is **eliminated** (has no legal actions on their own turn, and cannot in future turns) when:
+"Temporarily inactive" describes what a player can do on their turn (it includes players who control stacks that cannot move). It is not the same as "temporarily eliminated" (Section 8.1.2), which describes what they own.
+
+A player is **permanently eliminated** (removed from turn rotation) when:
 
 - They have no stacks or rings anywhere on the board AND
 - They have `ringsInHand == 0`
@@ -534,32 +540,26 @@ If **no** player has any legal placement, movement, capture, or forced eliminati
 1. Convert any rings in hand for each player into **eliminated rings** for that player.
 2. Compute the following ranking, in order:
    1. **Most collapsed spaces** controlled.
-   2. If tied, **most eliminated rings** (including rings converted from hand in step 1).
+   2. If tied, **most eliminated rings** (including rings converted from hand in step 1). This deliberately rewards holding rings back.
    3. If still tied, **most markers** on the board.
    4. If still tied, the **tied player who most recently completed a turn action** (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count).
 3. Highest rank wins.
 
----
+### 7.5 Players who leave
 
-## 8. AI/Engine Notes (Implementation-Oriented)
+A player leaves by resigning, running out of time or being removed. A permanently eliminated player has nothing left to give up, so closing the game then is not a departure.
 
-> In the private explicit-v2 replay study, include the empty territory step before forced elimination and check §7.3 after each completed turn. Preserve the protocol and turn evidence in snapshots. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
-
-- Treat the rules as a pure **state-transition system**:
-  - State: `GameState`.
-  - Inputs: `Move` proposals from players/AI.
-  - Transitions: apply placement → movement/capture → lines → regions → victory checks.
-
-- For AI search, useful derived functions:
-  - `generateLegalPlacements(GameState, player)`
-  - `generateLegalNonCaptureMoves(GameState, player)`
-  - `generateLegalCaptureSegments(GameState, player)` and chain expansion from a given position.
-  - `computeLines(BoardState)` returning candidate lines.
-  - `computeDisconnectedRegions(BoardState)` with metadata about border colors and representation.
-
-- Carefully respect **version parameters** (lineLength; adjacency type; ringsPerPlayer; thresholds) so that the same engine logic can run square8, square19, and hex.
-
-This compact spec plus the full narrative rules and tests should suffice to produce a complete, correct implementation of RingRift’s rules for both server engines and AI agents.
+- **Staying disconnected:** a player who does not return in time is removed only while a human opponent still in the game is connected (computer players do not count). While none is, the game stays open and the clock keeps running.
+- **Two players:** the other player wins at once.
+- **Three or four players:** the others play on.
+  1. On the leaver's own turn the departure takes effect at once, even mid-turn. On another player's turn it takes effect when that turn is complete, or at once if that player has not acted yet.
+  2. Remove every ring of the leaver's colour, in hand and in every stack. Remaining rings keep their order. A stack belongs to the owner of its new top ring; an emptied stack is gone.
+  3. The removed rings are **not** eliminated rings. They are credited to nobody.
+  4. The leaver's markers and collapsed spaces stay, and the spaces still count in `opponentTerritory`. Victory thresholds do not change.
+  5. The leaver takes no more turns and cannot win, not even a stalemate.
+  6. After a departure on the leaver's own turn, the next player in seat order who has any rings starts a new turn.
+  7. The three rounds of Section 7.3 are counted afresh from the next turn.
+- When only one player has not left, that player wins at once. A player without rings who did not leave still counts as having stayed.
 
 ---
 
@@ -571,7 +571,7 @@ When the game ends (by any victory condition), all players receive a **final ran
 - AI training targets (win/loss/rank rewards)
 - Multiplayer tournament scoring
 
-**Key principle:** The ranking algorithm is **victory-type independent**. The same tiebreaker cascade applies regardless of whether the game ended by ring-elimination, territory-control, last-player-standing, or stalemate. Only the winner determination differs by victory type; all other players are ranked identically.
+**Key principle:** The ranking algorithm is **victory-type independent**. The same tiebreaker cascade applies regardless of whether the game ended by ring-elimination, territory-control, last-player-standing, stalemate, or because everyone else left. Only the winner determination differs by victory type; all other players are ranked identically.
 
 ### 8.1 Definitions
 
@@ -624,10 +624,13 @@ The winner (rank 1) is determined by whichever victory condition triggered:
 2. **Territory-control victory (Section 7.2):** The player who satisfied both territory conditions (minimum threshold AND dominance) is 1st.
 3. **Last-player-standing victory (Section 7.3):** The sole player with real actions for 3 consecutive rounds is 1st.
 4. **Stalemate (Section 7.4):** The winner under the Section 7.4 tie-breakers is 1st.
+5. **Everyone else left (Section 7.5):** The only player who has not left is 1st.
 
 ### 8.3 Ranking remaining players (2nd through Nth)
 
-For all players except the winner, compute a **ranking score** using the following tiebreaker cascade. Players are sorted in descending order (higher values are better):
+**Players who left come last.** A player who resigned, ran out of time or was removed from the game (Section 7.5) ranks below every player who did not, including players with no rings left. Among several such players, the one who left later ranks higher; players who left at the same moment share a rank.
+
+For all other players except the winner, compute a **ranking score** using the following tiebreaker cascade. Players are sorted in descending order (higher values are better):
 
 | Priority | Criterion                 | Description                                                                    | Comparison                             |
 | -------- | ------------------------- | ------------------------------------------------------------------------------ | -------------------------------------- |
@@ -652,6 +655,7 @@ interface PlayerRankingData {
   eliminatedRingsTotal: number; // Rings credited as eliminated
   markersOnBoard: number; // Markers of this player's colour on board
   eliminationTurn: number; // Turn **permanently** eliminated, or NEVER_ELIMINATED
+  leftAt: number; // When the player left the game, or Infinity if they did not
 }
 
 /**
@@ -661,6 +665,10 @@ interface PlayerRankingData {
  *   0 if tied on all criteria
  */
 function compareRankingScore(a: PlayerRankingData, b: PlayerRankingData): number {
+  // Players who left come last, the first to leave at the very bottom
+  if (a.leftAt !== b.leftAt) return a.leftAt > b.leftAt ? 1 : -1;
+  if (a.leftAt !== Infinity) return 0; // left at the same moment
+
   // Priority 1: Territory (more is better)
   if (a.territorySpaces !== b.territorySpaces) return a.territorySpaces - b.territorySpaces;
 
@@ -712,7 +720,7 @@ function computeFinalRanks(winner: PlayerId, players: PlayerRankingData[]): Map<
 
 #### Example 1: 2-player ring-elimination victory
 
-- Player 1 reaches 50%+ eliminated rings on turn 45.
+- Player 1 reaches the elimination threshold (18 on square8) on turn 45.
 - Result: Player 1 is 1st (winner), Player 2 is 2nd (sole loser).
 
 #### Example 2: 3-player territory victory with tiebreaker
@@ -754,7 +762,7 @@ For engine and AI authors, it is useful to track a simple global progress measur
 
 - Let **M** = number of markers currently on the board.
 - Let **C** = number of collapsed spaces currently on the board.
-- Let **E** = total number of _eliminated_ rings credited to any player (including rings eliminated from lines, territory disconnections, forced eliminations, and stalemate conversion of rings in hand).
+- Let **E** = total number of _eliminated_ rings credited to any player (from every source listed in Section 7.1).
 - Define the **progress metric**:
 
   ```text
@@ -763,21 +771,21 @@ For engine and AI authors, it is useful to track a simple global progress measur
 
 Under the rules above:
 
-- Any legal **movement** (non-capture or overtaking) always places at least one new marker on the departure space, and never removes collapsed spaces or resurrects eliminated rings. Landing on one of your own markers removes that marker but immediately eliminates the top ring of the moving stack, keeping `M + E` unchanged at the landing cell. The departure marker therefore ensures **S strictly increases** on every move.
+- Any legal **movement** (non-capture or overtaking) always places at least one new marker on the departure space, and never removes collapsed spaces or resurrects eliminated rings. Landing on any marker removes that marker but immediately eliminates the top ring of the moving stack, keeping `M + E` unchanged at the landing cell. The departure marker therefore ensures **S strictly increases** on every move.
 - **Collapsing markers to territory** (e.g., via lines or region processing) replaces markers with collapsed spaces one-for-one, so `M + C` remains unchanged by that operation alone.
 - **Eliminations** (from lines, disconnected regions, forced elimination, or stalemate conversion of rings in hand) strictly increase `E` and never decrease markers or collapsed spaces.
-- **Forced elimination when blocked** (Section 4.4 / 2.3) always eliminates at least one ring, so it strictly increases `E` even on turns where no movement is possible.
+- **Forced elimination when blocked** (Section 2.3) always eliminates at least one ring, so it strictly increases `E` even on turns where no movement is possible.
 - No rule ever decreases the number of collapsed spaces or eliminated rings.
 
-On any turn where a player performs a legal action (movement, chain capture segment, region processing, or forced elimination), **S strictly increases**. The only turns that may leave `S` unchanged are rare “pure no‑op” turns where a player has no legal placement, controls no stacks, and has no legal recovery action, so their entire turn is a sequence of required no‑action moves.
+Two actions leave `S` unchanged. A **placement** does, but it uses up rings in hand, which are never refilled, and it is always followed by a move or capture in the same turn. A **free recovery line** (Option 2) turns markers into the same number of collapsed spaces without eliminating a ring, but it still raises `C`. So `S + C` strictly increases on every board-changing action except a placement, and that is the quantity to use in a termination proof. A turn may also change nothing at all, when a player has no legal placement, controls no stacks and does not recover.
 
 Because the board has a finite number of spaces and a finite total number of rings, there is a finite upper bound on `S`:
 
 ```text
-S ≤ (#boardSpaces) + (#boardSpaces) + (totalRingsInPlay) = 2·N + R_total.
+S + C ≤ (#boardSpaces) + (#boardSpaces) + (totalRingsInPlay) = 2·N + R_total.
 ```
 
-Since `S` is non-decreasing and bounded, there can only be **finitely many** turns that involve a real action (movement or forced elimination) in any game. Eventually, no player can have any legal placement, movement, or capture without exceeding this bound. At that point the game is in a global no-moves state and must be resolved by the rules in Section 7 (victory thresholds, last-player-standing, or stalemate tiebreakers).
+Since `S + C` never decreases and is bounded, there can only be **finitely many** turns that change the board in any game. Eventually, no player can have any legal placement, movement, or capture without exceeding this bound. At that point the game is in a global no-moves state and must be resolved by the rules in Section 7 (victory thresholds, last-player-standing, or stalemate tiebreakers).
 
 This invariant is primarily an implementation aid, but it justifies the expectation that:
 
@@ -785,3 +793,25 @@ This invariant is primarily an implementation aid, but it justifies the expectat
 - Any long-running simulation that fails to terminate within a large move cap either:
   - violates the rules’ accounting for markers, collapsed spaces, or eliminated rings, or
   - is using a move cap that is simply too small relative to the worst-case legal game length.
+
+---
+
+## 10. AI/Engine Notes (Implementation-Oriented)
+
+> In the private explicit-v2 replay study, include the empty territory step before forced elimination and check §7.3 after each completed turn. Preserve the protocol and turn evidence in snapshots. An optional r185-v1 recording applies a departure when it takes effect. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
+
+- Treat the rules as a pure **state-transition system**:
+  - State: `GameState`.
+  - Inputs: `Move` proposals from players/AI.
+  - Transitions: apply placement → movement/capture/recovery → lines → regions → forced elimination (if blocked) → victory checks.
+
+- For AI search, useful derived functions:
+  - `generateLegalPlacements(GameState, player)`
+  - `generateLegalNonCaptureMoves(GameState, player)`
+  - `generateLegalCaptureSegments(GameState, player)` and chain expansion from a given position.
+  - `computeLines(BoardState)` returning candidate lines.
+  - `computeDisconnectedRegions(BoardState)` with metadata about border colors and representation.
+
+- Carefully respect **version parameters** (lineLength; adjacency type; ringsPerPlayer; thresholds) so that the same engine logic can run square8, square19, and hex.
+
+This compact spec plus the full narrative rules and tests should suffice to produce a complete, correct implementation of RingRift’s rules for both server engines and AI agents.

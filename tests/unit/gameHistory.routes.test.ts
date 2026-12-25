@@ -141,7 +141,12 @@ const otherUserId = '550e8400-e29b-41d4-a716-446655440002';
 const createUserGamesApp = useLoopbackApp(() => {
   const app = express();
   app.use((req, _res, next) => {
-    (req as AuthenticatedRequest).user = { id: viewerId } as AuthenticatedRequest['user'];
+    (req as AuthenticatedRequest).user = {
+      id: viewerId,
+      username: 'Viewer',
+      email: 'viewer@example.invalid',
+      role: 'user',
+    };
     next();
   });
   const router = Router();
@@ -300,6 +305,69 @@ describe('Game History API Routes', () => {
       expect(expectedResponse.data.games).toHaveLength(1);
       expect(expectedResponse.data.games[0].playerCount).toBe(2);
       expect(expectedResponse.data.pagination.hasMore).toBe(false);
+    });
+
+    it('distinguishes unavailable results from draws without exposing saved state', async () => {
+      const row = { ...mockGameWithCount, status: 'completed', player1Id: viewerId };
+      const games = [
+        { ...row, id: 'missing' },
+        { ...row, id: 'timeout', gameState: { result: { reason: 'timeout' } } },
+        { ...row, id: 'account', winnerId: otherUserId },
+        { ...row, id: 'bot', gameState: { result: { reason: 'timeout', winner: 2 } } },
+        { ...row, id: 'draw', outcome: 'draw' },
+        { ...row, id: 'stalemate', finalState: { gameResult: { reason: 'game_completed' } } },
+        { ...row, id: 'abandoned', outcome: 'abandonment' },
+      ];
+      mockFindMany.mockResolvedValueOnce(games);
+      mockCount.mockResolvedValueOnce(games.length);
+      const res = await getUserGames(viewerId, '?status=completed').expect(200);
+      const rows = res.body.data.games as Array<Record<string, unknown>>;
+      expect(rows.filter((r) => r.outcomeAvailable === false).map((r) => r.id)).toEqual([
+        'missing',
+        'timeout',
+      ]);
+      expect(rows).toHaveLength(games.length);
+      expect(rows[2].winnerId).toBe(otherUserId);
+      expect(rows[3].winnerSeat).toBe(2);
+      for (const result of rows) {
+        expect(result).not.toHaveProperty('gameState');
+        expect(result).not.toHaveProperty('finalState');
+      }
+    });
+
+    it('returns stable history pages even when equal timestamps span multiple pages', async () => {
+      const rows = ['z', 'a', 'b', 'c', 'd', 'e', '0'].map((id, i) => ({
+        ...mockGameWithCount,
+        player1Id: viewerId,
+        id,
+        createdAt: new Date(i === 0 ? 0 : i === 6 ? 2 : 1),
+      }));
+      mockCount.mockResolvedValue(rows.length);
+      // Each page may get a different physical ordering for ties.
+      let reverse = false;
+      mockFindMany.mockImplementation(async ({ orderBy, take, skip }) => {
+        const scan = reverse ? [...rows].reverse() : [...rows];
+        reverse = !reverse;
+        return scan
+          .sort(
+            (a, b) =>
+              b.createdAt.getTime() - a.createdAt.getTime() ||
+              (orderBy[1]?.id === 'desc' ? b.id.localeCompare(a.id) : 0)
+          )
+          .slice(skip, skip + take);
+      });
+      for (let pass = 0; pass < 2; pass++) {
+        const ids: string[] = [];
+        for (const offset of [0, 2, 4, 6]) {
+          const res = await getUserGames(viewerId, `?limit=2&offset=${offset}`).expect(200);
+          ids.push(...res.body.data.games.map((game: { id: string }) => game.id));
+        }
+        expect(ids).toEqual(['0', 'e', 'd', 'c', 'b', 'a', 'z']);
+      }
+      expect(mockFindMany).toHaveBeenCalledTimes(8);
+      for (const [query] of mockFindMany.mock.calls) {
+        expect(query.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
+      }
     });
 
     it('should respect limit and offset parameters', async () => {

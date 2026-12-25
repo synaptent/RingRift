@@ -10,7 +10,9 @@ for actually playing games and computing gating metrics.
 from __future__ import annotations
 
 import logging
+import math
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -126,8 +128,8 @@ class TierEvaluationResult:
                     m.opponent_id: m.to_dict() for m in self.matchups
                 },
             },
-            "metrics": self.metrics,
-            "criteria": self.criteria,
+            "metrics": dict(self.metrics),
+            "criteria": dict(self.criteria),
             "overall_pass": self.overall_pass,
         }
 
@@ -236,9 +238,35 @@ def _play_matchup(
     Args:
         recording_config: Optional recording config for game recording (Dec 2025)
     """
-    games_to_play = opponent.games or tier_config.num_games
+    num_players = int(tier_config.num_players)
+    if num_players < 2:
+        raise ValueError(
+            f"tier_eval_runner requires num_players>=2 (got {num_players})"
+        )
+
+    games_to_play = (
+        opponent.games if opponent.games is not None else tier_config.num_games
+    )
     if num_games_override is not None:
         games_to_play = num_games_override
+    if isinstance(games_to_play, bool) or not isinstance(games_to_play, int) or games_to_play < 0:
+        raise ValueError(f"num_games must be a non-negative int, got {games_to_play!r}")
+    if time_budget_ms_override is not None and (
+        isinstance(time_budget_ms_override, bool)
+        or not isinstance(time_budget_ms_override, int)
+        or time_budget_ms_override < 0
+    ):
+        raise ValueError(
+            f"time_budget_ms_override must be a non-negative int, got {time_budget_ms_override!r}"
+        )
+    if max_moves_override is not None and (
+        isinstance(max_moves_override, bool)
+        or not isinstance(max_moves_override, int)
+        or max_moves_override <= 0
+    ):
+        raise ValueError(
+            f"max_moves_override must be a positive int, got {max_moves_override!r}"
+        )
 
     resolved_ai_type = opponent.ai_type
     if resolved_ai_type is None:
@@ -260,6 +288,9 @@ def _play_matchup(
     )
     matchup_start = time.time()
 
+    if games_to_play == 0:
+        return stats
+
     env_config = TrainingEnvConfig(
         board_type=tier_config.board_type,
         num_players=tier_config.num_players,
@@ -273,11 +304,6 @@ def _play_matchup(
         # Rotate the candidate across all seats to reduce first-move bias.
         # In 3p/4p, all non-candidate seats are controlled by independent
         # opponent AIs configured from the same TierOpponentConfig.
-        num_players = int(tier_config.num_players)
-        if num_players < 2:
-            raise ValueError(
-                f"tier_eval_runner requires num_players>=2 (got {num_players})"
-            )
         candidate_seat = (game_index % num_players) + 1
 
         game_seed: int | None = None
@@ -330,123 +356,134 @@ def _play_matchup(
         recorder = None
         if recording_config is not None:
             try:
-                from app.db.unified_recording import UnifiedGameRecorder, is_recording_enabled
-                import uuid
+                from app.db.unified_recording import (
+                    UnifiedGameRecorder,
+                    is_recording_enabled,
+                )
+
                 if is_recording_enabled():
-                    recorder = UnifiedGameRecorder(recording_config, game_state, game_id=str(uuid.uuid4()))
+                    recorder = UnifiedGameRecorder(
+                        recording_config, game_state, game_id=str(uuid.uuid4())
+                    )
                     recorder.__enter__()
             except ImportError:
                 pass
 
-        while not done:
-            current_player = game_state.current_player
-            current_ai = ai_by_player.get(current_player)
-            if current_ai is None:
-                raise RuntimeError(
-                    f"tier_eval_runner: missing AI for player {current_player}"
-                )
-            move = current_ai.select_move(game_state)
-            if move is None:
-                # Per RR-CANON-R076: when get_valid_moves returns empty,
-                # check for phase requirements that require bookkeeping moves
-                # (NO_*_ACTION, FORCED_ELIMINATION, etc.)
-                requirement = GameEngine.get_phase_requirement(
-                    game_state,
-                    current_player,
-                )
-                if requirement is not None:
-                    # Synthesize the required bookkeeping move and continue
-                    move = GameEngine.synthesize_bookkeeping_move(
-                        requirement,
+        try:
+            while not done:
+                current_player = game_state.current_player
+                current_ai = ai_by_player.get(current_player)
+                if current_ai is None:
+                    raise RuntimeError(
+                        f"tier_eval_runner: missing AI for player {current_player}"
+                    )
+                move = current_ai.select_move(game_state)
+                if move is None:
+                    # Per RR-CANON-R076: when get_valid_moves returns empty,
+                    # check for phase requirements that require bookkeeping moves
+                    # (NO_*_ACTION, FORCED_ELIMINATION, etc.)
+                    requirement = GameEngine.get_phase_requirement(
                         game_state,
+                        current_player,
                     )
-                else:
-                    # True "no moves" case - treat as immediate loss for the side that
-                    # failed to produce a move.
-                    if current_player == candidate_seat:
-                        stats.losses += 1
+                    if requirement is not None:
+                        # Synthesize the required bookkeeping move and continue
+                        move = GameEngine.synthesize_bookkeeping_move(
+                            requirement,
+                            game_state,
+                        )
                     else:
-                        stats.wins += 1
-                    stats.victory_reasons["ai_no_move"] = (
-                        stats.victory_reasons.get("ai_no_move", 0) + 1
-                    )
-                    stats.total_moves += moves_played
-                    break
+                        # True "no moves" case - treat as immediate loss for the side that
+                        # failed to produce a move.
+                        if current_player == candidate_seat:
+                            stats.losses += 1
+                        else:
+                            stats.wins += 1
+                        stats.victory_reasons["ai_no_move"] = (
+                            stats.victory_reasons.get("ai_no_move", 0) + 1
+                        )
+                        stats.total_moves += moves_played
+                        break
 
-            state_before = game_state
-            game_state, _reward, done, info = env.step(move)
-            last_info = info
-            moves_played = info.get("move_count", moves_played + 1)
+                state_before = game_state
+                game_state, _reward, done, info = env.step(move)
+                last_info = info
+                moves_played = info.get("move_count", moves_played + 1)
 
-            # Record move if recorder active
+                # Record move if recorder active
+                if recorder is not None:
+                    try:
+                        recorder.add_move(
+                            move,
+                            state_after=game_state,
+                            state_before=state_before,
+                            available_moves_count=0,
+                        )
+                    except (RuntimeError, ValueError, OSError) as e:
+                        logger.debug(f"Move recording failed: {e}")
+
+            if (
+                not last_info
+                and game_state is not None
+                and game_state.game_status != GameStatus.ACTIVE
+            ):
+                # Game terminated without env.step providing info (should not
+                # happen, but we guard defensively).
+                last_info = {}
+
+            if done:
+                winner = game_state.winner
+                if winner == candidate_seat:
+                    stats.wins += 1
+                    result_str = "WIN"
+                elif winner is None:
+                    stats.draws += 1
+                    result_str = "DRAW"
+                else:
+                    stats.losses += 1
+                    result_str = "LOSS"
+
+                victory_reason = last_info.get("victory_reason", "unknown")
+                stats.victory_reasons[victory_reason] = (
+                    stats.victory_reasons.get(victory_reason, 0) + 1
+                )
+                stats.total_moves += last_info.get("moves_played", moves_played)
+
+                # Progress logging
+                win_rate = stats.win_rate * 100.0
+                logger.info(
+                    "[tier-gate] Game %d/%d vs %s: %s (%s, %d moves) | W/D/L: %d/%d/%d (%.1f%%)",
+                    game_index + 1,
+                    games_to_play,
+                    opponent.id,
+                    result_str,
+                    victory_reason,
+                    moves_played,
+                    stats.wins,
+                    stats.draws,
+                    stats.losses,
+                    win_rate,
+                )
+
+                # Finalize recording
+                if recorder is not None:
+                    try:
+                        recorder.finalize(game_state, extra_metadata={
+                            "source": "tier_eval",
+                            "tier_name": tier_config.tier_name,
+                            "candidate_seat": candidate_seat,
+                            "opponent_id": opponent.id,
+                            "result": result_str,
+                            "victory_reason": victory_reason,
+                        })
+                    except (RuntimeError, ValueError, OSError) as e:
+                        logger.debug(f"Game recording finalization failed: {e}")
+        finally:
             if recorder is not None:
                 try:
-                    recorder.add_move(
-                        move,
-                        state_after=game_state,
-                        state_before=state_before,
-                        available_moves_count=0,
-                    )
-                except (RuntimeError, ValueError, OSError) as e:
-                    logger.debug(f"Move recording failed: {e}")
-
-        if (
-            not last_info
-            and game_state is not None
-            and game_state.game_status != GameStatus.ACTIVE
-        ):
-            # Game terminated without env.step providing info (should not
-            # happen, but we guard defensively).
-            last_info = {}
-
-        if done:
-            winner = game_state.winner
-            if winner == candidate_seat:
-                stats.wins += 1
-                result_str = "WIN"
-            elif winner is None:
-                stats.draws += 1
-                result_str = "DRAW"
-            else:
-                stats.losses += 1
-                result_str = "LOSS"
-
-            victory_reason = last_info.get("victory_reason", "unknown")
-            stats.victory_reasons[victory_reason] = (
-                stats.victory_reasons.get(victory_reason, 0) + 1
-            )
-            stats.total_moves += last_info.get("moves_played", moves_played)
-
-            # Progress logging
-            win_rate = stats.win_rate * 100.0
-            logger.info(
-                "[tier-gate] Game %d/%d vs %s: %s (%s, %d moves) | W/D/L: %d/%d/%d (%.1f%%)",
-                game_index + 1,
-                games_to_play,
-                opponent.id,
-                result_str,
-                victory_reason,
-                moves_played,
-                stats.wins,
-                stats.draws,
-                stats.losses,
-                win_rate,
-            )
-
-            # Finalize recording
-            if recorder is not None:
-                try:
-                    recorder.finalize(game_state, extra_metadata={
-                        "source": "tier_eval",
-                        "tier_name": tier_config.tier_name,
-                        "candidate_seat": candidate_seat,
-                        "opponent_id": opponent.id,
-                        "result": result_str,
-                        "victory_reason": victory_reason,
-                    })
                     recorder.__exit__(None, None, None)
                 except (RuntimeError, ValueError, OSError) as e:
-                    logger.debug(f"Game recording finalization failed: {e}")
+                    logger.debug(f"Game recording close failed: {e}")
 
     elapsed = time.time() - matchup_start
     logger.info(
@@ -489,6 +526,42 @@ def run_tier_evaluation(
         recording_db_prefix: Prefix for recording database files
         recording_db_dir: Directory for recording databases
     """
+    if num_games_override is not None and (
+        isinstance(num_games_override, bool)
+        or not isinstance(num_games_override, int)
+        or num_games_override < 0
+    ):
+        raise ValueError(
+            f"num_games_override must be a non-negative int, got {num_games_override!r}"
+        )
+    if time_budget_ms_override is not None and (
+        isinstance(time_budget_ms_override, bool)
+        or not isinstance(time_budget_ms_override, int)
+        or time_budget_ms_override < 0
+    ):
+        raise ValueError(
+            f"time_budget_ms_override must be a non-negative int, got {time_budget_ms_override!r}"
+        )
+    if max_moves_override is not None and (
+        isinstance(max_moves_override, bool)
+        or not isinstance(max_moves_override, int)
+        or max_moves_override <= 0
+    ):
+        raise ValueError(
+            f"max_moves_override must be a positive int, got {max_moves_override!r}"
+        )
+
+    confidence = getattr(tier_config, "promotion_confidence", 0.95)
+    if confidence is not None and (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, (int, float))
+        or not math.isfinite(confidence)
+        or not (0.0 <= float(confidence) < 1.0)
+    ):
+        raise ValueError(
+            f"promotion_confidence must be finite and in [0.0, 1.0), got {confidence!r}"
+        )
+
     matchups: list[MatchupStats] = []
     total_games = 0
 
@@ -563,11 +636,10 @@ def run_tier_evaluation(
     metrics["win_rate_vs_baseline"] = win_rate_vs_baseline
 
     # Wilson confidence interval (decisive games only).
-    confidence = getattr(tier_config, "promotion_confidence", 0.95)
     decisive_baseline_games = baseline_wins + baseline_losses
     ci_low: float | None = None
     ci_high: float | None = None
-    if confidence is not None and confidence > 0 and decisive_baseline_games > 0:
+    if confidence is not None and float(confidence) > 0.0 and decisive_baseline_games > 0:
         ci_low, ci_high = wilson_score_interval(
             baseline_wins,
             decisive_baseline_games,
@@ -622,6 +694,8 @@ def run_tier_evaluation(
         criteria["min_win_rate_vs_previous_tier"] = None
 
     overall_pass = True
+    if tier_config.opponents and total_games == 0:
+        overall_pass = False
     for value in criteria.values():
         if value is False:
             overall_pass = False

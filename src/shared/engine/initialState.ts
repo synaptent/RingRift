@@ -32,6 +32,9 @@ export function createInitialGameState(
   rulesOptions?: RulesOptions
 ): GameState {
   const config = BOARD_CONFIGS[boardType];
+  if (!config) {
+    throw new Error(`Unknown boardType: ${String(boardType)}`);
+  }
 
   const effectiveRingsPerPlayer = rulesOptions?.ringsPerPlayer ?? config.ringsPerPlayer;
   const effectiveLpsRoundsRequired = rulesOptions?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
@@ -64,6 +67,12 @@ export function createInitialGameState(
     board.eliminatedRings[p.playerNumber] = 0;
   });
 
+  const nowMs = Date.now();
+  const clonedTimeControl: TimeControl = { ...timeControl };
+  const clonedRulesOptions: RulesOptions | undefined = rulesOptions
+    ? { ...rulesOptions }
+    : undefined;
+
   return {
     id: gameId,
     boardType,
@@ -76,13 +85,13 @@ export function createInitialGameState(
     history: [],
     gameStatus: 'waiting',
     spectators: [],
-    timeControl,
-    createdAt: new Date(),
-    lastMoveAt: new Date(),
+    timeControl: clonedTimeControl,
+    createdAt: new Date(nowMs),
+    lastMoveAt: new Date(nowMs),
     isRated,
     // Optional per-game rules configuration (e.g., swap rule, future variants).
     // Callers may omit this to use host-level defaults.
-    ...(rulesOptions ? { rulesOptions } : {}),
+    ...(clonedRulesOptions ? { rulesOptions: clonedRulesOptions } : {}),
     maxPlayers: players.length,
     totalRingsInPlay: effectiveRingsPerPlayer * players.length, // Total ring pool; decremented when rings collapse out of play
     totalRingsEliminated: 0,

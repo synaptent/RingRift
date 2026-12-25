@@ -17,6 +17,9 @@ The base class:
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import math
 import random
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -24,6 +27,7 @@ from typing import Any, TypeVar
 
 from ..models import AIConfig, GameState, Move, MoveType
 from ..rules.interfaces import RulesEngine
+from .inference_evidence import record_no_search
 from .swap_evaluation import SwapEvaluator
 
 # Centralized seeding utilities (Lane 3 Consolidation 2025-12)
@@ -63,6 +67,12 @@ def derive_training_seed(config: AIConfig, player_number: int, game_id: str = ""
     """
     import os
     import time
+
+    if config.rng_seed is not None:
+        base_seed = int(config.rng_seed) & 0xFFFFFFFF
+        payload = f"{base_seed}:{player_number}:{game_id}".encode()
+        digest = hashlib.sha256(payload).digest()
+        return int.from_bytes(digest[:4], "big") & 0xFFFFFFFF
 
     # No explicit seed - use random entropy for non-deterministic behavior
     # This ensures each AI instance gets different random behavior
@@ -115,6 +125,10 @@ class BaseAI(ABC):
         self.rng: random.Random = random.Random(self.rng_seed)
         # Lazy swap evaluator for pie-rule decisions (used by search AIs).
         self._swap_evaluator_cache: SwapEvaluator | None = None
+        # Set by turn_guard: the position being decided and the moves allowed
+        # there, and what the guard did for the last move.
+        self.root_choice: tuple[GameState, list[Move]] | None = None
+        self.last_guard: str | None = None
 
     @abstractmethod
     def select_move(self, game_state: GameState) -> Move | None:
@@ -167,6 +181,8 @@ class BaseAI(ABC):
         Returns:
             A list of legal :class:`Move` objects for ``self.player_number``.
         """
+        if self.root_choice is not None and self.root_choice[0] is game_state:
+            return list(self.root_choice[1])
         return self.rules_engine.get_valid_moves(
             game_state,
             self.player_number,
@@ -183,9 +199,13 @@ class BaseAI(ABC):
             ``True`` when a random move should be selected instead of the
             deterministic best move.
         """
-        if self.config.randomness is None or self.config.randomness == 0:
+        randomness = self.config.randomness
+        if randomness is None or math.isnan(randomness) or randomness <= 0:
             return False
-        return self.rng.random() < self.config.randomness
+        if randomness < 1.0 and self.rng.random() >= randomness:
+            return False
+        record_no_search("random move")
+        return True
 
     def get_random_element(self, items: Sequence[T]) -> T | None:
         """Return a random element from ``items`` using the per‑instance RNG.
@@ -260,8 +280,10 @@ class BaseAI(ABC):
             evaluator = self._swap_evaluator_cache
 
         score = evaluator.evaluate_swap_with_classifier(game_state)
-        threshold = float(getattr(self.config, "swap_threshold", 0.0))
+        raw_threshold = getattr(self.config, "swap_threshold", 0.0)
+        threshold = 0.0 if raw_threshold is None else float(raw_threshold)
         if score > threshold:
+            record_no_search("swap")
             return swap_moves[0]
 
         return None
@@ -308,11 +330,9 @@ class BaseAI(ABC):
 
         clear_tree = getattr(self, "clear_search_tree", None)
         if callable(clear_tree):
-            try:
-                clear_tree()
-            except (AttributeError, RuntimeError, TypeError):
+            with contextlib.suppress(AttributeError, RuntimeError, TypeError):
                 # Best-effort only: failures should not break self-play.
-                pass
+                clear_tree()
 
     def __repr__(self) -> str:
         """String representation of AI"""

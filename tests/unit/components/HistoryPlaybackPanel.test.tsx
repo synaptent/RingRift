@@ -41,45 +41,45 @@ describe('HistoryPlaybackPanel', () => {
   it('renders when visible and has moves', () => {
     render(<HistoryPlaybackPanel {...defaultProps} />);
 
-    expect(screen.getByText('History Playback')).toBeInTheDocument();
+    expect(screen.getByText('Look back')).toBeInTheDocument();
     expect(screen.getByLabelText('Move scrubber')).toBeInTheDocument();
   });
 
   it('does not render when visible is false', () => {
     render(<HistoryPlaybackPanel {...defaultProps} visible={false} />);
 
-    expect(screen.queryByText('History Playback')).not.toBeInTheDocument();
+    expect(screen.queryByText('Look back')).not.toBeInTheDocument();
   });
 
   it('does not render when totalMoves is 0', () => {
     render(<HistoryPlaybackPanel {...defaultProps} totalMoves={0} />);
 
-    expect(screen.queryByText('History Playback')).not.toBeInTheDocument();
+    expect(screen.queryByText('Look back')).not.toBeInTheDocument();
   });
 
-  it('shows Return to Live button when viewing history', () => {
+  it('shows Back to the game button when viewing history', () => {
     render(<HistoryPlaybackPanel {...defaultProps} />);
 
-    expect(screen.getByText('Return to Live')).toBeInTheDocument();
+    expect(screen.getByText('Back to the game')).toBeInTheDocument();
   });
 
-  it('hides Return to Live button when not viewing history', () => {
+  it('hides Back to the game button when not viewing history', () => {
     render(<HistoryPlaybackPanel {...defaultProps} isViewingHistory={false} />);
 
-    expect(screen.queryByText('Return to Live')).not.toBeInTheDocument();
+    expect(screen.queryByText('Back to the game')).not.toBeInTheDocument();
   });
 
-  it('calls onExitHistoryView when Return to Live is clicked', () => {
+  it('calls onExitHistoryView when Back to the game is clicked', () => {
     render(<HistoryPlaybackPanel {...defaultProps} />);
 
-    fireEvent.click(screen.getByText('Return to Live'));
+    fireEvent.click(screen.getByText('Back to the game'));
     expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
   });
 
   it('displays current move position in scrubber', () => {
     render(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={3} totalMoves={10} />);
 
-    expect(screen.getByText('Move 3 / 10')).toBeInTheDocument();
+    expect(screen.getByText('Move 3 of 10')).toBeInTheDocument();
   });
 
   it('shows total moves when not viewing history', () => {
@@ -92,7 +92,7 @@ describe('HistoryPlaybackPanel', () => {
       />
     );
 
-    expect(screen.getByText('Move 10 / 10')).toBeInTheDocument();
+    expect(screen.getByText('Move 10 of 10')).toBeInTheDocument();
   });
 
   describe('playback controls', () => {
@@ -183,7 +183,7 @@ describe('HistoryPlaybackPanel', () => {
 
       // 1x is default selected
       const oneXButton = screen.getByText('1x');
-      expect(oneXButton).toHaveClass('bg-emerald-900/40');
+      expect(oneXButton).toHaveAttribute('aria-pressed', 'true');
     });
 
     it('changes speed when a different speed is clicked', () => {
@@ -191,8 +191,189 @@ describe('HistoryPlaybackPanel', () => {
 
       fireEvent.click(screen.getByText('2x'));
 
-      expect(screen.getByText('2x')).toHaveClass('bg-emerald-900/40');
-      expect(screen.getByText('1x')).not.toHaveClass('bg-emerald-900/40');
+      expect(screen.getByText('2x')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByText('1x')).toHaveAttribute('aria-pressed', 'false');
+    });
+  });
+
+  describe('playback callback lifetime', () => {
+    const tick = (ms: number) =>
+      act(() => {
+        jest.advanceTimersByTime(ms);
+      });
+    function play() {
+      fireEvent.click(screen.getByLabelText('Play'));
+    }
+
+    function startPlayback(index: number, reviewOnly = false) {
+      function History() {
+        const [step, setStep] = React.useState(index);
+        return (
+          <HistoryPlaybackPanel
+            {...defaultProps}
+            reviewOnly={reviewOnly}
+            currentMoveIndex={step}
+            onMoveIndexChange={(next) => {
+              defaultProps.onMoveIndexChange(next);
+              setStep(next);
+              // The sandbox returns to live play on the last step.
+              if (!reviewOnly && next >= defaultProps.totalMoves) defaultProps.onExitHistoryView();
+            }}
+          />
+        );
+      }
+      render(<History />);
+      fireEvent.click(screen.getByText('5x'));
+      play();
+      tick(100);
+    }
+
+    it.each([
+      ['ArrowLeft', 4],
+      ['ArrowRight', 6],
+      ['Step back', 4],
+      ['Step forward', 6],
+      ['Move scrubber', 2],
+    ] as const)('holds the move selected with %s until Play resumes', (control, selected) => {
+      startPlayback(5);
+      if (control === 'Move scrubber') {
+        fireEvent.change(screen.getByLabelText(control), { target: { value: String(selected) } });
+      } else if (control.startsWith('Arrow')) {
+        fireEvent.keyDown(window, { key: control });
+      } else {
+        fireEvent.click(screen.getByLabelText(control));
+      }
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[selected]]);
+      expect(screen.getByText('Move ' + selected + ' of 10')).toBeInTheDocument();
+
+      play();
+      tick(199);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledTimes(1);
+      tick(1);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[selected], [selected + 1]]);
+    });
+
+    it('keeps the penultimate move open instead of returning to live play', () => {
+      startPlayback(8);
+      fireEvent.click(screen.getByLabelText('Step forward'));
+      tick(1000);
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      expect(screen.getByText('Move 9 of 10')).toBeInTheDocument();
+    });
+
+    it('keeps playing when the player cannot step back from the opening', () => {
+      startPlayback(0);
+      fireEvent.keyDown(window, { key: 'ArrowLeft' });
+      tick(100);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[1]]);
+    });
+
+    it('holds the selected review step and can then play to the end without leaving', () => {
+      startPlayback(5, true);
+      fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: '9' } });
+      tick(1000);
+      expect(screen.getByText('Move 9 of 10')).toBeInTheDocument();
+      play();
+      tick(200);
+      expect(screen.getByText('Move 10 of 10')).toBeInTheDocument();
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+    });
+
+    it('advances on time using the latest callback without repeating a pending seek', () => {
+      const moved = jest.fn();
+      const panel = (version: number) => (
+        <HistoryPlaybackPanel
+          {...defaultProps}
+          currentMoveIndex={0}
+          onMoveIndexChange={(i) => moved(version, i)}
+        />
+      );
+      const { rerender } = render(panel(0));
+      play();
+      for (let version = 1; version <= 7; version++) {
+        tick(400);
+        rerender(panel(version));
+      }
+      tick(200);
+      expect(moved.mock.calls).toEqual([[2, 1]]);
+    });
+
+    it.each([1, 2])('finishes at %ix despite unrelated renders every 250ms', (speed) => {
+      const moved = jest.fn();
+      function Parent() {
+        const [step, setStep] = React.useState(0);
+        const [, renderTick] = React.useState(0);
+        React.useEffect(() => {
+          const timer = window.setInterval(() => renderTick((t) => t + 1), 250);
+          return () => window.clearInterval(timer);
+        }, []);
+        return (
+          <HistoryPlaybackPanel
+            {...defaultProps}
+            currentMoveIndex={step}
+            onMoveIndexChange={(i) => {
+              moved(i);
+              setStep(i);
+            }}
+          />
+        );
+      }
+      render(<Parent />);
+      fireEvent.click(screen.getByText(speed + 'x'));
+      play();
+      for (let n = 1; n <= 40 / speed; n++) {
+        tick(250);
+        expect(moved).toHaveBeenCalledTimes(Math.floor((n * speed) / 4));
+      }
+      expect(moved.mock.calls.flat()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      expect(screen.getByText('Move 10 of 10')).toBeInTheDocument();
+      expect(screen.getByLabelText('Play')).toBeInTheDocument();
+      tick(3000);
+      expect(moved).toHaveBeenCalledTimes(10);
+    });
+
+    it('waits for a changed index before asking for another advance', () => {
+      const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
+      play();
+      tick(3200);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+      rerender(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={6} />);
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6], [7]]);
+    });
+
+    it.each(['visible', 'isViewingHistory', 'hasSnapshots'] as const)(
+      'cancels on %s loss',
+      (key) => {
+        const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
+        play();
+        tick(900);
+        rerender(<HistoryPlaybackPanel {...defaultProps} {...{ [key]: false }} />);
+        tick(1100);
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      }
+    );
+
+    it('restarts at a changed speed and index, then stops on pause and unmount', () => {
+      const { rerender, unmount } = render(<HistoryPlaybackPanel {...defaultProps} />);
+      play();
+      tick(900);
+      fireEvent.click(screen.getByText('2x'));
+      tick(300);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      rerender(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={1} />);
+      tick(499);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      tick(1);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[2]]);
+      rerender(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={2} />);
+      fireEvent.click(screen.getByLabelText('Pause'));
+      tick(800);
+      play();
+      unmount();
+      tick(800);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -252,6 +433,92 @@ describe('HistoryPlaybackPanel', () => {
 
       expect(defaultProps.onEnterHistoryView).toHaveBeenCalled();
       expect(defaultProps.onMoveIndexChange).toHaveBeenCalledWith(0);
+    });
+  });
+
+  describe('history shortcut ownership', () => {
+    it.each(['select', 'slider', 'grid', 'listbox', 'combobox', 'textbox', 'editor'])(
+      'leaves navigation to the %s while at the live board',
+      (kind) => {
+        const { getByTestId } = render(
+          <>
+            <HistoryPlaybackPanel {...defaultProps} isViewingHistory={false} />
+            {kind === 'select' ? (
+              <select data-testid="target">
+                <option>Board size</option>
+              </select>
+            ) : kind === 'editor' ? (
+              <div contentEditable suppressContentEditableWarning>
+                <span data-testid="target">Notes</span>
+              </div>
+            ) : (
+              <div role={kind} tabIndex={0} data-testid="target" />
+            )}
+          </>
+        );
+        const target = getByTestId('target');
+        for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+          expect(fireEvent.keyDown(target, { key })).toBe(true);
+        }
+        expect(defaultProps.onEnterHistoryView).not.toHaveBeenCalled();
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['summary', 'nested button', 'custom button'])('preserves Space on %s', (name) => {
+      const { getByTestId } = render(
+        <>
+          <HistoryPlaybackPanel {...defaultProps} />
+          <details>
+            <summary data-testid="summary">Advanced panels</summary>
+          </details>
+          <button>
+            <span data-testid="nested button">Save</span>
+          </button>
+          <div role="button" tabIndex={0} data-testid="custom button">
+            Options
+          </div>
+        </>
+      );
+      expect(fireEvent.keyDown(getByTestId(name), { key: ' ' })).toBe(true);
+      expect(screen.getByLabelText('Play')).toBeEnabled();
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+    });
+
+    it.each(['shiftKey', 'isComposing'])('does not seek on %s navigation', (modifier) => {
+      render(<HistoryPlaybackPanel {...defaultProps} />);
+      expect(fireEvent.keyDown(window, { key: 'ArrowLeft', [modifier]: true })).toBe(true);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+    });
+
+    it('leaves Escape to an open native dialog', () => {
+      render(
+        <>
+          <HistoryPlaybackPanel {...defaultProps} />
+          <dialog open>Settings</dialog>
+        </>
+      );
+      expect(fireEvent.keyDown(window, { key: 'Escape' })).toBe(true);
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+    });
+
+    it('retains timeline shortcuts inside a review dialog, outside the focused controls', () => {
+      render(
+        <div role="dialog" aria-modal="true">
+          <h2 tabIndex={-1}>Review</h2>
+          <HistoryPlaybackPanel {...defaultProps} reviewOnly />
+        </div>
+      );
+      const title = screen.getByText('Review');
+      for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End', ' ']) {
+        expect(fireEvent.keyDown(title, { key })).toBe(false);
+      }
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[4], [6], [0], [10]]);
+      expect(screen.getByLabelText('Pause')).toBeEnabled();
+      expect(fireEvent.keyDown(screen.getByLabelText('Move scrubber'), { key: 'Home' })).toBe(true);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledTimes(4);
+      expect(fireEvent.keyDown(title, { key: 'Escape' })).toBe(false);
+      expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -331,7 +598,7 @@ describe('HistoryPlaybackPanel', () => {
     it('shows unavailable message when hasSnapshots is false', () => {
       render(<HistoryPlaybackPanel {...defaultProps} hasSnapshots={false} />);
 
-      expect(screen.getByText(/History scrubbing is unavailable/)).toBeInTheDocument();
+      expect(screen.getByText(/saved without its earlier moves/)).toBeInTheDocument();
     });
 
     it('disables controls when hasSnapshots is false', () => {
@@ -344,20 +611,17 @@ describe('HistoryPlaybackPanel', () => {
       expect(screen.getByLabelText('Move scrubber')).toBeDisabled();
     });
 
-    it('hides Return to Live button when hasSnapshots is false', () => {
+    it('hides Back to the game button when hasSnapshots is false', () => {
       render(<HistoryPlaybackPanel {...defaultProps} hasSnapshots={false} />);
 
-      expect(screen.queryByText('Return to Live')).not.toBeInTheDocument();
+      expect(screen.queryByText('Back to the game')).not.toBeInTheDocument();
     });
   });
 
-  describe('keyboard hints', () => {
-    it('displays keyboard shortcut hints', () => {
-      render(<HistoryPlaybackPanel {...defaultProps} />);
+  it('names the key for each step button', () => {
+    render(<HistoryPlaybackPanel {...defaultProps} />);
 
-      expect(screen.getByText('Step')).toBeInTheDocument();
-      expect(screen.getByText('Play/Pause')).toBeInTheDocument();
-      expect(screen.getByText('Exit')).toBeInTheDocument();
-    });
+    expect(screen.getByLabelText('Step back')).toHaveAttribute('title', 'Step back (←)');
+    expect(screen.getByLabelText('Step forward')).toHaveAttribute('title', 'Step forward (→)');
   });
 });

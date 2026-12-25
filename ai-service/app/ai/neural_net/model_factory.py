@@ -114,7 +114,7 @@ def get_memory_tier() -> str:
     Returns:
         One of "v4", "high", "low", "v3-high", "v3-low", "v5", "v5-gnn", "gnn", or "hybrid".
     """
-    tier = os.environ.get("RINGRIFT_NN_MEMORY_TIER", "v4").lower()
+    tier = os.environ.get("RINGRIFT_NN_MEMORY_TIER", "v4").strip().lower()
     if tier not in VALID_MEMORY_TIERS:
         logger.warning(f"Unknown memory tier '{tier}', defaulting to 'v4'")
         return "v4"
@@ -185,8 +185,8 @@ def create_model_for_board(
     if policy_size is None:
         policy_size = get_policy_size_for_board(board_type)
 
-    # Determine memory tier
-    tier = memory_tier if memory_tier is not None else get_memory_tier()
+    # Determine memory tier (case- and whitespace-insensitive)
+    tier = memory_tier.strip().lower() if memory_tier is not None else get_memory_tier()
 
     # Calculate total input channels with history
     total_in_channels = in_channels * (history_length + 1)
@@ -209,6 +209,8 @@ def create_model_for_board(
         return _create_hex_model(
             tier=tier,
             in_channels=total_in_channels,
+            base_in_channels=in_channels,
+            history_length=history_length,
             global_features=global_features,
             num_res_blocks=num_res_blocks,
             num_filters=num_filters,
@@ -241,6 +243,8 @@ def _create_hex_model(
     hex_radius: int,
     policy_size: int,
     num_players: int,
+    base_in_channels: int | None = None,
+    history_length: int = 3,
 ) -> nn.Module:
     """Create a hexagonal board model based on memory tier.
 
@@ -272,10 +276,16 @@ def _create_hex_model(
         )
 
     if tier in ("v5", "v5-gnn"):
+        v5_base_channels = (
+            base_in_channels
+            if base_in_channels is not None
+            else in_channels // max(1, history_length + 1)
+        )
         return HexNeuralNet_v5_Heavy(
             board_size=board_size,
             hex_radius=hex_radius,
-            in_channels=in_channels // 4,  # Base channels (history handled internally)
+            in_channels=v5_base_channels,
+            history_length=history_length,
             global_features=global_features,
             num_filters=num_filters or 160,
             policy_size=policy_size,
@@ -453,6 +463,7 @@ def _create_square_model(
             initial_kernel_size=5,  # NAS optimal
             history_length=history_length,
             policy_size=policy_size,
+            num_players=num_players,
         )
     elif tier == "v3-high":
         return RingRiftCNN_v3(
@@ -463,6 +474,7 @@ def _create_square_model(
             num_filters=num_filters or 192,
             history_length=history_length,
             policy_size=policy_size,
+            num_players=num_players,
         )
     elif tier == "v3-low":
         return RingRiftCNN_v3_Lite(
@@ -473,6 +485,7 @@ def _create_square_model(
             num_filters=num_filters or 96,
             history_length=history_length,
             policy_size=policy_size,
+            num_players=num_players,
         )
     elif tier == "high":
         return RingRiftCNN_v2(
@@ -483,6 +496,7 @@ def _create_square_model(
             num_filters=num_filters or 192,
             history_length=history_length,
             policy_size=policy_size,
+            num_players=num_players,
         )
     else:  # low tier
         return RingRiftCNN_v2_Lite(
@@ -493,6 +507,7 @@ def _create_square_model(
             num_filters=num_filters or 96,
             history_length=history_length,
             policy_size=policy_size,
+            num_players=num_players,
         )
 
 
@@ -526,7 +541,7 @@ def get_model_config_for_board(
         - memory_tier: Active memory tier
         - estimated_params_m: Estimated parameter count in millions
     """
-    tier = memory_tier if memory_tier is not None else get_memory_tier()
+    tier = memory_tier.strip().lower() if memory_tier is not None else get_memory_tier()
 
     config: dict[str, Any] = {
         "board_size": get_spatial_size_for_board(board_type),

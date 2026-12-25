@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from app.core.async_context import safe_create_task
 from .base import BackoffConfig, BaseLoop
 from .loop_constants import LoopIntervals, LoopLimits
+from app.config.cluster_auth import cluster_auth_headers
 
 if TYPE_CHECKING:
     pass
@@ -515,7 +516,7 @@ class EloSyncLoop(BaseLoop):
 
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
                 url = f"{coordinator_url}/elo/progress/db"
-                async with session.get(url) as resp:
+                async with session.get(url, headers=cluster_auth_headers(url)) as resp:
                     if resp.status == 200:
                         content = await resp.read()
                         if content:

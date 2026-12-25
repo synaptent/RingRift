@@ -18,6 +18,8 @@ import { isJestRuntime } from '../../../shared/utils/envFlags';
 import { logger } from '../../utils/logger';
 
 type TimerHandle = ReturnType<typeof setTimeout>;
+// Node.js setTimeout overflows delays > 2^31 - 1 ms to 1 ms.
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export interface ClockManagerConfig {
   /** Called when a player's time expires */
@@ -75,8 +77,24 @@ export class ClockManager {
       return;
     }
 
+    // Unlimited (+Infinity) or invalid (NaN) clocks must not arm a timeout that
+    // Node's setTimeout coerces to 1 ms and causes an instant forfeit.
+    if (Number.isNaN(player.timeRemaining) || player.timeRemaining === Number.POSITIVE_INFINITY) {
+      return;
+    }
+
     const seat = player.playerNumber;
     const schedule = (delay: number) => {
+      const clampedDelay = Math.max(0, delay);
+      if (clampedDelay > MAX_TIMEOUT_MS) {
+        const chunkTimer = setTimeout(() => {
+          if (this.timers.get(seat) !== chunkTimer) return;
+          schedule(clampedDelay - MAX_TIMEOUT_MS);
+        }, MAX_TIMEOUT_MS);
+        this.timers.set(seat, chunkTimer);
+        return;
+      }
+
       const timer = setTimeout(() => {
         const expire = async () => {
           // Waiting for the game lock can outlive the turn, the session,
@@ -86,7 +104,7 @@ export class ClockManager {
           await this.config.onTimeout(seat);
         };
         const execute = this.config.withLock ?? ((run: () => Promise<void>) => run());
-        void execute(expire).catch((error) => {
+        const handleFailure = (error: unknown) => {
           logger.error('Clock expiration failed', {
             playerNumber: seat,
             error: error instanceof Error ? error.message : String(error),
@@ -94,8 +112,13 @@ export class ClockManager {
           // A failure to acquire the lock leaves the old timer current.
           // A failed save after expiration must be handled by session recovery.
           if (this.timers.get(seat) === timer) schedule(1000);
-        });
-      }, delay);
+        };
+        try {
+          void Promise.resolve(execute(expire)).catch(handleFailure);
+        } catch (error) {
+          handleFailure(error);
+        }
+      }, clampedDelay);
       this.timers.set(seat, timer);
     };
     schedule(player.timeRemaining);

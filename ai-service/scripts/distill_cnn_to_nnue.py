@@ -46,6 +46,7 @@ import contextlib
 
 from app.ai.neural_net import NeuralNetAI, get_policy_size_for_board
 from app.ai.nnue import get_board_size
+from app.db.replay_serialization import _unwrap_move_json
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GameState, Move, MoveType, Position
 from app.training.generate_data import create_initial_state
@@ -295,6 +296,7 @@ def extract_games_from_db(
     logger.info(f"Found {len(game_rows)} games in {db_path}")
 
     games = []
+    unreadable = []
     for row in game_rows:
         game_id = row['game_id']
         winner = row['winner']
@@ -335,28 +337,20 @@ def extract_games_from_db(
 
         moves = []
         for mv in move_rows:
-            # Parse move_json if available, otherwise construct from columns
-            move_json_str = mv['move_json']
-            if move_json_str:
-                try:
-                    move_dict = json.loads(move_json_str)
-                    # Normalize keys for compatibility
-                    if move_dict.get('captureTarget'):
-                        move_dict['capture_target'] = move_dict.pop('captureTarget')
-                    moves.append(move_dict)
-                except json.JSONDecodeError:
-                    # Fallback to basic structure
-                    move_dict = {
-                        "type": mv['move_type'],
-                        "player": mv['player'],
-                    }
-                    moves.append(move_dict)
-            else:
-                move_dict = {
-                    "type": mv['move_type'],
-                    "player": mv['player'],
-                }
-                moves.append(move_dict)
+            try:
+                move_dict = json.loads(_unwrap_move_json(mv['move_json']))
+            except (ValueError, TypeError):
+                move_dict = None
+            if not isinstance(move_dict, dict) or "type" not in move_dict:
+                break
+            # Normalize keys for compatibility
+            if move_dict.get('captureTarget'):
+                move_dict['capture_target'] = move_dict.pop('captureTarget')
+            moves.append(move_dict)
+        if len(moves) < len(move_rows) or not moves:
+            # Type and player alone don't say where a move was played, so leave the game out
+            unreadable.append(game_id)
+            continue
 
         game = {
             "game_id": game_id,
@@ -370,6 +364,10 @@ def extract_games_from_db(
         }
         games.append(game)
 
+    if unreadable:
+        logger.warning(
+            f"Left out {len(unreadable)} games from {db_path} whose moves can't be read, such as {unreadable[0]}"
+        )
     conn.close()
     return games
 

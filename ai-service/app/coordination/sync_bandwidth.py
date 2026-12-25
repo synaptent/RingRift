@@ -65,6 +65,7 @@ from app.coordination.node_circuit_breaker import (
 )
 
 # Dec 2025: Centralized port configuration
+from app.config.cluster_auth import cluster_auth_headers
 from app.config.ports import P2P_DEFAULT_PORT
 
 
@@ -1504,7 +1505,7 @@ class BandwidthCoordinatedRsync:
         def _http_download() -> tuple[bool, int | None, str | None]:
             """Blocking HTTP download - runs in thread pool."""
             try:
-                req = urllib.request.Request(url)
+                req = urllib.request.Request(url, headers=cluster_auth_headers(url))
                 req.add_header("User-Agent", "RingRift-SyncBandwidth/1.0")
 
                 with urllib.request.urlopen(req, timeout=300) as response:

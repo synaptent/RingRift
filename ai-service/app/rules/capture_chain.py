@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from app.board_manager import BoardManager
+from app.board_manager import BoardManager, _movement_rays
 from app.models import (
     BoardState,
     BoardType,
@@ -245,22 +245,21 @@ def enumerate_capture_moves_py(
     attacker_stack_height = attacker.stack_height
     move_num = move_number if move_number is not None else len(state.move_history) + 1
     moves: list[Move] = []
-    directions = BoardManager._get_all_directions(board_type)
+    stacks = board.stacks
+    collapsed = board.collapsed_spaces
 
-    for direction in directions:
-        # Step 1: find the first potential target along this ray.
-        # This implicitly validates the path from attacker to target is clear.
-        step = 1
+    for ray in _movement_rays(board_type, size, from_pos):
+        # Consume through the first blocking stack, then continue along the
+        # same ray for landings. Markers permit passage and landing (R102).
+        cells = iter(ray)
         target_pos: Position | None = None
 
-        while True:
-            pos = BoardManager._add_direction(from_pos, direction, step)
-            if not BoardManager.is_valid_position(pos, board_type, size):
+        for pos, key, alternate in cells:
+            if key in collapsed or (alternate is not None and alternate in collapsed):
                 break
-            if BoardManager.is_collapsed_space(pos, board):
-                break
-
-            stack_at_pos = BoardManager.get_stack(pos, board)
+            stack_at_pos = stacks.get(key)
+            if stack_at_pos is None and alternate is not None:
+                stack_at_pos = stacks.get(alternate)
             if stack_at_pos and stack_at_pos.stack_height > 0:
                 # Per RR-CANON-R101 and SHARED_ENGINE_CONSOLIDATION_PLAN:
                 # Self-capture IS legal (can overtake own stacks).
@@ -270,32 +269,15 @@ def enumerate_capture_moves_py(
                 # Any stack (own or enemy) blocks the ray
                 break
 
-            step += 1
-
         if target_pos is None:
             continue
 
-        # Step 2: enumerate possible landing positions beyond the target.
-        # We track cumulative distance and validate path incrementally.
-        landing_step = 1
-        # Track intermediate positions between target and landing for validation
-        path_from_target_clear = True
-
-        while path_from_target_clear:
-            landing_pos = BoardManager._add_direction(
-                target_pos,
-                direction,
-                landing_step,
-            )
-            if not BoardManager.is_valid_position(
-                landing_pos,
-                board_type,
-                size,
-            ):
+        # Step 2: enumerate possible landing positions beyond the target
+        # along the remainder of the same ray.
+        for landing_pos, key, alternate in cells:
+            if key in collapsed or stacks.get(key):
                 break
-            if BoardManager.is_collapsed_space(landing_pos, board):
-                break
-            if BoardManager.get_stack(landing_pos, board):
+            if alternate is not None and (alternate in collapsed or stacks.get(alternate)):
                 break
 
             # Total distance from attacker to landing - always use proper distance
@@ -329,8 +311,6 @@ def enumerate_capture_moves_py(
                         moveNumber=move_num,
                     )
                 )
-
-            landing_step += 1
 
     return moves
 

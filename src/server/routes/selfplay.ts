@@ -8,8 +8,12 @@
 import { Router, Request, Response } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getSelfPlayGameService } from '../services/SelfPlayGameService';
+import {
+  getSelfPlayGameService,
+  SelfPlayRecordDamagedError,
+} from '../services/SelfPlayGameService';
 import { httpLogger } from '../utils/logger';
+import { routeParam } from '../utils/routeParam';
 import { config } from '../config';
 
 const router = Router();
@@ -28,6 +32,46 @@ const sanitizeErrorMessage = (error: unknown, fallback: string): string => {
 
 const MAX_LIMIT = 500;
 const MAX_OFFSET = 100_000;
+const ALLOWED_BOARD_TYPES = new Set(['square8', 'square19', 'hex8', 'hexagonal']);
+
+const serializeMapField = <T>(field: T): T | Record<string, unknown> =>
+  field instanceof Map ? Object.fromEntries(field) : field;
+
+const serializeStateBoardMaps = <
+  T extends {
+    board?: {
+      stacks?: unknown;
+      markers?: unknown;
+      collapsedSpaces?: unknown;
+      territories?: unknown;
+    };
+  },
+>(
+  state: T
+): T => {
+  const board = state.board;
+  if (!board) {
+    return state;
+  }
+  const hasMapField =
+    board.stacks instanceof Map ||
+    board.markers instanceof Map ||
+    board.collapsedSpaces instanceof Map ||
+    board.territories instanceof Map;
+  if (!hasMapField) {
+    return state;
+  }
+  return {
+    ...state,
+    board: {
+      ...board,
+      stacks: serializeMapField(board.stacks),
+      markers: serializeMapField(board.markers),
+      collapsedSpaces: serializeMapField(board.collapsedSpaces),
+      territories: serializeMapField(board.territories),
+    },
+  };
+};
 
 const getAllowedDbRoots = (): string[] => {
   const cwd = process.cwd();
@@ -79,10 +123,14 @@ const validateDbPath = (
     return { ok: false, error: 'Database not found' };
   }
 
+  if (!resolved.endsWith('.db')) {
+    return { ok: false, error: 'Database path must point to a .db file' };
+  }
+
   const allowedRoots = getAllowedDbRoots();
   const isAllowed = allowedRoots.some((root) => {
     const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
-    return resolved === root || resolved.startsWith(prefix);
+    return resolved.startsWith(prefix);
   });
 
   if (!isAllowed) {
@@ -105,8 +153,15 @@ const parseBoundedInt = (
   if (value === undefined || value === null || value === '') {
     return { ok: true, value: fallback };
   }
-  const parsed = typeof value === 'string' ? parseInt(value, 10) : NaN;
-  if (!Number.isFinite(parsed)) {
+  if (typeof value !== 'string') {
+    return { ok: false, error: `Invalid ${label}` };
+  }
+  const trimmed = value.trim();
+  if (!/^-?\d+$/.test(trimmed)) {
+    return { ok: false, error: `Invalid ${label}` };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed)) {
     return { ok: false, error: `Invalid ${label}` };
   }
   if (parsed < min || parsed > max) {
@@ -270,19 +325,60 @@ router.get('/games', (req: Request, res: Response) => {
       req.query.numPlayers !== null &&
       req.query.numPlayers !== ''
     ) {
-      const parsed = parseInt(req.query.numPlayers as string, 10);
-      if (!Number.isFinite(parsed) || parsed < 2 || parsed > 4) {
+      const numPlayersParsed = parseBoundedInt(req.query.numPlayers, 'numPlayers', 0, 2, 4);
+      if (!numPlayersParsed.ok) {
         res.status(400).json({ success: false, error: 'numPlayers must be 2, 3, or 4' });
         return;
       }
-      numPlayers = parsed;
+      numPlayers = numPlayersParsed.value;
+    }
+
+    let boardType: string | undefined;
+    if (
+      req.query.boardType !== undefined &&
+      req.query.boardType !== null &&
+      req.query.boardType !== ''
+    ) {
+      if (
+        typeof req.query.boardType !== 'string' ||
+        !ALLOWED_BOARD_TYPES.has(req.query.boardType)
+      ) {
+        res.status(400).json({ success: false, error: 'Invalid boardType' });
+        return;
+      }
+      boardType = req.query.boardType;
+    }
+
+    let source: string | undefined;
+    if (req.query.source !== undefined && req.query.source !== null && req.query.source !== '') {
+      if (typeof req.query.source !== 'string') {
+        res.status(400).json({ success: false, error: 'Invalid source' });
+        return;
+      }
+      source = req.query.source;
+    }
+
+    let hasWinner: boolean | undefined;
+    if (
+      req.query.hasWinner !== undefined &&
+      req.query.hasWinner !== null &&
+      req.query.hasWinner !== ''
+    ) {
+      if (req.query.hasWinner === 'true') {
+        hasWinner = true;
+      } else if (req.query.hasWinner === 'false') {
+        hasWinner = false;
+      } else {
+        res.status(400).json({ success: false, error: 'hasWinner must be true or false' });
+        return;
+      }
     }
 
     const options = {
-      boardType: req.query.boardType as string | undefined,
+      boardType,
       numPlayers,
-      source: req.query.source as string | undefined,
-      hasWinner: req.query.hasWinner !== undefined ? req.query.hasWinner === 'true' : undefined,
+      source,
+      hasWinner,
       limit: limitParsed.value,
       offset: offsetParsed.value,
     };
@@ -299,6 +395,10 @@ router.get('/games', (req: Request, res: Response) => {
       },
     });
   } catch (error) {
+    if (error instanceof SelfPlayRecordDamagedError) {
+      res.status(422).json({ success: false, error: error.message });
+      return;
+    }
     httpLogger.error(req, 'Failed to list games', { error, dbPath });
     res.status(500).json({
       success: false,
@@ -335,9 +435,11 @@ router.get('/games', (req: Request, res: Response) => {
  *         description: Full game data
  *       404:
  *         description: Game not found
+ *       422:
+ *         description: The recording contains unreadable data
  */
 router.get('/games/:gameId', (req: Request, res: Response) => {
-  const { gameId } = req.params;
+  const gameId = routeParam(req, 'gameId');
   const dbPath = req.query.db as string | undefined;
 
   if (!dbPath) {
@@ -374,6 +476,10 @@ router.get('/games/:gameId', (req: Request, res: Response) => {
       game,
     });
   } catch (error) {
+    if (error instanceof SelfPlayRecordDamagedError) {
+      res.status(422).json({ success: false, error: error.message });
+      return;
+    }
     httpLogger.error(req, 'Failed to get game', { error, gameId, dbPath });
     res.status(500).json({
       success: false,
@@ -416,9 +522,11 @@ router.get('/games/:gameId', (req: Request, res: Response) => {
  *         description: Game state at the specified move
  *       404:
  *         description: Game or state not found
+ *       422:
+ *         description: The recording contains unreadable data
  */
 router.get('/games/:gameId/state', (req: Request, res: Response) => {
-  const { gameId } = req.params;
+  const gameId = routeParam(req, 'gameId');
   const dbPath = req.query.db as string | undefined;
   const moveStr = req.query.move as string | undefined;
 
@@ -474,21 +582,13 @@ router.get('/games/:gameId/state', (req: Request, res: Response) => {
     res.json({
       success: true,
       moveNumber,
-      state:
-        state.board?.stacks instanceof Map
-          ? {
-              ...state,
-              board: {
-                ...state.board,
-                stacks: Object.fromEntries(state.board.stacks),
-                markers: Object.fromEntries(state.board.markers),
-                collapsedSpaces: Object.fromEntries(state.board.collapsedSpaces),
-                territories: Object.fromEntries(state.board.territories),
-              },
-            }
-          : state,
+      state: serializeStateBoardMaps(state),
     });
   } catch (error) {
+    if (error instanceof SelfPlayRecordDamagedError) {
+      res.status(422).json({ success: false, error: error.message });
+      return;
+    }
     httpLogger.error(req, 'Failed to get state', { error, gameId, dbPath, moveNumber });
     res.status(500).json({
       success: false,
@@ -547,6 +647,10 @@ router.get('/stats', (req: Request, res: Response) => {
       stats,
     });
   } catch (error) {
+    if (error instanceof SelfPlayRecordDamagedError) {
+      res.status(422).json({ success: false, error: error.message });
+      return;
+    }
     httpLogger.error(req, 'Failed to get stats', { error, dbPath });
     res.status(500).json({
       success: false,

@@ -2,7 +2,7 @@
 Move generation caching for faster repeated lookups.
 
 Caches valid moves using board contents and the current turn context.
-Uses LRU eviction to bound memory usage.
+Uses LRU eviction to bound memory usage, by the number of lists and by their size.
 """
 
 from __future__ import annotations
@@ -20,6 +20,16 @@ if TYPE_CHECKING:
 
 # Maximum cache size (number of entries)
 MOVE_CACHE_SIZE = int(os.getenv('RINGRIFT_MOVE_CACHE_SIZE', '1000'))
+
+# Maximum estimated memory of all lists together. All games of a process share
+# the cache. A list on a large board can take 2.5 MB, so 1000 of them took
+# almost 1 GB. Searches nearly always reuse the list stored last.
+MOVE_CACHE_BYTES = int(float(os.getenv('RINGRIFT_MOVE_CACHE_MB', '100')) * 2**20)
+
+# Measured on all boards: a move with its positions, an occupied cell in the key, the rest.
+MOVE_BYTES = 1900
+CELL_BYTES = 200
+LIST_BYTES = 10_000
 
 # Enable/disable move caching
 # Caches valid moves by board state hash to avoid redundant move generation.
@@ -77,12 +87,19 @@ def _pos_key(pos: object) -> str:
         return ""
 
 
+def _estimated_bytes(key: tuple, moves: tuple[Move, ...]) -> int:
+    cells = sum(len(part) for part in key[-1])  # board_contents()
+    return LIST_BYTES + MOVE_BYTES * len(moves) + CELL_BYTES * cells
+
+
 class MoveCache:
     """Bounded legal moves. Hash equality alone never establishes board equality."""
 
-    def __init__(self, max_size: int = MOVE_CACHE_SIZE):
+    def __init__(self, max_size: int = MOVE_CACHE_SIZE, max_bytes: int = MOVE_CACHE_BYTES):
         self.max_size = max_size
+        self.max_bytes = max_bytes
         self._cache: OrderedDict[tuple, tuple[Move, ...]] = OrderedDict()
+        self._bytes = 0
         self._lock = threading.Lock()
         self._hits = 0
         self._misses = 0
@@ -93,6 +110,7 @@ class MoveCache:
         return (
             USE_MOVE_CACHE
             and self.max_size > 0
+            and self.max_bytes > 0
             and state.current_player == player
             and state.game_status == "active"
             and state.current_phase not in {"line_processing", "territory_processing", "chain_capture"}
@@ -119,14 +137,19 @@ class MoveCache:
             return
         key = self._compute_key(state, player)
         with self._lock:
-            self._cache[key] = tuple(moves)
-            self._cache.move_to_end(key)
-            while len(self._cache) > self.max_size:
-                self._cache.popitem(last=False)
+            replaced = self._cache.pop(key, None)
+            if replaced is not None:
+                self._bytes -= _estimated_bytes(key, replaced)
+            stored = tuple(moves)
+            self._cache[key] = stored
+            self._bytes += _estimated_bytes(key, stored)
+            while len(self._cache) > self.max_size or self._bytes > self.max_bytes:
+                self._bytes -= _estimated_bytes(*self._cache.popitem(last=False))
 
     def clear(self):
         with self._lock:
             self._cache.clear()
+            self._bytes = 0
             self._hits = 0
             self._misses = 0
 
@@ -137,6 +160,7 @@ class MoveCache:
                 "hits": self._hits,
                 "misses": self._misses,
                 "size": len(self._cache),
+                "estimated_mb": self._bytes / 2**20,
                 "hit_rate": self._hits / total if total else 0,
             }
 
@@ -209,7 +233,7 @@ class MoveCache:
         except (AttributeError, TypeError):
             swap_enabled = False
 
-        if swap_enabled and player == 2 and max_players == 2:
+        if swap_enabled and player == 2 and len(players) == 2:
             has_p1_move = False
             has_p2_non_swap_move = False
             has_swap_move = False
@@ -236,20 +260,28 @@ class MoveCache:
 
 
 _global_cache: MoveCache | None = None
+_global_lock = threading.Lock()
 
 
 def get_move_cache() -> MoveCache:
     """Get the global move cache."""
     global _global_cache
-    if _global_cache is None:
-        _global_cache = MoveCache()
-    return _global_cache
+    cache = _global_cache
+    if cache is None:
+        with _global_lock:
+            cache = _global_cache
+            if cache is None:
+                cache = MoveCache()
+                _global_cache = cache
+    return cache
 
 
 def clear_move_cache():
     """Clear the global move cache."""
-    if _global_cache is not None:
-        _global_cache.clear()
+    with _global_lock:
+        cache = _global_cache
+    if cache is not None:
+        cache.clear()
 
 
 def get_cached_moves(state: GameState, player: int) -> list[Move] | None:

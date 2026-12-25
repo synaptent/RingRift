@@ -1,8 +1,8 @@
 /**
  * Unit tests for usePendingMovement (src/client/hooks/usePendingMovement.ts).
  *
- * The hook returns a ref. The parent stores `{ from, to, timestamp }` in it after
- * submitting skip_placement. On every run of the hook's effect the pending
+ * The hook returns a ref. The parent stores `{ owner, placement, from, to, timestamp }` in it after
+ * submitting a placement or skip. On every run of the hook's effect the pending
  * movement is dropped when stale, submitted when a matching `move_stack` /
  * `overtaking_capture` move is in `validMoves` during the `movement` phase, or
  * retried (counted) until `maxRetries` is used up.
@@ -25,6 +25,7 @@ const FROM: Position = { x: 2, y: 3 };
 const TO: Position = { x: 4, y: 5 };
 
 const STALE_WARNING = '[PendingMovement] Clearing stale pending movement after 10000ms timeout';
+const owner = { gameId: 'first', playerNumber: 1, movementIndex: 6 };
 const MAX_RETRIES_WARNING = '[PendingMovement] Max retries reached, clearing pending movement';
 
 function makeMove(overrides: Partial<Move> & { type: MoveType }): Move {
@@ -39,6 +40,7 @@ function makeMove(overrides: Partial<Move> & { type: MoveType }): Move {
   };
 }
 
+const placement = makeMove({ type: 'place_ring', to: FROM, moveNumber: 6 });
 const MATCHING_STACK_MOVE = makeMove({ type: 'move_stack', from: FROM, to: TO });
 const UNRELATED_MOVE = makeMove({ id: 'move-other', type: 'move_stack', from: { x: 0, y: 0 } });
 
@@ -59,6 +61,8 @@ function setup(
   const setValidTargets = jest.fn();
   let current: Props = {
     deps: {
+      owner,
+      lastMove: placement,
       currentPhase: 'currentPhase' in initial ? initial.currentPhase : 'movement',
       validMoves: 'validMoves' in initial ? (initial.validMoves ?? null) : [UNRELATED_MOVE],
       submitMove,
@@ -95,7 +99,7 @@ function setup(
   };
 
   const setPending = (from: Position = FROM, to: Position = TO, timestamp: number = Date.now()) => {
-    ref.current = { from, to, timestamp };
+    ref.current = { owner, placement, from, to, timestamp };
   };
 
   /** Runs that must leave the pending movement in place without any warning. */
@@ -142,6 +146,58 @@ describe('usePendingMovement', () => {
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
+  });
+
+  describe('queued movement ownership', () => {
+    it.each([
+      ['wrong cell', { ...placement, to: TO }],
+      ['wrong player', { ...placement, player: 2 }],
+      ['missing action', undefined],
+      ['skipped instead', { ...placement, type: 'skip_placement' }],
+    ] as const)('retires a mismatched placement before options arrive (%s)', (_, lastMove) => {
+      const h = setup({ currentPhase: 'ring_placement' });
+      h.setPending();
+      h.rerender({ currentPhase: 'movement', lastMove, validMoves: null });
+      expect(h.ref.current).toBeNull();
+      h.rerender({ lastMove: placement, validMoves: [MATCHING_STACK_MOVE] });
+      expect(h.submitMove).not.toHaveBeenCalled();
+    });
+
+    it('accepts an explicit one for a default count and a newly issued move id', () => {
+      const h = setup({ currentPhase: 'ring_placement' });
+      h.setPending();
+      h.rerender({
+        currentPhase: 'movement',
+        lastMove: { ...placement, placementCount: 1, id: 'recorded' },
+        validMoves: null,
+      });
+      h.rerender({ validMoves: [MATCHING_STACK_MOVE] });
+      expect(h.submitMove).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['room', { ...owner, gameId: 'second' }],
+      ['player', { ...owner, playerNumber: 2 }],
+      ['later turn', { ...owner, movementIndex: 12 }],
+      ['lost control', null],
+    ] as const)('discards a landing after a change of %s', (_, next) => {
+      const h = setup({ currentPhase: 'ring_placement' });
+      h.setPending();
+      h.rerender({ currentPhase: 'movement', owner: next, validMoves: [MATCHING_STACK_MOVE] });
+      expect(h.submitMove).not.toHaveBeenCalled();
+      expect(h.ref.current).toBeNull();
+      h.rerender({ owner });
+      expect(h.submitMove).not.toHaveBeenCalled();
+    });
+
+    it('ignores an otherwise matching move for the wrong actor', () => {
+      const h = setup();
+      h.setPending();
+      h.rerender({ validMoves: [{ ...MATCHING_STACK_MOVE, player: 2 }] });
+      expect(h.submitMove).not.toHaveBeenCalled();
+      h.rerender({ validMoves: [MATCHING_STACK_MOVE] });
+      expect(h.submitMove).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('nothing pending', () => {
@@ -385,7 +441,7 @@ describe('usePendingMovement', () => {
       expect(h.submitMove).not.toHaveBeenCalled();
       expect(h.setSelected).not.toHaveBeenCalled();
       expect(h.setValidTargets).not.toHaveBeenCalled();
-      expect(h.ref.current).toStrictEqual({ from: FROM, to: TO, timestamp: NOW });
+      expect(h.ref.current).toStrictEqual({ owner, placement, from: FROM, to: TO, timestamp: NOW });
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
@@ -397,7 +453,7 @@ describe('usePendingMovement', () => {
       h.rerender({ currentPhase: 'movement' });
 
       expect(h.submitMove).not.toHaveBeenCalled();
-      expect(h.ref.current).toStrictEqual({ from: FROM, to: TO, timestamp: NOW });
+      expect(h.ref.current).toStrictEqual({ owner, placement, from: FROM, to: TO, timestamp: NOW });
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
@@ -410,7 +466,13 @@ describe('usePendingMovement', () => {
         h.rerender();
 
         expect(h.submitMove).not.toHaveBeenCalled();
-        expect(h.ref.current).toStrictEqual({ from: FROM, to: TO, timestamp: NOW });
+        expect(h.ref.current).toStrictEqual({
+          owner,
+          placement,
+          from: FROM,
+          to: TO,
+          timestamp: NOW,
+        });
       }
     );
 
@@ -472,7 +534,7 @@ describe('usePendingMovement', () => {
 
       h.rerender();
 
-      expect(h.ref.current).toStrictEqual({ from: FROM, to: TO, timestamp: NOW });
+      expect(h.ref.current).toStrictEqual({ owner, placement, from: FROM, to: TO, timestamp: NOW });
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
@@ -593,7 +655,7 @@ describe('usePendingMovement', () => {
 
       jest.advanceTimersByTime(60000);
 
-      expect(h.ref.current).toStrictEqual({ from: FROM, to: TO, timestamp: NOW });
+      expect(h.ref.current).toStrictEqual({ owner, placement, from: FROM, to: TO, timestamp: NOW });
       expect(warnSpy).not.toHaveBeenCalled();
       expect(h.submitMove).not.toHaveBeenCalled();
 
@@ -838,7 +900,7 @@ describe('usePendingMovement', () => {
       expect(h.setSelected).not.toHaveBeenCalled();
       expect(h.setValidTargets).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();
-      expect(h.ref.current).toStrictEqual({ from: FROM, to: TO, timestamp: NOW });
+      expect(h.ref.current).toStrictEqual({ owner, placement, from: FROM, to: TO, timestamp: NOW });
     });
   });
 });

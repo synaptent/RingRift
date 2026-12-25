@@ -202,6 +202,7 @@ describe('Late-Join Spectator Tests (LF3)', () => {
       getGameState: jest.fn(() => createMidGameState(20)),
       getValidMoves: jest.fn(() => []),
       getInteractionHandler: jest.fn(() => interactionHandler),
+      isLeaving: jest.fn(() => false),
       handleAbandonmentForDisconnectedPlayer: jest.fn(),
       maybePerformAITurn: jest.fn(),
     };

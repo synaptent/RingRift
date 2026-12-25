@@ -1,5 +1,6 @@
 import { RematchRequest as PrismaRematchRequest, RematchRequestStatus } from '@prisma/client';
 import { getDatabaseClient, type TransactionClient } from '../database/connection';
+import { getDisplayUsername } from '../routes/user';
 import { logger } from '../utils/logger';
 
 /**
@@ -59,6 +60,9 @@ export class RematchService {
    * @returns The created rematch request or error
    */
   async createRematchRequest(gameId: string, requesterId: string): Promise<CreateRematchResult> {
+    if (!gameId?.trim() || !requesterId?.trim()) {
+      return { success: false, error: 'Game ID and requester ID are required' };
+    }
     const prisma = getDatabaseClient();
     if (!prisma) {
       return { success: false, error: 'Database not available' };
@@ -149,6 +153,9 @@ export class RematchService {
     accepterId: string,
     createGameFn: (originalGameId: string, tx: TransactionClient) => Promise<string>
   ): Promise<RematchResponseResult> {
+    if (!requestId?.trim() || !accepterId?.trim()) {
+      return { success: false, error: 'Rematch request ID and accepter ID are required' };
+    }
     const prisma = getDatabaseClient();
     if (!prisma) {
       return { success: false, error: 'Database not available' };
@@ -183,16 +190,11 @@ export class RematchService {
         return { success: false, error: `Rematch request is already ${request.status}` };
       }
 
-      if (new Date() >= request.expiresAt) {
-        // Mark as expired
-        await prisma.rematchRequest.updateMany({
-          where: { id: requestId, status: 'pending' },
-          data: { status: 'expired', respondedAt: new Date() },
-        });
-        return { success: false, error: 'Rematch request has expired' };
+      if (!request.game) {
+        return { success: false, error: 'Game not found' };
       }
 
-      // Verify the accepter was a player in the game
+      // Verify the accepter was a player in the game before any state mutation
       const playerIds = [
         request.game.player1Id,
         request.game.player2Id,
@@ -207,6 +209,15 @@ export class RematchService {
       // Cannot accept your own request
       if (accepterId === request.requesterId) {
         return { success: false, error: 'Cannot accept your own rematch request' };
+      }
+
+      if (new Date() >= request.expiresAt) {
+        // Mark as expired
+        await prisma.rematchRequest.updateMany({
+          where: { id: requestId, status: 'pending' },
+          data: { status: 'expired', respondedAt: new Date() },
+        });
+        return { success: false, error: 'Rematch request has expired' };
       }
 
       // Claim and create in one transaction. A concurrent decline, expiry
@@ -254,6 +265,9 @@ export class RematchService {
    * @returns Result of the decline
    */
   async declineRematch(requestId: string, declinerId: string): Promise<RematchResponseResult> {
+    if (!requestId?.trim() || !declinerId?.trim()) {
+      return { success: false, error: 'Rematch request ID and decliner ID are required' };
+    }
     const prisma = getDatabaseClient();
     if (!prisma) {
       return { success: false, error: 'Database not available' };
@@ -283,6 +297,10 @@ export class RematchService {
 
       if (request.status !== 'pending') {
         return { success: false, error: `Rematch request is already ${request.status}` };
+      }
+
+      if (!request.game) {
+        return { success: false, error: 'Game not found' };
       }
 
       // Verify the decliner was a player in the game
@@ -325,6 +343,9 @@ export class RematchService {
         request: this.toDTO(updatedRequest),
       };
     } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'P2025') {
+        return { success: false, error: 'Rematch request is no longer pending' };
+      }
       logger.error('Failed to decline rematch', { error, requestId, declinerId });
       return { success: false, error: 'Failed to decline rematch' };
     }
@@ -378,14 +399,15 @@ export class RematchService {
     }
 
     try {
+      const now = new Date();
       const result = await prisma.rematchRequest.updateMany({
         where: {
           status: 'pending',
-          expiresAt: { lte: new Date() },
+          expiresAt: { lte: now },
         },
         data: {
           status: 'expired',
-          respondedAt: new Date(),
+          respondedAt: now,
         },
       });
 
@@ -404,13 +426,13 @@ export class RematchService {
    * Convert a Prisma RematchRequest to a DTO.
    */
   private toDTO(
-    request: PrismaRematchRequest & { requester: { username: string } }
+    request: PrismaRematchRequest & { requester?: { username?: string | null } | null }
   ): RematchRequestDTO {
     return {
       id: request.id,
       gameId: request.gameId,
       requesterId: request.requesterId,
-      requesterUsername: request.requester.username,
+      requesterUsername: getDisplayUsername(request.requester?.username),
       status: request.status,
       expiresAt: request.expiresAt,
       createdAt: request.createdAt,

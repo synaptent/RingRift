@@ -1,9 +1,7 @@
 """Automatic Data Cleanup Daemon (December 2025).
 
-Automatically cleans up poor quality game databases by:
-- Quarantining databases with quality < 30% (recoverable)
-- Deleting databases with quality < 10% (non-recoverable, logged)
-- Logging all cleanup actions to audit file
+Reports poor quality game databases, and never moves or deletes one. Findings go
+to cleanup_audit.jsonl.
 
 January 2026: Migrated to HandlerBase for unified lifecycle and event handling.
 
@@ -19,11 +17,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import shutil
 import socket
 import sqlite3
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -38,19 +35,15 @@ logger = logging.getLogger(__name__)
 # Import centralized thresholds
 try:
     from app.config.thresholds import (
-        CLEANUP_MIN_GAMES_BEFORE_DELETE,
         CLEANUP_MOVE_COVERAGE_THRESHOLD,
-        CLEANUP_QUALITY_THRESHOLD_DELETE,
-        CLEANUP_QUALITY_THRESHOLD_QUARANTINE,
+        CLEANUP_QUALITY_THRESHOLD_REPORT,
         CLEANUP_SCAN_INTERVAL_SECONDS,
         SYNC_QUALITY_SAMPLE_SIZE,
     )
 except ImportError:
     # Fallback if thresholds not available
-    CLEANUP_QUALITY_THRESHOLD_DELETE = 0.1
-    CLEANUP_QUALITY_THRESHOLD_QUARANTINE = 0.3
+    CLEANUP_QUALITY_THRESHOLD_REPORT = 0.3
     CLEANUP_MOVE_COVERAGE_THRESHOLD = 0.1
-    CLEANUP_MIN_GAMES_BEFORE_DELETE = 100
     CLEANUP_SCAN_INTERVAL_SECONDS = 3600
     SYNC_QUALITY_SAMPLE_SIZE = 20
 
@@ -65,17 +58,14 @@ class CleanupConfig:
     enabled: bool = True
     scan_interval_seconds: int = CLEANUP_SCAN_INTERVAL_SECONDS
     # Quality thresholds - from centralized config
-    quality_threshold_delete: float = CLEANUP_QUALITY_THRESHOLD_DELETE
-    quality_threshold_quarantine: float = CLEANUP_QUALITY_THRESHOLD_QUARANTINE
+    quality_threshold_report: float = CLEANUP_QUALITY_THRESHOLD_REPORT
     move_coverage_threshold: float = CLEANUP_MOVE_COVERAGE_THRESHOLD
     # Sampling
     quality_sample_size: int = SYNC_QUALITY_SAMPLE_SIZE * 2  # More samples for cleanup
     # Directories
     data_dir: Path = field(default_factory=lambda: Path("data/games"))
-    quarantine_subdir: str = "quarantine"
     # Safety
-    min_games_before_delete: int = CLEANUP_MIN_GAMES_BEFORE_DELETE
-    require_canonical_pattern: bool = True  # Only cleanup non-canonical DBs
+    require_canonical_pattern: bool = True  # Only report non-canonical DBs
 
 
 @dataclass
@@ -105,49 +95,26 @@ class CleanupStats(CleanupDaemonStats):
     """
 
     # DataCleanup-specific fields
-    databases_deleted: int = 0
-    games_quarantined: int = 0
-    games_deleted: int = 0
+    databases_reported: int = 0  # Poor quality databases in the last scan
 
-    # Backward compatibility aliases
+    # Backward compatibility alias
     @property
     def databases_scanned(self) -> int:
         """Alias for items_scanned (backward compatibility)."""
         return self.items_scanned
-
-    @property
-    def databases_quarantined(self) -> int:
-        """Alias for items_quarantined (backward compatibility)."""
-        return self.items_quarantined
 
     def record_database_scan(self, scanned: int = 1) -> None:
         """Record databases scanned."""
         self.items_scanned += scanned
         self.last_scan_time = time.time()
 
-    def record_database_quarantine(self, databases: int = 1, games: int = 0) -> None:
-        """Record databases quarantined."""
-        self.items_quarantined += databases
-        if games > 0:
-            self.games_quarantined += games
-
-    def record_database_delete(self, databases: int = 1, games: int = 0) -> None:
-        """Record databases deleted."""
-        self.databases_deleted += databases
-        self.items_cleaned += databases
-        if games > 0:
-            self.games_deleted += games
-
 
 class DataCleanupDaemon(HandlerBase):
-    """Daemon that automatically cleans up poor quality game databases.
+    """Daemon that reports poor quality game databases.
 
-    Quality thresholds:
-    - < 10% quality: Delete (with audit log)
-    - < 30% quality: Quarantine (recoverable)
-    - < 10% move coverage: Quarantine (likely corrupted)
-
-    All actions are logged to cleanup_audit.jsonl for review.
+    It never moves or deletes one: its games may still be recovered, and a
+    program may have created an empty one for its first game. Findings (no games,
+    quality < 30%, move coverage < 10%) go to cleanup_audit.jsonl.
 
     January 2026: Migrated to HandlerBase for unified lifecycle, event
     handling, singleton management, and health checks.
@@ -168,13 +135,12 @@ class DataCleanupDaemon(HandlerBase):
         # Resolve directories
         base_dir = Path(__file__).resolve().parent.parent.parent
         self._data_dir = base_dir / daemon_config.data_dir
-        self._quarantine_dir = self._data_dir / daemon_config.quarantine_subdir
+        self._reported: dict[Path, str] = {}
         self._audit_path = self._data_dir / "cleanup_audit.jsonl"
 
         logger.info(
             f"DataCleanupDaemon initialized: "
-            f"delete_threshold={daemon_config.quality_threshold_delete}, "
-            f"quarantine_threshold={daemon_config.quality_threshold_quarantine}"
+            f"report_threshold={daemon_config.quality_threshold_report}"
         )
 
     # =========================================================================
@@ -208,8 +174,7 @@ class DataCleanupDaemon(HandlerBase):
         }
 
     async def _on_start(self) -> None:
-        """Called when daemon starts. Create quarantine directory."""
-        self._quarantine_dir.mkdir(parents=True, exist_ok=True)
+        """Called when daemon starts."""
         logger.info(
             f"[{self.name}] Started: interval={self._cycle_interval}s, "
             f"data_dir={self._data_dir}"
@@ -268,7 +233,7 @@ class DataCleanupDaemon(HandlerBase):
             self._record_error(f"Error handling sync completed: {e}")
 
     async def _scan_and_cleanup(self) -> None:
-        """Scan all databases and cleanup poor quality ones."""
+        """Scan all databases and report poor quality ones."""
         if not self._data_dir.exists():
             logger.debug(f"Data directory not found: {self._data_dir}")
             return
@@ -278,7 +243,6 @@ class DataCleanupDaemon(HandlerBase):
             db
             for db in databases
             if not db.name.startswith(".")
-            and db.parent != self._quarantine_dir
             and "manifest" not in db.name
             and "schema" not in db.name
         ]
@@ -289,8 +253,7 @@ class DataCleanupDaemon(HandlerBase):
 
         logger.info(f"Scanning {len(databases)} databases for quality")
 
-        quarantined = 0
-        deleted = 0
+        reported = 0
 
         for db_path in databases:
             try:
@@ -304,57 +267,33 @@ class DataCleanupDaemon(HandlerBase):
                         logger.debug(f"Skipping canonical database: {db_path.name}")
                         continue
 
-                # Check deletion threshold
-                if assessment.quality_score < self._config.quality_threshold_delete:
-                    if assessment.total_games >= self._config.min_games_before_delete:
-                        await self._delete_database(db_path, assessment)
-                        deleted += 1
-                        continue
-                    else:
-                        logger.info(
-                            f"Skipping delete of {db_path.name}: "
-                            f"only {assessment.total_games} games"
-                        )
-
-                # Check quarantine threshold
-                if assessment.quality_score < self._config.quality_threshold_quarantine:
-                    await self._quarantine_database(db_path, assessment)
-                    quarantined += 1
+                if assessment.total_games == 0:
+                    reason = "No games"
+                elif assessment.quality_score < self._config.quality_threshold_report:
+                    reason = f"Low quality: {assessment.quality_score:.2f}"
+                elif assessment.move_coverage < self._config.move_coverage_threshold:
+                    reason = f"Low move coverage: {assessment.move_coverage:.1%}"
+                else:
+                    self._reported.pop(db_path, None)
                     continue
-
-                # Check move coverage threshold
-                if assessment.move_coverage < self._config.move_coverage_threshold:
-                    await self._quarantine_database(
-                        db_path,
-                        assessment,
-                        reason=f"Low move coverage: {assessment.move_coverage:.1%}",
-                    )
-                    quarantined += 1
+                self._report_database(db_path, assessment, reason)
+                reported += 1
 
             except (RuntimeError, OSError, sqlite3.Error) as e:
                 logger.warning(f"Failed to assess {db_path.name}: {e}")
 
-        if quarantined > 0 or deleted > 0:
-            logger.info(
-                f"Cleanup complete: {deleted} deleted, {quarantined} quarantined"
-            )
+        self._cleanup_stats.databases_reported = reported
+        if reported:
+            logger.info(f"Scan complete: {reported} poor quality databases, all left in place")
 
     def _assess_database(self, db_path: Path) -> DatabaseAssessment:
         """Assess database quality by sampling recent games."""
         try:
             from app.quality.unified_quality import compute_game_quality_from_params
-        except ImportError:
-            # Fallback if quality module not available
-            return DatabaseAssessment(
-                path=str(db_path),
-                total_games=0,
-                quality_score=0.5,  # Assume medium quality
-                move_coverage=1.0,
-                valid_victory_types=1.0,
-                issues=["Quality module not available"],
-            )
+        except ImportError as e:
+            raise RuntimeError("quality module not available, nothing checked") from e
 
-        conn = connect_safe(db_path, timeout=10.0)
+        conn = connect_safe(db_path, timeout=10.0, wal_mode=False)  # Leave its mode alone
 
         try:
             # Get total game count
@@ -433,7 +372,7 @@ class DataCleanupDaemon(HandlerBase):
             avg_quality = sum(quality_scores) / max(len(quality_scores), 1)
 
             # Add issues for low scores
-            if avg_quality < self._config.quality_threshold_quarantine:
+            if avg_quality < self._config.quality_threshold_report:
                 issues.append(f"Low quality: {avg_quality:.2f}")
             if move_coverage < self._config.move_coverage_threshold:
                 issues.append(f"Low move coverage: {move_coverage:.1%}")
@@ -453,58 +392,13 @@ class DataCleanupDaemon(HandlerBase):
         finally:
             conn.close()
 
-    async def _quarantine_database(
-        self,
-        db_path: Path,
-        assessment: DatabaseAssessment,
-        reason: str | None = None,
-    ) -> None:
-        """Move database to quarantine folder."""
-        reason = reason or f"Low quality: {assessment.quality_score:.2f}"
-
-        dest = self._quarantine_dir / db_path.name
-        logger.warning(f"Quarantining {db_path.name}: {reason}")
-
-        # Move database
-        shutil.move(str(db_path), str(dest))
-
-        # Write assessment sidecar
-        assessment_path = dest.with_suffix(".assessment.json")
-        with open(assessment_path, "w") as f:
-            json.dump(
-                {
-                    **asdict(assessment),
-                    "quarantine_reason": reason,
-                    "quarantine_time": datetime.now().isoformat(),
-                    "node_id": self.node_id,
-                },
-                f,
-                indent=2,
-            )
-
-        # Log to audit file
-        self._log_audit_action("quarantine", db_path, assessment, reason)
-
-        self._cleanup_stats.record_database_quarantine(databases=1, games=assessment.total_games)
-        self._record_success()
-
-    async def _delete_database(
-        self,
-        db_path: Path,
-        assessment: DatabaseAssessment,
-    ) -> None:
-        """Delete database with logging."""
-        reason = f"Very low quality: {assessment.quality_score:.2f}"
-        logger.warning(f"Deleting {db_path.name}: {reason}")
-
-        # Log BEFORE deleting
-        self._log_audit_action("delete", db_path, assessment, reason)
-
-        # Delete the file
-        db_path.unlink()
-
-        self._cleanup_stats.databases_deleted += 1
-        self._cleanup_stats.games_deleted += assessment.total_games
+    def _report_database(self, db_path: Path, assessment: DatabaseAssessment, reason: str) -> None:
+        """Log a poor quality database, once per finding. The file stays where it is."""
+        if self._reported.get(db_path) == reason:
+            return
+        self._reported[db_path] = reason
+        logger.warning(f"{db_path.name} left in place: {reason}")
+        self._log_audit_action("report", db_path, assessment, reason)
         self._record_success()
 
     def _log_audit_action(
@@ -546,21 +440,16 @@ class DataCleanupDaemon(HandlerBase):
             "config": {
                 "enabled": self._config.enabled,
                 "scan_interval_seconds": self._config.scan_interval_seconds,
-                "quality_threshold_delete": self._config.quality_threshold_delete,
-                "quality_threshold_quarantine": self._config.quality_threshold_quarantine,
+                "quality_threshold_report": self._config.quality_threshold_report,
                 "move_coverage_threshold": self._config.move_coverage_threshold,
             },
             "cleanup_stats": {
                 "databases_scanned": self._cleanup_stats.databases_scanned,
-                "databases_quarantined": self._cleanup_stats.databases_quarantined,
-                "databases_deleted": self._cleanup_stats.databases_deleted,
-                "games_quarantined": self._cleanup_stats.games_quarantined,
-                "games_deleted": self._cleanup_stats.games_deleted,
+                "databases_reported": self._cleanup_stats.databases_reported,
                 "last_scan_time": self._cleanup_stats.last_scan_time,
             },
             "directories": {
                 "data_dir": str(self._data_dir),
-                "quarantine_dir": str(self._quarantine_dir),
                 "audit_path": str(self._audit_path),
             },
         }
@@ -572,10 +461,7 @@ class DataCleanupDaemon(HandlerBase):
             **base_metrics,
             # Cleanup-specific metrics
             "databases_scanned": self._cleanup_stats.databases_scanned,
-            "databases_quarantined": self._cleanup_stats.databases_quarantined,
-            "databases_deleted": self._cleanup_stats.databases_deleted,
-            "games_quarantined": self._cleanup_stats.games_quarantined,
-            "games_deleted": self._cleanup_stats.games_deleted,
+            "databases_reported": self._cleanup_stats.databases_reported,
         }
 
     def health_check(self) -> HealthCheckResult:
@@ -617,8 +503,7 @@ class DataCleanupDaemon(HandlerBase):
             details={
                 **base_result.details,
                 "databases_scanned": self._cleanup_stats.databases_scanned,
-                "databases_quarantined": self._cleanup_stats.databases_quarantined,
-                "databases_deleted": self._cleanup_stats.databases_deleted,
+                "databases_reported": self._cleanup_stats.databases_reported,
             },
         )
 
@@ -626,26 +511,13 @@ class DataCleanupDaemon(HandlerBase):
         """Trigger an immediate scan cycle.
 
         Returns:
-            Dict with scan results (scanned, quarantined, deleted counts).
+            Dict with scan results (scanned, reported counts).
         """
-        before = (
-            self._cleanup_stats.databases_scanned,
-            self._cleanup_stats.databases_quarantined,
-            self._cleanup_stats.databases_deleted,
-        )
-
+        before = self._cleanup_stats.databases_scanned
         await self._scan_and_cleanup()
-
-        after = (
-            self._cleanup_stats.databases_scanned,
-            self._cleanup_stats.databases_quarantined,
-            self._cleanup_stats.databases_deleted,
-        )
-
         return {
-            "scanned": after[0] - before[0],
-            "quarantined": after[1] - before[1],
-            "deleted": after[2] - before[2],
+            "scanned": self._cleanup_stats.databases_scanned - before,
+            "reported": self._cleanup_stats.databases_reported,
         }
 
 

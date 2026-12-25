@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import re
 import threading
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -223,6 +224,7 @@ class InferredModelConfig:
     policy_size: int = 4672
     is_lite_variant: bool = False
     hidden_dim: int = 256
+    num_hidden_layers: int = 2
     input_channels: int = 14  # BASE input channels (not total)
     total_in_channels: int = 56  # TOTAL input channels (base * (history+1))
     global_features: int = 20
@@ -231,6 +233,7 @@ class InferredModelConfig:
     value_intermediate: int = 128  # Inferred from value_fc1
     history_length: int = 3  # Inferred from total_in_channels / base_channels
     num_heuristics: int = 21  # V5-heavy: 21 (fast) or 49 (full)
+    feature_version: int = 1  # Input layout from the checkpoint; 1 when it does not say
 
 
 @dataclass
@@ -269,8 +272,9 @@ def detect_architecture(
         model_name = metadata.get("model")
         if not model_name:
             # Also check nested config.model
-            config = metadata.get("config", {})
-            model_name = config.get("model")
+            config = metadata.get("config")
+            if isinstance(config, dict):
+                model_name = config.get("model")
 
         if model_name:
             # Map model name to architecture enum
@@ -366,19 +370,28 @@ def infer_config_from_checkpoint(
     metadata = metadata or {}
 
     # Extract metadata hints
-    if "config" in metadata:
-        meta_config = metadata["config"]
+    meta_config = metadata.get("config") if isinstance(metadata, dict) else None
+    if isinstance(meta_config, dict):
         if "board_size" in meta_config:
             size = meta_config["board_size"]
             if size == 8:
                 config.board_type = BoardType.SQUARE8
             elif size == 19:
                 config.board_type = BoardType.SQUARE19
-        if "num_players" in meta_config:
+            elif size == 9:
+                config.board_type = BoardType.HEX8
+                config.hex_radius = 4
+            elif size == 25:
+                config.board_type = BoardType.HEXAGONAL
+                config.hex_radius = 12
+        if meta_config.get("num_players") is not None:
             config.num_players = meta_config["num_players"]
         # Use metadata policy_size if available (most reliable source)
-        if "policy_size" in meta_config and meta_config["policy_size"] > 0:
-            config.policy_size = meta_config["policy_size"]
+        meta_policy_size = meta_config.get("policy_size")
+        if isinstance(meta_policy_size, int) and meta_policy_size > 0:
+            config.policy_size = meta_policy_size
+        if meta_config.get("feature_version") is not None:
+            config.feature_version = int(meta_config["feature_version"])
 
     # Infer from conv1 shape: [out_channels, total_in_channels, H, W]
     if "conv1.weight" in state_dict:
@@ -477,6 +490,9 @@ def infer_config_from_checkpoint(
     # NNUE-specific: hidden_dim from accumulator
     if "accumulator.weight" in state_dict:
         config.hidden_dim = state_dict["accumulator.weight"].shape[0]
+        # The policy network names its layers hidden.0, hidden.2, ...
+        layers = sum(1 for key in state_dict if re.fullmatch(r"hidden\.\d+\.weight", key))
+        config.num_hidden_layers = layers or config.num_hidden_layers
 
     # Infer intermediate layer sizes from FC layers
     if "policy_fc1.weight" in state_dict:
@@ -567,13 +583,65 @@ class UnifiedModelLoader:
             return torch.device("mps")
         return torch.device("cpu")
 
+    @staticmethod
+    def _validate_expected_architecture(
+        expected_architecture: ModelArchitecture | str | None,
+        detected: ModelArchitecture,
+        checkpoint_path: Path,
+    ) -> None:
+        """Validate detected architecture against expected_architecture if specified."""
+        if expected_architecture is None:
+            return
+
+        if isinstance(expected_architecture, str):
+            expected_str = expected_architecture.lower().replace("-", "_")
+            expected_enum = None
+            for arch in ModelArchitecture:
+                if arch.name.lower() == expected_str:
+                    expected_enum = arch
+                    break
+                if expected_str in ("v5_heavy", "v5heavy") and arch == ModelArchitecture.CNN_V5_HEAVY:
+                    expected_enum = arch
+                    break
+                if expected_str in ("hex_v5_heavy", "hexv5heavy") and arch == ModelArchitecture.HEX_V5_HEAVY:
+                    expected_enum = arch
+                    break
+                if expected_str in ("v2", "cnn_v2") and arch == ModelArchitecture.CNN_V2:
+                    expected_enum = arch
+                    break
+                if expected_str in ("hex_v2", "hexv2") and arch == ModelArchitecture.HEX_V2:
+                    expected_enum = arch
+                    break
+            if expected_enum is None:
+                logger.warning(
+                    f"Unknown expected_architecture '{expected_architecture}', "
+                    f"skipping validation"
+                )
+                return
+            expected_architecture = expected_enum
+
+        if isinstance(expected_architecture, ModelArchitecture):
+            if detected != expected_architecture:
+                _increment_loading_stat("architecture_mismatch")
+                logger.error(
+                    f"[ARCHITECTURE_MISMATCH] {checkpoint_path}: "
+                    f"expected {expected_architecture.name}, "
+                    f"detected {detected.name}"
+                )
+                raise ArchitectureMismatchError(
+                    expected=expected_architecture,
+                    detected=detected,
+                    checkpoint_path=checkpoint_path,
+                )
+            logger.debug(f"Architecture validation passed: {detected.name}")
+
     def load(
         self,
         checkpoint_path: str | Path,
         board_type: BoardType | None = None,
         num_players: int | None = None,
         strict: bool = False,
-        allow_fresh: bool = True,
+        allow_fresh: bool = False,
         expected_architecture: ModelArchitecture | str | None = None,
     ) -> LoadedModel:
         """Load a model from checkpoint with automatic architecture detection.
@@ -583,7 +651,9 @@ class UnifiedModelLoader:
             board_type: Expected board type (for validation/fallback).
             num_players: Expected number of players.
             strict: If True, fail on any mismatch. If False, use best effort.
-            allow_fresh: If True, return fresh weights if load fails.
+            allow_fresh: If True, return random weights if the load fails, and
+                accept a checkpoint that lacks some of the network's weights
+                (those stay random). Never use it for a player in a match.
             expected_architecture: If provided, validate that the detected
                 architecture matches. Raises ArchitectureMismatchError if not.
                 This prevents silent fallback to random weights when loading
@@ -594,18 +664,27 @@ class UnifiedModelLoader:
 
         Raises:
             FileNotFoundError: If checkpoint doesn't exist and allow_fresh=False.
+            RuntimeError: If the checkpoint lacks weights, or holds weights that the
+                network does not use, and allow_fresh=False.
             ArchitectureMismatchError: If expected_architecture is provided and
                 the detected architecture doesn't match.
         """
         path = Path(checkpoint_path)
         cache_key = f"{path.resolve()}:{self.device}"
+        if path.exists():  # a file replaced under the same name is another network
+            stat = path.stat()
+            cache_key += f":{stat.st_mtime_ns}:{stat.st_size}"
 
         # Check cache first
         if self.cache_enabled:
             with self._cache_lock:
                 if cache_key in self._cache:
+                    cached = self._cache[cache_key]
+                    self._validate_expected_architecture(
+                        expected_architecture, cached.architecture, path
+                    )
                     logger.debug(f"Cache hit for {path}")
-                    return self._cache[cache_key]
+                    return cached
 
         # Load checkpoint
         if not path.exists():
@@ -622,17 +701,10 @@ class UnifiedModelLoader:
                 ModelCorruptionError,
             )
 
-            # Dec 2025: Enable checksum verification if sidecar exists
-            sidecar_path = Path(str(path) + ".sha256")
-            has_sidecar = sidecar_path.exists()
-            if has_sidecar:
-                logger.debug(f"Checksum sidecar found for {path.name}, enabling verification")
-
             checkpoint = safe_load_checkpoint(
                 str(path),
                 map_location=self.device,
                 warn_on_unsafe=False,
-                verify_checksum=has_sidecar,  # Dec 2025: Opportunistic verification
             )
 
             # Track successful loads
@@ -673,54 +745,7 @@ class UnifiedModelLoader:
 
         # Jan 12, 2026: CRITICAL - Validate expected architecture if provided
         # This prevents silent fallback to random weights when loading wrong checkpoint
-        if expected_architecture is not None:
-            # Normalize expected_architecture to ModelArchitecture enum
-            if isinstance(expected_architecture, str):
-                # Convert string like "v5_heavy", "v2", "hex_v5_heavy" to enum
-                expected_str = expected_architecture.lower().replace("-", "_")
-                expected_enum = None
-                for arch in ModelArchitecture:
-                    if arch.name.lower() == expected_str:
-                        expected_enum = arch
-                        break
-                    # Also check common aliases
-                    if expected_str in ("v5_heavy", "v5heavy") and arch == ModelArchitecture.CNN_V5_HEAVY:
-                        expected_enum = arch
-                        break
-                    if expected_str in ("hex_v5_heavy", "hexv5heavy") and arch == ModelArchitecture.HEX_V5_HEAVY:
-                        expected_enum = arch
-                        break
-                    if expected_str in ("v2", "cnn_v2") and arch == ModelArchitecture.CNN_V2:
-                        expected_enum = arch
-                        break
-                    if expected_str in ("hex_v2", "hexv2") and arch == ModelArchitecture.HEX_V2:
-                        expected_enum = arch
-                        break
-                if expected_enum is None:
-                    logger.warning(
-                        f"Unknown expected_architecture '{expected_architecture}', "
-                        f"skipping validation"
-                    )
-                else:
-                    expected_architecture = expected_enum
-
-            # Perform validation
-            if isinstance(expected_architecture, ModelArchitecture):
-                if architecture != expected_architecture:
-                    _increment_loading_stat("architecture_mismatch")
-                    logger.error(
-                        f"[ARCHITECTURE_MISMATCH] {path}: "
-                        f"expected {expected_architecture.name}, "
-                        f"detected {architecture.name}"
-                    )
-                    raise ArchitectureMismatchError(
-                        expected=expected_architecture,
-                        detected=architecture,
-                        checkpoint_path=path,
-                    )
-                logger.debug(
-                    f"Architecture validation passed: {architecture.name}"
-                )
+        self._validate_expected_architecture(expected_architecture, architecture, path)
 
         # Infer configuration
         config = infer_config_from_checkpoint(state_dict, architecture, metadata)
@@ -777,10 +802,21 @@ class UnifiedModelLoader:
         # Apply NNUE-specific migration if needed (V1 -> V2 feature padding)
         if architecture in {ModelArchitecture.NNUE_VALUE_ONLY, ModelArchitecture.NNUE_WITH_POLICY}:
             from app.ai.nnue import (
+                _collapse_multiplayer_output,
                 _migrate_legacy_state_dict,
                 FEATURE_DIMS,
             )
+            if architecture is ModelArchitecture.NNUE_VALUE_ONLY:
+                # 3- and 4-player networks have one output per player. Fold them
+                # into the single output of this network, as the service does.
+                folded, outputs = _collapse_multiplayer_output(state_dict)
+                if outputs == config.num_players:
+                    state_dict = folded
             arch_version = metadata.get("architecture_version", "v1.0.0")
+            if architecture is ModelArchitecture.NNUE_WITH_POLICY:
+                # Only the value network's layers were renamed in v1.3.0. Renaming
+                # them here too left the policy network with random hidden layers.
+                arch_version = "v1.3.0"
             target_input_size = FEATURE_DIMS.get(config.board_type, FEATURE_DIMS[BoardType.SQUARE8])
             state_dict, detected_version = _migrate_legacy_state_dict(
                 state_dict, arch_version, target_input_size, config.board_type
@@ -788,19 +824,43 @@ class UnifiedModelLoader:
 
         # Load weights
         try:
-            model.load_state_dict(state_dict, strict=strict)
+            incompatible = model.load_state_dict(state_dict, strict=strict)
         except RuntimeError as e:
             if strict:
                 raise
             logger.warning(f"Partial weight load for {path}: {e}")
             try:
-                model.load_state_dict(state_dict, strict=False)
+                incompatible = model.load_state_dict(state_dict, strict=False)
             except (RuntimeError, ValueError, AttributeError, TypeError) as e2:
                 logger.warning(f"Even non-strict load failed: {e2}")
                 if not allow_fresh:
                     raise
                 return self._create_fresh_model(board_type, num_players)
 
+        # A weight the file does not hold keeps its random starting value.
+        weights = {name for name, _ in model.named_parameters()}
+        missing = [key for key in incompatible.missing_keys if key in weights]
+        if missing:
+            message = (
+                f"Checkpoint {path} lacks {len(missing)} of the {len(weights)} weights of "
+                f"{architecture.name}, which would be random: {', '.join(missing)}"
+            )
+            if not allow_fresh:
+                raise RuntimeError(message)
+            logger.warning(message)
+        if incompatible.unexpected_keys:
+            # Built without these, the network would give other values than in training.
+            message = (
+                f"Checkpoint {path} holds weights that {architecture.name} does not use: "
+                f"{', '.join(incompatible.unexpected_keys)}"
+            )
+            if not allow_fresh:
+                raise RuntimeError(message)
+            logger.warning(message)
+
+        from app.training.model_versioning import restore_value_head_marker
+
+        restore_value_head_marker(model, metadata)
         model = model.to(self.device)
         model.eval()
 
@@ -833,10 +893,11 @@ class UnifiedModelLoader:
             is_multiplayer_value=is_multiplayer,
         )
 
-        # Cache if enabled
-        if self.cache_enabled:
+        # Cache if enabled and capacity allows
+        fits = not missing and not incompatible.unexpected_keys
+        if self.cache_enabled and self.max_cache_size > 0 and fits:
             with self._cache_lock:
-                while len(self._cache) >= self.max_cache_size:
+                while len(self._cache) >= self.max_cache_size and self._cache:
                     oldest_key = next(iter(self._cache))
                     del self._cache[oldest_key]
                 self._cache[cache_key] = loaded
@@ -870,6 +931,7 @@ class UnifiedModelLoader:
             return RingRiftNNUEWithPolicy(
                 board_type=config.board_type or BoardType.SQUARE8,
                 hidden_dim=config.hidden_dim,
+                num_hidden_layers=config.num_hidden_layers,
             )
 
         elif architecture in {ModelArchitecture.CNN_V2, ModelArchitecture.CNN_V2_LITE}:

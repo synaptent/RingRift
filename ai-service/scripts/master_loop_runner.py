@@ -43,6 +43,7 @@ from pathlib import Path
 ai_service_root = Path(__file__).parent.parent
 sys.path.insert(0, str(ai_service_root))
 
+from app.config.cluster_auth import cluster_auth_headers
 from app.config.ports import get_local_p2p_status_url, get_local_p2p_url
 
 # Configure logging with rotation
@@ -124,7 +125,7 @@ async def register_with_p2p(role: str) -> bool:
         req = urllib.request.Request(
             f"{get_local_p2p_url()}/register_service",
             data=data,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **cluster_auth_headers(get_local_p2p_url())},
             method="POST",
         )
 

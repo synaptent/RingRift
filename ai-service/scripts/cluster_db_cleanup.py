@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cluster-wide database cleanup: find and delete databases with no valid move data.
+Database cleanup: remove games with no play recorded, and report databases without games.
 
 This script understands ALL ways a RingRift database can have move data:
 1. GameReplayDB with game_moves table
@@ -8,12 +8,13 @@ This script understands ALL ways a RingRift database can have move data:
 3. Various database naming patterns
 
 SAFEGUARDS:
-- Never deletes canonical_*.db files unless --include-canonical is specified
-- Creates backups before deletion
-- Dry-run by default (use --execute to actually delete)
+- Never changes canonical_*.db files unless --include-canonical is specified
+- Never moves or deletes a database. An empty one may have just been created for a first game
+- Games are only removed one by one, after their records are saved beside the database
+- Other computers (--cluster) can only be scanned, never cleaned
+- Dry-run by default (use --execute to remove games)
 - Detailed audit log before any deletion
-- Size limits: won't delete DBs > 1GB without --force-large
-- Confirms before each cluster node deletion
+- Size limits: won't change DBs > 1GB without --force-large
 
 Usage:
     # Scan locally (dry run)
@@ -28,9 +29,6 @@ Usage:
     # Scan entire cluster
     python scripts/cluster_db_cleanup.py --cluster --scan
 
-    # Cleanup entire cluster
-    python scripts/cluster_db_cleanup.py --cluster --execute
-
     # Include canonical DBs in cleanup (DANGEROUS)
     python scripts/cluster_db_cleanup.py --execute --include-canonical
 
@@ -43,9 +41,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
+import shlex
 import sqlite3
 import sys
+from contextlib import closing, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -62,6 +61,12 @@ logger = logging.getLogger(__name__)
 SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_DIR))
+
+from scripts.cleanup_games_without_moves import (
+    _connect as _connect_replay_db,
+    cleanup_orphan_games,
+)
+from scripts.cleanup_useless_replay_dbs import _replay_inventory
 
 # Size threshold for "large" databases (1GB)
 LARGE_DB_THRESHOLD = 1024 * 1024 * 1024
@@ -89,6 +94,7 @@ class DatabaseInfo:
     games_with_moves: int = 0
     games_without_moves: int = 0
     total_moves: int = 0
+    removable_games: int = 0
 
     # Metadata
     board_types: dict = field(default_factory=dict)
@@ -105,16 +111,32 @@ class DatabaseInfo:
         return asdict(self)
 
 
+def _nonempty_sidecars(db_path: Path) -> list[str]:
+    """Return names of any non-empty (or unstatable) -wal/-journal sidecars."""
+    bases = [db_path]
+    if db_path.is_symlink():
+        bases.append(db_path.resolve())
+    found: list[str] = []
+    for base in bases:
+        for suffix in ("-wal", "-journal"):
+            sidecar = Path(f"{base}{suffix}")
+            try:
+                if sidecar.stat().st_size > 0 and sidecar.name not in found:
+                    found.append(sidecar.name)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                if sidecar.name not in found:
+                    found.append(sidecar.name)
+    return found
+
+
 def audit_database(db_path: Path) -> DatabaseInfo:
     """
-    Comprehensive audit of a database to determine if it has valid move data.
+    Audit a database using the rule of cleanup_games_without_moves.py.
 
-    Checks ALL ways a database could have move data:
-    1. game_moves table with entries
-    2. Embedded moves in JSON (for older formats)
-    3. JSONL patterns
-
-    Returns detailed DatabaseInfo with all findings.
+    A database counts as empty only if it was read completely, has no -wal or
+    -journal content, is a recognized RingRift layout, and holds no data.
     """
     info = DatabaseInfo(
         path=str(db_path),
@@ -126,7 +148,7 @@ def audit_database(db_path: Path) -> DatabaseInfo:
     if not db_path.exists():
         info.exists = False
         info.error = "File not found"
-        info.recommendation = "delete"
+        info.recommendation = "skip"
         return info
 
     try:
@@ -136,129 +158,96 @@ def audit_database(db_path: Path) -> DatabaseInfo:
         info.recommendation = "skip"
         return info
 
+    sidecars = _nonempty_sidecars(db_path)
+    if sidecars:
+        info.error = f"Refused: non-empty sidecar present ({', '.join(sidecars)})"
+        info.recommendation = "skip"
+        return info
+
     if info.size_bytes == 0:
-        info.error = "Empty file (0 bytes)"
-        info.recommendation = "delete"
+        info.error = "Empty file (0 bytes) — not a recognized RingRift layout"
+        info.recommendation = "skip"
+        return info
+
+    orphan_result = cleanup_orphan_games(db_path, dry_run=True)
+    if orphan_result.error is not None or orphan_result.total_games is None:
+        info.error = orphan_result.error or "Incomplete read"
+        info.recommendation = "skip"
         return info
 
     try:
-        conn = sqlite3.connect(str(db_path), timeout=30)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
+        with closing(_connect_replay_db(db_path, dry_run=True)) as conn:
+            cursor = conn.cursor()
+            tables = {
+                row[0].lower()
+                for row in cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            info.has_games_table = "games" in tables
+            info.has_game_moves_table = "game_moves" in tables
+            info.has_game_initial_state_table = "game_initial_state" in tables
+            info.has_game_state_snapshots_table = "game_state_snapshots" in tables
 
-        # Check for games table
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
-        info.has_games_table = cursor.fetchone() is not None
+            info.total_games = cursor.execute("SELECT COUNT(*) FROM games").fetchone()[0]
+            if info.total_games != orphan_result.total_games:
+                info.error = "Database changed during inspection"
+                info.recommendation = "skip"
+                return info
 
-        if not info.has_games_table:
-            conn.close()
-            info.error = "No games table"
-            info.recommendation = "delete"
-            return info
+            info.total_moves = cursor.execute("SELECT COUNT(*) FROM game_moves").fetchone()[0]
+            info.games_with_moves = cursor.execute(
+                "SELECT COUNT(*) FROM games g "
+                "WHERE EXISTS (SELECT 1 FROM game_moves m WHERE m.game_id = g.game_id)"
+            ).fetchone()[0]
+            info.games_without_moves = max(0, info.total_games - info.games_with_moves)
+            info.percent_empty = (
+                (info.games_without_moves / info.total_games) * 100
+                if info.total_games > 0
+                else 100.0
+            )
 
-        # Check for game_moves table
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'")
-        info.has_game_moves_table = cursor.fetchone() is not None
-
-        # Check other tables
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='game_initial_state'")
-        info.has_game_initial_state_table = cursor.fetchone() is not None
-
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='game_state_snapshots'")
-        info.has_game_state_snapshots_table = cursor.fetchone() is not None
-
-        # Count total games
-        cursor.execute("SELECT COUNT(*) FROM games")
-        info.total_games = cursor.fetchone()[0]
-
-        if info.total_games == 0:
-            conn.close()
-            info.error = "Empty database (0 games)"
-            info.recommendation = "delete"
-            return info
-
-        # Count total moves in game_moves table
-        if info.has_game_moves_table:
-            cursor.execute("SELECT COUNT(*) FROM game_moves")
-            info.total_moves = cursor.fetchone()[0]
-
-            # Count games WITH moves (via game_moves table)
-            cursor.execute("SELECT COUNT(DISTINCT game_id) FROM game_moves")
-            info.games_with_moves = cursor.fetchone()[0]
-        else:
-            # No game_moves table means 0 moves
-            info.total_moves = 0
-            info.games_with_moves = 0
-
-        info.games_without_moves = info.total_games - info.games_with_moves
-
-        # Calculate percent empty
-        if info.total_games > 0:
-            info.percent_empty = (info.games_without_moves / info.total_games) * 100
-        else:
-            info.percent_empty = 100.0
-
-        # Get metadata distributions
-        try:
-            cursor.execute("SELECT board_type, COUNT(*) FROM games GROUP BY board_type")
-            for row in cursor.fetchall():
-                info.board_types[row[0] or "unknown"] = row[1]
-        except sqlite3.OperationalError:
-            pass
-
-        try:
-            cursor.execute("SELECT source, COUNT(*) FROM games GROUP BY source")
-            for row in cursor.fetchall():
-                info.sources[row[0] or "unknown"] = row[1]
-        except sqlite3.OperationalError:
-            pass
-
-        try:
-            cursor.execute("SELECT game_status, COUNT(*) FROM games GROUP BY game_status")
-            for row in cursor.fetchall():
-                info.game_statuses[row[0] or "unknown"] = row[1]
-        except sqlite3.OperationalError:
-            pass
-
-        # Check for orphan games: games with total_moves > 0 but no game_moves entries
-        if info.has_game_moves_table:
-            cursor.execute("""
-                SELECT COUNT(*) FROM games g
-                WHERE g.total_moves > 0
-                AND NOT EXISTS (
-                    SELECT 1 FROM game_moves m WHERE m.game_id = g.game_id
-                )
-            """)
-            orphan_count = cursor.fetchone()[0]
-            if orphan_count > 0:
-                if info.error:
-                    info.error += f"; {orphan_count} orphan games (total_moves>0 but no game_moves)"
-                else:
-                    info.error = f"{orphan_count} orphan games (total_moves>0 but no game_moves)"
-
-        conn.close()
-
-        # Determine recommendation
-        if info.percent_empty >= 100:
-            info.recommendation = "delete"
-        elif info.percent_empty >= 90:
-            info.recommendation = "delete"
-        elif info.percent_empty > 0:
-            info.recommendation = "filter"
-        else:
-            info.recommendation = "keep"
-
-        return info
-
-    except sqlite3.Error as e:
+            for col, target in (
+                ("board_type", info.board_types),
+                ("source", info.sources),
+                ("game_status", info.game_statuses),
+            ):
+                with suppress(sqlite3.OperationalError):
+                    for key, count in cursor.execute(f"SELECT {col}, COUNT(*) FROM games GROUP BY {col}"):
+                        target[key or "unknown"] = count
+    except (sqlite3.Error, OSError) as e:
         info.error = f"SQLite error: {e}"
-        # Don't recommend deletion for errors - could be temporary
         info.recommendation = "skip"
         return info
-    except Exception as e:
-        info.error = f"Error: {e}"
+
+    sidecars = _nonempty_sidecars(db_path)
+    if sidecars:
+        info.error = f"Refused: non-empty sidecar present ({', '.join(sidecars)})"
         info.recommendation = "skip"
         return info
+
+    removable = info.removable_games = orphan_result.games_deleted
+    if info.total_games == 0:
+        try:
+            _, reason = _replay_inventory(db_path.resolve())
+        except (OSError, sqlite3.Error, ValueError) as e:
+            reason = str(e)
+        if reason:
+            info.error = reason
+            info.recommendation = "skip"
+            return info
+        info.error = "Empty database (0 games) with recognized RingRift layout"
+        info.recommendation = "empty"
+    elif removable > 0:
+        info.error = f"{removable} removable orphan games ({info.total_games - removable} games retained)"
+        info.recommendation = "filter"
+    else:
+        info.recommendation = "keep"
+        if info.games_without_moves > 0:
+            info.error = (
+                f"Kept: {info.games_without_moves} games without game_moves "
+                "have recoverable play, inline moves, or are unfinished"
+            )
+
+    return info
 
 
 def find_all_databases(base_paths: list[Path]) -> list[Path]:
@@ -295,71 +284,19 @@ def format_size(size_bytes: int) -> str:
     return f"{size_bytes:.1f}PB"
 
 
-def delete_database(db_path: Path, backup: bool = True) -> tuple[bool, str]:
-    """
-    Delete a database with optional backup.
-    Returns (success, message).
-    """
-    if not db_path.exists():
-        return False, "File not found"
-
-    try:
-        if backup:
-            backup_name = f"{db_path.name}.deleted_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-            backup_path = db_path.parent / backup_name
-            db_path.rename(backup_path)
-            message = f"Moved to backup: {backup_name}"
-        else:
-            db_path.unlink()
-            message = "Deleted"
-
-        # Also remove WAL/SHM files if present
-        for suffix in ["-wal", "-shm"]:
-            sidecar = Path(str(db_path) + suffix)
-            if sidecar.exists():
-                sidecar.unlink()
-
-        return True, message
-    except OSError as e:
-        return False, f"Error: {e}"
-
-
 def cleanup_database(db_path: Path, dry_run: bool = True) -> tuple[str, int]:
     """
-    Clean games without moves from a database (filter mode).
+    Remove games without any play, using the rule of cleanup_games_without_moves.py.
     Returns (action, games_removed).
     """
-    if dry_run:
-        return "would_filter", 0
+    sidecars = _nonempty_sidecars(db_path)
+    if sidecars:
+        return f"error: non-empty sidecar present ({', '.join(sidecars)})", 0
 
-    try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.cursor()
-
-        # Delete games without moves
-        cursor.execute("""
-            DELETE FROM games
-            WHERE game_id NOT IN (SELECT DISTINCT game_id FROM game_moves)
-        """)
-        removed = cursor.rowcount
-
-        # Clean orphaned data
-        for table in ["game_initial_state", "game_state_snapshots", "game_players", "game_choices"]:
-            try:
-                cursor.execute(f"""
-                    DELETE FROM {table}
-                    WHERE game_id NOT IN (SELECT game_id FROM games)
-                """)
-            except sqlite3.OperationalError:
-                pass
-
-        conn.commit()
-        cursor.execute("VACUUM")
-        conn.close()
-
-        return f"filtered", removed
-    except sqlite3.Error as e:
-        return f"error: {e}", 0
+    result = cleanup_orphan_games(db_path, dry_run=dry_run)
+    if result.error:
+        return f"error: {result.error}", 0
+    return ("would_filter" if dry_run else "filtered"), result.games_deleted
 
 
 def run_local_scan(
@@ -383,7 +320,7 @@ def run_local_scan(
     logger.info(f"Found {len(databases)} databases to scan...")
 
     results = []
-    to_delete = []
+    empty = []
     to_filter = []
     skipped_canonical = []
     skipped_large = []
@@ -403,7 +340,9 @@ def run_local_scan(
         total_size += info.size_bytes
 
         # Apply safeguards
-        if info.recommendation in ["delete", "filter"]:
+        if info.recommendation == "empty":
+            empty.append(info)
+        elif info.recommendation == "filter":
             if info.is_canonical and not include_canonical:
                 skipped_canonical.append(info)
                 continue
@@ -411,14 +350,11 @@ def run_local_scan(
                 skipped_large.append(info)
                 continue
 
-            if info.recommendation == "delete":
-                to_delete.append(info)
-            else:
-                to_filter.append(info)
+            to_filter.append(info)
 
         # Print status
-        if verbose or info.recommendation != "keep":
-            emoji = {"delete": "🗑️", "filter": "🧹", "keep": "✅", "skip": "⚠️"}.get(
+        if verbose or info.recommendation != "keep" or info.error:
+            emoji = {"empty": "📭", "filter": "🧹", "keep": "✅", "skip": "⚠️"}.get(
                 info.recommendation, "❓"
             )
             print(f"\n{emoji} {db_path.name}")
@@ -448,34 +384,24 @@ def run_local_scan(
     print(f"Games without moves: {total_without_moves:,}")
     print(f"Total size: {format_size(total_size)}")
     print()
-    print(f"To DELETE (>=90% empty): {len(to_delete)}")
-    print(f"To FILTER (<90% empty): {len(to_filter)}")
-    print(f"To KEEP: {len(databases) - len(to_delete) - len(to_filter) - len(skipped_canonical) - len(skipped_large)}")
+    print(f"Without games (left alone): {len(empty)}")
+    print(f"To FILTER (some games without any play): {len(to_filter)}")
+    print(f"To KEEP: {len(databases) - len(to_filter) - len(skipped_canonical) - len(skipped_large)}")
     if skipped_canonical:
         print(f"SKIPPED (canonical, use --include-canonical): {len(skipped_canonical)}")
     if skipped_large:
         print(f"SKIPPED (>1GB, use --force-large): {len(skipped_large)}")
-
-    # List what would be deleted
-    if to_delete:
-        print(f"\n{'=' * 60}")
-        print(f"DATABASES TO DELETE ({len(to_delete)}):")
-        print("=" * 60)
-        for info in to_delete:
-            print(f"  🗑️  {Path(info.path).name}: {info.total_games} games, {info.percent_empty:.1f}% empty, {format_size(info.size_bytes)}")
-            if info.is_canonical:
-                print(f"      ⚠️  CANONICAL - will be deleted!")
 
     if to_filter:
         print(f"\n{'=' * 60}")
         print(f"DATABASES TO FILTER ({len(to_filter)}):")
         print("=" * 60)
         for info in to_filter:
-            print(f"  🧹 {Path(info.path).name}: {info.games_without_moves}/{info.total_games} games to remove")
+            print(f"  🧹 {Path(info.path).name}: {info.removable_games}/{info.total_games} games to remove")
 
     # Execute if requested
     if execute:
-        if not to_delete and not to_filter:
+        if not to_filter:
             print("\nNo cleanup needed.")
             return 0
 
@@ -483,16 +409,7 @@ def run_local_scan(
         print("EXECUTING CLEANUP")
         print("=" * 60)
 
-        deleted_count = 0
         filtered_count = 0
-
-        for info in to_delete:
-            success, message = delete_database(Path(info.path), backup=True)
-            if success:
-                deleted_count += 1
-                print(f"  ✓ Deleted: {Path(info.path).name} - {message}")
-            else:
-                print(f"  ✗ Failed: {Path(info.path).name} - {message}")
 
         for info in to_filter:
             action, removed = cleanup_database(Path(info.path), dry_run=False)
@@ -502,7 +419,7 @@ def run_local_scan(
             else:
                 print(f"  ✗ Failed: {Path(info.path).name} - {action}")
 
-        print(f"\nCleanup complete: {deleted_count} databases deleted, {filtered_count} games filtered")
+        print(f"\nCleanup complete: {filtered_count} games filtered")
     else:
         print("\n[DRY RUN] Use --execute to actually perform cleanup")
 
@@ -516,7 +433,7 @@ def run_local_scan(
                 "games_with_moves": total_with_moves,
                 "games_without_moves": total_without_moves,
                 "total_size_bytes": total_size,
-                "to_delete": len(to_delete),
+                "empty": len(empty),
                 "to_filter": len(to_filter),
                 "skipped_canonical": len(skipped_canonical),
                 "skipped_large": len(skipped_large),
@@ -530,6 +447,42 @@ def run_local_scan(
     return 0
 
 
+_REMOTE_AUDIT_SCRIPT = """\
+import json, os, sqlite3, sys
+from pathlib import Path
+path, node = sys.argv[1], sys.argv[2]
+info = {"path": path, "node": node, "read_complete": False, "has_sidecar": False}
+try:
+    info["size_bytes"] = os.path.getsize(path)
+    sidecars = [s for s in ("-wal", "-journal", "-shm") if os.path.lexists(path + s)]
+    if sidecars:
+        info["has_sidecar"] = True
+        info["error"] = "Sidecar present: " + ", ".join(sidecars)
+    else:
+        # Some SQLite builds add files beside a closed WAL database, even when reading.
+        with open(path, "rb") as f:
+            immutable = "&immutable=1" if f.read(20)[18:] == b"\\x02\\x02" else ""
+        conn = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro" + immutable, uri=True, timeout=10)
+        cur = conn.cursor()
+        tables = {r[0].lower() for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"games", "game_moves"} <= tables:
+            info["error"] = "Missing normalized games/game_moves tables"
+        else:
+            cols = {r[1].lower() for r in cur.execute("PRAGMA table_xinfo(game_moves)")}
+            if not {"move_number", "move_json"} <= cols:
+                info["error"] = "Unrecognized game_moves layout"
+            else:
+                info["total_games"] = cur.execute("SELECT COUNT(*) FROM games").fetchone()[0]
+                info["total_moves"] = cur.execute("SELECT COUNT(*) FROM game_moves").fetchone()[0]
+                info["games_with_moves"] = cur.execute("SELECT COUNT(DISTINCT game_id) FROM game_moves").fetchone()[0]
+                info["read_complete"] = True
+        conn.close()
+except Exception as e:
+    info["error"] = str(e)
+print(json.dumps(info))
+"""
+
+
 def run_cluster_scan(
     verbose: bool = False,
     include_canonical: bool = False,
@@ -538,12 +491,22 @@ def run_cluster_scan(
     json_output: Optional[Path] = None,
 ) -> int:
     """
-    Scan all cluster nodes for databases and optionally clean up.
+    Scan all cluster nodes for databases (report-only).
+    Refuses --cluster --execute; run locally on each node after inspection.
     Returns exit code.
     """
+    if execute:
+        msg = (
+            "Refusing --cluster --execute: remote deletion is disabled for safety; "
+            "run cleanup locally on each node after inspection."
+        )
+        logger.error(msg)
+        print(msg)
+        return 1
+
     try:
-        from app.core.ssh import get_ssh_client, SSHResult
-        from app.config.cluster_config import get_cluster_nodes, ClusterNode
+        from app.config.cluster_config import get_cluster_nodes
+        from app.core.ssh import get_ssh_client
     except ImportError as e:
         logger.error(f"Cannot import cluster modules: {e}")
         logger.error("Run with PYTHONPATH=. from ai-service directory")
@@ -579,131 +542,72 @@ def run_cluster_scan(
             db_paths = result.stdout.strip().split("\n")
             logger.info(f"  Found {len(db_paths)} databases on {node.name}")
 
-            # Audit each database remotely
+            # Audit each database remotely (read-only, safely quoted)
             for remote_path in db_paths:
                 remote_path = remote_path.strip()
                 if not remote_path:
                     continue
 
-                # Run audit command remotely
-                audit_cmd = f"""
-                python3 -c "
-import sqlite3
-import json
-import os
-
-path = '{remote_path}'
-info = {{'path': path, 'node': '{node.name}'}}
-
-try:
-    info['size_bytes'] = os.path.getsize(path)
-    conn = sqlite3.connect(path, timeout=10)
-    cursor = conn.cursor()
-
-    # Check tables
-    cursor.execute(\"SELECT name FROM sqlite_master WHERE type='table' AND name='games'\")
-    has_games = cursor.fetchone() is not None
-
-    cursor.execute(\"SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'\")
-    has_moves = cursor.fetchone() is not None
-
-    if has_games:
-        cursor.execute('SELECT COUNT(*) FROM games')
-        info['total_games'] = cursor.fetchone()[0]
-
-        if has_moves:
-            cursor.execute('SELECT COUNT(*) FROM game_moves')
-            info['total_moves'] = cursor.fetchone()[0]
-            cursor.execute('SELECT COUNT(DISTINCT game_id) FROM game_moves')
-            info['games_with_moves'] = cursor.fetchone()[0]
-        else:
-            info['total_moves'] = 0
-            info['games_with_moves'] = 0
-    else:
-        info['total_games'] = 0
-        info['total_moves'] = 0
-        info['games_with_moves'] = 0
-        info['error'] = 'No games table'
-
-    conn.close()
-except Exception as e:
-    info['error'] = str(e)
-
-print(json.dumps(info))
-"
-                """
+                audit_cmd = (
+                    f"python3 -c {shlex.quote(_REMOTE_AUDIT_SCRIPT)} "
+                    f"{shlex.quote(remote_path)} {shlex.quote(node.name)}"
+                )
                 audit_result = client.run(audit_cmd, timeout=30)
+                db_name = Path(remote_path).name
 
+                db_info = None
                 if audit_result.returncode == 0 and audit_result.stdout.strip():
-                    try:
+                    with suppress(json.JSONDecodeError):
                         db_info = json.loads(audit_result.stdout.strip())
-                        db_name = Path(remote_path).name
+                if not isinstance(db_info, dict):
+                    err = audit_result.stderr.strip() or (
+                        f"audit failed (rc={audit_result.returncode})"
+                        if audit_result.returncode != 0
+                        else "Could not parse audit output"
+                    )
+                    db_info = {"path": remote_path, "node": node.name, "read_complete": False, "error": err}
+                    logger.warning(f"    Audit failed for {remote_path}: {err}")
 
-                        total = db_info.get("total_games", 0)
-                        with_moves = db_info.get("games_with_moves", 0)
-                        moves = db_info.get("total_moves", 0)
-                        error = db_info.get("error")
+                error = db_info.get("error")
+                read_complete = bool(db_info.get("read_complete"))
+                has_sidecar = bool(db_info.get("has_sidecar"))
 
-                        # Calculate empty percentage
-                        if total > 0:
-                            pct_empty = ((total - with_moves) / total) * 100
-                        else:
-                            pct_empty = 100.0
-
-                        is_useless = pct_empty >= 90 or total == 0 or moves == 0
-
-                        if verbose or is_useless or error:
-                            emoji = "🗑️" if is_useless else "✅"
-                            print(f"  {emoji} {db_name}: {with_moves}/{total} games with moves ({pct_empty:.1f}% empty)")
-                            if error:
-                                print(f"      Error: {error}")
-
-                        all_results[f"{node.name}:{remote_path}"] = db_info
-
-                        # Execute deletion if requested
-                        if execute and is_useless:
-                            is_canonical = "canonical_" in db_name
-
-                            if is_canonical and not include_canonical:
-                                print(f"      ⚠️  Skipping canonical DB (use --include-canonical)")
-                                continue
-
-                            size = db_info.get("size_bytes", 0)
-                            if size > LARGE_DB_THRESHOLD and not force_large:
-                                print(f"      ⚠️  Skipping large DB (use --force-large)")
-                                continue
-
-                            # Create backup and delete
-                            backup_name = f"{db_name}.deleted_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-                            delete_cmd = f"mv '{remote_path}' '{remote_path}.deleted_{datetime.now().strftime('%Y%m%d_%H%M%S')}'"
-                            del_result = client.run(delete_cmd, timeout=30)
-
-                            if del_result.returncode == 0:
-                                print(f"      ✓ Deleted (backed up)")
-                            else:
-                                print(f"      ✗ Delete failed: {del_result.stderr}")
-
-                    except json.JSONDecodeError:
-                        logger.warning(f"    Could not parse audit result for {remote_path}")
+                if error or not read_complete or has_sidecar:
+                    db_info["recommendation"] = "skip"
+                    reason = error or ("non-empty sidecar" if has_sidecar else "incomplete read")
+                    print(f"  ⚠️ {db_name}: kept ({reason})")
                 else:
-                    logger.warning(f"    Audit failed for {remote_path}")
+                    total = db_info.get("total_games", 0)
+                    with_moves = db_info.get("games_with_moves", 0)
+                    pct_empty = ((total - with_moves) / total) * 100 if total > 0 else 100.0
+                    db_info["recommendation"] = "keep"
+                    if verbose or total == 0 or pct_empty > 0:
+                        emoji = "ℹ️" if total == 0 or pct_empty > 0 else "✅"
+                        print(f"  {emoji} {db_name}: {with_moves}/{total} games with moves ({pct_empty:.1f}% without game_moves)")
+
+                all_results[f"{node.name}:{remote_path}"] = db_info
 
         except Exception as e:
             logger.error(f"  Error scanning {node.name}: {e}")
             continue
 
-    # Summary
+    # Summary: never count unread, errored, or sidecar-protected databases as useless
     total_dbs = len(all_results)
     useless_dbs = sum(
-        1 for info in all_results.values()
-        if info.get("games_with_moves", 0) == 0 or info.get("total_games", 0) == 0
+        1
+        for info in all_results.values()
+        if info.get("read_complete")
+        and not info.get("error")
+        and not info.get("has_sidecar")
+        and info.get("total_games", 0) == 0
+        and info.get("total_moves", 0) == 0
     )
 
     print(f"\n{'=' * 60}")
     print("CLUSTER SUMMARY")
     print("=" * 60)
     print(f"Total databases scanned: {total_dbs}")
-    print(f"Useless databases (100% empty): {useless_dbs}")
+    print(f"Databases without any games or moves: {useless_dbs}")
 
     if json_output:
         output = {
@@ -723,28 +627,28 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Safeguards:
-  - Dry-run by default (use --execute to actually delete)
+  - Dry-run by default (use --execute to remove games)
   - Canonical databases protected (use --include-canonical to include)
   - Large databases (>1GB) protected (use --force-large to include)
-  - Backups created before deletion
+  - Databases are never moved or deleted; removed games are saved to a file first
+  - Other computers can only be scanned
 
 Examples:
   python scripts/cluster_db_cleanup.py --scan                    # Local dry run
   python scripts/cluster_db_cleanup.py --scan --verbose          # Detailed local scan
   python scripts/cluster_db_cleanup.py --execute                 # Local cleanup
   python scripts/cluster_db_cleanup.py --cluster --scan          # Scan all nodes
-  python scripts/cluster_db_cleanup.py --cluster --execute       # Cleanup all nodes
   python scripts/cluster_db_cleanup.py --execute --include-canonical  # Include canonical
 """,
     )
     parser.add_argument("--scan", action="store_true", default=True,
                         help="Scan and report (default action)")
     parser.add_argument("--execute", action="store_true",
-                        help="Actually perform cleanup (creates backups)")
+                        help="Actually perform the local cleanup")
     parser.add_argument("--cluster", action="store_true",
-                        help="Scan/cleanup all cluster nodes via SSH")
-    parser.add_argument("--path", type=str, default="data/games",
-                        help="Local path to scan (default: data/games)")
+                        help="Scan all cluster nodes via SSH (report only)")
+    parser.add_argument("--path", type=str,
+                        help="Scan only this local path (default: the usual data/games and logs/cmaes folders)")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Show all databases, not just problematic ones")
     parser.add_argument("--include-canonical", action="store_true",
@@ -768,8 +672,8 @@ Examples:
         )
     else:
         # Local scan paths
-        paths = [
-            Path(args.path),
+        paths = [Path(args.path)] if args.path else [
+            Path("data/games"),
             AI_SERVICE_DIR / "data" / "games",
             AI_SERVICE_DIR / "logs" / "cmaes",
             AI_SERVICE_DIR.parent / "data" / "games",

@@ -11,37 +11,37 @@ Understanding what happens when your stack interacts with markers during movemen
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                      MARKER INTERACTIONS                         │
+│                      MARKER INTERACTIONS                        │
 ├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
+│                                                                 │
 │  1. PASSING OVER OPPONENT'S MARKER → Flip to your color         │
-│                                                                  │
+│                                                                 │
 │     [You] ───────→ (Their marker) ───────→ [Destination]        │
-│                          ↓                                       │
-│                    (Your marker)                                 │
-│                                                                  │
-│     Result: Their marker becomes your marker                     │
-│                                                                  │
+│                          ↓                                      │
+│                    (Your marker)                                │
+│                                                                 │
+│     Result: Their marker becomes your marker                    │
+│                                                                 │
 ├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
+│                                                                 │
 │  2. PASSING OVER YOUR OWN MARKER → Collapse to territory        │
-│                                                                  │
+│                                                                 │
 │     [You] ───────→ (Your marker) ───────→ [Destination]         │
-│                          ↓                                       │
-│                   [Territory ■]                                  │
-│                                                                  │
-│     Result: Marker collapses into permanent territory space      │
-│                                                                  │
+│                          ↓                                      │
+│                   [Territory ■]                                 │
+│                                                                 │
+│     Result: Marker collapses into permanent territory space     │
+│                                                                 │
 ├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
+│                                                                 │
 │  3. LANDING ON ANY MARKER → Marker removed + lose top ring      │
-│                                                                  │
+│                                                                 │
 │     [Stack: 3 rings] ───────→ lands on (any marker)             │
-│                                      ↓                           │
-│     [Stack: 2 rings] + marker removed + 1 ring eliminated        │
-│                                                                  │
-│     Result: Marker destroyed, you pay with your top ring         │
-│                                                                  │
+│                                      ↓                          │
+│     [Stack: 2 rings] + marker removed + 1 ring eliminated       │
+│                                                                 │
+│     Result: Marker destroyed, you pay with your top ring        │
+│                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -56,44 +56,44 @@ When you form a line of `lineLength+` markers in a row, you process it for terri
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│           LINE PROCESSING (lineLength+ markers in a row)         │
+│           LINE PROCESSING (lineLength+ markers in a row)        │
 ├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  EXACT LENGTH (exactly required length, e.g., 4 on 8×8 2p):      │
+│                                                                 │
+│  EXACT LENGTH (exactly required length, e.g., 4 on 8×8 2p):     │
 │  ─────────────────────────────────────────────────────────────  │
-│                                                                  │
-│     ○ ─ ○ ─ ○ ─ ○      (4 markers in a line)                   │
-│           ↓                                                      │
-│     ■ ─ ■ ─ ■ ─ ■      (All become territory)                  │
-│                                                                  │
-│     Cost: Eliminate ONE RING from any stack you control          │
-│                                                                  │
-│     NO CHOICE - you must resolve the line                         │
-│                                                                  │
+│                                                                 │
+│     ○ ─ ○ ─ ○ ─ ○      (4 markers in a line)                    │
+│           ↓                                                     │
+│     ■ ─ ■ ─ ■ ─ ■      (All become territory)                   │
+│                                                                 │
+│     Cost: Eliminate ONE RING from any stack you control         │
+│                                                                 │
+│     NO CHOICE - you must resolve the line                       │
+│                                                                 │
 ├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  OVERLENGTH (more than required, e.g., 5+ when lineLength=4):    │
+│                                                                 │
+│  OVERLENGTH (more than required, e.g., 5+ when lineLength=4):   │
 │  ─────────────────────────────────────────────────────────────  │
-│                                                                  │
-│     ○ ─ ○ ─ ○ ─ ○ ─ ○      (5 markers in a line)               │
-│                                                                  │
+│                                                                 │
+│     ○ ─ ○ ─ ○ ─ ○ ─ ○      (5 markers in a line)                │
+│                                                                 │
 │     ┌────────────────────────┬────────────────────────┐         │
 │     │       OPTION 1         │       OPTION 2         │         │
 │     │    (Max Territory)     │    (Save Your Ring)    │         │
 │     ├────────────────────────┼────────────────────────┤         │
 │     │                        │                        │         │
-│     │  ■ ─ ■ ─ ■ ─ ■ ─ ■    │  ■ ─ ■ ─ ■ ─ ■ ─ ○    │         │
+│     │  ■ ─ ■ ─ ■ ─ ■ ─ ■    │  ■ ─ ■ ─ ■ ─ ■ ─ ○    │           │
 │     │                        │                        │         │
-│     │  Collapse ALL markers  │  Collapse only        │         │
-│     │  (5 territory spaces)  │  required length      │         │
-│     │                        │  (lineLength spaces)  │         │
+│     │  Collapse ALL markers  │  Collapse only        │          │
+│     │  (5 territory spaces)  │  required length      │          │
+│     │                        │  (lineLength spaces)  │          │
 │     │                        │                        │         │
-│     │  Cost: 1 ring          │  Cost: NONE           │         │
+│     │  Cost: 1 ring          │  Cost: NONE           │          │
 │     │                        │                        │         │
 │     └────────────────────────┴────────────────────────┘         │
-│                                                                  │
-│     CHOICE: More territory vs. keep your ring                    │
-│                                                                  │
+│                                                                 │
+│     CHOICE: More territory vs. keep your ring                   │
+│                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -107,47 +107,51 @@ When a region becomes isolated, it can be processed for territory.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                   TERRITORY DISCONNECTION                        │
+│                   TERRITORY DISCONNECTION                       │
 ├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
+│                                                                 │
 │  A region is DISCONNECTED when it's physically cut off from     │
-│  the rest of the board by some combination of:                   │
-│                                                                  │
-│    • Board edges                                                 │
-│    • Already-collapsed territory spaces                          │
-│    • Markers of a SINGLE border color                           │
-│                                                                  │
-│  Example: Blue creates a disconnected region                     │
+│  the rest of the board by some combination of:                  │
+│                                                                 │
+│    • Board edges                                                │
+│    • Already-collapsed territory spaces                         │
+│    • Markers of a SINGLE color, whichever player's              │
+│                                                                 │
+│  AND at least one player with rings on the board has no stack   │
+│  inside it. Stacks are never part of the border.                │
+│                                                                 │
+│  Example: Blue creates a disconnected region                    │
 │  ─────────────────────────────────────────────                  │
-│                                                                  │
+│                                                                 │
 │     ┌───┬───┬───┬───┬───┐                                       │
-│     │ ■ │ ■ │ ■ │ ■ │   │   ■ = Collapsed territory (barrier)  │
-│     ├───┼───┼───┼───┼───┤   ● = Blue markers (border)          │
-│     │ ● │ · │ · │ ■ │   │   · = Empty cells (the region)       │
-│     ├───┼───┼───┼───┼───┤   ▲ = Red stack (inside region)      │
+│     │ ■ │ ■ │ ■ │ ■ │   │   ■ = Collapsed territory (barrier)   │
+│     ├───┼───┼───┼───┼───┤   ● = Blue markers (border)           │
+│     │ ● │ · │ · │ ■ │   │   · = Empty cells (the region)        │
+│     ├───┼───┼───┼───┼───┤   ▲ = Red stack (inside region)       │
 │     │ ● │ · │ ▲ │ ● │   │                                       │
-│     ├───┼───┼───┼───┼───┤   The 4 empty cells + Red stack      │
-│     │   │ ● │ ● │ ● │   │   form a disconnected region         │
-│     └───┴───┴───┴───┴───┘   bordered only by Blue              │
-│                                                                  │
+│     ├───┼───┼───┼───┼───┤   The 3 empty cells + Red stack       │
+│     │   │ ● │ ● │ ● │   │   form a disconnected region          │
+│     └───┴───┴───┴───┴───┘   bordered only by Blue               │
+│                                                                 │
 ├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
+│                                                                 │
 │  WHO CAN PROCESS IT?                                            │
 │  ─────────────────────                                          │
-│                                                                  │
-│  The player whose markers BORDER the region (Blue in example)    │
-│  can choose to process it.                                       │
-│                                                                  │
+│                                                                 │
+│  The player whose turn it is, whatever the color of the border  │
+│  markers. Claiming is optional.                                 │
+│                                                                 │
 │  PROCESSING COST:                                               │
 │  ────────────────                                               │
-│                                                                  │
-│  • All stacks/markers INSIDE the region are eliminated           │
-│  • The spaces become territory for the processing player         │
-│  • You must pay: eliminate your ENTIRE CAP from a stack          │
-│    you control OUTSIDE the region                                │
-│                                                                  │
-│  IMPORTANT: You need at least one stack outside to pay!          │
-│                                                                  │
+│                                                                 │
+│  • All rings INSIDE the region are eliminated and count for you │
+│  • The region becomes your territory, and so do the border      │
+│    markers that touch it side-on (not diagonally)               │
+│  • You must pay: eliminate your ENTIRE CAP from a stack         │
+│    you control OUTSIDE the region                               │
+│                                                                 │
+│  IMPORTANT: You need at least one stack outside to pay!         │
+│                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -161,35 +165,42 @@ Different situations require different elimination costs.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                    ELIMINATION CONTEXTS                          │
+│                    ELIMINATION CONTEXTS                         │
 ├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
+│                                                                 │
 │  Context              │ What You Lose    │ From Which Stack     │
-│  ─────────────────────┼──────────────────┼─────────────────────│
+│  ─────────────────────┼──────────────────┼──────────────────────│
 │                       │                  │                      │
 │  LINE PROCESSING      │ ONE ring         │ Any stack you        │
 │  (forming a line)     │ from top         │ control              │
 │                       │                  │                      │
-│  ─────────────────────┼──────────────────┼─────────────────────│
+│  ─────────────────────┼──────────────────┼──────────────────────│
 │                       │                  │                      │
 │  TERRITORY PROCESSING │ ENTIRE cap       │ Any stack you        │
 │  (disconnected region)│ (all your top    │ control OUTSIDE      │
 │                       │  rings)          │ the region           │
 │                       │                  │                      │
-│  ─────────────────────┼──────────────────┼─────────────────────│
+│  ─────────────────────┼──────────────────┼──────────────────────│
 │                       │                  │                      │
 │  FORCED ELIMINATION   │ ENTIRE cap       │ Any stack you        │
 │  (no other moves)     │                  │ control              │
 │                       │                  │                      │
-│  ─────────────────────┼──────────────────┼─────────────────────│
+│  ─────────────────────┼──────────────────┼──────────────────────│
 │                       │                  │                      │
 │  MARKER LANDING       │ ONE ring         │ The stack that       │
 │  (landing on marker)  │ from top         │ landed               │
+│                       │                  │                      │
+│  ─────────────────────┼──────────────────┼──────────────────────│
+│                       │                  │                      │
+│  RECOVERY             │ ONE buried ring  │ Any stack holding    │
+│  (no stacks left)     │ of yours         │ one of your rings    │
 │                       │                  │                      │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
 **Key insight:** Line processing costs just one ring; territory processing costs your whole cap.
+
+A line costs nothing if you collapse only the required part of a longer line, or if you control no stack.
 
 ---
 
@@ -197,26 +208,27 @@ Different situations require different elimination costs.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                     VICTORY CONDITIONS                           │
+│                     VICTORY CONDITIONS                          │
 ├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐ │
-│  │ RING ELIMINATION│  │TERRITORY CONTROL│  │LAST PLAYER     │ │
-│  │                 │  │                 │  │STANDING        │ │
-│  ├─────────────────┤  ├─────────────────┤  ├─────────────────┤ │
-│  │                 │  │                 │  │                 │ │
-│  │ Eliminate rings │  │ Control at least│  │ Be the only    │ │
-│  │ equal to the    │  │ your fair share │  │ player who can │ │
-│  │ victory         │  │ of the board    │  │ still make     │ │
-│  │ threshold       │  │ (1/N) AND more  │  │ meaningful     │ │
-│  │                 │  │ than all others │  │ moves          │ │
-│  │ (varies by      │  │ combined        │  │                 │ │
-│  │  board/players) │  │                 │  │                 │ │
-│  │                 │  │                 │  │                 │ │
-│  └─────────────────┘  └─────────────────┘  └─────────────────┘ │
-│                                                                  │
-│  First player to achieve ANY ONE of these wins immediately!      │
-│                                                                  │
+│                                                                 │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐  │
+│  │ RING ELIMINATION│  │TERRITORY CONTROL│  │LAST PLAYER      │  │
+│  │                 │  │                 │  │STANDING         │  │
+│  ├─────────────────┤  ├─────────────────┤  ├─────────────────┤  │
+│  │                 │  │                 │  │                 │  │
+│  │ Eliminate rings │  │ Control at least│  │ Be the only     │  │
+│  │ equal to the    │  │ floor(spaces /  │  │ player able to  │  │
+│  │ victory         │  │ players) + 1    │  │ place, move or  │  │
+│  │ threshold       │  │ spaces AND more │  │ capture for     │  │
+│  │                 │  │ than all others │  │ three rounds in │  │
+│  │ (varies by      │  │ combined        │  │ a row           │  │
+│  │  board/players) │  │                 │  │                 │  │
+│  └─────────────────┘  └─────────────────┘  └─────────────────┘  │
+│                                                                 │
+│  Checked at the end of each turn. ANY ONE of these wins.        │
+│  Last player standing is declared at the start of the winner's  │
+│  next turn.                                                     │
+│                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
 

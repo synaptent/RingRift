@@ -20,10 +20,10 @@ line, territory, and forced elimination. Recovery uses buried ring extraction.
 """
 from __future__ import annotations
 
-
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+
 StackData = dict[str, object]
 
 
@@ -246,7 +246,12 @@ def eliminate_from_stack(
                     extract_index = i
                     break
 
-        if extract_index is None or extract_index >= len(rings) - 1 or rings[extract_index] != player:
+        if (
+            extract_index is None
+            or extract_index < 0
+            or extract_index >= len(rings) - 1
+            or rings[extract_index] != player
+        ):
             return EliminationResult(
                 success=False,
                 rings_eliminated=0,
