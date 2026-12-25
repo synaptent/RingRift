@@ -48,6 +48,14 @@ class LadderTierConfig:
     gumbel_network_tree: bool = False
     # Whole-turn checks in front of the method (AIConfig.turn_guard).
     turn_guard: Literal["win", "full"] | None = None
+    # Limit for a whole turn, in times think_time_ms (app/ai/turn_clock.py). None: each step has think_time_ms.
+    # A vote of several networks (RINGRIFT_ENSEMBLE_ENABLED, levels 9 and 10) does not use it.
+    # A request that names another ai_type keeps it, as it keeps the level's think time.
+    turn_limit: float | None = None
+    # Milliseconds a turn for the whole-turn player (app/ai/turn_race.py), which then plays this
+    # tier instead of ``ai_type``. Where it can't, and when a request names an ai_type, the tier
+    # plays as it does with None.
+    whole_turn_ms: int | None = None
     notes: str = ""
 
 
@@ -1408,7 +1416,40 @@ def _with_turn_guard(
     return {key: replace(tier, turn_guard=_TURN_GUARD_TIERS.get(key)) for key, tier in configs.items()}
 
 
-_LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_guard(_with_turn_win_search(_with_gumbel_network_tree(_levels_8_to_10_from_level_7({
+# Two-player square8 tiers whose whole turn is limited to 1.5 think times
+# (app/ai/turn_clock.py), approved by the user on 25 Dec 2026. In 46 paired
+# openings a level against itself without the limit, the average turn fell from
+# 13.0 to 6.2 s (level 5) and from 19.3 to 11.5 s (level 7), the longest from 45
+# and 78 s to 10 and 16 s. The cost in strength is not decided: 46.7% [37.0, 56.5]
+# and 51.1% [40.2, 60.9]. Hex8 level 6 kept to its limit too rarely and stays
+# without one. Levels 8-10 are copies of level 7 but were not tested, so this step
+# must come after that copy.
+_TURN_LIMIT_TIERS: dict[LadderKey, float] = {
+    (5, BoardType.SQUARE8, 2): 1.5,
+    (7, BoardType.SQUARE8, 2): 1.5,
+}
+
+
+def _with_turn_limit(
+    configs: dict[LadderKey, LadderTierConfig],
+) -> dict[LadderKey, LadderTierConfig]:
+    """Limit the whole turn for ``_TURN_LIMIT_TIERS`` and no other tier."""
+    return {key: replace(tier, turn_limit=_TURN_LIMIT_TIERS.get(key)) for key, tier in configs.items()}
+
+
+# Tiers that the whole-turn player plays, with its milliseconds a turn. There are
+# none: it is ready for two players on square8 and hex8, but no level may use it
+# before the user approves that. Like the turn limit this comes after the copy of level 7.
+_WHOLE_TURN_TIERS: dict[LadderKey, int] = {}
+
+
+def _with_whole_turn(
+    configs: dict[LadderKey, LadderTierConfig],
+) -> dict[LadderKey, LadderTierConfig]:
+    return {key: replace(tier, whole_turn_ms=_WHOLE_TURN_TIERS.get(key)) for key, tier in configs.items()}
+
+
+_LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_whole_turn(_with_turn_limit(_with_turn_guard(_with_turn_win_search(_with_gumbel_network_tree(_levels_8_to_10_from_level_7({
     **_build_default_square8_two_player_configs(),
     **_build_default_square19_two_player_configs(),
     **_build_default_hex_two_player_configs(),
@@ -1421,7 +1462,7 @@ _LADDER_TIER_CONFIGS: dict[LadderKey, LadderTierConfig] = _with_turn_guard(_with
     **_build_default_hex_four_player_configs(),
     **_build_default_square8_three_player_configs(),
     **_build_default_square8_four_player_configs(),
-}))))
+}))))))
 
 
 def get_ladder_tier_config(
@@ -1593,22 +1634,13 @@ def get_effective_ladder_config(
     if key in _RUNTIME_OVERRIDES:
         overrides = _RUNTIME_OVERRIDES[key]
 
-        # Create new config with overrides applied
-        return LadderTierConfig(
-            difficulty=base_config.difficulty,
-            board_type=base_config.board_type,
-            num_players=base_config.num_players,
-            ai_type=base_config.ai_type,
+        # Everything the override doesn't name stays as it is.
+        return replace(
+            base_config,
             model_id=overrides.get("model_id", base_config.model_id),
             heuristic_profile_id=overrides.get(
                 "heuristic_profile_id", base_config.heuristic_profile_id
             ),
-            randomness=base_config.randomness,
-            think_time_ms=base_config.think_time_ms,
-            use_neural_net=base_config.use_neural_net,
-            turn_tactics=base_config.turn_tactics,
-            gumbel_network_tree=base_config.gumbel_network_tree,
-            turn_guard=base_config.turn_guard,
             notes=base_config.notes + " [runtime override]",
         )
 

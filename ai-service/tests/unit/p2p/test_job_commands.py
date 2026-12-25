@@ -1,0 +1,107 @@
+"""The commands with which the job queue starts self-play.
+
+Stand-ins only: no process, daemon or network is started, and no game is played.
+"""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.training.selfplay_config import EngineMode, parse_selfplay_args
+from scripts.p2p.managers.job_manager import JobManager
+from scripts.p2p.selfplay_pauses import selfplay_pauses
+from scripts.p2p.work_executors.selfplay_executor import execute_selfplay_work
+
+JOB = {"board_type": "hex8", "num_players": 3, "num_games": 5}
+
+
+@pytest.fixture(autouse=True)
+def no_pauses():
+    selfplay_pauses.clear()
+    yield
+    selfplay_pauses.clear()
+
+
+@pytest.fixture
+def manager(tmp_path):
+    manager = JobManager(
+        ringrift_path=str(tmp_path),
+        node_id="node",
+        peers={},
+        peers_lock=threading.Lock(),
+        active_jobs={},
+        jobs_lock=threading.Lock(),
+    )
+    with (
+        patch.object(manager, "_get_script_path", side_effect=lambda name: str(Path(__file__).with_name(name))),
+        patch("os.path.exists", return_value=True),
+        patch.object(manager, "_check_disk_space", return_value=(True, "")),
+        patch.object(manager, "_emit_task_event"),
+    ):
+        yield manager
+
+
+@pytest.fixture
+def start():
+    """Stands in for the start of a process, which ends well at once."""
+    process = SimpleNamespace(returncode=0, pid=1, communicate=AsyncMock(return_value=(b"", b"")))
+    with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=process)) as start:
+        yield start
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["mixed", "mixed-opponents"])
+async def test_the_script_accepts_a_mixed_job_and_stores_its_games(manager, start, mode):
+    """--output could mean two options, so the script stopped at once."""
+    assert await manager.run_gpu_selfplay_job(job_id="job", engine_mode=mode, **JOB)
+
+    _python, script, *options = start.call_args.args
+    assert Path(script).name == "selfplay.py"
+    config = parse_selfplay_args(options)
+    assert config.engine_mode is EngineMode.MIXED
+    assert (config.board_type, config.num_players, config.num_games) == ("hex8", 3, 5)
+    assert Path(config.record_db).parts[-3:] == ("hex8_3p", "job", "games.db")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["heuristic", "heuristic-only"])
+async def test_a_heuristic_job_uses_the_evaluation(manager, start, mode):
+    """Without --use-heuristic the simulator prefers moves near the centre and evaluates nothing."""
+    assert await manager.run_gpu_selfplay_job(job_id="job", engine_mode=mode, **JOB)
+
+    _python, script, *options = start.call_args.args
+    assert script.endswith("run_gpu_selfplay.py")
+    assert options[options.index("--engine-mode") + 1] == "heuristic-only"
+    assert "--use-heuristic" in options
+    assert "--use-policy" not in options
+
+
+@pytest.mark.asyncio
+async def test_the_program_with_the_simplified_board_is_not_started(manager, start, caplog):
+    work = {"work_id": "w"}
+    with patch("scripts.p2p.managers.work_discovery_manager._is_selfplay_enabled_for_node", return_value=True):
+        assert not await execute_selfplay_work(work, JOB | {"engine_mode": "multigame-gumbel"}, manager, MagicMock())
+
+    start.assert_not_called()
+    assert "selfplay_failed_at_start" in work["error"]
+    (event,) = manager._emit_task_event.call_args_list
+    assert event.args[0] == "TASK_FAILED"
+    assert "simplified board" in event.kwargs["error"]
+    assert event.kwargs["error"] in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_job_reports_the_end_of_its_log(manager, start):
+    log = b"INFO still fine\n" * 100 + b"error: the reason\n"
+    start.return_value.returncode = 2
+    start.return_value.communicate.return_value = (b"", log)
+    assert not await manager.run_gpu_selfplay_job(job_id="job", engine_mode="mixed", **JOB)
+
+    failed = manager._emit_task_event.call_args
+    assert failed.args[0] == "TASK_FAILED"
+    assert failed.kwargs["error"].endswith("error: the reason")

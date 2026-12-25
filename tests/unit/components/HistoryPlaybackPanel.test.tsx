@@ -205,6 +205,81 @@ describe('HistoryPlaybackPanel', () => {
       fireEvent.click(screen.getByLabelText('Play'));
     }
 
+    function startPlayback(index: number, reviewOnly = false) {
+      function History() {
+        const [step, setStep] = React.useState(index);
+        return (
+          <HistoryPlaybackPanel
+            {...defaultProps}
+            reviewOnly={reviewOnly}
+            currentMoveIndex={step}
+            onMoveIndexChange={(next) => {
+              defaultProps.onMoveIndexChange(next);
+              setStep(next);
+              // The sandbox returns to live play on the last step.
+              if (!reviewOnly && next >= defaultProps.totalMoves) defaultProps.onExitHistoryView();
+            }}
+          />
+        );
+      }
+      render(<History />);
+      fireEvent.click(screen.getByText('5x'));
+      play();
+      tick(100);
+    }
+
+    it.each([
+      ['ArrowLeft', 4],
+      ['ArrowRight', 6],
+      ['Step back', 4],
+      ['Step forward', 6],
+      ['Move scrubber', 2],
+    ] as const)('holds the move selected with %s until Play resumes', (control, selected) => {
+      startPlayback(5);
+      if (control === 'Move scrubber') {
+        fireEvent.change(screen.getByLabelText(control), { target: { value: String(selected) } });
+      } else if (control.startsWith('Arrow')) {
+        fireEvent.keyDown(window, { key: control });
+      } else {
+        fireEvent.click(screen.getByLabelText(control));
+      }
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[selected]]);
+      expect(screen.getByText('Move ' + selected + ' of 10')).toBeInTheDocument();
+
+      play();
+      tick(199);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledTimes(1);
+      tick(1);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[selected], [selected + 1]]);
+    });
+
+    it('keeps the penultimate move open instead of returning to live play', () => {
+      startPlayback(8);
+      fireEvent.click(screen.getByLabelText('Step forward'));
+      tick(1000);
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      expect(screen.getByText('Move 9 of 10')).toBeInTheDocument();
+    });
+
+    it('keeps playing when the player cannot step back from the opening', () => {
+      startPlayback(0);
+      fireEvent.keyDown(window, { key: 'ArrowLeft' });
+      tick(100);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[1]]);
+    });
+
+    it('holds the selected review step and can then play to the end without leaving', () => {
+      startPlayback(5, true);
+      fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: '9' } });
+      tick(1000);
+      expect(screen.getByText('Move 9 of 10')).toBeInTheDocument();
+      play();
+      tick(200);
+      expect(screen.getByText('Move 10 of 10')).toBeInTheDocument();
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+    });
+
     it('advances on time using the latest callback without repeating a pending seek', () => {
       const moved = jest.fn();
       const panel = (version: number) => (

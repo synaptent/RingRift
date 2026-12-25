@@ -120,6 +120,17 @@ jest.mock('../../../src/client/services/GameSyncService', () => ({
       return jest.fn();
     },
     triggerSync: (...args: unknown[]) => mockGameSyncTriggerSync(...args),
+    // The real service counts the saved games and tells its subscribers.
+    refreshPendingCount: async (accountId?: string) => {
+      const pendingCount = await mockGetPendingCount(accountId);
+      mockGameSyncSubscribeCallback?.({
+        status: 'idle',
+        pendingCount,
+        lastSyncAttempt: null,
+        lastSuccessfulSync: null,
+        consecutiveFailures: 0,
+      });
+    },
     getState: () => ({
       status: 'idle',
       pendingCount: 0,
@@ -401,6 +412,54 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     mockGameSyncSubscribeCallback = null;
   });
 
+  it('keeps past boards read-only without losing the live selection on return', () => {
+    const opening = createSandboxGameState({ currentPhase: 'ring_placement' });
+    const live = createSandboxGameState({
+      currentPhase: 'movement',
+      moveHistory: [
+        { type: 'place_ring', player: 1, moveNumber: 1, to: { x: 0, y: 0 } },
+      ] as GameState['moveHistory'],
+    });
+    live.players[0].ringsInHand = 17;
+    const engine = {
+      getGameState: jest.fn(() => live),
+      getStateAtMoveIndex: (index: number) => (index === 0 ? opening : live),
+      getVictoryResult: jest.fn(() => null),
+      getGameEndExplanation: jest.fn(() => null),
+    };
+    mockSandboxValue = createMockSandboxContext({ isConfigured: true, sandboxEngine: engine });
+    render(
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+
+    const seek = (value: string) =>
+      fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value } });
+    fireEvent.click(getSquareCell(0, 0));
+    expect(lastBoardViewProps.selectedPosition).toEqual({ x: 0, y: 0 });
+    expect(lastBoardViewProps.stackDrag).toBeDefined();
+    seek('0');
+    expect(lastBoardViewProps.board).toBe(opening.board);
+    fireEvent.click(getSquareCell(2, 2));
+    seek('1');
+    expect(lastBoardViewProps.board).toBe(live.board);
+    expect(lastBoardViewProps.selectedPosition).toEqual({ x: 0, y: 0 });
+
+    seek('0');
+    expect(lastBoardViewProps.selectedPosition).toBeUndefined();
+    expect(lastBoardViewProps.validTargets).toEqual([]);
+    expect(lastBoardViewProps.viewModel).toBeUndefined();
+    expect(lastBoardViewProps.stackDrag).toBeUndefined();
+    expect(lastBoardViewProps.onCellClick).toBeUndefined();
+    expect(lastBoardViewProps.onCellDoubleClick).toBeUndefined();
+    expect(lastBoardViewProps.onCellContextMenu).toBeUndefined();
+    expect(lastBoardViewProps.onCellLongPress).toBeUndefined();
+    seek('1');
+    fireEvent.click(getSquareCell(3, 3));
+    expect(lastBoardViewProps.selectedPosition).toEqual({ x: 3, y: 3 });
+  });
+
   it('toggles board controls overlay with "?" and Escape keyboard shortcuts during an active sandbox game', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'movement',
@@ -482,6 +541,93 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     expect(screen.getByTestId('turn-guide')).toHaveTextContent('Now move');
   });
 
+  describe('player panels follow the board being viewed', () => {
+    function openBoard() {
+      const opening = createSandboxGameState({ currentPhase: 'ring_placement' });
+      opening.board.stacks.clear();
+      const live = createSandboxGameState({
+        currentPlayer: 2,
+        moveHistory: [
+          { type: 'place_ring', player: 1, moveNumber: 1, to: { x: 0, y: 0 } },
+        ] as GameState['moveHistory'],
+      });
+      live.players[0].ringsInHand = 17;
+      const engine = {
+        getGameState: jest.fn(() => live),
+        getStateAtMoveIndex: (index: number) => (index === 0 ? opening : live),
+        getVictoryResult: jest.fn(() => null),
+        getGameEndExplanation: jest.fn(() => null),
+      };
+      mockSandboxValue = createMockSandboxContext({ isConfigured: true, sandboxEngine: engine });
+      render(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      return { live, opening };
+    }
+
+    it('shows all recorded seats, scores and the recorded turn without assigning You', () => {
+      const { live } = openBoard();
+      const record = createSandboxGameState({ id: 'archive', currentPlayer: 3, maxPlayers: 3 });
+      record.players[0].username = 'First visitor';
+      record.players.push({
+        ...record.players[0],
+        id: 'visitor',
+        playerNumber: 3,
+        username: 'Third visitor',
+        ringsInHand: 12,
+        eliminatedRings: 5,
+      });
+      record.victoryThreshold = 24;
+      record.territoryVictoryMinimum = 22;
+      record.board.collapsedSpaces.set('1,2', 3);
+      record.board.collapsedSpaces.set('3,2', 3);
+      expect(screen.getByTestId('player-panel-1')).toHaveTextContent('You');
+      act(() => {
+        replayPanelProps.onStateChange(record);
+        replayPanelProps.onReplayModeChange(true);
+      });
+      expect(lastBoardViewProps.board).toBe(record.board);
+      const third = screen.getByTestId('player-panel-3');
+      expect(third).toHaveAttribute('aria-current', 'true');
+      expect(third).toHaveTextContent('Third visitor');
+      expect(third).toHaveTextContent('12 rings to place');
+      expect(third).toHaveTextContent(/Territory\s*2 of 22/);
+      expect(third).toHaveTextContent(/Rings out\s*5 of 24/);
+      expect(screen.getByTestId('player-panel-1')).toHaveTextContent('First visitor');
+      expect(screen.queryByTestId('player-clock-1')).toBeNull();
+
+      act(() => {
+        replayPanelProps.onStateChange({ ...record, currentPlayer: 1 });
+      });
+      expect(screen.getByTestId('player-panel-1')).toHaveAttribute('aria-current', 'true');
+      act(() => {
+        replayPanelProps.onReplayModeChange(false);
+        replayPanelProps.onStateChange(null);
+      });
+      expect(lastBoardViewProps.board).toBe(live.board);
+      expect(screen.queryByTestId('player-panel-3')).toBeNull();
+      expect(screen.getByTestId('player-panel-1')).toHaveTextContent('You');
+      expect(screen.getByTestId('player-panel-2')).toHaveAttribute('aria-current', 'true');
+    });
+
+    it('rewinds the hand and turn with the history slider and restores both on exit', () => {
+      const { live, opening } = openBoard();
+      const first = () => screen.getByTestId('player-panel-1');
+      expect(first()).toHaveTextContent('17 rings to place');
+      fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: '0' } });
+      expect(lastBoardViewProps.board).toBe(opening.board);
+      expect(first()).toHaveTextContent('18 rings to place');
+      expect(first()).toHaveAttribute('aria-current', 'true');
+      expect(screen.queryByTestId('player-clock-1')).toBeNull();
+      fireEvent.change(screen.getByLabelText('Move scrubber'), { target: { value: '1' } });
+      expect(lastBoardViewProps.board).toBe(live.board);
+      expect(first()).toHaveTextContent('17 rings to place');
+      expect(first()).not.toHaveAttribute('aria-current');
+    });
+  });
+
   it('uses the replay state board type when in replay mode', () => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'movement',
@@ -529,6 +675,65 @@ describe('SandboxGameHost - Replay & Autosave', () => {
     });
 
     expect(screen.getByLabelText('Hexagonal game board')).toBeInTheDocument();
+  });
+
+  it.each([1, 2])('holds move %i when chosen from the list during playback', (move) => {
+    jest.useFakeTimers();
+    try {
+      const live = createSandboxGameState({
+        moveHistory: [
+          { id: 'a', type: 'place_ring', player: 1, moveNumber: 1, to: { x: 0, y: 0 } },
+          {
+            id: 'b',
+            type: 'move_stack',
+            player: 1,
+            moveNumber: 2,
+            from: { x: 0, y: 0 },
+            to: { x: 1, y: 1 },
+          },
+          { id: 'c', type: 'place_ring', player: 2, moveNumber: 3, to: { x: 4, y: 4 } },
+        ] as GameState['moveHistory'],
+      });
+      const frames = live.moveHistory.map((_, index) =>
+        createSandboxGameState({ moveHistory: live.moveHistory.slice(0, index) })
+      );
+      const engine = {
+        getGameState: jest.fn(() => live),
+        getStateAtMoveIndex: (index: number) => frames[index] ?? live,
+        getVictoryResult: jest.fn(() => null),
+        getGameEndExplanation: jest.fn(() => null),
+      };
+      mockSandboxValue = createMockSandboxContext({ isConfigured: true, sandboxEngine: engine });
+      render(
+        <MemoryRouter>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByText('5x'));
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(lastBoardViewProps.board).toBe(frames[1].board);
+
+      // Choosing the highlighted move must pause too, even though its index doesn't change.
+      fireEvent.click(screen.getByTitle(new RegExp(`^Move ${move}:`)));
+      expect(lastBoardViewProps.board).toBe(frames[move].board);
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(screen.getByLabelText('Move scrubber')).toHaveValue(String(move));
+      expect(lastBoardViewProps.board).toBe(frames[move].board);
+
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(lastBoardViewProps.board).toBe((frames[move + 1] ?? live).board);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('forks a new sandbox game from a replay position and exits replay mode', async () => {

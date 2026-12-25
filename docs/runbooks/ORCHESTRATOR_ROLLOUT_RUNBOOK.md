@@ -34,7 +34,7 @@ Use `/metrics` plus the admin API to decide whether to:
 ## 2. Reading the Admin Status Endpoint
 
 **Endpoint:** `GET /api/admin/orchestrator/status`  
-**Auth:** Bearer token, user with `role = "admin"`
+**Auth:** Bearer token, user with `role = "ADMIN"`
 
 Response shape (summary):
 

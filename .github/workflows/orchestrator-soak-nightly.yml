@@ -24,8 +24,6 @@ jobs:
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
-        with:
-          node-version: '20'
 
       - name: Run nightly orchestrator invariant soak
         run: npm run soak:orchestrator:nightly

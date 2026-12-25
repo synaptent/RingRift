@@ -13,7 +13,7 @@ requiring torch or pettingzoo for the core environment.
 
 ## Install
 
-From a RingRift repository checkout:
+Needs Python 3.11 or newer. From a RingRift repository checkout:
 
 ```bash
 pip install -e packages/ringrift-env

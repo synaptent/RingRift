@@ -3,12 +3,17 @@
  */
 
 import type { ReplayMoveRecord } from '../../types/replay';
-import type { MoveType } from '../../../shared/types/game';
+import {
+  formatPosition as formatBoardPosition,
+  type MoveNotationOptions,
+} from '../../../shared/engine/notation';
+import type { MoveType, Position } from '../../../shared/types/game';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../../utils/moveTypeLabels';
 
 export interface MoveInfoProps {
   move: ReplayMoveRecord | null;
   moveNumber: number;
+  notationOptions?: MoveNotationOptions | undefined;
   className?: string;
 }
 
@@ -16,8 +21,8 @@ function formatMoveType(moveType: string): string {
   return formatMoveTypeLabel(moveType as MoveType);
 }
 
-function formatPosition(pos: { x: number; y: number; z?: number } | null | undefined): string {
-  if (!pos) return '—';
+function formatPosition(pos: Position, options?: MoveNotationOptions): string {
+  if (options) return formatBoardPosition(pos, options);
   if (pos.z !== undefined && pos.z !== null) {
     return `(${pos.x},${pos.y},${pos.z})`;
   }
@@ -30,7 +35,7 @@ function formatEval(value: number | undefined | null): string {
   return `${sign}${value.toFixed(2)}`;
 }
 
-export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
+export function MoveInfo({ move, moveNumber, notationOptions, className = '' }: MoveInfoProps) {
   if (moveNumber === 0) {
     return (
       <div className={`text-xs text-slate-400 ${className}`}>
@@ -44,8 +49,8 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
   }
 
   const action = positionlessMoveLabel(move.moveType as MoveType);
-  const fromPos = move.move?.from as { x: number; y: number; z?: number } | undefined;
-  const toPos = move.move?.to as { x: number; y: number; z?: number } | undefined;
+  const fromPos = move.move?.from as Position | undefined;
+  const toPos = move.move?.to as Position | undefined;
 
   return (
     <div className={`space-y-1 ${className}`}>
@@ -69,9 +74,9 @@ export function MoveInfo({ move, moveNumber, className = '' }: MoveInfoProps) {
       {/* Position info */}
       {!action && (fromPos || toPos) && (
         <div className="text-[10px] text-slate-400">
-          {fromPos && <span>{formatPosition(fromPos)}</span>}
+          {fromPos && <span>{formatPosition(fromPos, notationOptions)}</span>}
           {fromPos && toPos && <span className="mx-1">→</span>}
-          {toPos && <span>{formatPosition(toPos)}</span>}
+          {toPos && <span>{formatPosition(toPos, notationOptions)}</span>}
         </div>
       )}
 

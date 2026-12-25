@@ -1514,7 +1514,7 @@ def http_pull(
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Stream download
-        req = urllib.request.Request(url, headers=cluster_auth_headers())
+        req = urllib.request.Request(url, headers=cluster_auth_headers(url))
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             total_size = int(resp.headers.get("Content-Length", 0))
             downloaded = 0

@@ -13,6 +13,7 @@ import pytest
 
 from scripts import consolidate_selfplay
 from tests.fixtures.only_inside import only_inside
+from tests.fixtures.replay_check import every_game_passes
 from tests.unit.coordination.test_data_consolidation_keeps_games import _free_used_pages, _hide_last_moves
 from tests.unit.coordination.test_sync_pull_mixin_safety import _move_counts, make_db, played
 
@@ -20,6 +21,7 @@ from tests.unit.coordination.test_sync_pull_mixin_safety import _move_counts, ma
 @pytest.fixture(autouse=True)
 def _only_inside(tmp_path, monkeypatch):
     only_inside(tmp_path, monkeypatch)
+    every_game_passes(monkeypatch)
 
 
 @pytest.fixture

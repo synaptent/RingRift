@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Request } from 'express';
+import type { AITacticType } from '../types/game';
 
 // ====================================================================
 // CONSTANTS
@@ -287,6 +288,13 @@ export const MoveSchema = z.object({
 
 export type MoveInput = z.infer<typeof MoveSchema>;
 
+/**
+ * AI types that the AI service refuses to play. A new game cannot ask for them;
+ * games saved with one still open. A test compares this list with the service's
+ * own (_PLAYABLE_AI_TYPES in ai-service/app/main.py).
+ */
+export const UNAVAILABLE_AI_TYPES: ReadonlySet<AITacticType> = new Set(['policy_only', 'ig_gmo']);
+
 // Game creation validation
 // NOTE: The shape of this schema is intentionally kept in sync with
 // the shared CreateGameRequest/AiOpponentsConfig types in
@@ -369,14 +377,26 @@ const createGameFields = z.object({
 
 // An explicit engine takes precedence over the ladder in the AI service.
 // A custom opponent must never be measured as a standard difficulty tier.
-export const CreateGameSchema = createGameFields.refine(
-  ({ isCalibrationGame, aiOpponents }) =>
-    !isCalibrationGame || (!aiOpponents?.aiType && !aiOpponents?.aiTypes?.length),
-  {
-    path: ['aiOpponents'],
-    message: 'Calibration requires ladder opponents. Omit aiType and aiTypes.',
-  }
-);
+export const CreateGameSchema = createGameFields
+  .refine(
+    ({ isCalibrationGame, aiOpponents }) =>
+      !isCalibrationGame || (!aiOpponents?.aiType && !aiOpponents?.aiTypes?.length),
+    {
+      path: ['aiOpponents'],
+      message: 'Calibration requires ladder opponents. Omit aiType and aiTypes.',
+    }
+  )
+  .superRefine(({ aiOpponents }, context) => {
+    const requested = [aiOpponents?.aiType, ...(aiOpponents?.aiTypes ?? [])];
+    const refused = requested.find((type) => type && UNAVAILABLE_AI_TYPES.has(type));
+    if (refused) {
+      context.addIssue({
+        code: 'custom',
+        path: ['aiOpponents'],
+        message: `AI type ${refused} is not available. Choose another type, or none to play the level's own AI.`,
+      });
+    }
+  });
 
 // Convenience alias so server code can use a single source of truth
 // for the parsed payload type.
@@ -398,17 +418,43 @@ const normalizedEmailField = () =>
       z.string().email('Invalid email address').max(255, 'Email must be at most 255 characters')
     );
 
+/** Start of the usernames the server gives to deleted accounts. */
+export const DELETED_USER_PREFIX = 'DeletedPlayer_';
+
+/** Addresses the server gives to deleted accounts: `deleted+<id>@example.invalid`. */
+export const DELETED_EMAIL_PREFIX = 'deleted+';
+export const DELETED_EMAIL_DOMAIN = '@example.invalid';
+
+/** Domain of the server's own accounts, such as the AI player. */
+export const INTERNAL_EMAIL_DOMAIN = '@ringrift.internal';
+
+/** A username a person chooses: not one that the server gives out itself. */
+const newUsernameField = () =>
+  z
+    .string()
+    .min(MIN_USERNAME_LENGTH, `Username must be at least ${MIN_USERNAME_LENGTH} characters`)
+    .max(MAX_USERNAME_LENGTH, `Username must be at most ${MAX_USERNAME_LENGTH} characters`)
+    .regex(
+      /^[a-zA-Z0-9_-]+$/,
+      'Username can only contain letters, numbers, underscores, and hyphens'
+    )
+    .refine((name) => !name.toLowerCase().startsWith(DELETED_USER_PREFIX.toLowerCase()), {
+      message: 'This username is not available',
+    });
+
+/** An address a person chooses: not one that the server gives out itself. */
+const newEmailField = () =>
+  normalizedEmailField().refine(
+    (email) =>
+      !email.endsWith(INTERNAL_EMAIL_DOMAIN) &&
+      !(email.startsWith(DELETED_EMAIL_PREFIX) && email.endsWith(DELETED_EMAIL_DOMAIN)),
+    { message: 'This email address cannot be used' }
+  );
+
 export const RegisterSchema = z
   .object({
-    username: z
-      .string()
-      .min(MIN_USERNAME_LENGTH, `Username must be at least ${MIN_USERNAME_LENGTH} characters`)
-      .max(MAX_USERNAME_LENGTH, `Username must be at most ${MAX_USERNAME_LENGTH} characters`)
-      .regex(
-        /^[a-zA-Z0-9_-]+$/,
-        'Username can only contain letters, numbers, underscores, and hyphens'
-      ),
-    email: normalizedEmailField(),
+    username: newUsernameField(),
+    email: newEmailField(),
     password: z
       .string()
       .min(8, 'Password must be at least 8 characters')
@@ -454,16 +500,8 @@ export const ResetPasswordSchema = z.object({
 
 // Profile update validation
 export const UpdateProfileSchema = z.object({
-  username: z
-    .string()
-    .min(MIN_USERNAME_LENGTH, `Username must be at least ${MIN_USERNAME_LENGTH} characters`)
-    .max(MAX_USERNAME_LENGTH, `Username must be at most ${MAX_USERNAME_LENGTH} characters`)
-    .regex(
-      /^[a-zA-Z0-9_-]+$/,
-      'Username can only contain letters, numbers, underscores, and hyphens'
-    )
-    .optional(),
-  email: normalizedEmailField().optional(),
+  username: newUsernameField().optional(),
+  email: newEmailField().optional(),
 });
 
 // Password change validation

@@ -278,13 +278,13 @@ Location: `.github/workflows/ci.yml`
 
 ### Node.js Version
 
-Workflows use Node.js 20. The package engine requires Node.js 20.19+, 22.12+, or 24+:
+Workflows use the version in `.nvmrc`, through the shared setup action. To change it, update
+`.nvmrc` and both `FROM node:` lines in the `Dockerfile` together. The package engine requires
+Node.js 22.12+ or 24+:
 
 ```yaml
-- name: Setup Node.js
-  uses: actions/setup-node@v4
-  with:
-    node-version: '20'
+- name: Setup Node toolchain
+  uses: ./.github/actions/setup-node
 ```
 
 ### Caching
@@ -306,7 +306,8 @@ needs, so none waits for another.
   spec files are included automatically. The latency machine needs no AI service
   and no extra fonts, so it skips both installs. Its limits are in
   `tests/e2e/helpers/moveLatency.ts`: one slow move in 36 passes, a delay on
-  every move does not.
+  every move does not. If the first 36 moves break a limit, 36 more are measured
+  and decide; the first result then shows as a warning on the run.
 - `python-unit` runs the `ai-service` tests that no other job covers, split across
   five machines by `scripts/run-python-unit-tests.sh`. The script finds the files,
   so new ones are included automatically, and runs each in its own process with an

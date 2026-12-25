@@ -146,7 +146,7 @@ class GossipProtocolMixin(GossipPersistenceMixin, GossipPartitionMixin, _GossipM
     And methods:
     - _update_self_info() - Update self node info
     - _urls_for_peer(peer, path) - Get URLs to try for a peer
-    - _auth_headers() - Get auth headers for requests
+    - _auth_headers(url) - Get auth headers for requests
     - _has_voter_quorum() - Check voter quorum status
     - _save_cluster_epoch() - Persist cluster epoch
     - _send_heartbeat_to_peer(host, port) - Send heartbeat
@@ -1752,7 +1752,7 @@ class GossipProtocolMixin(GossipPersistenceMixin, GossipPartitionMixin, _GossipM
         Returns:
             True if gossip succeeded, False otherwise.
         """
-        headers = self._auth_headers()
+        headers = self._auth_headers(url)
         headers["Content-Encoding"] = "gzip"
         headers["Content-Type"] = "application/json"
 
@@ -3093,7 +3093,7 @@ class GossipProtocolMixin(GossipPersistenceMixin, GossipPartitionMixin, _GossipM
         """Try anti-entropy repair via multiple URLs."""
         for url in self._urls_for_peer(peer, "/gossip/anti-entropy"):
             try:
-                async with session.post(url, json=full_state, headers=self._auth_headers()) as resp:
+                async with session.post(url, json=full_state, headers=self._auth_headers(url)) as resp:
                     if resp.status == 200:
                         response_data = await resp.json()
                         latency = (time.time() - start_time) * 1000
@@ -3367,7 +3367,7 @@ class GossipProtocolMixin(GossipPersistenceMixin, GossipPartitionMixin, _GossipM
             url = f"http://{host}:{port}/status"
             timeout = ClientTimeout(total=5.0)
             async with get_client_session(timeout) as session:
-                auth_headers = getattr(self, "_auth_headers", lambda: {})()
+                auth_headers = getattr(self, "_auth_headers", lambda _url: {})(url)
                 async with session.get(url, headers=auth_headers) as resp:
                     if resp.status == 200:
                         self._log_debug(f"TCP probe success for {node_id} at {host}:{port}")

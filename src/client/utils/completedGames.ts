@@ -15,6 +15,7 @@ const profileGame = z
     playerCount: z.number().int().positive().nullish(),
     winnerId: z.string().regex(/^\S+$/).nullish(),
     winnerSeat: z.number().int().positive().nullish(),
+    outcomeAvailable: z.boolean().optional(),
     moveCount: z.number().int().nonnegative().safe().optional(),
     isRated: z.boolean().optional(),
     outcome: z.string().nullish(),
@@ -87,16 +88,25 @@ export function isReplayPage(data: UserGamesResponse, limit: number, offset: num
   );
 }
 
+type RecordedResult = Pick<
+  GameSummary,
+  'winnerId' | 'winnerSeat' | 'outcomeAvailable' | 'outcome' | 'resultReason'
+>;
+
 // Hosted games store game_completed in the draw category, even when a
 // tiebreak selected a winner. Keep the detailed reason for display.
-export function recordedReason(game: GameSummary) {
+export function recordedReason(game: RecordedResult) {
   if (game.outcome === 'draw' && game.resultReason === 'game_completed') return game.resultReason;
-  return game.outcome || game.resultReason || null;
+  const reason = game.outcome || game.resultReason || null;
+  // Older summaries can lack the tiebreak detail. The category alone
+  // cannot explain a win, and a winning account does not identify a seat.
+  return reason === 'draw' && (game.winnerId || game.winnerSeat != null) ? null : reason;
 }
 
-export function historyResult(game: GameSummary, userId: string) {
+export function historyResult(game: RecordedResult, userId: string) {
   if (game.winnerId === userId) return 'Win';
   if (game.winnerId || game.winnerSeat != null) return 'Loss';
+  if (game.outcomeAvailable === false) return 'Unavailable';
   return recordedReason(game) === 'abandonment' ? 'Abandoned' : 'Draw';
 }
 

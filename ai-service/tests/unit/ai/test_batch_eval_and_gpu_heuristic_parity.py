@@ -73,15 +73,15 @@ class TestBatchEvalParityFixes:
 
         # P1 capturing from edge into center (3,4 is center) vs from center to edge (7,7)
         p1_captures = [
-            ("0,0", "3,4", 1, 2),  # Edge -> center landing
-            ("3,3", "7,7", 1, 2),  # Center -> edge landing
+            ("0,0", "3,4", 1, 2, "0,7"),  # Edge -> center landing
+            ("3,3", "7,7", 1, 2, "0,7"),  # Center -> edge landing
         ]
         p1_scores = batch_evaluate_positions(arrays, p1_captures, player_number=1, weights={})
         assert p1_scores[0] > p1_scores[1]
 
         # Opponent capturing P1's center stack must score strictly worse for P1 than no-op
         opp_moves = [
-            ("0,7", "3,3", 2, 2),  # Opponent captures P1's center stack
+            ("0,7", "6,0", 2, 2, "3,3"),  # Opponent captures P1's center stack
             ("", "", 2, -1),       # No-op
         ]
         opp_scores = batch_evaluate_positions(arrays, opp_moves, player_number=1, weights={})

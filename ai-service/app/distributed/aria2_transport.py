@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
-import ipaddress
 import logging
 import math
 import shutil
@@ -37,7 +36,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from app.config.cluster_auth import cluster_auth_headers
+from app.config.cluster_auth import cluster_auth_headers, may_receive_cluster_token
 from app.utils.checksum_utils import (
     LARGE_CHUNK_SIZE,
     compute_file_checksum,
@@ -101,34 +100,12 @@ def _is_safe_url(url: str) -> bool:
     return parsed.scheme.lower() in ("http", "https", "ftp") and bool(parsed.netloc)
 
 
-def _may_receive_token(url: str) -> bool:
-    """Whether the cluster token can be sent to this URL without crossing the internet in the clear.
-
-    Data servers listen on loopback and Tailscale only, so over plain HTTP any
-    other address is either a mistake or not one of ours.
-    """
-    try:
-        parsed = urlsplit(url)
-        host = (parsed.hostname or "").rstrip(".")
-    except ValueError:
-        return False
-    if parsed.scheme == "https":
-        return True
-    try:
-        return not ipaddress.ip_address(host).is_global
-    except ValueError:
-        pass  # A host name
-    # Tailscale names, in full or just the machine. The first letter rules out
-    # other ways to write an IP address, such as a single number.
-    return host.endswith(".ts.net") or ("." not in host and host[:1].isalpha())
-
-
 def data_server_headers(*urls: str) -> dict[str, str]:
     """Return the cluster token header for requests to these data servers.
 
     Empty if one of them must not receive the token.
     """
-    return cluster_auth_headers() if all(map(_may_receive_token, urls)) else {}
+    return cluster_auth_headers(urls[0]) if urls and all(map(may_receive_cluster_token, urls)) else {}
 
 
 def aria2_input_entry(

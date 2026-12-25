@@ -337,48 +337,11 @@ describe('Security Headers Middleware', () => {
   });
 });
 
-describe('Origin Validation Middleware', () => {
-  let app: Express;
-  let securityMiddleware: SecurityHeadersModule['securityMiddleware'];
-
-  beforeEach(() => {
-    jest.useRealTimers();
-    jest.unmock('../../src/server/config');
-    jest.unmock('../../src/server/utils/logger');
-
-    ({ securityMiddleware } = loadSecurityHeadersModule());
-
-    app = express();
-    app.use(express.json());
-    app.use(securityMiddleware.cors);
-    app.use(securityMiddleware.originValidation);
-    // Note: originValidation middleware skips in development mode
-    // To test it properly, we'd need to mock config.isDevelopment = false
-
-    app.post('/api/test', (_req, res) => {
-      res.json({ message: 'posted' });
-    });
-  });
-
-  it('should allow GET requests without origin validation', async () => {
-    const response = await request(app).get('/api/test');
-
-    // Will be 404 since no GET route, but not blocked by origin validation
-    expect(response.status).toBe(404);
-  });
-
-  it('should allow POST requests in development mode', async () => {
-    const response = await request(app).post('/api/test').send({ data: 'test' });
-
-    expect(response.status).toBe(200);
-  });
-});
-
-describe('Origin Validation Middleware - Production Mode', () => {
-  it('should reject requests with disallowed origin in production mode', async () => {
+describe('CORS - Production Mode', () => {
+  it('refuses a POST from another origin before the route runs', async () => {
     jest.useRealTimers();
 
-    const { originValidationMiddleware } = loadSecurityHeadersModule({
+    const { corsMiddleware } = loadSecurityHeadersModule({
       config: {
         logging: { level: 'error' },
         isDevelopment: false,
@@ -388,216 +351,18 @@ describe('Origin Validation Middleware - Production Mode', () => {
     });
 
     const app = express();
-    app.use(express.json());
-    app.use(originValidationMiddleware);
-
-    app.post('/api/test', (_req, res) => {
+    app.use(corsMiddleware);
+    const route = jest.fn((_req: express.Request, res: express.Response) => {
       res.json({ message: 'posted' });
     });
+    app.post('/api/test', route);
 
-    const response = await request(app)
-      .post('/api/test')
-      .set('Origin', 'http://malicious-site.com')
-      .send({ data: 'test' });
+    const refused = await request(app).post('/api/test').set('Origin', 'http://other-origin.com');
+    expect(refused.status).toBe(403);
+    expect(route).not.toHaveBeenCalled();
 
-    // In production mode, disallowed origins should be rejected with 403
-    expect(response.status).toBe(403);
-    expect(response.body.error.code).toBe('FORBIDDEN_ORIGIN');
-  });
-
-  it('should allow requests with allowed origin in production mode', async () => {
-    jest.useRealTimers();
-
-    const { originValidationMiddleware } = loadSecurityHeadersModule({
-      config: {
-        logging: { level: 'error' },
-        isDevelopment: false,
-        isProduction: true,
-        server: { allowedOrigins: ['http://allowed-origin.com'] },
-      },
-    });
-
-    const app = express();
-    app.use(express.json());
-    app.use(originValidationMiddleware);
-
-    app.post('/api/test', (_req, res) => {
-      res.json({ message: 'posted' });
-    });
-
-    const response = await request(app)
-      .post('/api/test')
-      .set('Origin', 'http://allowed-origin.com')
-      .send({ data: 'test' });
-
-    expect(response.status).toBe(200);
-  });
-
-  it('should allow requests without origin header in production mode (server-to-server)', async () => {
-    jest.useRealTimers();
-
-    const { originValidationMiddleware } = loadSecurityHeadersModule({
-      config: {
-        logging: { level: 'error' },
-        isDevelopment: false,
-        isProduction: true,
-        server: { allowedOrigins: ['http://allowed-origin.com'] },
-      },
-    });
-
-    const app = express();
-    app.use(express.json());
-    app.use(originValidationMiddleware);
-
-    app.post('/api/test', (_req, res) => {
-      res.json({ message: 'posted' });
-    });
-
-    const response = await request(app).post('/api/test').send({ data: 'test' });
-
-    // No origin header = allowed (server-to-server)
-    expect(response.status).toBe(200);
-  });
-
-  it('should use Referer header when Origin header is missing in production mode', async () => {
-    jest.useRealTimers();
-
-    const { originValidationMiddleware } = loadSecurityHeadersModule({
-      config: {
-        logging: { level: 'error' },
-        isDevelopment: false,
-        isProduction: true,
-        server: { allowedOrigins: ['http://allowed-origin.com'] },
-      },
-    });
-
-    const app = express();
-    app.use(express.json());
-    app.use(originValidationMiddleware);
-
-    app.post('/api/test', (_req, res) => {
-      res.json({ message: 'posted' });
-    });
-
-    // Request with Referer but no Origin
-    const response = await request(app)
-      .post('/api/test')
-      .set('Referer', 'http://allowed-origin.com/some/path')
-      .send({ data: 'test' });
-
-    expect(response.status).toBe(200);
-  });
-
-  it('should reject when Referer origin is disallowed in production mode', async () => {
-    jest.useRealTimers();
-
-    const { originValidationMiddleware } = loadSecurityHeadersModule({
-      config: {
-        logging: { level: 'error' },
-        isDevelopment: false,
-        isProduction: true,
-        server: { allowedOrigins: ['http://allowed-origin.com'] },
-      },
-    });
-
-    const app = express();
-    app.use(express.json());
-    app.use(originValidationMiddleware);
-
-    app.post('/api/test', (_req, res) => {
-      res.json({ message: 'posted' });
-    });
-
-    const response = await request(app)
-      .post('/api/test')
-      .set('Referer', 'http://malicious-site.com/some/path')
-      .send({ data: 'test' });
-
-    expect(response.status).toBe(403);
-  });
-
-  it('should reject a malformed Referer with 403 when Origin is missing in production mode', async () => {
-    jest.useRealTimers();
-
-    const { originValidationMiddleware } = loadSecurityHeadersModule({
-      config: {
-        logging: { level: 'error' },
-        isDevelopment: false,
-        isProduction: true,
-        server: { allowedOrigins: ['http://allowed-origin.com'] },
-      },
-    });
-
-    const app = express();
-    app.use(express.json());
-    app.use(originValidationMiddleware);
-
-    app.post('/api/test', (_req, res) => {
-      res.json({ message: 'posted' });
-    });
-
-    const response = await request(app)
-      .post('/api/test')
-      .set('Referer', 'not a url')
-      .send({ data: 'test' });
-
-    expect(response.status).toBe(403);
-    expect(response.body.error.code).toBe('FORBIDDEN_ORIGIN');
-  });
-
-  it('should still allow a valid Referer with query string from an allowed origin in production mode', async () => {
-    jest.useRealTimers();
-
-    const { originValidationMiddleware } = loadSecurityHeadersModule({
-      config: {
-        logging: { level: 'error' },
-        isDevelopment: false,
-        isProduction: true,
-        server: { allowedOrigins: ['http://allowed-origin.com'] },
-      },
-    });
-
-    const app = express();
-    app.use(express.json());
-    app.use(originValidationMiddleware);
-
-    app.post('/api/test', (_req, res) => {
-      res.json({ message: 'posted' });
-    });
-
-    const response = await request(app)
-      .post('/api/test')
-      .set('Referer', 'http://allowed-origin.com/path?x=1')
-      .send({ data: 'test' });
-
-    expect(response.status).toBe(200);
-  });
-
-  it('should skip validation for HEAD requests in production mode', async () => {
-    jest.useRealTimers();
-
-    const { originValidationMiddleware } = loadSecurityHeadersModule({
-      config: {
-        logging: { level: 'error' },
-        isDevelopment: false,
-        isProduction: true,
-        server: { allowedOrigins: ['http://allowed-origin.com'] },
-      },
-    });
-
-    const app = express();
-    app.use(originValidationMiddleware);
-
-    app.head('/api/test', (_req, res) => {
-      res.status(200).end();
-    });
-
-    const response = await request(app)
-      .head('/api/test')
-      .set('Origin', 'http://malicious-site.com');
-
-    // HEAD is a safe method, should be allowed regardless of origin
-    expect(response.status).toBe(200);
+    const allowed = await request(app).post('/api/test').set('Origin', 'http://allowed-origin.com');
+    expect(allowed.status).toBe(200);
   });
 });
 

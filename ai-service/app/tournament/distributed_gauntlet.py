@@ -1346,7 +1346,7 @@ class DistributedNNGauntlet:
             timeout = ClientTimeout(total=self.config.timeout_seconds * len(tasks))
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 url = f"http://{host}:{port}/gauntlet/execute"
-                async with session.post(url, headers=cluster_auth_headers(), json=payload) as resp:
+                async with session.post(url, headers=cluster_auth_headers(url), json=payload) as resp:
                     if resp.status == 200:
                         data = await resp.json()
                         return self._parse_batch_response(data)

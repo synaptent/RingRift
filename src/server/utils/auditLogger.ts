@@ -166,7 +166,8 @@ function extractClientInfo(
   }
   const pathValue = req.originalUrl || req.path;
   if (pathValue) {
-    result.path = redactInvitePath(pathValue);
+    const pathWithoutQuery = pathValue.split(/[?#]/, 1)[0] ?? '';
+    result.path = redactInvitePath(pathWithoutQuery);
   }
 
   return result;

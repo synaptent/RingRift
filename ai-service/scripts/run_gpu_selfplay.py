@@ -29,8 +29,8 @@ Usage:
     python scripts/run_gpu_selfplay.py --benchmark-only
 
 Output:
-    - games.jsonl: Game records in JSONL format
-    - stats.json: Aggregated statistics
+    - games_*.jsonl: Game records in JSONL format, one file for each run or --continuous round
+    - stats.json: Aggregated statistics of the latest run or round
     - training_data.npz: NumPy arrays ready for NN training (optional)
 """
 
@@ -39,8 +39,11 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import random
+import secrets
 import sys
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -90,10 +93,11 @@ from app.models.core import BoardType
 from app.training.initial_state import create_initial_state
 from app.training.selfplay_config import SelfplayConfig, create_argument_parser, _get_batch_size
 from app.training.temperature_scheduling import (
-    TemperatureSchedule,
+    CosineAnnealingSchedule,
     LinearDecaySchedule,
-    create_scheduler,
+    TemperatureSchedule,
 )
+from app.utils.program_version import program_version
 from app.utils.ramdrive import RamdriveSyncer, get_config_from_args, get_games_directory
 
 # Curriculum feedback for adaptive training weights
@@ -116,6 +120,60 @@ TaskType = get_task_types()
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("run_gpu_selfplay")
+
+# What --temperature-schedule offers. The other schedules need numbers that the simulator doesn't
+# have: how hard a position is, the rating of a network, or how far its training has come.
+TEMPERATURE_SCHEDULES: dict[str, TemperatureSchedule] = {
+    "linear": LinearDecaySchedule(initial_temp=1.0, final_temp=0.3, decay_start=15, decay_end=60),
+    "cosine": CosineAnnealingSchedule(initial_temp=1.2, final_temp=0.1, period_moves=60),
+}
+
+
+# =============================================================================
+# Random seeds
+# =============================================================================
+# The seed of a run decides all its games. The same command with the same seed repeats
+# them on the CPU. On a graphics card that isn't certain: PyTorch may add decimal numbers
+# there in another order each time, and in heuristic mode that changes some games.
+
+SEED_BITS = 53  # So that every JSON reader keeps the number exactly
+
+
+def fresh_seed() -> int:
+    """Draw a seed for a run that was given none."""
+    return secrets.randbits(SEED_BITS)
+
+
+def derive_seed(seed: int, index: int) -> int:
+    """Return the seed of one part of a run, such as a batch.
+
+    Not seed + index: then a run with a nearby seed would contain some of the same games.
+    """
+    sequence = np.random.SeedSequence(seed, spawn_key=(index,))
+    return int(sequence.generate_state(1, np.uint64)[0]) >> (64 - SEED_BITS)
+
+
+def seed_for_iteration(seed: int | None, iteration: int) -> int | None:
+    """Return the seed for one round of --continuous, counted from 1. None stays None."""
+    if seed is None or iteration == 1:
+        return seed
+    return derive_seed(seed, iteration)
+
+
+def new_run_id() -> str:
+    """Return a name part that no other run has, whatever its seed, start time or process number.
+
+    Not the seed: two runs with the same seed and other settings play other games. The importer
+    and the training export keep only one of two games with the same id.
+    """
+    return secrets.token_hex(8)
+
+
+def _set_seed(seed: int) -> None:
+    """Seed every generator the simulator draws from: moves from torch, noise and mixing from random."""
+    random.seed(seed)
+    np.random.seed(seed % 2**32)
+    torch.manual_seed(seed)
 
 
 def _emit_gpu_selfplay_complete(
@@ -590,7 +648,16 @@ class GPUSelfPlayGenerator:
         persona_pool: list[str] | None = None,
         per_player_personas: list[str] | None = None,
         temperature_schedule: TemperatureSchedule | None = None,
+        seed: int | None = None,
     ):
+        if temperature_schedule is not None:
+            if temperature_mix:
+                raise ValueError("Give a temperature schedule or a temperature mix, not both")
+            # The runner asks for the next temperature after each step, so the first one is set here
+            temperature = temperature_schedule.get_temperature(0)
+        self.seed = fresh_seed() if seed is None else seed
+        self._program_version = program_version()  # When the run starts, not when a game ends
+        self._batches_seeded = 0  # Counts on if generate_games() is called again
         self.board_size = board_size
         self.num_players = num_players
         self.persona_pool = persona_pool
@@ -670,6 +737,20 @@ class GPUSelfPlayGenerator:
             per_player_personas=per_player_personas,
         )
 
+        # How random the choice of moves was, stored with every game. The temperature is the
+        # batch's own when they are mixed, and the first one under a schedule. A schedule counts
+        # recorded moves, on average over the games of the batch that are still running.
+        self._selection_settings: dict[str, Any] = {
+            "temperature": temperature,
+            "temperature_mix": temperature_mix,
+            "temperature_schedule": {
+                "name": type(temperature_schedule).__name__, **vars(temperature_schedule),
+            } if temperature_schedule else None,
+            "weight_noise": 0.0,  # What a batch really used. noise_scale isn't here: nothing reads it
+            "random_opening_moves": random_opening_moves,
+        }
+        self._games_by_move_selection: Counter[str] = Counter()
+
         # January 27, 2026 (Phase 2.2): Temperature scheduling integration
         # Store temperature schedule for per-move temperature updates during games
         self.temperature_schedule = temperature_schedule
@@ -744,8 +825,6 @@ class GPUSelfPlayGenerator:
             - 'weighted': biased toward optimal (lower) temps
             - 'random': random selection each batch
         """
-        import random as _random
-
         if self.temperature_mix == "uniform":
             # Cycle through temperatures
             temp = self.mix_temperatures[self._temp_cycle_idx]
@@ -756,11 +835,11 @@ class GPUSelfPlayGenerator:
             # Weighted toward lower (more optimal) temperatures
             # Weights: [0.4, 0.3, 0.2, 0.1] for [0.5, 1.0, 2.0, 4.0]
             weights = [0.4, 0.3, 0.2, 0.1]
-            return _random.choices(self.mix_temperatures, weights=weights)[0]
+            return random.choices(self.mix_temperatures, weights=weights)[0]
 
         elif self.temperature_mix == "random":
             # Uniform random selection
-            return _random.choice(self.mix_temperatures)
+            return random.choice(self.mix_temperatures)
 
         else:
             return self.base_temperature
@@ -778,7 +857,7 @@ class GPUSelfPlayGenerator:
             - elapsed_seconds: Wall time
         """
         if seed is not None:
-            torch.manual_seed(seed)
+            _set_seed(seed)
 
         # Apply temperature mixing if enabled
         if self.temperature_mix:
@@ -787,6 +866,7 @@ class GPUSelfPlayGenerator:
         else:
             # Restore base temperature if not mixing
             self.runner.set_temperature(self.base_temperature)
+        self._selection_settings["temperature"] = self.runner.temperature
 
         start = time.time()
         # Pass None for random mode (uniform random), weights for heuristic mode
@@ -805,6 +885,9 @@ class GPUSelfPlayGenerator:
         else:
             self._current_batch_persona = None
             weights_list = [self.weights] * self.batch_size
+        # The simulator adds this noise only to weights it makes itself
+        makes_weights = weights_list is None and self.runner.move_selection == "heuristic-weights"
+        self._selection_settings["weight_noise"] = self.runner.weight_noise if makes_weights else 0.0
 
         # Clear pending snapshots and create callback if snapshot_interval enabled
         self._pending_snapshots.clear()
@@ -836,6 +919,7 @@ class GPUSelfPlayGenerator:
 
         # Update statistics
         self.total_games += self.batch_size
+        self._games_by_move_selection[self.runner.move_selection] += self.batch_size
         self.total_moves += sum(results["move_counts"])
         self.total_time += elapsed
 
@@ -867,13 +951,14 @@ class GPUSelfPlayGenerator:
 
         Args:
             num_games: Total number of games to generate
-            output_file: Optional JSONL file to stream results to
+            output_file: Optional JSONL file to stream results to. It must not exist yet
             output_db: Optional SQLite DB file to write games to (canonical format)
             progress_interval: Log progress every N batches
 
         Returns:
             List of game records
         """
+        run_id = new_run_id()
         all_records = []
         num_batches = (num_games + self.batch_size - 1) // self.batch_size
 
@@ -887,7 +972,7 @@ class GPUSelfPlayGenerator:
 
         if output_file:
             os.makedirs(os.path.dirname(output_file) or ".", exist_ok=True)
-            file_handle = open(output_file, "w")
+            file_handle = open(output_file, "x")  # Never overwrite finished games
             # Acquire exclusive lock to prevent JSONL corruption from concurrent writes
             try:
                 fcntl.flock(file_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -923,8 +1008,10 @@ class GPUSelfPlayGenerator:
                 batch_filtered_start = self.filtered_short_games
 
                 # Generate batch
+                batch_seed = derive_seed(self.seed, self._batches_seeded)
+                self._batches_seeded += 1
                 try:
-                    results = self.generate_batch(seed=batch_idx * 1000)
+                    results = self.generate_batch(seed=batch_seed)
                 except Exception as exc:
                     logger.exception(
                         "GPU selfplay batch failed",
@@ -1076,7 +1163,7 @@ class GPUSelfPlayGenerator:
 
                     record = {
                         # === Core game identifiers ===
-                        "game_id": f"gpu_{board_type_str}_{self.num_players}p_{game_idx}_{int(datetime.now().timestamp())}",
+                        "game_id": f"gpu_{board_type_str}_{self.num_players}p_{game_idx}_{run_id}",
                         "board_type": board_type_str,  # Standardized: square8, square19, hexagonal
                         "board_size": self.board_size,  # Legacy field for compatibility
                         "num_players": self.num_players,
@@ -1094,6 +1181,8 @@ class GPUSelfPlayGenerator:
                         "opponent_type": "selfplay",
                         "player_types": ["gpu_batch"] * self.num_players,
                         "batch_id": batch_idx,
+                        "seed": self.seed,  # Of the run
+                        "batch_seed": batch_seed,
                         # === Training data (required for NPZ export) ===
                         "moves": moves_for_record,
                         "initial_state": self._initial_state_json,
@@ -1107,6 +1196,10 @@ class GPUSelfPlayGenerator:
                         "canonical_format": self.canonical_export,
                         # === Training metadata ===
                         "metadata": {
+                            **self._program_version,
+                            # How the moves were really chosen; engine_mode is only what was asked for
+                            "move_selection": self.runner.move_selection,
+                            "selection_settings": dict(self._selection_settings),
                             "persona": self._current_batch_persona,
                             "persona_pool": list(self.persona_pool) if self.persona_pool else None,
                         },
@@ -1186,13 +1279,9 @@ class GPUSelfPlayGenerator:
             flush_write_buffer()
             if file_handle:
                 file_handle.close()
-
-        if output_file and os.path.exists(output_file):
-            if os.path.getsize(output_file) == 0:
-                raise RuntimeError(
-                    f"GPU selfplay output is empty: {output_file}. "
-                    "Check for batch failures or min_game_length filtering."
-                )
+                # Every run has a new file name, so runs that fail again and again would leave many
+                if os.path.exists(output_file) and os.path.getsize(output_file) == 0:
+                    os.remove(output_file)
 
         if len(all_records) == 0:
             raise RuntimeError(
@@ -1224,6 +1313,9 @@ class GPUSelfPlayGenerator:
             "min_game_length": self.min_game_length,
             "filtered_short_games": self.filtered_short_games,
             "canonical_export": self.canonical_export,
+            "games_by_move_selection": dict(self._games_by_move_selection),
+            # Mixed temperatures differ from batch to batch, so each game stores its own
+            "selection_settings": {**self._selection_settings, "temperature": self.base_temperature},
         }
 
         # Add canonical validation stats if enabled
@@ -1273,7 +1365,7 @@ def run_quality_tier_selfplay(
     hybrid_depth: int = 2,
     hybrid_top_k: int = 8,
     max_moves: int = 500,
-    seed: int = 42,
+    seed: int | None = None,
     output_db: str | None = None,
     canonical_export: bool = False,
 ) -> dict[str, Any]:
@@ -1292,14 +1384,14 @@ def run_quality_tier_selfplay(
         hybrid_depth: Search depth for hybrid tier
         hybrid_top_k: Number of top moves to search in hybrid tier
         max_moves: Maximum moves per game
-        seed: Random seed
+        seed: Random seed (None = a fresh one). It is stored, but both searches choose
+            their moves without chance, so another seed doesn't give other games.
         output_db: Optional SQLite database for game storage
         canonical_export: Export in canonical format
 
     Returns:
         Statistics dict
     """
-    import random
     from datetime import datetime
 
     from app.models import AIConfig, BoardType, GameStatus, GamePhase
@@ -1358,8 +1450,10 @@ def run_quality_tier_selfplay(
             return sorted_players[0][0]
         return None
 
-    np.random.seed(seed)
-    random.seed(seed)
+    if seed is None:
+        seed = fresh_seed()
+    _set_seed(seed)
+    logger.info(f"Seed: {seed}")
 
     os.makedirs(output_dir, exist_ok=True)
 
@@ -1405,7 +1499,9 @@ def run_quality_tier_selfplay(
     engine = GameEngine()
 
     # Output files
-    games_file = os.path.join(output_dir, "games.jsonl")
+    version = program_version()
+    run_id = new_run_id()
+    games_file = os.path.join(output_dir, f"games_{quality_tier}_{board_type}_{num_players}p_{run_id}.jsonl")
     stats = {
         "total_games": 0,
         "completed_games": 0,
@@ -1414,6 +1510,8 @@ def run_quality_tier_selfplay(
         "total_moves": 0,
         "avg_game_length": 0,
         "quality_tier": quality_tier,
+        "seed": seed,
+        "games_by_move_selection": {f"{quality_tier}-search": num_games},
     }
 
     start_time = time.time()
@@ -1498,10 +1596,11 @@ def run_quality_tier_selfplay(
 
         # Create game record
         record = {
-            "game_id": f"quality_{quality_tier}_{game_idx}",
+            "game_id": f"quality_{quality_tier}_{game_idx}_{run_id}",
             "board_type": board_type,
             "num_players": num_players,
             "quality_tier": quality_tier,
+            "seed": seed,
             "winner": winner,
             "move_count": move_count,
             "game_over": game_over,
@@ -1516,6 +1615,7 @@ def run_quality_tier_selfplay(
                 }
                 for m in moves_made
             ],
+            "metadata": {**version, "move_selection": f"{quality_tier}-search"},
         }
         game_records.append(record)
 
@@ -1529,7 +1629,7 @@ def run_quality_tier_selfplay(
             )
 
     # Write games to JSONL
-    with open(games_file, "w") as f:
+    with open(games_file, "x") as f:
         for record in game_records:
             f.write(json.dumps(record) + "\n")
 
@@ -1578,7 +1678,7 @@ def run_gpu_selfplay(
     max_moves: int = 10000,
     weights: dict[str, float] | None = None,
     engine_mode: str = "heuristic-only",
-    seed: int = 42,
+    seed: int | None = None,
     shadow_validation: bool = False,
     shadow_sample_rate: float = 0.05,
     shadow_threshold: float = 0.001,
@@ -1612,7 +1712,7 @@ def run_gpu_selfplay(
         max_moves: Max moves per game
         weights: Heuristic weights (ignored in random-only mode)
         engine_mode: Engine mode (random-only or heuristic-only)
-        seed: Random seed
+        seed: Random seed (None = a fresh one). It is stored in stats.json and in every game
         shadow_validation: Enable shadow validation (GPU/CPU parity checking)
         shadow_sample_rate: Fraction of moves to validate (default 5%)
         shadow_threshold: Max divergence rate before error (default 0.1%)
@@ -1638,8 +1738,8 @@ def run_gpu_selfplay(
         logger.error(f"Failed to create output directory {output_dir}: {e}")
         raise
 
-    np.random.seed(seed)
-    torch.manual_seed(seed)
+    if seed is None:
+        seed = fresh_seed()
 
     board_size = {"square8": 8, "square19": 19, "hex": 25, "hexagonal": 25, "hex8": 9}.get(board_type.lower(), 8)
 
@@ -1675,6 +1775,7 @@ def run_gpu_selfplay(
     logger.info(f"Players: {num_players}")
     logger.info(f"Games: {num_games}")
     logger.info(f"Engine mode: {engine_mode}")
+    logger.info(f"Seed: {seed}")
     logger.info(f"Batch size: {batch_size}")
     logger.info(f"Max moves: {max_moves}")
     logger.info(f"LPS victory rounds: {lps_victory_rounds}")
@@ -1728,6 +1829,7 @@ def run_gpu_selfplay(
         persona_pool=persona_pool,
         per_player_personas=per_player_personas,
         temperature_schedule=temperature_schedule,
+        seed=seed,
     )
 
     if temperature_schedule is not None:
@@ -1747,8 +1849,8 @@ def run_gpu_selfplay(
     if snapshot_interval > 0:
         logger.info(f"Snapshot interval: {snapshot_interval} moves (trajectory capture enabled)")
 
-    # Generate games - use unique filename per config to avoid lock contention
-    games_file = os.path.join(output_dir, f"games_{board_type}_{num_players}p_{os.getpid()}.jsonl")
+    # Each run and each round of --continuous writes its own file
+    games_file = os.path.join(output_dir, f"games_{board_type}_{num_players}p_{new_run_id()}.jsonl")
     records = generator.generate_games(
         num_games=num_games,
         output_file=games_file,
@@ -1938,13 +2040,11 @@ def main():
         "--temperature-schedule",
         type=str,
         default=None,
-        choices=["linear", "adaptive", "elo_adaptive", "cosine", "curriculum"],
-        help="Per-move temperature schedule (decays temperature during game). "
-             "linear: 1.0->0.3 over moves 15-60. "
-             "adaptive: Based on position complexity. "
-             "elo_adaptive: Based on model Elo rating. "
-             "cosine: Cosine annealing. "
-             "curriculum: Based on training progress.",
+        choices=list(TEMPERATURE_SCHEDULES),
+        help="Lower the temperature during the game, in place of --temperature. "
+             "linear: 1.0 up to move 15, then down to 0.3 at move 60. "
+             "cosine: from 1.2 down to 0.1 in 60 moves, then again from 1.2. "
+             "Counts recorded moves, on average over the running games of a batch.",
     )
     # Additional ramdrive args beyond base parser
     parser.add_argument("--ram-storage", action="store_true", help="Use ramdrive storage")
@@ -1988,6 +2088,12 @@ def main():
     )
 
     parsed = parser.parse_args()
+    if parsed.seed is not None and not 0 <= parsed.seed < 2**63:
+        parser.error("--seed must be from 0 to 2**63 - 1")
+    if parsed.temperature_schedule and parsed.temperature_mix:
+        parser.error("give --temperature-schedule or --temperature-mix, not both")
+    if parsed.temperature_schedule and parsed.quality_tier in ("hybrid", "maxn"):
+        parser.error(f"--quality-tier {parsed.quality_tier} doesn't use --temperature-schedule")
     engine_mode = parsed.engine_mode
 
     # Jan 2026: GPU-accelerated modes that use neural network policy guidance
@@ -2023,7 +2129,7 @@ def main():
         num_games=parsed.num_games,
         batch_size=_get_batch_size(parsed, parsed.board),
         output_dir=parsed.output_dir or "data/selfplay/gpu",
-        seed=parsed.seed or 42,
+        seed=parsed.seed,
         temperature=parsed.temperature,
         weights_file=parsed.weights_file,
         weights_profile=parsed.weights_profile,
@@ -2048,6 +2154,7 @@ def main():
             "policy_model": parsed.policy_model,
             "noise_scale": parsed.noise_scale,
             "temperature_mix": parsed.temperature_mix,
+            "temperature_schedule": parsed.temperature_schedule,
             "engine_mode": engine_mode,
             "ram_storage": getattr(parsed, "ram_storage", False),
             "sync_target": getattr(parsed, "sync_target", None),
@@ -2094,6 +2201,7 @@ def main():
         "policy_model": selfplay_config.extra_options["policy_model"],
         "noise_scale": selfplay_config.extra_options["noise_scale"],
         "temperature_mix": selfplay_config.extra_options["temperature_mix"],
+        "temperature_schedule": selfplay_config.extra_options["temperature_schedule"],
         "engine_mode": selfplay_config.extra_options["engine_mode"],
         "ram_storage": selfplay_config.extra_options["ram_storage"],
         "sync_target": selfplay_config.extra_options["sync_target"],
@@ -2287,26 +2395,9 @@ def main():
         # Check for quality tier mode
         quality_tier = args.quality_tier
 
-        # January 27, 2026 (Phase 2.2): Create temperature scheduler from CLI arg
-        temperature_schedule = None
-        if hasattr(args, 'temperature_schedule') and args.temperature_schedule:
-            schedule_type = args.temperature_schedule
-            if schedule_type == "linear":
-                # Default linear decay: 1.0 -> 0.3 over moves 15-60
-                temperature_schedule = LinearDecaySchedule(
-                    initial_temp=1.0,
-                    final_temp=0.3,
-                    decay_start=15,
-                    decay_end=60,
-                )
-            else:
-                # Use create_scheduler for other schedule types
-                temperature_schedule = create_scheduler(schedule_type)
-            logger.info(f"Using temperature schedule: {schedule_type}")
-
         while True:
             iteration += 1
-            current_seed = args.seed + (iteration - 1) * 10000 if args.seed else None
+            current_seed = seed_for_iteration(args.seed, iteration)
 
             if continuous and iteration > 1:
                 logger.info("")
@@ -2325,7 +2416,7 @@ def main():
                     hybrid_depth=args.hybrid_depth,
                     hybrid_top_k=args.hybrid_top_k,
                     max_moves=args.max_moves,
-                    seed=current_seed or 42,
+                    seed=current_seed,
                     output_db=args.output_db,
                     canonical_export=args.canonical_export,
                 )
@@ -2361,7 +2452,7 @@ def main():
                     record_policy=args.record_policy,
                     persona_pool=persona_pool,
                     per_player_personas=per_player_personas_list,
-                    temperature_schedule=temperature_schedule,
+                    temperature_schedule=TEMPERATURE_SCHEDULES.get(args.temperature_schedule),
                 )
 
             if not continuous:

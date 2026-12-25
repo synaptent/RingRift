@@ -212,6 +212,32 @@ describe('User HTTP routes', () => {
       expect(res.text).not.toMatch(/gameState|private-snapshot|Invalid saved/);
     });
 
+    it('reads results stored outside the saved game and reveals nothing else', async () => {
+      const abandoned = { result: { reason: 'abandonment' } };
+      const saved = { finalState: { secret: 'private-board' }, gameState: { secret: 'private' } };
+      mockFindUnique.mockResolvedValueOnce({ ...mockUser, id });
+      mockFindMany.mockResolvedValueOnce([
+        { ...row, ...saved, id: 'left', gameState: abandoned },
+        { ...row, ...saved, id: 'old-left', outcome: 'abandonment' },
+        { ...row, ...saved, id: 'old-draw', outcome: 'draw' },
+        { ...row, id: 'old-bot', outcome: 'timeout', finalState: { winner: 2 } },
+        { ...row, ...saved, id: 'awarded', winnerId: id, outcome: 'abandonment' },
+        { ...row, ...saved, id: 'lost', outcome: 'resignation' },
+      ]);
+      const res = await request(createTestApp()).get(url).expect(200);
+      expect(res.body.data.recentGames).toEqual([
+        { ...row, id: 'left', resultReason: 'abandonment' },
+        { ...row, id: 'old-left', resultReason: 'abandonment' },
+        { ...row, id: 'old-draw' },
+        { ...row, id: 'old-bot', winnerSeat: 2 },
+        { ...row, id: 'awarded', winnerId: id },
+        { ...row, id: 'lost', outcomeAvailable: false },
+      ]);
+      expect(res.text).not.toMatch(/private|gameState|finalState|resignation/);
+      const { select } = mockFindMany.mock.calls[0][0];
+      expect(select).toMatchObject({ gameState: true, finalState: true, outcome: true });
+    });
+
     it('distinguishes a successful lookup with no public results', async () => {
       mockFindUnique.mockResolvedValueOnce({ ...mockUser, id });
       mockFindMany.mockResolvedValueOnce([]);

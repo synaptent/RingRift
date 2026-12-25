@@ -32,6 +32,7 @@ import type { GameConnection, GameEventHandlers, ConnectionStatus } from '../dom
 function hasBoardSnapshot(state: GameStateUpdateMessage['data']['gameState']): boolean {
   const board = state?.board;
   if (!board || board.type !== state.boardType || !Array.isArray(state.players)) return false;
+  if (!hasBoardSeats(state)) return false;
   if (!Number.isInteger(board.size) || board.size !== BOARD_CONFIGS[board.type]?.size) return false;
   return [board.stacks, board.markers, board.collapsedSpaces].every(
     (map) => map !== null && typeof map === 'object' && !Array.isArray(map)
@@ -42,8 +43,13 @@ function isFinalBoard(state: GameStateUpdateMessage['data']['gameState']): boole
   return ['completed', 'finished', 'abandoned'].includes(state.gameStatus);
 }
 
-function hasFinalSeats({ players }: GameStateUpdateMessage['data']['gameState']): boolean {
-  if (players.length < 2 || players.length > 4) return false;
+function hasBoardSeats({
+  players,
+  gameStatus,
+}: GameStateUpdateMessage['data']['gameState']): boolean {
+  // GameEngine numbers the roster from one, including eliminated seats.
+  // Only a waiting room can still be short of players.
+  if ((gameStatus !== 'waiting' && players.length < 2) || players.length > 4) return false;
   const seats = new Set(players.map((player) => player?.playerNumber));
   for (let seat = 1; seat <= players.length; seat++) {
     if (!seats.has(seat)) return false;
@@ -69,7 +75,7 @@ function hasGameEnding(data: GameOverMessage['data'], knownSeats?: number): bool
   if (!endingReasons.has(gameResult?.reason)) return false;
   if (gameState !== undefined) {
     if (!hasBoardSnapshot(gameState)) return false;
-    if (!isFinalBoard(gameState) || !hasFinalSeats(gameState)) return false;
+    if (!isFinalBoard(gameState)) return false;
   }
   const { winner } = gameResult;
   const seatCount = gameState?.players.length ?? knownSeats ?? 4;
@@ -195,7 +201,7 @@ export class SocketGameConnection implements GameConnection {
       const { gameState } = payload.data;
       if (!hasBoardSnapshot(gameState)) return;
       const ended = isFinalBoard(gameState);
-      if (ended ? !hasFinalSeats(gameState) : this.boardRoom?.ended) return;
+      if (!ended && this.boardRoom?.ended) return;
       cancelWait();
       needsSnapshot = false;
       this.boardRoom = { id: targetGameId, seats: gameState.players.length, ended };

@@ -19,28 +19,38 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.coordination.canonical_replay_check import (
+    SECONDS_PER_ROUND,
+    ReplayRound,
+    accept_copy,
+    failing_files,
+    warn_about_failing_files,
+)
 from app.coordination.canonical_schema import (
     CREATE_MOVES_TRIGGER,
     DROP_MOVES_TRIGGER,
+    _columns,
+    _connect_read_only,
+    _open_read_only,
     copy_game_data,
     ensure_canonical_schema,
     find_game_not_in_canonical,
     import_version,
     read_moves,
-    refuse_damaged,
 )
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.event_utils import make_config_key, parse_config_key
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.coordination.health_check_helper import HealthCheckHelper
 from app.coordination.contracts import CoordinatorStatus
-from app.config.thresholds import SQLITE_TIMEOUT, SQLITE_CONNECT_TIMEOUT
+from app.config.thresholds import SQLITE_TIMEOUT
 from app.db.move_data_validator import MIN_MOVES_REQUIRED
 from app.utils.file_names import is_pulled_copy
 from app.utils.sqlite_utils import connect_safe
@@ -79,6 +89,9 @@ class ConsolidationConfig:
     # Note: min_moves_for_valid is now a property, default was 5
     batch_size: int = 100  # Games per batch during merge
 
+    # Time for the replay check in one round of one config. The games left over wait for the next round
+    replay_check_seconds: float = SECONDS_PER_ROUND
+
     # Safety
     deduplicate: bool = True  # Deduplicate by game_id
     validate_before_merge: bool = True  # Check game validity before merging
@@ -111,10 +124,18 @@ class ConsolidationStats:
     games_merged: int = 0
     games_duplicate: int = 0
     games_invalid: int = 0
+    games_left_out: dict[str, int] = field(default_factory=dict)  # Failed the replay check, by reason
+    games_waiting: int = 0  # Not checked yet. They have neither failed nor got in
+    files_with_errors: int = 0  # Couldn't be read or merged. Nobody knows what is in them
     start_time: float = 0.0
     end_time: float = 0.0
     success: bool = False
     error: str | None = None
+
+    @property
+    def complete(self) -> bool:
+        """Tell whether the round looked at every game."""
+        return self.success and not self.games_waiting and not self.files_with_errors
 
     @property
     def duration_seconds(self) -> float:
@@ -417,9 +438,13 @@ class DataConsolidationDaemon(HandlerBase):
                             self._stats_history = self._stats_history[-100:]
 
                         logger.info(
-                            f"[DataConsolidationDaemon] Consolidated {config_key}: "
+                            f"[DataConsolidationDaemon] "
+                            f"{'Consolidated' if stats.complete else 'Not finished with'} {config_key}: "
                             f"{stats.games_merged} games merged, "
                             f"{stats.games_duplicate} duplicates, "
+                            f"{sum(stats.games_left_out.values())} left out by the replay check, "
+                            f"{stats.games_waiting} waiting for it, "
+                            f"{stats.files_with_errors} files with errors, "
                             f"duration={stats.duration_seconds:.1f}s"
                         )
                     else:
@@ -487,6 +512,9 @@ class DataConsolidationDaemon(HandlerBase):
                 self._get_existing_game_ids, canonical_db
             )
 
+            replay = ReplayRound(canonical_db, self.config.replay_check_seconds)
+            not_merged: set[Path] = set()
+
             # Merge from each source database
             for source_db in source_dbs:
                 try:
@@ -496,7 +524,10 @@ class DataConsolidationDaemon(HandlerBase):
                         board_type=board_type,
                         num_players=num_players,
                         existing_ids=existing_ids,
+                        replay=replay,
                     )
+                    if merge_stats.get("left_out") or merge_stats.get("waiting"):
+                        not_merged.add(source_db)
 
                     stats.games_scanned += merge_stats.get("scanned", 0)
                     stats.games_valid += merge_stats.get("valid", 0)
@@ -509,6 +540,14 @@ class DataConsolidationDaemon(HandlerBase):
 
                 except Exception as e:
                     logger.warning(f"[DataConsolidationDaemon] Error merging {source_db}: {e}")
+                    replay.files_with_errors.add(source_db)
+
+            stats.files_with_errors = len(replay.files_with_errors)
+            stats.games_left_out = dict(replay.failed)
+            stats.games_waiting = replay.waiting
+            if replay.waiting:
+                self._pending_configs.add(config_key)  # The next cycle goes on with them
+            warn_about_failing_files()
 
             stats.success = True
             stats.end_time = time.time()
@@ -521,6 +560,12 @@ class DataConsolidationDaemon(HandlerBase):
                 try:
                     # Check if source is inside owc_imports directory (not owc_imports_backup)
                     if source_db.resolve().is_relative_to(owc_dir.resolve()):
+                        if source_db in not_merged:
+                            logger.info(
+                                f"[DataConsolidationDaemon] Keeping {source_db.name}: "
+                                f"the replay check hasn't passed all of its games"
+                            )
+                            continue
                         version = import_version(source_db)
                         missing = await asyncio.to_thread(
                             find_game_not_in_canonical, source_db, self._get_canonical_db_path
@@ -561,6 +606,9 @@ class DataConsolidationDaemon(HandlerBase):
                 canonical_db=str(canonical_db),
                 games_merged=stats.games_merged,
                 total_games=len(existing_ids),
+                games_left_out=stats.games_left_out,
+                games_waiting=stats.games_waiting,
+                files_with_errors=stats.files_with_errors,
             )
 
         except Exception as e:
@@ -612,13 +660,16 @@ class DataConsolidationDaemon(HandlerBase):
                 if resolved_path not in source_dbs and self._has_games_for_config(db_path, board_type, num_players):
                     source_dbs.add(resolved_path)
 
-        return list(source_dbs)
+        sources = list(source_dbs)
+        random.shuffle(sources)  # So that a file that takes up the time of a round isn't always first
+        return sources
 
     def _has_games_for_config(self, db_path: Path, board_type: str, num_players: int) -> bool:
-        """Check if a database has games for the specified config."""
-        # December 27, 2025: Use context manager to prevent connection leaks
+        """Check if a database has games for the specified config, or may have some but can't be read."""
         try:
-            with connect_safe(db_path, timeout=SQLITE_CONNECT_TIMEOUT, row_factory=None) as conn:
+            with _open_read_only(db_path) as conn:
+                if not {"board_type", "num_players"} <= _columns(conn, "games"):
+                    return False
                 cursor = conn.execute("""
                     SELECT COUNT(*) FROM games
                     WHERE board_type = ? AND num_players = ?
@@ -627,7 +678,7 @@ class DataConsolidationDaemon(HandlerBase):
                 count = cursor.fetchone()[0]
                 return count > 0
         except (sqlite3.Error, OSError):
-            return False
+            return db_path.exists()  # The merge then fails and reports it
 
     def _get_canonical_db_path(self, board_type: str, num_players: int) -> Path:
         """Get the path to the canonical database for a config."""
@@ -655,6 +706,7 @@ class DataConsolidationDaemon(HandlerBase):
         board_type: str,
         num_players: int,
         existing_ids: set[str],
+        replay: ReplayRound | None = None,
     ) -> dict[str, Any]:
         """Synchronous helper to merge games from source database into target.
 
@@ -667,16 +719,20 @@ class DataConsolidationDaemon(HandlerBase):
             board_type: Board type filter
             num_players: Player count filter
             existing_ids: Set of game IDs already in target
+            replay: Replay check of this round
 
         Returns:
             Dict with merge statistics
         """
+        replay = replay or ReplayRound(target_db, self.config.replay_check_seconds)
         stats = {
             "scanned": 0,
             "valid": 0,
             "merged": 0,
             "duplicate": 0,
             "invalid": 0,
+            "left_out": 0,
+            "waiting": 0,
             "new_ids": set(),
         }
 
@@ -684,21 +740,8 @@ class DataConsolidationDaemon(HandlerBase):
         source_conn = None
         target_conn = None
         try:
-            source_conn = connect_safe(source_db, timeout=SQLITE_TIMEOUT)
-            target_conn = connect_safe(target_db, timeout=SQLITE_TIMEOUT, row_factory=None)
-
-            # January 2026: Temporarily disable enforce_moves_on_insert trigger
-            # The trigger requires moves to exist before game insert, but we need
-            # to insert game first (FK constraint) then copy moves.
-            # All in one transaction, so that a failed merge puts the trigger back.
-            target_conn.execute("BEGIN")
-            target_conn.execute(DROP_MOVES_TRIGGER)
-
-            # December 29, 2025: Get target database columns to filter source columns
-            # This prevents INSERT errors when source has columns target doesn't have
-            target_cursor = target_conn.execute("PRAGMA table_info(games)")
-            target_columns = {row[1] for row in target_cursor.fetchall()}
-            logger.debug(f"[DataConsolidationDaemon] Target columns: {target_columns}")
+            source_conn = _connect_read_only(source_db)
+            source_conn.row_factory = sqlite3.Row
 
             # Query games for this config
             cursor = source_conn.execute("""
@@ -710,12 +753,6 @@ class DataConsolidationDaemon(HandlerBase):
             # December 29, 2025: Fetch all rows first for batch move counting
             all_rows = cursor.fetchall()
             source_columns = [desc[0] for desc in cursor.description]
-
-            # December 29, 2025: Filter to only columns that exist in target
-            # Build mapping from source column index to value
-            columns = [col for col in source_columns if col in target_columns]
-            column_indices = [source_columns.index(col) for col in columns]
-            logger.debug(f"[DataConsolidationDaemon] Using {len(columns)}/{len(source_columns)} columns")
 
             # December 29, 2025: Batch pre-fetch move counts to avoid N+1 queries
             # This reduces O(n) database round trips to O(1)
@@ -729,9 +766,7 @@ class DataConsolidationDaemon(HandlerBase):
                 ]
                 move_counts = self._batch_count_moves(source_conn, candidate_ids)
 
-            now = time.time()
-            checked = False
-
+            new_rows = []
             for row in all_rows:
                 stats["scanned"] += 1
                 game_id = row["game_id"]
@@ -758,10 +793,37 @@ class DataConsolidationDaemon(HandlerBase):
                         stats["invalid"] += 1
                         continue
 
-                if not checked:  # Only now, as it reads the whole file
-                    refuse_damaged(source_conn, source_db)
-                    checked = True
                 stats["valid"] += 1
+                new_rows.append(row)
+
+            # Before the canonical database is locked, as it takes long
+            checked = replay.check(source_db, [row["game_id"] for row in new_rows])
+            stats["left_out"] = len(checked.failed)
+            stats["waiting"] = checked.waiting
+            if not checked.passed:
+                return stats
+
+            target_conn = connect_safe(target_db, timeout=SQLITE_TIMEOUT, row_factory=None)
+
+            # January 2026: Temporarily disable enforce_moves_on_insert trigger
+            # The trigger requires moves to exist before game insert, but we need
+            # to insert game first (FK constraint) then copy moves.
+            # All in one transaction, so that a failed merge puts the trigger back.
+            target_conn.execute("BEGIN")
+            target_conn.execute(DROP_MOVES_TRIGGER)
+
+            # December 29, 2025: Filter to only columns that exist in target
+            # This prevents INSERT errors when source has columns target doesn't have
+            target_columns = {row[1] for row in target_conn.execute("PRAGMA table_info(games)")}
+            columns = [col for col in source_columns if col in target_columns]
+            column_indices = [source_columns.index(col) for col in columns]
+            logger.debug(f"[DataConsolidationDaemon] Using {len(columns)}/{len(source_columns)} columns")
+
+            now = time.time()
+            for row in new_rows:
+                game_id = row["game_id"]
+                if game_id not in checked.passed:
+                    continue
 
                 # Insert game into target
                 try:
@@ -798,6 +860,7 @@ class DataConsolidationDaemon(HandlerBase):
 
                     # Copy related tables (moves, initial_state, snapshots, players)
                     copy_game_data(source_conn, target_conn, game_id)
+                    accept_copy(target_conn, game_id, checked.passed[game_id])
 
                     # January 2026: Post-insert validation to prevent orphan games
                     # Verify that the game has at least MIN_MOVES_REQUIRED moves
@@ -843,7 +906,8 @@ class DataConsolidationDaemon(HandlerBase):
             target_conn.commit()
 
         except sqlite3.Error as e:
-            logger.warning(f"[DataConsolidationDaemon] Database error during merge: {e}")
+            logger.warning(f"[DataConsolidationDaemon] Database error during merge of {source_db}: {e}")
+            replay.files_with_errors.add(source_db)
             stats["merged"] = 0
             stats["new_ids"] = set()
         finally:
@@ -862,6 +926,7 @@ class DataConsolidationDaemon(HandlerBase):
         board_type: str,
         num_players: int,
         existing_ids: set[str],
+        replay: ReplayRound | None = None,
     ) -> dict[str, Any]:
         """Merge games from source database into target database.
 
@@ -885,6 +950,7 @@ class DataConsolidationDaemon(HandlerBase):
             board_type,
             num_players,
             existing_ids,
+            replay,
         )
 
     def _batch_count_moves(
@@ -950,8 +1016,14 @@ class DataConsolidationDaemon(HandlerBase):
         canonical_db: str,
         games_merged: int,
         total_games: int,
+        games_left_out: dict[str, int],
+        games_waiting: int,
+        files_with_errors: int,
     ) -> None:
-        """Emit CONSOLIDATION_COMPLETE event."""
+        """Emit CONSOLIDATION_COMPLETE event.
+
+        Its "complete" is False if games still wait for the replay check, or a file couldn't be read or merged.
+        """
         safe_emit_event(
             "consolidation_complete",
             {
@@ -961,6 +1033,10 @@ class DataConsolidationDaemon(HandlerBase):
                 "canonical_db": canonical_db,
                 "games_merged": games_merged,
                 "total_games": total_games,
+                "games_left_out": games_left_out,
+                "games_waiting": games_waiting,
+                "files_with_errors": files_with_errors,
+                "complete": not games_waiting and not files_with_errors,
                 "timestamp": time.time(),
                 "source": "data_consolidation_daemon",
             },
@@ -1008,11 +1084,16 @@ class DataConsolidationDaemon(HandlerBase):
             "subscribed": self._subscribed,
             "pending_configs": list(self._pending_configs),
             "last_consolidation": dict(self._last_consolidation),
+            "files_with_failing_games": failing_files(),
             "recent_stats": [
                 {
                     "config_key": s.config_key,
                     "games_merged": s.games_merged,
+                    "games_left_out": s.games_left_out,
+                    "games_waiting": s.games_waiting,
+                    "files_with_errors": s.files_with_errors,
                     "success": s.success,
+                    "complete": s.complete,
                     "duration": s.duration_seconds,
                 }
                 for s in self._stats_history[-10:]

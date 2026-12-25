@@ -761,7 +761,7 @@ class P2POrchestrator(
             timeout = ClientTimeout(total=300)
             async with get_client_session(timeout) as session:
                 url = self._url_for_peer(worker, endpoint)
-                await session.post(url, json=payload, headers=self._auth_headers())
+                await session.post(url, json=payload, headers=self._auth_headers(url))
             return True
         except Exception as e:  # noqa: BLE001
             logger.error(f"Failed to send CMA-ES request to {worker_id}: {e}")
@@ -778,7 +778,7 @@ class P2POrchestrator(
             timeout = ClientTimeout(total=30)
             async with get_client_session(timeout) as session:
                 url = self._url_for_peer(leader, endpoint)
-                await session.post(url, json=payload, headers=self._auth_headers())
+                await session.post(url, json=payload, headers=self._auth_headers(url))
             return True
         except Exception as e:  # noqa: BLE001
             logger.error(f"Failed to report CMA-ES result to leader: {e}")
@@ -1577,9 +1577,9 @@ class P2POrchestrator(
 
     # See scripts/p2p/handlers/pipeline.py for implementation.
 
-    def _get_auth_headers(self) -> dict[str, str]:
-        """Get authentication headers for peer requests."""
-        return {"Authorization": f"Bearer {self.auth_token}"} if self.auth_token else {}
+    def _get_auth_headers(self, url: str) -> dict[str, str]:
+        """Get authentication headers for a request to a peer."""
+        return self._auth_headers(url)
 
     # =========================================================================
     # Phase 4: REST API for External Job Submission and Dashboard

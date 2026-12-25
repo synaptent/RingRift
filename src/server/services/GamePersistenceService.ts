@@ -210,6 +210,7 @@ export class GamePersistenceService {
         select: {
           status: true,
           gameState: true,
+          updatedAt: true,
           player1Id: true,
           player2Id: true,
           player3Id: true,
@@ -241,7 +242,12 @@ export class GamePersistenceService {
           status: 'active',
           gameState: { equals: game.gameState ?? Prisma.JsonNull },
         },
-        data: { gameState: JSON.stringify({ ...saved, _restartClock: clock }) },
+        data: {
+          gameState: JSON.stringify({ ...saved, _restartClock: clock }),
+          // Not a change to the game: one that nobody has played for days
+          // must not look recent because someone had it open at the stop.
+          updatedAt: game.updatedAt,
+        },
       });
     });
   }
@@ -1048,7 +1054,7 @@ export class GamePersistenceService {
   /**
    * Get active games (for server restart recovery)
    */
-  static async getActiveGames(): Promise<string[]> {
+  static async getActiveGames(changedSince?: Date): Promise<string[]> {
     const prisma = getDatabaseClient();
     if (!prisma) {
       throw new Error('Database not available');
@@ -1058,6 +1064,7 @@ export class GamePersistenceService {
       const games = await prisma.game.findMany({
         where: {
           status: 'active' as PrismaGameStatus,
+          ...(changedSince && { updatedAt: { gte: changedSince } }),
         },
         select: { id: true },
       });

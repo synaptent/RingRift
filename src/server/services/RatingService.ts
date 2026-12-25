@@ -255,10 +255,17 @@ export class RatingService {
         });
       }
       // No-op if another host already committed this game.
-      await db.gameRatingJob.updateMany({
-        where: { gameId },
-        data: { availableAt: new Date(Date.now() + 60000) },
-      });
+      try {
+        await db.gameRatingJob.updateMany({
+          where: { gameId },
+          data: { availableAt: new Date(Date.now() + 60000) },
+        });
+      } catch (error) {
+        logger.error('Failed to postpone pending rating job', {
+          gameId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     return count;
   }
@@ -462,7 +469,7 @@ export class RatingService {
           gamesPlayed: true,
           gamesWon: true,
         },
-        orderBy: { rating: 'desc' },
+        orderBy: [{ rating: 'desc' }, { id: 'asc' }],
         take: limit,
         skip: offset,
       });
@@ -552,7 +559,7 @@ export class RatingService {
       const [history, total] = await Promise.all([
         prisma.ratingHistory.findMany({
           where: { userId },
-          orderBy: { timestamp: 'desc' },
+          orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
           take: limit,
           skip: offset,
           select: {

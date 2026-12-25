@@ -432,126 +432,12 @@ class TestGenerateDatasetIntegrity:
 
 
 # =============================================================================
-# 5. generate_dataset_gpu_parallel HEX8, 3D hex coords, stale move, validation
+# 5. generate_dataset_gpu_parallel validation
 # =============================================================================
 
 
 class TestGenerateDatasetGPUParallelFixes:
-    """Tests for HEX8 board mapping, 3D hex coord preservation, stale-move safety, and validation."""
-
-    def test_gpu_parallel_supports_hex8_and_preserves_z_coord(self, tmp_path: Path) -> None:
-        """BoardType.HEX8 must pass board_type='hex8', board_size=9 and keep z coordinate."""
-        out_path = tmp_path / "gpu_hex8.npz"
-        captured_runner_kwargs: dict[str, object] = {}
-        stepped_moves: list[Move] = []
-
-        class FakeRunner:
-            def __init__(self, **kwargs):
-                captured_runner_kwargs.update(kwargs)
-                self.state = MagicMock()
-                self.state.extract_move_history.return_value = [
-                    {
-                        "type": "place_ring",
-                        "player": 1,
-                        "to": {"x": 1, "y": -1, "z": 0},
-                    }
-                ]
-                final_st = _make_mock_state(winner=1)
-                self.state.to_game_state.return_value = final_st
-
-            def run_games(self, **kwargs):
-                return {"winners": [1], "move_counts": [1]}
-
-        fake_state = MagicMock()
-        fake_state.current_player = 1
-        fake_state.zobrist_hash = 99
-        fake_state.board.type = BoardType.HEX8
-
-        fake_env = MagicMock()
-        fake_env.reset.return_value = fake_state
-
-        def fake_step(move):
-            stepped_moves.append(move)
-            return fake_state, 0.0, True, {}
-
-        fake_env.step.side_effect = fake_step
-
-        fake_nn = MagicMock()
-        fake_nn._extract_features.return_value = (
-            np.zeros((1, 9, 9), dtype=np.float32),
-            np.zeros((4,), dtype=np.float32),
-        )
-
-        with (
-            patch("app.ai.gpu_parallel_games.ParallelGameRunner", FakeRunner),
-            patch("app.ai.neural_net.NeuralNetAI", return_value=fake_nn),
-            patch("app.ai.neural_net.encode_move_for_board", return_value=5),
-            patch("app.training.generate_data.make_env", return_value=fake_env),
-            patch(
-                "app.training.generate_data.augment_data",
-                side_effect=lambda f, g, pi, pv, *a, **kw: [(f, g, pi, pv)],
-            ),
-            patch("app.training.generate_data.check_disk_space", return_value=True),
-        ):
-            generate_dataset_gpu_parallel(
-                num_games=1,
-                output_file=str(out_path),
-                board_type=BoardType.HEX8,
-                history_length=0,
-                gpu_batch_size=1,
-            )
-
-        assert captured_runner_kwargs["board_type"] == "hex8"
-        assert captured_runner_kwargs["board_size"] == 9
-        assert len(stepped_moves) == 1
-        assert stepped_moves[0].to is not None
-        assert stepped_moves[0].to.z == 0
-
-    def test_gpu_parallel_does_not_crash_with_unbound_move_on_malformed_move_dict(
-        self, tmp_path: Path
-    ) -> None:
-        """If move 0 fails feature/move construction, must not raise UnboundLocalError on env.step(move)."""
-        out_path = tmp_path / "gpu_malformed.npz"
-
-        class FakeRunner:
-            def __init__(self, **kwargs):
-                self.state = MagicMock()
-                # Malformed 'to' triggers KeyError inside try block before `move = Move(...)`
-                self.state.extract_move_history.return_value = [
-                    {"type": "place_ring", "player": 1, "to": {"bad_key": 1}}
-                ]
-                self.state.to_game_state.return_value = _make_mock_state(winner=1)
-
-            def run_games(self, **kwargs):
-                return {"winners": [1], "move_counts": [1]}
-
-        fake_state = MagicMock()
-        fake_state.current_player = 1
-        fake_state.zobrist_hash = 10
-        fake_env = MagicMock()
-        fake_env.reset.return_value = fake_state
-
-        fake_nn = MagicMock()
-        fake_nn._extract_features.return_value = (
-            np.zeros((1, 8, 8), dtype=np.float32),
-            np.zeros((4,), dtype=np.float32),
-        )
-
-        with (
-            patch("app.ai.gpu_parallel_games.ParallelGameRunner", FakeRunner),
-            patch("app.ai.neural_net.NeuralNetAI", return_value=fake_nn),
-            patch("app.training.generate_data.make_env", return_value=fake_env),
-            patch("app.training.generate_data.check_disk_space", return_value=True),
-        ):
-            generate_dataset_gpu_parallel(
-                num_games=1,
-                output_file=str(out_path),
-                board_type=BoardType.SQUARE8,
-                history_length=0,
-                gpu_batch_size=1,
-            )
-
-        fake_env.step.assert_not_called()
+    """Tests for validation. test_generate_data.py plays real games on every board."""
 
     @pytest.mark.parametrize(
         "kwargs",

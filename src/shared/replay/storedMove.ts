@@ -53,11 +53,24 @@ export function readStoredMove(
   numPlayers: number,
   legacySeat?: number
 ): MoveRecord {
-  const raw = row.moveData as Record<string, unknown> | null;
+  const invalidMove = () =>
+    new Error(`Cannot replay move ${expected}. The sequence, action or player is invalid.`);
+  // Only a missing payload may use the legacy row in its entirety. Decode
+  // older JSON text once so a broken action cannot become a different move.
+  let payload: unknown = row.moveData ?? {};
+  if (typeof payload === 'string') {
+    try {
+      payload = JSON.parse(payload);
+    } catch {
+      throw invalidMove();
+    }
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw invalidMove();
+  const raw = payload as Record<string, unknown>;
   // Keep explicitly invalid required fields. Only absent legacy fields
   // may inherit a seat or sequence number from the database row.
   const fields = Object.fromEntries(
-    Object.entries(raw ?? {}).filter(
+    Object.entries(raw).filter(
       ([key, v]) => v !== null || key === 'player' || key === 'type' || key === 'moveNumber'
     )
   );
@@ -74,7 +87,7 @@ export function readStoredMove(
     (value.data.placementCount === 0 && value.data.type !== 'forced_elimination') ||
     value.data.player > numPlayers
   ) {
-    throw new Error(`Cannot replay move ${expected}. The sequence, action or player is invalid.`);
+    throw invalidMove();
   }
   const data = value.data;
   if (
@@ -91,11 +104,11 @@ export function readStoredMove(
   ) {
     throw new Error(`Cannot replay move ${expected}. Missing destination.`);
   }
-  const think = raw?.thinkTimeMs ?? raw?.thinkTime;
+  const think = raw.thinkTimeMs ?? raw.thinkTime;
   const record = {
     ...data,
     thinkTimeMs: typeof think === 'number' && Number.isFinite(think) ? think : 0,
   } as MoveRecord;
-  if (typeof raw?.rrn === 'string' && raw.rrn) record.rrn = raw.rrn;
+  if (typeof raw.rrn === 'string' && raw.rrn) record.rrn = raw.rrn;
   return record;
 }

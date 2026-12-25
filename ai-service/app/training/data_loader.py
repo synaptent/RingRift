@@ -22,22 +22,23 @@ from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
+import torch
+from torch.utils.data import IterableDataset
 
 from app.training.training_exclusions import TrainingExclusion, check_training_input
 from app.utils.numpy_utils import safe_load_npz
 from app.utils.resource_guard import LIMITS, check_memory, get_memory_usage
 
-try:
-    import h5py
-    HDF5_AVAILABLE = True
-except ImportError:
-    h5py = None  # type: ignore[assignment]
-    HDF5_AVAILABLE = False
-
-import torch
-from torch.utils.data import IterableDataset
-
 logger = logging.getLogger(__name__)
+
+
+def _load_h5py() -> Any:
+    """Only HDF5 files need h5py; the AI service imports this module without any."""
+    try:
+        import h5py
+    except ImportError as exc:
+        raise ImportError("h5py is required for HDF5 files. Install with: pip install h5py") from exc
+    return h5py
 
 
 class FileHandle:
@@ -141,11 +142,7 @@ class FileHandle:
                     )
 
             elif ext in ('.h5', '.hdf5'):
-                if not HDF5_AVAILABLE or h5py is None:
-                    raise ImportError(
-                        "h5py is required for HDF5 support. "
-                        "Install with: pip install h5py"
-                    )
+                h5py = _load_h5py()
                 self._format = 'hdf5'
                 self._data = h5py.File(self.path, 'r')
 
@@ -1880,8 +1877,7 @@ def get_sample_count(data_path: str) -> int:
         return 0
 
     elif ext in ('.h5', '.hdf5'):
-        if not HDF5_AVAILABLE or h5py is None:
-            raise ImportError("h5py is required for HDF5 support")
+        h5py = _load_h5py()
         with h5py.File(data_path, 'r') as f:
             if 'values' in f:
                 return len(f['values'])  # type: ignore[arg-type]
@@ -2015,8 +2011,7 @@ def merge_data_files(
         os.makedirs(out_dir, exist_ok=True)
 
     if use_hdf5:
-        if not HDF5_AVAILABLE or h5py is None:
-            raise ImportError("h5py is required for HDF5 output")
+        h5py = _load_h5py()
 
         with h5py.File(output_path, 'w') as f:
             if multiplayer:

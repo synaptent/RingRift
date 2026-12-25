@@ -163,6 +163,13 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
   const [historyViewIndex, setHistoryViewIndex] = useState(0);
   const [hasHistorySnapshots, setHasHistorySnapshots] = useState(true);
 
+  const reportHistoryAvailability = useCallback((available: boolean) => {
+    setHasHistorySnapshots(available);
+    // When a seek fails the host shows the current board. Leave review so
+    // the move counter and turn guide describe the board actually shown.
+    if (!available) setIsViewingHistory(false);
+  }, []);
+
   // Ref to store the original scenario for reset
   const originalScenarioRef = useRef<T | null>(null);
 
@@ -330,7 +337,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
     historyViewIndex,
     setHistoryViewIndex,
     hasHistorySnapshots,
-    setHasHistorySnapshots,
+    setHasHistorySnapshots: reportHistoryAvailability,
 
     // Handlers
     handleLoadScenario,

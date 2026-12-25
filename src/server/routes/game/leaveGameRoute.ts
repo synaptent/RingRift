@@ -5,11 +5,11 @@ import { AuthenticatedRequest, getAuthUserId } from '../../middleware/auth';
 import { createError, asyncHandler } from '../../middleware/errorHandler';
 import { GameIdParamSchema } from '../../../shared/validation/schemas';
 import { validateParams } from '../../middleware/validateRequest';
-import { readGameSnapshot } from '../../services/replayMetadata';
+import { giveUpWaitingSeat } from '../../services/openGames';
 import { httpLogger, logger } from '../../utils/logger';
 import type { GameRouteContext } from './routeContext';
 import { assertUserIsGameParticipant } from './accessControl';
-import { refreshSeatsBestEffort } from './seatRefresh';
+import { announceWaitingLeave } from './announceWaitingLeave';
 import { routeParam } from '../../utils/routeParam';
 
 /**
@@ -225,88 +225,15 @@ export function registerLeaveGameRoute(router: Router, context: GameRouteContext
         return;
       }
 
-      const remaining = [game.player1Id, game.player2Id, game.player3Id, game.player4Id].filter(
-        (id): id is string => !!id && id !== userId
-      );
-      const empty = remaining.length === 0;
-      let reserved = 0;
-      try {
-        const ai = readGameSnapshot(game.gameState).aiOpponents as { count?: unknown } | undefined;
-        const rawReserved = ai?.count;
-        if (typeof rawReserved === 'number' && Number.isInteger(rawReserved) && rawReserved > 0) {
-          reserved = rawReserved;
-        }
-      } catch (snapshotErr: unknown) {
-        logger.warn('Waiting game snapshot unavailable while leaving', {
-          gameId,
-          userId,
-          error: snapshotErr instanceof Error ? snapshotErr.message : String(snapshotErr),
-        });
+      const remaining = await giveUpWaitingSeat(prisma, game, userId);
+      if (!remaining) {
+        throw createError(
+          'The seats changed. Refresh the game and try again.',
+          409,
+          'GAME_SEATS_CHANGED'
+        );
       }
-      // Close gaps only before play begins. A leaving host must not strand
-      // the lobby with an empty first seat or move a bot into a human seat.
-      await prisma.game
-        .update({
-          where: {
-            id: gameId,
-            status: PrismaGameStatus.waiting,
-            player1Id: game.player1Id,
-            player2Id: game.player2Id,
-            player3Id: game.player3Id,
-            player4Id: game.player4Id,
-          },
-          data: {
-            player1Id: remaining[0] ?? null,
-            player2Id: remaining[1] ?? null,
-            player3Id: remaining[2] ?? null,
-            player4Id: null,
-            updatedAt: new Date(),
-            ...(empty && { status: PrismaGameStatus.abandoned, endedAt: new Date() }),
-          },
-        })
-        .catch((error: unknown) => {
-          if (error && typeof error === 'object' && 'code' in error && error.code === 'P2025') {
-            throw createError(
-              'The seats changed. Refresh the game and try again.',
-              409,
-              'GAME_SEATS_CHANGED'
-            );
-          }
-          throw error;
-        });
-      // The departure is already committed: a 500 here made clients retry into 403.
-      await refreshSeatsBestEffort(
-        async () => wsServer?.refreshSeatsAfterLeave?.(gameId, userId, empty),
-        'Seat refresh failed after a committed leave',
-        gameId,
-        userId
-      );
-      if (wsServer) {
-        try {
-          if (!game.allowSpectators) {
-            wsServer.notifyLobbyPlayers([...remaining, userId]);
-          } else if (empty) {
-            wsServer.broadcastLobbyEvent('lobby:game_cancelled', { gameId });
-          } else {
-            const maxPlayers =
-              typeof game.maxPlayers === 'number' &&
-              Number.isInteger(game.maxPlayers) &&
-              game.maxPlayers > 0
-                ? game.maxPlayers
-                : remaining.length + reserved;
-            wsServer.broadcastLobbyEvent('lobby:game_joined', {
-              gameId,
-              playerCount: Math.min(maxPlayers, remaining.length + reserved),
-            });
-          }
-        } catch (wsErr: unknown) {
-          logger.warn('Failed to publish lobby update after committed leave', {
-            gameId,
-            userId,
-            error: wsErr instanceof Error ? wsErr.message : String(wsErr),
-          });
-        }
-      }
+      await announceWaitingLeave(wsServer, game, userId, remaining);
 
       httpLogger.info(req, 'Player left game', { gameId, userId });
 

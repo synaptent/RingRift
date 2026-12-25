@@ -200,7 +200,10 @@ function MoveItem({
   notationOptions: explicitOptions,
 }: MoveItemProps) {
   // Merge explicit notation options with boardType fallback
-  const notationOptions: MoveNotationOptions = explicitOptions ?? { boardType };
+  const notationOptions: MoveNotationOptions = {
+    ...explicitOptions,
+    boardType: explicitOptions?.boardType ?? boardType,
+  };
   const action = positionlessMoveLabel(move.type);
   const notation = action
     ? `${getMoveTypeSymbol(move)} ${action}`

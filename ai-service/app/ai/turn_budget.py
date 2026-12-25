@@ -7,6 +7,7 @@ including bookkeeping. Neither timer changes game clocks or ladder defaults.
 
 from __future__ import annotations
 
+import ctypes
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -18,14 +19,27 @@ if TYPE_CHECKING:
     from ..models import AIConfig, GameState
 
 
+class StopSignal(Event):
+    """An Event, set once, that compiled code can read without the interpreter lock."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.flag = ctypes.c_int(0)
+
+    def set(self) -> None:
+        # The flag last: a search that ends because of it must find the event set.
+        super().set()
+        self.flag.value = 1
+
+
 _cutoff: ContextVar[float | None] = ContextVar("decision_cutoff", default=None)
-_cancelled: ContextVar[Event | None] = ContextVar("cancelled_search", default=None)
+_cancelled: ContextVar[StopSignal | None] = ContextVar("cancelled_search", default=None)
 
 
 @contextmanager
 def cancellation_signal() -> Iterator[Event]:
     """Share a per-invocation stop signal with the worker's copied context."""
-    signal = Event()
+    signal = StopSignal()
     token = _cancelled.set(signal)
     try:
         yield signal
@@ -52,6 +66,12 @@ def selection_deadline(think_ms: int) -> Iterator[None]:
 def search_cancelled() -> bool:
     signal = _cancelled.get()
     return signal is not None and signal.is_set()
+
+
+def cancel_flag() -> ctypes.c_int | None:
+    """Not 0 once the search around this call is cancelled, for compiled code. None: it cannot be cancelled."""
+    signal = _cancelled.get()
+    return None if signal is None else signal.flag
 
 
 def check_search_cancelled() -> None:

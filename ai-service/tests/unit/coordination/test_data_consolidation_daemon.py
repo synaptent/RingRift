@@ -22,6 +22,7 @@ from app.coordination.data_consolidation_daemon import (
     get_consolidation_daemon,
     reset_consolidation_daemon,
 )
+from tests.fixtures.replay_check import every_game_passes
 
 
 @pytest.fixture
@@ -47,8 +48,9 @@ def config(temp_data_dir):
 
 
 @pytest.fixture
-def daemon(config):
-    """Create a test daemon instance."""
+def daemon(config, monkeypatch):
+    """Create a test daemon instance. The games of source_db are no real ones, so none is replayed."""
+    every_game_passes(monkeypatch)
     with patch.object(DataConsolidationDaemon, '_subscribe_to_events', new_callable=AsyncMock):
         d = DataConsolidationDaemon(config=config)
         yield d

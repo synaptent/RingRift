@@ -34,6 +34,7 @@ import asyncio
 import logging
 import os
 import time
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatch
@@ -785,11 +786,12 @@ async def submit_gpu_selfplay_job(
     """Submit a GPU-accelerated selfplay job to Slurm."""
     backend = get_slurm_backend()
 
-    timestamp = int(time.time())
-    output_dir = f"data/selfplay/slurm_gpu_{board_type}_{num_players}p_{timestamp}"
+    # A folder of this job alone, named so that game_discovery.py finds its games.db
+    job_part = f"{int(time.time())}_{uuid.uuid4().hex[:8]}"
+    output_dir = f"data/selfplay/slurm_{board_type}_{num_players}p_gpu_{job_part}"
 
     command = (
-        f"python3 scripts/run_gpu_selfplay.py "
+        f"python3 scripts/store_run_gpu_selfplay.py "
         f"--board-type {board_type} "
         f"--num-players {num_players} "
         f"--num-games {num_games} "
