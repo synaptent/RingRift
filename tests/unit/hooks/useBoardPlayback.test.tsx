@@ -149,6 +149,84 @@ describe('useBoardPlayback', () => {
     expect(result.current.ending).toBe(false);
   });
 
+  describe('a press on something next to the board at the end', () => {
+    const page = document.createElement('div');
+    beforeEach(() => {
+      page.innerHTML = `
+        <button><svg></svg></button>
+        <label><input type="checkbox" /><span>Save finished games</span></label>
+        <a href="#rules">Rules</a>
+        <details><summary>More</summary></details>
+        <input type="text" />
+        <p>Some text</p>`;
+      document.body.append(page);
+    });
+    afterEach(() => page.remove());
+    const atTheEnd = () => {
+      const { result, rerender } = play({ game: slid });
+      rerender({ game: won, over: true });
+      return result;
+    };
+    const press = (selector: string, key?: string) => {
+      const target = page.querySelector(selector)!;
+      if (key === undefined) {
+        fireEvent.pointerDown(target);
+        fireEvent.click(target);
+      } else {
+        fireEvent.keyDown(target, { key });
+        fireEvent.keyUp(target, { key });
+      }
+    };
+
+    it.each([
+      'button',
+      'svg',
+      'input[type="checkbox"]',
+      'span',
+      'a',
+      'summary',
+      'input[type="text"]',
+    ])('does not skip ahead with a click on %s', (selector) => {
+      const result = atTheEnd();
+      press(selector);
+      expect(result.current.shown).not.toBe(won);
+    });
+
+    it.each([
+      ['button', 'Enter'],
+      ['button', ' '],
+      ['input[type="checkbox"]', ' '],
+      ['a', 'Enter'],
+      ['summary', ' '],
+      ['input[type="text"]', 'g'],
+    ])('does not skip ahead when %s is worked with the key "%s"', (selector, key) => {
+      const result = atTheEnd();
+      press(selector, key);
+      expect(result.current.shown).not.toBe(won);
+    });
+
+    it.each([
+      ['p', undefined],
+      ['p', 'Enter'],
+      ['button', 'Escape'],
+      ['input[type="checkbox"]', 'ArrowRight'],
+    ])('skips ahead with a press on %s (key %s)', (selector, key) => {
+      const result = atTheEnd();
+      press(selector, key);
+      expect(result.current.shown).toBe(won);
+    });
+
+    it('skips ahead with a press on a space, which is a button too', () => {
+      const space = document.createElement('button');
+      board.append(space);
+      const result = atTheEnd();
+      fireEvent.pointerDown(space);
+      fireEvent.click(space);
+      expect(result.current.shown).toBe(won);
+      space.remove();
+    });
+  });
+
   it('tells a waiting computer when its move has been shown, or when nobody will show it', async () => {
     const { result, rerender, unmount } = play({ game: start });
     const done = jest.fn();
