@@ -309,6 +309,9 @@ repeatable runs:
     - Runs a small mixed-engine job across `square8`, `square19`, and `hexagonal`
       with a light difficulty band (`mixed_(light-no-network)_2p`), bounded `num_games` per board
       (default `RINGRIFT_AI_HEALTHCHECK_GAMES` or `2`), and an aggregate JSON summary.
+    - Every planned game must finish by the rules. The move limits (`HEALTHCHECK_MAX_MOVES`:
+      400, 1000 and 1600) are about a third or more above the longest stored finished games
+      of this kind. `--max-moves` replaces them for all three boards.
     - Every player runs with its neural network switched off, because the trained
       networks are not in the repository. The check therefore does **not** cover
       loading or using a network.
@@ -317,6 +320,10 @@ repeatable runs:
       - `invariant_violations_by_id` keyed by `INV-*`,
       - `invariant_violations_total`,
       - a `parity_mismatches` placeholder block reserved for future TS↔Python checks,
+      - `planned_games`, `finished_games` and `games_by_board`,
+      - `problems`: each game that did not finish or could not be set up, each board that
+        stopped early, and each game in which an AI returned no move. With
+        `--fail-on-anomaly` any of these fails the run,
       - a `neural_networks` block that says networks are not covered.
   - Intended use:
     - Scheduled or on‑demand **AI healthcheck** that exercises the Python AI + rules

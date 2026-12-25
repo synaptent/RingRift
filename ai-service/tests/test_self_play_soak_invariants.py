@@ -492,6 +492,98 @@ def test_healthcheck_plays_without_networks_and_says_so(monkeypatch, tmp_path):
     assert "NOT COVERED" in summary["neural_networks"]["note"]
 
 
+def _healthcheck_exit(monkeypatch, tmp_path, play, extra=()):
+    """Run the health check with 2 planned games per board, played by `play`."""
+    monkeypatch.setenv("RINGRIFT_AI_HEALTHCHECK_GAMES", "2")
+    monkeypatch.setattr(soak, "run_self_play_soak", play)
+    summary_path = tmp_path / "summary.json"
+    argv = ["run_self_play_soak.py", "--profile", "ai-healthcheck", "--fail-on-anomaly"]
+    argv += ["--log-jsonl", str(tmp_path / "log.jsonl"), "--summary-json", str(summary_path), *extra]
+    monkeypatch.setattr(sys, "argv", argv)
+    code = 0
+    try:
+        soak.main()
+    except SystemExit as exc:
+        code = exc.code
+    return code, json.loads(summary_path.read_text())
+
+
+def _game(args, index, **changes):
+    fields = {
+        "index": index,
+        "num_players": 2,
+        "board_type": args.board_type,
+        "engine_mode": "mixed",
+        "seed": 1,
+        "length": 60,
+        "status": "completed",
+        "winner": 1,
+        "termination_reason": "status:completed:elimination",
+    }
+    return soak.GameRecord(**{**fields, **changes})
+
+
+def test_healthcheck_passes_when_every_planned_game_finishes(monkeypatch, tmp_path):
+    limits = {}
+
+    def play(args):
+        limits[args.board_type] = args.max_moves
+        return [_game(args, 0), _game(args, 1)], []
+
+    code, summary = _healthcheck_exit(monkeypatch, tmp_path, play)
+    assert code == 0
+    assert (summary["finished_games"], summary["planned_games"], summary["problems"]) == (6, 6, [])
+    assert limits == soak.HEALTHCHECK_MAX_MOVES
+
+    _healthcheck_exit(monkeypatch, tmp_path, play, ["--max-moves", "300"])
+    assert set(limits.values()) == {300}
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"status": "active", "skipped": True, "termination_reason": "env_done_flag"}, "not finished: env_done_flag"),
+        ({"status": "error_reset", "termination_reason": "reset_exception:ValueError"}, "reset_exception:ValueError"),
+        ({"ai_returned_no_move": True}, "returned no move"),
+    ],
+)
+def test_healthcheck_fails_on_a_game_that_went_wrong(monkeypatch, tmp_path, changes, expected):
+    def play(args):
+        return [_game(args, 0), _game(args, 1, **(changes if args.board_type == "square19" else {}))], []
+
+    code, summary = _healthcheck_exit(monkeypatch, tmp_path, play)
+    assert code == 1
+    assert len(summary["problems"]) == 1
+    assert summary["problems"][0].startswith("square19 game 1")
+    assert expected in summary["problems"][0]
+
+
+def test_healthcheck_fails_when_a_board_stops_early(monkeypatch, tmp_path):
+    def play(args):
+        return [_game(args, i) for i in range(1 if args.board_type == "hexagonal" else 2)], []
+
+    code, summary = _healthcheck_exit(monkeypatch, tmp_path, play)
+    assert code == 1
+    assert (summary["finished_games"], summary["planned_games"]) == (5, 6)
+    assert summary["problems"] == ["hexagonal stopped early: 1 of 2 games never started"]
+
+
+def test_game_records_that_an_ai_returned_no_move(monkeypatch, tmp_path):
+    class SilentAI:
+        def select_move(self, state):
+            return None
+
+    monkeypatch.setattr(
+        soak, "_build_mixed_ai_pool", lambda _index, players, *_a, **_k: ({p: SilentAI() for p in players}, {})
+    )
+    argv = ["run_self_play_soak.py", "--board-type", "square8", "--num-games", "1", "--max-moves", "8", "--seed", "7"]
+    argv += ["--log-jsonl", str(tmp_path / "log.jsonl"), "--record-db", str(tmp_path / "games.db")]
+    argv += ["--opening-random-moves", "0"]
+    monkeypatch.setattr(sys, "argv", argv)
+    records, _ = soak.run_self_play_soak(soak._parse_args())
+    assert records[0].ai_returned_no_move
+
+
 def test_light_no_network_band_keeps_the_players_and_drops_their_networks():
     levels = set()
     for index in range(12):
