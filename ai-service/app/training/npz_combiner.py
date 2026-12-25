@@ -45,6 +45,8 @@ import numpy as np
 # Session 17.24: Default parallelism for NPZ loading
 NPZ_LOAD_PARALLELISM = 4
 
+from app.ai.feature_versions import refuse_feature_version_mix
+
 logger = logging.getLogger(__name__)
 
 
@@ -57,6 +59,7 @@ class NPZMetadata:
     board_type: str | None = None
     num_players: int | None = None
     encoder_version: str | None = None
+    feature_version: int | None = None
     in_channels: int | None = None
     spatial_size: int | None = None
     policy_size: int | None = None
@@ -235,6 +238,8 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
         elif "encoder_type" in data.files:
             encoder_version = str(data["encoder_type"].item())
 
+        feature_version = int(data["feature_version"].item()) if "feature_version" in data.files else None
+
         # Extract dimensions
         in_channels = None
         if "in_channels" in data.files:
@@ -302,6 +307,7 @@ def extract_npz_metadata(npz_path: Path) -> NPZMetadata:
         board_type=board_type,
         num_players=num_players,
         encoder_version=encoder_version,
+        feature_version=feature_version,
         in_channels=in_channels,
         spatial_size=spatial_size,
         policy_size=policy_size,
@@ -336,6 +342,12 @@ def validate_npz_compatibility(
                 f"Config mismatch: {first.path.name} is {first.config_key}, "
                 f"{meta.path.name} is {meta.config_key}"
             )
+
+        try:
+            refuse_feature_version_mix(
+                first.feature_version, meta.feature_version, f"{first.path.name} and {meta.path.name}")
+        except ValueError as exc:
+            return False, str(exc)
 
         # Check encoder compatibility
         if config.require_matching_encoder and first.encoder_version != meta.encoder_version:

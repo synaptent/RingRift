@@ -20,12 +20,17 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.ai.feature_versions import refuse_mixed_files
+
 
 def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = True) -> int:
     """Merge multiple NPZ datasets preserving all arrays including object arrays.
 
     Returns number of samples in merged dataset.
     """
+    refuse_mixed_files(input_paths)
     if verbose:
         print(f"Merging {len(input_paths)} datasets...")
 

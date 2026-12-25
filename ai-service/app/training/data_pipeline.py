@@ -19,6 +19,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, WeightedRandomSampler, random_split
 
+from app.ai.feature_versions import refuse_mixed_files
 from app.training.data_loader import (
     StreamingDataLoader,
     WeightedStreamingDataLoader,
@@ -402,6 +403,7 @@ def prepare_training_data_pipeline(
                 "Ensure --data-path or --data-dir points to valid .npz files."
             )
 
+        refuse_mixed_files(data_paths, config_feature_version)
         first_path = data_paths[0]
         dataset_history_length: int | None = None
         policy_encoding: str | None = None

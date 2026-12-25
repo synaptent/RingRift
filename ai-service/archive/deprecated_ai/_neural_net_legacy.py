@@ -79,10 +79,11 @@ from app.utils.torch_utils import safe_load_checkpoint
 from app.ai.base import BaseAI
 from app.ai.inference_evidence import record_cnn_forward
 from app.ai.serving_checkpoint import checkpoint_digest
+from app.ai.feature_versions import refuse_feature_version_mix, uses_corrected_threat
 from app.ai.game_state_utils import (
     infer_num_players,
     infer_rings_per_player,
-    select_threat_opponent_half_board_goal,
+    select_threat_opponent_for_inputs,
 )
 from .model_cache import (
     clear_model_cache,
@@ -164,6 +165,12 @@ def _env_flag_enabled(name: str) -> bool:
     silently force CPU fallback during test runs and local development.
     """
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+@lru_cache(maxsize=64)
+def _runtime_feature_version(model_path: str, digest: str) -> int:
+    """The feature version recorded in a checkpoint, 1 if there is none. The digest is part of the cache key."""
+    return _inspect_runtime_checkpoint_contract(model_path).get("feature_version") or 1
 
 
 def _inspect_runtime_checkpoint_contract(model_path: str | os.PathLike[str]) -> dict[str, int]:
@@ -3389,12 +3396,24 @@ class NeuralNetAI(BaseAI):
 
         restore_value_head_marker(self.model, metadata)
 
+    # The version recorded in the loaded checkpoint, 1 if it records none; None without a checkpoint
+    _network_feature_version: int | None = None
+
     def _record_loaded_checkpoint(self, path: str, digest: str | None) -> None:
         """Keep the identity of the weights that entered this module."""
         if not digest or _runtime_digest(path) != digest:
             raise RuntimeError("Neural checkpoint changed during load")
         self.loaded_checkpoint_path = str(path)
         self.loaded_checkpoint_sha256 = digest
+        self._network_feature_version = _runtime_feature_version(str(path), digest)
+        asked = getattr(self.config, "feature_version", None)
+        if asked is not None:
+            refuse_feature_version_mix(asked, self._network_feature_version, f"Network {path}")
+
+    @property
+    def inputs_feature_version(self) -> int:
+        """The version of the inputs that _extract_features gives now."""
+        return self.feature_version if self._hex_encoder is None else self._hex_encoder.feature_version
 
     def _ensure_model_initialized(self, board_type: BoardType, num_players: int | None = None) -> None:
         """Ensure the model is initialized for the given board type.
@@ -4882,13 +4901,17 @@ class NeuralNetAI(BaseAI):
             # Fallback to v2 encoder if V3 not available
             from app.training.encoding import HexStateEncoder as HexStateEncoderV3
             logger.warning("HexStateEncoderV3 not found, using V2 encoder")
+        # Version 2 for all networks before version 4, as they have always been played
+        feature_version = self._network_feature_version or self.feature_version
+        if not uses_corrected_threat(feature_version):
+            feature_version = 2
         self._hex_encoder = HexStateEncoderV3(
             board_size=board_size,
-            feature_version=2,
+            feature_version=feature_version,
         )
         self.encoder = self._hex_encoder  # Also set encoder for compatibility
         self.history_length = 3
-        self.feature_version = 2
+        self.feature_version = feature_version
 
         self._initialized_board_type = board_type
         logger.info(
@@ -5022,13 +5045,17 @@ class NeuralNetAI(BaseAI):
             # Fallback to v2 encoder if V3 not available
             from app.training.encoding import HexStateEncoder as HexStateEncoderV3
             logger.warning("HexStateEncoderV3 not found, using V2 encoder")
+        # Version 2 for all networks before version 4, as they have always been played
+        feature_version = self._network_feature_version or self.feature_version
+        if not uses_corrected_threat(feature_version):
+            feature_version = 2
         self._hex_encoder = HexStateEncoderV3(
             board_size=board_size,
-            feature_version=2,
+            feature_version=feature_version,
         )
         self.encoder = self._hex_encoder  # Also set encoder for compatibility
         self.history_length = 3
-        self.feature_version = 2
+        self.feature_version = feature_version
 
         self._initialized_board_type = board_type
         logger.info(
@@ -6751,6 +6778,10 @@ class NeuralNetAI(BaseAI):
         Board size is derived from the logical board via _infer_board_size so
         that this encoder works for 8×8, 19×19, and hexagonal boards.
         """
+        if self._network_feature_version is not None:
+            refuse_feature_version_mix(
+                self.inputs_feature_version, self._network_feature_version, f"Network {self.loaded_checkpoint_path}")
+
         # Use hex encoder for hex boards
         if self._hex_encoder is not None:
             if with_frame_stacking:
@@ -6994,8 +7025,8 @@ class NeuralNetAI(BaseAI):
                 None,
             )
         else:
-            threat_pid = select_threat_opponent_half_board_goal(
-                game_state, game_state.current_player
+            threat_pid = select_threat_opponent_for_inputs(
+                game_state, game_state.current_player, self.feature_version
             )
             if threat_pid is not None:
                 opp_player = next(

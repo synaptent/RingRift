@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.ai.feature_versions import refuse_mixed_files
 from app.utils.checksum_utils import compute_string_checksum
 
 # Cache directory
@@ -891,6 +892,7 @@ def merge_npz_files(
     check_original(output_path)
     for shard in (existing_path, new_samples_path):
         check_training_input(shard)
+    refuse_mixed_files((existing_path, new_samples_path))
 
     # Load both files
     with np.load(existing_path, allow_pickle=True) as existing:

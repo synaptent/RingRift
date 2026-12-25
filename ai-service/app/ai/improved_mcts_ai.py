@@ -345,12 +345,14 @@ class RingRiftNNAdapter(NeuralNetworkInterface):
                     board_type=board_type,
                 )
             else:
+                from app.ai.feature_versions import uses_corrected_threat
                 from app.training.encoding import get_encoder_for_board_type
 
+                trained = getattr(self._model, "feature_version", None)
                 self._encoder = get_encoder_for_board_type(
                     board_type or "hex8",
                     version="v2",
-                    feature_version=1,
+                    feature_version=trained if uses_corrected_threat(trained) else 1,
                 )
 
         encoded = self._encoder.encode_state(game_state)
