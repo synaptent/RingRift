@@ -305,6 +305,57 @@ def test_an_incomplete_evaluation_game_gives_a_warning(tmp_path, game, caplog, d
     assert "1 evaluation games can't be read completely" in caplog.text
 
 
+def test_an_empty_moves_evaluation_game_gives_a_warning(tmp_path, game, other_game, caplog) -> None:
+    """An evaluation game with zero stored moves (total_moves=0) must warn instead of silently skipping."""
+    training = _store(tmp_path / "training.db", game, "copy")
+    evaluation = _store(tmp_path / "evaluation.db", game, "match")
+    _store(evaluation, other_game, "healthy_eval")
+    _exclude(evaluation)
+    _change(evaluation, "DELETE FROM game_moves WHERE game_id = 'match'")
+    _change(evaluation, "UPDATE games SET game_status = 'active', total_moves = 0 WHERE game_id = 'match'")
+    out = tmp_path / "experimental_out.npz"
+    assert _export([training, evaluation], out, "--sources", "selfplay", "--single-threaded") == 0
+    assert set(_read(out)[0]["game_ids"]) == {"copy"}
+    assert "1 evaluation games can't be read completely" in caplog.text
+
+
+def test_parallel_loader_closes_opened_replay_dbs(tmp_path, game, monkeypatch) -> None:
+    """load_games_from_db must close every GameReplayDB it opens, both normally and on policy error."""
+    from app.db.game_replay import GameReplayDB
+    from app.training.export_source_policy import RequiresSerialPolicy
+    from scripts.export_replay_dataset_parallel import load_games_from_db
+
+    normal_db = _store(tmp_path / "normal.db", game, "g1")
+    probs_db = _store(tmp_path / "probs.db", game, "g2")
+    _add_probabilities(probs_db, game, "g2", count=1)
+
+    opened: list[GameReplayDB] = []
+    closed: list[GameReplayDB] = []
+    orig_init = GameReplayDB.__init__
+    orig_close = GameReplayDB.close
+
+    def tracked_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        opened.append(self)
+
+    def tracked_close(self):
+        closed.append(self)
+        return orig_close(self)
+
+    monkeypatch.setattr(GameReplayDB, "__init__", tracked_init)
+    monkeypatch.setattr(GameReplayDB, "close", tracked_close)
+
+    loaded = load_games_from_db([str(normal_db)], BoardType.HEX8, 2, strict_sources=True)
+    assert len(loaded) == 1
+    assert len(opened) == 1
+    assert len(closed) == 1
+
+    with pytest.raises(RequiresSerialPolicy):
+        load_games_from_db([str(probs_db)], BoardType.HEX8, 2, strict_sources=True)
+    assert len(opened) == 2
+    assert len(closed) == 2
+
+
 def test_appending_does_not_repeat_a_game(tmp_path, game, other_game) -> None:
     out = tmp_path / "experimental_out.npz"
     first = _store(tmp_path / "first.db", game, "g")
