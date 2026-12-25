@@ -4,6 +4,11 @@
 **Date**: December 2025
 **Author**: RingRift AI Team
 
+> **Not in effect: no opponent network is loaded today.** Self-play therefore names no opponent network and counts no result against one.
+>
+> - **Older games:** in games stored before this change (25 December 2026), `pfsp_opponent` names a network that did not play. Don't choose or count games by it.
+> - **For whoever loads a real opponent network:** store its name under another key, such as `opponent_model_id`, for which the game database already has a column. Otherwise true names can't be told from the older ones.
+
 ## Context
 
 Self-play generates training data by having the current model play against opponents. The quality of training data depends heavily on opponent selection:

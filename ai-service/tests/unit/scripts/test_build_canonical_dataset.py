@@ -13,6 +13,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.models import BoardType
+
 from .test_export_replay_dataset_publication import (
     ROOT,
     STAMP,
@@ -41,6 +43,7 @@ def rebuild(parallel, tmp_path, monkeypatch):
         "sys": sys,
         "Path": Path,
         "BOARD_TYPE_MAP": {"square8": board},
+        "BoardType": BoardType,
         "_enforce_canonical_db_policy": Mock(),
         "enforce_canonical_sources": gate,
     }

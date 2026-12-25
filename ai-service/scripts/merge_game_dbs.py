@@ -32,6 +32,11 @@ Merging strategy
     useful for incremental syncs where the same games may appear in multiple
     source databases.
 
+- Canonical databases:
+  - This program refuses to write to a canonical database (canonical_*.db), as it
+    doesn't run the replay check. scripts/consolidate_selfplay.py and the consolidation
+    daemons do.
+
 Usage examples
 --------------
 
@@ -75,6 +80,7 @@ from typing import Any
 # Allow imports from app/
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.coordination.canonical_schema import is_canonical
 from app.db import GameReplayDB
 from app.models import GameState, Move
 
@@ -369,6 +375,12 @@ def main() -> None:
     if not args.db:
         print("[merge_game_dbs] ERROR: At least one --db source must be provided.")
         sys.exit(1)
+
+    if is_canonical(args.output):
+        parser.error(
+            f"{args.output} is a canonical database. Games only get in there through the replay check, "
+            "which this program doesn't run. Use scripts/consolidate_selfplay.py or the consolidation daemons"
+        )
 
     # Ensure output directory exists
     out_dir = os.path.dirname(args.output)

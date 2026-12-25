@@ -224,11 +224,10 @@ grep "PROMOTION" logs/coordination.log | tail -10
 ### Recovery
 
 ```bash
-# Manual promotion (bypasses thresholds)
-python scripts/auto_promote.py \
+# Evaluate the model again and promote it if it passes
+python scripts/auto_promote.py --gauntlet \
   --model models/my_model.pth \
-  --board-type hex8 --num-players 2 \
-  --force-promote
+  --board-type hex8 --num-players 2
 
 # Create symlinks manually
 ln -sf canonical_hex8_2p.pth models/ringrift_best_hex8_2p.pth

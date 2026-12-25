@@ -643,3 +643,23 @@ class TestTrainingExecutorIntegration:
         assert executor.stats.jobs_started == 1
         assert executor.stats.jobs_completed == 1
         assert executor.stats.total_training_hours == 2.5
+
+
+@pytest.mark.asyncio
+async def test_a_second_training_leaves_the_model_of_the_first_alone():
+    """Both saved to one file, and the second model inherited the rating of the first."""
+    process = MagicMock(pid=1, returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+    state = MagicMock(
+        board_type="hex8", num_players=2, npz_path="data.npz", npz_sample_count=1, training_intensity="normal"
+    )
+    arch = MagicMock(epochs=1, batch_size=8)
+    arch.name = "v5"
+    executor = TrainingExecutor()
+    with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=process)) as start:
+        results = [await executor._run_training_subprocess("hex8_2p", state, arch) for _ in range(2)]
+
+    commands = [call.args for call in start.call_args_list]
+    paths = [command[command.index("--save-path") + 1] for command in commands]
+    assert [result.model_path for result in results] == paths
+    assert len(set(paths)) == 2
+    assert all(Path(path).name.startswith("candidate_hex8_2p_v5_job-") for path in paths)
