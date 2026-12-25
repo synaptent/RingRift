@@ -470,7 +470,7 @@ class GamesReport:
             } if games else None,
             "steps": dict(self.steps),
             "move_origins": dict(self.origins.most_common()),
-            "search_size": dict(self.searches),
+            "search_size": dict(self.searches),  # As asked for: on a graphics card Gumbel never tries fewer than 64
             "decided_after_the_opening": self.decided_early,
             "marks": {
                 "takes wins": self.wins.mark(LEAST_WINS_TAKEN),

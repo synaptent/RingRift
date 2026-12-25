@@ -105,7 +105,7 @@ run 90 120 "$PY" scripts/run_gpu_selfplay.py --board $B --num-players 2 --num-ga
 --engine-mode heuristic-only --use-heuristic --random-opening-moves 8 --seed 122501 --output-dir "$T/games/simulator-$B" &&
 run 30 120 "$PY" scripts/import_gpu_selfplay_to_db.py --input "$T"/games/simulator-$B/games_*.jsonl
 --output "$T/games/simulator-$B.db" || return 1;
-run $(test $B = square8 && echo 300 330 || echo 5 60) "$PY" scripts/generate_gumbel_selfplay.py --board $B --num-players 2 --num-games 1
+run $(test $B = square8 && echo 300 330 || echo 2 60) "$PY" scripts/generate_gumbel_selfplay.py --board $B --num-players 2 --num-games 1
 --simulation-budget 16 --seed 122501 --model-id "$T/networks/canonical_${B}_2p.pth"
 --output "$T/games/gumbel-$B.jsonl" --db "$T/games/gumbel-$B.db" ||
 { tail -20 "$T/log.txt" | grep -qE "status=((9/)?KILL|(24/)?XCPU)|result: timeout" && test ! -e "$T/STOPPED" &&
@@ -275,7 +275,7 @@ def test_the_whole_trial(trial):
     assert seen == [
         "STEP 2 DONE", "STEP 3 DONE", "STEP 4 DONE",
         "Gumbel reached its limit on hex8", "STEP 5 DONE",
-        "No finished Gumbel game on hex8", "STEP 6 DONE",
+        "No finished Gumbel game on hex8", "STEP 6 DONE",  # 2 CPU-seconds only load the program
         "STOP at step 5",
         "Stopped: Too slow after 10 timed decisions: one takes N seconds by the clock, but only 1e-06 fit", "STOP at step 4",
         "STOP at step 5",
