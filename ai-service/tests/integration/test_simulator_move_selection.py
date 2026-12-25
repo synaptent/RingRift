@@ -193,6 +193,7 @@ def test_a_finished_run_is_announced_once_with_its_stored_games(run, announced):
     ((event,), results) = announced
     payload = event["payload"]
     assert event["event_type"] == event_router.StageEvent.GPU_SELFPLAY_COMPLETE
+    assert payload["success"] is True
     assert payload["games_generated"] == payload["games_count"] == payload["games_completed"] == 3
     assert payload["total_samples"] == sum(game["move_count"] for game in games)
     assert results == [("square8_2p", {0: 0, 1: 1}.get(game["winner"], -1)) for game in games]

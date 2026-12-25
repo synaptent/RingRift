@@ -43,6 +43,7 @@ def temp_dir():
 def aria2_config():
     """Create a test Aria2Config."""
     return Aria2Config(
+        enabled=True,
         connections_per_server=4,
         split=4,
         max_concurrent_downloads=2,
@@ -85,7 +86,7 @@ class TestAria2Config:
     def test_bittorrent_defaults(self):
         """Test BitTorrent configuration defaults."""
         config = Aria2Config()
-        assert config.enable_bittorrent is True
+        assert config.enable_bittorrent is False
         assert config.bt_enable_dht is True
         assert config.bt_enable_lpd is True
         assert config.bt_enable_pex is True
@@ -443,6 +444,7 @@ class TestAria2TransportBuildCommand:
         cmd = transport._build_aria2_command(temp_dir, urls=["http://example.com/file"])
 
         assert "--enable-dht=true" not in cmd
+        assert "--follow-torrent=false" in cmd  # Or a downloaded .torrent file would start it
 
     def test_continue_download_option(self, temp_dir):
         """Test continue download option."""

@@ -201,6 +201,7 @@ def _emit_gpu_selfplay_complete(
         publish_sync(
             event_type=StageEvent.GPU_SELFPLAY_COMPLETE,
             payload={
+                "success": True,  # Only a finished run is announced
                 "config_key": config_key,
                 "board_type": board_type,
                 "num_players": num_players,

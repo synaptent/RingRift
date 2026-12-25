@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shlex
 import sqlite3
 import tempfile
@@ -30,6 +31,7 @@ from app.utils.sqlite_utils import open_readonly_sqlite
 logger = logging.getLogger(__name__)
 
 SECOND_FOLDER = "second"
+MAX_LINKS = 5  # From one link to the next
 _ERRORS = (DatabaseReplacementRefusedError, PulledDatabaseError, sqlite3.Error, OSError, asyncio.TimeoutError)
 
 
@@ -49,6 +51,47 @@ def _complete_fetched(copy: Path) -> None:
     fold_wal_in(copy)
     with closing(open_readonly_sqlite(copy, timeout=30.0)) as conn:
         refuse_damaged(conn, copy)
+
+
+async def fetch_with_wal(
+    host: str, path: str, folder: Path, ssh: str, timeout: int, bandwidth_kbps: int = 0, limit: float | None = None
+) -> Path:
+    """Copy a database of another computer, and its -wal, into a new folder below folder. Returns where it is.
+
+    SQLite keeps the -wal beside the file itself. So if path is a link, both are fetched from where it leads.
+    There may be no database afterwards, as rsync doesn't mind if a file that it should include is missing.
+
+    Args:
+        timeout: Seconds without any data after which rsync gives up
+        limit: Seconds that one rsync may take, or None
+    """
+    for number in range(MAX_LINKS + 1):
+        parent, slash, name = path.rpartition("/")
+        source = f"{parent}{slash}" or "./"
+        # The names come from another computer. This one becomes part of a path here, and a pattern for rsync
+        if not SAFE_FILE_NAME.fullmatch(name):
+            raise OSError(f"its name isn't safe: {name!r}")
+        # rsync quotes a path itself since 3.2.4, but not before, so only one that needs no quotes always works
+        if quote_remote_path(source) != source:
+            raise OSError(f"the name of its folder can't be given to every rsync: {source}")
+        incoming = folder / f"fetched_{number}"
+        incoming.mkdir()
+        command = ["rsync", "-az", f"--timeout={timeout}"]
+        command += [f"--include=/{name}", f"--include=/{name}-wal", "--exclude=*"]
+        if bandwidth_kbps > 0:
+            command.append(f"--bwlimit={bandwidth_kbps}")
+        returncode, _, error = await _run_command([*command, "-e", ssh, f"{host}:{source}", f"{incoming}/"], limit)
+        if returncode:
+            raise OSError(error.decode("utf-8", errors="replace").strip()[:200] or f"exit code {returncode}")
+        copy = incoming / name
+        if not copy.is_symlink():
+            if any(file.is_symlink() or not file.is_file() for file in incoming.iterdir()):
+                raise OSError("what arrived isn't a file")
+            return copy
+        # Never followed here, where it would lead to a file of this computer
+        target = os.readlink(copy)
+        path = target if target.startswith("/") else f"{source}{target}"
+    raise OSError(f"it is a link to a link, more than {MAX_LINKS} times")
 
 
 async def _install(copy: Path, backup: Path) -> None:
@@ -149,24 +192,11 @@ class DatabaseBackups:
         # The names come from another computer and become part of a path here
         if not all(SAFE_FILE_NAME.fullmatch(part) for part in path.split("/")):
             raise OSError("its name isn't safe")
-        name = backup.name
-        source = f"{games_dir.rstrip('/')}/{path}".removesuffix(name)
-        # rsync quotes a path itself since 3.2.4, but not before, so only one that needs no quotes always works
-        if quote_remote_path(source) != source:
-            raise OSError(f"the name of its folder can't be given to every rsync: {source}")
         backup.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=backup.parent, prefix=f".{name}.") as temporary:
-            # --copy-links, as a link would lead to a file of this computer
-            command = ["rsync", "-az", "--copy-links", f"--timeout={timeout}"]
-            command += [f"--include=/{name}", f"--include=/{name}-wal", "--exclude=*"]
-            if bandwidth_kbps > 0:
-                command.append(f"--bwlimit={bandwidth_kbps}")
+        with tempfile.TemporaryDirectory(dir=backup.parent, prefix=f".{backup.name}.") as temporary:
             # No limit for the whole transfer, as rsync stops by itself if nothing arrives any more
-            returncode, _, error = await _run_command([*command, "-e", ssh, f"{host}:{source}", f"{temporary}/"], None)
-            if returncode:
-                raise OSError(error.decode("utf-8", errors="replace").strip()[:200] or f"exit code {returncode}")
-            copy = Path(temporary, name)
-            if any(path.is_symlink() or not path.is_file() for path in Path(temporary).iterdir()):
-                raise OSError("what arrived isn't a file")
+            copy = await fetch_with_wal(
+                host, f"{games_dir.rstrip('/')}/{path}", Path(temporary), ssh, timeout, bandwidth_kbps
+            )
             await asyncio.to_thread(_complete_fetched, copy)
             await _install(copy, backup)

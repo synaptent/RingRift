@@ -48,14 +48,14 @@ def mock_transport_config():
     config.enable_p2p = True
     config.enable_gossip = True
     config.enable_ssh = True
-    config.enable_bittorrent = True
+    config.enable_bittorrent = False
     config.aria2_connections_per_server = 16
     config.aria2_split = 16
     config.aria2_data_server_port = 8766
     config.gossip_port = 8765
     config.ssh_timeout = 30
     config.fallback_chain = ["aria2", "ssh", "p2p"]
-    config.get_fallback_chain_for_size = MagicMock(return_value=["bittorrent", "aria2", "ssh"])
+    config.get_fallback_chain_for_size = MagicMock(return_value=["aria2", "ssh"])
     return config
 
 

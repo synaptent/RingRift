@@ -19,12 +19,6 @@ This guide documents the solutions implemented to prevent such issues.
                      TRANSFER REQUEST
                            │
          ┌─────────────────┴─────────────────┐
-         │       SIZE-BASED ROUTING          │
-         │  > 50MB → BitTorrent (primary)    │
-         │  < 50MB → aria2/rsync             │
-         └─────────────────┬─────────────────┘
-                           │
-         ┌─────────────────┴─────────────────┐
          │    PRE-TRANSFER CHECKSUM          │
          │  Source computes: SHA256 + size   │
          │  NPZ: + array shapes              │
@@ -32,7 +26,6 @@ This guide documents the solutions implemented to prevent such issues.
                            │
          ┌─────────────────┴─────────────────┐
          │       TRANSFER EXECUTION          │
-         │  BitTorrent: piece-level SHA1     │
          │  aria2: multi-source + checksum   │
          │  rsync: --checksum flag           │
          └─────────────────┬─────────────────┘
@@ -117,36 +110,15 @@ else:
 - Data types are correct
 - No truncated/corrupted array data
 
-### 3. BitTorrent for Large Files (`app/distributed/aria2_transport.py`)
+### 3. aria2 Downloads (`app/distributed/aria2_transport.py`)
 
-BitTorrent provides piece-level SHA1 verification, making it ideal for large files:
+Off by default, see `RINGRIFT_ARIA2_DOWNLOADS_ENABLED` in
+[the environment reference](AI_SERVICE_ENVIRONMENT_REFERENCE.md). Files arrive in a temporary folder and
+are moved once they are complete. `sync_models` and `sync_training_data` never replace a file.
 
-```python
-from app.distributed.aria2_transport import Aria2Transport, Aria2Config
-
-transport = Aria2Transport(Aria2Config(
-    prefer_torrent_for_large_files=True,
-    large_file_threshold_bytes=50_000_000,  # 50MB
-    enable_bittorrent=True,
-    bt_enable_dht=True,
-    bt_enable_lpd=True,
-))
-
-# Will automatically use BitTorrent for files > 50MB
-success, bytes_transferred, error = await transport.download_with_torrent_fallback(
-    file_path="training/hex8_2p.npz",
-    output_dir=Path("data/training"),
-    expected_size=200_000_000,  # 200MB - will trigger BitTorrent
-    expected_checksum="sha256:abc123...",
-)
-```
-
-**BitTorrent benefits:**
-
-- Piece-level SHA1 verification (catches corruption rsync misses)
-- Multi-peer downloads for redundancy
-- Resume capability across connection drops
-- DHT for trackerless peer discovery in the cluster
+BitTorrent is off as well, because it offers our files to a public network. No script or service may switch
+it on. The commands `seed`, `bt-download` and `swarm-sync` of `scripts/p2p_model_distribution.py` stop unless
+a person adds `--offer-files-publicly`.
 
 ### 4. Unified Resilient Transfer (`app/distributed/resilient_transfer.py`)
 
@@ -173,9 +145,7 @@ else:
     print(f"Transfer failed after {result.retries} retries: {result.error}")
 ```
 
-### 5. Unified Distribution with BitTorrent (`app/coordination/unified_distribution_daemon.py`)
-
-The unified distribution daemon now uses BitTorrent for large models:
+### 5. Unified Distribution (`app/coordination/unified_distribution_daemon.py`)
 
 ```python
 from app.coordination.unified_distribution_daemon import (
@@ -184,8 +154,8 @@ from app.coordination.unified_distribution_daemon import (
 )
 
 config = DistributionConfig(
-    use_bittorrent_for_large_files=True,
-    bittorrent_threshold_bytes=50_000_000,  # 50MB
+    send_large_files=False,
+    large_file_threshold_bytes=50_000_000,  # 50MB
     verify_checksums=True,
 )
 
@@ -193,11 +163,9 @@ daemon = get_distribution_daemon(config)
 await daemon.start()
 ```
 
-**Transport priority:**
-
-1. BitTorrent for files > 50MB (piece-level verification)
-2. HTTP streaming (fast for smaller files)
-3. rsync fallback (reliable but slower)
+It sends files over HTTP, or else with rsync. Files above the threshold are not sent unless
+`send_large_files` is on. The log says so, and the distribution counts as failed. A file only goes into the
+manifest once the node has confirmed its checksum.
 
 The same daemon handles NPZ distribution after `NPZ_EXPORT_COMPLETE` events, so
 model and training-data delivery share the same transport and verification path.
@@ -275,18 +243,10 @@ if not result.valid:
     raise ValueError(f"Export produced corrupted NPZ: {result.errors}")
 ```
 
-### 3. Let Large Files Use BitTorrent
-
-Don't force HTTP for large files - BitTorrent's piece verification catches corruption:
+### 3. Always Pass a Checksum
 
 ```python
-# DON'T: Force HTTP for large files
-await transport.download_file(url, output)
-
-# DO: Let the transport choose based on file size
-await transport.download_with_torrent_fallback(
-    file_path, output_dir, expected_size=file_size
-)
+await transport.download_file(urls, output_dir, filename, expected_checksum=checksum)
 ```
 
 ### 4. Handle Verification Failures Gracefully
@@ -312,7 +272,6 @@ The following metrics are tracked for monitoring:
 - `checksum_failures` - Number of checksum mismatches detected
 - `npz_validation_failures` - Number of NPZ structure validation failures
 - `quarantine_count` - Number of files moved to quarantine
-- `bittorrent_usage_ratio` - Percentage of large file transfers using BitTorrent
 - `verification_latency_ms` - Time spent on post-transfer verification
 
 ### Health Checks
@@ -351,16 +310,11 @@ if not health.healthy:
 2. Re-export from the original database
 3. If source database is corrupted, restore from backup
 
-### "BitTorrent transfer timeout"
+### "aria2 downloads are off"
 
-**Cause:** No active seeders or network issues
+**Cause:** `RINGRIFT_ARIA2_DOWNLOADS_ENABLED` isn't set, which is the default
 
-**Solution:**
-
-1. Check if source node has the .torrent file and is seeding
-2. Verify BitTorrent ports (51413, 6881) are open
-3. Check DHT connectivity in cluster
-4. Fall back to HTTP if BitTorrent unavailable
+**Solution:** See [the environment reference](AI_SERVICE_ENVIRONMENT_REFERENCE.md)
 
 ### "Transfer speed very slow"
 
@@ -370,7 +324,6 @@ if not health.healthy:
 
 1. Check PROVIDER_BANDWIDTH_HINTS for the target node
 2. Verify network path between nodes
-3. Consider using BitTorrent for multi-source downloads
 
 ## Related Files
 
@@ -378,9 +331,9 @@ if not health.healthy:
 | ------------------------------------------------- | ---------------------------------- |
 | `app/distributed/sync_utils.py`                   | Verified rsync functions           |
 | `app/coordination/npz_validation.py`              | NPZ structure validation           |
-| `app/distributed/aria2_transport.py`              | BitTorrent + HTTP transport        |
+| `app/distributed/aria2_transport.py`              | HTTP transport, BitTorrent off     |
 | `app/distributed/resilient_transfer.py`           | Unified transfer abstraction       |
-| `app/coordination/unified_distribution_daemon.py` | Model distribution with BT         |
+| `app/coordination/unified_distribution_daemon.py` | Model distribution                 |
 | `app/coordination/sync_bandwidth.py`              | Provider bandwidth hints           |
 | `app/coordination/auto_sync_daemon.py`            | Cluster data sync (broadcast)      |
 | `app/coordination/sync_integrity.py`              | Integrity verification utilities   |

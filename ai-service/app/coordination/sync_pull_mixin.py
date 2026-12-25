@@ -100,8 +100,9 @@ async def list_remote_databases(ssh: list[str], remote_path: str) -> dict[str, s
         *ssh,
         f"cd {quote_remote_path(remote_path)} && {{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
         "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null | while IFS= read -r db; do "
-        # The version. An empty -wal has no games
-        "printf '%s\\t' \"$db\"; for file in \"$db\" \"$db-wal\"; do "
+        # The version. An empty -wal has no games. If the database is a link, its -wal is beside the file itself
+        "real=$(readlink -f \"$db\" 2>/dev/null) || real=$db; "
+        "printf '%s\\t' \"$db\"; for file in \"$db\" \"$real-wal\"; do "
         "if [ -s \"$file\" ]; then stat -L -c '%s %.Y' \"$file\" || stat -L -f '%z %Fm' \"$file\"; else echo 0 0; fi "
         "2>/dev/null; done | paste -sd ' ' -; done",
     ], 30.0)

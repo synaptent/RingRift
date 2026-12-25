@@ -39,6 +39,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -801,6 +802,8 @@ def download_with_aria2(
         "--allow-overwrite", "true",
         "--continue", "true",
         "--quiet", "true",
+        "--follow-torrent", "false",
+        "--follow-metalink", "false",
         # The token goes through standard input, not the process list
         "--input-file", "-",
     ]
@@ -851,10 +854,10 @@ def batch_download_aria2(
     input_list: str,
     connections: int = ARIA2_CONNECTIONS,
     max_concurrent: int = 5,
-) -> tuple[int, int]:
-    """Run a batch download from an aria2c input list."""
+) -> bool:
+    """Run a batch download from an aria2c input list. Return whether aria2c ended by itself."""
     if not input_list:
-        return 0, 0
+        return True
 
     cmd = [
         "aria2c",
@@ -866,29 +869,32 @@ def batch_download_aria2(
         "--auto-file-renaming", "false",
         "--allow-overwrite", "true",
         "--summary-interval", "10",
+        "--follow-torrent", "false",  # Never BitTorrent, whatever a server sends
+        "--follow-metalink", "false",
     ]
 
     try:
-        result = subprocess.run(
-            cmd,
-            input=input_list,
-            capture_output=True,
-            text=True,
-            timeout=3600,
-        )
-
-        # Parse output for success/failure counts
-        success = result.stdout.count("Download complete")
-        failure = result.stdout.count("Download failed") + result.stdout.count("ERROR")
-
-        return success, failure
-
+        subprocess.run(cmd, input=input_list, capture_output=True, text=True, timeout=3600)
+        return True
     except subprocess.TimeoutExpired:
         logger.error("Batch download timeout")
-        return 0, 1
     except Exception as e:
         logger.error(f"Batch download error: {e}")
-        return 0, 1
+    return False
+
+
+def store_download(copy: Path, target: Path) -> bool:
+    """Put a complete download where it belongs. An older file with that name stays beside it."""
+    if not copy.is_file() or Path(f"{copy}.aria2").exists():
+        logger.error(f"Not or only partly downloaded: {target}")
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        older = target.with_name(f"{target.name}.replaced-{datetime.now():%Y%m%d-%H%M%S}")
+        target.rename(older)
+        logger.info(f"The earlier {target.name} is now {older}")
+    copy.replace(target)
+    return True
 
 
 # ============================================
@@ -986,7 +992,13 @@ def sync_data(
         return 0, 0
 
     logger.info(f"Starting download of {len(plan.files_to_download)} files...")
-    success, failure = batch_download_aria2(generate_aria2_input(plan.files_to_download, ROOT))
+    files = plan.files_to_download
+    ROOT.mkdir(parents=True, exist_ok=True)
+    # Not where the files belong, as aria2 would continue a different file with the same name
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".download.") as temporary:
+        ended = batch_download_aria2(generate_aria2_input(files, Path(temporary)))
+        success = sum(store_download(Path(temporary, f.path), ROOT / f.path) for f in files) if ended else 0
+    failure = len(files) - success
 
     logger.info(f"Sync complete: {success} succeeded, {failure} failed")
     return success, failure
@@ -999,7 +1011,7 @@ def sync_games(source_urls: list[str], max_age_hours: float = 168, dry_run: bool
         return 0, 0
 
     async def sync():
-        transport = Aria2Transport(Aria2Config(enable_bittorrent=False))  # Only downloads from the sources
+        transport = Aria2Transport(Aria2Config(enabled=True))  # A person started this command
         try:
             return await transport.sync_games(source_urls, ROOT / "data" / "games" / "synced", max_age_hours, dry_run)
         finally:

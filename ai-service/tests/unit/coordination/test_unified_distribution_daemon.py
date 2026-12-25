@@ -163,11 +163,11 @@ class TestDistributionConfig:
         assert config.verify_checksums is True
         assert config.checksum_timeout_seconds == 30.0
 
-    def test_default_bittorrent_settings(self):
-        """Test default BitTorrent settings."""
+    def test_default_large_file_settings(self):
+        """Larger files are only sent if somebody asks for it."""
         config = DistributionConfig()
-        assert config.use_bittorrent_for_large_files is True
-        assert config.bittorrent_threshold_bytes == 50_000_000
+        assert config.send_large_files is False
+        assert config.large_file_threshold_bytes == 50_000_000
 
     def test_default_paths(self):
         """Test default path settings."""
@@ -192,12 +192,12 @@ class TestDistributionConfig:
             sync_timeout_seconds=120.0,
             retry_count=5,
             http_port=9999,
-            use_bittorrent_for_large_files=False,
+            send_large_files=True,
         )
         assert config.sync_timeout_seconds == 120.0
         assert config.retry_count == 5
         assert config.http_port == 9999
-        assert config.use_bittorrent_for_large_files is False
+        assert config.send_large_files is True
 
     def test_all_fields_customizable(self):
         """Test all fields can be customized."""
@@ -215,8 +215,8 @@ class TestDistributionConfig:
             fallback_to_rsync=False,
             verify_checksums=False,
             checksum_timeout_seconds=60.0,
-            use_bittorrent_for_large_files=False,
-            bittorrent_threshold_bytes=100_000_000,
+            send_large_files=True,
+            large_file_threshold_bytes=100_000_000,
             models_dir="custom_models",
             training_data_dir="custom_data",
             validate_npz_structure=False,

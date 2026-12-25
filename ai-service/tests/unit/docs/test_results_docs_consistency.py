@@ -930,7 +930,7 @@ def test_distribution_docs_use_unified_distribution_surfaces() -> None:
     assert "app/coordination/unified_distribution_daemon.py" in transfer_text
     assert "DistributionConfig(" in transfer_text
     assert "get_distribution_daemon(config)" in transfer_text
-    assert "bittorrent_threshold_bytes=50_000_000" in transfer_text
+    assert "large_file_threshold_bytes=50_000_000" in transfer_text
     assert "NPZ_EXPORT_COMPLETE" in transfer_text
     assert "ModelDistributionConfig(" not in transfer_text
     assert "ModelDistributionDaemon(config)" not in transfer_text

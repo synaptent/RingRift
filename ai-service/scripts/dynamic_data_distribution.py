@@ -405,7 +405,9 @@ class DataDistributionDaemon:
 
         # Fallback 1: Try aria2 if available (supports resume, chunked downloads)
         logger.warning(f"  wget failed for {filename}, trying aria2...")
-        aria2_cmd = "which aria2c && " + download("aria2c -q --allow-overwrite=true -o")
+        aria2_cmd = "which aria2c && " + download(
+            "aria2c -q --allow-overwrite=true --follow-torrent=false --follow-metalink=false -o"
+        )
         code, _, stderr = await self._run_ssh_command(node, aria2_cmd, timeout=timeout * 2)
 
         if code == 0:

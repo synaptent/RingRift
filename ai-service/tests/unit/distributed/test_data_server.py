@@ -380,7 +380,7 @@ async def test_aria2_transport_gets_in_without_showing_the_token(server, token, 
     (server.data.models / "big.pth").write_bytes(big)
     _make_game_databases(server)
     transport = Aria2Transport(
-        Aria2Config(data_server_port=server.port, enable_bittorrent=False, timeout=20, max_tries=1)
+        Aria2Config(enabled=True, data_server_port=server.port, timeout=20, max_tries=1)
     )
     out = tmp_path / "out"
     try:

@@ -33,13 +33,12 @@ class DistributionDeliveryMixin:
         file_path: Path,
         target: dict[str, Any] | str,
         data_type: DataType,
-        use_bittorrent: bool,
         source_checksum: str | None,
     ) -> bool:
         """Distribute a single file to a single target node.
 
         December 29, 2025: Extracted from _run_smart_distribution for parallel execution.
-        Tries transport methods in order: BitTorrent > HTTP > rsync
+        Tries transport methods in order: HTTP > rsync
 
         Returns:
             True if distribution succeeded, False otherwise.
@@ -65,54 +64,26 @@ class DistributionDeliveryMixin:
             except Exception as cb_err:
                 logger.debug(f"Circuit breaker check failed: {cb_err}")
 
-        # Try BitTorrent for large files
-        if use_bittorrent and await self._distribute_via_bittorrent(file_path, target):
-            self._record_delivery(
-                node_id, node_host, str(file_path), data_type,
-                True, True, time.time() - start_time, "bittorrent"
-            )
-            self._record_circuit_breaker_success(node_id)
-            # January 2026: Register model in manifest after successful distribution
-            self._register_model_in_manifest(file_path, node_id, data_type)
-            return True
-
         # Try HTTP
         if self.config.use_http_distribution and await self._distribute_via_http(
             file_path, target, data_type
         ):
-            # Verify checksum
-            checksum_ok = True
-            if source_checksum:
-                checksum_ok = await self._verify_remote_checksum(
-                    target, file_path, source_checksum, data_type
-                )
-            if checksum_ok:
-                self._record_delivery(
-                    node_id, node_host, str(file_path), data_type,
-                    True, checksum_ok, time.time() - start_time, "http"
-                )
-                self._record_circuit_breaker_success(node_id)
-                # January 2026: Register model in manifest after successful distribution
-                self._register_model_in_manifest(file_path, node_id, data_type)
+            confirmed = bool(source_checksum) and await self._verify_remote_checksum(
+                target, file_path, source_checksum, data_type
+            )
+            if confirmed or not source_checksum:
+                self._record_sent(node_id, node_host, file_path, data_type, confirmed, start_time, "http")
                 return True
 
         # Fallback to rsync
         if self.config.fallback_to_rsync and await self._distribute_via_rsync(
             file_path, target, data_type
         ):
-            checksum_ok = True
-            if source_checksum:
-                checksum_ok = await self._verify_remote_checksum(
-                    target, file_path, source_checksum, data_type
-                )
-            if checksum_ok:
-                self._record_delivery(
-                    node_id, node_host, str(file_path), data_type,
-                    True, checksum_ok, time.time() - start_time, "rsync"
-                )
-                self._record_circuit_breaker_success(node_id)
-                # January 2026: Register model in manifest after successful distribution
-                self._register_model_in_manifest(file_path, node_id, data_type)
+            confirmed = bool(source_checksum) and await self._verify_remote_checksum(
+                target, file_path, source_checksum, data_type
+            )
+            if confirmed or not source_checksum:
+                self._record_sent(node_id, node_host, file_path, data_type, confirmed, start_time, "rsync")
                 return True
 
         # All methods failed
@@ -199,59 +170,6 @@ class DistributionDeliveryMixin:
 
         except (OSError, asyncio.TimeoutError, subprocess.SubprocessError) as e:
             logger.debug(f"rsync to {host} failed: {e}")
-            return False
-
-    async def _distribute_via_bittorrent(
-        self, file_path: Path, target: dict[str, Any] | str
-    ) -> bool:
-        """Distribute file via BitTorrent.
-
-        Phase 5 Step 9: Adds S3 web seeds to torrent files so peers can
-        fall back to HTTP download from S3 when BitTorrent swarm is thin.
-        """
-        try:
-            from app.distributed.aria2_transport import Aria2Config, Aria2Transport
-
-            transport = Aria2Transport(Aria2Config(enable_bittorrent=True))
-
-            # Phase 5 Step 9: Add S3 web seed for hybrid HTTP+BT downloads.
-            # Determine the S3 key based on file type (model vs training data).
-            web_seeds = []
-            bucket = self.config.s3_bucket
-            if bucket:
-                file_name = file_path.name
-                if file_name.endswith(".npz"):
-                    # NPZ files stored under consolidated/training/
-                    # Derive config_key from filename (e.g., hex8_2p.npz -> hex8_2p)
-                    config_key = file_name.replace(".npz", "")
-                    s3_url = (
-                        f"https://{bucket}.s3.amazonaws.com/"
-                        f"consolidated/training/{config_key}.npz"
-                    )
-                    web_seeds.append(s3_url)
-                elif file_name.endswith(".pth"):
-                    s3_url = (
-                        f"https://{bucket}.s3.amazonaws.com/"
-                        f"consolidated/models/{file_name}"
-                    )
-                    web_seeds.append(s3_url)
-
-            torrent_path, info_hash, _error = await transport.create_and_register_torrent(
-                file_path, web_seeds=web_seeds if web_seeds else None
-            )
-
-            if not info_hash:
-                return False
-
-            # Start seeding
-            await transport.seed_file(file_path, torrent_path, duration_seconds=600)
-            await transport.close()
-            return True
-
-        except ImportError:
-            return False
-        except (OSError, asyncio.TimeoutError, ConnectionError, RuntimeError) as e:
-            logger.debug(f"BitTorrent distribution failed: {e}")
             return False
 
     def _get_external_storage_dest(
@@ -558,6 +476,28 @@ class DistributionDeliveryMixin:
                 f"{failed_nodes[:3]}{'...' if len(failed_nodes) > 3 else ''}"
             )
 
+    def _record_sent(
+        self,
+        node_id: str,
+        host: str,
+        file_path: Path,
+        data_type: DataType,
+        confirmed: bool,
+        start_time: float,
+        method: str,
+    ) -> None:
+        """Record a file that was sent. Only one that the node has confirmed goes into the manifest."""
+        unknown = "" if confirmed else "Sent, but there was no checksum with which the node could confirm it"
+        self._record_delivery(
+            node_id, host, str(file_path), data_type,
+            True, confirmed, time.time() - start_time, method, unknown
+        )
+        self._record_circuit_breaker_success(node_id)
+        if confirmed:
+            self._register_model_in_manifest(file_path, node_id, data_type)
+        else:
+            logger.warning(f"{file_path.name} to {node_id}: {unknown}")
+
     def _record_delivery(
         self,
         node_id: str,
@@ -608,14 +548,10 @@ class DistributionDeliveryMixin:
                     )
                     self._delivery_ledger.record_delivery_verified(record.delivery_id)
                 elif success and not checksum_ok:
-                    # Transferred but checksum failed
+                    # Sent, but not confirmed by the node
                     self._delivery_ledger.record_delivery_transferred(
                         delivery_id=record.delivery_id,
                         checksum="",
-                    )
-                    self._delivery_ledger.record_delivery_failed(
-                        record.delivery_id,
-                        "Checksum verification failed",
                     )
                 else:
                     # Failed to transfer

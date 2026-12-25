@@ -151,6 +151,29 @@ def test_a_setup_that_fails_leaves_the_file_as_it_was(tmp_path, make_file, journ
     assert _games(path) == make_file.games
 
 
+def test_an_upgrade_that_sqlite_undoes_by_itself_is_an_error(tmp_path, monkeypatch):
+    """As after a full disk. Some steps only log their errors, and the version must not be raised then."""
+    path = tmp_path / "games.db"
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript(OLD_TABLES)
+    before = _look(path)
+    upgrade = GameReplayDB._migrate_v14_to_v15
+
+    def undone(self, conn):
+        conn.execute("ROLLBACK")
+        upgrade(self, conn)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(GameReplayDB, "_migrate_v14_to_v15", undone)
+        with pytest.raises(sqlite3.OperationalError, match="undid the change to schema version 15"):
+            GameReplayDB(str(path))
+    assert _look(path)[0] == before[0]
+    assert _games(path) == ["old game"]
+
+    GameReplayDB(str(path)).close()
+    assert _look(path)[0] == SCHEMA_VERSION
+
+
 def test_a_new_database_has_everything_in_the_script(tmp_path):
     GameReplayDB(str(tmp_path / "games.db")).close()
     with closing(sqlite3.connect(tmp_path / "script.db")) as conn:

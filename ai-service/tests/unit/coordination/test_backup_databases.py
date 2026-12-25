@@ -14,6 +14,7 @@ from app.coordination import backup_databases, owc_push_daemon, owc_sync_manager
 from app.coordination.backup_databases import SECOND_FOLDER, DatabaseBackups
 from app.coordination.owc_push_daemon import OWCPushConfig, OWCPushDaemon
 from app.coordination.owc_sync_manager import OWCSyncConfig, OWCSyncManager
+from app.coordination.pulled_databases import PulledDatabaseError
 from app.utils.remote_database import push_database
 
 # Runs the command here, with its last argument as the shell would see it
@@ -198,23 +199,51 @@ def test_pull_refuses_an_index_with_wrong_content(tmp_path, ssh):
     assert not leftovers(folder)
 
 
-def test_pull_of_a_linked_database_leaves_the_file_behind_the_link_alone(tmp_path, ssh):
-    """The same path often exists on both computers. Here it is the same file."""
+@pytest.mark.parametrize("links", ["one", "two"])
+def test_pull_of_a_linked_database_takes_the_games_of_its_wal_file(tmp_path, ssh, links):
+    """SQLite keeps the -wal file beside the database, not beside a link. The same path often exists on both
+    computers. Here it is the same file, and must stay as it is."""
     node, folder, backups = tmp_path / "games", tmp_path / "drive" / "node", DatabaseBackups()
-    own = tmp_path / "own" / "a.db"
+    own = tmp_path / "own" / "real.db"
     make(own, "one")
     node.mkdir()
-    (node / "a.db").symlink_to(own)
+    if links == "one":
+        (node / "a.db").symlink_to(own)
+    else:
+        (tmp_path / "own" / "newest.db").symlink_to("real.db")
+        (node / "a.db").symlink_to("../own/newest.db")
     with closing(make(own, "two", keep_open=True)) as running:
-        before = {path.name: path.read_bytes() for path in own.parent.glob("a.db*") if path.suffix != ".db-shm"}
+        before = {path.name: path.read_bytes() for path in own.parent.glob("real.db*") if path.suffix != ".db-shm"}
+        assert before["real.db-wal"]
         assert pull(backups, node, folder, ssh) == (1, 0)
         assert not (folder / "a.db").is_symlink()
-        assert games(folder / "a.db") == {"one"}  # SQLite's -wal file isn't beside the link
+        assert games(folder / "a.db") == {"one", "two"}
         assert {name: (own.parent / name).read_bytes() for name in before} == before
-        running.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    assert pull(backups, node, folder, ssh) == (1, 0)  # The link itself hasn't changed
-    assert games(folder / "a.db") == {"one", "two"}
-    assert pull(backups, node, folder, ssh) == (0, 0)
+        assert pull(backups, node, folder, ssh) == (0, 0)
+
+        running.execute("INSERT INTO games VALUES ('three', 'completed', 'now')")
+        running.commit()  # Changes only the -wal file
+        assert pull(backups, node, folder, ssh) == (1, 0)
+        assert games(folder / "a.db") == {"one", "two", "three"}
+    assert not leftovers(folder)
+
+
+@pytest.mark.parametrize("target, reason", [
+    ("a.db", "link to a link"),  # To itself
+    ("missing.db", "can't be brought in"),
+    ("../other folder/b.db", "can't be given to every rsync"),
+    ("b*.db", "isn't safe"),
+])
+def test_pull_reports_a_link_that_it_cannot_follow(tmp_path, ssh, target, reason):
+    node, folder = tmp_path / "games", tmp_path / "drive" / "node"
+    make(tmp_path / "other folder" / "b.db", "one")
+    make(node / "b*.db", "one")
+    (node / "a.db").symlink_to(target)
+
+    with pytest.raises((OSError, PulledDatabaseError), match=reason):
+        asyncio.run(DatabaseBackups._pull_one("node", str(node), "a.db", folder / "a.db", ssh, 0, 60))
+    assert not [path for path in folder.rglob("*") if path.is_file()]
+    assert not leftovers(folder)
 
 
 @pytest.mark.parametrize("suffix", ["", "-wal"])

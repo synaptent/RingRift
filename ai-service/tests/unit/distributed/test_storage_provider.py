@@ -622,7 +622,7 @@ class TestSyncProtocolConfig:
         assert config.enable_ssh is True
         assert config.enable_p2p is True
         assert config.enable_gossip is True
-        assert config.enable_bittorrent is True
+        assert config.enable_bittorrent is False
         assert config.aria2_connections_per_server == 16
         assert config.bittorrent_threshold_bytes == 50_000_000
 
@@ -639,7 +639,7 @@ class TestSyncProtocolConfig:
         """Test fallback chain for large files."""
         from app.distributed.storage_provider import SyncProtocolConfig
 
-        config = SyncProtocolConfig()
+        config = SyncProtocolConfig(enable_bittorrent=True)
 
         chain = config.get_fallback_chain_for_size(100_000_000)  # 100MB
         assert "bittorrent" in chain
@@ -649,7 +649,7 @@ class TestSyncProtocolConfig:
         """Test fallback chain when BitTorrent is disabled."""
         from app.distributed.storage_provider import SyncProtocolConfig
 
-        config = SyncProtocolConfig(enable_bittorrent=False)
+        config = SyncProtocolConfig()
 
         chain = config.get_fallback_chain_for_size(100_000_000)  # 100MB
         assert "bittorrent" not in chain

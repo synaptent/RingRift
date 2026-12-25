@@ -772,6 +772,8 @@ class DataPipelineController:
                         f"Synced {result.files_synced} {category} files "
                         f"({result.bytes_transferred / (1024*1024):.1f}MB)"
                     )
+                for error in result.errors:
+                    logger.warning(f"Remote sync of {category}: {error}")
 
         except Exception as e:
             logger.error(f"Remote sync failed: {e}")

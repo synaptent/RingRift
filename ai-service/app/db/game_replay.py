@@ -590,7 +590,9 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
 
         Either is one transaction that takes the write lock first. So another thread or
         program that opens the same file sees none of it or all of it, and after an error
-        the file is as it was.
+        the file is as it was. Only if SQLite itself undid the transaction in the middle of
+        a step may the rest of that step stay. The version doesn't, so the next opening
+        does the step again.
         """
         with self._get_conn() as conn:
             version = self._find_schema_version(conn)
@@ -641,7 +643,13 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             return 1
 
     def _set_schema_version(self, conn: sqlite3.Connection, version: int) -> None:
-        """Set schema version in database."""
+        """Set schema version in database, in the transaction of the setup or upgrade.
+
+        After some errors, such as a full disk, SQLite undoes the transaction by itself. A
+        migration that only logs its error must not raise the version then.
+        """
+        if not conn.in_transaction:
+            raise sqlite3.OperationalError(f"SQLite undid the change to schema version {version}, see the log")
         conn.execute(
             "INSERT OR REPLACE INTO schema_metadata (key, value) VALUES ('schema_version', ?)",
             (str(version),),
