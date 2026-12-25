@@ -92,3 +92,13 @@ def test_short_export_stops_before_training(pipeline, monkeypatch):
         pipeline.main()
     assert exc.value.code == 1
     assert pipeline.results[-1].error == "Quick fixture exported 63 of 64 decisions"
+
+
+def test_quick_fixture_passes_the_replay_check(pipeline, tmp_path, monkeypatch):
+    """Otherwise the export leaves the games out, and training refuses the file."""
+    from scripts.jsonl_to_npz import _game_problem
+
+    monkeypatch.setattr(pipeline, "QUICK_FIXTURE_GAMES", 2)
+    pipeline._write_quick_fixture_jsonl(tmp_path / "games.jsonl")
+    games = [json.loads(line) for line in (tmp_path / "games.jsonl").read_text().splitlines()]
+    assert [_game_problem(game) for game in games] == [None, None]

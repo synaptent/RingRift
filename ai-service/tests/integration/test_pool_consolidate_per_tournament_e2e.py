@@ -1,9 +1,9 @@
 """End-to-end tests for Capability 22: Pool Builder, DB Consolidation, PER & Distributed Tournament.
 
 Exercises real entrypoints and negative controls across:
-1. ``scripts/consolidate_jsonl_databases.py`` (atomic SAVEPOINT per game, pre-insert
-   move_json validation rejecting corrupt JSON & missing/empty coords, excluded_from_training
-   filtering, schema column intersection).
+1. ``scripts/consolidate_jsonl_databases.py`` (atomic SAVEPOINT per game, replay check of
+   whole games rejecting corrupt JSON, missing/empty coords & missing moves, counts of the
+   games left out, excluded_from_training filtering, schema column intersection).
 2. ``scripts/build_canonical_training_pool_db.py`` (excluded_from_training exclusion,
    holdout_db != quarantine_db guard, URI-quoted paths with ``?``/``#``, transaction
    rollback + foreign_keys restoration in ``_attach_copy_detach``).
@@ -21,20 +21,52 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from app.db.replay_serialization import _serialize_move
+from app.models import MoveType
 from scripts import (
     build_canonical_training_pool_db,
     consolidate_jsonl_databases,
     distributed_tournament,
     prioritized_replay,
 )
+from tests.unit.coordination.test_canonical_replay_check import game
 
 
-def _create_consolidate_source_db(db_path: Path) -> None:
+def _insert_whole_game(conn, game, game_id: str, *, first_number: int = 0, excluded: int = 0) -> None:
+    _, moves, final = game
+    conn.execute(
+        "INSERT INTO games VALUES (?,'hex8',2,'2026-12-23T00:00:00Z','completed',?,?,?,?,'x')",
+        (game_id, final.winner, len(moves), len(moves), excluded),
+    )
+    conn.executemany(
+        "INSERT INTO game_moves VALUES (?, ?, ?, ?, ?, 'extra')",
+        [
+            (game_id, number, move.player, move.type.value, _serialize_move(move))
+            for number, move in enumerate(moves, first_number)
+        ],
+    )
+
+
+def _moves(db_path: Path, game_id: str) -> list:
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return conn.execute(
+            "SELECT move_number, player, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number", (game_id,)
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+CORRUPT = dict.fromkeys(("corrupt-empty-pos", "corrupt-json"), "unreadable_moves")
+
+
+def _create_consolidate_source_db(db_path: Path, game) -> None:
     conn = sqlite3.connect(str(db_path))
     conn.executescript(
         """
@@ -62,48 +94,24 @@ def _create_consolidate_source_db(db_path: Path) -> None:
         """
     )
     # 1. Valid game
-    conn.execute(
-        "INSERT INTO games VALUES ('good-1','square8',2,'2026-12-23T00:00:00Z','completed',2,6,6,0,'x')"
-    )
-    for m in range(6):
-        mj = json.dumps({"type": "place_ring", "to": {"x": m, "y": 0}})
-        conn.execute(
-            "INSERT INTO game_moves VALUES ('good-1', ?, ?, 'place_ring', ?, 'extra')",
-            (m, (m % 2) + 1, mj),
-        )
+    _insert_whole_game(conn, game, "good-1")
 
-    # 2. Corrupt game: valid moves 0..3, then move 4 has place_ring with to={} (must NOT half-insert!)
+    # 2. Corrupt game: a place_ring after some valid moves has to={} (must NOT half-insert!)
+    _insert_whole_game(conn, game, "corrupt-empty-pos")
+    number, move = next((n, m) for n, m in enumerate(game[1]) if n >= 4 and m.type == MoveType.PLACE_RING)
     conn.execute(
-        "INSERT INTO games VALUES ('corrupt-empty-pos','square8',2,'2026-12-23T00:00:00Z','completed',1,6,6,0,'x')"
+        "UPDATE game_moves SET move_json = ? WHERE game_id = 'corrupt-empty-pos' AND move_number = ?",
+        (json.dumps({**json.loads(_serialize_move(move)), "to": {}}), number),
     )
-    for m in range(6):
-        mj = json.dumps({"type": "place_ring", "to": {} if m == 4 else {"x": m, "y": 1}})
-        conn.execute(
-            "INSERT INTO game_moves VALUES ('corrupt-empty-pos', ?, ?, 'place_ring', ?, 'extra')",
-            (m, (m % 2) + 1, mj),
-        )
 
     # 3. Corrupt game: malformed JSON on move 2 (must NOT silently pass!)
+    _insert_whole_game(conn, game, "corrupt-json")
     conn.execute(
-        "INSERT INTO games VALUES ('corrupt-json','square8',2,'2026-12-23T00:00:00Z','completed',1,6,6,0,'x')"
+        "UPDATE game_moves SET move_json = '{broken json' WHERE game_id = 'corrupt-json' AND move_number = 2"
     )
-    for m in range(6):
-        mj = "{broken json" if m == 2 else json.dumps({"type": "place_ring", "to": {"x": m, "y": 2}})
-        conn.execute(
-            "INSERT INTO game_moves VALUES ('corrupt-json', ?, ?, 'place_ring', ?, 'extra')",
-            (m, (m % 2) + 1, mj),
-        )
 
     # 4. Excluded game (excluded_from_training=1)
-    conn.execute(
-        "INSERT INTO games VALUES ('excluded-1','square8',2,'2026-12-23T00:00:00Z','completed',1,6,6,1,'x')"
-    )
-    for m in range(6):
-        mj = json.dumps({"type": "place_ring", "to": {"x": m, "y": 3}})
-        conn.execute(
-            "INSERT INTO game_moves VALUES ('excluded-1', ?, ?, 'place_ring', ?, 'extra')",
-            (m, (m % 2) + 1, mj),
-        )
+    _insert_whole_game(conn, game, "excluded-1", excluded=1)
 
     conn.commit()
     conn.close()
@@ -111,23 +119,24 @@ def _create_consolidate_source_db(db_path: Path) -> None:
 
 def test_consolidate_jsonl_databases_atomic_validation_and_schema_intersection(
     tmp_path: Path,
+    game,
 ) -> None:
     """consolidate_jsonl_databases never half-inserts corrupt games and filters excluded games."""
     src_db = tmp_path / "src_jsonl.db"
-    dest_db = tmp_path / "canonical_square8_2p.db"
-    _create_consolidate_source_db(src_db)
+    dest_db = tmp_path / "canonical_hex8_2p.db"
+    _create_consolidate_source_db(src_db, game)
     consolidate_jsonl_databases.ensure_canonical_schema(dest_db)
 
     existing: set[str] = set()
     stats = consolidate_jsonl_databases.merge_games(
         source_db=src_db,
         dest_db=dest_db,
-        board_type="square8",
+        board_type="hex8",
         num_players=2,
         existing_ids=existing,
     )
     assert stats.games_merged == 1
-    assert stats.games_invalid == 2
+    assert stats.games_left_out == CORRUPT
     assert existing == {"good-1"}
 
     conn = sqlite3.connect(str(dest_db))
@@ -136,22 +145,43 @@ def test_consolidate_jsonl_databases_atomic_validation_and_schema_intersection(
         assert dest_games == ["good-1"]
         move_ids = {r[0] for r in conn.execute("SELECT DISTINCT game_id FROM game_moves").fetchall()}
         assert move_ids == {"good-1"}
-        good_moves = conn.execute("SELECT COUNT(*) FROM game_moves WHERE game_id = 'good-1'").fetchone()[0]
-        assert good_moves == 6
     finally:
         conn.close()
+    assert len(_moves(dest_db, "good-1")) == len(game[1])
+    assert _moves(dest_db, "good-1") == _moves(src_db, "good-1")
+
+
+def test_consolidate_jsonl_databases_tells_a_person_how_many_games_it_left_out(
+    tmp_path: Path, game, monkeypatch, capsys, caplog,
+) -> None:
+    source_dir = tmp_path / "in"
+    source_dir.mkdir()
+    _create_consolidate_source_db(source_dir / "jsonl_aggregated.db", game)
+    monkeypatch.setattr(sys, "argv", [
+        "consolidate_jsonl_databases.py", "--config", "hex8_2p",
+        "--source-dir", str(source_dir), "--dest-dir", str(tmp_path / "out"),
+    ])
+    for added in (1, 0):  # The second run has nothing to add, but the refused games are still counted
+        caplog.clear()
+        consolidate_jsonl_databases.main()
+        printed = capsys.readouterr().out
+        assert f"Total games added: {added}" in printed
+        assert "Left out 2 games that fail the replay check" in printed
+        assert "2 games fail the replay check (unreadable_moves 2)" in caplog.text
 
 
 def test_consolidate_jsonl_databases_move_count_trigger_and_missing_required_col(
     tmp_path: Path,
+    game,
 ) -> None:
     """Reject partial child counts, BEFORE INSERT RAISE(IGNORE), and missing required total_turns."""
-    # Control 1: source declares 6 moves on good-1 but move 4 is missing -> rejected & retryable
+    # Control 1: move 4 of good-1 is missing -> rejected & retryable
     src_missing_move = tmp_path / "c1_src.db"
     dest_c1 = tmp_path / "c1_dest.db"
-    _create_consolidate_source_db(src_missing_move)
+    _create_consolidate_source_db(src_missing_move, game)
     consolidate_jsonl_databases.ensure_canonical_schema(dest_c1)
     c = sqlite3.connect(str(src_missing_move))
+    move_4 = c.execute("SELECT * FROM game_moves WHERE game_id = 'good-1' AND move_number = 4").fetchone()
     c.execute("DELETE FROM game_moves WHERE game_id = 'good-1' AND move_number = 4")
     c.commit()
     c.close()
@@ -160,12 +190,12 @@ def test_consolidate_jsonl_databases_move_count_trigger_and_missing_required_col
     s1 = consolidate_jsonl_databases.merge_games(
         source_db=src_missing_move,
         dest_db=dest_c1,
-        board_type="square8",
+        board_type="hex8",
         num_players=2,
         existing_ids=existing_c1,
     )
     assert s1.games_merged == 0
-    assert s1.games_invalid == 3  # good-1 (5/6 moves) + 2 corrupt controls
+    assert s1.games_left_out == {"good-1": "incomplete", **CORRUPT}
     assert existing_c1 == set()
     d1 = sqlite3.connect(str(dest_c1))
     assert d1.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 0
@@ -174,35 +204,27 @@ def test_consolidate_jsonl_databases_move_count_trigger_and_missing_required_col
 
     # Restore move 4 -> retry with same existing_c1 succeeds exactly once
     c = sqlite3.connect(str(src_missing_move))
-    c.execute(
-        "INSERT INTO game_moves VALUES ('good-1', 4, 1, 'place_ring', ?, 'extra')",
-        (json.dumps({"type": "place_ring", "to": {"x": 4, "y": 0}}),),
-    )
+    c.execute("INSERT INTO game_moves VALUES (?, ?, ?, ?, ?, ?)", move_4)
     c.commit()
     c.close()
     s1_retry = consolidate_jsonl_databases.merge_games(
         source_db=src_missing_move,
         dest_db=dest_c1,
-        board_type="square8",
+        board_type="hex8",
         num_players=2,
         existing_ids=existing_c1,
     )
     assert s1_retry.games_merged == 1
+    assert s1_retry.games_left_out == CORRUPT
+    assert _moves(dest_c1, "good-1") == _moves(src_missing_move, "good-1")
     assert existing_c1 == {"good-1"}
 
     # Control 2: BEFORE INSERT trigger RAISE(IGNORE) on move 4 of good-1 + clean good-2 (1-based!)
     src_trig = tmp_path / "c2_src.db"
     dest_c2 = tmp_path / "c2_dest.db"
-    _create_consolidate_source_db(src_trig)
+    _create_consolidate_source_db(src_trig, game)
     c = sqlite3.connect(str(src_trig))
-    c.execute(
-        "INSERT INTO games VALUES ('good-2','square8',2,'2026-12-23T00:00:00Z','completed',1,6,6,0,'x')"
-    )
-    for m in range(1, 7):  # Legitimate 1-based sequence
-        c.execute(
-            "INSERT INTO game_moves VALUES ('good-2', ?, ?, 'place_ring', ?, 'extra')",
-            (m, ((m - 1) % 2) + 1, json.dumps({"type": "place_ring", "to": {"x": m, "y": 4}})),
-        )
+    _insert_whole_game(c, game, "good-2", first_number=1)  # Legitimate 1-based sequence
     c.commit()
     c.close()
 
@@ -225,7 +247,7 @@ def test_consolidate_jsonl_databases_move_count_trigger_and_missing_required_col
     s2 = consolidate_jsonl_databases.merge_games(
         source_db=src_trig,
         dest_db=dest_c2,
-        board_type="square8",
+        board_type="hex8",
         num_players=2,
         existing_ids=existing_c2,
     )
@@ -236,7 +258,7 @@ def test_consolidate_jsonl_databases_move_count_trigger_and_missing_required_col
     d2 = sqlite3.connect(str(dest_c2))
     assert [r[0] for r in d2.execute("SELECT game_id FROM games").fetchall()] == ["good-2"]
     assert d2.execute("SELECT COUNT(*) FROM game_moves WHERE game_id = 'good-1'").fetchone()[0] == 0
-    assert d2.execute("SELECT COUNT(*) FROM game_moves WHERE game_id = 'good-2'").fetchone()[0] == 6
+    assert _moves(dest_c2, "good-2") == _moves(src_trig, "good-2")
     d2.execute("DROP TRIGGER ignore_good1_move4")
     d2.commit()
     d2.close()
@@ -245,7 +267,7 @@ def test_consolidate_jsonl_databases_move_count_trigger_and_missing_required_col
     s2_retry = consolidate_jsonl_databases.merge_games(
         source_db=src_trig,
         dest_db=dest_c2,
-        board_type="square8",
+        board_type="hex8",
         num_players=2,
         existing_ids=existing_c2,
     )
@@ -279,14 +301,16 @@ def test_consolidate_jsonl_databases_move_count_trigger_and_missing_required_col
         );
         """
     )
+    # A whole game that passes the replay check, so that only the missing column can keep it out
+    _, moves, final = game
     c3.execute(
-        "INSERT INTO games VALUES ('good-1','square8',2,'2026-12-23T00:00:00Z','completed',2,6)"
+        "INSERT INTO games VALUES ('good-1','hex8',2,'2026-12-23T00:00:00Z','completed',?,?)",
+        (final.winner, len(moves)),
     )
-    for m in range(6):
-        c3.execute(
-            "INSERT INTO game_moves VALUES ('good-1', ?, ?, 'place_ring', ?)",
-            (m, (m % 2) + 1, json.dumps({"type": "place_ring", "to": {"x": m, "y": 0}})),
-        )
+    c3.executemany(
+        "INSERT INTO game_moves VALUES ('good-1', ?, ?, ?, ?)",
+        [(n, move.player, move.type.value, _serialize_move(move)) for n, move in enumerate(moves)],
+    )
     c3.commit()
     c3.close()
 
@@ -294,22 +318,24 @@ def test_consolidate_jsonl_databases_move_count_trigger_and_missing_required_col
     s3 = consolidate_jsonl_databases.merge_games(
         source_db=src_no_turns,
         dest_db=dest_c3,
-        board_type="square8",
+        board_type="hex8",
         num_players=2,
         existing_ids=existing_c3,
     )
     assert s3.games_merged == 0
     assert s3.games_duplicate == 0
+    assert s3.games_left_out == {}
     assert s3.errors and any("total_turns" in e for e in s3.errors)
+    assert _moves(dest_c3, "good-1") == []
     assert existing_c3 == set()
 
     # Compatible source retry succeeds cleanly; second compatible retry IS classified as duplicate
     src_compat = tmp_path / "c3_src_compat.db"
-    _create_consolidate_source_db(src_compat)
+    _create_consolidate_source_db(src_compat, game)
     s3_ok = consolidate_jsonl_databases.merge_games(
         source_db=src_compat,
         dest_db=dest_c3,
-        board_type="square8",
+        board_type="hex8",
         num_players=2,
         existing_ids=existing_c3,
     )
@@ -321,7 +347,7 @@ def test_consolidate_jsonl_databases_move_count_trigger_and_missing_required_col
     s3_dup = consolidate_jsonl_databases.merge_games(
         source_db=src_compat,
         dest_db=dest_c3,
-        board_type="square8",
+        board_type="hex8",
         num_players=2,
         existing_ids=set(),
     )

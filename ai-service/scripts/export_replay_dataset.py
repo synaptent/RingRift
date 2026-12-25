@@ -997,7 +997,7 @@ def export_replay_dataset_multi(
             keys_in_file = set(json.loads(previous["game_keys"].item()))
         if not kept_out.isdisjoint(keys_in_file):
             raise ValueError("Append would retain games now excluded from training")
-    keys_used: list[str] = []
+    keys_used: dict[str, str] = {}  # The key of each game to its id
     games_processed = 0
     games_skipped = 0
     games_skipped_recovery = 0
@@ -1222,10 +1222,11 @@ def export_replay_dataset_multi(
                 except Exception:
                     orphan_ids = []  # Can't get IDs, use empty list
 
+                example = f", such as {orphan_ids[0]}" if orphan_ids else ""
                 raise MoveDataValidationError(
                     orphan_ids,
-                    f"Cannot export {os.path.basename(db_path)}: "
-                    f"{validation_result.invalid_count} games missing move data. "
+                    f"Cannot export {db_path}: "
+                    f"{validation_result.invalid_count} games missing move data{example}. "
                     f"Use --no-strict to skip validation and continue (NOT RECOMMENDED)."
                 )
             else:
@@ -1269,7 +1270,11 @@ def export_replay_dataset_multi(
             copies_by_key.setdefault(key, []).append(make_copy(db_path, meta, game_move_probs))
 
         if db.unreadable_games:
-            message = f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read"
+            game_id, reason = next(iter(db.unreadable_games.items()))
+            message = (
+                f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read, "
+                f"such as {game_id}: {reason}"
+            )
             if fail_on_orphans:
                 raise MoveDataValidationError(list(db.unreadable_games), message)
             print(f"    WARNING: {message}")
@@ -1390,6 +1395,8 @@ def export_replay_dataset_multi(
                 engine_mode = "heuristic"
             elif "gpu" in source_raw.lower():
                 engine_mode = "heuristic"  # GPU selfplay uses heuristic
+            elif "whole_turn" in source_raw.lower():
+                engine_mode = "whole_turn"  # Not in the lists of source_weighting: the same weight as "unknown"
             else:
                 engine_mode = "unknown"
 
@@ -1412,6 +1419,8 @@ def export_replay_dataset_multi(
                     opponent_type = "gumbel_mcts"
                 elif "neural" in source_raw.lower() or "nn" in source_raw.lower():
                     opponent_type = "neural"
+                elif "whole_turn" in source_raw.lower():
+                    opponent_type = "whole_turn"
                 else:
                     opponent_type = "unknown"
 
@@ -1493,9 +1502,13 @@ def export_replay_dataset_multi(
             current_state = initial_state
             stopped_by: str | None = None  # Why the replay ended before the last recorded move
             # Validate distributions even on moves excluded by sample_every.
+            where = f"{chosen.db_path}: game {game_id}"
             if any(type(i) is not int or not 0 <= i < len(moves) for i in game_move_probs):
-                raise ValueError("Orphan move_probs row")
-            soft_weights = {i: positive_policy_weights(raw) for i, raw in game_move_probs.items()}
+                raise ValueError(f"{where}: Orphan move_probs row")
+            try:
+                soft_weights = {i: positive_policy_weights(raw) for i, raw in game_move_probs.items()}
+            except ValueError as exc:
+                raise ValueError(f"{where}: Bad move_probs: {exc}") from exc
             soft_targets: dict[int, tuple[np.ndarray, np.ndarray]] = {}
             for move_index, move in enumerate(moves):
                 if max_safe_move_index is not None and move_index > max_safe_move_index:
@@ -1524,7 +1537,7 @@ def export_replay_dataset_multi(
                         count = int(match[1]) if match else None
                         slot = key_map.get((_normalize_db_move_key(key), count), INVALID_MOVE_INDEX)
                         if slot == INVALID_MOVE_INDEX:
-                            raise ValueError("Unmapped or ambiguous move_probs action")
+                            raise ValueError(f"{where}: Unmapped or ambiguous move_probs action at move {move_index}: {key}")
                         indices.append(slot)
                         weights.append(weight)
                     soft_targets[move_index] = merge_policy_targets(indices, weights)
@@ -1738,7 +1751,7 @@ def export_replay_dataset_multi(
 
             samples_added = len(features_list) - samples_before
             if samples_added > 0:
-                keys_used.append(key)
+                keys_used[key] = str(game_id)
                 db_games += 1
                 db_samples += samples_added
 
@@ -1975,7 +1988,7 @@ def export_replay_dataset_multi(
         "sample_count": len(features_arr),
     })
     save_kwargs.update(filter_marks(games_left_out, copies_left_out))
-    save_kwargs["game_keys"] = np.asarray(json.dumps(sorted(keys_used)))
+    save_kwargs["game_keys"] = np.asarray(json.dumps(keys_used, sort_keys=True))
     if policy_targets != POLICY_TARGETS_ALL:
         # Not "policy_targets": other programs expect the moves themselves in a column of that name
         save_kwargs["policy_target_rule"] = np.asarray(policy_targets)
@@ -2849,6 +2862,13 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         except Exception as e:
             print(f"[ARCHITECTURE WARNING] Could not detect encoder from {canonical_model_path}: {e}")
             print("  Proceeding with specified encoder version...")
+
+    if board_type in (BoardType.HEXAGONAL, BoardType.HEX8) and args.encoder_version == "default":
+        print("=" * 70)
+        print("[ENCODER WARNING] No --encoder-version was given and none was found in a canonical model.")
+        print("  This export writes v3 inputs (16 channels per position). A v2 network can't learn from them.")
+        print("  For a v2 network: --encoder-version v2")
+        print("=" * 70)
 
     # Handle database discovery
     # Discovery may add optional candidates. An explicit --db is a required input.

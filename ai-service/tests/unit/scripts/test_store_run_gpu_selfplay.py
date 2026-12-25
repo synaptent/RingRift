@@ -6,6 +6,7 @@ Stand-ins only: the simulator is replaced, no game is played, and no process, da
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import sys
 import threading
@@ -57,12 +58,14 @@ def _stored(folder: Path) -> int:
         return db.get_game_count()
 
 
-def test_all_new_games_are_stored_and_the_file_stays(tmp_path, run):
+def test_all_new_games_are_stored_and_the_file_stays(tmp_path, run, capsys):
     (tmp_path / "games_square8_2p_earlier.jsonl").write_text("not of this run")
     given = run(GAME | {"game_id": "a"}, GAME | {"game_id": "b"}, options=("--board", "square8", "--seed", "3"))
     assert given == ["--output-dir", str(tmp_path), "--board", "square8", "--seed", "3"]
     assert _stored(tmp_path) == 2
     assert len((tmp_path / "games_square8_2p_a.jsonl").read_text().splitlines()) == 2
+    # The job queue logs this line
+    assert re.search(r"^Stored 2 games in .*games\.db\. Playing took \d+ s, storing \d+ s$", capsys.readouterr().out, re.M)
 
 
 def test_an_existing_database_is_not_touched_and_nothing_is_played(tmp_path, run):

@@ -61,6 +61,7 @@ from app.ai.nnue_policy import (
 )
 from app.models import BoardType
 from app.training.canonical_sources import enforce_canonical_sources
+from app.training.checked_games import add_option
 from app.training.seed_utils import seed_all
 from scripts.lib.logging_config import setup_script_logging
 
@@ -112,6 +113,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Allow training from non-canonical DBs for legacy/experimental runs.",
     )
+    add_option(parser)
     parser.add_argument(
         "--allow-pending-gate",
         action="store_true",
@@ -712,6 +714,7 @@ def train_nnue_policy(
     gradient_accumulation_steps: int = 1,
     find_lr: bool = False,
     lr_finder_iterations: int = 100,
+    allow_unchecked_games: bool = False,
 ) -> dict[str, Any]:
     """Train NNUE policy model and return training report."""
     seed_all(seed)
@@ -727,6 +730,7 @@ def train_nnue_policy(
         winner_weight_boost=winner_weight_boost,
         min_move_number=min_move_number,
         max_move_number=max_move_number,
+        allow_unchecked_games=allow_unchecked_games,
     )
 
     if distill_from_winners:
@@ -1233,6 +1237,7 @@ def main(argv: list[str] | None = None) -> int:
         policy_weight=args.policy_weight,
         sample_every_n=args.sample_every_n,
         min_game_length=args.min_game_length,
+        allow_unchecked_games=args.allow_unchecked_games,
         max_samples=args.max_samples,
         max_moves_per_position=max_moves_per_position,
         save_path=save_path,

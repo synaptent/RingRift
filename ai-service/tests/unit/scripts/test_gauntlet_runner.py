@@ -5,10 +5,41 @@ from __future__ import annotations
 import importlib
 import subprocess
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
 
 
 def _load_module():
     return importlib.import_module("scripts.gauntlet_runner")
+
+
+@pytest.fixture(autouse=True)
+def s3_switched_on(monkeypatch):
+    monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "off"])
+def test_without_the_switch_it_uses_no_s3_and_plays_nothing(monkeypatch, caplog, value):
+    gauntlet_runner = _load_module()
+    if value is None:
+        monkeypatch.delenv("RINGRIFT_S3_ENABLED")
+    else:
+        monkeypatch.setenv("RINGRIFT_S3_ENABLED", value)
+    aws, play = MagicMock(), MagicMock()
+    monkeypatch.setattr(gauntlet_runner.subprocess, "run", aws)
+    monkeypatch.setattr(gauntlet_runner, "run_gauntlet", play)
+    monkeypatch.setattr(gauntlet_runner, "_write_status", MagicMock())
+    # The first pause after a round ends the program
+    monkeypatch.setattr(gauntlet_runner, "running", True)
+    monkeypatch.setattr(gauntlet_runner.time, "sleep", lambda _: setattr(gauntlet_runner, "running", False))
+
+    with caplog.at_level("INFO"):
+        gauntlet_runner.main()
+
+    aws.assert_not_called()
+    play.assert_not_called()
+    assert caplog.text.count("RINGRIFT_S3_ENABLED is off") == 1
 
 
 def test_pull_candidate_cleans_partial_download_on_copy_failure(monkeypatch, tmp_path):

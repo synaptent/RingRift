@@ -209,7 +209,7 @@ def run_distillation(
             cmd,
             capture_output=True,
             text=True,
-            timeout=3600,  # 1 hour timeout
+            timeout=2 * 3600,  # An hour for training, and one to check the games
             cwd=str(AI_SERVICE_ROOT),
         )
 

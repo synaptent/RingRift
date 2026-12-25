@@ -18,7 +18,6 @@ from app.training.elo_recording import (
     detect_model_type,
     record_baseline_calibration_match,
     record_gauntlet_match,
-    record_selfplay_match,
     safe_record_elo,
     validate_harness_compatibility,
 )
@@ -245,7 +244,7 @@ class TestEloRecordingParity:
         assert res.error is None
         assert res.error_type is None
 
-    def test_record_gauntlet_and_selfplay_accept_string_harness_and_validate_winners(self):
+    def test_record_gauntlet_accepts_string_harness_and_calibration_validates_winners(self):
         mock_service = MagicMock()
         mock_service.get_rating.return_value = SimpleNamespace(rating=1500.0)
         mock_service.record_match.return_value = SimpleNamespace(match_id="m_1")
@@ -263,25 +262,6 @@ class TestEloRecordingParity:
                 harness_type=cast(Any, "gumbel_mcts"),
             )
             assert res_g.success is True
-
-            res_s = record_selfplay_match(
-                model_id="canonical_hex8_2p",
-                board_type="hex8",
-                num_players=2,
-                harness_type=cast(Any, "gumbel_mcts"),
-                winner_player=0,
-            )
-            assert res_s.success is True
-
-        # Out-of-range winner_player in selfplay must raise instead of awarding p1
-        with pytest.raises(ValueError, match="winner_player"):
-            record_selfplay_match(
-                model_id="m",
-                board_type="hex8",
-                num_players=2,
-                harness_type=HarnessType.GUMBEL_MCTS,
-                winner_player=5,
-            )
 
         # Unknown winner in baseline calibration must raise instead of silently recording a draw
         with pytest.raises(ValueError, match="winner"):

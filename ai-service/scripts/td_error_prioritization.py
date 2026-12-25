@@ -222,6 +222,9 @@ def create_prioritized_dataset(
     Returns:
         Statistics dict
     """
+    from app.ai.feature_versions import refuse_if_version_gets_lost
+
+    refuse_if_version_gets_lost(data_path)
     data = np.load(data_path, allow_pickle=True)
 
     # Compute priorities: higher TD-error = higher priority

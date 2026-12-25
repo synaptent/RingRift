@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from app.ai.feature_versions import supported_feature_version, uses_corrected_threat
 from app.models import BoardType, GameState
 from app.rules.core import (
     get_rings_per_player,
@@ -303,11 +304,22 @@ def select_threat_opponent_half_board_goal(
     """The choice that existing 3p/4p networks were trained with. Keep it as it is.
 
     It measures Territory by half the board and by the players' ``territory_spaces``,
-    so it can miss an opponent who is about to win. Only the encoders use it, because
-    another choice would change the inputs of those networks. Everything else uses
-    ``select_threat_opponent``.
+    so it can miss an opponent who is about to win. Only the encoders use it, up to
+    feature version 3, because another choice would change the inputs of those networks.
+    Everything else uses ``select_threat_opponent``.
     """
     return _select_threat(state, perspective_player_number, half_board_goal=True)
+
+
+def select_threat_opponent_for_inputs(
+    state: Any,
+    perspective_player_number: int,
+    feature_version: int,
+) -> int | None:
+    """The opponent that the network inputs of this feature version describe."""
+    if uses_corrected_threat(supported_feature_version(feature_version)):
+        return select_threat_opponent(state, perspective_player_number)
+    return select_threat_opponent_half_board_goal(state, perspective_player_number)
 
 
 def _select_threat(state: Any, perspective_player_number: int, *, half_board_goal: bool) -> int | None:

@@ -76,3 +76,37 @@ def test_a_failed_download_leaves_nothing_behind(monkeypatch, tmp_path):
     result = {"model_path": f"models/{NAME}", "model_sha256": SHA}
     assert promoter.pull_candidate_from_s3("hex8_2p", result) is None
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("value, asks", [(None, False), ("0", False), ("1", True)])
+@pytest.mark.parametrize("arguments", [[], ["--dry-run"], ["--daemon"]])
+def test_only_the_switch_lets_it_use_s3(monkeypatch, tmp_path, caplog, value, asks, arguments):
+    class Stop(Exception):
+        pass
+
+    commands = []
+
+    def aws(command, **_kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 1, stdout="", stderr="")
+
+    def stop(_seconds):
+        raise Stop
+
+    monkeypatch.delenv(promoter.S3_SWITCH, raising=False)
+    if value is not None:
+        monkeypatch.setenv(promoter.S3_SWITCH, value)
+    monkeypatch.setattr(promoter.subprocess, "run", aws)
+    monkeypatch.setattr(promoter, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(promoter.time, "sleep", stop)
+    monkeypatch.setattr("sys.argv", ["promoter", *arguments])
+
+    with caplog.at_level("INFO"):
+        if asks and "--daemon" in arguments:
+            with pytest.raises(Stop):
+                promoter.main()
+        else:
+            promoter.main()
+
+    assert len(commands) == asks
+    assert ("RINGRIFT_S3_ENABLED is off" in caplog.text) is not asks

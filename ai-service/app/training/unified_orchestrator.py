@@ -2218,7 +2218,7 @@ class UnifiedTrainingOrchestrator:
         """
         if self._rollback_handler is None:
             return {"success": False, "error": "Rollback manager not available"}
-        return self._rollback_handler.approve_rollback(model_id)
+        return self._rollback_handler.approve_pending_rollback(model_id)
 
     def __enter__(self):
         """Context manager entry."""

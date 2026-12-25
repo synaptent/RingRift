@@ -39,6 +39,7 @@ from app.training.npz_combiner import (
     discover_and_combine_for_config,
     extract_npz_metadata,
 )
+from app.training.replay_filter import REPLAY_FILTER_VERSION
 
 # =============================================================================
 # Helpers
@@ -60,6 +61,7 @@ def _write_npz(
     arrays: dict[str, object] = {
         "values": np.full((n,), fill, dtype=np.float32),
         "encoder_version": np.asarray("v3"),
+        "replay_filter_version": np.asarray(REPLAY_FILTER_VERSION),
     }
     if include_features:
         arrays["features"] = np.full((n, 4, 8, 8), fill, dtype=np.float32)

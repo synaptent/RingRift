@@ -165,14 +165,6 @@ except ImportError:
     DataValidatorConfig = None
     validate_npz_file = None
 
-# Checksum verification for data integrity (December 2025)
-try:
-    from app.training.data_quality import verify_npz_checksums
-    HAS_CHECKSUM_VERIFICATION = True
-except ImportError:
-    verify_npz_checksums = None
-    HAS_CHECKSUM_VERIFICATION = False
-
 # NPZ structure validation for corruption detection (December 2025)
 # Catches issues like rsync --partial creating files with unreasonable dimensions
 try:
@@ -191,7 +183,6 @@ try:
     from app.training.train_validation import (
         validate_training_data_freshness,
         validate_training_data_files,
-        validate_data_checksums,
         FreshnessResult,
     )
     HAS_TRAIN_VALIDATION = True
@@ -199,7 +190,6 @@ except ImportError:
     HAS_TRAIN_VALIDATION = False
     validate_training_data_freshness = None
     validate_training_data_files = None
-    validate_data_checksums = None
     FreshnessResult = None
 
 # Hot data buffer for priority experience replay (2024-12)
@@ -517,6 +507,7 @@ def train_model(
     # Data validation (2025-12)
     validate_data: bool = True,
     fail_on_invalid_data: bool = False,
+    allow_checksum_mismatch: bool = False,  # Only for a person who decided so
     # Fault tolerance (2025-12)
     enable_circuit_breaker: bool = True,
     enable_anomaly_detection: bool = True,
@@ -545,6 +536,8 @@ def train_model(
     skip_freshness_check: bool = False,  # Default: check IS enabled
     max_data_age_hours: float = 2000.0,  # Default: data must be <2000 hours old (relaxed)
     allow_stale_data: bool = False,      # Default: FAIL on stale data (not warn)
+    # Only a person should set this: train on files whose games didn't all pass the replay check
+    allow_unchecked_games: bool = False,
     # Stale fallback for 48-hour autonomous operation (December 2025)
     # Allows training to proceed with stale data after sync failures or timeout
     disable_stale_fallback: bool = False,  # If True, no automatic fallback
@@ -642,9 +635,13 @@ def train_model(
         num_players=num_players,
     )
 
+    from app.training.checked_games import refuse_unchecked_files
     from app.training.training_exclusions import check_trainer_inputs
 
-    check_trainer_inputs(data_path)
+    check_trainer_inputs(data_path, int(getattr(config, "feature_version", 1) or 1))
+    refuse_unchecked_files(
+        [path for path in (data_path if isinstance(data_path, list) else [data_path]) if path], allow_unchecked_games
+    )
 
     # Compute data_path_str early — used in error messages throughout
     if isinstance(data_path, list):
@@ -703,12 +700,10 @@ def train_model(
         check_freshness_sync=check_freshness_sync,
         validate_npz_structure_fn=validate_npz_structure,
         validate_npz_file_fn=validate_npz_file,
-        verify_npz_checksums_fn=verify_npz_checksums,
         should_allow_stale_training_fn=should_allow_stale_training,
         HAS_FRESHNESS_CHECK=HAS_FRESHNESS_CHECK,
         HAS_NPZ_STRUCTURE_VALIDATION=HAS_NPZ_STRUCTURE_VALIDATION,
         HAS_DATA_VALIDATION=HAS_DATA_VALIDATION,
-        HAS_CHECKSUM_VERIFICATION=HAS_CHECKSUM_VERIFICATION,
         HAS_STALE_FALLBACK=HAS_STALE_FALLBACK,
         DataEventType=DataEventType,
     )
@@ -978,6 +973,7 @@ def train_model(
         enable_elo_weighting=enable_elo_weighting,
         min_quality_score=min_quality_score,
         discover_synced_data=discover_synced_data,
+        allow_unchecked_games=allow_unchecked_games,
         distributed=distributed,
         is_main=not distributed or is_main_process(),
         policy_size=policy_size,
@@ -988,6 +984,7 @@ def train_model(
         auto_streaming_threshold_bytes=AUTO_STREAMING_THRESHOLD_BYTES,
         has_data_catalog=HAS_DATA_CATALOG,
         get_data_catalog=get_data_catalog,
+        allow_checksum_mismatch=allow_checksum_mismatch,
     )
     if pipeline_context is None:
         if async_checkpointer is not None:
@@ -2543,9 +2540,9 @@ def train_model(
 
             if early_stopper is not None:
                 # Get current Elo from enhancements manager if available
-                current_elo = None
+                current_elo = rated_weights = None
                 if enhancements_manager is not None:
-                    current_elo = enhancements_manager.get_current_elo()
+                    current_elo, rated_weights = enhancements_manager.get_rating()
 
                 # Use should_stop() with Elo support instead of __call__
                 should_stop = early_stopper.should_stop(
@@ -2553,6 +2550,7 @@ def train_model(
                     current_elo=current_elo,
                     model=model_to_save,
                     epoch=epoch,
+                    rated_weights=rated_weights,
                 )
                 # December 2025: Enforce minimum training epochs before early stopping
                 # This prevents stopping at 3-5 epochs when 15-20+ are needed for 2000+ Elo

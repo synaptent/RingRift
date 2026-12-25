@@ -25,6 +25,7 @@ import numpy as np
 import torch
 from torch.utils.data import IterableDataset
 
+from app.ai.feature_versions import refuse_if_version_gets_lost, refuse_mixed_files
 from app.training.training_exclusions import TrainingExclusion, check_training_input
 from app.utils.numpy_utils import safe_load_npz
 from app.utils.resource_guard import LIMITS, check_memory, get_memory_usage
@@ -701,6 +702,7 @@ class StreamingDataLoader:
         self._file_handles = []
         self._file_offsets = [0]
         self._total_samples = 0
+        refuse_mixed_files(self.data_paths)
 
         for path in self.data_paths:
             if not os.path.exists(path):
@@ -1988,6 +1990,7 @@ def merge_data_files(
             logger.warning(f"File not found, skipping: {path}")
             continue
 
+        refuse_if_version_gets_lost(path)
         handle = FileHandle(path, filter_empty_policies=True)
         ids = handle._read_game_ids()
         if multiplayer is None:

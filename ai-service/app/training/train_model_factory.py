@@ -6,11 +6,12 @@ network architecture based on board type, model version, and other parameters.
 """
 from __future__ import annotations
 
-import contextlib
 import logging
 from typing import Any
 
 import torch.nn as nn
+
+from app.ai.feature_versions import set_network_feature_version
 
 logger = logging.getLogger(__name__)
 
@@ -384,7 +385,6 @@ def create_training_model(
             num_players=v2_num_players,
         )
 
-    with contextlib.suppress(Exception):
-        model.feature_version = config_feature_version
+    set_network_feature_version(model, config_feature_version)
 
     return model

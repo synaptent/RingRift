@@ -570,7 +570,7 @@ def test_data_merge_preserves_targets_and_identity(tmp_path):
             np.testing.assert_array_equal(merged[key], original[key])
 
 
-@pytest.mark.parametrize("version", [4, 5])
+@pytest.mark.parametrize("version", [4, 5, 6])
 def test_checkpoint_before_cross_input_checks_refused(tmp_path, version, monkeypatch):
     from scripts import jsonl_to_npz as export
 
@@ -582,7 +582,7 @@ def test_checkpoint_before_cross_input_checks_refused(tmp_path, version, monkeyp
     restore = export.CheckpointManager.restore
 
     def load_earlier(self, resume, job):
-        assert job["version"] == 6
+        assert job["version"] == 7
         self.progress_file.write_text(json.dumps({"job": dict(job, version=version)}))
         return restore(self, resume, job)
 
