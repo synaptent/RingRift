@@ -44,6 +44,10 @@ def test_the_newest_candidate_of_each_config_is_fetched_once(tmp_path):
         "FETCHED": str(tmp_path / "fetched"),
     }
 
+    # A run that broke off long ago left its lock
+    (tmp_path / "lock").touch()
+    os.utime(tmp_path / "lock", (1, 1))
+
     for _ in range(2):
         subprocess.run(["bash", str(script)], env=environment, check=True, timeout=60)
 
