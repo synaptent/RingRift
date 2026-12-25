@@ -1810,6 +1810,26 @@ def test_pull_skips_unchanged_and_fetches_new_db_game(remote_home, tmp_path, sam
 
 
 @needs_rsync
+def test_pull_of_a_linked_database_leaves_the_file_behind_the_link_alone(remote_home, tmp_path, sample_played_game):
+    """The same path often exists on both computers. Here it is the same file."""
+    own = _write_replay_db(tmp_path / "own.db", sample_played_game, {"g1": "completed", "running": "active"})
+    link = remote_home / "ringrift" / "ai-service" / "data" / "games" / "selfplay_hex8_2p.db"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(own)
+    before = own.read_bytes()
+    daemon = _make_sender(tmp_path)
+
+    assert _run_pull_round(daemon, tmp_path) == 1
+    [kept] = (tmp_path / "data" / "games" / "pulled" / "node").rglob("*.db")
+    assert not kept.is_symlink()
+    assert own.read_bytes() == before
+
+    _write_replay_db(own, sample_played_game, {"g2": "completed"})  # The link itself doesn't change
+    assert _run_pull_round(daemon, tmp_path) == 1
+    assert rows_in(tmp_path / "data" / "games" / "canonical_hex8_2p.db") == [("g1",), ("g2",)]
+
+
+@needs_rsync
 def test_new_games_of_one_database_do_not_fetch_the_others_again(remote_home, tmp_path, sample_played_game):
     games = remote_home / "ringrift" / "ai-service" / "data" / "games"
     for name, played in {"a": {"a": "completed", "running": "active"}, "b": {"b": "completed"}}.items():
