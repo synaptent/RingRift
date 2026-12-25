@@ -227,6 +227,10 @@ class AutonomousWorkMixin(P2PMixinBase):
         """
         await self.worker_pull_controller.report_work_result(work_item, success)
 
+    async def _renew_work(self, work_id: str, started: bool) -> str | None:
+        """Tell the leader that this node starts, or still has, a job that it claimed."""
+        return await self.worker_pull_controller.renew_work(work_id, started)
+
     async def _execute_claimed_work(self, work_item: dict[str, Any]) -> bool:
         """Execute a claimed work item locally.
 
