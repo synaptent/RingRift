@@ -636,6 +636,13 @@ class TestGetGameCount:
         unnamed = self._file(tmp_path / "unnamed.npz", game_ids, samples)
         assert get_game_count([named, unnamed]) is None
 
+    def test_a_file_that_cannot_be_counted_stops_nothing(self, tmp_path):
+        """The trainer opens a file with any name; get_sample_count refuses those without the usual endings."""
+        path = tmp_path / "training.data"
+        with path.open("wb") as f:
+            np.savez(f, values=np.zeros(2), game_ids=np.array(["g1", "g2"]))
+        assert get_game_count([str(path)]) is None
+
 
 class TestBatchSparseToSensePolicies:
     """Tests for _batch_sparse_to_dense_policies method."""

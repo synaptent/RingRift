@@ -1892,34 +1892,44 @@ def get_game_count(data_paths: list[str]) -> int | None:
     """
     Get the number of different games in data files.
 
-    A game that is in several files counts once.
+    Games are told apart by their names, as in the train/validation split: a game that is in
+    several files counts once, and so do two games with the same name. This is only for
+    reports, so a file that can't be counted never stops a training.
 
     Args:
         data_paths: Paths to .npz or .hdf5 data files
 
     Returns:
-        Number of games, or None if a file with samples doesn't say which game each one is from
+        Number of games, or None if a file doesn't say which game each sample is from
     """
-    from app.training.game_split import load_game_ids
-
     games: set[str] = set()
     for path in data_paths:
-        if os.path.splitext(path)[1].lower() in ('.h5', '.hdf5'):
-            with _load_h5py().File(path, 'r') as f:
-                ids = f['game_ids'].asstr()[()] if 'game_ids' in f else None
-        else:
-            ids = load_game_ids(path)
-        if ids is None or len(ids) != get_sample_count(path):
-            logger.info("The number of games is unknown: %s doesn't name the game of each sample", path)
+        try:
+            names = _game_names(path)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            logger.warning("The number of games is unknown: can't count those in %s: %s", path, exc)
             return None
-        # np.unique can't sort objects if one of them is None
-        rows = ids if ids.dtype == object else np.unique(ids)
-        names = {'' if game_id is None else str(game_id) for game_id in rows}
-        if '' in names:
-            logger.info("The number of games is unknown: %s has samples without the name of their game", path)
+        if names is None:
+            logger.info("The number of games is unknown: %s doesn't name the game of each sample", path)
             return None
         games |= names
     return len(games)
+
+
+def _game_names(path: str) -> set[str] | None:
+    from app.training.game_split import load_game_ids
+
+    if os.path.splitext(path)[1].lower() in ('.h5', '.hdf5'):
+        with _load_h5py().File(path, 'r') as f:
+            ids = f['game_ids'].asstr()[()] if 'game_ids' in f else None
+    else:
+        ids = load_game_ids(path)
+    if ids is None or len(ids) != get_sample_count(path):
+        return None
+    # np.unique can't sort objects if one of them is None
+    rows = ids if ids.dtype == object else np.unique(ids)
+    names = {'' if game_id is None else str(game_id) for game_id in rows}
+    return None if '' in names else names
 
 
 def merge_data_files(
