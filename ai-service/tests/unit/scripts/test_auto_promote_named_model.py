@@ -1,4 +1,4 @@
-"""auto_promote.py promotes a named model only after evaluating it (--gauntlet)."""
+"""What auto_promote.py promotes: a named model only after evaluating it, a rated one only by its exact name."""
 
 import sys
 from unittest.mock import AsyncMock, patch
@@ -46,6 +46,81 @@ def test_a_named_model_with_gauntlet_is_evaluated(promotions, monkeypatch):
 
     assert stopped.value.code == 0
     assert promotions == ["models/mine.pth"]
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        ["--board-type", "hex8"],
+        ["--num-players", "2"],
+        ["--games", "0"],
+        ["--model-type", "cnn"],
+        ["--sync-to-cluster"],
+        ["--skip-resource-check"],
+        ["--max-retries", "3"],
+    ],
+)
+def test_options_of_the_evaluation_are_refused_without_gauntlet(promotions, monkeypatch, capsys, tmp_path, option):
+    database = tmp_path / "ratings.db"
+    database.touch()
+
+    with pytest.raises(SystemExit) as stopped:
+        _run(monkeypatch, "--db", str(database), *option)
+
+    assert stopped.value.code == 2
+    assert f"{option[0]} only work with --gauntlet" in capsys.readouterr().err
+    assert promotions == []
+
+
+@pytest.fixture
+def models(monkeypatch, tmp_path):
+    """Model files in a temporary folder, each containing its own path."""
+
+    def make(*paths):
+        for path in paths:
+            file = tmp_path / "models" / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(path)
+
+    monkeypatch.setattr(auto_promote, "AI_SERVICE_ROOT", tmp_path)
+    monkeypatch.setattr(auto_promote, "PRODUCTION_DIR", tmp_path / "models" / "production")
+    return make
+
+
+def test_the_file_with_the_rated_name_is_promoted(models, tmp_path):
+    models("best_hex8_2p.pt", "archive/best_hex8_2p_old.pt", "nnue/my_best_hex8_2p.pt")
+
+    assert auto_promote.promote_model("best_hex8_2p", 1700.0)
+
+    latest = tmp_path / "models" / "production" / "hex8_2p" / "latest.pt"
+    assert latest.read_text() == "best_hex8_2p.pt"
+
+
+def test_a_file_with_a_similar_name_is_not_promoted(models, tmp_path, capsys):
+    models("best_hex8_2p_old.pt", "nnue_policy_best_hex8_2p.pt", "best_hex8_2p.pth")
+
+    assert not auto_promote.promote_model("best_hex8_2p", 1700.0)
+
+    assert "no file below models/ is named best_hex8_2p.pt" in capsys.readouterr().out
+    assert not (tmp_path / "models" / "production").exists()
+
+
+def test_nothing_is_promoted_if_several_files_have_the_rated_name(models, tmp_path, capsys):
+    models("best_hex8_2p.pt", "archive/best_hex8_2p.pt")
+
+    assert not auto_promote.promote_model("best_hex8_2p", 1700.0)
+
+    message = capsys.readouterr().out
+    assert "several files are named best_hex8_2p.pt" in message
+    assert "archive/best_hex8_2p.pt" in message
+    assert not (tmp_path / "models" / "production").exists()
+
+
+def test_a_link_to_the_same_file_is_no_second_file(models, tmp_path):
+    models("best_hex8_2p.pt", "nnue/other.pt")
+    (tmp_path / "models" / "nnue" / "best_hex8_2p.pt").symlink_to(tmp_path / "models" / "best_hex8_2p.pt")
+
+    assert auto_promote.promote_model("best_hex8_2p", 1700.0)
 
 
 def test_promotion_by_rating_still_works(promotions, monkeypatch, tmp_path):
