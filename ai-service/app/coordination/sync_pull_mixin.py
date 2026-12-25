@@ -57,7 +57,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-async def _run_command(cmd: list[str], timeout: float) -> tuple[int | None, bytes, bytes]:
+async def _run_command(cmd: list[str], timeout: float | None) -> tuple[int | None, bytes, bytes]:
     """Run a command, and stop it if it takes too long or this task is cancelled."""
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -78,6 +78,36 @@ async def _run_command(cmd: list[str], timeout: float) -> tuple[int | None, byte
                     proc.kill()
         raise
     return proc.returncode, stdout, stderr
+
+
+async def list_remote_databases(ssh: list[str], remote_path: str) -> dict[str, str | None]:
+    """List a node's own databases, and those that rented nodes sent there.
+
+    Args:
+        ssh: The ssh command, ending with the node
+
+    Returns:
+        Their paths below remote_path: x.db, or synced/<sender>/x.db. The values change
+        with the content, and are None if the node can't tell size and time.
+    """
+    returncode, stdout, stderr = await _run_command([
+        *ssh,
+        f"cd {quote_remote_path(remote_path)} && {{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
+        "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null | while IFS= read -r db; do "
+        # The version. An empty -wal has no games
+        "printf '%s\\t' \"$db\"; for file in \"$db\" \"$db-wal\"; do "
+        "if [ -s \"$file\" ]; then stat -c '%s %.Y' \"$file\" || stat -f '%z %Fm' \"$file\"; else echo 0 0; fi "
+        "2>/dev/null; done | paste -sd ' ' -; done",
+    ], 30.0)
+    databases: dict[str, str | None] = {}
+    for line in sorted(stdout.decode().strip().splitlines()):
+        path, _, version = line.partition("\t")
+        path = path.strip().replace("//", "/").removeprefix("./")
+        if path.endswith(".db") and not Path(path).name.startswith("."):
+            databases[path] = version if _REMOTE_VERSION.fullmatch(version) else None
+    if returncode and not databases:
+        raise OSError(stderr.decode("utf-8", errors="replace").strip()[:200] or f"exit code {returncode}")
+    return databases
 
 
 def _file_version(path: Path) -> tuple[int, ...] | None:
@@ -417,41 +447,13 @@ class SyncPullMixin(SyncMixinBase):
         ssh_key: str,
         remote_path: str,
     ) -> dict[str, str | None]:
-        """List a node's own databases, and those that rented nodes sent there.
-
-        Returns:
-            Their paths below remote_path: x.db, or synced/<sender>/x.db. The values change
-            with the content, and are None if the node can't tell size and time.
-        """
-        # Dec 30, 2025: Use centralized SSH config for consistent timeouts
-        cmd = build_ssh_options_list(
+        """Do the same as list_remote_databases, but return nothing if that fails."""
+        ssh = build_ssh_options_list(
             key_path=ssh_key,
             include_keepalive=False,  # Quick listing, no keepalive needed
         )
-        cmd.extend([
-            f"{ssh_user}@{ssh_host}",
-            f"cd {quote_remote_path(remote_path)} && {{ find . -mindepth 1 -maxdepth 1 -name '*.db'; "
-            "find synced/ -mindepth 2 -maxdepth 2 -name '*.db'; } 2>/dev/null | while IFS= read -r db; do "
-            # The version. An empty -wal has no games
-            "printf '%s\\t' \"$db\"; for file in \"$db\" \"$db-wal\"; do "
-            "if [ -s \"$file\" ]; then stat -c '%s %.Y' \"$file\" || stat -f '%z %Fm' \"$file\"; else echo 0 0; fi "
-            "2>/dev/null; done | paste -sd ' ' -; done",
-        ])
-
         try:
-            _, stdout, _ = await _run_command(cmd, 30.0)
-
-            output = stdout.decode().strip()
-            if not output:
-                return {}
-
-            databases: dict[str, str | None] = {}
-            for line in sorted(output.splitlines()):
-                path, _, version = line.partition("\t")
-                path = path.strip().replace("//", "/").removeprefix("./")
-                if path.endswith(".db") and not Path(path).name.startswith("."):
-                    databases[path] = version if _REMOTE_VERSION.fullmatch(version) else None
-            return databases
+            return await list_remote_databases([*ssh, f"{ssh_user}@{ssh_host}"], remote_path)
 
         except asyncio.TimeoutError:
             logger.warning(f"[AutoSyncDaemon] Timeout listing databases on {ssh_host}")

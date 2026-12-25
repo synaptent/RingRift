@@ -49,7 +49,7 @@ import aiohttp
 from app.config.node_identity import get_node_id_safe
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.protocols import CoordinatorStatus
-from app.coordination.sync_integrity import compute_file_checksum
+from app.coordination.sync_integrity import compute_file_checksum, prepare_database_for_transfer
 from app.distributed.cluster_manifest import (
     ClusterManifest,
     SyncReceipt,
@@ -509,6 +509,13 @@ class SyncPushDaemon(HandlerBase):
         """
         if not self._session:
             return False
+
+        if file_path.suffix == ".db":
+            # Only this file is sent, so it needs the games of its -wal file
+            ready, reason = await asyncio.to_thread(prepare_database_for_transfer, file_path)
+            if not ready:
+                logger.warning(f"[{self.name}] {file_path} isn't pushed: {reason}")
+                return False
 
         # Compute checksum using consolidated sync_integrity module
         try:

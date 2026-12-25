@@ -34,11 +34,14 @@ Extracted from: scripts/p2p_orchestrator.py (lines 10312-11016)
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import logging
 import os
 import shutil
+import sqlite3
+import tempfile
 import time
 from pathlib import Path
 from threading import Lock
@@ -46,6 +49,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from app.utils.remote_database import SIDE_FILES, DatabaseReplacementRefusedError, replace_database_in_thread
 from scripts.p2p.handlers.base import BaseP2PHandler
 from scripts.p2p.handlers.timeout_decorator import handler_timeout, HANDLER_TIMEOUT_DELIVERY
 
@@ -306,6 +310,10 @@ class SyncHandlersMixin(BaseP2PHandler):
             else:
                 rel_path = file_path
 
+            # A side file would be applied to whatever database is here
+            if ".." in Path(rel_path).parts or rel_path.endswith(tuple(f".db{suffix}" for suffix in SIDE_FILES)):
+                return self.error_response("This file can't be stored here", status=400)
+
             # Resolve to actual storage path based on tier
             if storage_tier == "owc" and owc_path:
                 if rel_path.startswith("data/"):
@@ -357,6 +365,8 @@ class SyncHandlersMixin(BaseP2PHandler):
                         import boto3
                         s3_client = boto3.client('s3')
                         s3_key = f"{S3_PREFIX}/{rel_path}"
+                        if local_path.suffix == ".db":  # Two versions can't be compared there, so keep both
+                            s3_key = f"{s3_key}.{expected_checksum[:12]}.db"
                         s3_client.put_object(
                             Bucket=S3_BUCKET,
                             Key=s3_key,
@@ -381,7 +391,16 @@ class SyncHandlersMixin(BaseP2PHandler):
                         }, status=500)
                 else:
                     # Write to local/OWC storage
-                    local_path.write_bytes(content)
+                    if local_path.suffix == ".db":
+                        try:
+                            await self._store_pushed_database(content, local_path)
+                        except DatabaseReplacementRefusedError as e:
+                            logger.warning(f"Kept {local_path}, pushed file from {source_node} not stored: {e}")
+                            return self.json_response({"error": "Database not replaced", "reason": str(e)}, status=409)
+                        except sqlite3.DatabaseError as e:
+                            return self.error_response(f"Database is damaged: {e}", status=400)
+                    else:
+                        local_path.write_bytes(content)
                     stored_path = str(local_path)
                     logger.info(
                         f"Received pushed file from {source_node}: {local_path} "
@@ -753,6 +772,14 @@ class SyncHandlersMixin(BaseP2PHandler):
     # =========================================================================
     # Helper Methods
     # =========================================================================
+
+    @staticmethod
+    async def _store_pushed_database(content: bytes, target: Path) -> None:
+        """Store a database, unless the one that is there has games or moves that it lacks."""
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as temporary:
+            copy = Path(temporary, target.name)
+            await asyncio.to_thread(copy.write_bytes, content)
+            await replace_database_in_thread(copy, target)
 
     def _check_disk_has_capacity(self) -> tuple[bool, float]:
         """Check if disk has capacity for sync.

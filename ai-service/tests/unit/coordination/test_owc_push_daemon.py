@@ -54,7 +54,7 @@ def tmp_base_path(tmp_path):
 @pytest.fixture
 def daemon_with_tmp_path(tmp_base_path):
     """Create daemon with temporary base path."""
-    daemon = OWCPushDaemon()
+    daemon = OWCPushDaemon(OWCPushConfig(enabled=True))
     daemon._base_path = tmp_base_path
     daemon._is_local = True  # Avoid SSH in tests
     return daemon
@@ -113,7 +113,7 @@ class TestOWCPushConfig:
         """Test default configuration values."""
         config = OWCPushConfig()
 
-        assert config.enabled is True
+        assert config.enabled is False
         assert config.push_interval == 21600  # 6 hours
         assert config.owc_base_path == "/Volumes/RingRift-Data"
         assert config.owc_host == "mac-studio"
@@ -399,13 +399,13 @@ class TestPushIfModified:
     @pytest.mark.asyncio
     async def test_push_new_file(self, daemon_with_tmp_path, tmp_base_path):
         """Test pushing a new file."""
-        test_file = tmp_base_path / "test.db"
+        test_file = tmp_base_path / "test.npz"
         test_file.write_bytes(b"new file content")
 
         # Mock local push
         with patch.object(daemon_with_tmp_path, "_push_local", return_value=True):
             result = await daemon_with_tmp_path._push_if_modified(
-                test_file, "consolidated/games/test.db"
+                test_file, "consolidated/training/test.npz"
             )
 
             assert result is True
@@ -700,7 +700,7 @@ class TestEventSubscriptions:
 
     def test_get_event_subscriptions(self):
         """Test event subscription registration."""
-        daemon = OWCPushDaemon()
+        daemon = OWCPushDaemon(OWCPushConfig(enabled=True))
 
         subs = daemon._get_event_subscriptions()
 

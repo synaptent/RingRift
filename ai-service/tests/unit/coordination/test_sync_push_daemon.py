@@ -10,8 +10,10 @@ Tests cover:
 
 import asyncio
 import os
+import sqlite3
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -42,9 +44,11 @@ def temp_data_dir():
         data_dir.mkdir(parents=True)
 
         # Create some test database files
-        (data_dir / "selfplay_001.db").write_text("test data 1")
-        (data_dir / "selfplay_002.db").write_text("test data 2")
-        (data_dir / "canonical_hex8_2p.db").write_text("canonical data")
+        for name in ("selfplay_001.db", "selfplay_002.db", "canonical_hex8_2p.db"):
+            with closing(sqlite3.connect(data_dir / name)) as conn:
+                conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+                conn.execute("INSERT INTO games VALUES (?)", (name,))
+                conn.commit()
 
         yield data_dir
 
