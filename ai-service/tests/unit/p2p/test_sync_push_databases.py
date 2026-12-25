@@ -188,6 +188,8 @@ def make_old(path: Path, *game_ids: str) -> None:
 @pytest.mark.parametrize(("status", "size"), [(200, 50), (200, 0), (409, 50), (400, 50)])
 def test_an_unconfirmed_file_stays_unsent_but_lets_others_through(sender, tmp_path, monkeypatch, status, size):
     monkeypatch.setattr(sync_push_daemon, "MAX_INLINE_SIZE_MB", size)
+    # It rewrites a file, which then waits a day like any that was just written to
+    monkeypatch.setattr(sync_push_daemon, "prepare_database_for_transfer", lambda _path: (True, ""))
     sender.config.max_files_per_cycle = 1
     for name in ("a.db", "b.db"):
         make_old(tmp_path / "games" / name, name)
