@@ -501,6 +501,9 @@ def test_light_no_network_band_keeps_the_players_and_drops_their_networks():
         for player in players.values():
             assert player.config.use_neural_net is False
             assert getattr(player, "neural_net", None) is None
+            # Minimax: neither its evaluation nor its move ordering network.
+            assert not getattr(player, "_pending_nnue_init", False)
+            assert not getattr(player, "_pending_policy_init", False)
     assert levels == {1, 2, 4, 5}
 
 

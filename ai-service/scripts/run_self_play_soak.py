@@ -1364,6 +1364,9 @@ def _build_mixed_ai_pool(
             nn_model_id=nn_model_id,
             heuristic_eval_mode=heuristic_eval_mode,
             use_neural_net=use_neural_net,
+            # Minimax has a second network, for the order of moves, that
+            # use_neural_net does not switch off.
+            use_policy_ordering=False if difficulty_band == "light-no-network" else None,
             allow_fresh_weights=False,
             weight_noise=weight_noise,
         )
