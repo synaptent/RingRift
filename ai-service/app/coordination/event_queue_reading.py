@@ -10,6 +10,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+import time
+from collections import Counter, deque
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -17,6 +19,7 @@ from app.coordination.event_normalization import normalize_event_type
 
 if TYPE_CHECKING:
     from app.coordination.cross_process_events import CrossProcessEvent, CrossProcessEventPoller
+    from app.coordination.event_router import RouterEvent
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +29,9 @@ class QueueReadingMixin:
 
     _global_subscribers: list[Callable[..., Any]]
     _subscribers: dict[str, list[Callable[..., Any]]]
+    _dedup_ttl_seconds: float
+    _hash_counts: Counter[str]
+    _seen_content_hashes: set[str]
 
     def _init_queue_reading(self) -> None:
         self._cp_poller: CrossProcessEventPoller | None = None
@@ -33,6 +39,8 @@ class QueueReadingMixin:
         # Events in the queue that this program's receivers got at once when it sent them
         self._delivered_in_queue: set[int] = set()
         self._delivered_in_queue_lock = threading.Lock()
+        # When the latest events with a certain content were sent
+        self._hash_sent_at: dict[str, deque[float]] = {}
 
     def _may_take(self, event: CrossProcessEvent) -> bool:
         """Whether an event from the queue may be handed out and acked now.
@@ -62,6 +70,32 @@ class QueueReadingMixin:
             # The poller goes through the queue in order, so it is past all earlier ones
             self._delivered_in_queue = {i for i in self._delivered_in_queue if i > queue_event_id}
             return True
+
+    @staticmethod
+    def _sent_at(event: RouterEvent) -> float:
+        """When an event was sent. Only events from the queue can be older than now."""
+        return event.cross_process_event.created_at if event.cross_process_event else time.time()
+
+    def _remember_sent_at(self, event: RouterEvent) -> None:
+        self._hash_sent_at.setdefault(event.content_hash, deque(maxlen=20)).append(self._sent_at(event))
+
+    def _forget_one(self, content_hash: str) -> None:
+        """Forget one event with this content, and the content itself after the last one."""
+        self._hash_counts[content_hash] -= 1
+        if self._hash_counts[content_hash] <= 0:
+            self._seen_content_hashes.discard(content_hash)
+            del self._hash_counts[content_hash]
+            self._hash_sent_at.pop(content_hash, None)
+
+    def _sent_together(self, event: RouterEvent) -> bool:
+        """Whether an event with the same content was sent at about the same time.
+
+        Then it is the same event, which came by another way. When it was read says nothing:
+        after a restart, events that were sent hours apart are read within seconds.
+        """
+        sent_at = self._sent_at(event)
+        others = list(self._hash_sent_at.get(event.content_hash, ()))
+        return any(abs(sent_at - other) <= self._dedup_ttl_seconds for other in others)
 
     def hold_events(self) -> None:
         """Hold all events from the queue until receivers_ready().

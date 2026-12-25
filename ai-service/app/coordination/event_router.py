@@ -889,10 +889,7 @@ class UnifiedEventRouter(QueueReadingMixin):
         # Evict expired content hashes
         while self._seen_hashes_order and self._seen_hashes_order[0][1] < cutoff:
             expired_hash, _ = self._seen_hashes_order.popleft()
-            self._hash_counts[expired_hash] -= 1
-            if self._hash_counts[expired_hash] <= 0:
-                self._seen_content_hashes.discard(expired_hash)
-                del self._hash_counts[expired_hash]
+            self._forget_one(expired_hash)
 
     async def _dispatch(
         self,
@@ -914,7 +911,8 @@ class UnifiedEventRouter(QueueReadingMixin):
         3. **Content-Hash Deduplication**: Events forwarded through multiple buses
            (stage, cross-process) may arrive as different RouterEvent objects with
            identical payloads. The content_hash (SHA256 of type+payload) catches
-           these. Exception: Router-originated events can repeat same content.
+           these. Exceptions: Router-originated events can repeat same content, and
+           so can events that were sent more than _dedup_ttl_seconds apart.
 
         4. **Size Cap**: Both seen event IDs and content hashes are bounded
            by _max_seen_events (default 2000) as a safety bound. TTL handles
@@ -962,7 +960,7 @@ class UnifiedEventRouter(QueueReadingMixin):
             # because publish() may legitimately emit identical events multiple
             # times. Content dedup is intended primarily to suppress forwarded
             # duplicates (stage/cross-process echo).
-            if content_seen and event.origin != EventSource.ROUTER:
+            if content_seen and event.origin != EventSource.ROUTER and self._sent_together(event):
                 self._content_duplicates_prevented += 1
                 logger.debug(
                     f"[EventRouter] Skipping content-duplicate event {event.event_type} "
@@ -982,14 +980,12 @@ class UnifiedEventRouter(QueueReadingMixin):
                 self._seen_content_hashes.add(content_hash)
             self._seen_hashes_order.append((content_hash, now))
             self._hash_counts[content_hash] += 1  # O(1) increment
+            self._remember_sent_at(event)
 
             # Size cap as safety bound (TTL handles normal eviction)
             while len(self._seen_hashes_order) > self._max_seen_events:
                 oldest_hash, _ = self._seen_hashes_order.popleft()  # O(1) with deque
-                self._hash_counts[oldest_hash] -= 1  # O(1) decrement
-                if self._hash_counts[oldest_hash] <= 0:  # O(1) check
-                    self._seen_content_hashes.discard(oldest_hash)
-                    del self._hash_counts[oldest_hash]  # Clean up counter entry
+                self._forget_one(oldest_hash)
 
             # Track in history (bounded by _max_history)
             max_history = max(0, int(self._max_history))
@@ -1149,7 +1145,7 @@ class UnifiedEventRouter(QueueReadingMixin):
             content_seen = content_hash in self._seen_content_hashes
 
             # Router-originated events are allowed to repeat (same type/payload).
-            if content_seen and event.origin != EventSource.ROUTER:
+            if content_seen and event.origin != EventSource.ROUTER and self._sent_together(event):
                 self._content_duplicates_prevented += 1
                 logger.debug(
                     f"[EventRouter] Skipping content-duplicate event {event.event_type} "
@@ -1169,14 +1165,12 @@ class UnifiedEventRouter(QueueReadingMixin):
                 self._seen_content_hashes.add(content_hash)
             self._seen_hashes_order.append((content_hash, now))
             self._hash_counts[content_hash] += 1  # O(1) increment
+            self._remember_sent_at(event)
 
             # Size cap as safety bound (TTL handles normal eviction)
             while len(self._seen_hashes_order) > self._max_seen_events:
                 oldest_hash, _ = self._seen_hashes_order.popleft()  # O(1) with deque
-                self._hash_counts[oldest_hash] -= 1  # O(1) decrement
-                if self._hash_counts[oldest_hash] <= 0:  # O(1) check
-                    self._seen_content_hashes.discard(oldest_hash)
-                    del self._hash_counts[oldest_hash]  # Clean up counter entry
+                self._forget_one(oldest_hash)
 
             # Track in history (bounded by _max_history)
             max_history = max(0, int(self._max_history))
@@ -1670,6 +1664,7 @@ class UnifiedEventRouter(QueueReadingMixin):
         self._seen_content_hashes.clear()
         self._seen_hashes_order.clear()
         self._hash_counts.clear()  # Dec 30, 2025: Clear O(1) counter
+        self._hash_sent_at.clear()
         # Also clear statistics and degradation state
         self._events_routed.clear()
         self._events_by_source.clear()
