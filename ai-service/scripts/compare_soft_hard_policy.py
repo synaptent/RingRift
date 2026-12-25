@@ -22,6 +22,10 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums  # noqa: E402
+
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
@@ -31,7 +35,9 @@ def convert_soft_to_hard(npz_path: str, output_path: str) -> None:
 
     Takes the highest probability action and creates a one-hot target.
     """
-    data = np.load(npz_path, allow_pickle=True)
+    with np.load(npz_path, allow_pickle=True) as loaded:
+        data = {key: loaded[key] for key in loaded.files}
+    has_checksums = take_checksums(data, npz_path)
 
     # Get policy data
     policy_indices = data["policy_indices"]
@@ -69,11 +75,13 @@ def convert_soft_to_hard(npz_path: str, output_path: str) -> None:
         padded_values[i, :len(val)] = val
 
     # Save with same metadata
-    save_dict = {k: data[k] for k in data.files if k not in ("policy_indices", "policy_values")}
+    save_dict = {k: data[k] for k in data if k not in ("policy_indices", "policy_values")}
     save_dict["policy_indices"] = padded_indices
     save_dict["policy_values"] = padded_values
     save_dict["source"] = np.asarray("hard_policy_converted")
 
+    if has_checksums:
+        save_dict = embed_checksums_in_save_kwargs(save_dict)
     np.savez_compressed(output_path, **save_dict)
     logger.info(f"Converted {len(hard_indices)} samples to hard targets -> {output_path}")
 

@@ -437,7 +437,10 @@ class ProcessSpawnerOrchestrator(BaseOrchestrator):
             )
         elif engine_mode in MIXED_MODES:
             label = "mixed"
-            script, options = "selfplay.py", ["--engine-mode", label, "--record-db", str(output_dir / "games.db")]
+            script, options = "selfplay.py", [
+                "--engine-mode", label, "--record-db", str(output_dir / "games.db"),
+                "--lean-db",  # Without the position before and after every move, which takes 30 times the space
+            ]
         else:
             label = "heuristic-only"
             # Without --use-heuristic the simulator prefers moves near the centre and evaluates nothing
