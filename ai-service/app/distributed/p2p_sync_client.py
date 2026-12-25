@@ -204,8 +204,8 @@ class P2PSyncClient:
                         get_operation_breaker("p2p").record_failure(peer_host)
                     return False, 0, ""
 
-                # Write to temp file first
-                temp_path = local_path.with_suffix(".tmp")
+                # Write to temp file first (keep original suffix, e.g. games.db.tmp)
+                temp_path = local_path.with_name(f"{local_path.name}.tmp")
                 sha256 = hashlib.sha256()
                 bytes_written = 0
 
