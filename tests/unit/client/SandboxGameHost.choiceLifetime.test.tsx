@@ -128,7 +128,7 @@ function setup(numPlayers = 2, renderBoard = false) {
     return answered;
   }
 
-  async function restore(withPayment = true, saved?: GameState) {
+  async function restore(withPayment = true, saved?: GameState, opening?: GameState) {
     const position = saved ?? engine().getGameState();
     if (withPayment) {
       position.currentPhase = 'territory_processing';
@@ -169,6 +169,7 @@ function setup(numPlayers = 2, renderBoard = false) {
         createdAt: '2026-01-01T00:00:00Z',
         source: 'custom',
         ...(saved && { keepSeats: true }),
+        ...(opening && { opening: serializeGameState(opening) }),
         state: serializeGameState(position),
       });
     });
@@ -601,6 +602,151 @@ describe('sandbox choice lifetime across game boundaries', () => {
       expect(apply).not.toHaveBeenCalled();
       expect(game.resolver()).toBeNull();
       expect(game.state().sandboxPendingChoice).toBeNull();
+    }
+  );
+
+  it('keeps a live reward in charge, then resumes that restored line from a save with its opening', async () => {
+    const game = setup(2, true);
+    const opening = game.engine().getGameState();
+    for (const x of [0, 1, 3, 4]) {
+      opening.board.markers.set(`${x},2`, { position: { x, y: 2 }, player: 1, type: 'regular' });
+    }
+    await game.restore(false, opening);
+    for (const y of [2, 3]) {
+      await act(async () => {
+        fireEvent.click(getSquareCell(2, y));
+      });
+    }
+    expect(game.state().sandboxPendingChoice?.type).toBe('line_reward_option');
+    expect(screen.queryByRole('button', { name: 'Take b6–e6 for free' })).toBeNull();
+    const pending = game.engine().getGameState();
+    expect(pending.moveHistory.map((m) => m.type)).toEqual(['place_ring', 'move_stack']);
+    await game.restore(false, pending, opening);
+    expect(game.engine().getSerializedOpening()?.board.markers).toEqual(
+      serializeGameState(opening).board.markers
+    );
+    const beforeReset = screen.queryByRole('button', { name: 'Take b6–e6 for free' });
+    expect(beforeReset).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    });
+    expect(beforeReset).not.toBeInTheDocument();
+    const take = screen.getByRole('button', { name: 'Take b6–e6 for free' });
+    const apply = jest.spyOn(game.engine(), 'applyCanonicalMove');
+    await act(async () => {
+      fireEvent.click(take);
+      fireEvent.click(take);
+    });
+    expect(apply).toHaveBeenCalledTimes(1);
+    const after = game.engine().getGameState();
+    expect(after.moveHistory.map((m) => m.type)).toEqual([
+      'place_ring',
+      'move_stack',
+      'choose_line_option',
+      'no_territory_action',
+    ]);
+    expect(after.board.markers.has('0,2')).toBe(true);
+    expect(after.board.collapsedSpaces.size).toBe(4);
+  });
+
+  it('lets the player choose which intersecting restored line to take first', async () => {
+    const game = setup(2, true);
+    const position = game.engine().getGameState();
+    position.currentPhase = 'line_processing';
+    for (let x = 0; x < 4; x++) {
+      for (const pos of [
+        { x, y: 2 },
+        { x: 1, y: x },
+      ]) {
+        position.board.markers.set(`${pos.x},${pos.y}`, {
+          player: 1,
+          position: pos,
+          type: 'regular',
+        });
+      }
+    }
+    await game.restore(false, position);
+    expect(
+      game
+        .engine()
+        .getValidMoves(1)
+        .map((m) => m.type)
+    ).toEqual(['process_line', 'process_line']);
+    const across = screen.queryByRole('button', { name: 'Take a6–d6 for free' });
+    const down = screen.getByRole('button', { name: 'Take b8–b5 for free' });
+    expect(across).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(down);
+    });
+    const after = game.engine().getGameState();
+    expect(after.board.collapsedSpaces.get('1,0')).toBe(1);
+    expect(after.board.markers.has('0,2')).toBe(true);
+    expect(after.moveHistory.filter((m) => m.type === 'process_line')).toHaveLength(1);
+    expect(across).not.toBeInTheDocument();
+  });
+
+  async function restoredLine(length: number) {
+    const game = setup(2, true);
+    const position = game.engine().getGameState();
+    position.currentPhase = 'line_processing';
+    for (let x = 0; x < length; x++) {
+      position.board.markers.set(`${x},2`, { position: { x, y: 2 }, player: 1, type: 'regular' });
+    }
+    position.players[0].ringsInHand -= 2;
+    position.board.stacks.set('5,4', {
+      position: stack,
+      controllingPlayer: 1,
+      rings: [1, 1],
+      stackHeight: 2,
+      capHeight: 2,
+    });
+    await game.restore(false, position);
+    return game;
+  }
+
+  it('lets the player take the second free segment of a restored line', async () => {
+    const game = await restoredLine(5);
+    await game.visit('/help');
+    await game.visit('/sandbox');
+    expect(
+      game
+        .engine()
+        .getValidMoves(1)
+        .map((move) => move.type)
+    ).toEqual(Array(3).fill('choose_line_option'));
+    const take = screen.getByRole('button', { name: 'Take b6–e6 for free' });
+    await act(async () => {
+      fireEvent.click(take);
+    });
+    const after = game.engine().getGameState();
+    expect(after.moveHistory[0].type).toBe('choose_line_option');
+    expect(after.board.markers.has('0,2')).toBe(true);
+    expect(after.board.collapsedSpaces.size).toBe(4);
+    expect(after.totalRingsEliminated).toBe(0);
+  });
+
+  it.each([4, 5])(
+    'can take a whole restored line of %i and pay exactly one ring',
+    async (length) => {
+      const game = await restoredLine(length);
+      expect(game.engine().getValidMoves(1)[0].type).toBe(
+        length === 4 ? 'process_line' : 'choose_line_option'
+      );
+      const take = screen.getByRole('button', {
+        name: length === 4 ? 'Take a6–d6 for a ring' : 'Take a6–e6 for a ring',
+      });
+      await act(async () => {
+        fireEvent.click(take);
+      });
+      expect(game.engine().getGameState().board.collapsedSpaces.size).toBe(length);
+      expect(take).not.toBeInTheDocument();
+      await act(async () => {
+        fireEvent.click(getSquareCell(stack.x, stack.y));
+      });
+      const after = game.engine().getGameState();
+      expect(after.board.stacks.get('5,4')?.rings).toEqual([1]);
+      expect(after.totalRingsEliminated).toBe(1);
+      expect(after.moveHistory.map((m) => m.type)).toContain('eliminate_rings_from_stack');
     }
   );
 
