@@ -231,8 +231,7 @@ def _compare_with_games(data: dict, games: dict[str, dict], lessons: dict[str, l
         assert data["values"][rows].tolist() == won
         assert (data["values_mp"][rows, game["winner"] - 1] == 1).all()
         assert (data["values_mp"][rows, 2 - game["winner"]] == -1).all()
-        # The export has no name for the whole-turn player
-        name = "gumbel_mcts" if game["metadata_json"]["source"] == "gumbel_selfplay" else "unknown"
+        name = "gumbel_mcts" if game["metadata_json"]["source"] == "gumbel_selfplay" else "whole_turn"
         assert set(data["engine_modes"][rows]) == set(data["opponent_types"][rows]) == {name}
         for row, number in zip(rows, numbers, strict=True):
             phase, places = lessons[game_id][number]
