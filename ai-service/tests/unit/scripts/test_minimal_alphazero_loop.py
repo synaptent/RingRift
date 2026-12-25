@@ -37,6 +37,7 @@ def _write_iteration_npz(path: Path, marker: float) -> None:
     np.savez_compressed(
         path,
         features=features,
+        feature_version=np.asarray(2),
         policy_targets=policy_targets,
         value_targets=value_targets,
     )
@@ -771,6 +772,7 @@ def _quality_npz(path, marker):
     np.savez_compressed(
         path,
         features=np.array([marker, marker + 1], dtype=np.float32).reshape(2, 1, 1, 1),
+        feature_version=np.asarray(2),
         policy=np.array([[0.8, 0.2]] * 2, dtype=np.float32),
         values=np.array([-1, 1], dtype=np.float32),
     )
