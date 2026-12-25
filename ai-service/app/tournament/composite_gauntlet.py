@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import sqlite3
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -666,7 +667,7 @@ class CompositeGauntlet:
                                 state_before=state_before,
                                 available_moves_count=0,
                             )
-                        except (RuntimeError, ValueError, OSError) as e:
+                        except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
                             logger.debug(f"Move recording failed: {e}")
 
                 duration = max(0.0, time.time() - start_time)
@@ -689,13 +690,13 @@ class CompositeGauntlet:
                             "ai_type": ai_type,
                             "winner": winner,
                         })
-                    except (RuntimeError, ValueError, OSError) as e:
+                    except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
                         logger.debug(f"Game recording finalization failed: {e}")
             finally:
                 if recorder is not None:
                     try:
                         recorder.__exit__(None, None, None)
-                    except (RuntimeError, ValueError, OSError) as e:
+                    except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
                         logger.debug(f"Game recorder exit failed: {e}")
 
             return {

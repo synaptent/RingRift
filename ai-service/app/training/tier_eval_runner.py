@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -419,7 +420,7 @@ def _play_matchup(
                             state_before=state_before,
                             available_moves_count=0,
                         )
-                    except (RuntimeError, ValueError, OSError) as e:
+                    except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
                         logger.debug(f"Move recording failed: {e}")
 
             if (
@@ -476,13 +477,13 @@ def _play_matchup(
                             "result": result_str,
                             "victory_reason": victory_reason,
                         })
-                    except (RuntimeError, ValueError, OSError) as e:
+                    except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
                         logger.debug(f"Game recording finalization failed: {e}")
         finally:
             if recorder is not None:
                 try:
                     recorder.__exit__(None, None, None)
-                except (RuntimeError, ValueError, OSError) as e:
+                except (RuntimeError, sqlite3.Error, ValueError, OSError) as e:
                     logger.debug(f"Game recording close failed: {e}")
 
     elapsed = time.time() - matchup_start
