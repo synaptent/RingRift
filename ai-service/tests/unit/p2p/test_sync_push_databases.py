@@ -208,6 +208,18 @@ def test_an_unconfirmed_file_stays_unsent_but_lets_others_through(sender, tmp_pa
     assert not sender._manifest.get_pending_sync_files(data_dir=tmp_path / "games")
 
 
+def test_files_that_are_too_large_let_others_through(sender, tmp_path):
+    sender.config.max_files_per_cycle = 1
+    sender.config.max_file_size_mb = 0.05
+    for name, count in (("a.db", 5000), ("b.db", 1), ("c.db", 5000)):  # Whichever way they are sorted
+        make_old(tmp_path / "games" / name, *map(str, range(count)))
+    answer(sender, 200, verified=True)
+
+    assert sum(asyncio.run(sender._push_pending_files()) for _ in range(3)) == 1
+    unsent = sender._manifest.get_pending_sync_files(data_dir=tmp_path / "games")
+    assert {path.name for path in unsent} == {"a.db", "c.db"}
+
+
 @pytest.mark.parametrize("changed", ["a.db", "a.db-wal"])
 def test_a_file_that_changed_after_it_was_sent_is_sent_again(sender, tmp_path, changed):
     folder = tmp_path / "games"

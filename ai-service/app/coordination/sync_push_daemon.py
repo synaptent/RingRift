@@ -460,9 +460,10 @@ class SyncPushDaemon(HandlerBase):
                 # Check file size
                 stat = file_path.stat()
                 if stat.st_size > self.config.max_file_size_mb * 1024 * 1024:
-                    logger.debug(
-                        f"[{self.name}] Skipping large file: {file_path}"
+                    logger.warning(
+                        f"[{self.name}] {file_path} isn't pushed: it is larger than {self.config.max_file_size_mb} MB"
                     )
+                    self._note_not_taken(file_path)
                     continue
 
                 # Push the file
