@@ -193,7 +193,7 @@ def test_a_network_only_plays_with_the_number_of_players_it_was_made_for(made_fo
     if made_for == players:
         assert program.run_selfplay(config) == []
     else:
-        with pytest.raises(RuntimeError, match=f"made for {made_for} players, not for {players}"):
+        with pytest.raises(RuntimeError, match=f"has {made_for} value outputs, but the game has {players} players"):
             program.run_selfplay(config)
 
 
