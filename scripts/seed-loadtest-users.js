@@ -1,6 +1,7 @@
 /* Seed load-test users directly via Prisma.
  *
  * Environment variables:
+ *   DATABASE_URL           - Database to seed (required)
  *   LOADTEST_USER_COUNT    - Number of users to create (default: 400)
  *   LOADTEST_USER_PASSWORD - Password for all users (default: TestPassword123!)
  *   LOADTEST_USER_OFFSET   - Starting index for user numbering (default: 1)
@@ -9,9 +10,17 @@
 'use strict';
 
 const { PrismaClient } = require('@prisma/client');
+const { PrismaPg } = require('@prisma/adapter-pg');
 const bcrypt = require('bcryptjs');
 
-const prisma = new PrismaClient();
+if (!process.env.DATABASE_URL) {
+  throw new Error('DATABASE_URL environment variable is required');
+}
+
+// Prisma 7 needs a driver adapter, as in src/server/database/connection.ts.
+const prisma = new PrismaClient({
+  adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
+});
 
 async function main() {
   const userCount = parseInt(process.env.LOADTEST_USER_COUNT || '400', 10);
