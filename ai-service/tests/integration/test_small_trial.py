@@ -55,7 +55,8 @@ run() { local cpu=$1 clock=$2; shift 2;
   --setenv=OMP_NUM_THREADS=1 --setenv=MKL_NUM_THREADS=1 --setenv=OPENBLAS_NUM_THREADS=1 --setenv=PYTHONPATH="$A"
   --setenv=RINGRIFT_COORDINATION_DIR="$T/messages" --setenv=RINGRIFT_COORDINATOR_DIR="$T/tasks"
   "$@" </dev/null >>"$T/log.txt" 2>&1; };
-begin 2 && test -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)" && test -z "$(pgrep -f ringrift)" &&
+if gpu=$(nvidia-smi --query-compute-apps=process_name --format=csv,noheader) &&
+test -z "$(grep -vx ptyxis <<<"$gpu")" && test -z "$(pgrep -f ringrift)"; then begin 2 &&
 echo "Trial of 25 December 2026. NOT FOR TRAINING." >"$T/README.txt" &&
 mkdir "$T/networks" "$T/games" "$T/results" "$T/messages" "$T/tasks" "$T/export" &&
 systemd-run --user --quiet --unit=rrtrial-hold --slice=rrtrial.slice sleep 7200 &&
@@ -64,7 +65,8 @@ while sleep 3; do cpu=$(systemctl --user show rrtrial.slice -p CPUUsageNSec --va
 disk=$(du -smc "$T" /tmp/ringrift* 2>/dev/null | tail -1 | cut -f1);
 if ! [[ $cpu =~ ^[0-9]+$ && $disk =~ ^[0-9]+$ ]] || (( cpu / 1000000000 >= <<watch_cpu>> || disk >= 1600 || SECONDS >= 4500 ));
 then echo "stopped: cpu $cpu ns, disk $disk MB, $SECONDS s" >"$T/STOPPED"; systemctl --user stop rrtrial.slice; exit; fi; done' &&
-sleep 7 && systemctl --user --quiet is-active rrtrial-watch && finish 2 || echo "STOP at step 2"
+sleep 7 && systemctl --user --quiet is-active rrtrial-watch && finish 2 || echo "STOP at step 2";
+else echo "NOT YET: the graphics card or a RingRift program is in use, or nvidia-smi doesn't answer"; fi
 """,
     3: r"""
 begin 3 && git init -q "$T/RingRift" && git -C "$T/RingRift" fetch -q --depth 1 <<repository>> "$C" &&
@@ -208,7 +210,17 @@ class Trial:
         }
         folder.mkdir()
         (folder / "ok1").touch()
+        self.programs = folder.parent / "programs"
+        self.programs.mkdir()
+        self.graphics_card("echo ptyxis")  # The terminal window that is open on the laptop
         (folder / "positions.jsonl").write_bytes((Path(supplies["models"]) / "positions.jsonl").read_bytes())
+
+    def graphics_card(self, answer: str) -> None:
+        """Make an nvidia-smi that answers the question of step 2 with the output of a command."""
+        question = "--query-compute-apps=process_name --format=csv,noheader"
+        program = self.programs / "nvidia-smi"
+        program.write_text(f'#!/bin/sh\ntest "$*" = "{question}" || exit 2\n{answer}\n')
+        program.chmod(0o755)
 
     def step(self, number: int, **changes: str) -> str:
         line = " ".join(STEPS[number].split("\n")).strip()
@@ -219,7 +231,7 @@ class Trial:
         done = subprocess.run(
             ["bash", "--norc", "-i"], input="\n".join([*lines, "exit", ""]), text=True, cwd=self.folder,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
-            env={**os.environ, "HISTFILE": "", "PS1": "", "PS2": ""},
+            env={**os.environ, "HISTFILE": "", "PS1": "", "PS2": "", "PATH": f"{self.programs}:{os.environ['PATH']}"},
         )
         print(done.stdout)
         return done.stdout.splitlines()
@@ -327,11 +339,29 @@ def test_no_program_runs_without_the_watcher(trial):
     printed = trial.enter(
         trial.step(2),
         'mkdir -p "$A"',
+        'run 60 60 touch "$T/before"',
         "(sleep 3; systemctl --user stop rrtrial-watch.service) &",
         "SECONDS=0",
         f"run 60 60 {LOOP}",
         'echo "ended after $SECONDS"',
         trial.step(7),
+        'run 60 60 touch "$T/after"',
     )
     (seconds,) = [int(line.split()[-1]) for line in printed if line.startswith("ended after")]
     assert 1 < seconds < 30
+    assert "STEP 7 DONE" in printed
+    assert (trial.folder / "before").exists() and not (trial.folder / "after").exists()
+
+
+def test_the_trial_waits_until_the_computer_is_free(trial):
+    def begin(*before: str) -> list[str]:
+        printed = trial.enter(*before, trial.step(2), 'kill $! 2>/dev/null')
+        return [line.split(":")[0] for line in printed if line.startswith(("STEP", "STOP", "NOT YET"))]
+
+    for answer in ("echo python3", "echo ptyxis; echo python3", "echo ptyxis-agent", "echo ptyxis; exit 9"):
+        trial.graphics_card(answer)
+        assert begin() == ["NOT YET"], answer
+    trial.graphics_card("true")
+    assert begin("(exec -a ringrift-made-up sleep 60) &", "sleep 1") == ["NOT YET"]
+    assert not (trial.folder / "start2").exists()  # So step 2 can be entered again
+    assert begin() == ["STEP 2 DONE"]

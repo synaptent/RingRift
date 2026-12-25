@@ -212,7 +212,7 @@ def join_replay_rows(output_path: str | Path, fresh: dict) -> tuple[dict, os.sta
                     if not set(keys).isdisjoint(more):
                         raise ValueError("The existing file already has some of these games")
                     result[name] = np.asarray(json.dumps(sorted(keys + more)))
-                elif name in ("games_left_out", "copies_left_out"):
+                elif name in ("games_left_out", "copies_left_out", "learn_from_left_out"):
                     result[name] = np.asarray(add_left_out(prior.item(), new.item()))
                 elif name == "max_policy_index":
                     result[name] = np.maximum(prior, new)

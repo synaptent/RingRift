@@ -865,6 +865,16 @@ class TestHealthCheck:
         assert result.status == CoordinatorStatus.DEGRADED
         assert "failure rate" in result.message.lower()
 
+    def test_health_check_names_databases_that_are_not_pulled_any_more(self, daemon):
+        daemon._status = CoordinatorStatus.RUNNING
+        daemon._stopped_pulls = {"node-a/selfplay_hex8_2p.db": "3 older copies"}
+
+        result = daemon.health_check()
+
+        assert result.status == CoordinatorStatus.DEGRADED
+        assert "node-a/selfplay_hex8_2p.db" in result.message
+        assert daemon.get_status()["stopped_pulls"] == daemon._stopped_pulls
+
     def test_health_check_stale_sync(self, daemon):
         """Test health check returns degraded on stale sync."""
         daemon._status = CoordinatorStatus.RUNNING

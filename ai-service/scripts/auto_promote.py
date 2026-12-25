@@ -1228,7 +1228,7 @@ Examples:
     # Gauntlet-based promotion args
     parser.add_argument("--gauntlet", action="store_true",
                         help="Use gauntlet evaluation instead of ELO database")
-    parser.add_argument("--model", type=Path, help="Model file to evaluate (required for --gauntlet)")
+    parser.add_argument("--model", type=Path, help="Model file to evaluate (required for --gauntlet, refused without it)")
     parser.add_argument("--board-type", choices=["square8", "square19", "hex8", "hexagonal"],
                         help="Board type for gauntlet (required for --gauntlet)")
     parser.add_argument("--num-players", type=int, choices=[2, 3, 4],
@@ -1245,6 +1245,12 @@ Examples:
                         help="Max retry attempts for gauntlet evaluation (default: 3)")
 
     args = parser.parse_args()
+
+    if args.model and not args.gauntlet:
+        parser.error(
+            "--model requires --gauntlet. Without --gauntlet, the ratings in the database decide "
+            "what is promoted, not the named model. Nothing was promoted."
+        )
 
     # Validate gauntlet args
     if args.gauntlet:
