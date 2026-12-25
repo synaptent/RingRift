@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums
 from app.utils.numpy_utils import safe_load_npz
 
 if TYPE_CHECKING:
@@ -427,6 +428,7 @@ def add_engine_mode_to_npz(
     import numpy as np
 
     data = dict(safe_load_npz(input_path))
+    has_checksums = take_checksums(data, input_path)
 
     # Get sample count from first array
     n_samples = None
@@ -442,5 +444,7 @@ def add_engine_mode_to_npz(
     data['engine_modes'] = np.array([default_mode] * n_samples, dtype=object)
 
     logger.info(f"Adding engine_mode='{default_mode}' to {n_samples} samples")
+    if has_checksums:
+        data = embed_checksums_in_save_kwargs(data)
     np.savez_compressed(output_path, **data)
     logger.info(f"Saved to {output_path}")
