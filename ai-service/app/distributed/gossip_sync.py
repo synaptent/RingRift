@@ -428,6 +428,14 @@ class GossipSyncDaemon:
 
         # Store in a gossip-specific database
         gossip_db = self.data_dir / "gossip_received.db"
+        from app.coordination.canonical_schema import mark_undamaged, refuse_damaged_target
+
+        try:
+            refuse_damaged_target(gossip_db)
+        except (sqlite3.Error, OSError) as e:
+            logger.error(f"[GossipSync] Games not stored, as {gossip_db} must be looked at: {e}")
+            return 0
+
         conn = sqlite3.connect(gossip_db, isolation_level="IMMEDIATE")
 
         try:
@@ -461,6 +469,7 @@ class GossipSyncDaemon:
                     logger.debug(f"[GossipSync] Failed to store game: {e}")
 
             conn.commit()
+            mark_undamaged(gossip_db)
 
             # Only update known_game_ids after successful commit
             for game_id in stored_game_ids:
