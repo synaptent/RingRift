@@ -316,7 +316,9 @@ export async function runRestoreSmokeTest(
       { ...process.env }
     );
 
-    return found.id === expected.stdout.trim()
+    // An answer from a command that failed proves nothing.
+    const id = expected.exitCode === 0 ? expected.stdout.trim() : '';
+    return id !== '' && found?.id === id
       ? { ok: true }
       : { ok: false, error: 'it leads to a different server or database' };
   } catch (err) {

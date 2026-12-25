@@ -33,6 +33,46 @@ jest.mock('child_process', () => {
   };
 });
 
+const mockQuery = jest.fn();
+jest.mock('@prisma/client', () => ({
+  PrismaClient: class {
+    $connect = async () => undefined;
+    $queryRawUnsafe = mockQuery;
+    $disconnect = async () => undefined;
+  },
+}));
+
+describe('runRestoreSmokeTest', () => {
+  const failed = Object.assign(new Error('failed'), { code: 1 });
+
+  it.each([
+    ['passes when both answers agree', 'server 1 scratch', null, 'server 1 scratch\n', true],
+    [
+      'fails when the command fails with the same answer',
+      'server 1 scratch',
+      failed,
+      'server 1 scratch\n',
+      false,
+    ],
+    ['fails when the answers differ', 'server 2 scratch', null, 'server 1 scratch\n', false],
+    ['fails when both answers are empty', '', null, '\n', false],
+  ])('%s', async (_case, found, error, stdout, ok) => {
+    mockQuery.mockResolvedValue([{ id: found }]);
+    (execFile as unknown as jest.Mock).mockImplementation((...args: any[]) => {
+      args[3](error, stdout, '');
+    });
+
+    const result = await DrillHarness.runRestoreSmokeTest(
+      'postgresql://db:5432/scratch',
+      'scratch'
+    );
+
+    expect(result).toEqual(
+      ok ? { ok } : { ok, error: 'it leads to a different server or database' }
+    );
+  });
+});
+
 describe('runDbBackupRestoreDrill (orchestration)', () => {
   const mkdirMock = fs.mkdirSync as jest.MockedFunction<typeof fs.mkdirSync>;
   const writeFileMock = fs.writeFileSync as jest.MockedFunction<typeof fs.writeFileSync>;
