@@ -353,6 +353,40 @@ class TestDistributedSelfplay:
             config_key="hex8_2p",
         )
 
+    @pytest.mark.asyncio
+    async def test_a_worker_without_http_is_refused_and_not_tried_over_ssh(self, job_manager_with_peers):
+        """Nothing is started, and the job fails with the reason and without games."""
+        manager = job_manager_with_peers
+        session = MagicMock()
+        context = MagicMock(__aenter__=AsyncMock(return_value=session), __aexit__=AsyncMock(return_value=False))
+        with (
+            patch("scripts.p2p.network.get_client_session", return_value=context),
+            patch("app.config.node_roles.node_allows_work_type", return_value=True),
+            patch(
+                "scripts.p2p.managers.selfplay_scheduler.SelfplayScheduler._select_board_engine",
+                return_value=("heuristic-only", None),
+            ),
+            patch("scripts.p2p.managers.job_manager.check_peer_transport_circuit", return_value=False),
+            patch.object(manager, "validate_node_for_job", AsyncMock(return_value=(True, "ok"))),
+            patch.object(manager, "_check_disk_space_async", AsyncMock(return_value=(True, "ok"))),
+            patch("app.core.ssh.run_ssh_command_async", AsyncMock()) as ssh,
+            patch("scripts.p2p.managers.job_manager.logger.error") as log,
+            patch.object(manager, "_register_spawn") as register,
+            patch.object(manager, "_emit_task_event") as emit,
+        ):
+            results = await manager._dispatch_selfplay_to_workers(
+                job_id="job", workers=[manager.peers["node-2"]], games_per_worker=50, remainder=0,
+                board_type="hex8", num_players=2, model_path=None, output_dir="unused",
+            )
+
+        result = results["node-2"]
+        assert (result["success"], result["games"], result["error"]) == (False, 0, "circuit_open")
+        assert "not started over SSH" in log.call_args_list[0].args[0]
+        session.post.assert_not_called()
+        ssh.assert_not_called()
+        register.assert_not_called()
+        assert "TASK_FAILED" in [call.args[0] for call in emit.call_args_list]
+
 
 # =============================================================================
 # Training Data Export Tests
