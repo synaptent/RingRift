@@ -83,6 +83,8 @@ import {
   stringToPosition,
   RingEliminationChoice,
 } from '../../shared/types/game';
+import { collapsesWholeLine } from '../../shared/engine/lineDecisionChoices';
+import { formatPosition } from '../../shared/engine/notation';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
 import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { useAuth } from '../contexts/AuthContext';
@@ -2157,6 +2159,59 @@ export const SandboxGameHost: React.FC = () => {
     sandboxGameState?.gameStatus === 'active' &&
     !isInReplayMode &&
     !isViewingHistory;
+  // A save restores the line and its legal moves, but no caller is waiting for
+  // an answer. Keep live prompts in charge and offer each legal segment by name.
+  const lineMoves =
+    humanToAct &&
+    !activePendingChoice &&
+    displayGameState === sandboxGameState &&
+    sandboxGameState?.currentPhase === 'line_processing'
+      ? allValidMoves.filter((m) => m.type === 'process_line' || m.type === 'choose_line_option')
+      : [];
+  const hasLineStack =
+    lineMoves.length > 0 &&
+    sandboxGameState &&
+    Array.from(sandboxGameState.board.stacks.values()).some(
+      (s) => s.controllingPlayer === sandboxGameState.currentPlayer && s.stackHeight > 0
+    );
+  const lineOwner = useRef<ClientSandboxEngine | null>(null);
+  const takingLine = useRef<ClientSandboxEngine | null>(null);
+  React.useLayoutEffect(() => {
+    lineOwner.current = sandboxEngine;
+    return () => {
+      lineOwner.current = null;
+    };
+  }, [sandboxEngine]);
+  const takeLine = async (move: Move) => {
+    if (
+      !sandboxEngine ||
+      lineOwner.current !== sandboxEngine ||
+      takingLine.current === sandboxEngine ||
+      sandboxChoiceResolverRef.current
+    )
+      return;
+    const current = sandboxEngine.getGameState();
+    if (
+      current.currentPhase !== 'line_processing' ||
+      current.gameStatus !== 'active' ||
+      current.currentPlayer !== move.player ||
+      current.moveHistory.length !== sandboxGameState?.moveHistory.length
+    )
+      return;
+    takingLine.current = sandboxEngine;
+    try {
+      await sandboxEngine.applyCanonicalMove(move);
+      if (lineOwner.current !== sandboxEngine) return;
+      clearSandboxSelection();
+      setSandboxStateVersion((v) => v + 1);
+      maybeRunSandboxAiIfNeeded();
+    } catch {
+      if (lineOwner.current === sandboxEngine) toast.error('Could not take that line.');
+    } finally {
+      if (takingLine.current === sandboxEngine) takingLine.current = null;
+    }
+  };
+
   const optionalStep: OptionalStep | null = !humanToAct
     ? null
     : sandboxGameState.currentPhase === 'capture' && skipCaptureMoves.length > 0
@@ -2401,6 +2456,25 @@ export const SandboxGameHost: React.FC = () => {
           )
         }
       >
+        {lineMoves.map((move) => {
+          const cells = move.collapsedMarkers ?? move.formedLines?.[0]?.positions;
+          if (!cells?.length) return null;
+          const name = (p: Position) =>
+            formatPosition(p, {
+              boardType: sandboxGameState.boardType,
+              squareRankFromBottom: true,
+            });
+          const pays = hasLineStack && collapsesWholeLine(move);
+          return (
+            <Button
+              key={`${sandboxGameState.id}-${_sandboxStateVersion}-${move.id}`}
+              variant="outline"
+              onClick={() => void takeLine(move)}
+            >
+              {`Take ${name(cells[0])}–${name(cells[cells.length - 1])} ${pays ? 'for a ring' : 'for free'}`}
+            </Button>
+          );
+        })}
         {humanToAct && sandboxPendingChoice?.type === 'line_reward_option' && (
           <LineRewardChoices choice={sandboxPendingChoice} onSelect={answerLineReward} />
         )}
