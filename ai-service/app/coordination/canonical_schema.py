@@ -46,6 +46,10 @@ END
 """
 
 
+# Canonical databases that passed the complete check, with their version at that time
+_undamaged: dict[Path, tuple[int, ...]] = {}
+
+
 class LostMovesError(RuntimeError):
     """A canonical database has games whose moves were lost."""
 
@@ -90,9 +94,17 @@ def _refuse_lost_moves(db_path: Path) -> None:
 def ensure_canonical_schema(db_path: Path) -> None:
     """Create a canonical database, or add what one made by an earlier version lacks.
 
-    Raises LostMovesError, before changing anything, if games in it have lost their moves.
+    Every merge calls this first. Before changing anything, it raises sqlite3.DatabaseError
+    if the database is damaged, as new games could then overwrite old ones that are still
+    readable, and LostMovesError if games in it have lost their moves.
     """
-    if db_path.exists():
+    if not db_path.exists() or not db_path.stat().st_size:
+        for suffix in ("-wal", "-journal"):
+            side_file = db_path.with_name(db_path.name + suffix)
+            if side_file.exists() and side_file.stat().st_size:  # SQLite would delete it
+                raise sqlite3.DatabaseError(f"{db_path} has no games, but {side_file.name} may hold them")
+    else:
+        _refuse_damaged_canonical(db_path)
         _refuse_lost_moves(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -225,6 +237,19 @@ def refuse_damaged(source: sqlite3.Connection, source_db: Path) -> None:
     damage = source.execute("PRAGMA integrity_check(1)").fetchone()[0]
     if damage != "ok":
         raise sqlite3.DatabaseError(f"{source_db} is damaged: {damage}")
+
+
+def _refuse_damaged_canonical(db_path: Path) -> None:
+    """Do the same for a canonical database, but not again until it has changed.
+
+    The check reads the whole file, and the daemons come back every few minutes.
+    """
+    version = import_version(db_path)
+    if _undamaged.get(db_path.resolve()) == version:
+        return
+    with _open_read_only(db_path) as conn:
+        refuse_damaged(conn, db_path)
+    _undamaged[db_path.resolve()] = version
 
 
 def _refuse_missing_moves(source: sqlite3.Connection, game_id: str) -> None:
@@ -434,7 +459,8 @@ def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, i
       such as parity_status, engine_mode and opponent.
 
     Only if there is none (None) is it safe to delete the import. Raises sqlite3.Error if
-    the import is damaged, as games or moves could then be missing without a sign.
+    the import is damaged, as games or moves could then be missing without a sign, or if
+    canonical is.
 
     Nothing may write to an import in place. A caller can see a change during the check with
     import_version, but a game saved just before the file is deleted is lost.
@@ -469,9 +495,11 @@ def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, i
                     if not _is_same_game(source, canonical, game_id):
                         return game_id
 
-        # Last, as it reads the whole file. Canonical needs no such check: a hidden row there
-        # is a difference, which keeps the import.
+        # Last, as it reads the whole files. A damaged canonical may lose games later, even
+        # if it still has all of them now.
         refuse_damaged(source, import_db)
+        for config in games:
+            _refuse_damaged_canonical(canonical_path(*config))
         not_copied = {
             table: source.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             for table in ("game_history_entries", "game_nnue_features")

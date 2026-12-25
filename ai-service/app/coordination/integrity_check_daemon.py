@@ -28,6 +28,7 @@ from typing import Any
 
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
+from app.utils.file_names import is_pulled_copy
 
 logger = logging.getLogger(__name__)
 
@@ -261,7 +262,8 @@ class IntegrityCheckDaemon(HandlerBase):
         databases = [
             db
             for db in databases
-            if "jsonl" not in db.name and "sync" not in db.name and "elo" not in db.name and "registry" not in db.name
+            if not is_pulled_copy(db, data_dir)  # Nothing else may write to these
+            and "jsonl" not in db.name and "sync" not in db.name and "elo" not in db.name and "registry" not in db.name
         ]
 
         return list(set(databases))

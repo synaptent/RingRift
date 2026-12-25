@@ -352,6 +352,7 @@ class SyncStats(SyncDaemonStats):
     # Verification stats (December 2025 - Gap 4 fix)
     databases_verified: int = 0
     databases_verification_failed: int = 0
+    databases_verification_not_checked: int = 0
     last_verification_time: float = 0.0
 
     # Backward compatibility aliases
@@ -392,6 +393,7 @@ class SyncStats(SyncDaemonStats):
             "games_added_to_priority": self.games_added_to_priority,
             "databases_verified": self.databases_verified,
             "databases_verification_failed": self.databases_verification_failed,
+            "databases_verification_not_checked": self.databases_verification_not_checked,
             "last_verification_time": self.last_verification_time,
             # Backward compat aliases
             "total_syncs": self.total_syncs,

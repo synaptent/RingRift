@@ -53,6 +53,7 @@ from app.config.coordination_defaults import WorkQueueCleanupDefaults
 
 # January 2026: Import HandlerBase for standardized daemon patterns
 from app.coordination.handler_base import HandlerBase
+from app.utils.file_names import is_pulled_copy
 
 
 @dataclass
@@ -725,6 +726,8 @@ class MaintenanceDaemon(HandlerBase):
             if games_dir.exists():
                 tracked_dbs = set(manifest.get_all_db_paths())
                 for db_file in games_dir.glob("**/*.db"):
+                    if is_pulled_copy(db_file, games_dir):
+                        continue  # Only there until its games are in canonical
                     if str(db_file) not in tracked_dbs and db_file.name not in tracked_dbs:
                         orphan_dbs.append(db_file)
 
