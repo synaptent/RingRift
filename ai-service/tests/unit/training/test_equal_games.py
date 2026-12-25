@@ -403,12 +403,10 @@ def test_checksums_fit_after_each_append(tmp_path, three_games, searches) -> Non
 
     assert _export(parts, at_once, "--single-threaded") == 0
     with safe_load_npz(out) as data, safe_load_npz(at_once) as expected:
-        for name in ("policy_indices", "policy_values", "max_policy_index"):
-            assert data[name].dtype == expected[name].dtype
-            assert data[name].tolist() == expected[name].tolist() or all(
-                row.dtype == other.dtype and np.array_equal(row, other)
-                for row, other in zip(data[name], expected[name], strict=True)
-            )
+        assert data["max_policy_index"] == expected["max_policy_index"]
+        for name in ("policy_indices", "policy_values"):
+            rows, expected_rows = ([(row.dtype, row.tolist()) for row in file[name]] for file in (data, expected))
+            assert rows == expected_rows
 
 
 @pytest.mark.parametrize("fault", ["missing", "wrong"])
