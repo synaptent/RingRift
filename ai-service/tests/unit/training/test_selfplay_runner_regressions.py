@@ -48,7 +48,6 @@ class TestSelfplayRunnerRegressions:
         runner = _StubRunner(cfg)
         runner._extra_games_requested = 3
         runner._emit_orchestrator_event = MagicMock()
-        runner._record_match_elo = MagicMock()
 
         stats = runner.run()
         # 2 base + 3 extra = 5 total (NOT 2 + 3 + 3 = 8!)
@@ -60,10 +59,25 @@ class TestSelfplayRunnerRegressions:
         cfg.log_interval = 0
         runner = _StubRunner(cfg)
         runner._emit_orchestrator_event = MagicMock()
-        runner._record_match_elo = MagicMock()
 
         stats = runner.run()
         assert stats.games_completed == 2
+
+    @pytest.mark.parametrize("num_players", [2, 4])
+    @pytest.mark.parametrize("engine_mode", [EngineMode.HEURISTIC, EngineMode.GUMBEL_MCTS])
+    def test_games_against_itself_are_not_rated(self, engine_mode, num_players):
+        cfg = SelfplayConfig(
+            board_type="square8", num_players=num_players, num_games=2, record_db=None, engine_mode=engine_mode
+        )
+        runner = _StubRunner(cfg, outcomes=[1, 2])
+        runner._emit_orchestrator_event = MagicMock()
+        elo_service = MagicMock()
+
+        with patch("app.training.elo_service.get_elo_service", return_value=elo_service):
+            stats = runner.run()
+
+        assert stats.games_completed == 2
+        elo_service.record_match.assert_not_called()
 
     def test_teardown_unsubscribes_all_quality_and_feedback_events(self):
         cfg = SelfplayConfig(board_type="square8", num_players=2, num_games=1, record_db=None)
