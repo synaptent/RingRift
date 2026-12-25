@@ -9,7 +9,3 @@
 
 # Written for planned code: app.distributed.registries does not exist.
 tests/unit/distributed/pending/test_registries.py
-
-# The saved move is still legal. Since the region scan got faster (21 Dec 2026) a region lists the
-# same squares in another order, and this check compares the first one: now 4,4 instead of 5,3.
-tests/unit/scripts/test_qualify_search.py::test_saved_clock_files_retain_the_same_verdict[square8-79-v3]
