@@ -277,6 +277,10 @@ class PipelineTriggerMixin(PipelineMixinBase):
 
             if result.success:
                 self._record_circuit_success("promotion")
+            elif getattr(result, "exit_code", None):  # The script was started and failed
+                logger.error(
+                    f"[DataPipelineOrchestrator] Promotion of {model_path} failed: {result.error}"
+                )
             else:
                 # Promotion failure is not a circuit-breaking event
                 logger.info(f"[DataPipelineOrchestrator] Promotion skipped: {result.metadata.get('reason', 'Unknown')}")

@@ -5197,6 +5197,14 @@ class NeuralNetAI(BaseAI):
         is_hex_model = any(k in state_dict for k in hex_model_keys)
         has_hex_v3_spatial = any(k in state_dict for k in hex_v3_keys)
 
+        unsupported = None
+        if any(str(k).startswith("heuristic_encoder.") for k in state_dict):
+            unsupported = "v5-heavy"
+        elif is_hex_model and "value_fc3.weight" in state_dict:
+            unsupported = "v4 hex"
+        if unsupported:
+            raise ValueError(f"A {unsupported} network can't be loaded from memory. Save it and load the file.")
+
         # V3 flat detection: hex model with flat policy heads (policy_fc*) and 64 input channels
         # V3 encoder produces 64 channels (16 base × 4 frames), V2 produces 40 channels (10 base × 4 frames)
         conv1_weight = state_dict.get("conv1.weight")

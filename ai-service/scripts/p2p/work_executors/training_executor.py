@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.config.s3_switch import S3_SWITCH, s3_enabled
+from app.utils.candidate_names import candidate_config, new_candidate_name
 
 if TYPE_CHECKING:
     from scripts.p2p.managers.job_orchestration_manager import JobOrchestrationManager
@@ -275,18 +276,8 @@ async def push_stranded_candidates_to_s3(
                 f"(local age: {local_age_hours:.1f}h, size: {local_size / 1e6:.1f}MB)"
             )
 
-        # Extract config_key from filename: candidate_hex8_2p.pth -> hex8_2p
-        # Also handles: candidate_hex8_2p_v5-heavy.pth -> hex8_2p
-        stem = local_path.stem  # e.g. "candidate_hex8_2p" or "candidate_hex8_2p_v5-heavy"
-        config_key = stem.replace("candidate_", "", 1)
-        # Remove trailing architecture version if present
-        for ver in ("_v2", "_v3", "_v4", "_v5-heavy-large", "_v5-heavy-xl", "_v5-heavy"):
-            if config_key.endswith(ver):
-                config_key = config_key[: -len(ver)]
-                break
-
         success = await _try_push_candidate_to_s3(
-            str(local_path), filename, config_key
+            str(local_path), filename, candidate_config(filename) or local_path.stem
         )
         results[filename] = success
         if success:
@@ -809,11 +800,9 @@ async def execute_training_work(
     model_version = requested_model_version or _default_arch
 
     # Save to candidate_ instead of canonical_ to prevent overwriting the
-    # production model before evaluation confirms improvement.
-    if model_version and model_version != "v2":
-        model_filename = f"candidate_{config_key}_{model_version}.pth"
-    else:
-        model_filename = f"candidate_{config_key}.pth"
+    # production model before evaluation confirms improvement. Every attempt has a name of
+    # its own: a file with this name can only come from this attempt.
+    model_filename = new_candidate_name(config_key, model_version, work_id)
 
     # Resolve paths for training data and initial weights.
     # Without --data-path, train.py relies on flaky catalog discovery.

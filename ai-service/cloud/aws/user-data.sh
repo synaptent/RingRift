@@ -4,6 +4,9 @@
 
 set -e
 
+# Self-play starts by itself only if the switch is on
+[ "${RINGRIFT_SELFPLAY_AUTOSTART:-}" = true ] || { echo "No self-play: RINGRIFT_SELFPLAY_AUTOSTART is not true"; exit 0; }
+
 # Configuration from instance tags/environment
 BUCKET="${S3_BUCKET:-ringrift-training-data}"
 BOARD_TYPE="${BOARD_TYPE:-square8}"

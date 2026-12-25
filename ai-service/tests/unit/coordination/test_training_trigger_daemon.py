@@ -878,7 +878,7 @@ class TestTrainingInfrastructureContracts:
         """Legacy direct training must not silently promote canonical models."""
         source = inspect.getsource(TrainingTriggerDaemon._run_training_inner)
 
-        assert 'model_filename = f"candidate_{config_key}_{arch.name}.pth"' in source
+        assert "model_filename = new_candidate_name(config_key, arch.name)" in source
         assert '"--save-path", model_path' in source
         assert 'model_filename = f"canonical_{config_key}_{arch.name}.pth"' not in source
         assert '"--allow-noncanonical"' not in source
