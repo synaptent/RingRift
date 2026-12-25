@@ -1370,7 +1370,7 @@ class TestEphemeralPushTargetSafety:
                 source_node_id="sender",
                 files=["games/x.db"],
                 data_dir=data_dir,
-                auth_headers_fn=dict,
+                auth_headers_fn=lambda _url: {},
             )
 
         assert res["success"] is False
@@ -1422,7 +1422,7 @@ class TestEphemeralPushTargetSafety:
                         source_node_id="sender",
                         files=["games/x.db"],
                         data_dir=data_dir,
-                        auth_headers_fn=dict,
+                        auth_headers_fn=lambda _url: {},
                     )
                     for _ in contents
                 )
