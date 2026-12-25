@@ -599,6 +599,16 @@ class UnifiedEventRouter:
             self._reads_queue = False
             self._start_reading()
 
+    def hold_events(self) -> None:
+        """Hold all events from the queue until receivers_ready().
+
+        For the very start of a program that is sure to call receivers_ready() at the
+        end of its start. All its receivers then get the waiting events in order. If the
+        start fails, receivers_ready() must not be called: the events stay in the queue.
+        """
+        if self._cp_poller and not self._receivers_ready:
+            self._cp_poller.hold()
+
     def receivers_ready(self) -> None:
         """Say that this program has registered all its receivers.
 
@@ -607,7 +617,7 @@ class UnifiedEventRouter:
         """
         self._receivers_ready = True
         if self._cp_poller:
-            self._cp_poller.look_again()
+            self._cp_poller.resume()
 
     async def start(self) -> None:
         """Start the event router.
@@ -2602,7 +2612,7 @@ def get_coordinator_stats() -> CoordinatorStats:
         last_bridge_time=None,
         errors=[],
         start_time=None,
-        is_running=stats.get("cross_process_polling", False),
+        is_running=router.is_running,
     )
 
 
