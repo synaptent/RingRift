@@ -729,73 +729,6 @@ def record_tournament_match(
     return safe_record_elo(spec)
 
 
-def record_selfplay_match(
-    model_id: str,
-    board_type: str,
-    num_players: int,
-    harness_type: HarnessType,
-    winner_player: int | None,
-    *,
-    game_length: int = 0,
-    duration_sec: float = 0.0,
-) -> EloRecordResult:
-    """Record a selfplay match result (model vs itself).
-
-    For selfplay, both participants are the same model. The winner is
-    determined by which player index won (0-indexed).
-
-    Args:
-        model_id: Model identifier
-        board_type: Board type string
-        num_players: Number of players
-        harness_type: AI harness type (REQUIRED)
-        winner_player: Winning player index (None for draw)
-        game_length: Number of moves in game
-        duration_sec: Game duration in seconds
-
-    Returns:
-        EloRecordResult
-    """
-    if isinstance(harness_type, str):
-        harness_type = HarnessType.from_string(harness_type)
-
-    if winner_player is not None and (
-        isinstance(winner_player, bool)
-        or not isinstance(winner_player, int)
-        or not (0 <= winner_player < num_players)
-    ):
-        raise ValueError(
-            f"winner_player must be None or an integer in [0, {num_players - 1}], got {winner_player!r}"
-        )
-
-    # For selfplay, use player indices in participant IDs
-    config_hash = f"d{num_players}"
-    participant_a = f"{model_id}:{harness_type.value}:{config_hash}:p0"
-    participant_b = f"{model_id}:{harness_type.value}:{config_hash}:p1"
-
-    if winner_player is None:
-        winner = None
-    elif winner_player == 0:
-        winner = participant_a
-    else:
-        winner = participant_b
-
-    spec = EloMatchSpec(
-        participant_a=participant_a,
-        participant_b=participant_b,
-        winner=winner,
-        board_type=board_type,
-        num_players=num_players,
-        harness_type=harness_type,
-        game_length=game_length,
-        duration_sec=duration_sec,
-        tournament_id=f"selfplay_{board_type}_{num_players}p",
-        metadata={"source": "selfplay"},
-    )
-
-    return safe_record_elo(spec)
-
-
 def record_baseline_calibration_match(
     baseline_a: str,
     baseline_b: str,
@@ -885,7 +818,6 @@ __all__ = [
     "record_baseline_calibration_match",
     "record_batch",
     "record_gauntlet_match",
-    "record_selfplay_match",
     "record_tournament_match",
     "safe_record_elo",
     "validate_harness_compatibility",

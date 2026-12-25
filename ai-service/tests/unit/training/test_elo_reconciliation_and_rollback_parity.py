@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -274,7 +275,15 @@ class TestRollbackManagerParity:
         watcher._low_quality_start["hex8_2p"] = 100.0
 
         with patch.object(watcher, "_emit_rollback_event") as mock_emit:
-            watcher._trigger_quality_rollback("hex8_2p", 0.1, 15.0)
+            # Without a version nothing is rolled back
+            watcher._trigger_quality_rollback("hex8_2p", 0.1, 15.0, payload={"timestamp": time.time()})
+            assert watcher._rollbacks_triggered == 0
+            mock_emit.assert_not_called()
+            assert registry.get_model("hex8_2p", 2).stage == ModelStage.PRODUCTION
+
+            watcher._trigger_quality_rollback(
+                "hex8_2p", 0.1, 15.0, payload={"version": 2, "timestamp": time.time()}
+            )
 
         assert watcher._rollbacks_triggered == 1
         assert "hex8_2p" not in watcher._low_quality_start

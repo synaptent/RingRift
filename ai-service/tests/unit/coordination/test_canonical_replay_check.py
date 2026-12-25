@@ -241,6 +241,64 @@ def test_a_mark_is_not_taken_over_and_old_games_have_none(tmp_path, canonical, g
 
 
 @pytest.mark.parametrize("way", WAYS)
+def test_a_marked_game_stays_out_until_the_mark_is_gone(tmp_path, canonical, game, way, replays):
+    marks = ["failed", "non_canonical_history"]
+    source = _make(tmp_path / "in" / "a.db", game, *marks, "pending", "none")
+    _sql(source, "UPDATE games SET parity_status = NULLIF(game_id, 'none')")
+    before = source.read_bytes()
+
+    assert _merge(way, canonical, source) == {"merged": 2, "left_out": 2, "waiting": 0}
+    assert set(_marks(canonical)) == {"pending", "none"}
+    assert _failures(canonical) == {mark: f"marked_{mark}" for mark in marks}
+    assert source.read_bytes() == before
+
+    _sql(source, "UPDATE games SET parity_status = 'passed'")
+    assert _merge(way, canonical, source) == {"merged": 2, "left_out": 0, "waiting": 0}
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_mark_counts_even_if_the_game_passed_before(tmp_path, canonical, game, way):
+    source = _make(tmp_path / "in" / "a.db", game, "g")
+    ensure_canonical_schema(canonical)
+    assert ReplayRound(canonical).check(source, ["g"]).passed
+    _sql(source, "UPDATE games SET parity_status = 'failed'")
+    assert _merge(way, canonical, source) == {"merged": 0, "left_out": 1, "waiting": 0}
+
+
+def test_a_copy_that_was_marked_since_is_kept(tmp_path, canonical, game):
+    source = _make(tmp_path / "in" / "a.db", game, "g")
+    assert pulled_databases.merge_pulled(source, canonical) == (1, None)
+    _sql(source, "UPDATE games SET parity_status = 'failed'")
+    merged, reason = pulled_databases.merge_pulled(source, canonical)
+    assert merged == 0 and "doesn't have game g as it is" in reason
+
+
+@pytest.mark.parametrize("older", [False, True])
+@pytest.mark.parametrize("way", WAYS)
+def test_a_merge_drops_no_column(tmp_path, canonical, game, way, older, monkeypatch, caplog):
+    if older:  # Made before canonical databases had all columns
+        with monkeypatch.context() as patched:
+            patched.setattr(canonical_schema, "_stored_columns", lambda: [("game_moves", "move_json TEXT")])
+            ensure_canonical_schema(canonical)
+    source = _make(tmp_path / "in" / "a.db", game, "g")
+    tables = ("games", "game_moves", "game_initial_state", "game_state_snapshots", "game_players")
+    columns = {table: [row[1] for row in _sql(source, f"PRAGMA table_info({table})")] for table in tables}
+    # So that a column that gets lost can't look like an empty one
+    for table in tables:
+        _sql(source, *(f"UPDATE {table} SET {c} = '7' WHERE {c} IS NULL" for c in columns[table]))
+    _sql(source, "UPDATE games SET parity_status = 'passed'", "ALTER TABLE games ADD COLUMN new_one TEXT")
+
+    assert _merge(way, canonical, source)["merged"] == 1
+
+    for table in tables:
+        query = f"SELECT {','.join(columns[table])} FROM {table} ORDER BY 1, 2"
+        rows = _sql(source, query)
+        assert rows and _sql(canonical, query) == rows
+    # One that no version knows doesn't get in, but not silently
+    assert f"{CANONICAL} has no column for games.new_one of {source}" in caplog.text
+
+
+@pytest.mark.parametrize("way", WAYS)
 def test_without_time_games_wait_and_get_in_later(tmp_path, canonical, game, way):
     sources = [_make(tmp_path / "in" / "a.db", game, "a", "other_winner"), _make(tmp_path / "in" / "b.db", game, "b")]
     assert _merge(way, canonical, *sources, seconds=0) == {"merged": 0, "left_out": 0, "waiting": 3}

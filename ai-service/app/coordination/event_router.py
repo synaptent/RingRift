@@ -60,6 +60,7 @@ from app.core.async_context import safe_create_task
 logger = logging.getLogger(__name__)
 
 # Import event normalization (December 2025)
+from app.coordination.event_queue_reading import QueueReadingMixin
 from app.coordination.event_normalization import (
     UnknownEventTypeError,
     normalize_event_type,
@@ -415,7 +416,7 @@ class RouterEvent:
 EventCallback = Callable[[RouterEvent], Union[None, Any]]
 
 
-class UnifiedEventRouter:
+class UnifiedEventRouter(QueueReadingMixin):
     """Routes events between all event systems.
 
     Acts as a facade over the 3 event buses, providing:
@@ -484,7 +485,7 @@ class UnifiedEventRouter:
         self._last_cp_failure_time: float = 0.0
 
         # Cross-process polling
-        self._cp_poller: CrossProcessEventPoller | None = None
+        self._init_queue_reading()
         self._enable_cp_polling = enable_cross_process_polling
         self._poll_interval = poll_interval
 
@@ -527,6 +528,7 @@ class UnifiedEventRouter:
                 event_types=None,  # All events
                 poll_interval=self._poll_interval,
                 stable=True,  # Persist acks across restarts to reduce duplicates
+                may_handle=self._may_take,
             )
             self._cp_poller.register_handler(None, self._on_cross_process_event)
             self._cp_poller.start()
@@ -567,6 +569,9 @@ class UnifiedEventRouter:
         emit_data_sync_completed(), etc. to the UnifiedEventRouter so coordinators
         subscribing via get_router().subscribe() receive them.
         """
+        queue_event_id = getattr(event, "queue_event_id", None)
+        if queue_event_id and self._has_receiver(normalize_event_type(event.event_type.value)):
+            self._note_delivered(queue_event_id)
         router_event = RouterEvent(
             event_type=normalize_event_type(event.event_type.value),
             payload=event.payload,
@@ -579,6 +584,9 @@ class UnifiedEventRouter:
 
     def _on_cross_process_event(self, event: CrossProcessEvent) -> None:
         """Handle events from CrossProcessEventQueue."""
+        if self._already_delivered(event.event_id):
+            self._duplicates_prevented += 1
+            return
         router_event = RouterEvent(
             event_type=normalize_event_type(event.event_type),
             payload=event.payload,
@@ -789,6 +797,7 @@ class UnifiedEventRouter:
 
         # Dispatch to router subscribers before forwarding to bridged buses. This
         # allows later Stage/Data bus echoes to be suppressed by content-hash dedup.
+        delivered_here = self._has_receiver(event_type_str)
         await self._dispatch(router_event, exclude_origin=False)
 
         # Route to EventBus (data_events.py) after direct dispatch. Don't bridge to
@@ -809,6 +818,8 @@ class UnifiedEventRouter:
         if route_to_cross_process and HAS_CROSS_PROCESS:
             try:
                 event_id = cp_publish(event_type_str, payload, source)
+                if delivered_here:
+                    self._note_delivered(event_id)
                 # Dec 29, 2025: Track degradation when cross-process queue returns -1 (readonly)
                 if event_id == -1:
                     self._cross_process_failures += 1
@@ -878,10 +889,7 @@ class UnifiedEventRouter:
         # Evict expired content hashes
         while self._seen_hashes_order and self._seen_hashes_order[0][1] < cutoff:
             expired_hash, _ = self._seen_hashes_order.popleft()
-            self._hash_counts[expired_hash] -= 1
-            if self._hash_counts[expired_hash] <= 0:
-                self._seen_content_hashes.discard(expired_hash)
-                del self._hash_counts[expired_hash]
+            self._forget_one(expired_hash)
 
     async def _dispatch(
         self,
@@ -903,7 +911,8 @@ class UnifiedEventRouter:
         3. **Content-Hash Deduplication**: Events forwarded through multiple buses
            (stage, cross-process) may arrive as different RouterEvent objects with
            identical payloads. The content_hash (SHA256 of type+payload) catches
-           these. Exception: Router-originated events can repeat same content.
+           these. Exceptions: Router-originated events can repeat same content, and
+           so can events that were sent more than _dedup_ttl_seconds apart.
 
         4. **Size Cap**: Both seen event IDs and content hashes are bounded
            by _max_seen_events (default 2000) as a safety bound. TTL handles
@@ -951,7 +960,7 @@ class UnifiedEventRouter:
             # because publish() may legitimately emit identical events multiple
             # times. Content dedup is intended primarily to suppress forwarded
             # duplicates (stage/cross-process echo).
-            if content_seen and event.origin != EventSource.ROUTER:
+            if content_seen and event.origin != EventSource.ROUTER and self._sent_together(event):
                 self._content_duplicates_prevented += 1
                 logger.debug(
                     f"[EventRouter] Skipping content-duplicate event {event.event_type} "
@@ -971,14 +980,12 @@ class UnifiedEventRouter:
                 self._seen_content_hashes.add(content_hash)
             self._seen_hashes_order.append((content_hash, now))
             self._hash_counts[content_hash] += 1  # O(1) increment
+            self._remember_sent_at(event)
 
             # Size cap as safety bound (TTL handles normal eviction)
             while len(self._seen_hashes_order) > self._max_seen_events:
                 oldest_hash, _ = self._seen_hashes_order.popleft()  # O(1) with deque
-                self._hash_counts[oldest_hash] -= 1  # O(1) decrement
-                if self._hash_counts[oldest_hash] <= 0:  # O(1) check
-                    self._seen_content_hashes.discard(oldest_hash)
-                    del self._hash_counts[oldest_hash]  # Clean up counter entry
+                self._forget_one(oldest_hash)
 
             # Track in history (bounded by _max_history)
             max_history = max(0, int(self._max_history))
@@ -1138,7 +1145,7 @@ class UnifiedEventRouter:
             content_seen = content_hash in self._seen_content_hashes
 
             # Router-originated events are allowed to repeat (same type/payload).
-            if content_seen and event.origin != EventSource.ROUTER:
+            if content_seen and event.origin != EventSource.ROUTER and self._sent_together(event):
                 self._content_duplicates_prevented += 1
                 logger.debug(
                     f"[EventRouter] Skipping content-duplicate event {event.event_type} "
@@ -1158,14 +1165,12 @@ class UnifiedEventRouter:
                 self._seen_content_hashes.add(content_hash)
             self._seen_hashes_order.append((content_hash, now))
             self._hash_counts[content_hash] += 1  # O(1) increment
+            self._remember_sent_at(event)
 
             # Size cap as safety bound (TTL handles normal eviction)
             while len(self._seen_hashes_order) > self._max_seen_events:
                 oldest_hash, _ = self._seen_hashes_order.popleft()  # O(1) with deque
-                self._hash_counts[oldest_hash] -= 1  # O(1) decrement
-                if self._hash_counts[oldest_hash] <= 0:  # O(1) check
-                    self._seen_content_hashes.discard(oldest_hash)
-                    del self._hash_counts[oldest_hash]  # Clean up counter entry
+                self._forget_one(oldest_hash)
 
             # Track in history (bounded by _max_history)
             max_history = max(0, int(self._max_history))
@@ -1345,6 +1350,9 @@ class UnifiedEventRouter:
             # P0 Dec 2025: Persist subscription for restart recovery
             if persist and subscriber_name:
                 self._persist_subscription(subscriber_name, event_type_str, callback)
+
+        if self._cp_poller and not self._receivers_ready:
+            self._cp_poller.look_again()  # Events may be waiting for this receiver
 
     def _persist_subscription(
         self,
@@ -1656,6 +1664,7 @@ class UnifiedEventRouter:
         self._seen_content_hashes.clear()
         self._seen_hashes_order.clear()
         self._hash_counts.clear()  # Dec 30, 2025: Clear O(1) counter
+        self._hash_sent_at.clear()
         # Also clear statistics and degradation state
         self._events_routed.clear()
         self._events_by_source.clear()

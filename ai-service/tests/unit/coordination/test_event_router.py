@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -19,7 +20,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.coordination.event_queue_reading import hold_waiting_events
 from app.coordination.event_router import (
+    DataEventType,
     EventSource,
     RouterEvent,
     UnifiedEventRouter,
@@ -613,6 +616,221 @@ while len(received.read_text().split()) < wanted and time.monotonic() < deadline
             numbers = sorted(int(number) for number in received.read_text().split())
             assert numbers == list(range(len(numbers)))
             assert (len(numbers) == 40) == (wanted == 40)
+
+
+class TestEventsAtProgramStart:
+    """The poller starts with the router, before any receiver is registered."""
+
+    @pytest.fixture
+    def start_router(self, tmp_path, monkeypatch):
+        from app.coordination import cross_process_events as events
+
+        events.reset_event_queue()
+        monkeypatch.setattr(events, "DEFAULT_EVENT_DB", tmp_path / "events.db")
+        routers = []
+
+        def start(**settings):
+            routers.append(UnifiedEventRouter(poll_interval=0.01, **settings))
+            return routers[-1]
+
+        yield start
+        for router in routers:
+            router.stop()
+        events.reset_event_queue()
+
+    @staticmethod
+    def _wait_for(condition):
+        deadline = time.monotonic() + 10
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert condition()
+
+    @staticmethod
+    def _unacked(router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        return get_event_queue().get_pending_count(router._cp_poller._subscriber_id)
+
+    def test_events_wait_for_a_receiver_that_comes_later(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        for number in range(120):  # More than two polls
+            get_event_queue().publish("EVENT", {"number": number})
+        get_event_queue().publish("OTHER", {})
+        router = start_router()
+        others, received = [], []
+        router.subscribe("OTHER", others.append)
+        self._wait_for(lambda: len(others) == 1)
+        assert self._unacked(router) == 120
+
+        router.subscribe("EVENT", lambda event: received.append(event.payload["number"]))
+        self._wait_for(lambda: len(received) == 120)
+        self._wait_for(lambda: self._unacked(router) == 0)
+        assert received == list(range(120))
+        assert len(others) == 1
+
+    def test_an_event_without_a_receiver_waits_for_the_next_start(self, start_router):
+        """Also if a later event has been acked."""
+        from app.coordination.cross_process_events import get_event_queue
+
+        get_event_queue().publish("EVENT", {})
+        get_event_queue().publish("OTHER", {})
+        first = start_router()
+        first.subscribe("OTHER", lambda event: None)
+        self._wait_for(lambda: self._unacked(first) == 1)
+        first.stop()
+
+        received = []
+        start_router().subscribe("EVENT", received.append)
+        self._wait_for(lambda: len(received) == 1)
+
+    def test_an_unwanted_event_is_acked_once_all_receivers_are_ready(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        get_event_queue().publish("EVENT", {})
+        router = start_router()
+        time.sleep(0.1)
+        assert self._unacked(router) == 1
+        router.receivers_ready()
+        self._wait_for(lambda: self._unacked(router) == 0)
+
+    def test_held_events_reach_all_receivers_in_order(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        types = ["OFFLINE", "ONLINE"] * 40  # More than one poll
+        for number, event_type in enumerate(types):
+            get_event_queue().publish(event_type, {"number": number})
+        router = start_router()
+        router.hold_events()
+        first, second = [], []
+        for received in (first, second):
+            for event_type in ("ONLINE", "OFFLINE"):
+                router.subscribe(event_type, lambda e, received=received: received.append(e.payload["number"]))
+                time.sleep(0.05)
+        assert not first
+        assert self._unacked(router) == len(types)
+
+        router.receivers_ready()
+        self._wait_for(lambda: len(second) == len(types))
+        assert first == second == list(range(len(types)))
+
+    @staticmethod
+    def _send_at(sent_at, event_type, payload):
+        """Put an event into the queue that was sent at another time than now."""
+        from app.coordination.cross_process_events import get_event_queue
+
+        queue = get_event_queue()
+        event_id = queue.publish(event_type, payload)
+        connection = queue._get_connection()
+        connection.execute("UPDATE events SET created_at = ? WHERE event_id = ?", (sent_at, event_id))
+        connection.commit()
+
+    def test_equal_events_sent_at_different_times_all_arrive(self, start_router):
+        """After a restart, events that were sent hours apart are read within seconds."""
+        now = time.time()
+        changes = ["online", "offline", "online", "offline", "online"]
+        for hours_ago, change in zip((5, 4, 3, 2, 1), changes, strict=True):
+            self._send_at(now - hours_ago * 3600, f"host_{change}", {"host": "a"})
+        router, received = start_router(), []
+        router.hold_events()
+        for change in ("online", "offline"):
+            router.subscribe(f"host_{change}", lambda event, change=change: received.append(change))
+
+        router.receivers_ready()
+        self._wait_for(lambda: self._unacked(router) == 0)
+        assert received == changes
+
+    def test_an_event_sent_by_two_routes_arrives_once_after_a_restart(self, start_router):
+        sent_at = time.time() - 3600
+        for route in ("data_bus", "router"):
+            self._send_at(sent_at, "host_online", {"host": "a", "source": route})
+            sent_at += 1
+        router, received = start_router(), []
+        router.subscribe("host_online", received.append)
+
+        router.receivers_ready()
+        self._wait_for(lambda: self._unacked(router) == 0)
+        assert len(received) == 1
+
+    def test_a_new_event_arrives_although_an_equal_one_was_waiting(self, start_router):
+        from app.distributed.data_events import DataEvent, get_event_bus
+
+        self._send_at(time.time() - 3600, "host_online", {"host": "a"})
+        router, received = start_router(), []
+        router.subscribe(DataEventType.HOST_ONLINE, received.append)
+        router.receivers_ready()
+        self._wait_for(lambda: len(received) == 1)
+
+        asyncio.run(get_event_bus().publish(DataEvent(DataEventType.HOST_ONLINE, {"host": "a"})))
+        self._wait_for(lambda: self._unacked(router) == 0)
+        assert len(received) == 2  # Once from the queue and once from the bus, no copy
+
+    def test_held_events_stay_if_the_start_fails(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        get_event_queue().publish("EVENT", {})
+        failed, received = start_router(), []
+        failed.hold_events()
+        failed.subscribe("EVENT", received.append)
+        time.sleep(0.1)
+        failed.stop()
+        assert not received
+
+        start_router().subscribe("EVENT", received.append)
+        self._wait_for(lambda: len(received) == 1)
+
+    @pytest.mark.parametrize("on_the_data_bus", [False, True])
+    def test_a_program_gets_its_own_events_only_once_after_a_hold(self, start_router, on_the_data_bus):
+        from app.coordination.cross_process_events import get_event_queue
+        from app.distributed.data_events import DataEvent, get_event_bus
+
+        router, received = start_router(dedup_ttl_seconds=0.05), []
+        router.hold_events()
+        router.subscribe(DataEventType.REGRESSION_DETECTED, lambda event: received.append(event.payload["number"]))
+
+        def send(number):
+            if on_the_data_bus:
+                event = DataEvent(DataEventType.REGRESSION_DETECTED, {"number": number})
+                asyncio.run(get_event_bus().publish(event))
+            else:
+                asyncio.run(router.publish(DataEventType.REGRESSION_DETECTED, {"number": number}))
+
+        send(1)
+        send(2)
+        assert received == [1, 2]
+        assert self._unacked(router) == 2
+        time.sleep(0.1)  # Dedup has forgotten them now
+
+        router.receivers_ready()
+        get_event_queue().publish("regression_detected", {"number": 3})  # As another program would
+        self._wait_for(lambda: self._unacked(router) == 0)
+        assert received == [1, 2, 3]
+        assert not router._delivered_in_queue
+
+    def test_an_own_event_without_a_receiver_waits_for_one(self, start_router):
+        router, received = start_router(dedup_ttl_seconds=0.05), []
+        router.hold_events()
+        asyncio.run(router.publish("EVENT", {}))
+        time.sleep(0.1)
+
+        router.subscribe("EVENT", received.append)
+        router.receivers_ready()
+        self._wait_for(lambda: len(received) == 1)
+
+    def test_a_locked_queue_does_not_end_the_start(self, caplog):
+        with patch("app.coordination.event_router.get_router", side_effect=sqlite3.OperationalError("locked")):
+            hold_waiting_events("Test")
+        assert "[Test] Could not hold the events that wait in the queue: locked" in caplog.text
+
+    def test_a_running_program_does_not_hold_events_again(self, start_router):
+        from app.coordination.cross_process_events import get_event_queue
+
+        router, received = start_router(), []
+        router.subscribe("EVENT", received.append)
+        router.receivers_ready()
+        router.hold_events()
+        get_event_queue().publish("EVENT", {})
+        self._wait_for(lambda: len(received) == 1)
 
 
 class TestHandlerTimeout:

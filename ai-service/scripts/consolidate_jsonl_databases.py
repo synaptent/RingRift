@@ -7,6 +7,8 @@ into per-config canonical databases for faster training data export.
 Features:
 - Deduplicates by game_id
 - Validates game completeness before merging
+- Merges only games that pass the replay check. 1,000 games take from 1 minute (square8,
+  2 players) to about half an hour (hexagonal). An interrupted run can go on where it was
 - VALIDATES MOVE DATA PRESENCE - games without moves are rejected
 - Updates existing canonical databases incrementally
 - Tracks merge statistics
@@ -45,6 +47,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.coordination.canonical_replay_check import NO_LIMIT, ReplayRound, accept_copy
+from app.coordination.canonical_schema import CREATE_MOVES_TRIGGER, DROP_MOVES_TRIGGER, ensure_canonical_schema
 
 # Configuration
 OWC_SELFPLAY_DIR = Path(os.getenv("OWC_SELFPLAY_DIR", "/Volumes/RingRift-Data/selfplay_repository"))
@@ -90,6 +97,7 @@ class MergeStats:
     games_duplicate: int = 0
     games_invalid: int = 0
     games_no_moves: int = 0  # Games skipped because they lack move data
+    games_left_out: dict = field(default_factory=dict)  # Game id -> why it failed the replay check
     errors: list = field(default_factory=list)
 
 
@@ -223,111 +231,6 @@ def count_games_for_config(db_path: Path, board_type: str, num_players: int) -> 
         return 0
 
 
-def ensure_canonical_schema(db_path: Path, reference_db: Path = None) -> None:
-    """Ensure the canonical database has the correct schema.
-
-    Uses the normalized schema compatible with jsonl_aggregated databases.
-    """
-    conn = sqlite3.connect(str(db_path))
-
-    # Use normalized schema matching jsonl_aggregated format
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS games (
-            game_id TEXT PRIMARY KEY,
-            board_type TEXT NOT NULL,
-            num_players INTEGER NOT NULL,
-            rng_seed INTEGER,
-            created_at TEXT NOT NULL,
-            completed_at TEXT,
-            game_status TEXT NOT NULL,
-            winner INTEGER,
-            termination_reason TEXT,
-            total_moves INTEGER NOT NULL,
-            total_turns INTEGER NOT NULL,
-            duration_ms INTEGER,
-            source TEXT,
-            schema_version INTEGER NOT NULL DEFAULT 5,
-            time_control_type TEXT DEFAULT 'none',
-            initial_time_ms INTEGER,
-            time_increment_ms INTEGER,
-            metadata_json TEXT,
-            quality_score REAL,
-            quality_category TEXT
-        )
-    """)
-
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS game_moves (
-            game_id TEXT NOT NULL,
-            move_number INTEGER NOT NULL,
-            player INTEGER NOT NULL,
-            position_q INTEGER,
-            position_r INTEGER,
-            move_type TEXT,
-            move_json TEXT,
-            move_probs TEXT,
-            PRIMARY KEY (game_id, move_number),
-            FOREIGN KEY (game_id) REFERENCES games(game_id)
-        )
-    """)
-
-    # Initial state table (must use initial_state_json to match TypeScript)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS game_initial_state (
-            game_id TEXT PRIMARY KEY,
-            initial_state_json TEXT NOT NULL,
-            compressed INTEGER DEFAULT 0,
-            FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-        )
-    """)
-
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS game_state_snapshots (
-            game_id TEXT NOT NULL,
-            move_number INTEGER NOT NULL,
-            state_json TEXT NOT NULL,
-            PRIMARY KEY (game_id, move_number),
-            FOREIGN KEY (game_id) REFERENCES games(game_id)
-        )
-    """)
-
-    # Players table (must match TypeScript schema in SelfPlayGameService)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS game_players (
-            game_id TEXT NOT NULL,
-            player_number INTEGER NOT NULL,
-            player_type TEXT,
-            ai_type TEXT,
-            ai_difficulty INTEGER,
-            ai_profile_id TEXT,
-            final_eliminated_rings INTEGER,
-            final_territory_spaces INTEGER,
-            final_rings_in_hand INTEGER,
-            model_version TEXT,
-            PRIMARY KEY (game_id, player_number),
-            FOREIGN KEY (game_id) REFERENCES games(game_id) ON DELETE CASCADE
-        )
-    """)
-
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_games_config
-        ON games(board_type, num_players)
-    """)
-
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_games_status
-        ON games(game_status)
-    """)
-
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_games_created
-        ON games(created_at)
-    """)
-
-    conn.commit()
-    conn.close()
-
-
 def merge_games(
     source_db: Path,
     dest_db: Path,
@@ -336,6 +239,7 @@ def merge_games(
     existing_ids: set[str],
     dry_run: bool = False,
     strict: bool = False,
+    replay: ReplayRound | None = None,
 ) -> MergeStats:
     """Merge valid games from source to destination database.
 
@@ -357,6 +261,7 @@ def merge_games(
         existing_ids: Set of game IDs already in destination
         dry_run: If True, don't actually write to database
         strict: If True, raise error on any integrity issues
+        replay: Replay check of all sources of this config
     """
     stats = MergeStats(
         source_db=str(source_db),
@@ -412,7 +317,6 @@ def merge_games(
         """, (board_type, num_players, MIN_MOVES_FOR_VALID))
 
         games_to_merge = []
-        game_ids_to_merge = []
         seen_in_batch: set[str] = set()
 
         for row in cursor:
@@ -427,7 +331,6 @@ def merge_games(
             row_dict = dict(row)
             stats.games_valid += 1
             games_to_merge.append(row_dict)
-            game_ids_to_merge.append(game_id)
             seen_in_batch.add(game_id)
 
         # Also count games WITHOUT moves to report them
@@ -460,6 +363,15 @@ def merge_games(
             src_conn.close()
             return stats
 
+        if not games_to_merge:
+            src_conn.close()
+            return stats
+
+        # Before the destination is locked, as it takes long
+        replay = replay or ReplayRound(dest_db, NO_LIMIT)
+        checked = replay.check(source_db, [game["game_id"] for game in games_to_merge])
+        stats.games_left_out = checked.failed
+        games_to_merge = [game for game in games_to_merge if game["game_id"] in checked.passed]
         if not games_to_merge:
             src_conn.close()
             return stats
@@ -611,6 +523,8 @@ def merge_games(
 
                 dest_conn.execute(f"SAVEPOINT {sp_name}")
                 try:
+                    # It wants the moves before the game, and the foreign key wants the game first
+                    dest_conn.execute(DROP_MOVES_TRIGGER)
                     values = [game.get(col) for col in columns]
                     cur = dest_conn.execute(insert_sql, values)
                     if cur.rowcount != 1:
@@ -664,6 +578,8 @@ def merge_games(
                             f"Inserted move count {dest_move_count} != expected {len(move_rows)} for {game_id}"
                         )
 
+                    accept_copy(dest_conn, game_id, checked.passed[game_id])
+                    dest_conn.execute(CREATE_MOVES_TRIGGER)
                     dest_conn.execute(f"RELEASE SAVEPOINT {sp_name}")
                     stats.games_merged += 1
                     existing_ids.add(game_id)
@@ -772,15 +688,17 @@ def consolidate_config(
         return result
 
     # Second pass: merge games
+    replay = ReplayRound(dest_db, NO_LIMIT)
     for db, count in sources_with_data:
-        stats = merge_games(db, dest_db, board_type, num_players, existing_ids, dry_run, strict)
+        stats = merge_games(db, dest_db, board_type, num_players, existing_ids, dry_run, strict, replay)
         result.merge_stats.append(stats)
         result.games_added += stats.games_merged
 
         if stats.games_merged > 0:
             logger.info(
                 f"    Merged {stats.games_merged}/{stats.games_scanned} from {db.parent.name} "
-                f"({stats.games_duplicate} dups, {stats.games_invalid} invalid)"
+                f"({stats.games_duplicate} dups, {stats.games_invalid} invalid, "
+                f"{len(stats.games_left_out)} left out by the replay check)"
             )
 
     # Final count
@@ -871,8 +789,11 @@ def main():
     print(f"\nTotal games added: {total_added}")
     if total_skipped_no_moves > 0:
         print(f"WARNING: Skipped {total_skipped_no_moves} games without move data")
+    total_left_out = sum(len(stats.games_left_out) for r in results for stats in r.merge_stats)
+    if total_left_out:
+        print(f"WARNING: Left out {total_left_out} games that fail the replay check. See the log for the reasons")
     if args.dry_run:
-        print("\n(DRY RUN - no changes were made)")
+        print("\n(DRY RUN - no changes were made, and no game was replayed)")
 
 
 if __name__ == "__main__":
