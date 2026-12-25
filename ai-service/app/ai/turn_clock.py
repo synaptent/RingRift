@@ -29,6 +29,8 @@ from .turn_budget import decision_allowance
 LEAST = 0.05
 # Seats remembered. One that was forgotten gets a full turn again.
 SEATS = 4096
+# No step takes this long; the service stops one much earlier.
+MOST_MS = 600_000
 
 _FIRST_STEPS = {MoveType.PLACE_RING, MoveType.SKIP_PLACEMENT, MoveType.NO_PLACEMENT_ACTION}
 
@@ -44,6 +46,17 @@ def turn_start(state: GameState, player: int) -> int | None:
         if history[start].type in _FIRST_STEPS:
             break
     return start if history else None
+
+
+def readable_steps(sent: object) -> dict[int, int] | None:
+    """A record as ``TurnClock.used`` returned it, after JSON. Anything else counts as none and never fails a move."""
+    if not isinstance(sent, dict):
+        return None
+    try:
+        steps = {int(ply): ms for ply, ms in sent.items()}
+    except (TypeError, ValueError):
+        return None
+    return steps if all(type(ms) is int and 0 <= ms <= MOST_MS for ms in steps.values()) else None
 
 
 class TurnClock:

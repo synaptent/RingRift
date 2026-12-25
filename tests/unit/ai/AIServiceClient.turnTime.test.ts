@@ -4,7 +4,12 @@
  * said the turn has used.
  */
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
-import { AIServiceClient } from '../../../src/server/services/AIServiceClient';
+import express from 'express';
+import request from 'supertest';
+import { AIEngine } from '../../../src/server/game/ai/AIEngine';
+import { sandboxHelperRoutes } from '../../../src/server/routes/game';
+import { initAIServiceClient } from '../../../src/server/services/AIServiceClient';
+import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
 import { CanonicalReplayEngine } from '../../../src/shared/replay/CanonicalReplayEngine';
 
 type Steps = Record<string, number> | null | undefined;
@@ -19,7 +24,7 @@ const game = (gameId: string) =>
 
 /** A client whose service gives these answers in turn; a number is an error status. */
 function service(...answers: (Steps | number)[]) {
-  const client = new AIServiceClient('http://ai.test');
+  const client = initAIServiceClient('http://ai.test');
   const sent: Steps[] = [];
   (client as any).client.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
     const answer = answers[sent.length];
@@ -30,7 +35,7 @@ function service(...answers: (Steps | number)[]) {
       data: busy
         ? { detail: 'ai_turn_in_progress' }
         : {
-            move: { type: 'skip_placement', player: 1 },
+            move: { type: 'place_ring', player: 1, to: { x: 3, y: 3 }, placementCount: 1 },
             ai_type: 'minimax',
             turn_steps_ms: answer,
           },
@@ -71,6 +76,25 @@ describe('time used by the steps of a turn', () => {
     await client.getAIMove(a, 1, 5);
     const both = { 4: 5400, 5: 900 };
     expect(sent).toEqual([undefined, { 4: 5400 }, { 4: 5400 }, both, both]);
+  });
+
+  it('does not pass the times on to the game or to the players', async () => {
+    const { sent } = service({ 0: 4321 }, { 0: 4321 }, null);
+    const engine = new AIEngine();
+    engine.createAI(1, 5, undefined, a.id);
+    const before = JSON.stringify(serializeGameState(a));
+    const result = await engine.getAIMoveWithTelemetry(1, a);
+    expect(result.telemetry.source).toBe('python_service');
+    expect(JSON.stringify(result)).not.toMatch(/turn_?steps|4321/i);
+    expect(JSON.stringify(serializeGameState(a))).toBe(before);
+
+    const app = express().use(express.json()).use(sandboxHelperRoutes);
+    const reply = await request(app)
+      .post('/sandbox/ai/move')
+      .send({ state: serializeGameState(a), playerNumber: 1, difficulty: 5 });
+    expect(reply.status).toBe(200);
+    expect(reply.text).not.toMatch(/turn_?steps|4321/i);
+    expect(sent).toEqual([undefined, { 0: 4321 }]);
   });
 
   it('remembers the latest 4096 seats', () => {

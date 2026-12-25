@@ -22,11 +22,11 @@ from datetime import datetime, timezone
 from numbers import Real
 from pathlib import Path
 from collections.abc import Coroutine
-from typing import Any, TypedDict, TypeVar
+from typing import Annotated, Any, TypedDict, TypeVar
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_validator
 
 try:
     from typing import Self  # Python 3.11+
@@ -76,7 +76,7 @@ from .ai.finished_trees import release_player
 from .ai.inference_evidence import SearchEvidence, observe_search
 from .ai.move_capacity import MoveBusy, MoveCapacity, MoveSlot
 from .ai.turn_budget import selection_deadline
-from .ai.turn_clock import TurnClock
+from .ai.turn_clock import TurnClock, readable_steps
 from .ai.heuristic_ai import HeuristicAI
 from .ai.heuristic_weights import HEURISTIC_WEIGHT_PROFILES, load_trained_profiles_if_available
 from .ai.random_ai import RandomAI
@@ -573,7 +573,7 @@ class MoveRequest(BaseModel):
         ),
     )
 
-    turn_steps_ms: dict[int, int] | None = Field(
+    turn_steps_ms: Annotated[dict[int, int] | None, BeforeValidator(readable_steps)] = Field(
         None,
         description="turn_steps_ms of the last answer for this game and player, unchanged (app/ai/turn_clock.py)",
     )
