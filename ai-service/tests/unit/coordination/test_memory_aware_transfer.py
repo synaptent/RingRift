@@ -6,6 +6,7 @@ which implement memory-aware transfer fallback from rsync to aria2/HTTP.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,7 +17,6 @@ from app.coordination.rsync_command_builder import (
     should_use_rsync,
     trigger_remote_pull,
 )
-
 
 # =============================================================================
 # should_use_rsync() tests
@@ -153,10 +153,12 @@ async def test_aria2_pull_file_unavailable():
 
 
 @pytest.mark.asyncio
-async def test_trigger_remote_pull_success():
-    """Mock aiohttp POST returning 200 -> True."""
+@pytest.mark.parametrize("success", [True, False])
+async def test_trigger_remote_pull_says_what_the_node_says(success):
+    """The node answers with 200 in both cases."""
     mock_resp = AsyncMock()
     mock_resp.status = 200
+    mock_resp.text.return_value = json.dumps({"success": success, "error": "reason"})
 
     mock_session = AsyncMock()
     mock_session.__aenter__ = AsyncMock(return_value=mock_session)
@@ -175,7 +177,7 @@ async def test_trigger_remote_pull_success():
             source_node_id="node-1",
             files=["file.db"],
         )
-        assert result is True
+        assert result is success
 
 
 @pytest.mark.asyncio
