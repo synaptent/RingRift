@@ -1,0 +1,137 @@
+"""Every simulator game stores how its moves were really chosen, not only what was asked for."""
+
+from __future__ import annotations
+
+import json
+import sys
+
+import pytest
+import torch
+
+import scripts.import_gpu_selfplay_to_db as importer
+from app.ai.gpu_parallel_games import ParallelGameRunner
+from app.db.game_replay import GameReplayDB
+from scripts import run_gpu_selfplay as script
+
+
+@pytest.fixture(autouse=True)
+def quiet(monkeypatch):
+    """Leave out the message that tells other programs about finished games."""
+    monkeypatch.setattr(script, "_emit_gpu_selfplay_complete", lambda **_: None)
+
+
+class FlatPolicy(torch.nn.Module):
+    """A network that likes every move equally, or fails when told to."""
+
+    def __init__(self):
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.zeros(1))
+        self.fails = False
+
+    def forward(self, features, return_policy=True):
+        if self.fails:
+            raise RuntimeError("no memory")
+        logits = torch.zeros((features.shape[0], 64))
+        return torch.zeros((features.shape[0], 1)), logits, logits
+
+
+@pytest.fixture
+def policy(monkeypatch):
+    network = FlatPolicy()
+
+    def load(runner, model_path=None):
+        runner.policy_model = network
+        runner.use_policy_selection = True
+        return True
+
+    monkeypatch.setattr(ParallelGameRunner, "load_policy_model", load)
+    return network
+
+
+def _generator(**settings):
+    return script.GPUSelfPlayGenerator(
+        board_size=8, board_type="square8", num_players=2, batch_size=1, max_moves=400,
+        device=torch.device("cpu"), canonical_export=True, seed=1, **settings,
+    )
+
+
+def _names(records):
+    return [record["metadata"]["move_selection"] for record in records]
+
+
+@pytest.mark.parametrize(("settings", "expected"), [
+    ({}, "center-random"),
+    ({"engine_mode": "nnue-guided"}, "center-random"),
+    # It says so in the log, but recording the policy doesn't switch the weights on.
+    ({"record_policy": True}, "center-random"),
+    ({"use_heuristic_selection": True}, "heuristic-weights"),
+    ({"use_heuristic_selection": True, "engine_mode": "random-only"}, "heuristic-weights"),
+])
+def test_the_name_says_what_ran_whatever_was_asked_for(settings, expected):
+    assert _names(_generator(**settings).generate_games(1)) == [expected]
+
+
+def test_a_network_that_failed_is_named_for_that_batch_only(policy, monkeypatch):
+    generator = _generator(use_policy=True)
+    play = generator.generate_batch
+    batches = iter(range(3))
+
+    def fail_in_the_second(**kwargs):
+        policy.fails = next(batches) == 1
+        return play(**kwargs)
+
+    monkeypatch.setattr(generator, "generate_batch", fail_in_the_second)
+    assert _names(generator.generate_games(3)) == [
+        "policy-network", "policy-network+center-random", "policy-network",
+    ]
+    assert generator.get_statistics()["games_by_move_selection"] == {
+        "policy-network": 2, "policy-network+center-random": 1,
+    }
+
+
+@pytest.mark.parametrize(("options", "expected"), [
+    (["--engine-mode", "policy-only"], "center-random"),  # It doesn't switch the network on
+    (["--engine-mode", "gumbel-mcts"], "policy-network"),  # Nor does this one search
+    (["--persona", "aggressive"], "heuristic-weights"),
+])
+def test_the_command_line_gives_true_names_too(tmp_path, monkeypatch, policy, options, expected):
+    monkeypatch.setattr(script, "HAS_COORDINATION", False)
+    monkeypatch.setattr(sys, "argv", [
+        "simulator", "--board", "square8", "--num-players", "2", "--num-games", "1", "--batch-size", "1",
+        "--output-dir", str(tmp_path), "--seed", "1", "--skip-resource-check", *options,
+    ])
+    script.main()
+    (file,) = tmp_path.glob("*.jsonl")
+    assert _names([json.loads(line) for line in file.read_text().splitlines()]) == [expected]
+    stats = json.loads((tmp_path / "stats.json").read_text())
+    assert stats["games_by_move_selection"] == {expected: 1}
+
+
+def test_name_and_settings_reach_the_database(tmp_path):
+    settings = {
+        "temperature": 0.7, "temperature_mix": None, "temperature_schedule": None,
+        "noise_scale": 0.2, "weight_noise": 0.3, "random_opening_moves": 4,
+    }
+    generator = _generator(use_heuristic_selection=True, **settings)
+    (game,) = generator.generate_games(1)
+    assert game["metadata"]["selection_settings"] == settings
+    assert generator.get_statistics()["selection_settings"] == settings
+
+    older = {**game, "game_id": "older"}
+    del older["metadata"]
+    database = GameReplayDB(str(tmp_path / "games.db"))
+    for record, name, stored_settings in (
+        (game, "heuristic-weights", settings), (older, "unknown", None),
+    ):
+        assert importer.import_game(database, record, "file")
+        row = database.get_game_metadata(f"gpu_square8_{record['game_id']}")
+        stored = json.loads(row["metadata_json"])
+        assert stored["move_selection"] == name
+        assert stored["selection_settings"] == stored_settings
+
+
+def test_a_game_stores_the_temperature_of_its_own_batch():
+    generator = _generator(temperature_mix="uniform")
+    records = generator.generate_games(3)
+    temperatures = [record["metadata"]["selection_settings"]["temperature"] for record in records]
+    assert temperatures == generator.mix_temperatures[:3]
