@@ -1,7 +1,9 @@
 """File names of candidate models: candidate_<board>_<n>p[_<version>][_<attempt>].pth
 
-Every attempt at a training has a name of its own, so a second attempt never overwrites the
-model of the first. Older files have no attempt in their name and were reused.
+Every attempt at a training job of the work queue has a name of its own, so a second attempt never
+overwrites the model of the first. Older files have no attempt in their name and were reused. So are
+those of the trainings that process_spawner_orchestrator.py, training_execution.py and
+training_executor_actions.py start.
 """
 
 from __future__ import annotations
@@ -29,6 +31,15 @@ def candidate_config(name: str | Path) -> str | None:
     """The board and number of players of a candidate, like "hex8_2p". None for other files."""
     match = _CONFIG.match(Path(name).name)
     return match.group(1) if match else None
+
+
+def is_candidate_path(path: object, config_key: str) -> bool:
+    """Whether path is models/<name>, with the name of a candidate for this board and player count."""
+    return (
+        isinstance(path, str)
+        and re.fullmatch(r"models/[A-Za-z0-9_.-]+\.pth", path) is not None
+        and candidate_config(path) == config_key
+    )
 
 
 def has_default_version(name: str | Path) -> bool:

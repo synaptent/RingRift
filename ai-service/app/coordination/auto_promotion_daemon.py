@@ -276,8 +276,9 @@ class AutoPromotionDaemon(HandlerBase):
             # after training. Closes the worker→coordinator model sync gap.
             await self._fetch_candidates_from_s3(models_dir)
 
-            # The best candidate of a config comes first. If it is the canonical model already,
-            # a weaker one must not replace it.
+            # The best candidate of a config comes first. If it is the canonical model already, a
+            # weaker one must not replace it. The same goes once its promotion was tried: another
+            # program may be promoting it right now.
             settled: set[str] = set()
             rated = await asyncio.to_thread(self._rated_candidates, models_dir, MIN_GAMES)
             for candidate_path, config_key, cand_elo_val, candidate_games in rated:
@@ -365,6 +366,7 @@ class AutoPromotionDaemon(HandlerBase):
                 )
 
                 # Execute promotion via PromotionController
+                settled.add(config_key)
                 try:
                     from app.training.promotion_controller import (
                         PromotionController,

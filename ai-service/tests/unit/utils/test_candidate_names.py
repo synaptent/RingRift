@@ -2,7 +2,13 @@
 
 import pytest
 
-from app.utils.candidate_names import candidate_config, has_default_version, new_candidate_name, newest_candidates
+from app.utils.candidate_names import (
+    candidate_config,
+    has_default_version,
+    is_candidate_path,
+    new_candidate_name,
+    newest_candidates,
+)
 
 
 @pytest.mark.parametrize("config_key", ["hex8_2p", "square8_4p", "square19_3p", "hexagonal_2p"])
@@ -15,6 +21,7 @@ def test_a_new_name_says_what_the_model_is_for(config_key, version, default, wor
     assert "/" not in name and " " not in name and name.count(".") == 1
     assert candidate_config(name) == candidate_config(f"models/{name}") == config_key
     assert has_default_version(name) is default
+    assert is_candidate_path(f"models/{name}", config_key)
 
 
 def test_two_attempts_at_a_job_never_share_a_name():
@@ -31,6 +38,23 @@ def test_two_attempts_at_a_job_never_share_a_name():
 ])
 def test_older_names_are_understood_too(name, config_key):
     assert candidate_config(name) == config_key
+
+
+@pytest.mark.parametrize("path", [
+    None, "", 7, ["models/candidate_hex8_2p.pth"],
+    "candidate_hex8_2p.pth",
+    "/models/candidate_hex8_2p.pth",
+    "models/old/candidate_hex8_2p.pth",
+    "models/../models/candidate_hex8_2p.pth",
+    "models/candidate_hex8_2p.pth\n",
+    "models/candidate_hex8_2p a.pth",
+    "models/candidate_hex8_2p.sh",
+    "models/candidate_hex8_3p.pth",
+    "models/canonical_hex8_2p.pth",
+])
+def test_other_paths_are_no_candidate_of_the_board(path):
+    assert is_candidate_path("models/candidate_hex8_2p.pth", "hex8_2p")
+    assert not is_candidate_path(path, "hex8_2p")
 
 
 def test_the_newest_candidates_of_a_listing():
