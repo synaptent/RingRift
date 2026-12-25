@@ -788,6 +788,9 @@ class _TrackingConnection:
     def commit(self):
         return self._inner.commit()
 
+    def close(self):
+        self._inner.close()
+
 
 class TestPrepareDatabaseForTransfer:
     """Tests for database preparation caching."""

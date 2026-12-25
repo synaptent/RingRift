@@ -65,7 +65,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -998,6 +998,10 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
     if not db_path.exists():
         return False, f"Database not found: {db_path}"
 
+    # Imported here, as it loads the game engine
+    from app.coordination.canonical_schema import refuse_damaged
+    from app.coordination.pulled_databases import PulledDatabaseError, fold_wal_in, has_unsaved_games
+
     # Check VACUUM cache - skip if recently VACUUMed and unchanged
     cached_entry = _load_vacuum_cache_entry(db_path)
     if cached_entry is not None:
@@ -1008,54 +1012,39 @@ def prepare_database_for_transfer(db_path: Path) -> tuple[bool, str]:
         )
         return True, "Database already prepared (cached)"
 
-    conn = None
     try:
-        conn = sqlite3.connect(str(db_path))
-        with conn:
-            # Check current journal mode
-            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
-            logger.info(f"[TransferSafety] {db_path.name}: current journal mode = {mode}")
+        if Path(f"{db_path}-journal").exists() and not Path(f"{db_path}-wal").exists():
+            # Reading brings a database back to order that a crash left in the middle of a write
+            with closing(sqlite3.connect(str(db_path))) as conn:
+                conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        fold_wal_in(db_path)
+    except (PulledDatabaseError, sqlite3.Error, OSError) as e:
+        return False, f"Not ready for transfer: {e}"
 
-            # Checkpoint any WAL data
-            if mode.upper() == "WAL":
-                logger.info(f"[TransferSafety] {db_path.name}: checkpointing WAL...")
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-
-            # Switch to DELETE mode (simpler, no sidecar files)
-            conn.execute("PRAGMA journal_mode=DELETE")
-            conn.commit()
-
-            # VACUUM to consolidate database
-            logger.info(f"[TransferSafety] {db_path.name}: running VACUUM...")
+    try:
+        with closing(sqlite3.connect(str(db_path), isolation_level=None)) as conn:
             conn.execute("VACUUM")
-            conn.commit()
+        compacted = True
     except sqlite3.Error as e:
-        return False, f"SQLite error: {e}"
-    except (OSError, PermissionError, ValueError, TypeError) as e:
-        return False, f"Unexpected error: {e}"
-    finally:
-        if conn is not None and hasattr(conn, "close"):
-            with suppress(sqlite3.Error, OSError):
-                conn.close()
+        # VACUUM needs as much free space again. Without it, the file is only larger. But it
+        # also fails for a damaged file, which would replace a good copy on another node.
+        try:
+            with closing(sqlite3.connect(str(db_path))) as conn:
+                refuse_damaged(conn, db_path)
+        except sqlite3.Error as damage:
+            return False, f"Not ready for transfer: {damage}"
+        logger.warning(f"[TransferSafety] {db_path.name} is sent without VACUUM: {e}")
+        compacted = False
 
     try:
-        # Verify no WAL files remain
-        wal_path = Path(f"{db_path}-wal")
-        shm_path = Path(f"{db_path}-shm")
-        if wal_path.exists():
-            wal_path.unlink()
-            logger.info(f"[TransferSafety] Removed orphaned WAL file: {wal_path}")
-        if shm_path.exists():
-            shm_path.unlink()
-            logger.info(f"[TransferSafety] Removed orphaned SHM file: {shm_path}")
-
-        # Update VACUUM cache after the DB reaches its final post-VACUUM state.
-        _store_vacuum_cache_entry(db_path, time.time())
-
-        logger.info(f"[TransferSafety] ✓ {db_path.name}: prepared for transfer")
-        return True, "Database prepared for transfer"
-    except (OSError, PermissionError, ValueError, TypeError) as e:
+        if has_unsaved_games(db_path):  # Another program has opened it since
+            return False, f"{db_path} is in use"
+        if compacted:
+            _store_vacuum_cache_entry(db_path, time.time())
+    except OSError as e:
         return False, f"Unexpected error: {e}"
+    logger.info(f"[TransferSafety] ✓ {db_path.name}: prepared for transfer")
+    return True, "Database prepared for transfer"
 
 
 def atomic_file_write(
@@ -1193,7 +1182,7 @@ def verified_database_copy(
             success, msg = prepare_database_for_transfer(source_path)
             if not success:
                 logger.warning(f"[TransferSafety] Could not prepare source: {msg}")
-                # Continue anyway - copying an unprepared DB is better than not copying
+                return False, f"Could not prepare source database: {msg}"
 
         # Step 2: Compute source checksum
         source_checksum = compute_file_checksum(source_path)
@@ -1418,6 +1407,17 @@ async def compute_remote_checksum(
         return None
 
 
+class ChecksumVerificationResult(tuple):
+    """``(success, error)``, which also tells whether both checksums could be computed."""
+
+    is_not_checked: bool
+
+    def __new__(cls, success: bool, error: str, is_not_checked: bool = False) -> ChecksumVerificationResult:
+        result = super().__new__(cls, (success, error))
+        result.is_not_checked = is_not_checked
+        return result
+
+
 async def verify_sync_checksum(
     source_path: str,
     dest_path: str,
@@ -1426,7 +1426,7 @@ async def verify_sync_checksum(
     ssh_key: str = "~/.ssh/id_cluster",
     algorithm: HashAlgorithm = "md5",
     use_fast_checksum: bool = True,
-) -> tuple[bool, str]:
+) -> ChecksumVerificationResult:
     """Verify file checksums match after sync operation.
 
     Compares checksums between source and destination files. Supports both
@@ -1443,7 +1443,7 @@ async def verify_sync_checksum(
             remote verification always uses full file hash to match remote md5sum/sha256sum)
 
     Returns:
-        Tuple of (success, error_message)
+        Tuple of (success, error_message), with is_not_checked if a checksum is missing
         - success: True if checksums match
         - error_message: Empty string on success, error details on failure
 
@@ -1458,7 +1458,7 @@ async def verify_sync_checksum(
         success, error = await verify_sync_checksum(
             "/data/source.db",
             "/data/games/source.db",
-            ssh_host="192.168.1.100",
+            ssh_host="192.0.2.100",
         )
     """
     source = Path(source_path)
@@ -1474,7 +1474,11 @@ async def verify_sync_checksum(
         else:
             source_checksum = compute_file_checksum(source, algorithm=algorithm)
     except (OSError, ValueError) as e:
-        return False, f"Failed to compute source checksum: {e}"
+        return ChecksumVerificationResult(
+            False,
+            f"Failed to compute source checksum: {e}",
+            is_not_checked=True,
+        )
 
     # Compute destination checksum
     if ssh_host:
@@ -1487,19 +1491,31 @@ async def verify_sync_checksum(
             algorithm=algorithm,
         )
         if dest_checksum is None:
-            return False, f"Failed to compute remote checksum on {ssh_host}:{dest_path}"
+            return ChecksumVerificationResult(
+                False,
+                f"Failed to compute remote checksum on {ssh_host}:{dest_path}",
+                is_not_checked=True,
+            )
     else:
         # Local file
         dest = Path(dest_path)
         if not dest.exists():
-            return False, f"Destination file not found: {dest_path}"
+            return ChecksumVerificationResult(
+                False,
+                f"Destination file not found: {dest_path}",
+                is_not_checked=True,
+            )
         try:
             if use_sampled and dest.stat().st_size > 100 * 1024 * 1024:
                 dest_checksum = compute_fast_checksum(dest, algorithm=algorithm)
             else:
                 dest_checksum = compute_file_checksum(dest, algorithm=algorithm)
         except (OSError, ValueError) as e:
-            return False, f"Failed to compute destination checksum: {e}"
+            return ChecksumVerificationResult(
+                False,
+                f"Failed to compute destination checksum: {e}",
+                is_not_checked=True,
+            )
 
     # Compare checksums
     if not hmac.compare_digest(source_checksum.lower(), dest_checksum.lower()):
@@ -1508,131 +1524,36 @@ async def verify_sync_checksum(
             f"dest={dest_checksum[:16] if dest_checksum else 'None'}..."
         )
         logger.error(f"[SyncIntegrity] {error_msg}")
-        return False, error_msg
+        return ChecksumVerificationResult(False, error_msg)
 
     logger.debug(f"[SyncIntegrity] Checksum verified: {source_path} -> {dest_path}")
-    return True, ""
+    return ChecksumVerificationResult(True, "")
 
 
-async def verify_and_retry_sync(
+async def verify_pushed_copy(
     source_path: str,
     dest_path: str,
     ssh_host: str,
     ssh_user: str = "ubuntu",
     ssh_key: str = "~/.ssh/id_cluster",
-    sync_func=None,
-    max_retries: int = 1,
-) -> tuple[bool, str]:
-    """Verify sync checksum and retry if verification fails.
+) -> ChecksumVerificationResult:
+    """Compare a database with the copy just pushed to a node, and announce a difference.
 
-    This is the main entry point for checksum-verified sync operations.
-    After a sync completes, it:
-    1. Verifies the checksum matches
-    2. If mismatch, deletes the corrupted file and retries sync up to max_retries times
-    3. Emits SYNC_CHECKSUM_FAILED event if all retries fail
-
-    Args:
-        source_path: Path to source file
-        dest_path: Path to destination file on remote host
-        ssh_host: Remote SSH host
-        ssh_user: SSH username
-        ssh_key: Path to SSH private key
-        sync_func: Async callable to execute the sync (takes no args, returns bool)
-        max_retries: Number of retry attempts (default: 1)
-
-    Returns:
-        Tuple of (success, error_message)
-
-    Example:
-        async def do_rsync():
-            result = await rsync_to_target(source, target)
-            return result.success
-
-        success, error = await verify_and_retry_sync(
-            "/data/source.db",
-            "/data/games/source.db",
-            ssh_host="192.168.1.100",
-            sync_func=do_rsync,
-        )
+    A copy that differs should not be deleted or pushed again at once: a program there may
+    have saved a game in it, and a push doesn't look for such games. The next regular push
+    still replaces it.
     """
-    import asyncio
-
-    # First verification
-    success, error = await verify_sync_checksum(
+    result = await verify_sync_checksum(
         source_path=source_path,
         dest_path=dest_path,
         ssh_host=ssh_host,
         ssh_user=ssh_user,
         ssh_key=ssh_key,
     )
-
-    if success:
-        return True, ""
-
-    # Checksum failed - retry if sync_func provided
-    if sync_func is None or max_retries < 1:
-        return False, error
-
-    ssh_key_expanded = os.path.expanduser(ssh_key)
-    quoted_dest = shlex.quote(dest_path)
-
-    last_error = error
-    for attempt in range(1, max_retries + 1):
-        logger.warning(
-            f"[SyncIntegrity] Checksum verification failed (attempt {attempt}/{max_retries}), "
-            f"attempting cleanup and retry: {last_error}"
-        )
-
-        # Delete corrupted file on remote (with shlex.quote & subprocess reaping)
-        proc = None
-        try:
-            delete_cmd = [
-                "ssh",
-                "-i", ssh_key_expanded,
-                "-o", "StrictHostKeyChecking=no",
-                "-o", "ConnectTimeout=10",
-                "-o", "BatchMode=yes",
-                f"{ssh_user}@{ssh_host}",
-                f"rm -f -- {quoted_dest}",
-            ]
-            proc = await asyncio.create_subprocess_exec(
-                *delete_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await asyncio.wait_for(proc.communicate(), timeout=30.0)
-        except asyncio.CancelledError:
-            await _reap_subprocess(proc)
-            raise
-        except Exception as e:  # noqa: BLE001
-            await _reap_subprocess(proc)
-            logger.warning(f"[SyncIntegrity] Failed to delete corrupted file: {e}")
-
-        # Retry sync
-        try:
-            retry_success = await sync_func()
-            if not retry_success:
-                last_error = "Retry sync failed"
-                continue
-        except Exception as e:  # noqa: BLE001
-            last_error = f"Retry sync error: {e}"
-            continue
-
-        # Verify again after retry
-        success, error = await verify_sync_checksum(
-            source_path=source_path,
-            dest_path=dest_path,
-            ssh_host=ssh_host,
-            ssh_user=ssh_user,
-            ssh_key=ssh_key,
-        )
-        if success:
-            logger.info(f"[SyncIntegrity] Checksum verified after retry: {source_path} -> {ssh_host}:{dest_path}")
-            return True, ""
-        last_error = f"Checksum verification failed after retry: {error}"
-
-    await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, last_error)
-    return False, last_error
+    success, error = result
+    if not success and not result.is_not_checked:
+        await _emit_sync_checksum_failed(source_path, dest_path, ssh_host, error)
+    return result
 
 
 async def _emit_sync_checksum_failed(
@@ -1669,6 +1590,7 @@ __all__ = [
     "DEFAULT_CHUNK_SIZE",
     "LARGE_CHUNK_SIZE",
     "LARGE_DB_THRESHOLD",
+    "ChecksumVerificationResult",
     "IntegrityCheckResult",
     "IntegrityReport",
     "IntegrityStatus",
@@ -1681,8 +1603,8 @@ __all__ = [
     "compute_remote_checksum",
     "prepare_database_for_transfer",
     "verified_database_copy",
-    "verify_and_retry_sync",
     "verify_checksum",
+    "verify_pushed_copy",
     "verify_sync_checksum",
     "verify_sync_integrity",
 ]

@@ -438,13 +438,13 @@ class SyncPullMixin(SyncMixinBase):
                     f"[AutoSyncDaemon] Resilient pull succeeded: {db_name} via {result.transport_used} "
                     f"({result.bytes_transferred / 1024 / 1024:.1f}MB)"
                 )
-                self._stats.databases_verified += 1
+                self._sync_stats.databases_verified += 1
                 return local_path
             else:
                 logger.warning(
                     f"[AutoSyncDaemon] Resilient pull failed for {db_name}: {result.error}"
                 )
-                self._stats.databases_verification_failed += 1
+                self._sync_stats.databases_verification_failed += 1
                 return None
 
         except Exception as e:
@@ -621,18 +621,18 @@ class SyncPullMixin(SyncMixinBase):
                                         f"retry for {db_name}: {error2}"
                                     )
                                     local_path.unlink(missing_ok=True)
-                                    self._stats.databases_verification_failed += 1
+                                    self._sync_stats.databases_verification_failed += 1
                                     return None
                                 else:
-                                    self._stats.databases_verified += 1
+                                    self._sync_stats.databases_verified += 1
                                     logger.info(
                                         f"[AutoSyncDaemon] Pull verified after retry: {db_name}"
                                     )
                             else:
-                                self._stats.databases_verification_failed += 1
+                                self._sync_stats.databases_verification_failed += 1
                                 return None
                         else:
-                            self._stats.databases_verified += 1
+                            self._sync_stats.databases_verified += 1
                             logger.debug(
                                 f"[AutoSyncDaemon] Pull checksum verified: {db_name}"
                             )
