@@ -49,7 +49,7 @@ import aiohttp
 from app.config.node_identity import get_node_id_safe
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.protocols import CoordinatorStatus
-from app.coordination.sync_integrity import compute_file_checksum
+from app.coordination.sync_integrity import compute_file_checksum, prepare_database_for_transfer
 from app.distributed.cluster_manifest import (
     ClusterManifest,
     SyncReceipt,
@@ -118,7 +118,7 @@ class SyncPushConfig:
     check_interval_seconds: int = 300
 
     # Daemon control
-    enabled: bool = True
+    enabled: bool = False
 
     # Disk thresholds (in percent)
     push_threshold_percent: float = 50.0
@@ -144,7 +144,7 @@ class SyncPushConfig:
     def from_env(cls, prefix: str = ENV_PREFIX) -> "SyncPushConfig":
         """Load configuration from environment variables."""
         config = cls()
-        config.enabled = os.environ.get(f"{prefix}_ENABLED", "1") == "1"
+        config.enabled = os.environ.get(f"{prefix}_ENABLED", "0") == "1"
 
         # Thresholds
         if os.environ.get(f"{prefix}_THRESHOLD"):
@@ -320,6 +320,9 @@ class SyncPushDaemon(HandlerBase):
         3. If above push threshold, push pending files
         4. Update coordinator discovery if stale
         """
+        if not self.config.enabled:
+            return
+
         if not self._manifest:
             self._manifest = get_cluster_manifest()
 
@@ -509,6 +512,13 @@ class SyncPushDaemon(HandlerBase):
         """
         if not self._session:
             return False
+
+        if file_path.suffix == ".db":
+            # Only this file is sent, so it needs the games of its -wal file
+            ready, reason = await asyncio.to_thread(prepare_database_for_transfer, file_path)
+            if not ready:
+                logger.warning(f"[{self.name}] {file_path} isn't pushed: {reason}")
+                return False
 
         # Compute checksum using consolidated sync_integrity module
         try:

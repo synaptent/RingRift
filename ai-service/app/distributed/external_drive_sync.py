@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.coordination.backup_databases import DatabaseBackups
+
 logger = logging.getLogger(__name__)
 
 
@@ -92,6 +94,7 @@ class ExternalDriveSyncDaemon:
         self._running = False
         self._last_sync_time: float = 0.0
         self._sync_history: list[dict[str, Any]] = []
+        self._database_backups = DatabaseBackups()
 
     async def start(self) -> None:
         """Start the daemon."""
@@ -190,6 +193,14 @@ class ExternalDriveSyncDaemon:
             for source_file in source_dir.glob(pattern):
                 try:
                     target_file = target_dir / source_file.name
+                    if source_file.suffix == ".db":
+                        size = await self._database_backups.push(source_file, str(target_file), None, "", 0)
+                        if size is None:
+                            result.errors.append(f"{source_file.name}: not backed up, see the log")
+                        elif size:
+                            result.files_synced += 1
+                            result.bytes_synced += size
+                        continue
 
                     # Skip if unchanged
                     if (

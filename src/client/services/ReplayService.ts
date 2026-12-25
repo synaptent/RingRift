@@ -584,6 +584,12 @@ export function adaptHistoryToGameRecord(
   if (winner != null && (!Number.isInteger(winner) || winner < 1 || winner > numPlayers))
     throw new Error('Invalid replay winner.');
 
+  const closedWithoutWinner =
+    details.status === 'abandoned' &&
+    history.result?.reason === 'abandonment' &&
+    history.rulesOptions?.departureProtocol === 'play-on-v1' &&
+    numPlayers > 2 &&
+    winner === undefined;
   const firstHistoryTs = historyMoves[0]?.timestamp;
   const lastHistoryTs = historyMoves[historyMoves.length - 1]?.timestamp ?? firstHistoryTs;
 
@@ -619,6 +625,7 @@ export function adaptHistoryToGameRecord(
       tags: [
         'client_replay',
         'backend_history',
+        ...(closedWithoutWinner ? ['host_closed_without_winner'] : []),
         ...(players.some((p) => p.aiMode === 'local_heuristic') ? ['local_opponent'] : []),
         ...(!history.result ? ['result_unavailable'] : []),
         ...(!score ? ['score_unavailable'] : []),

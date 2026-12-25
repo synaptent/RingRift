@@ -43,7 +43,11 @@ class GameWriter:
         )
 
         self._db._create_placeholder_game(game_id, initial_state)
-        self._db._store_initial_state(game_id, initial_state)
+        try:
+            self._db._store_initial_state(game_id, initial_state)
+        except Exception as e:
+            self.__exit__(type(e), e, e.__traceback__)  # Removes the row just made
+            raise
 
     def __enter__(self) -> GameWriter:
         return self

@@ -306,19 +306,29 @@ class TestBackgroundEvalWrapper:
         assert wrapper._evaluator is None
         assert wrapper.available is False
 
-    def test_get_current_elo_default(self):
-        """Test get_current_elo returns initial rating when unavailable."""
+    def test_no_real_games_give_no_rating(self, monkeypatch, caplog):
+        """Chance results are no rating: none is shown, and none can stop the training."""
+        import app.training.background_eval as background_eval
         from app.training.unified_orchestrator import (
             BackgroundEvalWrapper,
             OrchestratorConfig,
         )
 
-        wrapper = BackgroundEvalWrapper(OrchestratorConfig())
-        elo = wrapper.get_current_elo()
+        def chance_results(*_, **__):
+            raise AssertionError("chance results asked for")
 
-        # Should return INITIAL_ELO_RATING from thresholds
-        assert isinstance(elo, (int, float))
-        assert elo > 0
+        monkeypatch.setattr(background_eval.BackgroundEvaluator, "_run_placeholder_evaluation", chance_results)
+        wrapper = BackgroundEvalWrapper(OrchestratorConfig(eval_interval_steps=1))
+        assert wrapper.get_current_elo() is None
+        with caplog.at_level("WARNING"):
+            wrapper.initialize(dict)
+        assert "no real games were played" in caplog.text
+        wrapper.start()
+        wrapper.update_step(5000)
+        wrapper.stop()
+        assert wrapper.get_current_elo() is None
+        assert wrapper.should_early_stop() is False
+        assert not wrapper.available
 
     def test_should_early_stop_default(self):
         """Test should_early_stop returns False when unavailable."""

@@ -17,7 +17,15 @@ from scripts.p2p.managers.job_manager import JobManager
 from scripts.p2p.models import ClusterJob
 from scripts.p2p.network import JobSnapshot
 from scripts.p2p.orchestrators.process_spawner_orchestrator import ProcessSpawnerOrchestrator
+from scripts.p2p.selfplay_pauses import FAILURES_BEFORE_PAUSE, selfplay_pauses
 from scripts.p2p.types import JobType
+
+
+@pytest.fixture(autouse=True)
+def no_pauses():
+    selfplay_pauses.clear()
+    yield
+    selfplay_pauses.clear()
 
 
 @pytest.fixture
@@ -33,6 +41,7 @@ def spawner(tmp_path):
         patch.object(spawner, "_load_distributed_hosts", return_value={}),
         patch.object(spawner, "_monitor_selfplay_process", AsyncMock()),
         patch("scripts.p2p.orchestrators.process_spawner_orchestrator.HAS_SAFEGUARDS", False),
+        patch("scripts.p2p.orchestrators.process_spawner_orchestrator.missing_network", return_value=None),
     ):
         p2p.selfplay_scheduler.get_config_elo.return_value = 1200.0
         yield spawner
@@ -129,6 +138,54 @@ async def test_a_gumbel_job_without_a_graphics_card_becomes_a_heuristic_one(
 
 
 @pytest.mark.asyncio
+async def test_a_gumbel_job_without_a_network_starts_nothing(spawner, tmp_path, caplog):
+    with (
+        patch("scripts.p2p.orchestrators.process_spawner_orchestrator.missing_network", return_value="no network here"),
+        _started(spawner) as start,
+    ):
+        assert await spawner.start_local_job("selfplay", board_type="hex", engine_mode="gumbel-mcts") is None
+        start.assert_not_called()
+        assert not list(tmp_path.iterdir())
+        assert "no network here" in caplog.text
+        # The job manager's event asks other nodes for the network
+        [asked] = spawner._p2p.job_manager._emit_model_not_found.call_args_list
+        assert asked.args[:2] == ("hexagonal", 2)
+        assert await spawner.start_local_job("selfplay", board_type="hex", engine_mode="heuristic")
+
+
+@pytest.mark.asyncio
+async def test_a_network_for_two_players_starts_no_job_for_three(spawner, tmp_path, monkeypatch):
+    from app.config.queue_engine_modes import missing_network
+
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "canonical_hex8_2p.pth").write_bytes(b"x")
+    selector = "app.training.selfplay_model_selector"
+    monkeypatch.setattr("app.config.queue_engine_modes._MODELS_DIR", models)
+    monkeypatch.setattr(f"{selector}._MODELS_DIR", models)
+    monkeypatch.setattr(f"{selector}.SelfplayModelSelector._get_latest_checkpoint", lambda self: None)
+    with (
+        patch("scripts.p2p.orchestrators.process_spawner_orchestrator.missing_network", missing_network),
+        _started(spawner) as start,
+    ):
+        assert await spawner.start_local_job("selfplay", "hex8", 3, "gumbel-mcts") is None
+        start.assert_not_called()
+        assert await spawner.start_local_job("selfplay", "hex8", 2, "gumbel-mcts")
+
+
+@pytest.mark.asyncio
+async def test_a_missing_network_is_not_searched_in_every_round(spawner):
+    search = MagicMock(return_value="no network here")
+    with patch("scripts.p2p.orchestrators.process_spawner_orchestrator.missing_network", search), _started(spawner) as start:
+        for _ in range(10):
+            assert await spawner.start_local_job("selfplay", board_type="hex8", engine_mode="gumbel-mcts") is None
+        assert search.call_count == FAILURES_BEFORE_PAUSE
+        search.return_value = None
+        assert await spawner.start_local_job("selfplay", board_type="square8", engine_mode="gumbel-mcts")
+    assert start.call_count == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["nn-only", "gpu", "maxn", "random", "", "unheard-of"])
 async def test_a_name_without_a_player_starts_nothing(spawner, tmp_path, caplog, mode):
     with _started(spawner) as start:
@@ -184,3 +241,17 @@ async def test_the_web_calls_give_the_reason(handle, mode, status):
     assert response.status == status, response.text
     assert handler._start_local_job.called is (status == 200)
     assert ("'maxn' is refused" in response.text) is (status == 400)
+
+
+@pytest.mark.asyncio
+async def test_a_second_training_leaves_the_model_of_the_first_alone(spawner, tmp_path):
+    (tmp_path / "data" / "training").mkdir(parents=True)
+    (tmp_path / "data" / "training" / "hex8_2p.npz").write_bytes(b"data")
+    with patch.object(spawner, "_spawn_and_track_job", return_value=(SimpleNamespace(), MagicMock())) as start:
+        for _ in range(2):
+            assert await spawner._start_training_job("job-1", JobType.TRAINING, "hex8", 2)
+
+    commands = [call.kwargs["cmd"] for call in start.call_args_list]
+    paths = [command[command.index("--save-path") + 1] for command in commands]
+    assert len(set(paths)) == 2
+    assert all(path.startswith("models/candidate_hex8_2p_job-job-1-") for path in paths)

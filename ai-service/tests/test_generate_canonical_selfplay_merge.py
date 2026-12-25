@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -21,41 +20,26 @@ def test_merge_distributed_dbs_archives_existing_dest_db(
 ) -> None:
     dest_db = tmp_path / "canonical_square8.db"
     dest_db.write_text("old_db")
+    sources = [tmp_path / "host1.db", tmp_path / "host2.db"]
+    merged = []
 
-    src1 = tmp_path / "host1.db"
-    src2 = tmp_path / "host2.db"
-    src1.write_text("a")
-    src2.write_text("b")
+    def fake_merge(source: Path, dest: Path, replay: object) -> tuple[int, str | None]:
+        merged.append(source)
+        dest.write_text("merged_db")
+        return 3, None if source == sources[0] else "2 games fail the replay check"
 
-    captured: dict[str, object] = {}
+    monkeypatch.setattr(gcs, "merge_pulled", fake_merge)
 
-    def fake_run_cmd(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
-        captured["cmd"] = cmd
-        captured["cwd"] = cwd
-        # Simulate successful merge by writing a new dest DB.
-        dest_db.write_text("merged_db")
-        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+    result = gcs.merge_distributed_dbs(source_dbs=sources, dest_db=dest_db, reset_db=True)
 
-    monkeypatch.setattr(gcs, "_run_cmd", fake_run_cmd)
-
-    result = gcs.merge_distributed_dbs(
-        source_dbs=[src1, src2],
-        dest_db=dest_db,
-        reset_db=True,
-    )
-
-    assert result["returncode"] == 0
-    archived = result.get("archived_previous_db")
-    assert isinstance(archived, str) and archived
-
-    archived_path = Path(archived)
-    assert archived_path.exists()
+    archived_path = Path(result["archived_previous_db"])
     assert archived_path.read_text() == "old_db"
-    assert dest_db.exists()
     assert dest_db.read_text() == "merged_db"
+    assert merged == sources
+    assert result["games_merged"] == 6
+    # Not everything got in, so the result isn't good
+    assert result["returncode"] == 1
+    assert result["problems"] == {str(sources[1]): "2 games fail the replay check"}
 
-    cmd = captured.get("cmd")
-    assert isinstance(cmd, list)
-    assert "scripts/merge_game_dbs.py" in cmd
-    assert str(src1) in cmd and str(src2) in cmd
-
+    monkeypatch.setattr(gcs, "merge_pulled", lambda *_args: (1, None))
+    assert gcs.merge_distributed_dbs(source_dbs=sources, dest_db=dest_db, reset_db=False)["returncode"] == 0

@@ -15,6 +15,8 @@ Environment=RINGRIFT_DISABLE_TORCH_COMPILE=1
 EnvironmentFile=/etc/ringrift/node.conf
 EnvironmentFile=/etc/ringrift/training.conf
 
+# Self-play starts by itself only if the switch is on. Set it in /etc/ringrift/node.conf
+ExecCondition=/usr/bin/test "${RINGRIFT_SELFPLAY_AUTOSTART}" = true
 ExecStart=/home/ubuntu/ringrift/ai-service/venv/bin/python \
   /home/ubuntu/ringrift/ai-service/scripts/minimal_alphazero_loop.py \
   --model ${TRAINING_MODEL} \

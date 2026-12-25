@@ -304,9 +304,10 @@ class TestIntegratedEnhancementsRegressions:
         mgr._reanalysis_engine = SimpleNamespace(
             config=SimpleNamespace(min_model_elo_delta=50.0, reanalysis_interval_hours=0.0)
         )
-        mgr._background_evaluator = SimpleNamespace(get_current_elo=lambda: float("nan"))
-        mgr._step = 1000
-        assert mgr.should_reanalyze() is False
+        for rating in (float("nan"), None):  # None: the latest check gave no rating
+            mgr._background_evaluator = SimpleNamespace(get_current_elo=lambda rating=rating: rating)
+            mgr._step = 1000
+            assert mgr.should_reanalyze() is False
 
     def test_get_best_checkpoints_returns_empty_when_num_teachers_non_positive(self, tmp_path):
         for elo in (1500, 1600, 1700):

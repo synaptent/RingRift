@@ -836,6 +836,12 @@ class WorkerPullConfig:
     batch_claim_min_slots: int = 2  # Only use batch claiming with >= N available slots
     batch_claim_max_items: int = 5  # Max items to claim per batch (capped at 10)
 
+    # How often the leader hears that this node still has its jobs. It hands a job out
+    # again if it hears nothing for the job's time limit, or for an hour before the start
+    renew_interval_seconds: float = 300.0
+    # A job that takes longer counts as failed. Training stops itself after 4 hours
+    max_job_seconds: float = 5 * 3600.0
+
     def __post_init__(self) -> None:
         """Validate configuration values."""
         if self.pull_interval_seconds <= 0:
@@ -863,6 +869,10 @@ class WorkerPullConfig:
             raise ValueError("claim_retry_max_delay must be > 0")
         if not 0 <= self.claim_retry_jitter_factor <= 1:
             raise ValueError("claim_retry_jitter_factor must be between 0 and 1")
+        if self.renew_interval_seconds <= 0:
+            raise ValueError("renew_interval_seconds must be > 0")
+        if self.max_job_seconds <= 0:
+            raise ValueError("max_job_seconds must be > 0")
 
 
 class WorkerPullLoop(BaseLoop):
@@ -896,6 +906,7 @@ class WorkerPullLoop(BaseLoop):
         set_partition_state: Callable[[bool], None] | None = None,  # Session 17.41: Partition-aware backpressure
         get_alive_peers: Callable[[], list[str]] | None = None,  # Session 17.43: Get alive peer node IDs for peer claiming
         claim_work_from_peer: Callable[[str, str, list[str]], Coroutine[Any, Any, dict[str, Any] | None]] | None = None,  # Session 17.43: Claim from peer
+        renew_work: Callable[[str, bool], Coroutine[Any, Any, str | None]] | None = None,
         config: WorkerPullConfig | None = None,
     ):
         """Initialize worker pull loop.
@@ -915,13 +926,18 @@ class WorkerPullLoop(BaseLoop):
             set_partition_state: Optional callback to notify WorkQueue of partition state (Session 17.41)
             get_alive_peers: Optional callback returning list of alive peer node IDs (Session 17.43)
             claim_work_from_peer: Optional async callback to claim work from a peer's /work/peer_claim endpoint (Session 17.43)
+            renew_work: Optional async callback that tells the leader that this node starts, or still has, a job
             config: Loop configuration
         """
         self.config = config or WorkerPullConfig()
         super().__init__(
             name="worker_pull",
             interval=self.config.pull_interval_seconds,
+            # One round runs all the jobs that it claims, one after the other. The usual
+            # limit of 5 minutes would cut off training and gauntlets without a report
+            run_timeout=self.config.batch_claim_max_items * self.config.max_job_seconds + 300,
         )
+        self._renew_work = renew_work
         self._is_leader = is_leader
         self._get_leader_id = get_leader_id
         self._get_self_metrics = get_self_metrics
@@ -946,6 +962,7 @@ class WorkerPullLoop(BaseLoop):
         self._work_claimed = 0
         self._work_completed = 0
         self._work_failed = 0
+        self._work_lost = 0  # Taken back before the start
         self._skipped_leader = 0
         self._skipped_busy = 0
         self._autonomous_work_claimed = 0  # Jan 4, 2026: Track autonomous queue usage
@@ -1457,24 +1474,8 @@ class WorkerPullLoop(BaseLoop):
 
                 # If batch claiming returned items, process them all
                 if batch_items:
-                    for batch_work_item in batch_items:
-                        work_id = batch_work_item.get("work_id", "unknown")
-                        work_type = batch_work_item.get("work_type", "unknown")
-                        logger.info(f"[WorkerPull] Processing batch item {work_id}: {work_type}")
-                        self._work_claimed += 1
-                        try:
-                            success = await self._execute_work(batch_work_item)
-                            if success:
-                                self._work_completed += 1
-                            else:
-                                self._work_failed += 1
-                            if leader_id:
-                                await self._report_result(batch_work_item, success)
-                        except Exception as e:
-                            self._work_failed += 1
-                            logger.error(f"[WorkerPull] Error executing batch work {work_id}: {e}")
-                            if leader_id:
-                                await self._report_result(batch_work_item, False)
+                    self._work_claimed += len(batch_items)
+                    await self._run_claimed(batch_items, report=bool(leader_id))
                     return  # All batch items processed, exit early
 
                 # Fallback to single-item claiming
@@ -1500,27 +1501,83 @@ class WorkerPullLoop(BaseLoop):
             work_type = work_item.get("work_type", "unknown")
             logger.info(f"[WorkerPull] Claimed work {work_id}: {work_type} (source: {work_source})")
 
-            # Execute the work
-            try:
-                success = await self._execute_work(work_item)
-                if success:
-                    self._work_completed += 1
-                else:
-                    self._work_failed += 1
-
-                # Report completion/failure (only to leader if we have one)
-                if work_source == "leader" or leader_id:
-                    await self._report_result(work_item, success)
-            except Exception as e:
-                self._work_failed += 1
-                logger.error(f"[WorkerPull] Error executing work {work_id}: {e}")
-                if work_source == "leader" or leader_id:
-                    await self._report_result(work_item, False)
+            # Report only to the leader, if we have one
+            await self._run_claimed([work_item], report=work_source == "leader" or bool(leader_id))
         else:
             # Session 17.41: Track claim failures during partition
             # (no work available from leader or autonomous queue)
             if self._partition_detected:
                 self._partition_claim_failures += 1
+
+    async def _run_claimed(self, work_items: list[dict[str, Any]], report: bool) -> None:
+        """Run claimed jobs one after the other and report each result.
+
+        Until a job is done, the leader hears regularly that this node still has it,
+        also while it waits for the ones before it.
+        """
+        held = {work_item.get("work_id", "unknown"): False for work_item in work_items}  # True: started
+        renewals = asyncio.create_task(self._renew_regularly(held)) if report and self._renew_work else None
+        try:
+            for work_item in work_items:
+                work_id = work_item.get("work_id", "unknown")
+                held[work_id] = True
+                if report and await self._ask_leader(work_id, started=True) == "lost":
+                    held.pop(work_id, None)
+                    self._work_lost += 1
+                    logger.warning(f"[WorkerPull] Not starting work {work_id}: this node doesn't have it any more")
+                    continue
+
+                success = await self._execute_one(work_item)
+                held.pop(work_id, None)
+                if success:
+                    self._work_completed += 1
+                else:
+                    self._work_failed += 1
+                if report:
+                    try:
+                        await self._report_result(work_item, success)
+                    except Exception as e:
+                        logger.error(f"[WorkerPull] Error reporting work {work_id}: {e}")
+        finally:
+            if renewals:
+                renewals.cancel()
+
+    async def _execute_one(self, work_item: dict[str, Any]) -> bool:
+        """Run one job. An error or a job that takes too long counts as failed."""
+        work_id = work_item.get("work_id", "unknown")
+        limit = self.config.max_job_seconds
+        try:
+            return bool(await asyncio.wait_for(self._execute_work(work_item), timeout=limit))
+        except asyncio.TimeoutError:
+            work_item["error"] = work_item.get("error") or f"job_timeout:{limit:.0f}s"
+            logger.error(f"[WorkerPull] Work {work_id} timed out")
+        except Exception as e:
+            logger.error(f"[WorkerPull] Error executing work {work_id}: {e}")
+        return False
+
+    async def _renew_regularly(self, held: dict[str, bool]) -> None:
+        """Tell the leader again and again which jobs this node still has."""
+        while True:
+            await asyncio.sleep(self.config.renew_interval_seconds)
+            for work_id, started in list(held.items()):
+                if work_id not in held or await self._ask_leader(work_id, started) != "lost":
+                    continue
+                # Unless it was finished while the leader answered
+                if held.pop(work_id, None) and started:
+                    logger.warning(
+                        f"[WorkerPull] The leader has taken work {work_id} back while it runs here. "
+                        "It goes on; the first result counts"
+                    )
+
+    async def _ask_leader(self, work_id: str, started: bool) -> str | None:
+        """Renew one job. None if the leader can't be asked: the job then goes on."""
+        if not self._renew_work:
+            return None
+        try:
+            return await self._renew_work(work_id, started)
+        except Exception as e:
+            logger.debug(f"[WorkerPull] Renewal of work {work_id} failed: {e}")
+            return None
 
     def get_pull_stats(self) -> dict[str, Any]:
         """Get worker pull statistics."""
@@ -1528,6 +1585,7 @@ class WorkerPullLoop(BaseLoop):
             "work_claimed": self._work_claimed,
             "work_completed": self._work_completed,
             "work_failed": self._work_failed,
+            "work_lost": self._work_lost,
             "skipped_leader": self._skipped_leader,
             "skipped_busy": self._skipped_busy,
             "autonomous_work_claimed": self._autonomous_work_claimed,  # Jan 4, 2026

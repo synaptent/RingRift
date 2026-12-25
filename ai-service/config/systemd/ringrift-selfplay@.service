@@ -13,6 +13,10 @@ Environment="PATH=/home/ubuntu/ringrift/ai-service/venv/bin:/usr/local/bin:/usr/
 Environment="PYTHONPATH=/home/ubuntu/ringrift/ai-service"
 Environment="PYTHONUNBUFFERED=1"
 Environment="OMP_NUM_THREADS=4"
+EnvironmentFile=-/etc/ringrift/node.conf
+
+# Self-play starts by itself only if the switch is on. Set it in /etc/ringrift/node.conf
+ExecCondition=/usr/bin/test "${RINGRIFT_SELFPLAY_AUTOSTART}" = true
 
 # Main process with hot reload enabled
 # %i is the instance name (e.g., square8_2p, square19_3p)

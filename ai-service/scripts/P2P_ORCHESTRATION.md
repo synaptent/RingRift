@@ -186,6 +186,7 @@ nodes:
 | -------------------------- | ------ | -------------------------- |
 | `/work/add`                | POST   | Add work item to queue     |
 | `/work/claim`              | POST   | Claim work item            |
+| `/work/renew`              | POST   | Report start, renew claim  |
 | `/work/complete`           | POST   | Mark work as completed     |
 | `/work/fail`               | POST   | Mark work as failed        |
 | `/work/status`             | GET    | Get work queue status      |

@@ -859,6 +859,8 @@ def export_replay_dataset_multi(
     quality_weighted: bool = False,  # Use quality-weighted sample weights
     # Quality tier filtering (January 2026 - Training Quality Fix)
     quality_tier: str | None = None,  # Filter by engine mode: bootstrap, standard, quality, ultimate
+    policy_targets: str = "all",  # "all" (legacy) or "search" (only search-backed move targets)
+    learn_from: str = "all",  # "all" (legacy) or "measured" (only listed measured players)
     on_published: Callable[[os.stat_result], None] | None = None,
 ) -> bool:
     """
@@ -896,7 +898,36 @@ def export_replay_dataset_multi(
     Raises:
         MoveDataValidationError: If fail_on_orphans=True and orphan games are found.
     """
+    from app.training.learnable_games import (
+        LEARN_FROM_ALL,
+        LEARN_FROM_MEASURED,
+        learn_from_report,
+        learn_from_spec,
+        learnable_game_reason,
+        resolve_learn_from_reason,
+        validate_learn_from_options,
+    )
+    from app.training.move_targets import (
+        POLICY_TARGETS_ALL,
+        POLICY_TARGETS_CHOICES,
+        POLICY_TARGETS_SEARCH,
+        USE_PLAYED_MOVE,
+        USE_SEARCH_PROBS,
+        move_targets_report,
+        resolve_bad_move_origins,
+        select_move_target,
+        validate_move_origins,
+    )
     from app.training.training_exclusions import analysis_output, check_export_path, reserved_in_sources
+
+    if policy_targets not in POLICY_TARGETS_CHOICES:
+        raise ValueError(f"Invalid policy_targets={policy_targets!r}; expected one of {POLICY_TARGETS_CHOICES}")
+    validate_learn_from_options(
+        learn_from,
+        policy_targets=policy_targets,
+        quality_tier=quality_tier,
+        quality_weighted=quality_weighted,
+    )
 
     check_export_path(output_path, noncanonical=False)
     if not analysis_output(output_path):
@@ -972,6 +1003,10 @@ def export_replay_dataset_multi(
     games_skipped_recovery = 0
     unusable_games: Counter[str] = Counter()  # 3p/4p games without a usable result, by reason
     soft_target_hits = 0  # Moves where MCTS soft targets were successfully matched
+    policy_target_counts: Counter[str] = Counter()
+    move_targets_kept = 0
+    bad_move_origins_rejected: dict[str, list[tuple[str, str]]] = {}
+    learn_from_rejected: dict[str, list[tuple[str, str]]] = {}
     newest_game_time: str | None = None  # Track newest game timestamp for freshness metadata
 
     # Build query filters
@@ -1027,12 +1062,23 @@ def export_replay_dataset_multi(
         filter_desc.append(f"min generator Elo {min_elo:.0f}")
     if quality_tier is not None and quality_tier != "bootstrap":
         filter_desc.append(f"quality tier: {quality_tier}")
+    if policy_targets != POLICY_TARGETS_ALL:
+        filter_desc.append(f"policy targets: {policy_targets}")
+    if learn_from != LEARN_FROM_ALL:
+        filter_desc.append(f"learn from: {learn_from}")
     if filter_desc:
         print(f"Quality filters: {', '.join(filter_desc)}")
     print(f"Value targets: {'rank-aware' if use_rank_aware_values else 'binary winner/loser'}")
     print(f"Processing {len(db_paths)} database(s), each game once")
 
-    def selection(meta: dict, metadata_dict: dict, move_count: int) -> tuple[float, float] | None:
+    def selection(
+        meta: dict,
+        metadata_dict: dict,
+        move_count: int,
+        *,
+        reject_reason: list[str] | None = None,
+        learn_from_reason: list[str] | None = None,
+    ) -> tuple[float, float] | None:
         """The quality score and generator Elo of a game, or None if the options leave it out."""
         # Quality tier filtering (January 2026 - Training Quality Fix)
         # Filter games by engine mode to exclude low-quality heuristic-only data
@@ -1082,6 +1128,11 @@ def export_replay_dataset_multi(
         # Quality scoring (December 2025) - always compute for weighted training
         game_quality_score = 1.0  # Default to max quality if scorer unavailable
         if HAS_QUALITY_SCORER:
+            quality_source = (
+                str(metadata_dict.get("move_selection") or "")
+                if learn_from == LEARN_FROM_MEASURED
+                else str(meta.get("source", ""))
+            )
             quality = compute_game_quality_from_params(
                 game_id=meta.get("game_id") or "unknown",
                 game_status=str(meta.get("game_status", "")),
@@ -1089,7 +1140,7 @@ def export_replay_dataset_multi(
                 termination_reason=str(meta.get("termination_reason", "")),
                 total_moves=move_count,
                 board_type=board_type.value if hasattr(board_type, "value") else str(board_type),
-                source=str(meta.get("source", "")),
+                source=quality_source,
             )
             game_quality_score = quality.quality_score
             # Quality filtering: skip games below threshold
@@ -1120,6 +1171,19 @@ def export_replay_dataset_multi(
         if min_elo is not None:
             # Skip games from weak models (below min_elo threshold)
             if game_generator_elo < min_elo:
+                return None
+
+        if learn_from == LEARN_FROM_MEASURED:
+            lf_reason = learnable_game_reason(metadata_dict, board_type, num_players, move_count)
+            if lf_reason is not None:
+                if learn_from_reason is not None:
+                    learn_from_reason.append(lf_reason)
+                return None
+        elif policy_targets == POLICY_TARGETS_SEARCH:
+            _, origin_problem = validate_move_origins(metadata_dict, move_count)
+            if origin_problem is not None:
+                if reject_reason is not None:
+                    reject_reason.append(origin_problem)
                 return None
         return game_quality_score, game_generator_elo
 
@@ -1158,10 +1222,11 @@ def export_replay_dataset_multi(
                 except Exception:
                     orphan_ids = []  # Can't get IDs, use empty list
 
+                example = f", such as {orphan_ids[0]}" if orphan_ids else ""
                 raise MoveDataValidationError(
                     orphan_ids,
-                    f"Cannot export {os.path.basename(db_path)}: "
-                    f"{validation_result.invalid_count} games missing move data. "
+                    f"Cannot export {db_path}: "
+                    f"{validation_result.invalid_count} games missing move data{example}. "
                     f"Use --no-strict to skip validation and continue (NOT RECOMMENDED)."
                 )
             else:
@@ -1183,15 +1248,33 @@ def export_replay_dataset_multi(
                 games_skipped += 1
                 refused.add(game_id)
                 continue
-            if selection(meta, metadata_dict, len(moves or ())) is None:
+            reject_reason: list[str] = []
+            lf_reject_reason: list[str] = []
+            if selection(
+                meta,
+                metadata_dict,
+                len(moves or ()),
+                reject_reason=reject_reason,
+                learn_from_reason=lf_reject_reason,
+            ) is None:
                 games_skipped += 1
+                if lf_reject_reason:
+                    key = game_key(with_right_board_size(initial_state), moves or [])
+                    learn_from_rejected.setdefault(key, []).append((game_id, lf_reject_reason[0]))
+                elif reject_reason:
+                    key = game_key(with_right_board_size(initial_state), moves or [])
+                    bad_move_origins_rejected.setdefault(key, []).append((game_id, reject_reason[0]))
                 continue
             key = game_key(with_right_board_size(initial_state), moves)
             keys[str(db_path), game_id] = key
             copies_by_key.setdefault(key, []).append(make_copy(db_path, meta, game_move_probs))
 
         if db.unreadable_games:
-            message = f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read"
+            game_id, reason = next(iter(db.unreadable_games.items()))
+            message = (
+                f"{db_path}: {len(db.unreadable_games)} games have moves that can't be read, "
+                f"such as {game_id}: {reason}"
+            )
             if fail_on_orphans:
                 raise MoveDataValidationError(list(db.unreadable_games), message)
             print(f"    WARNING: {message}")
@@ -1205,6 +1288,24 @@ def export_replay_dataset_multi(
             tally.left_out(copies, EQUALS_EVALUATION if key in kept_out else IN_FILE)
             copies = []
         copies_by_key[key] = copies
+
+    bad_move_origins_counts: Counter[str] = Counter()
+    if policy_targets == POLICY_TARGETS_SEARCH and learn_from != LEARN_FROM_MEASURED:
+        for key, entries in bad_move_origins_rejected.items():
+            if copies_by_key.get(key) or key in kept_out or key in keys_in_file:
+                continue
+            active_reasons = {reason for gid, reason in entries if gid not in refused}
+            if active_reasons:
+                bad_move_origins_counts[resolve_bad_move_origins(active_reasons)] += 1
+
+    learn_from_left_out: Counter[str] = Counter()
+    if learn_from == LEARN_FROM_MEASURED:
+        for key, entries in learn_from_rejected.items():
+            if copies_by_key.get(key) or key in kept_out or key in keys_in_file:
+                continue
+            active_reasons = {reason for gid, reason in entries if gid not in refused}
+            if active_reasons:
+                learn_from_left_out[resolve_learn_from_reason(active_reasons)] += 1
 
     # Encode each game once, from its best copy that passes the replay filter
     for db_path, db in databases.items():
@@ -1247,10 +1348,19 @@ def export_replay_dataset_multi(
                 game_move_probs = source_db.get_move_probs_batch([game_id]).get(game_id, {})
             else:
                 source_db = db
-            selected = selection(meta, _metadata_dict_from_game_meta(meta), len(moves))
+            chosen_metadata = _metadata_dict_from_game_meta(meta)
+            selected = selection(meta, chosen_metadata, len(moves))
             if selected is None:
                 raise ValueError(f"{chosen.db_path}: game {game_id} changed during the export")
             game_quality_score, game_generator_elo = selected
+            game_move_origins: tuple[str, ...] | None = None
+            game_move_selection: str = ""
+            if policy_targets == POLICY_TARGETS_SEARCH:
+                game_move_origins, origin_problem = validate_move_origins(chosen_metadata, len(moves))
+                if origin_problem is not None:
+                    raise ValueError(f"{chosen.db_path}: game {game_id} changed during the export")
+                raw_selection = chosen_metadata.get("move_selection")
+                game_move_selection = raw_selection.strip() if isinstance(raw_selection, str) else ""
 
             # Extract victory type for balanced sampling (normalize to standard categories)
             victory_type_raw = str(meta.get("victory_type", meta.get("termination_reason", "unknown")))
@@ -1267,10 +1377,13 @@ def export_replay_dataset_multi(
             else:
                 victory_type = "other"
 
-            # Extract engine mode from source for sample weighting
-            # Gumbel MCTS games get higher weight in training
+            # Extract engine mode from source for sample weighting.
+            # Under --learn-from measured, record move_selection so every accepted
+            # player gets equal source weight 1 in training without changing train code.
             source_raw = str(meta.get("source", "") or "")
-            if "gumbel" in source_raw.lower():
+            if learn_from == LEARN_FROM_MEASURED:
+                engine_mode = game_move_selection
+            elif "gumbel" in source_raw.lower():
                 engine_mode = "gumbel_mcts"
             elif "mcts" in source_raw.lower():
                 engine_mode = "mcts"
@@ -1282,6 +1395,8 @@ def export_replay_dataset_multi(
                 engine_mode = "heuristic"
             elif "gpu" in source_raw.lower():
                 engine_mode = "heuristic"  # GPU selfplay uses heuristic
+            elif "whole_turn" in source_raw.lower():
+                engine_mode = "whole_turn"  # Not in the lists of source_weighting: the same weight as "unknown"
             else:
                 engine_mode = "unknown"
 
@@ -1304,6 +1419,8 @@ def export_replay_dataset_multi(
                     opponent_type = "gumbel_mcts"
                 elif "neural" in source_raw.lower() or "nn" in source_raw.lower():
                     opponent_type = "neural"
+                elif "whole_turn" in source_raw.lower():
+                    opponent_type = "whole_turn"
                 else:
                     opponent_type = "unknown"
 
@@ -1385,9 +1502,13 @@ def export_replay_dataset_multi(
             current_state = initial_state
             stopped_by: str | None = None  # Why the replay ended before the last recorded move
             # Validate distributions even on moves excluded by sample_every.
+            where = f"{chosen.db_path}: game {game_id}"
             if any(type(i) is not int or not 0 <= i < len(moves) for i in game_move_probs):
-                raise ValueError("Orphan move_probs row")
-            soft_weights = {i: positive_policy_weights(raw) for i, raw in game_move_probs.items()}
+                raise ValueError(f"{where}: Orphan move_probs row")
+            try:
+                soft_weights = {i: positive_policy_weights(raw) for i, raw in game_move_probs.items()}
+            except ValueError as exc:
+                raise ValueError(f"{where}: Bad move_probs: {exc}") from exc
             soft_targets: dict[int, tuple[np.ndarray, np.ndarray]] = {}
             for move_index, move in enumerate(moves):
                 if max_safe_move_index is not None and move_index > max_safe_move_index:
@@ -1416,7 +1537,7 @@ def export_replay_dataset_multi(
                         count = int(match[1]) if match else None
                         slot = key_map.get((_normalize_db_move_key(key), count), INVALID_MOVE_INDEX)
                         if slot == INVALID_MOVE_INDEX:
-                            raise ValueError("Unmapped or ambiguous move_probs action")
+                            raise ValueError(f"{where}: Unmapped or ambiguous move_probs action at move {move_index}: {key}")
                         indices.append(slot)
                         weights.append(weight)
                     soft_targets[move_index] = merge_policy_targets(indices, weights)
@@ -1575,8 +1696,29 @@ def export_replay_dataset_multi(
                 globals_list.append(globals_vec)
                 values_list.append(float(value))
 
-                # Use soft targets from move_probs if available, otherwise 1-hot
-                if move_index in soft_targets:
+                # Policy target selection
+                if policy_targets == POLICY_TARGETS_SEARCH:
+                    origin = game_move_origins[move_index] if game_move_origins is not None else None
+                    target_action, target_reason = select_move_target(
+                        origin,
+                        has_search_probs=move_index in soft_targets,
+                        move_selection=game_move_selection,
+                    )
+                    policy_target_counts[target_reason] += 1
+                    if target_action == USE_SEARCH_PROBS:
+                        slot_indices, slot_values = soft_targets[move_index]
+                        policy_indices_list.append(slot_indices)
+                        policy_values_list.append(slot_values)
+                        soft_target_hits += 1
+                        move_targets_kept += 1
+                    elif target_action == USE_PLAYED_MOVE:
+                        policy_indices_list.append(np.array([idx], dtype=np.int32))
+                        policy_values_list.append(np.array([1.0], dtype=np.float32))
+                        move_targets_kept += 1
+                    else:
+                        policy_indices_list.append(np.array([], dtype=np.int32))
+                        policy_values_list.append(np.array([], dtype=np.float32))
+                elif move_index in soft_targets:
                     slot_indices, slot_values = soft_targets[move_index]
                     policy_indices_list.append(slot_indices)
                     policy_values_list.append(slot_values)
@@ -1656,10 +1798,27 @@ def export_replay_dataset_multi(
     print(f"  {left_out_report(games_left_out, tally.games_used + games_left_out.total(), copies_left_out)}")
     if unusable_games:
         print(f"  No usable result: {sum(unusable_games.values())} multiplayer games skipped {dict(unusable_games)}")
+    if policy_targets == POLICY_TARGETS_SEARCH:
+        print(f"  {move_targets_report(policy_target_counts, bad_move_origins_counts)}")
+    if learn_from == LEARN_FROM_MEASURED:
+        print(f"  {learn_from_report(learn_from_left_out)}")
 
     if not features_list:
-        print(f"No samples generated from {len(db_paths)} database(s) "
-              f"(board={board_type}, players={num_players}).")
+        if learn_from == LEARN_FROM_MEASURED:
+            print(
+                f"No games left under --learn-from measured ({dict(sorted(learn_from_left_out.items()))}). "
+                "Existing output (if any) left unchanged."
+            )
+        else:
+            print(f"No samples generated from {len(db_paths)} database(s) "
+                  f"(board={board_type}, players={num_players}).")
+        return False
+
+    if policy_targets == POLICY_TARGETS_SEARCH and move_targets_kept == 0:
+        print(
+            f"No move targets left under --policy-targets search across {len(features_list)} positions "
+            f"({dict(policy_target_counts)}). Existing output (if any) left unchanged."
+        )
         return False
 
     # Stack into arrays
@@ -1830,6 +1989,12 @@ def export_replay_dataset_multi(
     })
     save_kwargs.update(filter_marks(games_left_out, copies_left_out))
     save_kwargs["game_keys"] = np.asarray(json.dumps(sorted(keys_used)))
+    if policy_targets != POLICY_TARGETS_ALL:
+        # Not "policy_targets": other programs expect the moves themselves in a column of that name
+        save_kwargs["policy_target_rule"] = np.asarray(policy_targets)
+    if learn_from == LEARN_FROM_MEASURED:
+        save_kwargs["learn_from"] = np.asarray(learn_from_spec())
+        save_kwargs["learn_from_left_out"] = np.asarray(json.dumps(dict(sorted(learn_from_left_out.items()))))
 
     if analysis_output(output_path):
         save_kwargs["analysis_only"] = np.asarray(True)
@@ -1982,6 +2147,8 @@ def export_replay_dataset(
     min_elo: float | None = None,  # January 2026: Elo-gated training
     fail_on_orphans: bool = True,
     quality_tier: str | None = None,  # January 2026: Quality tier filtering
+    policy_targets: str = "all",
+    learn_from: str = "all",
 ) -> None:
     """
     Export training samples from a single GameReplayDB into an NPZ dataset.
@@ -2016,6 +2183,8 @@ def export_replay_dataset(
         min_elo=min_elo,
         fail_on_orphans=fail_on_orphans,
         quality_tier=quality_tier,
+        policy_targets=policy_targets,
+        learn_from=learn_from,
     )
 
 
@@ -2324,6 +2493,33 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--policy-targets",
+        type=str,
+        choices=["all", "search"],
+        default="all",
+        help=(
+            "Which stored moves provide a policy target (default: all, unchanged). "
+            "'search' teaches move targets only from search probabilities or search-chosen "
+            "moves, storing empty policy targets on other positions so they still teach value. "
+            "Note: with --filter-empty-policies, and in loaders whose own default filters "
+            "empty policies, positions with empty targets disappear for the value too."
+        ),
+    )
+    parser.add_argument(
+        "--learn-from",
+        type=str,
+        choices=["all", "measured"],
+        default="all",
+        help=(
+            "Which self-play games may enter training (default: all, unchanged). "
+            "With 'all', a game's weight in training can depend on words in its 'source' "
+            "(for simulator games, the name of the imported file). "
+            "'measured' admits only games from measured players listed in "
+            "app/training/learnable_games.py with equal source weight 1, and requires "
+            "--policy-targets search."
+        ),
+    )
+    parser.add_argument(
         "--board-aware-encoding",
         action="store_true",
         default=True,  # Now the default - flag kept for backwards compatibility
@@ -2619,6 +2815,15 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
     if args.sample_every < 1:
         raise ValueError("--sample-every must be >= 1")
 
+    from app.training.learnable_games import validate_learn_from_options
+
+    validate_learn_from_options(
+        args.learn_from,
+        policy_targets=args.policy_targets,
+        quality_tier=args.quality_tier,
+        quality_weighted=args.quality_weighted,
+    )
+
     # Handle encoding flag logic: --legacy-max-n-encoding overrides default
     use_board_aware = not getattr(args, 'legacy_max_n_encoding', False)
     if not use_board_aware:
@@ -2660,6 +2865,13 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         except Exception as e:
             print(f"[ARCHITECTURE WARNING] Could not detect encoder from {canonical_model_path}: {e}")
             print("  Proceeding with specified encoder version...")
+
+    if board_type in (BoardType.HEXAGONAL, BoardType.HEX8) and args.encoder_version == "default":
+        print("=" * 70)
+        print("[ENCODER WARNING] No --encoder-version was given and none was found in a canonical model.")
+        print("  This export writes v3 inputs (16 channels per position). A v2 network can't learn from them.")
+        print("  For a v2 network: --encoder-version v2")
+        print("=" * 70)
 
     # Handle database discovery
     # Discovery may add optional candidates. An explicit --db is a required input.
@@ -2922,6 +3134,10 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         # Quality tier filtering (January 2026 - Training Quality Fix)
         "quality_tier": args.quality_tier,
     }
+    if getattr(args, "policy_targets", "all") != "all":
+        options["policy_targets"] = args.policy_targets
+    if getattr(args, "learn_from", "all") != "all":
+        options["learn_from"] = args.learn_from
 
     # Check cache if enabled
     if args.use_cache:
@@ -2936,6 +3152,10 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
             "include_sources": sorted(include_sources) if include_sources is not None else None,
             "exclude_sources": sorted(exclude_sources) if exclude_sources is not None else None,
         }
+        if getattr(args, "learn_from", "all") == "measured":
+            from app.training.learnable_games import learn_from_spec
+
+            export_context["learn_from"] = learn_from_spec()
         if not cache.needs_export(
             export_context=export_context,
             db_paths=db_paths,
