@@ -661,7 +661,7 @@ class TestSelfplayJobLifecycle:
             joined = " ".join(str(part) for part in mock_exec.call_args.args)
             assert "generate_gumbel_selfplay.py" in joined
             assert " selfplay.py " not in f" {joined} "
-            assert "--engine mixed" not in joined
+            assert "--engine-mode mixed" not in joined
             assert pick_cpu_engine.called is not has_gpu
 
     @pytest.mark.asyncio
