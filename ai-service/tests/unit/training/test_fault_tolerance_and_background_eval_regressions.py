@@ -237,7 +237,8 @@ class TestBackgroundEvalRegressions:
         try:
             with patch("app.training.game_gauntlet.run_baseline_gauntlet", hung_gauntlet):
                 t0 = time.monotonic()
-                ev._run_real_evaluation(step=600, model_info={"path": str(tmp_path / "m.pth")})
+                with pytest.raises(RuntimeError, match=r"No rating at step 600.*timed out"):
+                    ev._run_real_evaluation(step=600, model_info={"path": str(tmp_path / "m.pth")})
                 elapsed = time.monotonic() - t0
             assert elapsed < 1.0
         finally:
