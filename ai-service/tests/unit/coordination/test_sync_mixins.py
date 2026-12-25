@@ -420,16 +420,14 @@ class TestSyncEphemeralMixin:
         mock_daemon._append_to_wal(game_entry)
         # Should not raise
 
-    def test_clear_wal(self, mock_daemon):
-        """Test _clear_wal() clears WAL file contents."""
+    def test_rewrite_wal(self, mock_daemon, tmp_path, monkeypatch):
+        """Test _rewrite_wal() drops the games that no longer wait."""
+        monkeypatch.chdir(tmp_path)
         mock_daemon._init_ephemeral_wal()
-        # Write some content to the WAL
-        if hasattr(mock_daemon, "_wal_path") and mock_daemon._wal_path:
-            mock_daemon._wal_path.write_text('{"game_id": "test"}\n')
-        mock_daemon._clear_wal()
-        # After clearing, WAL file should be empty
-        if hasattr(mock_daemon, "_wal_path") and mock_daemon._wal_path and mock_daemon._wal_path.exists():
-            assert mock_daemon._wal_path.read_text() == ''
+        mock_daemon._wal_path.write_text('{"game_id": "sent"}\n')
+        mock_daemon._pending_games = []
+        mock_daemon._rewrite_wal()
+        assert mock_daemon._wal_path.read_text() == ""
 
     def test_init_pending_writes_file(self, mock_daemon):
         """Test _init_pending_writes_file() creates pending writes file."""

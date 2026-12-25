@@ -230,7 +230,7 @@ Representative daemon types organized by category (120 total; see `docs/DAEMON_R
 | `LAMBDA_IDLE` | Lambda idle shutdown | Saves costs |
 | `VAST_IDLE` | Vast.ai idle shutdown | Hourly billing |
 | `VAST_CPU_PIPELINE` | Vast.ai CPU pipeline | |
-| `NODE_RECOVERY` | Auto-recovers terminated nodes | |
+| `NODE_RECOVERY` | Auto-recovers terminated nodes. Off unless `RINGRIFT_NODE_RECOVERY_ENABLED` is on | |
 
 **Maintenance:**
 | Daemon Type | Purpose |
