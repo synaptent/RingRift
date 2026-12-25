@@ -405,9 +405,18 @@ class TestSyncToTargetWithRetry:
 
     @pytest.fixture
     def mock_source(self, tmp_path):
-        """Create a mock source database file."""
+        """Create a mock valid 4096-byte SQLite source database file."""
+        import sqlite3
+
         db_file = tmp_path / "test.db"
-        db_file.write_bytes(b"x" * 4096)
+        conn = sqlite3.connect(str(db_file))
+        try:
+            conn.execute("PRAGMA page_size = 2048")
+            conn.execute("CREATE TABLE games (id INTEGER PRIMARY KEY)")
+            conn.commit()
+        finally:
+            conn.close()
+        assert db_file.stat().st_size == 4096
         return db_file
 
     @pytest.fixture
@@ -492,9 +501,18 @@ class TestBroadcastSyncToTarget:
 
     @pytest.fixture
     def mock_source(self, tmp_path):
-        """Create a mock source database file."""
+        """Create a mock valid 4096-byte SQLite source database file."""
+        import sqlite3
+
         db_file = tmp_path / "test.db"
-        db_file.write_bytes(b"x" * 4096)
+        conn = sqlite3.connect(str(db_file))
+        try:
+            conn.execute("PRAGMA page_size = 2048")
+            conn.execute("CREATE TABLE games (id INTEGER PRIMARY KEY)")
+            conn.commit()
+        finally:
+            conn.close()
+        assert db_file.stat().st_size == 4096
         return db_file
 
     @pytest.fixture

@@ -142,7 +142,7 @@ export function buildSocketIOEvent(eventName, data) {
  */
 export function buildSocketIOConnect(auth) {
   if (auth) {
-    return EIO_MESSAGE + SIO_CONNECT + JSON.stringify({ auth });
+    return EIO_MESSAGE + SIO_CONNECT + JSON.stringify(auth);
   }
   return EIO_MESSAGE + SIO_CONNECT;
 }
@@ -191,11 +191,12 @@ export function getWsBaseUrl(httpBaseUrl) {
  *
  * Constructs the full connection URL with proper Socket.IO v4 query parameters:
  *   - Path: /socket.io/
- *   - Query: EIO=4&transport=websocket&token=<JWT>
+ *   - Query: EIO=4&transport=websocket
+ *
+ * The JWT goes in the CONNECT message; the server refuses one in the address.
  *
  * @param {Object} options - Connection options
  * @param {string} [options.wsBase] - WebSocket base URL
- * @param {string} [options.token] - JWT access token for authentication
  * @param {number|string} [options.vu] - Virtual user ID for debugging
  * @param {Object} [options.extraParams] - Additional query parameters
  * @returns {string} Full Socket.IO WebSocket URL
@@ -214,10 +215,6 @@ export function buildSocketIoEndpoint(options = {}) {
 
   if (options.vu !== undefined) {
     params.push(`vu=${options.vu}`);
-  }
-
-  if (options.token) {
-    params.push(`token=${encodeURIComponent(options.token)}`);
   }
 
   // Add any extra parameters
@@ -248,7 +245,6 @@ export function buildSocketIoEndpoint(options = {}) {
 export function connectGame(options) {
   const wsEndpoint = buildSocketIoEndpoint({
     wsBase: options.wsBase,
-    token: options.token,
     vu: options.vu,
   });
 

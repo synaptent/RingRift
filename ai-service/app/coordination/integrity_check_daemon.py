@@ -29,6 +29,7 @@ from typing import Any
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.utils.file_names import is_pulled_copy
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -280,7 +281,7 @@ class IntegrityCheckDaemon(HandlerBase):
         orphans: list[OrphanGame] = []
 
         def _check_sync() -> list[OrphanGame]:
-            conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+            conn = open_readonly_sqlite(db_path)
             try:
                 # Check if game_moves table exists
                 cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'")

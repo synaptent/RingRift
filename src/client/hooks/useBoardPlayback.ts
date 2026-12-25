@@ -66,7 +66,22 @@ export interface BoardPlayback {
 /** Pressing one of these spaces plays a move or answers a question. */
 const ACTS = '.valid-move-cell, [data-decision-highlight]';
 
+const BOARD = '[data-testid="board-view"]';
+const CONTROLS =
+  'button, a[href], summary, label, input, select, textarea, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="slider"]';
+/** Controls that use more keys than Enter and Space. */
+const TAKES_KEYS =
+  'input:not([type="checkbox"]), select, textarea, [contenteditable], [role="slider"]';
+
 const isModifier = (key: string) => ['Shift', 'Control', 'Alt', 'Meta', 'Tab'].includes(key);
+
+/** Whether this press works a button, switch, link or field next to the board. */
+const worksControl = ({ target }: Event, key?: string) => {
+  if (!(target instanceof Element) || target.closest(BOARD)) return false;
+  const control = target.closest(CONTROLS);
+  if (!control) return false;
+  return key === undefined || key === 'Enter' || key === ' ' || control.matches(TAKES_KEYS);
+};
 
 export function useBoardPlayback(
   state: GameState | null,
@@ -210,7 +225,7 @@ export function useBoardPlayback(
     if (!over) {
       const onPress = (event: Event) => {
         if (!(event.target instanceof Element)) return;
-        if (!event.target.closest('[data-testid="board-view"]')) return;
+        if (!event.target.closest(BOARD)) return;
         if (event instanceof KeyboardEvent) {
           if (isModifier(event.key)) return;
           // The keys that press a space.
@@ -230,11 +245,14 @@ export function useBoardPlayback(
         window.removeEventListener('keydown', onPress, true);
       };
     }
-    // At the end any press skips ahead. Wait for it to be released, or the result
-    // would open under it. The press that made the winning move does not count.
+    // At the end a press anywhere skips ahead, except on a control: that does only
+    // what it says. (Drawing the page again before a checkbox has handled its click
+    // would even undo the click.) Wait for the release, or the result would open
+    // under the press. The press that made the winning move does not count.
     let pressed = false;
     const onDown = (event: Event) => {
-      pressed = !(event instanceof KeyboardEvent && isModifier(event.key));
+      const key = event instanceof KeyboardEvent ? event.key : undefined;
+      pressed = !(key !== undefined && isModifier(key)) && !worksControl(event, key);
     };
     const onUp = () => {
       if (pressed) skip();

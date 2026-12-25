@@ -193,6 +193,7 @@ def ensure_canonical_schema(db_path: Path) -> None:
         # move_json, merged games lose where each move was played.
         for table, column in (
             ("games", "consolidated_at REAL"),
+            ("games", "excluded_from_training INTEGER DEFAULT 0"),
             ("game_moves", "turn_number INTEGER"),
             ("game_moves", "phase TEXT"),
             ("game_moves", "move_json TEXT"),
@@ -407,6 +408,13 @@ def _has_metadata_of(source: sqlite3.Connection, canonical: sqlite3.Connection, 
     return keys <= json.loads(canonical_metadata or "{}").keys()
 
 
+def _is_excluded(conn: sqlite3.Connection, game_id: str) -> bool:
+    """Tell whether a game is marked as unfit for training."""
+    if "excluded_from_training" not in _columns(conn, "games"):
+        return False
+    return bool(conn.execute("SELECT excluded_from_training FROM games WHERE game_id = ?", (game_id,)).fetchone()[0])
+
+
 def _is_same_game(source: sqlite3.Connection, canonical: sqlite3.Connection, game_id: str) -> bool:
     """Tell whether canonical has all of a game that find_game_not_in_canonical compares."""
     try:
@@ -417,6 +425,8 @@ def _is_same_game(source: sqlite3.Connection, canonical: sqlite3.Connection, gam
         result = ",".join(c for c in ("game_status", "winner", "termination_reason") if c in known)
         query = f"SELECT {result} FROM games WHERE game_id = ?"
         if source.execute(query, (game_id,)).fetchall() != canonical.execute(query, (game_id,)).fetchall():
+            return False
+        if _is_excluded(source, game_id) and not _is_excluded(canonical, game_id):
             return False
         if not _read_unknown_fields(source, game_id) <= _read_unknown_fields(canonical, game_id):
             return False
@@ -449,7 +459,7 @@ def find_game_not_in_canonical(import_db: Path, canonical_path: Callable[[str, i
 
     Each game is read back from both. Canonical must have the same moves and result. It
     must also have these, if the import has them: the starting position, move_probs, rng_seed,
-    player rows, choices, each key of the metadata, and move fields that Move doesn't know.
+    the mark excluded_from_training, player rows, choices, each key of the metadata, and move fields that Move doesn't know.
 
     Not compared:
     - History entries and features. Nearly every database of GameReplayDB has them, and the

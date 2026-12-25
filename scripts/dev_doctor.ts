@@ -51,7 +51,7 @@ async function checkNodeEnvironment(): Promise<CheckResult> {
   const nodeVersion = process.versions.node;
   const major = parseInt(nodeVersion.split('.')[0] ?? '0', 10);
 
-  const recommendedMajor = 18;
+  const recommendedMajor = 22;
   const ok = major >= recommendedMajor;
 
   const message = ok
