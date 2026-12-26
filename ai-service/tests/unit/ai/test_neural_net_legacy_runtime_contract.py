@@ -59,6 +59,9 @@ def test_v4_runtime_init_uses_checkpoint_player_count(monkeypatch, tmp_path):
         def load_state_dict(self, _state_dict, strict):
             captured["strict"] = strict
 
+        def state_dict(self):
+            return {}
+
         def eval(self):
             captured["eval"] = True
 
