@@ -128,6 +128,25 @@ These alerts detect service outages and critical failures.
 
 ---
 
+#### GameServerDown
+
+| Property      | Value                                     |
+| ------------- | ----------------------------------------- |
+| **Severity**  | critical                                  |
+| **Threshold** | `up{job="ringrift-app"} == 0`             |
+| **Duration**  | 2 minutes                                 |
+| **Impact**    | Nobody can play, or nobody sees a failure |
+
+**Rationale**: The other alerts about the game server use figures that it reports itself, and those are missing while it is down.
+
+**Response**:
+
+1. Check the container: `docker ps | grep app`
+2. Check logs: `docker-compose logs app`
+3. If the server runs, check that Prometheus can read `http://app:3000/metrics` (`METRICS_PORT`, `METRICS_API_KEY`)
+
+---
+
 #### HighErrorRate
 
 | Property      | Value                          |
@@ -697,12 +716,12 @@ sum(rate(ringrift_websocket_reconnection_total{result="timeout"}[5m])) > 0.05
 
 #### AbnormalGameSessionTerminationSpike
 
-| Property      | Value                                                                                       |
-| ------------- | ------------------------------------------------------------------------------------------- | -------------- | -------------------------------- |
-| **Severity**  | warning                                                                                     |
-| **Threshold** | `sum(rate(ringrift_game_session_abnormal_termination_total{reason=~"disconnect_timeout      | internal_error | session_cleanup"}[10m])) > 0.02` |
-| **Duration**  | 10 minutes                                                                                  |
-| **Impact**    | More games ending via abnormal paths (disconnect timeouts, internal errors, forced cleanup) |
+| Property      | Value                                                                                                                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **Severity**  | warning                                                                                                                                  |
+| **Threshold** | `sum(rate(ringrift_game_session_abnormal_termination_total{reason=~"disconnect_timeout\|internal_error\|session_cleanup"}[10m])) > 0.02` |
+| **Duration**  | 10 minutes                                                                                                                               |
+| **Impact**    | More games ending via abnormal paths (disconnect timeouts, internal errors, forced cleanup)                                              |
 
 **Rationale**: `ringrift_game_session_abnormal_termination_total{reason}` is incremented when `GameSession.terminate(reason)` ends an `active` game for non‑standard reasons (see P18.3‑1 §4.3). A sustained increase indicates players are losing games to infrastructure or lifecycle bugs rather than normal victory conditions. This metric is backed by:
 
@@ -728,12 +747,12 @@ sum(rate(ringrift_game_session_abnormal_termination_total{reason=~"disconnect_ti
 
 #### GameSessionStatusSkew
 
-| Property      | Value                                                                                   |
-| ------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| **Severity**  | info                                                                                    |
-| **Threshold** | `sum(ringrift_game_session_status_current{status=~"active_decision_phase                | active_turn"}) == 0 and sum(ringrift_game_session_status_current) > 0` |
-| **Duration**  | 15 minutes                                                                              |
-| **Impact**    | All in‑memory sessions stuck in non‑active states (e.g. waiting, abandoned, or cleanup) |
+| Property      | Value                                                                                                                                            |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Severity**  | info                                                                                                                                             |
+| **Threshold** | `sum(ringrift_game_session_status_current{status=~"active_decision_phase\|active_turn"}) == 0 and sum(ringrift_game_session_status_current) > 0` |
+| **Duration**  | 15 minutes                                                                                                                                       |
+| **Impact**    | All in‑memory sessions stuck in non‑active states (e.g. waiting, abandoned, or cleanup)                                                          |
 
 **Rationale**: `ringrift_game_session_status_current{status}` provides a coarse projection over the `GameSessionStatus` state machine. If there are live sessions but none in `active_turn` or `active_decision_phase` for an extended period, it may indicate a stuck lifecycle (for example, timers not firing or decisions never resolving). This complements the decision‑phase timeout alerts and is validated by:
 
