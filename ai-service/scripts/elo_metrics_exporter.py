@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -35,21 +36,14 @@ except ImportError:
     HAS_PROMETHEUS = False
     print("Warning: prometheus_client not installed. Run: pip install prometheus_client")
 
-# Resource guard for system metrics (80% utilization limits)
-try:
-    from app.utils.resource_guard import (
-        get_resource_status,
-        update_prometheus_metrics as update_resource_metrics,
-    )
-    HAS_RESOURCE_GUARD = True
-except ImportError:
-    HAS_RESOURCE_GUARD = False
-    get_resource_status = None
-    update_resource_metrics = None
-
 # Paths
-SCRIPT_DIR = Path(__file__).parent
+SCRIPT_DIR = Path(__file__).resolve().parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.resource_guard import get_resource_status
+
 ELO_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"
 MODELS_DIR = AI_SERVICE_ROOT / "models"
 
@@ -177,6 +171,11 @@ def get_elo_history(hours: int = 24) -> dict[str, list[tuple]]:
 
     cutoff = time.time() - (hours * 3600)
 
+    # Only tournaments write this table. Until the first one, the other figures still count
+    if not cursor.execute("SELECT 1 FROM sqlite_master WHERE name = 'rating_history'").fetchone():
+        conn.close()
+        return {}
+
     cursor.execute("""
         SELECT
             participant_id,
@@ -187,7 +186,7 @@ def get_elo_history(hours: int = 24) -> dict[str, list[tuple]]:
             timestamp
         FROM rating_history
         WHERE timestamp > ?
-        AND participant_id LIKE '%nn%' OR participant_id LIKE 'ringrift_%'
+        AND (participant_id LIKE '%nn%' OR participant_id LIKE 'ringrift_%')
         ORDER BY board_type, num_players, timestamp ASC
     """, (cutoff,))
 
@@ -328,7 +327,7 @@ def update_metrics():
 
     # Update data sync age (time since last rating update)
     if ratings:
-        latest_update = max(r[8] for r in ratings if r[8])
+        latest_update = max((r[8] for r in ratings if r[8]), default=None)
         if latest_update:
             age = time.time() - latest_update
             DATA_SYNC_AGE.set(age)
@@ -362,6 +361,7 @@ def update_metrics():
     ALL_CONFIGS = [
         'square8_2p', 'square8_3p', 'square8_4p',
         'square19_2p', 'square19_3p', 'square19_4p',
+        'hex8_2p', 'hex8_3p', 'hex8_4p',
         'hexagonal_2p', 'hexagonal_3p', 'hexagonal_4p',
     ]
 
@@ -392,12 +392,11 @@ def update_metrics():
                 model=leader['model']
             ).set(winrate)
 
-    # Update resource metrics (CPU, memory, disk, GPU - 80% limits)
-    if HAS_RESOURCE_GUARD and update_resource_metrics is not None:
-        try:
-            update_resource_metrics()
-        except (OSError, RuntimeError):
-            pass  # Silently ignore resource metric failures
+    # Load of this computer (CPU, memory, disk, GPU)
+    try:
+        get_resource_status()
+    except (OSError, RuntimeError) as e:
+        print(f"Warning: the load of this computer couldn't be read: {e}", file=sys.stderr)
 
 
 class MetricsHandler(BaseHTTPRequestHandler):
