@@ -1,0 +1,118 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { GameReviewDialog } from '../../../src/client/components/GameReviewDialog';
+import { SAMPLE_HEX8_RGN } from '../../../src/client/components/NotationImportDialog';
+import { replayGameNotation } from '../../../src/shared/engine/gameNotation';
+
+jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
+
+function recording(name = 'Gold') {
+  const { moves, states, headers } = replayGameNotation(SAMPLE_HEX8_RGN);
+  return async () => ({
+    moves,
+    stateAt: (step: number) => states[step] ?? null,
+    boardAt: (step: number) => states[step]?.board ?? null,
+    source: { headers: { ...headers, event: name } },
+  });
+}
+
+function replaceProperty(target: object, key: string, value: unknown) {
+  const previous = Object.getOwnPropertyDescriptor(target, key);
+  Object.defineProperty(target, key, { configurable: true, value });
+  return () => {
+    if (previous) Object.defineProperty(target, key, previous);
+    else Reflect.deleteProperty(target, key);
+  };
+}
+
+function pendingCopy() {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  return { pending, finish };
+}
+
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+async function openReview() {
+  const view = render(<GameReviewDialog load={recording()} onBack={jest.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Export notation' }));
+  return view;
+}
+
+describe('taking notation out of game review', () => {
+  const restore: Array<() => void> = [];
+  afterEach(() => {
+    for (const undo of restore.splice(0)) undo();
+    jest.restoreAllMocks();
+  });
+
+  it('keeps the manual fallback after a late success from the previous attempt', async () => {
+    const { pending, finish } = pendingCopy();
+    const writeText = jest.fn().mockReturnValueOnce(pending).mockRejectedValueOnce(new Error());
+    restore.push(replaceProperty(navigator, 'clipboard', { writeText }));
+    await openReview();
+    click('Copy RGN');
+    click('Copy RGN');
+    await screen.findByText(/select & copy below/i);
+    await act(async () => finish());
+    expect(screen.getByText(/select & copy below/i)).toBeVisible();
+  });
+
+  it('retires pending confirmation when notation is hidden and opened again', async () => {
+    const { pending, finish } = pendingCopy();
+    restore.push(replaceProperty(navigator, 'clipboard', { writeText: () => pending }));
+    await openReview();
+    click('Copy RGN');
+    click('Hide notation');
+    click('Export notation');
+    await act(async () => finish());
+    expect(screen.queryByText('Copied RGN')).toBeNull();
+  });
+
+  it('does not attribute the previous game’s clipboard write to a newly loaded game', async () => {
+    const { pending, finish } = pendingCopy();
+    restore.push(replaceProperty(navigator, 'clipboard', { writeText: () => pending }));
+    const { rerender } = await openReview();
+    expect((screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value).toContain(
+      'Gold'
+    );
+    click('Copy RGN');
+    await act(async () => {
+      rerender(<GameReviewDialog load={recording('Blue')} onBack={jest.fn()} />);
+    });
+    if (screen.queryByText('Export notation')) click('Export notation');
+    await act(async () => finish());
+    expect((screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value).toContain(
+      'Blue'
+    );
+    expect(screen.queryByText('Copied RGN')).toBeNull();
+  });
+
+  it('keeps the exact notation available and revokes a failed download before retry', async () => {
+    const revoke = jest.fn();
+    restore.push(
+      replaceProperty(
+        URL,
+        'createObjectURL',
+        jest.fn().mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:retry')
+      )
+    );
+    restore.push(replaceProperty(URL, 'revokeObjectURL', revoke));
+    const download = jest
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementationOnce(() => {
+        throw new Error('Downloads disabled');
+      })
+      .mockImplementation(() => {});
+    await openReview();
+    const text = (screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value;
+    click('Download .rgn');
+    expect(revoke).toHaveBeenCalledWith('blob:first');
+    expect(screen.getByRole('alert')).toHaveTextContent(/copy/i);
+    expect(screen.getByTestId('review-notation-text')).toHaveValue(text);
+    click('Download .rgn');
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(revoke).toHaveBeenCalledWith('blob:retry');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});

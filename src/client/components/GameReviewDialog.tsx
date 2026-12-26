@@ -108,12 +108,16 @@ export function GameReviewDialog({
   const [step, setStep] = useState(0);
   const [showExport, setShowExport] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState('');
+  const copyAttempt = useRef(0);
+  const [downloadFailed, setDownloadFailed] = useState(false);
   const header = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     let current = true;
     const controller = new AbortController();
     setError('');
     setReview(null);
+    setCopyFeedback('');
+    setDownloadFailed(false);
     setStep(0);
     const timer = window.setTimeout(() => {
       current = false;
@@ -145,6 +149,7 @@ export function GameReviewDialog({
     void checkRecording();
     return () => {
       current = false;
+      copyAttempt.current++;
       controller.abort();
       window.clearTimeout(timer);
     };
@@ -210,27 +215,38 @@ export function GameReviewDialog({
 
   const handleCopyNotation = async () => {
     if (!exportedNotation) return;
+    // Permission prompts may resolve after a retry or even a different review.
+    const attempt = ++copyAttempt.current;
+    setCopyFeedback('');
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         await navigator.clipboard.writeText(exportedNotation);
-        setCopyFeedback('Copied');
+        if (attempt === copyAttempt.current) setCopyFeedback('Copied');
         return;
       }
     } catch {
       // Fallback below
     }
-    setCopyFeedback('Select & copy below');
+    if (attempt === copyAttempt.current) setCopyFeedback('Select & copy below');
   };
 
   const handleDownloadNotation = () => {
     if (!exportedNotation || !board) return;
-    const blob = new Blob([exportedNotation], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ringrift-${board.type}.rgn`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const blob = new Blob([exportedNotation], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      try {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `ringrift-${board.type}.rgn`;
+        a.click();
+        setDownloadFailed(false);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      setDownloadFailed(true);
+    }
   };
   return (
     <Dialog
@@ -250,7 +266,9 @@ export function GameReviewDialog({
               variant="secondary"
               size="sm"
               onClick={() => {
+                copyAttempt.current++;
                 setShowExport((v) => !v);
+                setDownloadFailed(false);
                 setCopyFeedback('');
               }}
             >
@@ -328,6 +346,11 @@ export function GameReviewDialog({
                     </Button>
                   </div>
                 </div>
+                {downloadFailed && (
+                  <p role="alert" className="text-sm text-soft">
+                    The download could not start. Try again or copy the notation below.
+                  </p>
+                )}
                 {copyFeedback && copyFeedback !== 'Copied' && (
                   <p
                     role="status"
