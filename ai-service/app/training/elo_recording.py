@@ -46,6 +46,7 @@ Created: January 12, 2026 - Fix Elo harness tracking system (Plan: kind-beaming-
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import uuid
@@ -55,6 +56,9 @@ from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+# Kind of entry in the Dead Letter Queue, see RETRY_FUNCTIONS there
+FAILED_RECORDING = "elo_recording_failed"
 
 
 # ============================================
@@ -402,45 +406,66 @@ def _emit_elo_event(event_type: str, payload: dict[str, Any]) -> None:
         logger.debug(f"[elo_recording] Failed to emit event: {e}")
 
 
-def _queue_to_dlq(spec: EloMatchSpec, error: str) -> bool:
+def _queue_to_dlq(spec: EloMatchSpec, error: str, match_id: str) -> bool:
     """Queue failed recording to Dead Letter Queue for later retry.
+
+    The queue's retry program hands the payload to retry_failed_recording().
 
     Returns:
         True if successfully queued, False otherwise
     """
     try:
-        from app.coordination.dead_letter_queue import DLQEntry, get_dlq
+        from app.coordination.dead_letter_queue import get_dead_letter_queue
 
-        dlq = get_dlq()
-        if dlq is None:
-            return False
-
-        entry = DLQEntry(
-            event_type="elo_recording_failed",
-            payload={
-                "participant_a": spec.participant_a,
-                "participant_b": spec.participant_b,
-                "winner": spec.winner,
-                "board_type": spec.board_type,
-                "num_players": spec.num_players,
-                "harness_type": spec.harness_type.value,
-                "game_length": spec.game_length,
-                "duration_sec": spec.duration_sec,
-                "tournament_id": spec.tournament_id,
-                "metadata": dict(spec.metadata),
-                "model_type_a": spec.model_type_a.value if spec.model_type_a else None,
-                "model_type_b": spec.model_type_b.value if spec.model_type_b else None,
-                "error": error,
-            },
+        payload = {
+            "match_id": match_id,
+            "participant_a": spec.participant_a,
+            "participant_b": spec.participant_b,
+            "winner": spec.winner,
+            "board_type": spec.board_type,
+            "num_players": spec.num_players,
+            "harness_type": spec.harness_type.value,
+            "game_length": int(spec.game_length),
+            "duration_sec": float(spec.duration_sec),
+            "tournament_id": spec.tournament_id,
+            # Metadata that JSON can't hold may be what made the recording fail
+            "metadata": json.loads(json.dumps(spec.metadata, default=str)),
+            "model_type_a": spec.model_type_a.value if spec.model_type_a else None,
+            "model_type_b": spec.model_type_b.value if spec.model_type_b else None,
+        }
+        get_dead_letter_queue().capture(
+            event_type=FAILED_RECORDING,
+            payload=payload,
+            handler_name="safe_record_elo",
+            error=error,
             source="elo_recording",
         )
-        dlq.enqueue(entry)
         return True
-    except ImportError:
-        return False  # DLQ not available
     except Exception as e:  # noqa: BLE001
-        logger.debug(f"[elo_recording] Failed to queue to DLQ: {e}")
+        logger.error(
+            f"[elo_recording] Match {match_id} is lost, it could not be queued for a retry: "
+            f"{spec.participant_a} vs {spec.participant_b} ({spec.config_key}), "
+            f"winner {spec.winner}: {type(e).__name__}: {e}"
+        )
         return False
+
+
+def retry_failed_recording(payload: dict[str, Any]) -> None:
+    """Record a match that _queue_to_dlq() put in the Dead Letter Queue.
+
+    Raises:
+        RuntimeError: If it fails again. The match then stays in the queue.
+    """
+    from app.training.elo_service import get_elo_service
+
+    fields = dict(payload)
+    match_id = fields.pop("match_id")
+    # The first attempt can fail after the match was saved. It must not count twice.
+    if get_elo_service().has_match(match_id):
+        return
+    result = safe_record_elo(EloMatchSpec(**fields), use_dlq=False, match_id=match_id)
+    if not result.success:
+        raise RuntimeError(f"{result.error_type}: {result.error}")
 
 
 # ============================================
@@ -448,7 +473,9 @@ def _queue_to_dlq(spec: EloMatchSpec, error: str) -> bool:
 # ============================================
 
 
-def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordResult:
+def safe_record_elo(
+    spec: EloMatchSpec, *, use_dlq: bool = True, match_id: str | None = None
+) -> EloRecordResult:
     """THE authoritative entry point for Elo recording.
 
     This function:
@@ -461,12 +488,13 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
     Args:
         spec: Complete match specification (harness_type REQUIRED)
         use_dlq: Whether to queue failures to DLQ (default True)
+        match_id: Id to save the match under, for a retry (default: a new one)
 
     Returns:
         EloRecordResult with success status, match_id, and any errors
     """
     result = EloRecordResult(success=False)
-    match_id = str(uuid.uuid4())
+    match_id = match_id or str(uuid.uuid4())
 
     # Validate harness compatibility
     validation_errors = validate_harness_compatibility(
@@ -535,6 +563,7 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
             tournament_id=spec.tournament_id,
             metadata=spec.metadata,
             harness_type=spec.harness_type.value,  # Pass string value to service
+            match_id=match_id,
         )
 
         result.success = True
@@ -579,11 +608,6 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
             f"{spec.participant_a} vs {spec.participant_b} (harness={spec.harness_type.value})"
         )
 
-    except ImportError as e:
-        result.error = f"EloService not available: {e}"
-        result.error_type = "ImportError"
-        logger.error(f"[elo_recording] {result.error}")
-
     except Exception as e:  # noqa: BLE001 - safe_record_elo boundary captures all DB/service errors for DLQ
         result.error = str(e)
         result.error_type = type(e).__name__
@@ -594,7 +618,7 @@ def safe_record_elo(spec: EloMatchSpec, *, use_dlq: bool = True) -> EloRecordRes
 
         # Queue to DLQ for retry
         if use_dlq:
-            result.queued_to_dlq = _queue_to_dlq(spec, result.error)
+            result.queued_to_dlq = _queue_to_dlq(spec, result.error, match_id)
             if result.queued_to_dlq:
                 logger.info("[elo_recording] Queued failed recording to DLQ")
 
@@ -819,6 +843,7 @@ __all__ = [
     "record_batch",
     "record_gauntlet_match",
     "record_tournament_match",
+    "retry_failed_recording",
     "safe_record_elo",
     "validate_harness_compatibility",
 ]

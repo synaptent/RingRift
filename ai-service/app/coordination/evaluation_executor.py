@@ -1271,20 +1271,18 @@ class EvaluationExecutorMixin:
         because game_gauntlet.py only records individual matches.
         """
         try:
-            from app.tournament.unified_elo_db import get_unified_elo_db
+            from app.tournament.unified_elo_db import get_elo_database
 
-            db = get_unified_elo_db()
-            conn = db._get_connection()
-            conn.execute(
-                """INSERT INTO gauntlet_runs
-                   (run_id, config_key, started_at, status)
-                   VALUES (?, ?, ?, 'running')""",
-                (run_id, config_key, time.time()),
-            )
-            conn.commit()
+            with get_elo_database()._get_connection() as conn:
+                conn.execute(
+                    """INSERT INTO gauntlet_runs
+                       (run_id, config_key, started_at, status)
+                       VALUES (?, ?, ?, 'running')""",
+                    (run_id, config_key, time.time()),
+                )
             logger.debug(f"[EvaluationDaemon] Recorded gauntlet start: {run_id}")
         except Exception as e:  # noqa: BLE001
-            logger.debug(f"[EvaluationDaemon] Failed to record gauntlet start: {e}")
+            logger.warning(f"[EvaluationDaemon] Failed to record gauntlet start: {e}")
     def _record_gauntlet_complete(
         self,
         run_id: str,
@@ -1297,21 +1295,19 @@ class EvaluationExecutorMixin:
         December 30, 2025: Added for observability.
         """
         try:
-            from app.tournament.unified_elo_db import get_unified_elo_db
+            from app.tournament.unified_elo_db import get_elo_database
 
-            db = get_unified_elo_db()
-            conn = db._get_connection()
-            conn.execute(
-                """UPDATE gauntlet_runs
-                   SET completed_at = ?, models_evaluated = ?,
-                       total_games = ?, status = ?
-                   WHERE run_id = ?""",
-                (time.time(), models_evaluated, total_games, status, run_id),
-            )
-            conn.commit()
+            with get_elo_database()._get_connection() as conn:
+                conn.execute(
+                    """UPDATE gauntlet_runs
+                       SET completed_at = ?, models_evaluated = ?,
+                           total_games = ?, status = ?
+                       WHERE run_id = ?""",
+                    (time.time(), models_evaluated, total_games, status, run_id),
+                )
             logger.debug(f"[EvaluationDaemon] Recorded gauntlet complete: {run_id}")
         except Exception as e:  # noqa: BLE001
-            logger.debug(f"[EvaluationDaemon] Failed to record gauntlet complete: {e}")
+            logger.warning(f"[EvaluationDaemon] Failed to record gauntlet complete: {e}")
     async def _compute_elo_from_gauntlet(
         self,
         model_path: str,
