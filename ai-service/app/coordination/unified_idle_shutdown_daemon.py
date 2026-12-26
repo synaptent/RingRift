@@ -7,6 +7,7 @@ implementation with provider-specific configuration.
 Key features:
 - Provider-agnostic design using CloudProvider interface
 - Configurable idle thresholds per provider
+- A computer whose load is unknown never counts as idle
 - Pending work check before termination
 - Minimum node retention to maintain cluster capacity
 - Graceful shutdown with drain period
@@ -66,16 +67,6 @@ try:
     HAS_PROTOCOLS = True
 except ImportError:
     HAS_PROTOCOLS = False
-
-# P2P status integration for workload checking
-try:
-    from app.coordination.p2p_backend import get_p2p_status
-    HAS_P2P = True
-except ImportError:
-    HAS_P2P = False
-
-    async def get_p2p_status(*args, **kwargs) -> dict:
-        return {}
 
 # Event emission for tracking
 try:
@@ -446,34 +437,13 @@ class UnifiedIdleShutdownDaemon(HandlerBase):
             logger.error(f"[{self._daemon_name}] Error in check cycle: {e}", exc_info=True)
             self._record_error(f"Cycle error: {e}", e)
 
-    async def _get_gpu_utilization(self, instance: Instance) -> tuple[float, float, float]:
-        """Get GPU utilization for an instance.
-
-        Tries P2P status first, falls back to SSH nvidia-smi.
+    async def _get_gpu_utilization(self, instance: Instance) -> tuple[float, float, float] | None:
+        """Ask an instance for its GPU utilization (nvidia-smi over SSH).
 
         Returns:
-            Tuple of (utilization_percent, memory_used_gb, memory_total_gb)
+            Tuple of (utilization_percent, memory_used_gb, memory_total_gb),
+            or None if the instance gave no usable answer
         """
-        # Try P2P status first (faster, no SSH overhead)
-        if HAS_P2P and instance.ip_address:
-            try:
-                status = await get_p2p_status(instance.ip_address, timeout=5.0)
-                if status and "gpu_utilization" in status:
-                    mem_used = status.get("gpu_memory_used_gb", 0.0)
-                    mem_total = status.get("gpu_memory_total_gb", 0.0)
-                    return float(status["gpu_utilization"]), mem_used, mem_total
-
-                # Fall back to checking if any selfplay processes running
-                if status and "active_jobs" in status:
-                    return (100.0, 0.0, 0.0) if status["active_jobs"] > 0 else (0.0, 0.0, 0.0)
-            except asyncio.TimeoutError:
-                pass  # P2P timed out, fall through to SSH
-            except (OSError, IOError):
-                pass  # Network error, fall through to SSH
-            except (ValueError, KeyError, TypeError):
-                pass  # Malformed response, fall through to SSH
-
-        # Try SSH nvidia-smi
         if instance.ip_address:
             try:
                 from app.core.ssh import run_ssh_command_async, SSHConfig
@@ -512,14 +482,13 @@ class UnifiedIdleShutdownDaemon(HandlerBase):
             except Exception as e:
                 logger.debug(f"[{self._daemon_name}] Failed to get utilization for {instance.name}: {e}")
 
-        return 0.0, 0.0, 0.0  # Return 0 on error (will be marked idle)
+        return None
 
     async def _update_node_status(self, instance: Instance, now: float) -> None:
         """Update status tracking for an instance."""
         instance_id = instance.id
 
-        # Get current utilization
-        util, mem_used, mem_total = await self._get_gpu_utilization(instance)
+        measured = await self._get_gpu_utilization(instance)
 
         # Get or create status entry
         if instance_id not in self._node_status:
@@ -534,10 +503,23 @@ class UnifiedIdleShutdownDaemon(HandlerBase):
             )
 
         status = self._node_status[instance_id]
+        status.status = str(instance.status.value) if hasattr(instance.status, "value") else str(instance.status)
+
+        if measured is None:
+            # It may be working. Only a measured load can show that a computer is idle,
+            # so the idle time starts again once it answers.
+            logger.warning(
+                f"[{self._daemon_name}] No GPU load from {instance.name}: it is not treated as idle "
+                "and stays billed until it answers or somebody ends it"
+            )
+            status.idle_since = 0
+            self._draining_nodes.pop(instance_id, None)
+            return
+
+        util, mem_used, mem_total = measured
         status.gpu_utilization = util
         status.gpu_memory_used_gb = mem_used
         status.gpu_memory_total_gb = mem_total
-        status.status = str(instance.status.value) if hasattr(instance.status, "value") else str(instance.status)
 
         # Check if idle
         is_currently_idle = util < self.config.idle_utilization_threshold
@@ -558,12 +540,12 @@ class UnifiedIdleShutdownDaemon(HandlerBase):
         if not self.config.check_pending_work:
             return True
 
-        if not HAS_P2P:
-            return True
-
         try:
-            status = await get_p2p_status(timeout=5.0)
-            queue_depth = status.get("work_queue_size", status.get("queue_depth", 0))
+            from app.coordination.p2p_backend import get_p2p_backend
+
+            async with await get_p2p_backend() as backend:
+                work = await backend.get_work_status()
+            queue_depth = work["by_status"].get("pending", 0)
 
             if queue_depth > self.config.pending_work_threshold:
                 logger.debug(
@@ -573,7 +555,7 @@ class UnifiedIdleShutdownDaemon(HandlerBase):
                 return False
             return True
         except Exception as e:
-            logger.debug(f"[{self._daemon_name}] Failed to check P2P status: {e}")
+            logger.warning(f"[{self._daemon_name}] Could not ask for waiting work: {e}")
             return True  # Allow termination if we can't check
 
     async def _terminate_node(self, node: NodeIdleStatus) -> bool:

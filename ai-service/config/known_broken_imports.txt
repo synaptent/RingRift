@@ -44,7 +44,6 @@ app/coordination/task_decorators.py app.coordination.task_coordinator:get_task_c
 app/coordination/training_data_availability.py app.coordination.training_freshness:DataFreshnessChecker
 app/coordination/training_executor_actions.py app.coordination.training_freshness:DataFreshnessChecker
 app/coordination/unified_distribution_daemon.py app.coordination.event_router:emit
-app/coordination/unified_idle_shutdown_daemon.py app.coordination.p2p_backend:get_p2p_status
 app/coordination/unified_registry.py app.coordination.orchestrator_registry:get_orchestrator_registry
 app/coordination/unified_registry.py app.distributed.dynamic_registry:get_dynamic_registry
 app/coordination/unified_registry.py app.distributed.health_registry:get_health_registry
