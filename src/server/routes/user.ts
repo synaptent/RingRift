@@ -18,6 +18,7 @@ import {
 } from '../middleware/rateLimiter';
 import { httpLogger } from '../utils/logger';
 import { p2002Target } from '../utils/prismaErrors';
+import { usernameIgnoringCase } from '../utils/usernames';
 import {
   deletedAccountData,
   getDisplayUsername,
@@ -34,6 +35,8 @@ import {
   LeaderboardQueryInput,
   DatabaseIdSchema,
   normalizeEmail,
+  isReservedUsername,
+  USERNAME_NOT_AVAILABLE,
 } from '../../shared/validation/schemas';
 import { getValidatedQuery, validateBody, validateQuery } from '../middleware/validateRequest';
 import { RatingService } from '../services/RatingService';
@@ -237,12 +240,26 @@ router.put(
       throw createError('Database not available', 500, 'DATABASE_UNAVAILABLE');
     }
 
-    // Check if username is already taken (if provided, exclude soft-deleted users)
-    if (username) {
+    const currentResult = await withQueryTimeoutStrict(
+      prisma.user.findUnique({ where: { id: userId }, select: { email: true, username: true } })
+    );
+    if (!currentResult.success) {
+      throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
+    }
+    const emailChanged = Boolean(email) && currentResult.data?.email !== email;
+    const usernameChanged = Boolean(username) && currentResult.data?.username !== username;
+
+    // A name the account already has stays allowed, whatever the rules for new ones
+    if (usernameChanged) {
+      if (isReservedUsername(username)) {
+        throw createError(USERNAME_NOT_AVAILABLE, 400, ErrorCodes.VALIDATION_INVALID_REQUEST);
+      }
+
+      // Check if username is already taken (exclude soft-deleted users)
       const usernameCheckResult = await withQueryTimeoutStrict(
         prisma.user.findFirst({
           where: {
-            username,
+            username: usernameIgnoringCase(username),
             NOT: { id: userId },
             deletedAt: null,
           },
@@ -279,24 +296,13 @@ router.put(
       }
     }
 
-    let emailChanged = false;
-    if (email) {
-      const currentResult = await withQueryTimeoutStrict(
-        prisma.user.findUnique({ where: { id: userId }, select: { email: true } })
-      );
-      if (!currentResult.success) {
-        throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-      }
-      emailChanged = currentResult.data?.email !== email;
-    }
-
     let updateResult;
     try {
       updateResult = await withQueryTimeoutStrict(
         prisma.user.update({
           where: { id: userId },
           data: {
-            ...(username && { username }),
+            ...(usernameChanged && { username }),
             ...(email && { email }),
             // Links sent to the old address must not confirm the new one. The
             // sent date is cleared too: nothing was sent to the new address, so

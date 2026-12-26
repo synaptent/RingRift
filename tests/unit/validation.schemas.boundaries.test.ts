@@ -8,6 +8,7 @@
 
 import {
   RegisterSchema,
+  isReservedUsername,
   ResetPasswordSchema,
   ChangePasswordSchema,
   UserSearchQuerySchema,
@@ -212,6 +213,25 @@ describe('password schemas: complexity and confirmation', () => {
     // Pinned as the consistent case: change-password refuses 'aaaaaaaa' like register does.
     expect(changeWith('aaaaaaaa').success).toBe(false);
     expect(registerWith('aaaaaaaa').success).toBe(false);
+  });
+
+  it.each(['admin', 'ADMIN', 'ad-min', 'RingRift_AI', 'Moderator'])(
+    'RegisterSchema refuses the reserved username %s',
+    (username) => {
+      const result = RegisterSchema.safeParse({
+        username,
+        email: 'one@example.com',
+        password: 'Password1',
+        confirmPassword: 'Password1',
+      });
+      expect(result.error?.issues.map((i) => i.message)).toEqual([
+        'This username is not available',
+      ]);
+    }
+  );
+
+  it.each(['admiral', 'badmin', 'modesto', 'helper'])('%s is not reserved', (username) => {
+    expect(isReservedUsername(username)).toBe(false);
   });
 
   it('RegisterSchema reports a confirm-password mismatch on confirmPassword', () => {

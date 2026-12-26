@@ -50,6 +50,9 @@ model User {
   ratingHistory  RatingHistory[]
   matchmakingQueue MatchmakingQueue[]
 
+  // Usernames are also unique ignoring capital letters: a migration adds the index
+  // "users_username_ignoring_case_key" on lower(username), which Prisma can't express.
+
   // Index for efficient soft-delete filtering queries
   @@index([deletedAt])
   @@map("users")

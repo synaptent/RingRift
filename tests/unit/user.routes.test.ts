@@ -364,6 +364,40 @@ describe('User HTTP routes', () => {
     });
   });
 
+  describe('PUT /api/users/profile username rules', () => {
+    const put = (username: string) =>
+      request(createTestApp()).put('/api/users/profile').send({ username });
+
+    beforeEach(() => {
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockResolvedValue({ id: 'user-1' });
+    });
+
+    it('looks for the name without regard to capital letters, and takes _ literally', async () => {
+      mockFindUnique.mockResolvedValue({ email: 'mine@example.com', username: 'mine' });
+      await put('New_Name').expect(200);
+      expect(mockFindFirst.mock.calls[0][0].where.username).toEqual({
+        equals: 'New\\_Name',
+        mode: 'insensitive',
+      });
+      expect(mockUpdate.mock.calls[0][0].data.username).toBe('New_Name');
+    });
+
+    it('refuses a reserved name', async () => {
+      mockFindUnique.mockResolvedValue({ email: 'mine@example.com', username: 'mine' });
+      const res = await put('Admin').expect(400);
+      expect(res.body.error.message).toBe('This username is not available');
+      expect(mockUpdate).not.toHaveBeenCalled();
+    });
+
+    it('still saves a name the account already has', async () => {
+      mockFindUnique.mockResolvedValue({ email: 'mine@example.com', username: 'Admin' });
+      mockFindFirst.mockResolvedValue({ id: 'someone-else' });
+      await put('Admin').expect(200);
+      expect(mockUpdate.mock.calls[0][0].data).not.toHaveProperty('username');
+    });
+  });
+
   describe('PUT /api/users/profile email normalisation', () => {
     it('looks up and stores the lowercased email and reports a clash with the existing error', async () => {
       mockFindFirst.mockResolvedValue({ id: 'other-user' });

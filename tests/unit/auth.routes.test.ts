@@ -301,6 +301,36 @@ describe('Auth HTTP routes', () => {
       expect(res.body.error.code).toBe('RESOURCE_USERNAME_EXISTS');
     });
 
+    it.each([
+      ['USER_ONE', 409, 'RESOURCE_USERNAME_EXISTS'],
+      ['Admin', 400, 'VALIDATION_FAILED'],
+    ])('refuses the username %s', async (username, status, code) => {
+      mockDb.users.push({
+        id: 'user-1',
+        email: 'other@example.com',
+        username: 'user_one',
+        passwordHash: 'hashed:Secret123',
+        role: 'USER',
+        isActive: true,
+        emailVerified: false,
+        createdAt: new Date(),
+      });
+
+      const res = await request(createTestApp())
+        .post('/api/auth/register')
+        .type('json')
+        .send({
+          email: 'user1@example.com',
+          username,
+          password: 'Secret123',
+          confirmPassword: 'Secret123',
+        })
+        .expect(status);
+
+      expect(res.body.error.code).toBe(code);
+      expect(mockDb.users).toHaveLength(1);
+    });
+
     it('rejects invalid registration payloads with 400 INVALID_REQUEST', async () => {
       const app = createTestApp();
 

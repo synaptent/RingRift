@@ -428,6 +428,49 @@ export const DELETED_EMAIL_DOMAIN = '@example.invalid';
 /** Domain of the server's own accounts, such as the AI player. */
 export const INTERNAL_EMAIL_DOMAIN = '@ringrift.internal';
 
+/** Names that would pass for the site, its staff or the computer player. */
+const RESERVED_USERNAMES = new Set([
+  'admin',
+  'admins',
+  'administrator',
+  'anonymous',
+  'computer',
+  'contact',
+  'help',
+  'helpdesk',
+  'info',
+  'localai',
+  'mod',
+  'moderator',
+  'mods',
+  'noreply',
+  'official',
+  'owner',
+  'postmaster',
+  'privacy',
+  'ringrift',
+  'ringriftadmin',
+  'ringriftai',
+  'ringriftofficial',
+  'ringriftstaff',
+  'ringriftsupport',
+  'ringriftteam',
+  'root',
+  'security',
+  'staff',
+  'superuser',
+  'support',
+  'sysadmin',
+  'system',
+  'webmaster',
+]);
+
+export const USERNAME_NOT_AVAILABLE = 'This username is not available';
+
+/** Whether a name is reserved. Capital letters, hyphens and underscores don't matter. */
+export const isReservedUsername = (name: string): boolean =>
+  RESERVED_USERNAMES.has(name.toLowerCase().replace(/[-_]/g, ''));
+
 /** A username a person chooses: not one that the server gives out itself. */
 const newUsernameField = () =>
   z
@@ -439,7 +482,7 @@ const newUsernameField = () =>
       'Username can only contain letters, numbers, underscores, and hyphens'
     )
     .refine((name) => !name.toLowerCase().startsWith(DELETED_USER_PREFIX.toLowerCase()), {
-      message: 'This username is not available',
+      message: USERNAME_NOT_AVAILABLE,
     });
 
 /** An address a person chooses: not one that the server gives out itself. */
@@ -453,7 +496,9 @@ const newEmailField = () =>
 
 export const RegisterSchema = z
   .object({
-    username: newUsernameField(),
+    username: newUsernameField().refine((name) => !isReservedUsername(name), {
+      message: USERNAME_NOT_AVAILABLE,
+    }),
     email: newEmailField(),
     password: z
       .string()
@@ -498,7 +543,8 @@ export const ResetPasswordSchema = z.object({
     .max(128, 'Password must be at most 128 characters'),
 });
 
-// Profile update validation
+// Profile update validation. Reserved usernames are refused by the route, which knows
+// whether the name changes: an account that already has one can still be saved.
 export const UpdateProfileSchema = z.object({
   username: newUsernameField().optional(),
   email: newEmailField().optional(),
