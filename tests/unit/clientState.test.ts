@@ -60,7 +60,7 @@ describe('toClientState', () => {
       board: null,
       history: null,
     });
-    // The engine's own entries, which are saved, keep everything.
+    // The engine's own entries keep everything.
     expect(state.history).toEqual(before);
   });
 

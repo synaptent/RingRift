@@ -13,6 +13,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { matchesCheckpoint } from './checkpointHash';
 import { hashGameStateSHA256 } from '../../shared/engine/core';
 import { getDatabaseClient } from '../database/connection';
+import { withoutBoardListings } from '../utils/boardListings';
 import { logger } from '../utils/logger';
 import {
   Move,
@@ -972,6 +973,7 @@ export class GamePersistenceService {
       // Serialize with internal state included, preserving metadata
       const serializable = {
         ...gameState,
+        ...(gameState.history && { history: withoutBoardListings(gameState.history) }),
         board: {
           ...gameState.board,
           stacks: Array.from(gameState.board.stacks.entries()),
@@ -1210,6 +1212,8 @@ export class GamePersistenceService {
     // Convert Maps to serializable format
     const serializable = {
       ...state,
+      // Written again with every turn: with the listings a long game reached 10 MB.
+      ...(state.history && { history: withoutBoardListings(state.history) }),
       board: {
         ...state.board,
         stacks: Array.from(state.board.stacks.entries()),
