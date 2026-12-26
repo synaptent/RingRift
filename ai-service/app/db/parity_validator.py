@@ -1320,7 +1320,11 @@ def _update_parity_status(
     status: str,
     divergence_move: int | None = None,
 ) -> None:
-    """Update parity status for a single game."""
+    """Update parity status for a single game.
+
+    A game with a non-canonical history keeps that mark, which keeps it out of training: that
+    both engines replay it the same doesn't make its history canonical.
+    """
     try:
         from datetime import datetime, timezone
 
@@ -1330,7 +1334,7 @@ def _update_parity_status(
                 """
                 UPDATE games
                 SET parity_status = ?, parity_checked_at = ?, parity_divergence_move = ?
-                WHERE game_id = ?
+                WHERE game_id = ? AND COALESCE(parity_status, 'pending') != 'non_canonical_history'
                 """,
                 (status, now, divergence_move, game_id),
             )
