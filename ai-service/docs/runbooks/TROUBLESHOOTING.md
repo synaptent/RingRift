@@ -110,7 +110,8 @@ More in [TRAINING_LOOP_STALLED.md](TRAINING_LOOP_STALLED.md).
 
 ```bash
 # Breakers of the P2P orchestrator
-curl -s http://localhost:8770/circuit-breakers/status | jq
+curl -s http://localhost:8770/circuit-breakers/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 
 # Breakers of the other programs
 grep -i "circuit" logs/master_loop.log | tail -20

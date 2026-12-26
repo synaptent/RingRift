@@ -131,6 +131,25 @@ def _names_in(module: str) -> set[str] | None:
 
 
 @pytest.mark.parametrize("runbook", RUNBOOKS, ids=lambda path: path.stem)
+def test_reading_requests_carry_the_token_where_it_is_needed(runbook: Path):
+    """Only the addresses named in the access policy answer without the token."""
+    policy = (P2P / "access_policy.py").read_text()
+    answers_all = set(re.findall(r'^\s*"(/[\w/-]*)",$', policy, re.M)) | {"/health"}
+    refused = [
+        command.strip()
+        for command in _commands(runbook)
+        if "curl" in command
+        and "-X POST" not in command
+        and "Authorization: Bearer" not in command
+        and "%{http_code}" not in command  # tries out that the address refuses
+        and any(address not in answers_all for address in ADDRESS.findall(command))
+    ]
+
+    assert "/status" in answers_all
+    assert not refused, f"{runbook.name} has requests that would be refused: {refused}"
+
+
+@pytest.mark.parametrize("runbook", RUNBOOKS, ids=lambda path: path.stem)
 def test_python_examples_import_only_what_exists(runbook: Path):
     wrong = []
     for module, imported in IMPORT.findall(runbook.read_text()):
