@@ -28,6 +28,7 @@ import gzip
 from scripts.p2p.loop_executors import LoopExecutors
 import json
 import os
+import sqlite3
 import time
 from collections import deque
 from typing import TYPE_CHECKING, Any

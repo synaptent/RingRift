@@ -40,6 +40,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import random
 import time
@@ -52,6 +53,8 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from app.coordination.protocols import HealthCheckResult
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "CircuitBreaker",
@@ -589,8 +592,6 @@ class CircuitBreaker:
         age_hours = (time.time() - circuit.created_at) / 3600
         if age_hours >= self.ttl_reset_hours:
             # Log the reset
-            import logging
-            logger = logging.getLogger(__name__)
             logger.info(
                 f"[CircuitBreaker] TTL reset for {target} after {age_hours:.1f}h "
                 f"(threshold: {self.ttl_reset_hours}h)"

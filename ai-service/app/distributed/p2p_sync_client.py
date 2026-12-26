@@ -155,6 +155,8 @@ class P2PSyncClient:
 
         Returns list of file info dicts with path, size, mtime.
         """
+        import aiohttp
+
         try:
             session = await self._get_session()
             url = f"http://{peer_host}:{peer_port}/sync/files"
@@ -192,6 +194,8 @@ class P2PSyncClient:
             # It would be applied to whatever database is here
             logger.error(f"Not downloading {remote_path}: a side file doesn't belong to the local database")
             return False, 0, ""
+
+        import aiohttp
 
         try:
             session = await self._get_session()
@@ -389,6 +393,8 @@ class P2PSyncClient:
 
         Returns True if request was accepted.
         """
+        import aiohttp
+
         try:
             session = await self._get_session()
             url = f"http://{orchestrator_host}:{orchestrator_port}/sync/pull"

@@ -24,7 +24,7 @@ SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
-from scripts.lib.alerts import send_simple_alert
+from scripts.lib.alerts import get_slack_webhook, send_simple_alert
 from scripts.lib.elo_queries import (
     DEFAULT_DB,
     PRODUCTION_ELO_THRESHOLD,
@@ -220,9 +220,8 @@ def main():
 
     if args.daemon:
         print(f"Starting ELO alert daemon (interval: {args.interval}s)")
-        webhook = get_slack_webhook()
-        if webhook:
-            print(f"Slack webhook configured: {webhook[:50]}...")
+        if get_slack_webhook():
+            print("Slack webhook configured")
         else:
             print("No Slack webhook configured - alerts will go to console")
 

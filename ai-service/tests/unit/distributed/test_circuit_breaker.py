@@ -1095,3 +1095,13 @@ class TestEscalationTiers:
 
         assert status.escalation_tier > 0
         assert status.is_escalated is True
+
+
+def test_health_probe_survives_a_garbled_answer():
+    """An answer that isn't HTTP raises none of the expected network errors."""
+    from http.client import BadStatusLine
+
+    breaker = CircuitBreaker(operation_type="p2p")
+    with patch("urllib.request.urlopen", side_effect=BadStatusLine("???")) as urlopen:
+        assert breaker._default_health_probe("host1") is False
+    urlopen.assert_called_once()

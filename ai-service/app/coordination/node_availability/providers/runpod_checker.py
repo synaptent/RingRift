@@ -154,6 +154,8 @@ class RunPodChecker(StateChecker):
         if not session:
             return False
 
+        import aiohttp
+
         try:
             async with session.post(
                 RUNPOD_API_URL,
@@ -185,6 +187,8 @@ class RunPodChecker(StateChecker):
         session = await self._get_session()
         if not session:
             return []
+
+        import aiohttp
 
         try:
             async with session.post(

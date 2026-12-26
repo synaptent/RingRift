@@ -30,6 +30,7 @@ Usage:
         print(f"{peer_id} is alive")
 """
 
+import asyncio
 import logging
 import os
 from dataclasses import dataclass, field
@@ -364,7 +365,6 @@ class SwimMembershipManager:
             # Don't sleep after final failed attempt
             if attempt < bootstrap_config.max_attempts - 1:
                 # Calculate delay with exponential backoff
-                import asyncio
                 delay = min(
                     bootstrap_config.initial_delay_seconds * (bootstrap_config.backoff_multiplier ** attempt),
                     bootstrap_config.max_delay_seconds,
