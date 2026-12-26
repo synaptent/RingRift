@@ -47,7 +47,7 @@ def executor_with(winner: int | None, outcome: str, seen: list) -> type:
 def test_a_network_plays_from_the_file_that_was_found(models):
     from app.tournament.distributed_gauntlet import build_player_config
 
-    config = build_player_config("known", models, seed=7)
+    config = build_player_config("known", models)
     assert config["nn_model_id"] == str((models / "known.pth").resolve())
     assert config["require_network"] is True
     with pytest.raises(FileNotFoundError, match="unknown"):

@@ -107,7 +107,7 @@ MAX_MOVES = {
 }
 
 
-def build_player_config(agent_id: str, model_dir: Path, seed: int | None = None) -> dict[str, Any]:
+def build_player_config(agent_id: str, model_dir: Path) -> dict[str, Any]:
     """Build a GameExecutor player config for a model or baseline ID.
 
     Raises:
@@ -133,7 +133,7 @@ def build_player_config(agent_id: str, model_dir: Path, seed: int | None = None)
             "nn_model_id": str(model_path.resolve()),
             "require_network": True,
         }
-    return player if seed is None else {**player, "rngSeed": seed}
+    return player
 
 
 @dataclass
@@ -834,22 +834,15 @@ class DistributedNNGauntlet:
         try:
             from app.execution.game_executor import GameExecutor
 
-            # Derive per-game, per-player seeds for varied behavior
-            # Use game_num to ensure different games have different seeds
-            base_seed = (task.game_num * 1_000_003 + 12345) & 0x7FFFFFFF
-
-            # Map model IDs to player configs
-            player_0_seed = (base_seed * 104729 + 1 * 7919) & 0x7FFFFFFF
-            player_1_seed = (base_seed * 104729 + 2 * 7919) & 0x7FFFFFFF
+            # Without a seed each player draws its own, so no two games repeat.
+            # A seed made from game_num would replay the same games in every run.
             player_configs = [
-                build_player_config(task.model_id, self.model_dir, player_0_seed),
-                build_player_config(task.baseline_id, self.model_dir, player_1_seed),
+                build_player_config(agent_id, self.model_dir) for agent_id in (task.model_id, task.baseline_id)
             ]
 
             # Add random players for 3p/4p games
-            for extra_player_idx in range(len(player_configs), num_players):
-                extra_seed = (base_seed * 104729 + (extra_player_idx + 1) * 7919) & 0x7FFFFFFF
-                player_configs.append({"ai_type": "random", "difficulty": 1, "rngSeed": extra_seed})
+            while len(player_configs) < num_players:
+                player_configs.append({"ai_type": "random", "difficulty": 1})
 
             # Run game using GameExecutor
             executor = GameExecutor(board_type=board_type, num_players=num_players)
