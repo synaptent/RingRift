@@ -5,7 +5,7 @@
 
 ## Overview
 
-The `DaemonManager` coordinates 120 daemon types (78 active, 11 deprecated) in the RingRift training pipeline. It handles lifecycle management, health monitoring, and auto-restart with exponential backoff. For the full list, see `../DAEMON_REGISTRY.md`.
+The `DaemonManager` coordinates the daemons of the RingRift training pipeline. It handles lifecycle management, health monitoring, and auto-restart with growing waiting times. For the full list, see `../DAEMON_REGISTRY.md`.
 
 ## Daemon Types
 
@@ -71,16 +71,19 @@ the `RINGRIFT_TRAINING_ACTIVITY_*` env prefix (via `DaemonConfig.from_env`):
 STARTING -> RUNNING -> STOPPING -> STOPPED
               |
               v
-           FAILED (after max restarts)
+           FAILED -> RESTARTING -> RUNNING
 ```
 
-| State      | Description                   |
-| ---------- | ----------------------------- |
-| `STARTING` | Daemon initializing           |
-| `RUNNING`  | Normal operation              |
-| `STOPPING` | Graceful shutdown in progress |
-| `STOPPED`  | Cleanly stopped               |
-| `FAILED`   | Exceeded max restart attempts |
+| State           | Description                             |
+| --------------- | --------------------------------------- |
+| `STARTING`      | Daemon initializing                     |
+| `RUNNING`       | Normal operation                        |
+| `STOPPING`      | Graceful shutdown in progress           |
+| `STOPPED`       | Cleanly stopped                         |
+| `RESTARTING`    | Waiting for the next start              |
+| `DEGRADED`      | Restarted too often, tried rarely       |
+| `FAILED`        | Ended with an error                     |
+| `IMPORT_FAILED` | A Python module is missing, not retried |
 
 ## Health Check Protocol
 
@@ -111,73 +114,36 @@ result = HealthCheckResult(
 
 ## Auto-Restart Behavior
 
-Failed daemons are automatically restarted with exponential backoff:
+Failed daemons are started again by themselves, with a longer wait each time:
 
-| Attempt | Delay            |
-| ------- | ---------------- |
-| 1       | 1 second         |
-| 2       | 2 seconds        |
-| 3       | 4 seconds        |
-| 4       | 8 seconds        |
-| 5       | 16 seconds (max) |
+| Restarts in the last hour | Wait before the next one                                |
+| ------------------------- | ------------------------------------------------------- |
+| 1 to 5                    | 5, 10, 20, 40, 80 seconds                               |
+| 6 to 10                   | 160 to 320 seconds                                      |
+| more                      | Much longer: the daemon counts as `degraded`, see below |
 
-After 5 failed attempts, daemon enters `FAILED` state and is not restarted.
+A daemon that isn't critical is then tried again only every few hours, a critical one sooner. The counting starts again
+after an hour without a failure. A daemon with the state `import_failed` isn't tried again: a Python module is missing.
 
 ## Profile-Based Startup
 
-Different node roles start different daemon subsets:
+Different node roles start different sets of daemons.
 
-### Coordinator Profile
-
-```python
-COORDINATOR_DAEMONS = [
-    "EVENT_ROUTER",
-    "DATA_PIPELINE",
-    "FEEDBACK_LOOP",
-    "AUTO_SYNC",
-    "MODEL_DISTRIBUTION",
-    "EVALUATION",
-    "COORDINATOR_DISK_MANAGER",
-]
-```
-
-### Training Node Profile
-
-```python
-TRAINING_NODE_DAEMONS = [
-    "EVENT_ROUTER",
-    "TRAINING_NODE_WATCHER",
-    "DISK_SPACE_MANAGER",
-]
-```
-
-### Selfplay Node Profile
-
-```python
-SELFPLAY_NODE_DAEMONS = [
-    "EVENT_ROUTER",
-    "IDLE_RESOURCE",
-    "DISK_SPACE_MANAGER",
-]
-```
+- `launch_daemons.py --profile NAME`: the sets are in `DAEMON_PROFILES` in `app/coordination/daemon_manager.py`
+  (`coordinator`, `training_node`, `ephemeral`, `selfplay`, `minimal`, `full`).
+- `master_loop.py --profile NAME`: `minimal`, `lean`, `standard` or `full`.
 
 ## Operational Commands
 
 ### Check Daemon Status
 
 ```bash
-python scripts/launch_daemons.py --status
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq -r '.daemons | to_entries[] | "\(.key): \(.value.state), \(.value.restart_count) restarts"'
 ```
 
-Output:
-
-```
-Daemon Status:
-  EVENT_ROUTER: RUNNING (healthy)
-  DATA_PIPELINE: RUNNING (healthy)
-  AUTO_SYNC: RUNNING (degraded - 2 sync errors)
-  EVALUATION: STOPPED
-```
+`launch_daemons.py --status` doesn't show the daemons of another process. It lists them all as stopped.
 
 ### Start All Daemons
 
@@ -212,6 +178,8 @@ curl -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:87
 
 ## Programmatic Access
 
+For code that runs inside the master loop. From outside, use the commands above.
+
 ```python
 from app.coordination.daemon_manager import get_daemon_manager
 from app.coordination.daemon_types import DaemonType
@@ -221,16 +189,13 @@ dm = get_daemon_manager()
 # Start a daemon
 await dm.start(DaemonType.AUTO_SYNC)
 
-# Check health
-health = await dm.get_daemon_health(DaemonType.AUTO_SYNC)
-print(f"Status: {health['status']}, Details: {health['details']}")
+# State of one daemon
+info = dm.get_daemon_info(DaemonType.AUTO_SYNC)
+print(info.state, info.restart_count, info.last_error)
 
-# Get all daemon health
-all_health = dm.get_all_daemon_health()
-
-# Liveness probe
-if dm.liveness_probe():
-    print("All critical daemons healthy")
+# All that failed
+for daemon_type, error in dm.get_failed_daemons():
+    print(daemon_type, error)
 ```
 
 ## Graceful Shutdown
@@ -253,16 +218,16 @@ Each daemon gets 30 seconds to shut down gracefully.
 
 **Diagnosis**:
 
-```python
-health = dm.get_daemon_health(DaemonType.AUTO_SYNC)
-print(health)
+```bash
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.daemons.auto_sync'
 ```
 
 **Resolution**:
 
 1. Check for import errors in daemon module
 2. Verify dependencies are available
-3. Check logs: `grep "AUTO_SYNC" logs/daemons.log`
+3. Check logs: `grep -i "auto_sync" logs/coordination.log`
 
 ### 2. Daemon Keeps Crashing
 
@@ -270,14 +235,14 @@ print(health)
 
 **Diagnosis**:
 
-```python
-info = dm.get_daemon_info(DaemonType.AUTO_SYNC)
-print(f"Restarts: {info.restart_count}, Last error: {info.last_error}")
+```bash
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.daemons.auto_sync'
 ```
 
 **Resolution**:
 
-1. Check exception in last_error
+1. Check the exception in the log
 2. Verify configuration is valid
 3. Check resource availability (disk, network)
 
@@ -287,21 +252,19 @@ print(f"Restarts: {info.restart_count}, Last error: {info.last_error}")
 
 **Diagnosis**:
 
-```python
-health = await dm.get_daemon_health(DaemonType.AUTO_SYNC)
-print(f"Message: {health['message']}")
-print(f"Details: {health['details']}")
+```bash
+grep -iE "unhealthy|health check" logs/coordination.log | tail -20
 ```
 
 **Resolution**:
 
-1. Check `details` field for specific issues
+1. Check what the message names
 2. Verify external dependencies (database, network)
 3. Check disk space on data directories
 
 ## Daemon Registry
 
-All 120 daemon types are defined in `app/coordination/daemon_registry.py`:
+All daemon types are defined in `app/coordination/daemon_registry.py`:
 
 ```python
 from app.coordination.daemon_registry import (
@@ -323,9 +286,7 @@ if errors:
 
 | Variable                           | Default | Description                     |
 | ---------------------------------- | ------- | ------------------------------- |
-| `RINGRIFT_DAEMON_HEALTH_PORT`      | 8790    | Health endpoint port            |
-| `RINGRIFT_DAEMON_RESTART_MAX`      | 5       | Max restart attempts            |
-| `RINGRIFT_DAEMON_HEALTH_INTERVAL`  | 30      | Health check interval (sec)     |
+| `RINGRIFT_DAEMON_HEALTH_INTERVAL`  | 45      | Health check interval (sec)     |
 | `RINGRIFT_DAEMON_SHUTDOWN_TIMEOUT` | 30      | Graceful shutdown timeout (sec) |
 
 ## See Also
