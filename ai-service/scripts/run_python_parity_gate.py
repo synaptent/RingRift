@@ -31,7 +31,8 @@ Usage:
     # CLUSTER: Validate against stored TS hashes (no Node.js needed)
     python scripts/run_python_parity_gate.py --all --use-ts-hashes
 
-    # Legacy: Python-only replay (checks Python consistency, not TS parity)
+    # Legacy: Python-only replay (checks Python consistency, not TS parity).
+    # Games that replay get the status "pending_gate", not "passed".
     python scripts/run_python_parity_gate.py --db data/games/canonical_hex8_2p.db
 
     # Validate specific board type
@@ -211,6 +212,7 @@ def main():
     else:
         print("\n*** LEGACY MODE: Python-only replay validation ***")
         print("This only checks Python can replay games, not TS parity.")
+        print("Games that replay still wait for the comparison (status: pending_gate).")
         print("-" * 60)
         validation_fn = validate_database_python_only
         mode_name = "python-only"
@@ -276,7 +278,8 @@ def main():
             if without_hashes:
                 not_checked.append(f"{db_path.name}: {without_hashes} games have no TypeScript hashes")
 
-            status = "FAILED" if result["failed"] else "PARTIAL" if without_hashes else "PASSED"
+            success = "PASSED" if args.use_ts_hashes else "REPLAYED, NOT COMPARED WITH TYPESCRIPT"
+            status = "FAILED" if result["failed"] else "PARTIAL" if without_hashes else success
             games_info = f"{result['passed']}/{result.get('total_games', result['passed'] + result['failed'])} games"
             print(f"  Result: {status} - {games_info}")
             if result.get("failed_games"):
@@ -295,7 +298,7 @@ def main():
         print(f"Total hashes stored: {total_hashes_stored}")
         print(f"Total games failed: {total_failed}")
     else:
-        print(f"Total games passed: {total_passed}")
+        print(f"Total games {'passed' if args.use_ts_hashes else 'replayed'}: {total_passed}")
         print(f"Total games failed: {total_failed}")
 
     for reason in not_checked:

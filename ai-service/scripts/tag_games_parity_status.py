@@ -143,7 +143,7 @@ def get_games_to_check(
     if pending_only:
         query = """
             SELECT game_id FROM games
-            WHERE parity_status IS NULL OR parity_status = 'pending'
+            WHERE parity_status IS NULL OR parity_status IN ('pending', 'pending_gate')
             ORDER BY created_at DESC
         """
     elif "parity_status" in {row[1] for row in cursor.execute("PRAGMA table_info(games)")}:
