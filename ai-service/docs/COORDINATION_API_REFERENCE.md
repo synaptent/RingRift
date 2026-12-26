@@ -74,7 +74,9 @@ success = await manager.start(DaemonType.DATA_PIPELINE, wait_for_deps=True)
 await manager.start_all()
 
 # Start all daemons for a specific profile
-await manager.start_all(profile="coordinator")  # or "training_node"
+from app.coordination.daemon_manager import start_profile
+
+await start_profile("coordinator")  # or "training_node"
 ```
 
 ### Stopping Daemons
@@ -85,9 +87,6 @@ success = await manager.stop(DaemonType.AUTO_SYNC)
 
 # Graceful shutdown of all daemons
 await manager.shutdown()
-
-# Force shutdown with timeout
-await manager.shutdown(timeout=10.0, force=True)
 ```
 
 ### Querying Status
@@ -95,18 +94,18 @@ await manager.shutdown(timeout=10.0, force=True)
 ```python
 # Get status of all daemons
 status = manager.get_status()
-# Returns: Dict[DaemonType, DaemonInfo]
+# Returns: {"running": bool, "daemons": {name: {...}}, "summary": {...}, "circuit_breaker": {...}}
 
 # Check if a specific daemon is running
 is_running = manager.is_running(DaemonType.AUTO_SYNC)
 
-# Get all daemon health status
-health_status = manager.get_all_daemon_health()
-# Returns: Dict[DaemonType, Dict[str, Any]]
+# State, uptime, restarts and last error of each daemon
+daemons = manager.get_status()["daemons"]
+# Returns: Dict[str, Dict[str, Any]], for example daemons["auto_sync"]["state"]
 
 # Liveness probe (for Kubernetes/Docker)
-if manager.liveness_probe():
-    print("All critical daemons healthy")
+if manager.liveness_probe()["alive"]:
+    print("Daemon manager is running")
 ```
 
 ### Registering Custom Daemons
@@ -648,10 +647,9 @@ async def main():
 
     # Monitor health
     while True:
-        health = manager.get_all_daemon_health()
-        for dtype, status in health.items():
-            if not status.get("healthy", True):
-                print(f"Warning: {dtype.value} unhealthy")
+        for name, daemon in manager.get_status()["daemons"].items():
+            if daemon["state"] == "failed":
+                print(f"Warning: {name} failed: {daemon['last_error']}")
         await asyncio.sleep(30)
 ```
 
@@ -741,9 +739,7 @@ def get_system_health():
     router = get_router()
 
     # Collect daemon health
-    daemon_health = manager.get_all_daemon_health()
-    running = sum(1 for h in daemon_health.values() if h.get("state") == "running")
-    failed = sum(1 for h in daemon_health.values() if h.get("state") == "failed")
+    daemons = manager.get_status()["summary"]
 
     # Check sync status
     sync_health = facade.health_check()
@@ -753,16 +749,16 @@ def get_system_health():
 
     return {
         "daemons": {
-            "running": running,
-            "failed": failed,
-            "total": len(daemon_health),
+            "running": daemons["running"],
+            "failed": daemons["failed"],
+            "total": daemons["total"],
         },
         "sync": {
             "healthy": sync_health.healthy,
             "total_syncs": facade.get_stats()["total_syncs"],
         },
         "events": {
-            "routed": sum(router_stats["events_routed"].values()),
+            "routed": router_stats["total_events_routed"],
             "duplicates_prevented": router_stats["duplicates_prevented"],
         },
     }

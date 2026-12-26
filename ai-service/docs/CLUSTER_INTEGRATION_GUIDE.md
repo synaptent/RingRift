@@ -172,7 +172,7 @@ await manager.start_all()
 await manager.start(DaemonType.AUTO_SYNC)
 
 # Check status
-status = manager.get_daemon_status(DaemonType.AUTO_SYNC)
+info = manager.get_daemon_info(DaemonType.AUTO_SYNC)  # info.state, info.last_error
 ```
 
 ---

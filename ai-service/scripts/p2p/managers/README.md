@@ -626,8 +626,8 @@ from app.coordination.daemon_manager import get_daemon_manager
 from app.coordination.daemon_types import DaemonType
 
 dm = get_daemon_manager()
-health = await dm.get_daemon_health(DaemonType.P2P_BACKEND)
-print(f"Status: {health['status']}, Managers: {health['details']['managers']}")
+info = dm.get_daemon_info(DaemonType.P2P_BACKEND)
+print(f"State: {info.state.value}, last error: {info.last_error}")
 ```
 
 ---

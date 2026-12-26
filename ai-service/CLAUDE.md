@@ -262,7 +262,7 @@ from app.coordination.daemon_types import DaemonType
 
 dm = get_daemon_manager()
 await dm.start(DaemonType.AUTO_SYNC)
-health = dm.get_all_daemon_health()
+daemons = dm.get_status()["daemons"]  # state, restarts and last error of each
 ```
 
 **Key Categories:**
@@ -302,8 +302,7 @@ Selfplay -> NEW_GAMES_AVAILABLE -> DataPipeline -> TRAINING_THRESHOLD_REACHED
 | `EVALUATION_BACKPRESSURE` | EvaluationDaemon    | TrainingCoordinator (pauses training)             |
 
 ```python
-from app.coordination.event_router import emit_event
-from app.coordination.data_events import DataEventType
+from app.coordination.event_router import DataEventType, emit_event
 
 emit_event(DataEventType.TRAINING_COMPLETED, {"config_key": "hex8_2p", "model_path": "models/canonical_hex8_2p.pth"})
 ```

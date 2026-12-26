@@ -115,22 +115,22 @@ INITIALIZING → RUNNING → PAUSED → SHUTTING_DOWN → STOPPED
 ## DaemonManager API
 
 ```python
-from app.coordination.daemon_manager import DaemonManager, DaemonType
+from app.coordination.daemon_manager import DaemonType, get_daemon_manager, start_profile
 
 # Get singleton manager
-manager = DaemonManager.get_instance()
+manager = get_daemon_manager()
 
 # Start specific daemon
-await manager.start_daemon(DaemonType.AUTO_SYNC)
+await manager.start(DaemonType.AUTO_SYNC)
 
 # Stop daemon
-await manager.stop_daemon(DaemonType.AUTO_SYNC)
+await manager.stop(DaemonType.AUTO_SYNC)
 
 # Get status
-status = manager.get_status(DaemonType.AUTO_SYNC)
+info = manager.get_daemon_info(DaemonType.AUTO_SYNC)  # info.state, info.last_error
 
 # Start all daemons in a profile
-await manager.start_profile("full")  # coordinator, training_node, ephemeral, selfplay, full, minimal
+await start_profile("full")  # coordinator, training_node, ephemeral, selfplay, full, minimal
 ```
 
 ## Daemon Adapters

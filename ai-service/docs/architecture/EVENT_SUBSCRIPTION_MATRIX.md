@@ -794,15 +794,13 @@ high-impact wiring. For the full list, see `../EVENT_REFERENCE_AUTO.md` and `../
 To validate that all events have subscribers at startup:
 
 ```python
-from app.coordination.event_router import get_event_bus
-from app.coordination.data_events import DataEventType
+from app.coordination.event_router import DataEventType, has_subscribers
 
 def validate_event_coverage():
     """Ensure no orphaned events exist."""
-    bus = get_event_bus()
     orphaned = []
     for event_type in DataEventType:
-        if not bus.get_subscribers(event_type.value):
+        if not has_subscribers(event_type.value):
             orphaned.append(event_type.value)
     if orphaned:
         logger.warning(f"Orphaned events: {orphaned}")

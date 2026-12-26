@@ -320,8 +320,8 @@ dm = get_daemon_manager()
 await dm.start(DaemonType.AUTO_SYNC)
 
 # Check daemon health
-health = await dm.get_daemon_health(DaemonType.AUTO_SYNC)
-print(f"Status: {health}")
+info = dm.get_daemon_info(DaemonType.AUTO_SYNC)
+print(f"State: {info.state.value}")
 
 # List all daemons
 for dtype in DaemonType:

@@ -365,7 +365,7 @@ from app.coordination.daemon_manager import DaemonManager
 from app.coordination.daemon_types import DaemonType
 
 mgr = DaemonManager.get_instance()
-await mgr.restart(DaemonType.YOUR_DAEMON)
+await mgr.restart_failed_daemon(DaemonType.YOUR_DAEMON, force=True)  # Only a failed or stopped one
 ```
 
 ### Daemon Dependencies Not Met
@@ -470,12 +470,7 @@ grep "DATA_SYNC_COMPLETED" app/coordination/data_pipeline_orchestrator.py
 curl -s http://localhost:8770/status | python3 -c 'import sys,json; d=json.load(sys.stdin); print(f"Healthy: {d.get(\"is_healthy\")}, Leader: {d.get(\"leader_id\")}, Alive: {d.get(\"alive_peers\")}")'
 
 # Check all daemon states
-python3 -c "
-from app.coordination.daemon_manager import DaemonManager
-mgr = DaemonManager.get_instance()
-for name, info in mgr._daemons.items():
-    print(f'{name}: {info.state.name}')
-"
+python scripts/launch_daemons.py --status
 
 # Recent errors in logs
 grep -i "error\|exception\|failed" logs/*.log | tail -30

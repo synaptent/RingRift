@@ -103,15 +103,16 @@ Manages daemon lifecycle and health monitoring:
 
 ```python
 from app.coordination.daemon_manager import get_daemon_manager
+from app.coordination.daemon_types import DaemonType
 
 dm = get_daemon_manager()
 
 # Check individual daemon health
-health = await dm.get_daemon_health(DaemonType.AUTO_SYNC)
+info = dm.get_daemon_info(DaemonType.AUTO_SYNC)  # info.state, info.last_error
 
 # Liveness probe (for container health checks)
-if dm.liveness_probe():
-    print("All critical daemons healthy")
+if dm.liveness_probe()["alive"]:
+    print("Daemon manager is running")
 ```
 
 ## HTTP Health Endpoints
