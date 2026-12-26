@@ -1,5 +1,5 @@
-import type { BoardState, GameState, Move } from '../../shared/types/game';
-import { getGuestGame } from './LocalGameStorage';
+import type { BoardState, GameResult, GameState, Move } from '../../shared/types/game';
+import { getGuestGame, type LocalGameRecord } from './LocalGameStorage';
 import { readStoredMove } from '../../shared/replay/storedMove';
 import { fingerprintGameState, summarizeBoard } from '../../shared/engine/core';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
@@ -28,17 +28,21 @@ export interface GameReview {
 
 export async function loadSandboxReview(
   game: GameState,
-  snapshot: (step: number) => GameState | null
+  snapshot: (step: number) => GameState | null,
+  result?: GameResult | null
 ): Promise<GameReview> {
   // Scenarios may start partway through a game. Never invent their opening.
   const moves = game.moveHistory.slice();
   const incomplete = 'No complete set of snapshots is available for this game.';
-  if (!moves.length || game.history.length !== moves.length) throw new Error(incomplete);
+  // Scenario saves retain every move. The structured entries restart on
+  // reload, so entry zero describes the first move *after* the saved prefix.
+  const prefix = moves.length - game.history.length;
+  if (!moves.length || prefix < 0 || (prefix > 0 && !result)) throw new Error(incomplete);
 
   // The review labels and sidebar read moveHistory. Verify each choice against
   // the recorded action without relying on regenerated IDs or timings.
-  for (const [index, move] of moves.entries()) {
-    checkRecordedAction(game, move, index);
+  for (let index = prefix; index < moves.length; index++) {
+    checkRecordedAction(game, moves[index], index, prefix);
   }
 
   // Resolve once. Scrubbing must not ask a reset engine for an earlier game's boards.
@@ -55,8 +59,9 @@ export async function loadSandboxReview(
       throw new Error(incomplete);
     // Board summaries stop at the cap. Check either neighboring action
     // independently, even when the other one only has a legacy summary.
-    const beforeRings = recordedRingOrder(game.history[step]?.stateHashBefore);
-    const afterRings = recordedRingOrder(game.history[step - 1]?.stateHashAfter);
+    const index = step - prefix;
+    const beforeRings = recordedRingOrder(game.history[index]?.stateHashBefore);
+    const afterRings = recordedRingOrder(game.history[index - 1]?.stateHashAfter);
     if (beforeRings !== undefined || afterRings !== undefined) {
       const actual = recordedRingOrder(fingerprintGameState(state));
       if (beforeRings !== undefined && actual !== beforeRings) throw new Error(incomplete);
@@ -64,8 +69,8 @@ export async function loadSandboxReview(
     }
     // Some snapshots are taken before the action is appended to moveHistory.
     // Compare the recorded board instead of inferring the step from that length.
-    const before = game.history[step]?.boardBeforeSummary;
-    const after = game.history[step - 1]?.boardAfterSummary;
+    const before = game.history[index]?.boardBeforeSummary;
+    const after = game.history[index - 1]?.boardAfterSummary;
     if (before || after) {
       const actual = summarizeBoard(state.board);
       for (const expected of [before, after]) {
@@ -83,6 +88,21 @@ export async function loadSandboxReview(
     states.push(state);
   }
   if (!sameBoard(game.board, boards[moves.length])) throw new Error(incomplete);
+  if (prefix > 0 && result) {
+    // No independent action log for the prefix. Replay from the real opening
+    // and require every frame, the final score and the host's ending to agree.
+    const review = replayRecording(states[0], game, moves, {
+      boardType: game.boardType,
+      numPlayers: game.players.length,
+      victoryReason: result.reason,
+      winnerPlayerNumber: result.winner ?? null,
+    });
+    for (const [step, board] of boards.entries()) {
+      const replayed = review.boardAt(step);
+      if (!replayed || !sameBoard(board, replayed)) throw new Error(incomplete);
+    }
+    return review;
+  }
   return {
     moves,
     boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
@@ -127,10 +147,11 @@ function sameBoard(a: BoardState, b: BoardState): boolean {
   return true;
 }
 
-function checkRecordedAction(game: GameState, move: Move, index: number): void {
-  const entry = game.history[index];
+function checkRecordedAction(game: GameState, move: Move, index: number, prefix = 0): void {
+  const entry = game.history[index - prefix];
   if (
     !move ||
+    (prefix > 0 && entry?.moveNumber !== index + 1) ||
     !entry?.action ||
     entry.actor !== move.player ||
     entry.action.type !== move.type ||
@@ -233,7 +254,18 @@ export async function loadOnlineReview(game: GameState, signal?: AbortSignal): P
 export async function loadGuestReview(id: string): Promise<GameReview> {
   const stored = await getGuestGame(id);
   if (!stored) throw new Error('The recorded game is no longer available in this browser.');
-  const { initialState: opening, finalState: end, metadata, moves: raw } = stored;
+  return replayRecording(stored.initialState, stored.finalState, stored.moves, stored.metadata);
+}
+
+function replayRecording(
+  opening: GameState,
+  end: GameState,
+  raw: unknown[],
+  metadata: Pick<
+    LocalGameRecord['metadata'],
+    'boardType' | 'numPlayers' | 'gameId' | 'victoryReason' | 'winnerPlayerNumber'
+  >
+): GameReview {
   if (
     !opening ||
     !end ||

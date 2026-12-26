@@ -113,15 +113,13 @@ export function appendHistoryEntry(
     normalizeMoveNumber: true,
   });
 
-  // Capture state snapshots for history playback.
-  // For the first move, also capture the initial state (before any moves).
-  const currentHistory = after.history;
-  if (currentHistory.length === 0) {
+  // Reloading a saved position rebuilds snapshots but starts a new structured
+  // history. Its first entry must not replace the opening with the saved board.
+  const snapshots = hooks.getStateSnapshots();
+  if (after.history.length === 0 && snapshots.length === 0) {
     hooks.setInitialStateSnapshot(cloneGameState(before));
   }
 
-  // Capture the "after" state for this move.
-  const snapshots = hooks.getStateSnapshots();
   hooks.setStateSnapshots([...snapshots, cloneGameState(after)]);
 
   const newState: GameState = {

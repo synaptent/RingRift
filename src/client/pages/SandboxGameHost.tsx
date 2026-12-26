@@ -2754,8 +2754,10 @@ export const SandboxGameHost: React.FC = () => {
           onReview={
             sandboxEngine && sandboxGameState.moveHistory.length
               ? () =>
-                  loadSandboxReview(sandboxGameState, (step) =>
-                    sandboxEngine.getStateAtMoveIndex(step)
+                  loadSandboxReview(
+                    sandboxGameState,
+                    (step) => sandboxEngine.getStateAtMoveIndex(step),
+                    sandboxVictoryResult
                   )
               : undefined
           }
