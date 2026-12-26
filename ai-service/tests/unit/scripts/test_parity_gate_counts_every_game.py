@@ -288,6 +288,40 @@ def test_tagging_still_succeeds(monkeypatch, make_db, typescript):
     assert _verdicts(database)[0] == {"one": "passed", "two": "passed"}
 
 
+@pytest.mark.parametrize("mark", ["non_canonical_history", "failed"])
+@pytest.mark.parametrize("tool", ["tag", "hashes", "one game"])
+def test_only_the_mark_of_a_non_canonical_history_stays(monkeypatch, capsys, make_db, typescript, tool, mark):
+    monkeypatch.setattr(parity_validator, "_is_ts_replay_available", lambda: True)
+    database = make_db("games.db", "one", "two")
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("UPDATE games SET parity_status = ? WHERE game_id = 'two'", (mark,))
+
+    if tool == "tag":
+        assert _run_script(monkeypatch, tag_games_parity_status, database) == 0
+        assert f"Skipped: {int(mark != 'failed')}" in capsys.readouterr().out
+    elif tool == "hashes":
+        assert _run_script(monkeypatch, run_python_parity_gate, "--db", database, "--populate-ts-hashes") == 0
+    else:
+        with GameReplayDB(database) as db:
+            for game_id in ("one", "two"):
+                assert parity_validator.populate_ts_hashes_for_game(db, Path(database), game_id)[1] is None
+
+    expected = "passed" if mark == "failed" else mark
+    assert _verdicts(database)[0] == {"one": "passed", "two": expected}
+
+
+def test_a_dry_run_of_tagging_works_without_the_column(monkeypatch, capsys, make_db, typescript):
+    database = make_db("games.db", "one")
+    with closing(sqlite3.connect(database)) as conn, conn:
+        for (index,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '%parity_status%'").fetchall():
+            conn.execute(f"DROP INDEX {index}")
+        conn.execute("ALTER TABLE games DROP COLUMN parity_status")
+
+    assert _run_script(monkeypatch, tag_games_parity_status, database, "--dry-run") == 0
+    assert "TOTAL: 1/1 passed" in capsys.readouterr().out
+
+
 def test_storing_hashes_compares_the_engines(monkeypatch, make_db, typescript):
     database = make_db("games.db", "one", "two", "three")
     typescript.differs.add("two")

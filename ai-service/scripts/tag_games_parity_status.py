@@ -9,7 +9,9 @@ Statuses:
 - 'failed': Game has divergence between engines
 - 'error': Parity check failed due to error (timeout, missing data, etc.)
 - 'pending': Not yet validated
-- 'skipped': Skipped due to configuration (non-canonical config, etc.)
+
+A game marked 'non_canonical_history' is skipped and keeps that mark: that both engines
+replay it the same doesn't make its history canonical.
 
 Usage:
     # Tag all games in a specific database
@@ -61,7 +63,7 @@ class TagResult:
     """Result of tagging a single game."""
 
     game_id: str
-    status: str  # 'passed', 'failed', 'error', 'skipped'
+    status: str  # 'passed', 'failed', 'error'
     duration_ms: int
     error_message: str | None = None
     divergence_move: int | None = None
@@ -123,8 +125,8 @@ def get_games_to_check(
     db_path: str,
     pending_only: bool = False,
     limit: int | None = None,
-) -> list[str]:
-    """Get list of game IDs to check.
+) -> tuple[list[str], int]:
+    """Get list of game IDs to check, without games marked as having a non-canonical history.
 
     Args:
         db_path: Path to the database
@@ -132,10 +134,11 @@ def get_games_to_check(
         limit: Maximum number of games to return
 
     Returns:
-        List of game IDs
+        List of game IDs, and how many games were left out because of that mark
     """
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
+    marked = 0
 
     if pending_only:
         query = """
@@ -143,7 +146,15 @@ def get_games_to_check(
             WHERE parity_status IS NULL OR parity_status = 'pending'
             ORDER BY created_at DESC
         """
-    else:
+    elif "parity_status" in {row[1] for row in cursor.execute("PRAGMA table_info(games)")}:
+        cursor.execute("SELECT COUNT(*) FROM games WHERE parity_status = 'non_canonical_history'")
+        marked = cursor.fetchone()[0]
+        query = """
+            SELECT game_id FROM games
+            WHERE COALESCE(parity_status, 'pending') != 'non_canonical_history'
+            ORDER BY created_at DESC
+        """
+    else:  # A dry run doesn't add the column
         query = "SELECT game_id FROM games ORDER BY created_at DESC"
 
     if limit:
@@ -153,7 +164,7 @@ def get_games_to_check(
     game_ids = [row[0] for row in cursor.fetchall()]
     conn.close()
 
-    return game_ids
+    return game_ids, marked
 
 
 def update_game_parity_status(
@@ -167,7 +178,7 @@ def update_game_parity_status(
     Args:
         db_path: Path to the database
         game_id: Game ID to update
-        status: New status ('passed', 'failed', 'error', 'skipped')
+        status: New status ('passed', 'failed', 'error')
         divergence_move: Move number where divergence occurred (if failed)
     """
     conn = sqlite3.connect(db_path)
@@ -264,7 +275,9 @@ def tag_database(
             )
 
     # Get games to check
-    game_ids = get_games_to_check(db_path, pending_only, limit)
+    game_ids, skipped = get_games_to_check(db_path, pending_only, limit)
+    if skipped:
+        logger.info(f"Skipping {skipped} games marked as having a non-canonical history")
     total = len(game_ids)
 
     if total == 0:
@@ -275,7 +288,7 @@ def tag_database(
             passed=0,
             failed=0,
             errors=0,
-            skipped=0,
+            skipped=skipped,
             duration_seconds=0,
         )
 
@@ -284,7 +297,6 @@ def tag_database(
     passed = 0
     failed = 0
     errors = 0
-    skipped = 0
     replay_db = GameReplayDB(db_path)
 
     for i, game_id in enumerate(game_ids, 1):
@@ -297,11 +309,9 @@ def tag_database(
             logger.warning(
                 f"Game {game_id} failed parity at move {result.divergence_move}"
             )
-        elif result.status == "error":
+        else:
             errors += 1
             logger.warning(f"Game {game_id} parity error: {result.error_message}")
-        else:
-            skipped += 1
 
         # Update database
         if not dry_run:
@@ -425,6 +435,7 @@ def main():
     total_passed = sum(r.passed for r in all_results)
     total_failed = sum(r.failed for r in all_results)
     total_errors = sum(r.errors for r in all_results)
+    total_skipped = sum(r.skipped for r in all_results)
     total_games = sum(r.total_games for r in all_results)
 
     for result in all_results:
@@ -439,7 +450,7 @@ def main():
     if total_games > 0:
         overall_pass_rate = (total_passed / total_games) * 100
         print(f"TOTAL: {total_passed}/{total_games} passed ({overall_pass_rate:.1f}%)")
-    print(f"Failed: {total_failed}, Errors: {total_errors}")
+    print(f"Failed: {total_failed}, Errors: {total_errors}, Skipped: {total_skipped}")
 
     if args.dry_run:
         print("\n(DRY RUN - no changes made)")
