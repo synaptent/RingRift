@@ -158,7 +158,6 @@ scripts/p2p/orchestrators/sync_orchestrator.py scripts.p2p.sync_types
 scripts/p2p/p2p_mixin_base.py app.coordination.event_router:emit_sync
 scripts/p2p/startup_infrastructure.py scripts.improvement_cycle_manager
 scripts/run_distributed_selfplay_soak.py app.coordination.sync_lock
-scripts/run_gpu_canonical_parity_gate.py scripts.check_ts_python_replay_parity:check_parity_for_db
 scripts/run_massive_tournament.py scripts.launch_distributed_elo_tournament
 scripts/run_model_elo_tournament.py app.coordination.event_router:emit_elo_updated
 scripts/run_model_elo_tournament.py app.coordination.event_router:emit_error
@@ -166,7 +165,6 @@ scripts/run_self_play_soak.py app.coordination.event_router:emit_new_games
 scripts/start_coordinator.py scripts.master_loop:MasterLoop
 scripts/td_error_prioritization.py app.training.network
 scripts/test_gpu_data_generation.py app.training.data_loader:RingRiftDataset
-scripts/training_preflight_check.py app.training.train:get_warmup_scheduler
 scripts/unified_loop/data_collection.py scripts.p2p.resource
 scripts/unified_loop/training.py app.ai.temperature_schedule
 scripts/unified_loop/training.py app.distributed.pre_spawn_health

@@ -593,7 +593,7 @@ class PreflightChecker:
 
         # LR schedulers
         try:
-            from app.training.train import get_warmup_scheduler
+            from app.training.schedulers import get_warmup_scheduler
 
             self.add_check(
                 cat,
@@ -610,7 +610,7 @@ class PreflightChecker:
                     name="LR schedulers",
                     passed=False,
                     error=str(e),
-                    suggestion="Check get_warmup_scheduler in train.py",
+                    suggestion="Check get_warmup_scheduler in schedulers.py",
                 ),
             )
 
