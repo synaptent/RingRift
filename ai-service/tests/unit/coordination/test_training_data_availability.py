@@ -450,58 +450,6 @@ class TestDataAvailabilityCheckerAsync:
             # Let's test the fallback behavior instead
             pass
 
-    async def test_check_all_data_sources_local_only(self):
-        """check_all_data_sources should only check local in local-only mode."""
-        config = DataAvailabilityConfig(local_only_mode=True)
-        checker = DataAvailabilityChecker(config)
-
-        with patch("pathlib.Path.exists", return_value=False):
-            total, path = await checker.check_all_data_sources("hex8_2p", 5000)
-            assert total == 0
-            assert path is None
-
-    async def test_check_all_data_sources_with_local_npz(self):
-        """check_all_data_sources should count local NPZ samples."""
-        config = DataAvailabilityConfig(local_only_mode=True)
-        checker = DataAvailabilityChecker(config)
-
-        mock_data = {"features": [1, 2, 3, 4, 5]}
-
-        with patch("pathlib.Path.exists", return_value=True):
-            with patch("numpy.load", return_value=mock_data):
-                total, path = await checker.check_all_data_sources("hex8_2p", 5000)
-                assert total == 5
-                assert path is None
-
-    async def test_fetch_remote_data_if_needed_local_sufficient(self):
-        """fetch_remote_data_if_needed should return True if local is sufficient."""
-        checker = DataAvailabilityChecker()
-        result = await checker.fetch_remote_data_if_needed(
-            "hex8_2p",
-            local_count=6000,
-            min_samples_needed=5000,
-        )
-        assert result is True
-
-    async def test_fetch_remote_data_if_needed_no_remote_source(self):
-        """fetch_remote_data_if_needed should return False if no remote source.
-
-        Since the function imports get_training_manifest inside a try block,
-        we test behavior when the import fails (graceful fallback).
-        """
-        checker = DataAvailabilityChecker()
-
-        # The function handles ImportError gracefully and returns False
-        # We can verify by calling with insufficient local data
-        result = await checker.fetch_remote_data_if_needed(
-            "hex8_2p",
-            local_count=1000,
-            min_samples_needed=5000,
-        )
-        # Should return False since we don't have enough local data
-        # and the remote source might not be available
-        assert isinstance(result, bool)
-
 
 class TestIntegration:
     """Integration tests for data availability checking."""
@@ -543,8 +491,6 @@ class TestIntegration:
         assert hasattr(checker, "check_cluster_availability")
         assert hasattr(checker, "scan_local_npz_files")
         assert hasattr(checker, "ensure_fresh_data")
-        assert hasattr(checker, "check_all_data_sources")
-        assert hasattr(checker, "fetch_remote_data_if_needed")
 
     def test_config_key_format(self):
         """Test that config keys are formatted correctly."""
