@@ -722,7 +722,7 @@ class UnifiedGameAggregator:
         """
         try:
             from app.coordination.event_router import get_event_router
-            from app.coordination.data_events import DataEventType
+            from app.distributed.data_events import DataEventType
 
             router = get_event_router()
 

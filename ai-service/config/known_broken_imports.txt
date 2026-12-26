@@ -75,8 +75,6 @@ app/training/reanalysis.py app.ai.feature_encoder
 app/training/reanalysis.py app.rules.engine
 app/training/train_loop_executor.py app.training.train_epoch:train_epoch
 app/training/train_setup.py app.training.exception_integration:get_training_breaker
-app/utils/game_discovery.py app.coordination.data_events
-app/utils/unified_game_aggregator.py app.coordination.data_events
 scripts/auto_promote.py scripts.p2p.constants:MAX_CONCURRENT_GAUNTLETS
 scripts/auto_promote.py scripts.p2p.constants:MAX_CPU_LOAD_RATIO_FOR_GAUNTLET
 scripts/auto_promote.py scripts.p2p.constants:MAX_GAUNTLET_PROCESSES
