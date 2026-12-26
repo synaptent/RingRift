@@ -3602,7 +3602,7 @@ class NNUETrainer:
         self.model_ema = None         # ModelEMA, updated after every optimizer step
 
         # Choose optimizer: LARS for distributed large-batch, AdamW otherwise
-        initial_lr = learning_rate if lr_schedule != "warmup_cosine" else 1e-7
+        initial_lr = 1e-7 if lr_schedule == "warmup_cosine" and warmup_epochs > 0 else learning_rate
         if use_lars:
             self.optimizer = LARS(
                 model.parameters(),
@@ -4452,6 +4452,18 @@ def train_nnue(
         learning_rate = learning_rate * (effective_batch / 512) ** 0.5
         logger.info(f"LR scaled for batch size {effective_batch}: {base_lr:.2e} -> {learning_rate:.2e}")
 
+    # Adaptive warmup based on dataset size. Everything below that uses the warmup is built for this length.
+    if adaptive_warmup and not demo and not streaming:
+        train_size = len(train_dataset) if not streaming else 10000
+        adaptive_warmup_calc = AdaptiveWarmup(
+            dataset_size=train_size,
+            batch_size=actual_batch_size,
+        )
+        adaptive_warmup_epochs = adaptive_warmup_calc.get_warmup_epochs()
+        if adaptive_warmup_epochs != warmup_epochs:
+            logger.info(f"Adaptive warmup: {warmup_epochs} -> {adaptive_warmup_epochs} epochs (based on dataset size)")
+            warmup_epochs = adaptive_warmup_epochs
+
     # Create auxiliary module for multi-task learning
     aux_module = None
     if auxiliary_targets:
@@ -4544,19 +4556,6 @@ def train_nnue(
             schedule=dynamic_batch_schedule,
         )
         logger.info(f"Dynamic batch scheduling enabled (schedule={dynamic_batch_schedule})")
-
-    # Adaptive warmup based on dataset size
-    if adaptive_warmup and not demo and not streaming:
-        train_size = len(train_dataset) if not streaming else 10000
-        adaptive_warmup_calc = AdaptiveWarmup(
-            dataset_size=train_size,
-            batch_size=actual_batch_size,
-        )
-        adaptive_warmup_epochs = adaptive_warmup_calc.get_warmup_epochs()
-        if adaptive_warmup_epochs != warmup_epochs:
-            logger.info(f"Adaptive warmup: {warmup_epochs} -> {adaptive_warmup_epochs} epochs (based on dataset size)")
-            warmup_epochs = adaptive_warmup_epochs
-            trainer.warmup_epochs = warmup_epochs
 
     # Online bootstrapping setup
     if online_bootstrap:
