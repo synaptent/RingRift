@@ -186,6 +186,13 @@ def analyze_workload(p2p_status: dict) -> dict[str, Any]:
     idle_vast = sum(1 for p in vast_peers.values() if p.get("selfplay_jobs", 0) == 0)
     busy_vast = len(vast_peers) - idle_vast
 
+    # Peers are named "vast-<instance id>"; one that reports no job at all may be stopped
+    idle_vast_ids = {
+        name.lower().removeprefix("vast-")
+        for name, p in vast_peers.items()
+        if p.get("selfplay_jobs") == 0 and p.get("training_jobs") == 0
+    }
+
     # Calculate utilization (jobs per instance, normalized)
     avg_utilization = total_selfplay / max(len(active_peers), 1) / 100  # Normalize to 0-1
     vast_utilization = vast_selfplay / max(len(vast_peers), 1) / 100
@@ -197,6 +204,7 @@ def analyze_workload(p2p_status: dict) -> dict[str, Any]:
         "vast_selfplay_jobs": vast_selfplay,
         "idle_vast_instances": idle_vast,
         "busy_vast_instances": busy_vast,
+        "idle_vast_ids": idle_vast_ids,
         "avg_utilization": min(avg_utilization, 1.0),
         "vast_utilization": min(vast_utilization, 1.0),
     }
@@ -536,11 +544,12 @@ def should_scale_down(
     if workload["idle_vast_instances"] == 0:
         return False, "No idle instances", []
 
-    # Find candidates (prefer most expensive idle instances)
-    # We need to match Vast instances to P2P status
+    # Find candidates (prefer most expensive idle instances). An instance that the
+    # P2P network doesn't know, or that reports no job figures, may be busy.
     idle_candidates = []
     for inst in vast_running:
-        str(inst.get("id", ""))
+        if str(inst.get("id", "")) not in workload["idle_vast_ids"]:
+            continue
         cost = inst.get("dph_total", 0) or 0
         idle_candidates.append({"instance": inst, "cost": cost})
 
@@ -548,7 +557,7 @@ def should_scale_down(
     idle_candidates.sort(key=lambda x: -x["cost"])
 
     if idle_candidates:
-        return True, f"Found {workload['idle_vast_instances']} idle instances", idle_candidates[:2]
+        return True, f"Found {len(idle_candidates)} idle instances", idle_candidates[:2]
 
     return False, "No suitable candidates", []
 
