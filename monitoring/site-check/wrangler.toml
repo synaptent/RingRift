@@ -1,0 +1,23 @@
+name = "site-check"
+main = "worker.ts"
+compatibility_date = "2026-12-01"
+# Runs only on its schedule and has no address of its own.
+workers_dev = false
+preview_urls = false
+
+[triggers]
+# Every five minutes, and a test message on the first of the month.
+crons = ["*/5 * * * *", "0 15 1 * *"]
+
+[vars]
+SITE = "https://ringrift.ai"
+ALERT_FROM = "site-check@ringrift.ai"
+
+[[send_email]]
+name = "MAIL"
+
+[[kv_namespaces]]
+binding = "STATE"
+id = "9cda83fce72944dd884b118b57309b16"
+
+# ALERT_TO, the receiver, is a secret: `npx wrangler secret put ALERT_TO`.
