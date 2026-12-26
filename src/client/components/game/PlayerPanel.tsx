@@ -20,19 +20,24 @@ export interface PlayerPanelProps {
 function Clock({ player }: { player: PlayerViewModel }) {
   const running = player.isCurrentPlayer && player.clockRunning !== false;
   const ms = usePlayerClock(player.timeRemaining ?? 0, running);
+  const lastFraction = ms > 0 && ms < 1000;
   const minutes = Math.floor(ms / 60_000);
   const seconds = Math.floor((ms % 60_000) / 1000);
   return (
     <span
       role="timer"
-      aria-label={`${player.username}: ${minutes} minutes ${seconds} seconds left`}
+      aria-label={
+        lastFraction
+          ? `${player.username}: less than a second left`
+          : `${player.username}: ${minutes} minutes ${seconds} seconds left`
+      }
       className={clsx(
         'ml-auto font-display text-xl font-bold tabular-nums',
         ms < 30_000 ? 'text-red-300' : running ? 'text-ink' : 'text-soft'
       )}
       data-testid={`player-clock-${player.playerNumber}`}
     >
-      {minutes}:{seconds.toString().padStart(2, '0')}
+      {lastFraction ? '<1s' : `${minutes}:${seconds.toString().padStart(2, '0')}`}
     </span>
   );
 }
