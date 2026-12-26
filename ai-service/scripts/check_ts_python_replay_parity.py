@@ -1681,12 +1681,12 @@ def main() -> None:
             print(f"[json] Imported {args.json} -> temp DB at {temp_db_path}, game_id={json_game_id}")
         except Exception as e:
             print(f"[json] Failed to import {args.json}: {e}")
-            return
+            sys.exit(1)
 
     db_paths = find_dbs(args.db) if not temp_db_path else [temp_db_path]
     if not db_paths:
-        print("No GameReplayDB databases found.")
-        return
+        print("No GameReplayDB databases found, so nothing was checked.")
+        sys.exit(1)
 
     emit_sync = None
     parity_started_event = "PARITY_VALIDATION_STARTED"

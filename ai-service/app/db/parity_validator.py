@@ -777,6 +777,158 @@ def dump_divergence_bundle(
 # Main Validation Function
 # -----------------------------------------------------------------------------
 
+def _find_divergence(
+    db: GameReplayDB,
+    db_path: Path,
+    game_id: str,
+    moves: list[Any],
+    total_moves_ts: int,
+    ts_summaries: dict[int, StateSummary],
+) -> ParityDivergence | None:
+    """Replay the game in Python and return the first difference from the TypeScript replay, or None."""
+    total_moves_py = len(moves)
+    divergence: ParityDivergence | None = None
+
+    # Compare initial states (TS k=0 vs Python initial_state)
+    ts_initial = ts_summaries.get(0)
+    if ts_initial is not None:
+        py_initial = _summarize_python_initial_state(db, game_id)
+        init_mismatches: list[str] = []
+        if py_initial.current_player != ts_initial.current_player:
+            init_mismatches.append("current_player")
+        if py_initial.current_phase != ts_initial.current_phase:
+            init_mismatches.append("current_phase")
+        if py_initial.game_status != ts_initial.game_status:
+            init_mismatches.append("game_status")
+
+        if init_mismatches:
+            divergence = ParityDivergence(
+                game_id=game_id,
+                db_path=str(db_path),
+                diverged_at=0,
+                mismatch_kinds=init_mismatches,
+                mismatch_context="initial_state",
+                total_moves_python=total_moves_py,
+                total_moves_ts=total_moves_ts,
+                python_summary=py_initial,
+                ts_summary=ts_initial,
+            )
+
+    # Compare post-move states: TS k ↔ Python get_state_at_move(k-1)
+    if divergence is None:
+        state = _get_python_initial_state_for_replay(db, game_id)
+        max_ts_k = total_moves_ts
+        for ts_k in range(1, max_ts_k + 1):
+            py_move_index = ts_k - 1
+            if py_move_index >= total_moves_py:
+                break
+
+            try:
+                state = GameEngine.apply_move(state, moves[py_move_index], trace_mode=True, recorded_replay=True)
+            except Exception as exc:  # noqa: BLE001
+                py_summary = StateSummary(
+                    move_index=py_move_index,
+                    current_player=state.current_player,
+                    current_phase=state.current_phase.value
+                    if hasattr(state.current_phase, "value")
+                    else str(state.current_phase),
+                    game_status=state.game_status.value
+                    if hasattr(state.game_status, "value")
+                    else str(state.game_status),
+                    state_hash=_compute_state_hash(state),
+                )
+                divergence = ParityDivergence(
+                    game_id=game_id,
+                    db_path=str(db_path),
+                    diverged_at=ts_k,
+                    mismatch_kinds=["python_replay_error"],
+                    mismatch_context=f"python_apply_move_error:{type(exc).__name__}:{exc}",
+                    total_moves_python=total_moves_py,
+                    total_moves_ts=total_moves_ts,
+                    python_summary=py_summary,
+                    ts_summary=ts_summaries.get(ts_k),
+                )
+                break
+
+            py_summary = StateSummary(
+                move_index=py_move_index,
+                current_player=state.current_player,
+                current_phase=state.current_phase.value
+                if hasattr(state.current_phase, "value")
+                else str(state.current_phase),
+                game_status=state.game_status.value
+                if hasattr(state.game_status, "value")
+                else str(state.game_status),
+                state_hash=_compute_state_hash(state),
+            )
+
+            ts_summary = ts_summaries.get(ts_k)
+            if ts_summary is None:
+                divergence = ParityDivergence(
+                    game_id=game_id,
+                    db_path=str(db_path),
+                    diverged_at=ts_k,
+                    mismatch_kinds=["ts_missing_step"],
+                    mismatch_context="post_move",
+                    total_moves_python=total_moves_py,
+                    total_moves_ts=total_moves_ts,
+                    python_summary=py_summary,
+                    ts_summary=None,
+                )
+                break
+
+            step_mismatches: list[str] = []
+
+            if py_summary.current_player != ts_summary.current_player:
+                step_mismatches.append("current_player")
+            if py_summary.current_phase != ts_summary.current_phase:
+                step_mismatches.append("current_phase")
+            if py_summary.game_status != ts_summary.game_status:
+                step_mismatches.append("game_status")
+            if py_summary.state_hash != ts_summary.state_hash:
+                step_mismatches.append("state_hash")
+
+            if step_mismatches:
+                # Get the move at divergence for debugging
+                move_dict = None
+                try:
+                    if moves and py_move_index < len(moves):
+                        move = moves[py_move_index]
+                        move_dict = json.loads(move.model_dump_json(by_alias=True))
+                except (json.JSONDecodeError, TypeError, ValueError, AttributeError):
+                    pass
+
+                divergence = ParityDivergence(
+                    game_id=game_id,
+                    db_path=str(db_path),
+                    diverged_at=ts_k,
+                    mismatch_kinds=step_mismatches,
+                    mismatch_context="post_move",
+                    total_moves_python=total_moves_py,
+                    total_moves_ts=total_moves_ts,
+                    python_summary=py_summary,
+                    ts_summary=ts_summary,
+                    move_at_divergence=move_dict,
+                )
+                break
+
+    # Check move count mismatch
+    if divergence is None and total_moves_py != total_moves_ts:
+        divergence = ParityDivergence(
+            game_id=game_id,
+            db_path=str(db_path),
+            diverged_at=min(total_moves_py, total_moves_ts),
+            mismatch_kinds=["move_count"],
+            mismatch_context="global",
+            total_moves_python=total_moves_py,
+            total_moves_ts=total_moves_ts,
+            python_summary=None,
+            ts_summary=None,
+        )
+
+    return divergence
+
+
 def validate_game_parity(
     db_path: str,
     game_id: str,
@@ -792,7 +944,8 @@ def validate_game_parity(
         dump_dir: Override dump directory (uses env var if None)
 
     Returns:
-        ParityDivergence if divergence was found, None if parity is clean
+        ParityDivergence if divergence was found, None if parity is clean. Outside strict mode,
+        None also stands for a game that wasn't compared: see compare_game_with_typescript.
 
     Raises:
         ParityValidationError: If mode is 'strict' and divergence is found
@@ -834,145 +987,7 @@ def validate_game_parity(
             raise ParityValidationError(divergence)
         return None
 
-    divergence: ParityDivergence | None = None
-
-    # Compare initial states (TS k=0 vs Python initial_state)
-    ts_initial = ts_summaries.get(0)
-    if ts_initial is not None:
-        py_initial = _summarize_python_initial_state(db, game_id)
-        init_mismatches: list[str] = []
-        if py_initial.current_player != ts_initial.current_player:
-            init_mismatches.append("current_player")
-        if py_initial.current_phase != ts_initial.current_phase:
-            init_mismatches.append("current_phase")
-        if py_initial.game_status != ts_initial.game_status:
-            init_mismatches.append("game_status")
-
-        if init_mismatches:
-            divergence = ParityDivergence(
-                game_id=game_id,
-                db_path=str(db_path_obj),
-                diverged_at=0,
-                mismatch_kinds=init_mismatches,
-                mismatch_context="initial_state",
-                total_moves_python=total_moves_py,
-                total_moves_ts=total_moves_ts,
-                python_summary=py_initial,
-                ts_summary=ts_initial,
-            )
-
-    # Compare post-move states: TS k ↔ Python get_state_at_move(k-1)
-    if divergence is None:
-        state = _get_python_initial_state_for_replay(db, game_id)
-        max_ts_k = total_moves_ts
-        for ts_k in range(1, max_ts_k + 1):
-            py_move_index = ts_k - 1
-            if py_move_index >= total_moves_py:
-                break
-
-            try:
-                state = GameEngine.apply_move(state, moves[py_move_index], trace_mode=True, recorded_replay=True)
-            except Exception as exc:  # noqa: BLE001
-                py_summary = StateSummary(
-                    move_index=py_move_index,
-                    current_player=state.current_player,
-                    current_phase=state.current_phase.value
-                    if hasattr(state.current_phase, "value")
-                    else str(state.current_phase),
-                    game_status=state.game_status.value
-                    if hasattr(state.game_status, "value")
-                    else str(state.game_status),
-                    state_hash=_compute_state_hash(state),
-                )
-                divergence = ParityDivergence(
-                    game_id=game_id,
-                    db_path=str(db_path_obj),
-                    diverged_at=ts_k,
-                    mismatch_kinds=["python_replay_error"],
-                    mismatch_context=f"python_apply_move_error:{type(exc).__name__}:{exc}",
-                    total_moves_python=total_moves_py,
-                    total_moves_ts=total_moves_ts,
-                    python_summary=py_summary,
-                    ts_summary=ts_summaries.get(ts_k),
-                )
-                break
-
-            py_summary = StateSummary(
-                move_index=py_move_index,
-                current_player=state.current_player,
-                current_phase=state.current_phase.value
-                if hasattr(state.current_phase, "value")
-                else str(state.current_phase),
-                game_status=state.game_status.value
-                if hasattr(state.game_status, "value")
-                else str(state.game_status),
-                state_hash=_compute_state_hash(state),
-            )
-
-            ts_summary = ts_summaries.get(ts_k)
-            if ts_summary is None:
-                divergence = ParityDivergence(
-                    game_id=game_id,
-                    db_path=str(db_path_obj),
-                    diverged_at=ts_k,
-                    mismatch_kinds=["ts_missing_step"],
-                    mismatch_context="post_move",
-                    total_moves_python=total_moves_py,
-                    total_moves_ts=total_moves_ts,
-                    python_summary=py_summary,
-                    ts_summary=None,
-                )
-                break
-
-            step_mismatches: list[str] = []
-
-            if py_summary.current_player != ts_summary.current_player:
-                step_mismatches.append("current_player")
-            if py_summary.current_phase != ts_summary.current_phase:
-                step_mismatches.append("current_phase")
-            if py_summary.game_status != ts_summary.game_status:
-                step_mismatches.append("game_status")
-            if py_summary.state_hash != ts_summary.state_hash:
-                step_mismatches.append("state_hash")
-
-            if step_mismatches:
-                # Get the move at divergence for debugging
-                move_dict = None
-                try:
-                    if moves and py_move_index < len(moves):
-                        move = moves[py_move_index]
-                        move_dict = json.loads(move.model_dump_json(by_alias=True))
-                except (json.JSONDecodeError, TypeError, ValueError, AttributeError):
-                    pass
-
-                divergence = ParityDivergence(
-                    game_id=game_id,
-                    db_path=str(db_path_obj),
-                    diverged_at=ts_k,
-                    mismatch_kinds=step_mismatches,
-                    mismatch_context="post_move",
-                    total_moves_python=total_moves_py,
-                    total_moves_ts=total_moves_ts,
-                    python_summary=py_summary,
-                    ts_summary=ts_summary,
-                    move_at_divergence=move_dict,
-                )
-                break
-
-    # Check move count mismatch
-    if divergence is None and total_moves_py != total_moves_ts:
-        divergence = ParityDivergence(
-            game_id=game_id,
-            db_path=str(db_path_obj),
-            diverged_at=min(total_moves_py, total_moves_ts),
-            mismatch_kinds=["move_count"],
-            mismatch_context="global",
-            total_moves_python=total_moves_py,
-            total_moves_ts=total_moves_ts,
-            python_summary=None,
-            ts_summary=None,
-        )
-
+    divergence = _find_divergence(db, db_path_obj, game_id, moves, total_moves_ts, ts_summaries)
     if divergence is None:
         return None
 
@@ -1015,6 +1030,26 @@ def validate_game_parity(
         )
 
     return divergence
+
+
+def compare_game_with_typescript(db: GameReplayDB, db_path: Path, game_id: str) -> ParityDivergence | None:
+    """Return the first difference between the two engines, or None if there is none.
+
+    Raises if the game couldn't be compared, for example because the TypeScript replay didn't
+    run. In "warn" mode, validate_game_parity returns None for that too, and in "off" mode for
+    every game, so None from it is no proof that the engines agree.
+    """
+    if not db.get_moves(game_id):
+        raise ValueError("no moves are stored")
+    try:
+        # Only strict mode tells a replay that didn't run from one without a difference
+        return validate_game_parity(db_path=str(db_path), game_id=game_id, mode=ParityMode.STRICT)
+    except ParityValidationError as e:
+        if e.divergence.mismatch_kinds == ["structure_error"]:
+            raise (e.__context__ or e)
+        if not e.divergence.total_moves_ts:  # It ended without an error, but printed nothing that can be read
+            raise ValueError("the TypeScript replay reported no moves") from e
+        return e.divergence
 
 
 # -----------------------------------------------------------------------------
@@ -1253,8 +1288,8 @@ def validate_database_python_only(
 
     elapsed = time.time() - start_time
 
-    # Update database-level parity gate status
-    if update_status:
+    # Update database-level parity gate status. Without games, nothing was checked.
+    if update_status and game_ids:
         gate_status = "passed" if failed == 0 else "failed"
         _update_database_parity_gate(db, gate_status, passed, failed)
 
@@ -1263,10 +1298,12 @@ def validate_database_python_only(
         "total_games": len(game_ids),
         "passed": passed,
         "failed": failed,
-        "pass_rate": passed / len(game_ids) if game_ids else 1.0,
+        "pass_rate": passed / len(game_ids) if game_ids else 0.0,
         "failed_games": failed_games[:50],  # Limit to first 50 for readability
         "elapsed_seconds": elapsed,
     }
+    if not game_ids:
+        result["error"] = "no_games"
 
     logger.info(
         f"[PythonParity] {db_path.name}: Complete. "
@@ -1847,7 +1884,10 @@ def validate_database_with_ts_hashes(
 
     # Update database-level parity gate status
     if update_status and (passed + failed) > 0:
-        gate_status = "passed" if failed == 0 else "failed"
+        if failed:
+            gate_status = "failed"
+        else:
+            gate_status = "passed" if len(games_to_check) == len(game_ids) else "partial"
         _update_database_parity_gate(db, gate_status, passed, failed)
 
     total_checked = passed + failed
@@ -1871,6 +1911,36 @@ def validate_database_with_ts_hashes(
     return result
 
 
+def populate_ts_hashes_for_game(
+    db: GameReplayDB,
+    db_path: Path,
+    game_id: str,
+) -> tuple[int, ParityDivergence | None]:
+    """Replay one game in TypeScript, store its hashes, and compare them with Python's replay.
+
+    The game's parity_status becomes "passed" or "failed". Raises, and changes no status, if
+    the game couldn't be compared.
+
+    Returns:
+        How many hashes were stored, and the first difference between the engines or None
+    """
+    moves = db.get_moves(game_id)
+    if not moves:
+        raise ValueError("no moves are stored")
+    total_moves_ts, ts_summaries = _run_ts_replay(db_path, game_id)
+    if not total_moves_ts:
+        raise ValueError("the TypeScript replay reported no moves")
+
+    stored = store_ts_hashes(db, game_id, ts_summaries)
+    # That TypeScript could replay it says nothing about Python
+    divergence = _find_divergence(db, db_path, game_id, moves, total_moves_ts, ts_summaries)
+    if divergence is None:
+        _update_parity_status(db, game_id, "passed")
+    else:
+        _update_parity_status(db, game_id, "failed", divergence.diverged_at)
+    return stored, divergence
+
+
 def populate_ts_hashes_from_validation(
     db_path: str | Path,
     *,
@@ -1889,7 +1959,8 @@ def populate_ts_hashes_from_validation(
         verbose: Log detailed progress
 
     Returns:
-        Dict with statistics on hashes stored
+        Dict with statistics: games_processed counts the games whose hashes were stored, passed
+        those that Python replays the same, and failed those that differ or couldn't be replayed
 
     December 2025: Part of permanent parity gate solution.
     """
@@ -1917,6 +1988,7 @@ def populate_ts_hashes_from_validation(
             "total_games": 0,
             "games_processed": 0,
             "hashes_stored": 0,
+            "passed": 0,
             "failed": 0,
             "elapsed_seconds": time.time() - start_time,
         }
@@ -1927,20 +1999,22 @@ def populate_ts_hashes_from_validation(
 
     games_processed = 0
     hashes_stored = 0
+    passed = 0
     failed = 0
 
     for i, game_id in enumerate(game_ids):
         try:
-            # Run TS replay to get hashes
-            _total_moves_ts, ts_summaries = _run_ts_replay(db_path, game_id)
-
-            # Store the hashes
-            stored = store_ts_hashes(db, game_id, ts_summaries)
+            stored, divergence = populate_ts_hashes_for_game(db, db_path, game_id)
             hashes_stored += stored
             games_processed += 1
-
-            # Update parity status
-            _update_parity_status(db, game_id, "passed")
+            if divergence is None:
+                passed += 1
+            else:
+                failed += 1
+                logger.warning(
+                    f"[PopulateTSHashes] Game {game_id} differs from TypeScript at "
+                    f"k={divergence.diverged_at}: {divergence.mismatch_kinds}"
+                )
 
             if verbose or (i + 1) % 50 == 0:
                 logger.info(
@@ -1956,15 +2030,18 @@ def populate_ts_hashes_from_validation(
     elapsed = time.time() - start_time
 
     # Update database-level status
-    if games_processed > 0:
-        gate_status = "passed" if failed == 0 else "partial"
-        _update_database_parity_gate(db, gate_status, games_processed, failed)
+    if failed == 0:
+        gate_status = "passed"
+    else:
+        gate_status = "partial" if passed else "failed"
+    _update_database_parity_gate(db, gate_status, passed, failed)
 
     result = {
         "database": str(db_path),
         "total_games": len(game_ids),
         "games_processed": games_processed,
         "hashes_stored": hashes_stored,
+        "passed": passed,
         "failed": failed,
         "elapsed_seconds": elapsed,
     }
