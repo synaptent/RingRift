@@ -113,6 +113,8 @@ def build_player_config(agent_id: str, model_dir: Path, seed: int | None = None)
     Raises:
         FileNotFoundError: If the model has no file here. Another player would
             earn the rating in its place.
+        ValueError: If the ID isn't a plain file name. Workers get IDs from the
+            network, and only files in model_dir may be loaded.
     """
     if agent_id == "random_ai":
         player = {"ai_type": "random", "difficulty": 1}
@@ -121,6 +123,8 @@ def build_player_config(agent_id: str, model_dir: Path, seed: int | None = None)
     elif agent_id.startswith("gmo"):
         player = {"ai_type": "gmo", "difficulty": 5, "nn_model_id": agent_id}
     else:
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+=-]*", agent_id):
+            raise ValueError(f"{agent_id!r} is no model ID")
         model_path = model_dir / f"{agent_id}.pth"
         if not model_path.exists():
             raise FileNotFoundError(f"{agent_id} can't play, there is no {model_path}")

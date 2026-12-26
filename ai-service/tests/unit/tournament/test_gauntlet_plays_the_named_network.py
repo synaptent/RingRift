@@ -54,6 +54,25 @@ def test_a_network_plays_from_the_file_that_was_found(models):
         build_player_config("unknown", models)
 
 
+@pytest.mark.parametrize("form", ["../outside", "{outside}", "sub/../../outside", "known\n", ""])
+def test_only_files_in_the_models_folder_can_play(models, form):
+    from app.tournament.distributed_gauntlet import build_player_config
+
+    outside = models.parent / "outside"
+    outside.with_suffix(".pth").touch()
+    (models / "sub").mkdir()
+    (models / ".pth").touch()
+    model = form.format(outside=outside)
+
+    with pytest.raises(ValueError, match="is no model ID"):
+        build_player_config(model, models)
+    seen: list = []
+    with patch("app.execution.game_executor.GameExecutor", executor_with(1, "win", seen)):
+        result = Worker(models)._run_gauntlet_game_sync("t", model, "heuristic", "square8", 2, models)
+    assert seen == []
+    assert "is no model ID" in result["error"]
+
+
 @pytest.mark.parametrize(("model", "baseline"), [("unknown", "heuristic"), ("known", "unknown")])
 def test_nobody_plays_for_a_missing_network(tmp_path, models, model, baseline):
     seen: list = []
