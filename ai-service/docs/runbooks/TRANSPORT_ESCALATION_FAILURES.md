@@ -233,4 +233,3 @@ gzip -c /tmp/copy.db | base64 | ssh -i ~/.ssh/id_cluster ubuntu@${NODE_IP} \
 
 - [CLUSTER_CONNECTIVITY.md](CLUSTER_CONNECTIVITY.md) - Network issues
 - [CLUSTER_SYNCHRONIZATION.md](CLUSTER_SYNCHRONIZATION.md) - Sync procedures
-- [SYNC_HOST_CRITICAL.md](SYNC_HOST_CRITICAL.md) - Critical sync hosts

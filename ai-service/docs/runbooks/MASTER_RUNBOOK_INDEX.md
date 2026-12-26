@@ -26,7 +26,6 @@ Is the cluster responding?
     │
     ├── Is data sync failing?
     │   ├── Cluster-wide sync → CLUSTER_SYNCHRONIZATION.md
-    │   ├── Host-level sync → SYNC_HOST_CRITICAL.md
     │   ├── Transport failures → TRANSPORT_ESCALATION_FAILURES.md
     │   └── Orphan games → ORPHAN_GAMES_DETECTION.md
     │
@@ -52,7 +51,6 @@ Is the cluster responding?
     │   └── Disk space issues → DISK_SPACE_MANAGEMENT.md
     │
     ├── Is cluster health low?
-    │   ├── Health < 50% → CLUSTER_HEALTH_CRITICAL.md
     │   └── Connectivity issues → CLUSTER_CONNECTIVITY.md
     │
     └── General issues?
@@ -72,7 +70,6 @@ Is the cluster responding?
 | ---------------------------------------------------------------- | -------- | --------------------------------------- |
 | [P2P_LEADER_FAILOVER.md](P2P_LEADER_FAILOVER.md)                 | Critical | Leader election failed, cluster stalled |
 | [P2P_ORCHESTRATOR_OPERATIONS.md](P2P_ORCHESTRATOR_OPERATIONS.md) | High     | P2P orchestrator not responding         |
-| [CLUSTER_HEALTH_CRITICAL.md](CLUSTER_HEALTH_CRITICAL.md)         | Critical | Cluster health dropped below 50%        |
 | [CLUSTER_CONNECTIVITY.md](CLUSTER_CONNECTIVITY.md)               | High     | Nodes unreachable, P2P issues           |
 | [CLUSTER_RESTART_CHECKLIST.md](CLUSTER_RESTART_CHECKLIST.md)     | Info     | Starting the cluster after it was off   |
 | [cluster_deployment.md](cluster_deployment.md)                   | Info     | Adding/removing cluster nodes           |
@@ -86,12 +83,11 @@ Is the cluster responding?
 
 ### Data Synchronization
 
-| Runbook                                                              | Severity | When to Use                       |
-| -------------------------------------------------------------------- | -------- | --------------------------------- |
-| [CLUSTER_SYNCHRONIZATION.md](CLUSTER_SYNCHRONIZATION.md)             | High     | Cluster-wide sync failures        |
-| [SYNC_HOST_CRITICAL.md](SYNC_HOST_CRITICAL.md)                       | Critical | Host stuck in critical sync state |
-| [TRANSPORT_ESCALATION_FAILURES.md](TRANSPORT_ESCALATION_FAILURES.md) | High     | All transports failed for a node  |
-| [ORPHAN_GAMES_DETECTION.md](ORPHAN_GAMES_DETECTION.md)               | High     | Games not synced from nodes       |
+| Runbook                                                              | Severity | When to Use                      |
+| -------------------------------------------------------------------- | -------- | -------------------------------- |
+| [CLUSTER_SYNCHRONIZATION.md](CLUSTER_SYNCHRONIZATION.md)             | High     | Cluster-wide sync failures       |
+| [TRANSPORT_ESCALATION_FAILURES.md](TRANSPORT_ESCALATION_FAILURES.md) | High     | All transports failed for a node |
+| [ORPHAN_GAMES_DETECTION.md](ORPHAN_GAMES_DETECTION.md)               | High     | Games not synced from nodes      |
 
 ### Event System
 

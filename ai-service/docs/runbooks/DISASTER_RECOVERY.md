@@ -373,9 +373,7 @@ After any disaster recovery:
 
 ## Related Runbooks
 
-- [CLUSTER_HEALTH_CRITICAL.md](CLUSTER_HEALTH_CRITICAL.md) - Cluster health below 50%
 - [COORDINATOR_ERROR.md](COORDINATOR_ERROR.md) - Coordinator errors
-- [SYNC_HOST_CRITICAL.md](SYNC_HOST_CRITICAL.md) - Sync host issues
 - [TROUBLESHOOTING.md](TROUBLESHOOTING.md) - General troubleshooting
 
 ## Revision History

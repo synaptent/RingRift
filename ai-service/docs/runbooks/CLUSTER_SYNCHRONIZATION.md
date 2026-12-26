@@ -121,7 +121,8 @@ Cluster-wide model availability
 **Diagnosis**:
 
 ```bash
-curl -s http://localhost:8770/status | jq '.sync_status'
+curl -s http://localhost:8770/sync/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 ```
 
 **Resolution**:
@@ -138,8 +139,8 @@ curl -s http://localhost:8770/status | jq '.sync_status'
 **Diagnosis**:
 
 ```bash
-# Check sync errors
-curl -s http://localhost:8770/status | jq '.sync_stats.errors'
+# The errors are in the log
+grep -i "sync" logs/coordination.log | grep -i "error\|failed" | tail -20
 ```
 
 **Resolution**:
@@ -196,6 +197,30 @@ curl -s http://localhost:8770/cluster_data_manifest \
 1. Trigger full cluster sync
 2. Use `consolidate_jsonl_databases.py` to merge scattered data
 3. Verify database integrity: `python scripts/validate_databases.py`
+
+### 5. A Computer No Longer Delivers Its Games
+
+Its games exist nowhere else until they are copied. Before you give the computer up or end its rental:
+
+1. Check whether it can be reached: [CLUSTER_CONNECTIVITY.md](CLUSTER_CONNECTIVITY.md).
+2. Look for games on it: `ls -la ~/ringrift/ai-service/data/games/`
+3. Fetch them into a new, empty folder. Never copy them over databases you already have:
+
+   ```bash
+   mkdir -p /tmp/recovered/NODE_ID
+   rsync -av user@peer:ringrift/ai-service/data/games/ /tmp/recovered/NODE_ID/
+   ```
+
+4. Check every fetched database:
+
+   ```bash
+   for db in /tmp/recovered/NODE_ID/*.db; do
+     echo "$db: $(sqlite3 "$db" 'PRAGMA integrity_check')"
+   done
+   ```
+
+5. Add the games to your own databases as described in [ORPHAN_GAMES_DETECTION.md](ORPHAN_GAMES_DETECTION.md).
+6. Write down what was lost: how many games, from which time.
 
 ## Sync Strategies
 
@@ -277,25 +302,8 @@ Per-node circuit breakers prevent repeated failures:
 
 **Base64**: Encodes binary as text via `cat file | base64 | ssh ... 'base64 -d > file'`. Useful when SCP/rsync gets "Connection reset by peer" errors.
 
-### Programmatic Transport Control
-
-```python
-from app.coordination.cluster_transport import ClusterTransport, NodeConfig
-
-transport = ClusterTransport()
-
-# Transfer with automatic failover
-result = await transport.transfer_file(
-    local_path=Path("data/games/selfplay.db"),
-    remote_path="data/games/selfplay.db",
-    node=NodeConfig(hostname="gpu-node-1", ...),
-    direction="push",
-)
-
-# Check circuit breaker status
-if not transport.can_attempt("gpu-node-1"):
-    print("Node circuit open - recent failures")
-```
+Databases are not sent this way. `ClusterTransport` refuses them, because a copy could replace games on the other
+computer. Programs that compare both databases first copy them.
 
 ## Module Layering
 
@@ -337,18 +345,14 @@ sync_routing:
 
 ## Programmatic Access
 
+For code that runs inside the master loop. From outside, use the commands under "Manual Triggers".
+
 ```python
 from app.coordination.sync_facade import get_sync_facade
 
 facade = get_sync_facade()
 
-# Trigger sync
-response = await facade.trigger_sync(
-    source_node="vast-12345",
-    config_key="hex8_2p",
-)
-
-# Trigger priority sync
+# Fetch urgently needed games
 response = await facade.trigger_priority_sync(
     reason="orphan_games_recovery",
     source_node="vast-12345",
@@ -356,8 +360,8 @@ response = await facade.trigger_priority_sync(
     data_type="games",
 )
 
-# Get sync status
-status = facade.get_sync_status()
+# Number of syncs, bytes and errors since the start of this process
+stats = facade.get_stats()
 ```
 
 ## Events

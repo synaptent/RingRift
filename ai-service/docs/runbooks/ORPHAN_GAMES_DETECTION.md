@@ -286,5 +286,4 @@ print(f"Recovery success rate: {stats.recovery_rate:.1%}")
 ## Related Documentation
 
 - [CLUSTER_SYNCHRONIZATION.md](CLUSTER_SYNCHRONIZATION.md) - Sync procedures
-- [SYNC_HOST_CRITICAL.md](SYNC_HOST_CRITICAL.md) - Critical sync hosts
 - [GAME_DATA_CORRUPTION_RECOVERY.md](GAME_DATA_CORRUPTION_RECOVERY.md) - Data corruption

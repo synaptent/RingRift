@@ -1017,8 +1017,6 @@ done
 
 - **Runbooks:**
   - [Troubleshooting Guide](TROUBLESHOOTING.md)
-  - [Cluster Health Critical](CLUSTER_HEALTH_CRITICAL.md)
-  - [Sync Host Critical](SYNC_HOST_CRITICAL.md)
 
 - **Scripts:**
   - `scripts/check_p2p_cluster_status.py` - Whether P2P answers on every node
