@@ -25,18 +25,14 @@ Orphan games represent lost training data that could improve model quality.
 
 ### Method 1: OrphanDetectionDaemon Events
 
-The daemon emits `ORPHAN_GAMES_DETECTED` when games are found:
+The daemon looks for game databases on its own computer that aren't registered, and emits `ORPHAN_GAMES_DETECTED`
+(`orphan_count`, `total_games`, `orphan_paths`) when it finds some:
 
-```python
-from app.coordination.event_router import subscribe
-
-async def on_orphans_detected(event: dict) -> None:
-    node = event.get("source_node")
-    count = event.get("orphan_count")
-    config = event.get("config_key")
-    print(f"Found {count} orphan games for {config} on {node}")
-
-subscribe("ORPHAN_GAMES_DETECTED", on_orphans_detected)
+```bash
+# Orphan games found (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE 'orphan%' ORDER BY event_id DESC LIMIT 20"
 ```
 
 ### Method 2: Manual Discovery
@@ -58,16 +54,7 @@ done
 
 ### Method 3: Cluster-Wide Discovery
 
-```python
-from app.utils.game_discovery import RemoteGameDiscovery
-
-discovery = RemoteGameDiscovery()
-for node in discovery.get_cluster_nodes():
-    dbs = discovery.find_databases_on_node(node)
-    for db in dbs:
-        if "jsonl_aggregated" in str(db.path):
-            print(f"Potential orphans on {node}: {db.game_count} games")
-```
+See [Identify Orphan Sources](#identify-orphan-sources).
 
 ---
 
@@ -76,13 +63,8 @@ for node in discovery.get_cluster_nodes():
 ### Check Sync Status
 
 ```bash
-# Check last sync time for each node
-python -c "
-from app.coordination.auto_sync_daemon import get_auto_sync_daemon
-daemon = get_auto_sync_daemon()
-for node, status in daemon.get_sync_status().items():
-    print(f'{node}: last_sync={status.last_sync_time}, pending={status.pending_files}')
-"
+curl -s http://localhost:8770/sync/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 ```
 
 ### Identify Orphan Sources
@@ -107,35 +89,19 @@ for path, missing in sorted(manifest["missing_from_nodes"].items()):
 
 Verify orphan detection events are being emitted:
 
-```bash
-# Enable debug logging
-export RINGRIFT_LOG_LEVEL=DEBUG
-
-# Check for orphan events in logs
-grep "ORPHAN_GAMES" logs/coordination.log | tail -20
-```
+See [Method 1](#method-1-orphandetectiondaemon-events).
 
 ---
 
 ## Recovery Procedures
 
-### Option 1: Trigger Priority Sync
+### Option 1: Start a Sync
 
 For nodes that are still reachable:
 
-```python
-from app.coordination.sync_facade import get_sync_facade
-
-facade = get_sync_facade()
-
-# Sync specific node
-response = await facade.trigger_priority_sync(
-    reason="orphan_games_recovery",
-    source_node="vast-12345",
-    config_key="hex8_4p",
-    data_type="games",
-)
-print(f"Sync result: {response}")
+```bash
+curl -X POST http://localhost:8770/sync/start \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
 
 ### Option 2: Manual Rsync
@@ -199,13 +165,10 @@ rsync -avz --progress \
 
 ## Automated Recovery
 
-### Enable OrphanDetectionDaemon
+### OrphanDetectionDaemon
 
-```bash
-# In master_loop.py or launch_daemons.py
-export RINGRIFT_ORPHAN_DETECTION_ENABLED=true
-export RINGRIFT_ORPHAN_CHECK_INTERVAL=1800  # 30 minutes
-```
+The master loop starts it with the profiles `standard` and `full`. `RINGRIFT_ORPHAN_SCAN_INTERVAL` (seconds, default 300)
+sets how often it looks.
 
 ### Event-Driven Recovery Flow
 
@@ -268,23 +231,9 @@ auto_sync:
 | sync_failures_per_hour | > 5             | AutoSyncDaemon        |
 | time_since_last_sync   | > 1 hour        | SyncFacade            |
 
-### Monitoring Query
-
-```python
-from app.coordination.sync_facade import get_sync_facade
-
-facade = get_sync_facade()
-stats = facade.get_stats()
-
-print(f"Orphans detected: {stats.orphans_detected}")
-print(f"Orphans recovered: {stats.orphans_recovered}")
-print(f"Recovery success rate: {stats.recovery_rate:.1%}")
-```
-
 ---
 
 ## Related Documentation
 
 - [CLUSTER_SYNCHRONIZATION.md](CLUSTER_SYNCHRONIZATION.md) - Sync procedures
-- [SYNC_HOST_CRITICAL.md](SYNC_HOST_CRITICAL.md) - Critical sync hosts
 - [GAME_DATA_CORRUPTION_RECOVERY.md](GAME_DATA_CORRUPTION_RECOVERY.md) - Data corruption

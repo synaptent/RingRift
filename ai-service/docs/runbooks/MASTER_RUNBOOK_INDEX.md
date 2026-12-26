@@ -26,12 +26,10 @@ Is the cluster responding?
     │
     ├── Is data sync failing?
     │   ├── Cluster-wide sync → CLUSTER_SYNCHRONIZATION.md
-    │   ├── Host-level sync → SYNC_HOST_CRITICAL.md
     │   ├── Transport failures → TRANSPORT_ESCALATION_FAILURES.md
     │   └── Orphan games → ORPHAN_GAMES_DETECTION.md
     │
     ├── Are events not flowing?
-    │   ├── Event wiring verification → EVENT_WIRING_VERIFICATION.md
     │   └── Event system issues → COORDINATION_EVENT_SYSTEM.md
     │
     ├── Is training/parity failing?
@@ -43,7 +41,6 @@ Is the cluster responding?
     │   ├── Model promotion issues → MODEL_PROMOTION_WORKFLOW.md
     │   ├── Model distribution → MODEL_DISTRIBUTION_TROUBLESHOOTING.md
     │   ├── Feedback loops broken → FEEDBACK_LOOP_TROUBLESHOOTING.md
-    │   ├── Feedback degraded → FEEDBACK_LOOP_DEGRADATION.md
     │   ├── Data corruption → GAME_DATA_CORRUPTION_RECOVERY.md
     │   └── Work queue stalled → WORK_QUEUE_STALLS.md
     │
@@ -53,7 +50,6 @@ Is the cluster responding?
     │   └── Disk space issues → DISK_SPACE_MANAGEMENT.md
     │
     ├── Is cluster health low?
-    │   ├── Health < 50% → CLUSTER_HEALTH_CRITICAL.md
     │   └── Connectivity issues → CLUSTER_CONNECTIVITY.md
     │
     └── General issues?
@@ -73,45 +69,44 @@ Is the cluster responding?
 | ---------------------------------------------------------------- | -------- | --------------------------------------- |
 | [P2P_LEADER_FAILOVER.md](P2P_LEADER_FAILOVER.md)                 | Critical | Leader election failed, cluster stalled |
 | [P2P_ORCHESTRATOR_OPERATIONS.md](P2P_ORCHESTRATOR_OPERATIONS.md) | High     | P2P orchestrator not responding         |
-| [CLUSTER_HEALTH_CRITICAL.md](CLUSTER_HEALTH_CRITICAL.md)         | Critical | Cluster health dropped below 50%        |
 | [CLUSTER_CONNECTIVITY.md](CLUSTER_CONNECTIVITY.md)               | High     | Nodes unreachable, P2P issues           |
 | [CLUSTER_RESTART_CHECKLIST.md](CLUSTER_RESTART_CHECKLIST.md)     | Info     | Starting the cluster after it was off   |
 | [cluster_deployment.md](cluster_deployment.md)                   | Info     | Adding/removing cluster nodes           |
 
 ### Daemon Management
 
-| Runbook                                                      | Severity | When to Use                        |
-| ------------------------------------------------------------ | -------- | ---------------------------------- |
-| [DAEMON_FAILURE_RECOVERY.md](DAEMON_FAILURE_RECOVERY.md)     | High     | Daemon won't start, keeps crashing |
-| [DAEMON_MANAGER_OPERATIONS.md](DAEMON_MANAGER_OPERATIONS.md) | Medium   | DaemonManager health issues        |
+| Runbook                                                                  | Severity | When to Use                          |
+| ------------------------------------------------------------------------ | -------- | ------------------------------------ |
+| [DAEMON_FAILURE_RECOVERY.md](DAEMON_FAILURE_RECOVERY.md)                 | High     | Daemon won't start, keeps crashing   |
+| [DAEMON_MANAGER_OPERATIONS.md](DAEMON_MANAGER_OPERATIONS.md)             | Medium   | DaemonManager health issues          |
+| [COORDINATION_BOOTSTRAP_FAILURES.md](COORDINATION_BOOTSTRAP_FAILURES.md) | High     | The master loop fails while starting |
 
 ### Data Synchronization
 
-| Runbook                                                              | Severity | When to Use                       |
-| -------------------------------------------------------------------- | -------- | --------------------------------- |
-| [CLUSTER_SYNCHRONIZATION.md](CLUSTER_SYNCHRONIZATION.md)             | High     | Cluster-wide sync failures        |
-| [SYNC_HOST_CRITICAL.md](SYNC_HOST_CRITICAL.md)                       | Critical | Host stuck in critical sync state |
-| [TRANSPORT_ESCALATION_FAILURES.md](TRANSPORT_ESCALATION_FAILURES.md) | High     | All transports failed for a node  |
-| [ORPHAN_GAMES_DETECTION.md](ORPHAN_GAMES_DETECTION.md)               | High     | Games not synced from nodes       |
+| Runbook                                                              | Severity | When to Use                      |
+| -------------------------------------------------------------------- | -------- | -------------------------------- |
+| [CLUSTER_SYNCHRONIZATION.md](CLUSTER_SYNCHRONIZATION.md)             | High     | Cluster-wide sync failures       |
+| [TRANSPORT_ESCALATION_FAILURES.md](TRANSPORT_ESCALATION_FAILURES.md) | High     | All transports failed for a node |
+| [ORPHAN_GAMES_DETECTION.md](ORPHAN_GAMES_DETECTION.md)               | High     | Games not synced from nodes      |
 
 ### Event System
 
-| Runbook                                                      | Severity | When to Use                              |
-| ------------------------------------------------------------ | -------- | ---------------------------------------- |
-| [COORDINATION_EVENT_SYSTEM.md](COORDINATION_EVENT_SYSTEM.md) | High     | Events not flowing, subscribers failing  |
-| [EVENT_WIRING_VERIFICATION.md](EVENT_WIRING_VERIFICATION.md) | Medium   | Verify event subscriptions are connected |
+| Runbook                                                      | Severity | When to Use                             |
+| ------------------------------------------------------------ | -------- | --------------------------------------- |
+| [COORDINATION_EVENT_SYSTEM.md](COORDINATION_EVENT_SYSTEM.md) | High     | Events not flowing, subscribers failing |
 
 ### Training & Parity
 
-| Runbook                                                              | Severity | When to Use                          |
-| -------------------------------------------------------------------- | -------- | ------------------------------------ |
-| [TRAINING_LOOP_STALLED.md](TRAINING_LOOP_STALLED.md)                 | High     | Training jobs not progressing        |
-| [PIPELINE_STAGE_FAILURES.md](PIPELINE_STAGE_FAILURES.md)             | High     | Export/train/evaluate stage failures |
-| [PARITY_GATE_RESOLUTION.md](PARITY_GATE_RESOLUTION.md)               | High     | Parity gate blocking training        |
-| [PARITY_MISMATCH_DEBUG.md](PARITY_MISMATCH_DEBUG.md)                 | Critical | TS/Python game replay mismatch       |
-| [HEXAGONAL_PARITY_BUG.md](HEXAGONAL_PARITY_BUG.md)                   | Critical | Hexagonal board parity issues        |
-| [GAME_DATA_CORRUPTION_RECOVERY.md](GAME_DATA_CORRUPTION_RECOVERY.md) | Critical | Corrupted game data (moves, phases)  |
-| [WORK_QUEUE_STALLS.md](WORK_QUEUE_STALLS.md)                         | High     | Work queue not processing jobs       |
+| Runbook                                                              | Severity | When to Use                                  |
+| -------------------------------------------------------------------- | -------- | -------------------------------------------- |
+| [TRAINING_LOOP_STALLED.md](TRAINING_LOOP_STALLED.md)                 | High     | Training jobs not progressing                |
+| [PIPELINE_STAGE_FAILURES.md](PIPELINE_STAGE_FAILURES.md)             | High     | Export/train/evaluate stage failures         |
+| [PARITY_GATE_RESOLUTION.md](PARITY_GATE_RESOLUTION.md)               | High     | Parity gate blocking training                |
+| [PARITY_MISMATCH_DEBUG.md](PARITY_MISMATCH_DEBUG.md)                 | Critical | TS/Python game replay mismatch               |
+| [HEXAGONAL_PARITY_BUG.md](HEXAGONAL_PARITY_BUG.md)                   | Critical | Hexagonal board parity issues                |
+| [GAME_DATA_CORRUPTION_RECOVERY.md](GAME_DATA_CORRUPTION_RECOVERY.md) | Critical | Corrupted game data (moves, phases)          |
+| [WORK_QUEUE_STALLS.md](WORK_QUEUE_STALLS.md)                         | High     | Work queue not processing jobs               |
+| [UNDERSERVED_CONFIG_RECOVERY.md](UNDERSERVED_CONFIG_RECOVERY.md)     | Medium   | Too few games for one board and player count |
 
 ### Model Promotion & Feedback
 
@@ -120,7 +115,6 @@ Is the cluster responding?
 | [MODEL_PROMOTION_WORKFLOW.md](MODEL_PROMOTION_WORKFLOW.md)                     | High     | Model promotion issues, gauntlet failing |
 | [MODEL_DISTRIBUTION_TROUBLESHOOTING.md](MODEL_DISTRIBUTION_TROUBLESHOOTING.md) | High     | Model sync, symlink, distribution issues |
 | [FEEDBACK_LOOP_TROUBLESHOOTING.md](FEEDBACK_LOOP_TROUBLESHOOTING.md)           | High     | Feedback loops not updating              |
-| [FEEDBACK_LOOP_DEGRADATION.md](FEEDBACK_LOOP_DEGRADATION.md)                   | Medium   | Feedback loops losing effectiveness      |
 
 ### GPU & Resources
 
@@ -158,30 +152,26 @@ print(f"Role: {d.get(\"role\")}")
 curl -s http://localhost:8790/health | jq
 curl -s http://localhost:8790/ready | jq
 
-# Daemon status
-python scripts/launch_daemons.py --status
+# State of every daemon in the master loop
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.daemons | map_values(.state)'
 ```
 
 ### Check Specific Subsystems
 
 ```bash
-# Sync status
-python -c "
-from app.coordination import get_sync_scheduler
-print(get_sync_scheduler().get_stats())
-"
+# All daemons that aren't running
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.daemons | with_entries(select(.value.state != "running"))'
 
-# Event router health
-python -c "
-from app.coordination.event_router import get_event_stats
-print(get_event_stats())
-"
+# Synchronising between the nodes
+curl -s http://localhost:8770/sync/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 
-# Daemon manager health
-python -c "
-from app.coordination.daemon_manager import DaemonManager
-print(DaemonManager.get_instance().get_health_report())
-"
+# Queue of events between processes
+python -m app.coordination.cross_process_events --stats
 ```
 
 ---

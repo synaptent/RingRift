@@ -109,7 +109,7 @@ curl -s http://localhost:8770/status | jq '.leader_id, .role'
 **Diagnosis**:
 
 ```bash
-curl -s http://localhost:8770/status | jq '.event_subscription_status'
+curl -s http://localhost:8770/status | jq '.event_subscriptions'
 ```
 
 **Resolution**:
@@ -142,7 +142,7 @@ curl -s http://localhost:8770/work/status | jq '.by_status'
 
 ```bash
 # On the node
-curl -s http://localhost:8770/status | jq '.known_peers, .alive_peers'
+curl -s http://localhost:8770/status | jq '.alive_peers, (.all_peers | keys)'
 ```
 
 **Resolution**:
@@ -174,7 +174,8 @@ pkill -f p2p_orchestrator.py
 ### Auto-Scaling Status
 
 ```bash
-curl -s http://localhost:8770/status | jq '.loops.auto_scaling'
+curl -s http://localhost:8770/loops/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 ```
 
 Auto-scaling uses **reluctant termination**:
@@ -188,7 +189,7 @@ Auto-scaling uses **reluctant termination**:
 ### Check Subscription Status
 
 ```bash
-curl -s http://localhost:8770/status | jq '.event_subscription_status'
+curl -s http://localhost:8770/status | jq '.event_subscriptions'
 ```
 
 ### Critical Events
@@ -218,7 +219,7 @@ curl -s http://localhost:8770/status | python3 -c '
 import sys,json
 d = json.load(sys.stdin)
 print(f"Leader: {d.get(\"leader_id\")}")
-print(f"Alive: {d.get(\"alive_peers\")} / {d.get(\"total_peers\")}")
+print(f"Alive: {d.get(\"alive_peers\")} of {len(d.get(\"all_peers\", {}))}")
 print(f"Jobs: selfplay={d.get(\"selfplay_jobs\")}, training={d.get(\"training_jobs\")}")
 '
 ```

@@ -107,7 +107,6 @@ P2P_MANAGER_INTEGRATION_DOC = REPO_ROOT / "ai-service" / "docs" / "p2p-manager-i
 EVENT_NAMING_CONVENTION_DOC = REPO_ROOT / "ai-service" / "docs" / "EVENT_NAMING_CONVENTION.md"
 EVENT_NORMALIZATION_SUMMARY_DOC = REPO_ROOT / "ai-service" / "docs" / "EVENT_NORMALIZATION_SUMMARY.md"
 EVENT_NORMALIZATION_EXAMPLES_DOC = REPO_ROOT / "ai-service" / "docs" / "EVENT_NORMALIZATION_EXAMPLES.md"
-EVENT_WIRING_VERIFICATION_RUNBOOK = REPO_ROOT / "ai-service" / "docs" / "runbooks" / "EVENT_WIRING_VERIFICATION.md"
 COORDINATION_EVENT_SYSTEM_RUNBOOK = REPO_ROOT / "ai-service" / "docs" / "runbooks" / "COORDINATION_EVENT_SYSTEM.md"
 PRIORITY_ACTION_PLAN_DOC = REPO_ROOT / "ai-service" / "docs" / "PRIORITY_ACTION_PLAN_2025_12_26.md"
 COORDINATOR_EVENT_AUDIT_DOC = REPO_ROOT / "ai-service" / "docs" / "audits" / "COORDINATOR_EVENT_AUDIT.md"
@@ -640,13 +639,15 @@ def test_ai_service_deprecation_docs_use_archived_training_path() -> None:
     assert "| `orchestrated_training.py`" not in migration_text
 
 
-def test_master_runbook_index_uses_current_coordination_helpers() -> None:
+def test_master_runbook_index_asks_the_running_programs() -> None:
+    """A scheduler or router in a new Python session is empty and says nothing about the master loop."""
     text = MASTER_RUNBOOK_INDEX_DOC.read_text(encoding="utf-8")
 
-    assert "from app.coordination import get_sync_scheduler" in text
-    assert "print(get_sync_scheduler().get_stats())" in text
-    assert "from app.coordination.event_router import get_event_stats" in text
-    assert "print(get_event_stats())" in text
+    assert "http://localhost:8790/status" in text
+    assert "http://localhost:8770/sync/status" in text
+    assert "python -m app.coordination.cross_process_events --stats" in text
+    assert "get_sync_scheduler()" not in text
+    assert "get_event_stats()" not in text
     assert "EventRouter.get_instance()" not in text
 
 
@@ -900,21 +901,18 @@ def test_p2p_manager_guide_uses_supported_circuit_breaker_surface() -> None:
 
 def test_additional_event_docs_use_data_events_package_layout() -> None:
     naming_text = EVENT_NAMING_CONVENTION_DOC.read_text(encoding="utf-8")
-    wiring_runbook_text = EVENT_WIRING_VERIFICATION_RUNBOOK.read_text(encoding="utf-8")
     event_system_text = COORDINATION_EVENT_SYSTEM_RUNBOOK.read_text(encoding="utf-8")
     priority_plan_text = PRIORITY_ACTION_PLAN_DOC.read_text(encoding="utf-8")
     audit_text = COORDINATOR_EVENT_AUDIT_DOC.read_text(encoding="utf-8")
     migration_text = INTEGRATION_MIGRATION_PLAN_DOC.read_text(encoding="utf-8")
 
     assert "app/distributed/data_events/event_types.py" in naming_text
-    assert "ai-service/app/distributed/data_events/" in wiring_runbook_text
     assert "app/distributed/data_events/event_types.py" in event_system_text
     assert "re-exported via `app.distributed.data_events`" in event_system_text
     assert "app/distributed/data_events/event_types.py" in priority_plan_text
     assert "app/distributed/data_events/event_types.py" in audit_text
     assert "app/distributed/data_events/event_types.py" in migration_text
     assert "app/distributed/data_events.py" not in naming_text
-    assert "app/distributed/data_events.py" not in wiring_runbook_text
     assert "app/distributed/data_events.py" not in event_system_text
     assert "app/distributed/data_events.py" not in priority_plan_text
     assert "app/distributed/data_events.py" not in audit_text

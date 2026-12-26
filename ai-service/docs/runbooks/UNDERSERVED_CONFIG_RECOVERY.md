@@ -76,7 +76,7 @@ import sys, json
 d = json.load(sys.stdin)
 print(f"Leader: {d.get(\"leader_id\")}")
 print(f"Alive: {d.get(\"alive_peers\")} nodes")
-print(f"Queue: {len(d.get(\"work_queue\", []))} items")
+print(f"Queue: {d.get(\"work_queue_size\")} items")
 '
 
 # If <50% nodes alive, run node recovery first

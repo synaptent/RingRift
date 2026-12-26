@@ -22,7 +22,7 @@ curl -s http://leader:8770/status | jq '
   {node: .key, jobs: .value.selfplay_jobs, gpu: .value.gpu_percent}
 '
 
-# End the stuck jobs of a node
+# End ALL selfplay programs of a node, stuck or not (see Option 1)
 curl -X POST http://NODE_IP:8770/restart_stuck_jobs \
   -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
@@ -72,10 +72,12 @@ sqlite3 data/games/selfplay.db "SELECT COUNT(*) FROM games"
 
 ## Resolution
 
-### Option 1: Ask the Node's Orchestrator (Recommended)
+### Option 1: Ask the Node's Orchestrator
+
+This ends all selfplay programs on that node at once (SIGKILL), also those that work well and those the orchestrator
+didn't start. Games that aren't saved yet are lost. Training isn't touched. If only one program is stuck, use option 2.
 
 ```bash
-# Ends all selfplay jobs the orchestrator on that node knows, and clears its job list
 curl -X POST http://NODE_IP:8770/restart_stuck_jobs \
   -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
@@ -88,8 +90,9 @@ New jobs start by themselves only where `RINGRIFT_SELFPLAY_AUTOSTART` is `true`.
 # SSH to the stuck node
 ssh -p PORT root@HOST
 
-# Kill all selfplay processes
-pkill -f 'python.*selfplay'
+# Find the stuck program and end it by its number
+pgrep -af selfplay
+kill PID
 
 # Verify GPU is now idle
 nvidia-smi
@@ -114,11 +117,10 @@ curl -X POST http://leader:8770/admin/reset_node_jobs \
 The `IdleDetectionLoop` now automatically detects zombie nodes:
 
 - Nodes with `selfplay_jobs > 0` AND `gpu_percent < 5%` for > 10 minutes
-- Triggers `on_zombie_detected` callback when threshold exceeded
-- Check zombie status:
+- The nodes it finds are named in the P2P log:
 
 ```bash
-curl -s http://localhost:8770/status | jq '.idle_detection_stats.zombie_nodes'
+grep -i "zombie" logs/p2p.log | tail -20
 ```
 
 ## Related

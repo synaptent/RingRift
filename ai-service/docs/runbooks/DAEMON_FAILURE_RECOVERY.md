@@ -3,16 +3,18 @@
 This runbook covers detection, diagnosis, and recovery procedures for daemon failures in the RingRift AI training infrastructure.
 
 **Created**: December 27, 2025
-**Version**: 1.0
+**Version**: 2.0 (December 2026: checked against the code)
 
 ## Overview
 
-The RingRift AI service runs 120 daemon types managed by `DaemonManager`. This runbook covers:
+The RingRift AI service runs its daemons inside one program, the master loop, managed by `DaemonManager`. This runbook covers:
 
 1. How to detect daemon failures
 2. Common failure patterns and causes
-3. Recovery procedures by daemon type
-4. Restart patterns and exponential backoff
+3. Restart patterns
+
+A `DaemonManager` in a Python session you start yourself is a new one: it shows every daemon as stopped, and can't
+reach the ones of the master loop. The same goes for `launch_daemons.py --status` and `--stop`. So ask the master loop.
 
 ---
 
@@ -33,33 +35,13 @@ curl http://localhost:8790/ready
 curl -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:8790/metrics
 ```
 
-### Method 2: Programmatic Health Check
-
-```python
-from app.coordination.daemon_manager import get_daemon_manager
-from app.coordination.daemon_types import DaemonType
-
-dm = get_daemon_manager()
-
-# Check specific daemon health
-health = await dm.get_daemon_health(DaemonType.AUTO_SYNC)
-print(f"Status: {health.status}, Healthy: {health.healthy}")
-
-# Check all daemons
-all_health = dm.get_all_daemon_health()
-for dtype, health in all_health.items():
-    if not health.healthy:
-        print(f"UNHEALTHY: {dtype} - {health.message}")
-```
-
-### Method 3: CLI Status
+### Method 2: State of Every Daemon
 
 ```bash
-# Check daemon status via launcher
-python scripts/launch_daemons.py --status
-
-# Check via master loop
-python scripts/master_loop.py --watch
+# All that aren't running
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.daemons | with_entries(select(.value.state != "running"))'
 ```
 
 ---
@@ -83,10 +65,10 @@ python scripts/master_loop.py --watch
 grep -r "ImportError\|ModuleNotFound" logs/
 
 # Check for configuration issues
-grep -r "Config\|ValueError" logs/coordination.log
+grep -r "Config\|ValueError" logs/master_loop.log
 ```
 
-**Recovery**: Fix the underlying issue and restart via DaemonManager.
+**Recovery**: Fix the underlying issue and restart the master loop.
 
 ---
 
@@ -102,20 +84,15 @@ grep -r "Config\|ValueError" logs/coordination.log
 
 **Diagnosis**:
 
-```python
-dm = get_daemon_manager()
-info = dm.get_daemon_info(DaemonType.AUTO_SYNC)
-print(f"Restart count: {info.restart_count}")
-print(f"Last error: {info.last_error}")
+```bash
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.daemons.auto_sync'
+
+# The reason is in the log
+grep -i "auto_sync" logs/master_loop.log | tail -20
 ```
 
-**Recovery**: Check resource availability, then:
-
-```python
-# Reset restart counter and retry
-await dm.stop_daemon(DaemonType.AUTO_SYNC)
-await dm.start_daemon(DaemonType.AUTO_SYNC)
-```
+**Recovery**: Remove the cause. The daemon is then started again by itself, see [Restarts](#restarts).
 
 ---
 
@@ -131,13 +108,11 @@ await dm.start_daemon(DaemonType.AUTO_SYNC)
 
 **Diagnosis**:
 
-```python
-health = await dm.get_daemon_health(DaemonType.DATA_PIPELINE)
-print(f"Message: {health.message}")
-print(f"Details: {health.details}")
+```bash
+grep -iE "unhealthy|health check" logs/master_loop.log | tail -20
 ```
 
-**Recovery**: Address the specific issue in health.details.
+**Recovery**: Remove the cause the message names.
 
 ---
 
@@ -152,117 +127,55 @@ print(f"Details: {health.details}")
 
 **Diagnosis**:
 
-```bash
-export RINGRIFT_LOG_LEVEL=DEBUG
-# Check if events are being delivered
-grep "Delivered to" logs/coordination.log | grep -v "YOUR_DAEMON"
-```
+Compare the events that were sent with what the daemon did, see
+[COORDINATION_EVENT_SYSTEM.md](COORDINATION_EVENT_SYSTEM.md#1-a-handler-isnt-called).
 
-**Recovery**: Restart the daemon to re-subscribe:
-
-```python
-await dm.restart_daemon(DaemonType.FEEDBACK_LOOP)
-```
+**Recovery**: Restart the master loop. Daemons subscribe to their events when they start.
 
 ---
 
-## Recovery Procedures by Daemon Type
+## Restarts
 
-### Critical Daemons (Auto-Restart Enabled)
+DaemonManager starts a failed daemon again by itself and waits longer each time:
 
-| Daemon Type     | Recovery Time | Action                                |
-| --------------- | ------------- | ------------------------------------- |
-| `EVENT_ROUTER`  | 5s            | Auto-restart, all others re-subscribe |
-| `DATA_PIPELINE` | 10s           | Auto-restart, may miss some events    |
-| `AUTO_SYNC`     | 15s           | Auto-restart, sync resumes            |
-| `FEEDBACK_LOOP` | 10s           | Auto-restart, feedback state reset    |
+| Restarts in the last hour | Wait before the next one                                |
+| ------------------------- | ------------------------------------------------------- |
+| 1 to 5                    | 5, 10, 20, 40, 80 seconds                               |
+| 6 to 10                   | 160 to 320 seconds                                      |
+| more                      | Much longer: the daemon counts as `degraded`, see below |
 
-### Non-Critical Daemons
-
-| Daemon Type       | Impact if Down    | Manual Recovery                               |
-| ----------------- | ----------------- | --------------------------------------------- |
-| `IDLE_SHUTDOWN`   | GPU costs         | `dm.start_daemon(DaemonType.IDLE_SHUTDOWN)`   |
-| `QUALITY_MONITOR` | No quality alerts | `dm.start_daemon(DaemonType.QUALITY_MONITOR)` |
-| `ELO_SYNC`        | Stale Elo data    | `dm.start_daemon(DaemonType.ELO_SYNC)`        |
-
----
-
-## Exponential Backoff
-
-DaemonManager uses exponential backoff for restarts:
-
-| Restart # | Delay     | Total Time |
-| --------- | --------- | ---------- |
-| 1         | 1s        | 1s         |
-| 2         | 2s        | 3s         |
-| 3         | 4s        | 7s         |
-| 4         | 8s        | 15s        |
-| 5         | 16s (max) | 31s        |
-
-After 5 restarts, the daemon enters FAILED state and requires manual intervention.
-
-### Resetting a Failed Daemon
-
-```python
-dm = get_daemon_manager()
-
-# Reset and restart
-dm.reset_daemon_state(DaemonType.FAILED_DAEMON)
-await dm.start_daemon(DaemonType.FAILED_DAEMON)
-```
+A daemon that isn't critical is then tried again only every few hours, a critical one sooner. The counting starts again
+after an hour without a failure. A daemon with the state `import_failed` isn't tried again: a Python module is missing.
 
 ---
 
 ## Full System Recovery
 
-If multiple daemons are failing, perform a full restart:
+If multiple daemons are failing, restart the master loop as a whole:
 
-```bash
-# Stop all daemons gracefully
-python scripts/launch_daemons.py --stop-all
+1. Stop the program that runs the daemons: Ctrl-C in its window, or stop its service. It ends its daemons in the right
+   order.
+2. Start it again. It starts them in the right order:
 
-# Wait for cleanup
-sleep 10
-
-# Restart with correct order
-python scripts/launch_daemons.py --all
-
-# Or use master loop for full orchestration
-python scripts/master_loop.py
-```
+   ```bash
+   python scripts/master_loop.py
+   ```
 
 ---
 
-## Monitoring Alerts
+## What to Watch
 
-### Set Up Alerting
-
-```python
-from app.coordination.daemon_manager import get_daemon_manager
-
-dm = get_daemon_manager()
-
-# Add alert callback
-def on_daemon_failure(dtype, error):
-    # Send to your alerting system
-    print(f"ALERT: {dtype} failed: {error}")
-
-dm.set_failure_callback(on_daemon_failure)
-```
-
-### Key Metrics to Monitor
-
-| Metric                | Alert Threshold | Source            |
-| --------------------- | --------------- | ----------------- |
-| restart_count         | > 3 in 1 hour   | DaemonInfo        |
-| health_check failures | > 2 consecutive | HealthCheckResult |
-| error_rate            | > 50%           | health.details    |
+| What             | Look closer when | Where                  |
+| ---------------- | ---------------- | ---------------------- |
+| `restart_count`  | > 3 in 1 hour    | `/status` on port 8790 |
+| `state`          | not `running`    | `/status` on port 8790 |
+| Critical daemons | not ready        | `/ready` on port 8790  |
 
 ---
 
 ## Troubleshooting Checklist
 
-1. **Check logs**: `grep "ERROR\|CRITICAL" logs/coordination.log`
+1. **Check logs**: `grep -E "\[(E|C)\]|ERROR|CRITICAL" logs/master_loop.log`
 2. **Check restart count**: Is daemon in crash loop?
 3. **Check dependencies**: Are required services running (P2P, DB)?
 4. **Check resources**: Disk space, memory, connections

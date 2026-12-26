@@ -433,8 +433,6 @@ Key docs and tools for TS↔Python parity, replay analysis, and replay DB health
 | [ai-service/docs/EVENT_QUICK_REFERENCE.md](ai-service/docs/EVENT_QUICK_REFERENCE.md)                                   | One-page event quick reference          |
 | [ai-service/docs/EVENT_WIRING_DIAGRAM.md](ai-service/docs/EVENT_WIRING_DIAGRAM.md)                                     | Event flow diagrams                     |
 | [ai-service/docs/architecture/EVENT_SUBSCRIPTION_MATRIX.md](ai-service/docs/architecture/EVENT_SUBSCRIPTION_MATRIX.md) | Critical event wiring matrix            |
-| [ai-service/docs/runbooks/EVENT_WIRING_VERIFICATION.md](ai-service/docs/runbooks/EVENT_WIRING_VERIFICATION.md)         | Wiring verification runbook             |
-| [ai-service/docs/runbooks/EVENT_DEBUGGING.md](ai-service/docs/runbooks/EVENT_DEBUGGING.md)                             | Event debugging runbook                 |
 
 ### Training Pipeline (Active - Dec 2025)
 

@@ -3,7 +3,7 @@
 This runbook covers diagnosis and resolution of failures in the RingRift training pipeline stages: export, train, evaluate, and promote.
 
 **Created**: December 28, 2025
-**Version**: 1.0
+**Version**: 2.0 (December 2026: checked against the code)
 **Severity**: High
 
 ---
@@ -22,28 +22,26 @@ Each stage can fail independently, blocking downstream stages. This runbook cove
 
 ## Pipeline Stage Detection
 
-### Check Pipeline Status
+The programs that run the stages keep their state in the memory of the master loop. A Python session you start
+yourself shows nothing of it. Ask the master loop, or look at its log.
 
-```python
-from app.coordination.data_pipeline_orchestrator import get_pipeline_orchestrator
+### Check the Programs
 
-orchestrator = get_pipeline_orchestrator()
-
-# Get status for all configs
-for config, status in orchestrator.get_all_stage_status().items():
-    print(f"\n=== {config} ===")
-    for stage, info in status.items():
-        state = "✓" if info.get("completed") else "✗"
-        print(f"  {state} {stage}: {info.get('status', 'unknown')}")
-        if info.get("error"):
-            print(f"      Error: {info['error']}")
+```bash
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.daemons | {data_pipeline, training_trigger, evaluation, auto_promotion}'
 ```
+
+Each entry shows the `state` and how often the program was restarted (`restart_count`).
 
 ### Check Stage Events
 
 ```bash
-# Look for stage completion/failure events
-grep -E "(EXPORT|TRAIN|EVALUATE|PROMOTE)_(COMPLETED|FAILED)" logs/coordination.log | tail -30
+# Which stages began, ended or failed? (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE 'training_%' OR event_type LIKE 'evaluation_%' OR event_type LIKE '%promot%' ORDER BY event_id DESC LIMIT 20"
 ```
 
 ---
@@ -53,14 +51,10 @@ grep -E "(EXPORT|TRAIN|EVALUATE|PROMOTE)_(COMPLETED|FAILED)" logs/coordination.l
 ### Detection
 
 ```bash
-# Check export status
-python -c "
-from app.coordination.data_pipeline_orchestrator import get_pipeline_orchestrator
+# When was the training file written last?
+ls -l data/training/hex8_2p.npz
 
-orch = get_pipeline_orchestrator()
-status = orch.get_stage_status('hex8_2p', 'export')
-print(f'Status: {status}')
-"
+grep -i "export" logs/master_loop.log | tail -20
 ```
 
 ### Common Causes
@@ -81,20 +75,10 @@ python scripts/export_replay_dataset.py \
   --board-type hex8 --num-players 2 \
   --output data/training/hex8_2p.npz \
   --max-samples 100000
-
-# Skip parity validation if needed (temporary)
-export RINGRIFT_SKIP_PARITY=1
-python scripts/export_replay_dataset.py ...
 ```
 
-### Trigger Re-export
-
-```python
-from app.coordination.data_pipeline_orchestrator import get_pipeline_orchestrator
-
-orch = get_pipeline_orchestrator()
-await orch.trigger_stage("hex8_2p", "export", force=True)
-```
+When the parity check blocks the export, see [PARITY_GATE_RESOLUTION.md](PARITY_GATE_RESOLUTION.md). Don't switch the
+check off.
 
 ---
 
@@ -104,7 +88,7 @@ await orch.trigger_stage("hex8_2p", "export", force=True)
 
 ```bash
 # Check for training errors
-grep -i "training\|train" logs/training.log | grep -i "error\|failed" | tail -20
+grep -i "training\|train" logs/training.log | tail -20
 
 # Check GPU status
 nvidia-smi
@@ -118,7 +102,7 @@ nvidia-smi
 | "No training data"       | NPZ file missing        | Run export first         |
 | "Loss is NaN"            | Learning rate too high  | Reduce `--learning-rate` |
 | "Early stopping"         | Validation loss plateau | May need more data       |
-| "Checkpoint load failed" | Corrupted checkpoint    | Remove and retrain       |
+| "Checkpoint load failed" | Corrupted checkpoint    | Use an earlier one       |
 
 ### Recovery
 
@@ -127,7 +111,7 @@ nvidia-smi
 python -m app.training.train \
   --board-type hex8 --num-players 2 \
   --data-path data/training/hex8_2p.npz \
-  --resume-from models/checkpoints/hex8_2p_epoch_10.pth
+  --resume models/checkpoints/hex8_2p_epoch_10.pth
 
 # Start fresh with smaller batch size
 python -m app.training.train \
@@ -137,16 +121,15 @@ python -m app.training.train \
   --epochs 50
 ```
 
-### Clear Training Lock
+### Training Appears Stuck
 
-If training appears stuck:
-
-```python
-from app.coordination.locking_integration import release_training_lock
-
-# Force release training lock for config
-release_training_lock("hex8_2p", force=True)
+```bash
+# Is a training process running on the node?
+pgrep -fl app.training.train
+nvidia-smi
 ```
+
+If there is one that doesn't move on, end that process by its number. Its checkpoints stay, so continue with `--resume`.
 
 ---
 
@@ -154,12 +137,12 @@ release_training_lock("hex8_2p", force=True)
 
 ### Detection
 
-```python
-from app.coordination.evaluation_daemon import get_evaluation_daemon
+```bash
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.daemons.evaluation'
 
-daemon = get_evaluation_daemon()
-status = daemon.get_evaluation_status("hex8_2p")
-print(f"Last evaluation: {status}")
+grep -i "evaluation" logs/master_loop.log | tail -20
 ```
 
 ### Common Causes
@@ -181,18 +164,8 @@ python scripts/quick_gauntlet.py \
   --games 50
 ```
 
-### Trigger Re-evaluation
-
-```python
-from app.coordination.evaluation_daemon import get_evaluation_daemon
-
-daemon = get_evaluation_daemon()
-await daemon.queue_evaluation(
-    model_path="models/canonical_hex8_2p.pth",
-    config_key="hex8_2p",
-    priority="high"
-)
-```
+The evaluation program picks up a new model by itself after training. There is no command that puts a model in its
+queue.
 
 ---
 
@@ -201,8 +174,10 @@ await daemon.queue_evaluation(
 ### Detection
 
 ```bash
-# Check promotion events
-grep "PROMOTION" logs/coordination.log | tail -10
+# Promotions and rejections (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE '%promot%' ORDER BY event_id DESC LIMIT 20"
 ```
 
 ### Common Causes
@@ -225,90 +200,31 @@ python scripts/auto_promote.py --gauntlet \
 ln -sf canonical_hex8_2p.pth models/ringrift_best_hex8_2p.pth
 ```
 
-### Force Promotion Event
-
-```python
-from app.coordination.event_emitters import emit_model_promoted
-
-emit_model_promoted(
-    config_key="hex8_2p",
-    model_path="models/canonical_hex8_2p.pth",
-    source="manual_promotion"
-)
-```
+Don't report a promotion by hand that didn't take place: other programs then send the model to every node.
 
 ---
 
-## Circuit Breaker Status
+## Circuit Breaker
 
-The pipeline uses circuit breakers to prevent repeated failures:
+After several failures the pipeline leaves out a configuration for a while, so that it doesn't fail again and again.
 
-```python
-from app.coordination.pipeline_actions import get_circuit_breaker_status
-
-status = get_circuit_breaker_status()
-for action, info in status.items():
-    state = "OPEN" if info["open"] else "CLOSED"
-    print(f"{action}: {state} (failures: {info['failures']})")
+```bash
+grep -i "circuit" logs/master_loop.log | tail -20
 ```
 
-### Reset Circuit Breaker
-
-```python
-from app.coordination.pipeline_actions import reset_circuit_breaker
-
-# Reset specific action
-reset_circuit_breaker("export_action")
-
-# Reset all
-reset_circuit_breaker(None)
-```
-
----
-
-## Full Pipeline Reset
-
-For severe issues, reset the entire pipeline state:
-
-```python
-from app.coordination.data_pipeline_orchestrator import get_pipeline_orchestrator
-
-orch = get_pipeline_orchestrator()
-
-# Reset specific config
-await orch.reset_pipeline_state("hex8_2p")
-
-# Reset all configs
-await orch.reset_all_pipeline_states()
-
-# Trigger fresh run
-await orch.start_pipeline_for_config("hex8_2p")
-```
+It tries again by itself after the waiting time. Repair the cause first. The state is part of the master loop, so there
+is no command to reset it from outside.
 
 ---
 
 ## Monitoring
 
-### Key Metrics
-
-| Metric                | Alert Threshold | Source                   |
-| --------------------- | --------------- | ------------------------ |
-| stage_failures        | > 3 per hour    | DataPipelineOrchestrator |
-| circuit_breaker_opens | > 1 per day     | PipelineActions          |
-| pipeline_stall_time   | > 2 hours       | DataPipelineOrchestrator |
-
-### Health Check
-
-```python
-from app.coordination.data_pipeline_orchestrator import get_pipeline_orchestrator
-
-orch = get_pipeline_orchestrator()
-health = orch.health_check()
-
-print(f"Healthy: {health.is_healthy}")
-print(f"Active pipelines: {health.details.get('active_count', 0)}")
-print(f"Stalled pipelines: {health.details.get('stalled_count', 0)}")
-```
+| What                        | Look closer when | Where                               |
+| --------------------------- | ---------------- | ----------------------------------- |
+| Failed stages               | > 3 per hour     | Log, see "Check Stage Events"       |
+| Circuit breaker opens       | > 1 per day      | Log, see "Circuit Breaker"          |
+| Time since the last stage   | > 2 hours        | Log, see "Check Stage Events"       |
+| Restarts of a stage program | any              | `/status` on port 8790, see the top |
 
 ---
 

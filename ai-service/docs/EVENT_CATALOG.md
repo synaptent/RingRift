@@ -564,4 +564,4 @@ emit_training_complete(
 - `app/coordination/event_emitters.py` - Typed event emitters
 - `app/coordination/event_subscription_registry.py` - Delegated event wiring registry
 - `app/coordination/coordination_bootstrap.py` - Event wiring glue + coordinator init
-- `runbooks/EVENT_WIRING_VERIFICATION.md` - Verification procedures
+- `runbooks/COORDINATION_EVENT_SYSTEM.md` - Verification procedures

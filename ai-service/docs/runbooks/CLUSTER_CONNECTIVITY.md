@@ -1,6 +1,5 @@
 # Cluster Connectivity Debugging Runbook
 
-**Alert:** ClusterConnectivityDegraded
 **Severity:** High
 **Component:** Distributed Infrastructure
 **Team:** AI Service
@@ -38,10 +37,10 @@ Common symptoms:
 curl -s http://localhost:8770/status | python3 -c '
 import sys, json
 d = json.load(sys.stdin)
-print(f"Leader: {d.get(\"leader_id\", \"NONE\")}")
-print(f"Alive peers: {d.get(\"alive_peers\", 0)}")
-print(f"Total peers: {d.get(\"total_peers\", 0)}")
-print(f"Health: {d.get(\"cluster_health\", \"unknown\")}")
+print("Leader:", d.get("leader_id"))
+print("Alive peers:", d.get("alive_peers"))
+print("Known peers:", len(d.get("all_peers", {})))
+print("Enough voters:", d.get("voter_quorum_ok"))
 '
 
 # Full cluster monitor
@@ -61,7 +60,7 @@ curl -s --connect-timeout 5 http://<node-ip>:8765/health
 curl -s --connect-timeout 5 http://<node-ip>:8770/status
 
 # Batch test all nodes
-for host in $(cat config/distributed_hosts.yaml | grep 'host:' | awk '{print $2}'); do
+for host in $(tailscale status --json | jq -r '.Peer[].TailscaleIPs[0]'); do
   echo -n "$host: "
   curl -s --connect-timeout 3 http://$host:8770/status > /dev/null && echo "OK" || echo "FAIL"
 done
@@ -122,14 +121,10 @@ EOF
 ### 4.1 Restart P2P Daemon on Node
 
 ```bash
-ssh ubuntu@<node-ip> << 'EOF'
-  cd ~/ringrift/ai-service
-  pkill -f "p2p_orchestrator" || true
-  sleep 2
-  PYTHONPATH=. nohup venv/bin/python scripts/p2p_orchestrator.py --node-id <node-id> --port 8770 --peers <coordinator_urls> > logs/p2p.log 2>&1 &
-  sleep 3
-  curl -s localhost:8770/status | python3 -c 'import sys,json; print(json.load(sys.stdin).get("status", "unknown"))'
-EOF
+ssh ubuntu@<node-ip> "sudo systemctl restart ringrift-p2p"
+
+# Wait a moment, then check
+ssh ubuntu@<node-ip> "curl -s localhost:8770/status" | jq '.node_id, .leader_id, .alive_peers'
 ```
 
 ### 4.2 Fix Tailscale Connectivity
@@ -160,12 +155,8 @@ curl -X POST http://localhost:8770/election/trigger \
 Or restart P2P on voter nodes to trigger election:
 
 ```bash
-# Restart P2P on all voter nodes (defined in distributed_hosts.yaml)
-for voter in nebius-backbone-1 nebius-h100-3 hetzner-cpu1 hetzner-cpu2 vultr-a100-20gb; do
-  echo "Restarting P2P on $voter..."
-  ssh ubuntu@$voter "pkill -f p2p_orchestrator; cd ~/ringrift/ai-service && PYTHONPATH=. nohup venv/bin/python scripts/p2p_orchestrator.py --node-id $voter --port 8770 --peers <coordinator_urls> > logs/p2p.log 2>&1 &" &
-done
-wait
+# One after the other, so that enough voters stay reachable. Names: p2p_voters in distributed_hosts.yaml
+ssh ubuntu@<voter> "sudo systemctl restart ringrift-p2p"
 ```
 
 ### 4.4 Repair Data Sync
@@ -177,15 +168,6 @@ curl -H "X-Admin-Key: $KEY" http://localhost:8001/admin/sync/status
 # Manually trigger sync
 curl -X POST -H "X-Admin-Key: $KEY" \
   "http://localhost:8001/admin/sync/trigger?categories=games&categories=models"
-
-# Force full resync
-python -c "
-from app.coordination.auto_sync_daemon import AutoSyncDaemon
-import asyncio
-
-daemon = AutoSyncDaemon()
-asyncio.run(daemon.force_full_sync())
-"
 ```
 
 ### 4.5 Recover Partitioned Node
@@ -205,9 +187,7 @@ ssh ubuntu@<node-ip> << 'EOF'
   sudo tailscale down && sudo tailscale up
 
   # Restart P2P daemon
-  cd ~/ringrift/ai-service
-  pkill -f p2p_orchestrator
-  PYTHONPATH=. nohup venv/bin/python scripts/p2p_orchestrator.py --node-id <node-id> --port 8770 --peers <coordinator_urls> > logs/p2p.log 2>&1 &
+  sudo systemctl restart ringrift-p2p
 EOF
 ```
 
@@ -221,11 +201,11 @@ vim config/distributed_hosts.yaml
 
 # Validate configuration
 python -c "
-from app.distributed.config_loader import load_distributed_config
-config = load_distributed_config()
-print(f'Loaded {len(config.hosts)} hosts')
-for h in config.hosts[:5]:
-    print(f'  {h.name}: {h.host}')
+from app.config.cluster_config import get_cluster_nodes
+nodes = get_cluster_nodes()
+print(f'Loaded {len(nodes)} hosts')
+for name, node in list(nodes.items())[:5]:
+    print(f'  {name}: {node.best_ip}')
 "
 ```
 
@@ -251,42 +231,14 @@ Ensure health checks are configured:
 
 ### 5.2 Automatic Recovery
 
-The P2P mesh has built-in recovery:
+The P2P mesh has built-in recovery. A node that answers again takes part again by itself. The times are in
+`app/p2p/constants.py`:
 
-- **Heartbeat interval**: 5 seconds
-- **Failure threshold**: 3 missed heartbeats
-- **Auto-recovery**: Nodes rejoin when connectivity restored
-
-Configure in `app/distributed/p2p_backend.py`:
-
-```python
-HEARTBEAT_INTERVAL = 5
-FAILURE_THRESHOLD = 3
-RECOVERY_BACKOFF = 10
-```
-
-### 5.3 Node Health Monitor
-
-Enable the node health monitor daemon:
-
-```python
-from app.coordination.node_health_monitor import NodeHealthMonitor
-
-monitor = NodeHealthMonitor()
-monitor.start()  # Runs periodic health checks
-```
-
-### 5.4 Redundant Connectivity
-
-Configure fallback IPs in hosts config:
-
-```yaml
-hosts:
-  - name: nebius-h100
-    host: 89.169.111.139 # Primary (Tailscale)
-    fallback_host: 10.0.0.15 # Fallback (internal)
-    port: 22
-```
+| Variable                          | Default | Meaning                                           |
+| --------------------------------- | ------- | ------------------------------------------------- |
+| `RINGRIFT_P2P_HEARTBEAT_INTERVAL` | 15      | Seconds between two signs of life                 |
+| `RINGRIFT_P2P_SUSPECT_TIMEOUT`    | 90      | After this the node gets no new work              |
+| `RINGRIFT_P2P_PEER_TIMEOUT`       | 180     | After this it counts as gone, on some hosts later |
 
 ---
 
@@ -316,16 +268,7 @@ hosts:
 
 ---
 
-## 7. Related Alerts
-
-- `ClusterHealthCritical` - Overall cluster health below threshold
-- `NodeEvicted` - Specific node removed from cluster
-- `SyncHostCritical` - Data sync failures
-- `LeaderElectionStalled` - No leader elected
-
----
-
-## 8. Quick Reference
+## 7. Quick Reference
 
 ```bash
 # Check cluster health
@@ -337,10 +280,10 @@ for ip in $(tailscale status --json | jq -r '.Peer[].TailscaleIPs[0]'); do
 done
 
 # Restart P2P on single node
-ssh ubuntu@<node> "pkill -f p2p_orchestrator; cd ~/ringrift/ai-service && PYTHONPATH=. nohup venv/bin/python scripts/p2p_orchestrator.py --node-id <node-id> --port 8770 --peers <coordinator_urls> > logs/p2p.log 2>&1 &"
+ssh ubuntu@<node> "sudo systemctl restart ringrift-p2p"
 
 # Force sync
-curl -X POST http://localhost:8001/admin/sync/trigger
+curl -X POST -H "X-Admin-Key: $KEY" http://localhost:8001/admin/sync/trigger
 
 # Check node health
 python -m app.distributed.cluster_monitor --watch --interval 5
@@ -348,7 +291,7 @@ python -m app.distributed.cluster_monitor --watch --interval 5
 
 ---
 
-## 9. Network Topology Reference
+## 8. Network Topology Reference
 
 ### Provider IP Ranges
 

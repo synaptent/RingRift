@@ -216,8 +216,10 @@ the canonical databases. Older versions also deleted quarantined files, `.bak` f
 `scripts/launch_coordinator_disk_manager.py` starts the second one, a variant of the first for coordinator nodes.
 
 ```bash
-# Check daemon status
-python scripts/launch_daemons.py --status | grep DISK_SPACE
+# Does one of them run in the master loop?
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.daemons | {disk_space_manager, coordinator_disk_manager}'
 ```
 
 To copy games to the external drive, use [step 3](#step-3-copy-games-to-external-storage) below. An older version
@@ -341,24 +343,8 @@ done
 
 ```bash
 # Recent disk space events
-python -c "
-from app.coordination.event_router import get_router
-import json
-
-router = get_router()
-events = router.get_recent_events('DISK_SPACE_LOW', limit=10)
-for e in events:
-    print(json.dumps(e, indent=2))
-"
+grep "DISK_SPACE_LOW" logs/master_loop.log | tail -10
 ```
-
-### Dashboard Metrics
-
-Monitor via `/metrics` endpoint:
-
-- `disk_usage_percent` - Current usage
-- `disk_cleanup_runs` - Cleanup executions
-- `disk_space_recovered_bytes` - Space freed
 
 ---
 

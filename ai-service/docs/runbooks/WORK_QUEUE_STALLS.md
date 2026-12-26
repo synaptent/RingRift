@@ -54,11 +54,13 @@ watch -n 10 'curl -s http://localhost:8770/work/status | jq .by_status'
 ### Method 3: Event Monitoring
 
 ```bash
-# Check for queue events
-grep -E "(WORK_QUEUED|WORK_CLAIMED|WORK_COMPLETED|WORK_TIMEOUT)" logs/coordination.log | tail -30
+# Queue events (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE 'work_%' ORDER BY event_id DESC LIMIT 20"
 
-# Check for stall indicators
-grep -i "stall\|stuck\|timeout" logs/work_queue.log | tail -10
+# What happened to the jobs lately?
+curl -s http://localhost:8770/work/history | jq
 ```
 
 ---

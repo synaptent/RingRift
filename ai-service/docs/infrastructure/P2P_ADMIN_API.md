@@ -198,7 +198,7 @@ Trigger disk cleanup on this node.
 
 ### POST /restart_stuck_jobs
 
-Restart jobs that are stuck.
+End all selfplay programs on this node at once (SIGKILL), stuck or not. Training keeps running.
 
 ---
 

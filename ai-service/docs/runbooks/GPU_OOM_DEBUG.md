@@ -177,9 +177,10 @@ python scripts/selfplay.py ...
 # SSH to affected node
 ssh ubuntu@<node-ip>
 
-# Kill all AI service processes
-pkill -f "python.*app.training"
-pkill -f "python.*selfplay"
+# See which programs use the GPU memory, and end the one that is too large by its number
+nvidia-smi
+ps -fp PID
+kill PID
 
 # Wait for GPU memory release
 sleep 5

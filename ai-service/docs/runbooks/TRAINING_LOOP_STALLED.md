@@ -19,13 +19,8 @@
 
 ```bash
 # Check training jobs in P2P
-curl -s http://localhost:8770/status | python3 -c '
-import sys, json
-d = json.load(sys.stdin)
-for job in d.get("jobs", []):
-    if "training" in job.get("type", ""):
-        print(f"{job[\"id\"]}: {job[\"status\"]} - {job.get(\"node_id\")}")
-'
+curl -s http://localhost:8770/training/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 
 # Check for stuck training processes
 ssh training-node 'ps aux | grep -E "train\.py|training" | grep -v grep'
@@ -67,27 +62,16 @@ ssh training-node 'cd ~/ringrift/ai-service && python -m app.training.train \
 **Check**:
 
 ```bash
-# Check for stale lock
-python -c "
-from app.coordination.distributed_lock import training_lock
-lock = training_lock()
-print(f'Locked: {lock.is_locked()}')
-print(f'Lock holder: {lock.get_holder()}')
-"
+# On the training node: who holds a lock? Line 1 is computer:process number, line 2 the start, line 3 the seconds it lasts
+head -n 3 data/locks/training*.lock
+
+# Does that process still run?
+ps -p PROCESS_NUMBER
 ```
 
-**Fix**: Release stale lock
-
-```bash
-python -c "
-from app.coordination.distributed_lock import training_lock
-lock = training_lock()
-if lock.is_locked():
-    print(f'Releasing lock held by: {lock.get_holder()}')
-    lock.force_release()
-    print('Lock released')
-"
-```
+**Fix**: If the process runs but hangs, end it. If it is gone, do nothing: the next training takes the lock over. With
+Redis as the lock store, the lock runs out by itself after its time (an hour unless set otherwise). Don't delete the lock
+of a running training: two trainings would then write the same model.
 
 ### 3. Data Pipeline Not Ready
 
@@ -126,21 +110,12 @@ python scripts/export_replay_dataset.py \
 **Check**:
 
 ```bash
-python -c "
-from scripts.p2p.managers import TrainingCoordinator
-# Check cooldown status in state manager
-print('Cooldown check requires P2P orchestrator access')
-"
-
-# Check recent training timestamps
-curl -s http://localhost:8770/status | python3 -c '
-import sys, json
-d = json.load(sys.stdin)
-print(f"Last training: {d.get(\"last_training_time\", \"unknown\")}")
-'
+# When did the last training start and end?
+curl -s http://localhost:8770/training/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 ```
 
-**Fix**: Wait for cooldown (5 minutes), or start training by hand as in [Step 4](#step-4-restart-training)
+**Fix**: Wait for cooldown (5 minutes to 2 hours, shorter when many games come in), or start training by hand as in [Step 4](#step-4-restart-training)
 
 ### 5. Event System Not Wired
 
@@ -148,11 +123,10 @@ print(f"Last training: {d.get(\"last_training_time\", \"unknown\")}")
 **Check**:
 
 ```bash
-python -c "
-from app.coordination.event_router import get_router
-router = get_router()
-print(f'TRAINING_COMPLETED subscribers: {len(router.get_subscribers(\"TRAINING_COMPLETED\"))}')
-"
+# Which events of the training were sent? (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE 'training_%' ORDER BY event_id DESC LIMIT 20"
 ```
 
 **Fix**: Restart the program that runs the daemons (`master_loop.py` or `launch_daemons.py`, or its service)
@@ -194,23 +168,19 @@ If quick fixes don't work:
 ### Step 1: Stop All Training
 
 ```bash
-# Kill training processes on all nodes
+# List the training programs on the nodes
 for node in nebius-h100-3 runpod-h100 lambda-gh200-b-new; do
-  ssh $node 'pkill -f "train.py" || true'
+  echo "== $node"
+  ssh $node 'pgrep -af app.training.train'
 done
+
+# End those that belong to this problem, by their numbers
+ssh NODE 'kill PID'
 ```
 
 ### Step 2: Clear Training State
 
 ```bash
-# Release distributed lock
-python -c "
-from app.coordination.distributed_lock import training_lock
-lock = training_lock()
-lock.force_release()
-print('Lock released')
-"
-
 # Set the job counts of a node to 0 (ask the leader; only after its jobs have ended)
 curl -X POST http://localhost:8770/admin/reset_node_jobs \
   -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" \

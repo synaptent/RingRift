@@ -47,7 +47,7 @@ P2P_DIR = AI_SERVICE_ROOT / "scripts" / "p2p"
 DISTRIBUTED_DIR = AI_SERVICE_ROOT / "app" / "distributed"
 
 # Critical events that MUST have subscribers (pipeline would break without them)
-# From docs/runbooks/EVENT_WIRING_VERIFICATION.md
+# From docs/runbooks/COORDINATION_EVENT_SYSTEM.md
 CRITICAL_EVENTS = {
     "training_started": ["SyncRouter", "IdleShutdown", "DataPipeline"],
     "training_completed": ["FeedbackLoop", "DataPipeline", "ModelDistribution"],

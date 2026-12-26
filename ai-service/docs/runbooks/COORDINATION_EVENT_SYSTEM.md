@@ -1,353 +1,157 @@
-# Coordination Event System Runbook
+# Event System Runbook
 
-**Last Updated**: December 29, 2025
-**Version**: Wave 7
+**Last Updated**: December 26, 2026 (checked against the code; includes the former `EVENT_DEBUGGING.md` and
+`EVENT_WIRING_VERIFICATION.md`)
 
 ## Overview
 
-The RingRift coordination event system provides an event-driven architecture for pipeline orchestration. It uses a unified event bus with content-based deduplication and dead letter queue (DLQ) handling.
-
-## Event Types
-
-256 event types are defined in `app/distributed/data_events/event_types.py` and re-exported via `app.distributed.data_events`. Key categories:
-
-### Training Pipeline Events
-
-| Event                  | Emitter             | Subscribers                                | Purpose              |
-| ---------------------- | ------------------- | ------------------------------------------ | -------------------- |
-| `TRAINING_STARTED`     | TrainingCoordinator | SyncRouter, IdleShutdown                   | Pause idle detection |
-| `TRAINING_COMPLETED`   | TrainingCoordinator | FeedbackLoop, DataPipeline                 | Trigger evaluation   |
-| `TRAINING_FAILED`      | TrainingCoordinator | AlertManager                               | Handle failures      |
-| `EVALUATION_COMPLETED` | GameGauntlet        | CurriculumIntegration, AutoPromotionDaemon | Update curriculum    |
-| `MODEL_PROMOTED`       | AutoPromotionDaemon | UnifiedDistributionDaemon                  | Distribute model     |
-
-### Data Flow Events
-
-| Event                   | Emitter                  | Subscribers              | Purpose         |
-| ----------------------- | ------------------------ | ------------------------ | --------------- |
-| `DATA_SYNC_COMPLETED`   | AutoSyncDaemon           | DataPipelineOrchestrator | Trigger export  |
-| `NEW_GAMES_AVAILABLE`   | DataPipelineOrchestrator | SelfplayScheduler        | Signal new data |
-| `ORPHAN_GAMES_DETECTED` | OrphanDetectionDaemon    | DataPipelineOrchestrator | Recovery sync   |
-
-### Health Events
-
-| Event                 | Emitter                  | Subscribers        | Purpose           |
-| --------------------- | ------------------------ | ------------------ | ----------------- |
-| `NODE_UNHEALTHY`      | HealthCheckOrchestrator  | NodeRecoveryDaemon | Trigger recovery  |
-| `NODE_RECOVERED`      | NodeRecoveryDaemon       | SelfplayScheduler  | Resume scheduling |
-| `REGRESSION_DETECTED` | ModelPerformanceWatchdog | DataPipeline       | Handle regression |
-
-## Event Bus Architecture
+The programs of the training service tell each other what happened with events, for example "a training run ended".
 
 ```
-Emitters
-    |
-    v
-UnifiedEventRouter (deduplication via SHA256)
-    |
-    +-> In-memory subscribers (same process)
-    |
-    +-> Stage event bus (pipeline stages)
-    |
-    +-> Cross-process queue (SQLite-backed)
-    |
-    v
-Subscribers (handlers)
+Program that reports → UnifiedEventRouter → subscribers in the same process
+                                         → stage events (pipeline stages)
+                                         → queue in SQLite → other processes on this computer
 ```
 
-### Key Components
+| Part                     | Location                                          | Purpose                                 |
+| ------------------------ | ------------------------------------------------- | --------------------------------------- |
+| `DataEventType`          | `app/distributed/data_events/event_types.py`      | The names of all events                 |
+| `UnifiedEventRouter`     | `app/coordination/event_router.py`                | Passes events on, drops duplicates      |
+| `CrossProcessEventQueue` | `app/coordination/cross_process_events.py`        | Queue between processes                 |
+| `DeadLetterQueue`        | `app/coordination/dead_letter_queue.py`           | Keeps events whose handler failed       |
+| Delegated subscriptions  | `app/coordination/event_subscription_registry.py` | Who listens to what, wired at the start |
 
-| Component            | Location          | Purpose                 |
-| -------------------- | ----------------- | ----------------------- |
-| `UnifiedEventRouter` | `event_router.py` | Central event dispatch  |
-| `DataEventType`      | `data_events.py`  | Event type enum         |
-| `DataEvent`          | `data_events.py`  | Event data class        |
-| `EventBus`           | `event_router.py` | Subscription management |
+The subscriptions exist only in the process that made them. `get_router()` in a Python session you start yourself has
+none of those of the master loop. To see what the running programs do, use the log and the two databases.
 
-## Subscription Wiring
+The names are defined in `app/distributed/data_events/event_types.py` and re-exported via `app.distributed.data_events`.
+All events are listed in [EVENT_SYSTEM_REFERENCE.md](../EVENT_SYSTEM_REFERENCE.md).
 
-Event wiring is delegated through `app/coordination/event_subscription_registry.py` and executed during `coordination_bootstrap` initialization.
+## Quick Diagnosis
 
-### Check Subscription Status
+The log of the master loop shows only warnings and errors of the daemons, see
+[Where the Log Is](DAEMON_MANAGER_OPERATIONS.md#where-the-log-is). An event that was sent without trouble isn't in it.
+The events themselves are in the queue between processes.
 
 ```bash
-curl -s http://localhost:8770/status | jq '.event_subscription_status'
-```
+# Does every important event have a subscriber in the code? Only reads files
+python scripts/audit_event_wiring.py
 
-### Critical Subscriptions
+# Queue between processes: events, subscribers, how far each one is
+python -m app.coordination.cross_process_events --stats
 
-These must succeed for the pipeline to function:
-
-```python
-# manager_events group includes:
-- TRAINING_STARTED
-- TRAINING_COMPLETED
-- DATA_SYNC_STARTED
-- DATA_SYNC_COMPLETED
-- TASK_SPAWNED
-- TASK_COMPLETED
-- TASK_FAILED
-```
-
-### Subscription with Retry
-
-The P2P orchestrator uses retry with exponential backoff:
-
-```python
-async def _subscribe_with_retry(
-    self,
-    event_name: str,
-    handler: Any,
-    max_attempts: int = 3,
-    is_critical: bool = False,
-) -> bool:
-    for attempt in range(max_attempts):
-        try:
-            subscribe(event_name, handler)
-            return True
-        except Exception as e:
-            delay = 2 ** attempt  # 1s, 2s, 4s
-            await asyncio.sleep(delay)
-    return False
-```
-
-## Dead Letter Queue (DLQ)
-
-Failed events are stored in DLQ for later processing:
-
-### DLQ Storage
-
-```sql
--- app/coordination/dead_letter_queue.py
-CREATE TABLE dead_letter_queue (
-    id INTEGER PRIMARY KEY,
-    event_type TEXT NOT NULL,
-    event_data JSON NOT NULL,
-    error TEXT NOT NULL,
-    created_at REAL NOT NULL,
-    retry_count INTEGER DEFAULT 0
-);
-```
-
-### DLQ Operations
-
-```python
-from app.coordination.dead_letter_queue import get_dead_letter_queue
-
-dlq = get_dead_letter_queue()
-
-# Get failed events
-failed = dlq.get_pending_events(limit=100)
-
-# Retry failed event
-dlq.retry_event(event_id)
-
-# Clear old events
-dlq.cleanup(older_than_hours=24)
-```
-
-### DLQ Dashboard (CLI)
-
-For operational visibility and retries, use the dashboard script:
-
-```bash
-# Summary stats + health
+# Events whose handler failed
 python scripts/dlq_dashboard.py
 
-# List pending events
-python scripts/dlq_dashboard.py --pending --limit 20
-
-# Retry pending events
-python scripts/dlq_dashboard.py --retry --max-events 10
-
-# Watch mode (refresh every 30s)
-python scripts/dlq_dashboard.py --watch --interval 30
+# Did the P2P orchestrator subscribe to its events?
+curl -s http://localhost:8770/status | jq '.event_subscriptions'
 ```
 
-## Event Deduplication
+The numbers of the queue are per user: it lies in `$XDG_RUNTIME_DIR/ringrift_coordination`, or in
+`/tmp/ringrift_coordination_<user number>`. Run the command as the user the programs run as.
 
-Events are deduplicated using SHA256 content hash:
+## Common Issues
 
-```python
-# Hash includes: event_type + json(payload)
-hash_key = hashlib.sha256(
-    f"{event.event_type}:{json.dumps(event.payload, sort_keys=True)}".encode()
-).hexdigest()
-
-# Dedup window: 60 seconds
-if hash_key in recent_events and (now - recent_events[hash_key]) < 60:
-    return  # Skip duplicate
-```
-
-## Subscribing to Events
-
-```python
-from app.coordination.event_router import subscribe, DataEventType
-
-def my_handler(event):
-    payload = event.payload if hasattr(event, "payload") else event
-    config_key = payload.get("config_key", "unknown")
-    # Handle event...
-
-# Subscribe by string name
-subscribe("TRAINING_COMPLETED", my_handler)
-
-# Or by enum
-subscribe(DataEventType.TRAINING_COMPLETED.value, my_handler)
-```
-
-## Emitting Events
-
-### Using Typed Emitters (Preferred)
-
-```python
-from app.coordination.event_emitters import (
-    emit_training_complete,
-    emit_data_sync_completed,
-    emit_model_promoted,
-)
-
-emit_training_complete(
-    config_key="hex8_2p",
-    model_path="models/canonical_hex8_2p.pth",
-    epochs_completed=50,
-)
-```
-
-### Using EventBus Directly
-
-```python
-from app.distributed.data_events import DataEventType, DataEvent
-from app.coordination.event_router import get_event_bus
-
-bus = get_event_bus()
-event = DataEvent(
-    event_type=DataEventType.TRAINING_COMPLETED,
-    payload={"config_key": "hex8_2p", "model_path": "..."},
-    source="TrainingCoordinator",
-)
-bus.publish(event)
-```
-
-## Cross-Process Events
-
-For events that need to cross process boundaries (e.g., P2P to daemons):
-
-```python
-from app.coordination.cross_process_events import (
-    get_cross_process_queue,
-    publish_cross_process,
-)
-
-# Publish
-publish_cross_process("TRAINING_COMPLETED", {"config_key": "hex8_2p"})
-
-# Consume in another process
-queue = get_cross_process_queue()
-events = queue.get_pending_events()
-```
-
-## Troubleshooting
-
-### 1. Events Not Being Delivered
-
-**Symptoms**: Handler never called, no logs
-
-**Diagnosis**:
-
-```python
-from app.coordination.event_router import get_event_bus
-
-bus = get_event_bus()
-print(f"Subscribers: {bus.list_subscribers()}")
-```
-
-**Resolution**:
-
-1. Verify subscription: Check event name matches exactly
-2. Check handler exceptions: Wrap in try/except with logging
-3. Verify EVENT_ROUTER daemon is running
-
-### 2. Duplicate Events
-
-**Symptoms**: Handler called multiple times for same event
-
-**Diagnosis**:
-Check dedup window:
-
-```python
-from app.coordination.event_router import get_router
-router = get_router()
-print(f"Recent events: {len(router._recent_events)}")
-```
-
-**Resolution**:
-
-1. Ensure events have consistent payload serialization
-2. Increase dedup window if needed
-
-### 3. Handler Timeout
-
-**Symptoms**: HANDLER_TIMEOUT events, slow processing
-
-**Diagnosis**:
+### 1. A Handler Isn't Called
 
 ```bash
-curl -s http://localhost:8770/status | jq '.handler_timeouts'
+# Was the event sent? (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE 'training%' ORDER BY event_id DESC LIMIT 20"
 ```
 
-**Resolution**:
+| Cause                                      | Fix                                                          |
+| ------------------------------------------ | ------------------------------------------------------------ |
+| The program with the handler isn't running | See [DAEMON_FAILURE_RECOVERY.md](DAEMON_FAILURE_RECOVERY.md) |
+| It started after the event was sent        | Receivers must start first, see `DAEMON_STARTUP_ORDER`       |
+| Misspelled event name                      | Use `DataEventType`, not a string                            |
+| Same event sent twice within 30 seconds    | Intended: the second one with the same content is dropped    |
+| The handler failed                         | See issue 3                                                  |
 
-1. Make handlers async if doing I/O
-2. Offload heavy work to background tasks
-3. Increase handler timeout if necessary
+### 2. A Handler Takes Too Long
 
-### 4. DLQ Growing
+```bash
+grep -i "handler_timeout\|timed out" logs/master_loop.log | tail -10
+```
 
-**Symptoms**: Many events in dead letter queue
-
-**Diagnosis**:
+A handler that waits for a file, a database or the network must not block the others:
 
 ```python
-dlq = get_dead_letter_queue()
-print(f"Pending events: {dlq.get_pending_count()}")
-print(f"Errors: {dlq.get_error_summary()}")
+# Blocks all other handlers
+async def _on_event(self, event):
+    result = slow_database_query()
+
+# Better
+async def _on_event(self, event):
+    result = await asyncio.to_thread(slow_database_query)
 ```
 
-**Resolution**:
+`RINGRIFT_EVENT_HANDLER_TIMEOUT` (seconds, default 600) sets the limit.
 
-1. Fix underlying handler errors
-2. Retry failed events: `dlq.retry_all()`
-3. Clean old events: `dlq.cleanup(older_than_hours=24)`
+### 3. More and More Failed Events
 
-## Event Wiring Verification
+```bash
+# Which events failed, and why
+python scripts/dlq_dashboard.py --pending --limit 20
 
-Run this script to find orphan events (emitted but not subscribed):
+# After the cause is repaired: try them again
+python scripts/dlq_dashboard.py --retry --max-events 10
+```
+
+The daemon `dlq_retry` also tries them again by itself. Don't delete failed events to make the number smaller: each one
+is work that wasn't done.
+
+### 4. Events Don't Reach Another Process
+
+1. `python -m app.coordination.cross_process_events --stats` must show the receiving process as a subscriber.
+2. Both processes must run as the same user, see above.
+3. Only events in `DATA_TO_CROSS_PROCESS_MAP` (`app/coordination/event_mappings.py`) are passed on.
+
+Don't empty the queue. What the other processes haven't read yet would be lost for them.
+
+### 5. After a Restart of the Router
+
+Subscriptions are made when a program starts. If they are lost, restart the master loop as a whole.
+
+## Writing Code with Events
 
 ```python
-from app.coordination.event_router import get_event_bus
-from app.distributed.data_events import DataEventType
+from app.coordination.event_router import DataEventType, get_event_payload, publish, subscribe
 
-bus = get_event_bus()
-subscribers = bus.list_subscribers()
 
-for event_type in DataEventType:
-    if event_type.value not in subscribers:
-        print(f"WARNING: {event_type.value} has no subscribers")
+async def on_training_completed(event):
+    payload = get_event_payload(event)
+    print(payload.get("config_key"))
+
+
+subscribe(DataEventType.TRAINING_COMPLETED, on_training_completed)
+
+await publish(
+    DataEventType.TRAINING_COMPLETED,
+    {"config_key": "hex8_2p", "model_path": "models/my_model.pth"},
+    source="my_program",
+)
 ```
+
+Only send an event for something that really happened. The receivers can't tell a test from a real event, and
+evaluate, promote or distribute models because of it. In tests, use a router of your own.
+
+### Checklist for a New Event
+
+- [ ] Add it to `DataEventType`
+- [ ] Add the program that sends it and at least one that listens
+- [ ] The listener starts first (`DAEMON_STARTUP_ORDER` in `app/coordination/daemon_types.py`)
+- [ ] `python scripts/audit_event_wiring.py --verbose` doesn't list it as an orphan
 
 ## Environment Variables
 
-| Variable                           | Default | Description                              |
-| ---------------------------------- | ------- | ---------------------------------------- |
-| `RINGRIFT_EVENT_HANDLER_TIMEOUT`   | 600     | Event handler timeout (seconds)          |
-| `RINGRIFT_EVENT_VALIDATION_STRICT` | false   | Reject unknown events                    |
-| `RINGRIFT_LOG_LEVEL`               | INFO    | Log verbosity (use DEBUG for event logs) |
-
-DLQ retention is managed via `DeadLetterQueue.cleanup(older_than_hours=...)`.
+| Variable                           | Default | Description                     |
+| ---------------------------------- | ------- | ------------------------------- |
+| `RINGRIFT_EVENT_HANDLER_TIMEOUT`   | 600     | Event handler timeout (seconds) |
+| `RINGRIFT_EVENT_VALIDATION_STRICT` | false   | Reject unknown events           |
 
 ## See Also
 
 - [P2P_ORCHESTRATOR_OPERATIONS.md](P2P_ORCHESTRATOR_OPERATIONS.md) - P2P cluster
 - [DAEMON_MANAGER_OPERATIONS.md](DAEMON_MANAGER_OPERATIONS.md) - Daemon lifecycle
-- `ai-service/CLAUDE.md` - Full event type reference

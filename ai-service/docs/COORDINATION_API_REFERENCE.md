@@ -792,7 +792,7 @@ Key configuration via environment variables:
 - `EVENT_SYSTEM_REFERENCE.md` - Full event catalog (211 types)
 - `CLUSTER_INTEGRATION_GUIDE.md` - Cluster architecture integration
 - `runbooks/DAEMON_FAILURE_RECOVERY.md` - Troubleshooting guide
-- `runbooks/EVENT_WIRING_VERIFICATION.md` - Event wiring verification
+- `runbooks/COORDINATION_EVENT_SYSTEM.md` - Event wiring verification
 
 ---
 

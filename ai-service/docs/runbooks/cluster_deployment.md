@@ -275,11 +275,11 @@ python3 scripts/check_p2p_cluster_status.py
 
 # Or test manually
 python3 -c "
-from app.distributed.hosts import load_hosts_config
-config = load_hosts_config()
-print(f'Loaded {len(config.get(\"hosts\", {}))} hosts')
-for name, info in config.get('hosts', {}).items():
-    print(f'  - {name}: {info.get(\"ssh_host\")} ({info.get(\"role\")})')
+from app.distributed.hosts import load_remote_hosts
+hosts = load_remote_hosts()
+print(f'Loaded {len(hosts)} hosts')
+for name, host in hosts.items():
+    print(f'  - {name}: {host.ssh_host} ({host.properties.get(\"role\")})')
 "
 ```
 
@@ -378,7 +378,7 @@ import sys, json
 d = json.load(sys.stdin)
 print(f"Leader: {d.get(\"leader_id\")}")
 print(f"Alive peers: {d.get(\"alive_peers\")}")
-print(f"Total nodes: {len(d.get(\"nodes\", []))}")
+print(f"Total nodes: {len(d.get(\"all_peers\", {}))}")
 '
 
 # Or use the cluster monitor
@@ -427,8 +427,10 @@ The `MODEL_DISTRIBUTION` daemon, backed by `UnifiedDistributionDaemon`,
 automatically syncs models after promotion:
 
 ```bash
-# Verify daemon is running
-python3 scripts/launch_daemons.py --status | grep MODEL_DISTRIBUTION
+# Does it run in the master loop?
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.daemons.model_distribution'
 
 # If not running, start it
 python3 scripts/launch_daemons.py --daemon MODEL_DISTRIBUTION
@@ -559,10 +561,9 @@ print(format_health_report(summary))
 ```bash
 # Verify GPU availability on all GPU nodes
 for node in $(python3 -c "
-from app.distributed.hosts import load_hosts_config
-config = load_hosts_config()
-for name, info in config.get('hosts', {}).items():
-    if info.get('gpu'):
+from app.distributed.hosts import load_ready_hosts
+for name, host in load_ready_hosts().items():
+    if host.properties.get('gpu'):
         print(name)
 "); do
     echo "Checking GPU on $node..."
@@ -701,7 +702,7 @@ ssh worker-node "netstat -tuln | grep -E '8770|8765'"
 
 ```bash
 # Check model distribution logs
-grep -i "distribution" logs/coordination.log | tail -50
+grep -i "distribution" logs/master_loop.log | tail -50
 
 # Manually test model sync to a node
 python3 scripts/sync_models.py --distribute --host worker-node
@@ -776,8 +777,9 @@ ssh worker-node "df -h"
 2. **Memory leak in selfplay:**
 
    ```bash
-   # Restart stuck processes
-   ssh worker-node "pkill -f selfplay.py"
+   # Find the program that uses too much memory, and end it by its number
+   ssh worker-node "ps aux --sort=-rss | head -5"
+   ssh worker-node "kill PID"
 
    # Set process limits
    export RINGRIFT_RUNAWAY_SELFPLAY_PROCESS_THRESHOLD=64
@@ -946,9 +948,8 @@ python3 scripts/update_cluster_code.py
 
 # Or manually with git
 for node in $(python3 -c "
-from app.distributed.hosts import load_hosts_config
-config = load_hosts_config()
-for name in config.get('hosts', {}).keys():
+from app.distributed.hosts import load_ready_hosts
+for name in load_ready_hosts():
     print(name)
 "); do
     echo "Updating $node..."
@@ -964,9 +965,8 @@ python3 scripts/start_p2p_cluster.py --restart
 
 # Or restart all at once (faster but causes brief downtime)
 for node in $(python3 -c "
-from app.distributed.hosts import load_hosts_config
-config = load_hosts_config()
-for name in config.get('hosts', {}).keys():
+from app.distributed.hosts import load_ready_hosts
+for name in load_ready_hosts():
     print(name)
 "); do
     ssh $node "pkill -f p2p_orchestrator" &
@@ -1017,8 +1017,6 @@ done
 
 - **Runbooks:**
   - [Troubleshooting Guide](TROUBLESHOOTING.md)
-  - [Cluster Health Critical](CLUSTER_HEALTH_CRITICAL.md)
-  - [Sync Host Critical](SYNC_HOST_CRITICAL.md)
 
 - **Scripts:**
   - `scripts/check_p2p_cluster_status.py` - Whether P2P answers on every node
