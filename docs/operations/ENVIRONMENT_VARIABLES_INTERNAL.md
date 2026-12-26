@@ -207,7 +207,6 @@ Generated: 2025-12-30
 | `RINGRIFT_EPHEMERAL`                                   | `ai-service/scripts/cluster_join.sh:23`                                     |                |
 | `RINGRIFT_EPHEMERAL_CHECKPOINT_INTERVAL`               | `ai-service/app/config/coordination_defaults.py:1893`                       |                |
 | `RINGRIFT_EPHEMERAL_DEADLINE`                          | `ai-service/app/coordination/sync_planner_v2.py:229`                        |                |
-| `RINGRIFT_ERROR`                                       | `ai-service/app/errors.py:77`                                               |                |
 | `RINGRIFT_EVACUATION_THRESHOLD`                        | `ai-service/app/config/coordination_defaults.py:1899`                       |                |
 | `RINGRIFT_EXPLORATION_BOOST_DURATION`                  | `ai-service/app/coordination/selfplay_scheduler.py:2789`                    |                |
 | `RINGRIFT_EXPLORATION_BOOST_FACTOR`                    | `ai-service/app/config/coordination_defaults.py:2334`                       |                |

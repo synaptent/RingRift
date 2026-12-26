@@ -46,8 +46,7 @@
         "ai-service/app/metrics/",
         "ai-service/app/caching/",
         "ai-service/app/tracing.py",
-        "ai-service/app/metrics_base.py",
-        "ai-service/app/errors.py"
+        "ai-service/app/metrics_base.py"
       ],
       "use": "Live",
       "works": "Yes (loads here; CI)",

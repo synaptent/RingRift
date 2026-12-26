@@ -23,6 +23,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional, TypeVar, cast
 
+from app.errors import NonRecoverableError, RecoverableError
 from app.utils.checksum_utils import compute_file_checksum
 from app.utils.file_utils import atomic_write
 from app.utils.torch_utils import safe_load_checkpoint
@@ -351,53 +352,6 @@ class RetryPolicy:
             return retry_with_backoff(**policy)
         else:
             return async_retry_with_backoff(**policy)
-
-
-# =============================================================================
-# Training Exception Hierarchy - Imported from canonical source
-# =============================================================================
-
-# Import all training-related errors from the unified errors module
-# These are re-exported for backwards compatibility
-try:
-    from app.errors import (
-        CheckpointError,
-        DataQualityError,
-        LifecycleError,
-        NonRecoverableError,
-        RecoverableError,
-        ResourceError,
-        TrainingError,
-        ValidationError,
-    )
-except ImportError:
-    # Fallback definitions for when app.errors is not available
-    class TrainingError(Exception):
-        """Base exception for all training-related errors."""
-        def __init__(self, message: str, context: dict[str, Any] | None = None):
-            super().__init__(message)
-            self.context = context or {}
-
-    class RecoverableError(TrainingError):
-        """Exception that indicates a recoverable error (can retry)."""
-
-    class NonRecoverableError(TrainingError):
-        """Exception that indicates a non-recoverable error (skip retry)."""
-
-    class ValidationError(TrainingError):
-        """Exception for configuration or data validation failures."""
-
-    class DataQualityError(TrainingError):
-        """Exception for data quality issues."""
-
-    class LifecycleError(TrainingError):
-        """Exception for model lifecycle errors."""
-
-    class ResourceError(TrainingError):
-        """Exception for resource-related failures."""
-
-    class CheckpointError(TrainingError):
-        """Exception for checkpoint-related failures."""
 
 
 def handle_gpu_error(
