@@ -18,7 +18,6 @@ app/coordination/curriculum_momentum_bridge.py app.training.temperature_scheduli
 app/coordination/curriculum_router.py app.coordination.health_facade:HealthCheckResult
 app/coordination/daemon_lifecycle.py app.coordination.event_router:emit_sync
 app/coordination/evaluation_executor.py app.coordination.elo_service
-app/coordination/evaluation_executor.py app.tournament.unified_elo_db:get_unified_elo_db
 app/coordination/evaluation_scheduler.py app.config.coordination_defaults:get_curriculum_weight
 app/coordination/facade.py app.coordination.task_coordinator:get_task_coordinator
 app/coordination/feedback/evaluation_feedback_mixin.py app.models.discovery:get_canonical_model_path
@@ -73,8 +72,6 @@ app/training/background_eval.py app.game.board_type
 app/training/checkpoint_unified.py app.coordination.event_router:emit_checkpoint_loaded
 app/training/checkpoint_unified.py app.coordination.event_router:emit_checkpoint_saved
 app/training/curriculum_feedback.py app.events.bus
-app/training/elo_recording.py app.coordination.dead_letter_queue:DLQEntry
-app/training/elo_recording.py app.coordination.dead_letter_queue:get_dlq
 app/training/enhancements/training_facade.py app.training.enhancements.hot_buffer
 app/training/enhancements/training_facade.py app.training.enhancements.quality_bridge
 app/training/enhancements/training_facade.py app.training.training_enhancements:IntegratedEnhancementsManager
