@@ -1593,3 +1593,74 @@ describe('useLobbyGames returned actions', () => {
     expect(ids(result.current.availableGames)).toEqual(['B']);
   });
 });
+
+describe('waiting controls after Resume is available', () => {
+  it.each(['created', 'joined', 'refresh'])(
+    'keeps a stale %s copy off the waiting list',
+    async (source) => {
+      mockActive.mockResolvedValue(summariesOf([makeSummary('playing', 'active')]));
+      mockAvailable.mockResolvedValue(listOf([makeGame('other')]));
+      const { result } = await mount();
+      expect(ids(result.current.activeGames)).toEqual(['playing']);
+      const stale = makeGame('playing');
+      if (source === 'refresh') {
+        const reason = new Error('active list unavailable');
+        mockActive.mockRejectedValueOnce(reason);
+        mockOwn.mockResolvedValueOnce(pageOf([stale]));
+        await act(async () => {
+          await result.current.fetchAvailableGames();
+        });
+        expect(errorCalls).toEqual([['Failed to fetch active games:', reason]]);
+        errorCalls.length = 0;
+      } else if (source === 'joined') {
+        mockGetGame.mockResolvedValueOnce(stale);
+        await act(async () =>
+          socket().fire('lobby:game_joined', { gameId: 'playing', playerCount: 2 })
+        );
+        await flush();
+      } else {
+        act(() => socket().fire('lobby:game_created', stale));
+      }
+      expect(ids(result.current.activeGames)).toEqual(['playing']);
+      expect(ids(result.current.availableGames)).toEqual(['other']);
+    }
+  );
+
+  it('discards the stale copy even while the next public read is pending', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([makeSummary('playing', 'active')]));
+    const { result } = await mount();
+    act(() => socket().fire('lobby:game_created', makeGame('playing')));
+    const pending = deferred<{ games: Game[] }>();
+    mockAvailable.mockReturnValueOnce(pending.promise);
+    act(() => socket().fire('lobby:my_games_changed'));
+    await flush();
+    expect(result.current.activeGames).toEqual([]);
+    expect(result.current.availableGames).toEqual([]);
+    await settle(pending, listOf([makeGame('new')]));
+    expect(ids(result.current.availableGames)).toEqual(['new']);
+  });
+
+  it('allows a fresh waiting response once a successful refresh clears Resume', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([makeSummary('playing', 'active')]));
+    const { result } = await mount();
+    mockOwn.mockResolvedValueOnce(pageOf([makeGame('playing')]));
+    await act(async () => {
+      await result.current.fetchAvailableGames();
+    });
+    expect(result.current.activeGames).toEqual([]);
+    expect(ids(result.current.availableGames)).toEqual(['playing']);
+    act(() => socket().fire('lobby:game_cancelled', { gameId: 'playing' }));
+    expect(result.current.availableGames).toEqual([]);
+  });
+
+  it('does not carry the active ids across accounts', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([makeSummary('playing', 'active')]));
+    const { result, rerender } = await mount();
+    expect(ids(result.current.activeGames)).toEqual(['playing']);
+    mockAvailable.mockResolvedValueOnce(listOf([makeGame('playing')]));
+    rerender({ id: 'u2' });
+    await flush();
+    expect(result.current.activeGames).toEqual([]);
+    expect(ids(result.current.availableGames)).toEqual(['playing']);
+  });
+});

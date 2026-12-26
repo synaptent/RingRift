@@ -163,6 +163,10 @@ export function useLobbyGames(userId: string) {
     const { userId, actions } = session;
     setListOwner(session);
     let closed = false;
+    // A late room update must not offer Join or Leave alongside Resume.
+    // Keep the last successful active list through failed refreshes, just as
+    // the resume links themselves survive until that list is replaced.
+    let activeIds = new Set<string>();
     let loading: Set<string> | undefined;
     let lists: AbortController | undefined;
     const pending = new Map<string, AbortController>();
@@ -181,9 +185,10 @@ export function useLobbyGames(userId: string) {
       loading?.add(id);
       pending.get(id)?.abort();
       pending.delete(id);
+      const waiting = game?.status === 'waiting' && !activeIds.has(id) ? game : undefined;
       setAvailableGames((previous) => {
         const rest = previous.filter((g) => g.id !== id);
-        return game && game.status === 'waiting' ? [game, ...rest] : rest;
+        return waiting ? [waiting, ...rest] : rest;
       });
     }
 
@@ -217,6 +222,7 @@ export function useLobbyGames(userId: string) {
                 const live = games.filter((game) => game.status === 'active');
                 // Retire old waiting controls and keep this batch's slower
                 // list or seat lookup from restoring them after the start.
+                activeIds = new Set(live.map((game) => game.id));
                 for (const game of live) replace(game.id);
                 setActiveGames(live);
               }
@@ -240,7 +246,7 @@ export function useLobbyGames(userId: string) {
           continue;
         }
         for (const game of lobbyRows(result.value, source, readRoomCard) ?? []) {
-          if (!changed.has(game.id)) byId.set(game.id, game);
+          if (!changed.has(game.id) && !activeIds.has(game.id)) byId.set(game.id, game);
         }
       }
       setAvailableGames((previous) => [
