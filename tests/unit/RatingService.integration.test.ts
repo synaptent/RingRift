@@ -87,6 +87,7 @@ describe('RatingService - Database Integration', () => {
       expect(mockPrisma.$transaction).toHaveBeenCalledTimes(2);
       expect(mockPrisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
         isolationLevel: 'Serializable',
+        timeout: 30_000,
       });
       expect(actual.map((r) => r.newRating)).toEqual([
         RatingService.calculateRatingFromMatch(1412, 1178, 1, 16),
