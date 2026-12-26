@@ -34,7 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.ai.gpu_minimax_ai import GPUMinimaxAI
 from app.ai.heuristic_ai import HeuristicAI
 from app.ai.minimax_ai import MinimaxAI
-from app.core.exceptions import SelfplayError
+from app.errors import SelfplayError
 from app.models import AIConfig, BoardType, GameState, GameStatus, Move
 from app.rules.default_engine import DefaultRulesEngine
 from app.training.generate_data import create_initial_state

@@ -599,6 +599,7 @@ class NonRetryableError(RingRiftError):
 # Backwards compatibility aliases
 FatalError = NonRetryableError
 RecoverableError = RetryableError
+NonRecoverableError = NonRetryableError
 
 
 # =============================================================================
@@ -665,6 +666,7 @@ __all__ = [
     # Aliases
     "FatalError",
     "RecoverableError",
+    "NonRecoverableError",
 ]
 
 
