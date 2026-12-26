@@ -49,7 +49,14 @@ def test_a_computer_with_only_a_tournament_is_not_proposed(choose):
 
 
 @pytest.mark.parametrize(
-    "old", [{"seconds_since_heartbeat": 300}, {"seconds_since_heartbeat": -1}, {"is_alive": False}]
+    "old",
+    [
+        {"seconds_since_heartbeat": 300},
+        {"seconds_since_heartbeat": -1},
+        {"seconds_since_heartbeat": False},
+        {"seconds_since_heartbeat": None},
+        {"is_alive": False},
+    ],
 )
 def test_an_old_report_does_not_count(choose, old):
     assert choose({"vast-102": {**IDLE, **old}, "vast-103": IDLE}) == [103]
@@ -57,6 +64,11 @@ def test_an_old_report_does_not_count(choose, old):
 
 def test_a_computer_nobody_reported_on_is_not_proposed(choose):
     assert choose({"vast-102": {}, "vast-103": IDLE}) == [103]
+
+
+@pytest.mark.parametrize("other", [{"training_jobs": 1}, {"seconds_since_heartbeat": 300}, {"retired": True}])
+def test_two_names_for_one_computer_must_both_report_no_work(choose, other):
+    assert choose({"vast-101": {**IDLE, **other}, "VAST-101": IDLE, "vast-103": IDLE}) == [103]
 
 
 @pytest.mark.parametrize("field", WORK_FIELDS)

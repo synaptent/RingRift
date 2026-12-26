@@ -189,7 +189,8 @@ MAX_REPORT_AGE_SECONDS = 90
 def reports_no_work(peer: dict) -> bool:
     """True only if a fresh report says that the peer does nothing. Anything missing means unknown."""
     age = peer.get("seconds_since_heartbeat")
-    fresh = peer.get("is_alive") is True and age is not None and 0 <= age <= MAX_REPORT_AGE_SECONDS
+    known_age = isinstance(age, (int, float)) and not isinstance(age, bool)
+    fresh = peer.get("is_alive") is True and known_age and 0 <= age <= MAX_REPORT_AGE_SECONDS
     return fresh and all(peer.get(field) in (0, False) for field in WORK_FIELDS)
 
 
@@ -208,8 +209,13 @@ def analyze_workload(p2p_status: dict) -> dict[str, Any]:
     idle_vast = sum(1 for p in vast_peers.values() if p.get("selfplay_jobs", 0) == 0)
     busy_vast = len(vast_peers) - idle_vast
 
-    # Peers are named "vast-<instance id>"
-    idle_vast_ids = {name.lower().removeprefix("vast-") for name, p in vast_peers.items() if reports_no_work(p)}
+    # Peers are named "vast-<instance id>". If several entries mean the same instance, all must report no work.
+    reports: dict[str, list[bool]] = {}
+    for name, p in peers.items():
+        if "vast" in name.lower():
+            no_work = reports_no_work(p) and not p.get("retired", False)
+            reports.setdefault(name.lower().removeprefix("vast-"), []).append(no_work)
+    idle_vast_ids = {instance_id for instance_id, no_work in reports.items() if all(no_work)}
 
     # Calculate utilization (jobs per instance, normalized)
     avg_utilization = total_selfplay / max(len(active_peers), 1) / 100  # Normalize to 0-1
