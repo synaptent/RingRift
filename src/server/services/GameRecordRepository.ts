@@ -26,6 +26,7 @@ import { verifyHostedHistory } from './hostedHistory';
 import { readStoredMove } from '../../shared/replay/storedMove';
 import { removedPlayers, replayOpponents, replayMetadata } from './replayMetadata';
 import { GameState } from '../../shared/types/game';
+import { withoutBoardListings } from '../utils/boardListings';
 import { logger } from '../utils/logger';
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -126,7 +127,10 @@ export function buildGameRecordFields(
   };
 
   return {
-    finalState: toJsonWithMaps(finalState),
+    finalState: toJsonWithMaps({
+      ...finalState,
+      ...(finalState.history && { history: withoutBoardListings(finalState.history) }),
+    }),
     finalScore: JSON.parse(JSON.stringify(finalScore)),
     outcome,
     recordMetadata: JSON.parse(JSON.stringify(recordMetadata)),
