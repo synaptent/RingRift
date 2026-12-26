@@ -820,26 +820,6 @@ class EvaluationExecutorMixin:
             logger.debug(f"[EvaluationDaemon] Failed to get game counts: {e}")
             game_count = None  # Will use fallback thresholds
 
-        # Jan 10, 2026: Get model's current Elo for bootstrap fast evaluation
-        # Weak models (< 1300 Elo) use fewer games per baseline for faster iteration
-        model_elo = None
-        try:
-            from app.coordination.elo_service import get_elo_service
-            elo_service = get_elo_service()
-            model_elo = elo_service.get_config_elo(config_key)
-            if model_elo:
-                logger.debug(f"[EvaluationDaemon] Model Elo for {config_key}: {model_elo}")
-        except (ImportError, OSError, RuntimeError) as e:
-            logger.debug(f"[EvaluationDaemon] Failed to get model Elo: {e}")
-
-        # Use bootstrap games for weak models
-        games_per_baseline = self.config.get_games_per_baseline(model_elo)
-        if model_elo and model_elo < self.config.bootstrap_elo_threshold:
-            logger.info(
-                f"[EvaluationDaemon] Using bootstrap fast eval ({games_per_baseline} games) "
-                f"for {config_key} (Elo: {model_elo:.0f})"
-            )
-
         # Run with timeout, early stopping, and parallel game execution
         # Dec 29: Enable parallel_games=16 for 2-4x faster gauntlet throughput
         # Jan 2, 2026 (Phase 1.3): Use graduated timeout based on board size
@@ -874,7 +854,7 @@ class EvaluationExecutorMixin:
                 model_path=model_path,
                 board_type=board_type,
                 opponents=opponents,
-                games_per_opponent=games_per_baseline,
+                games_per_opponent=self.config.games_per_baseline,
                 num_players=num_players,
                 verbose=False,
                 early_stopping=self.config.early_stopping_enabled,
@@ -922,24 +902,6 @@ class EvaluationExecutorMixin:
             from app.training.composite_participant import make_composite_participant_id
             from app.training.multi_harness_gauntlet import MultiHarnessGauntlet
 
-            # Jan 10, 2026: Get model's current Elo for bootstrap fast evaluation
-            config_key = make_config_key(board_type, num_players)
-            model_elo = None
-            try:
-                from app.coordination.elo_service import get_elo_service
-                elo_service = get_elo_service()
-                model_elo = elo_service.get_config_elo(config_key)
-            except (ImportError, OSError, RuntimeError) as e:
-                logger.debug(f"[EvaluationDaemon] Failed to get model Elo for multi-harness: {e}")
-
-            # Use bootstrap games for weak models
-            games_per_baseline = self.config.get_games_per_baseline(model_elo)
-            if model_elo and model_elo < self.config.bootstrap_elo_threshold:
-                logger.info(
-                    f"[EvaluationDaemon] Using bootstrap fast eval ({games_per_baseline} games) "
-                    f"for multi-harness {config_key} (Elo: {model_elo:.0f})"
-                )
-
             # Feb 2026: On coordinator (Apple MPS), skip Gumbel MCTS harnesses.
             # PyTorch MPS inference holds the Python GIL during forward passes,
             # blocking the asyncio event loop and freezing the entire master_loop
@@ -970,7 +932,7 @@ class EvaluationExecutorMixin:
                 )
 
             gauntlet = MultiHarnessGauntlet(
-                default_games_per_baseline=games_per_baseline,
+                default_games_per_baseline=self.config.games_per_baseline,
                 default_baselines=coordinator_baselines,
                 parallel_evaluations=self.config.multi_harness_parallel,
             )

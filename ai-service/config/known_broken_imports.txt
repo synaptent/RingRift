@@ -17,7 +17,6 @@ app/coordination/curriculum_momentum_bridge.py app.coordination.safe_event_emit
 app/coordination/curriculum_momentum_bridge.py app.training.temperature_scheduling:boost_exploration_for_config
 app/coordination/curriculum_router.py app.coordination.health_facade:HealthCheckResult
 app/coordination/daemon_lifecycle.py app.coordination.event_router:emit_sync
-app/coordination/evaluation_executor.py app.coordination.elo_service
 app/coordination/evaluation_scheduler.py app.config.coordination_defaults:get_curriculum_weight
 app/coordination/facade.py app.coordination.task_coordinator:get_task_coordinator
 app/coordination/feedback/evaluation_feedback_mixin.py app.models.discovery:get_canonical_model_path
