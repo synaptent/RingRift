@@ -30,7 +30,6 @@ Is the cluster responding?
     │   └── Orphan games → ORPHAN_GAMES_DETECTION.md
     │
     ├── Are events not flowing?
-    │   ├── Event wiring verification → EVENT_WIRING_VERIFICATION.md
     │   └── Event system issues → COORDINATION_EVENT_SYSTEM.md
     │
     ├── Is training/parity failing?
@@ -91,10 +90,9 @@ Is the cluster responding?
 
 ### Event System
 
-| Runbook                                                      | Severity | When to Use                              |
-| ------------------------------------------------------------ | -------- | ---------------------------------------- |
-| [COORDINATION_EVENT_SYSTEM.md](COORDINATION_EVENT_SYSTEM.md) | High     | Events not flowing, subscribers failing  |
-| [EVENT_WIRING_VERIFICATION.md](EVENT_WIRING_VERIFICATION.md) | Medium   | Verify event subscriptions are connected |
+| Runbook                                                      | Severity | When to Use                             |
+| ------------------------------------------------------------ | -------- | --------------------------------------- |
+| [COORDINATION_EVENT_SYSTEM.md](COORDINATION_EVENT_SYSTEM.md) | High     | Events not flowing, subscribers failing |
 
 ### Training & Parity
 

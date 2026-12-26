@@ -144,5 +144,4 @@ can't tell it from a real one: they evaluate, promote or distribute a model that
 - [MODEL_PROMOTION_WORKFLOW.md](MODEL_PROMOTION_WORKFLOW.md) - Model promotion issues
 - [COORDINATION_EVENT_SYSTEM.md](COORDINATION_EVENT_SYSTEM.md) - Event system reference
 - [TRAINING_LOOP_STALLED.md](TRAINING_LOOP_STALLED.md) - Training issues
-- [EVENT_WIRING_VERIFICATION.md](EVENT_WIRING_VERIFICATION.md) - Event subscription verification
 - [DAEMON_MANAGER_OPERATIONS.md](DAEMON_MANAGER_OPERATIONS.md) - Daemon lifecycle

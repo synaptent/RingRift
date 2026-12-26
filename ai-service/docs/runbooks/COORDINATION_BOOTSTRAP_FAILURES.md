@@ -8,29 +8,19 @@ The coordination bootstrap (`app/coordination/coordination_bootstrap.py`) initia
 
 ## Quick Diagnostics
 
+The bootstrap runs inside the master loop. Look at its log and its status address:
+
 ```bash
-# Check if bootstrap completed
-python3 -c "
-from app.coordination.coordination_bootstrap import get_bootstrap_status
-status = get_bootstrap_status()
-print(f'Bootstrap complete: {status.is_complete}')
-print(f'Coordinators initialized: {len(status.initialized_coordinators)}')
-if status.errors:
-    print(f'Errors: {status.errors}')
-"
+# What failed at the start?
+grep -iE "\[Bootstrap\]" logs/coordination.log | grep -i "error\|failed\|warning" | tail -20
 
-# Check daemon status
-python scripts/launch_daemons.py --status
-
-# Check event subscriptions
-python3 -c "
-from app.coordination.event_router import get_event_bus
-bus = get_event_bus()
-print(f'Subscriptions: {len(bus.subscriptions)}')
-for event_type, handlers in bus.subscriptions.items():
-    print(f'  {event_type}: {len(handlers)} handlers')
-"
+# Which daemons run now?
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.daemons'
 ```
+
+In code that runs inside the master loop, `get_bootstrap_status()` returns a dictionary with `initialized`,
+`coordinators` and `errors`.
 
 ## Common Failures
 
@@ -50,7 +40,7 @@ ImportError: No module named 'app.coordination.some_module'
 2. Check for typos in import path
 3. Verify module is in `COORDINATOR_REGISTRY` in `coordination_bootstrap.py`
 
-```python
+```bash
 # Find the registry entry
 grep -n "some_module" app/coordination/coordination_bootstrap.py
 ```
@@ -101,7 +91,7 @@ ValueError: Coordinator 'X' depends on 'Y' which is not initialized
 2. Verify Y is in `COORDINATOR_REGISTRY` (or the special-case `pipeline_orchestrator`)
 3. Check Y's own dependencies
 
-```python
+```bash
 # Inspect registry ordering
 grep -n "COORDINATOR_REGISTRY" app/coordination/coordination_bootstrap.py
 ```
@@ -163,26 +153,7 @@ ls -la data/coordination/
 chmod 755 data/coordination/
 ```
 
-### 6. DaemonManager Not Started
-
-**Symptom:**
-
-```
-RuntimeError: DaemonManager not initialized
-```
-
-**Cause:** Bootstrap was called but DaemonManager wasn't started.
-
-**Solution:**
-
-```python
-from app.coordination.daemon_manager import get_daemon_manager
-
-dm = get_daemon_manager()
-await dm.start_all()  # Or start individual daemons
-```
-
-### 7. Registry Validation Failed
+### 6. Registry Validation Failed
 
 **Symptom:**
 
@@ -240,32 +211,8 @@ validate_startup_order_or_raise()  # Raises if inconsistent
 
 ## Recovery Procedures
 
-### Full Bootstrap Reset
-
-If bootstrap is in a bad state:
-
-```python
-from app.coordination.coordination_bootstrap import reset_bootstrap
-reset_bootstrap()
-
-# Then reinitialize
-from app.coordination.coordination_bootstrap import bootstrap_coordination
-await bootstrap_coordination()
-```
-
-### Reinitialize Single Coordinator
-
-```python
-from app.coordination.coordination_bootstrap import reinitialize_coordinator
-await reinitialize_coordinator("data_pipeline_orchestrator")
-```
-
-### Rewire Event Subscriptions
-
-```python
-from app.coordination.coordination_bootstrap import rewire_event_subscriptions
-rewire_event_subscriptions()
-```
+Repair the cause first. Then restart the master loop as a whole: it starts the coordinators in the right order and makes
+all subscriptions. Parts of the bootstrap can't be repeated in a running process.
 
 ## Logging
 
@@ -273,7 +220,6 @@ Enable verbose bootstrap logging:
 
 ```bash
 export RINGRIFT_LOG_LEVEL=DEBUG
-export RINGRIFT_BOOTSTRAP_VERBOSE=true
 
 python scripts/master_loop.py
 ```
@@ -295,4 +241,3 @@ grep -i "bootstrap\|coordinator\|initialized" logs/coordination.log | tail -50
 
 - [DAEMON_FAILURE_RECOVERY.md](DAEMON_FAILURE_RECOVERY.md) - Daemon-specific issues
 - [COORDINATION_EVENT_SYSTEM.md](COORDINATION_EVENT_SYSTEM.md) - Event system details
-- [EVENT_WIRING_VERIFICATION.md](EVENT_WIRING_VERIFICATION.md) - Verify event wiring
