@@ -403,13 +403,13 @@ def main():
         "--min-random-win-rate",
         type=float,
         default=DEFAULT_MIN_RANDOM_WIN_RATE,
-        help=f"Minimum win rate vs random to qualify (default: {DEFAULT_MIN_RANDOM_WIN_RATE:.0%})",
+        help=f"Minimum win rate vs random to qualify (default: {DEFAULT_MIN_RANDOM_WIN_RATE:.0%}%)",
     )
     parser.add_argument(
         "--min-heuristic-win-rate",
         type=float,
         default=DEFAULT_MIN_HEURISTIC_WIN_RATE,
-        help=f"Minimum win rate vs heuristic to qualify (default: {DEFAULT_MIN_HEURISTIC_WIN_RATE:.0%})",
+        help=f"Minimum win rate vs heuristic to qualify (default: {DEFAULT_MIN_HEURISTIC_WIN_RATE:.0%}%)",
     )
     parser.add_argument(
         "--no-gating",

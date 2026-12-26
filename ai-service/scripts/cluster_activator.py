@@ -1156,7 +1156,7 @@ async def main():
     parser.add_argument(
         "--spawn-selfplay",
         action="store_true",
-        help="Spawn selfplay on idle nodes (< 20% GPU util)",
+        help="Spawn selfplay on idle nodes (< 20%% GPU util)",
     )
     parser.add_argument(
         "--activate-all",
