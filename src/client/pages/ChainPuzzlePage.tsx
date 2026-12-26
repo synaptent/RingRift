@@ -22,6 +22,7 @@ import {
   getDailyPuzzleIndex,
   getPuzzleDifficulty,
   loadSolvedPuzzleIds,
+  readSolvedPuzzleChange,
   saveSolvedPuzzleIds,
   type PuzzleFilter,
 } from '../utils/puzzleProgress';
@@ -132,14 +133,26 @@ export default function ChainPuzzlePage() {
     if (bank.length > 0) open((index - 1 + bank.length) % bank.length);
   }, [bank.length, index, open]);
 
+  const unsaved = useRef(new Set<string>());
   const markSolved = useCallback((puzzleId: string) => {
-    setSolvedIds((current) => {
-      if (current.has(puzzleId)) return current;
-      const updated = new Set(current);
-      updated.add(puzzleId);
-      saveSolvedPuzzleIds(updated);
-      return updated;
-    });
+    // Write only this tab's new solves, never a stale snapshot from page load.
+    unsaved.current.add(puzzleId);
+    const saved = saveSolvedPuzzleIds(unsaved.current);
+    if (saved) {
+      unsaved.current.clear();
+      setSolvedIds(saved);
+    } else {
+      setSolvedIds((current) => new Set(current).add(puzzleId));
+    }
+  }, []);
+
+  useEffect(() => {
+    const refresh = (event: StorageEvent) => {
+      const saved = readSolvedPuzzleChange(event);
+      if (saved) setSolvedIds(new Set([...saved, ...unsaved.current]));
+    };
+    window.addEventListener('storage', refresh);
+    return () => window.removeEventListener('storage', refresh);
   }, []);
 
   const solvedInBankCount = useMemo(

@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import {
+  loadSolvedPuzzleIds,
+  SOLVED_PUZZLES_STORAGE_KEY,
+} from '../../../src/client/utils/puzzleProgress';
 import ChainPuzzlePage from '../../../src/client/pages/ChainPuzzlePage';
 import {
   AccessibilityProvider,
@@ -283,6 +287,103 @@ describe('Issue #104 Hex8 player features (progress, undo, step solution, daily,
     jest.useRealTimers();
   });
 
+  function solveFirst() {
+    fireEvent.click(screen.getByRole('button', { name: 'Choose stack h4' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Land on h9,/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Land on c4,/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Land on f7,/ }));
+  }
+
+  it('keeps a solve from another tab even before its storage event reaches this page', async () => {
+    const view = show();
+    await advance(0);
+    fireEvent.click(screen.getByText('Play by coordinate'));
+    const first = bank.puzzles[0].id;
+    const second = bank.puzzles[1].id;
+    localStorage.setItem(SOLVED_PUZZLES_STORAGE_KEY, JSON.stringify([second]));
+    solveFirst();
+    expect(loadSolvedPuzzleIds()).toEqual(new Set([first, second]));
+    expect(screen.getByText(`2/${bank.count} solved`)).toBeVisible();
+    view.unmount();
+    show();
+    await advance(0);
+    expect(screen.getByText(`2/${bank.count} solved`)).toBeVisible();
+  });
+
+  it('refreshes solved counts after another tab saves or clears without disturbing a jump', async () => {
+    show();
+    await advance(0);
+    fireEvent.click(screen.getByText('Play by coordinate'));
+    fireEvent.click(screen.getByRole('button', { name: 'Choose stack h4' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Land on h9,/ }));
+    const key = SOLVED_PUZZLES_STORAGE_KEY;
+    // A queued event can be older than the current stored list.
+    localStorage.setItem(key, JSON.stringify([bank.puzzles[1].id, bank.puzzles[2].id]));
+    fireEvent(
+      window,
+      new StorageEvent('storage', { key, storageArea: localStorage, newValue: '[]' })
+    );
+    expect(screen.getByText(`2/${bank.count} solved`)).toBeVisible();
+    expect(screen.getByText('1 of 3 captured')).toBeVisible();
+    localStorage.removeItem(key);
+    fireEvent(window, new StorageEvent('storage', { key: null, storageArea: localStorage }));
+    expect(screen.getByText(`0/${bank.count} solved`)).toBeVisible();
+    expect(screen.getByText('1 of 3 captured')).toBeVisible();
+  });
+
+  it('keeps displayed progress when a storage notification arrives during a blocked read', async () => {
+    const key = SOLVED_PUZZLES_STORAGE_KEY;
+    localStorage.setItem(key, JSON.stringify([bank.puzzles[1].id]));
+    show();
+    await advance(0);
+    const read = jest.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+      throw new Error('Blocked');
+    });
+    try {
+      fireEvent(window, new StorageEvent('storage', { key, storageArea: localStorage }));
+      expect(screen.getByText(`1/${bank.count} solved`)).toBeVisible();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('keeps an unsaved solve in this tab and merges it on the next successful solve', async () => {
+    show();
+    await advance(0);
+    fireEvent.click(screen.getByText('Play by coordinate'));
+    const write = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('Quota exceeded');
+    });
+    try {
+      solveFirst();
+      expect(screen.getByText(`1/${bank.count} solved`)).toBeVisible();
+      expect(loadSolvedPuzzleIds().size).toBe(0);
+    } finally {
+      write.mockRestore();
+    }
+
+    const key = SOLVED_PUZZLES_STORAGE_KEY;
+    localStorage.setItem(key, JSON.stringify([bank.puzzles[1].id]));
+    fireEvent(window, new StorageEvent('storage', { key, storageArea: localStorage }));
+    expect(screen.getByText(`2/${bank.count} solved`)).toBeVisible();
+    expect(loadSolvedPuzzleIds().size).toBe(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
+    solveFirst();
+    expect(loadSolvedPuzzleIds()).toEqual(new Set([bank.puzzles[0].id, bank.puzzles[1].id]));
+  });
+
+  it('does not restore cleared solves from the list loaded on mount', async () => {
+    const key = SOLVED_PUZZLES_STORAGE_KEY;
+    localStorage.setItem(key, JSON.stringify([bank.puzzles[1].id]));
+    show();
+    await advance(0);
+    localStorage.removeItem(key);
+    fireEvent.click(screen.getByText('Play by coordinate'));
+    solveFirst();
+    expect(loadSolvedPuzzleIds()).toEqual(new Set([bank.puzzles[0].id]));
+    expect(screen.getByText(`1/${bank.count} solved`)).toBeVisible();
+  });
+
   it('persists solved progress, supports Undo step, and navigates Prev/Next/Daily/Filter', async () => {
     show();
     await advance(0);
@@ -298,10 +399,7 @@ describe('Issue #104 Hex8 player features (progress, undo, step solution, daily,
     expect(screen.getByRole('status')).toHaveTextContent('Undid last jump');
 
     // Solve puzzle #1 completely -> updates solved count & localStorage
-    fireEvent.click(screen.getByRole('button', { name: 'Choose stack h4' }));
-    fireEvent.click(screen.getByRole('button', { name: /^Land on h9,/ }));
-    fireEvent.click(screen.getByRole('button', { name: /^Land on c4,/ }));
-    fireEvent.click(screen.getByRole('button', { name: /^Land on f7,/ }));
+    solveFirst();
     expect(screen.getByRole('status')).toHaveTextContent('Solved!');
     expect(screen.getByText(`1/${bank.count} solved`)).toBeVisible();
     expect(screen.getByText('Solved')).toBeVisible();
