@@ -335,11 +335,11 @@ done
 # Validate one database
 python scripts/check_ts_python_replay_parity.py \
   --db data/games/canonical_hex8_2p.db \
-  --max-games 1000 \
-  --verbose
+  --limit-games-per-db 1000 \
+  --fail-on-divergence
 
-# If all games pass:
-# Output: "Parity check passed: 1000/1000 games replayed correctly"
+# If all games pass, this prints 0
+echo $?
 ```
 
 ### Step 3: Update Database Status
@@ -439,7 +439,7 @@ Parity Error: Move 45 capture failure
 ```bash
 python scripts/check_ts_python_replay_parity.py \
   --db data/games/canonical_hex8_2p.db \
-  --max-games 100 --verbose 2>&1 | grep "FAILED"
+  --limit-games-per-db 100 --compact   # one line for each difference
 ```
 
 2. **Dump state at failure:**
@@ -471,8 +471,8 @@ print(state)
 Add to coordinator crontab:
 
 ```bash
-# Run parity validation daily at 2 AM
-0 2 * * * cd ~/ringrift/ai-service && python scripts/run_canonical_selfplay_parity_gate.py --all >> logs/parity_gate.log 2>&1
+# Check 100 games of every canonical database daily at 2 AM
+0 2 * * * cd ~/ringrift/ai-service && for db in data/games/canonical_*.db; do python scripts/check_ts_python_replay_parity.py --db "$db" --limit-games-per-db 100 --fail-on-divergence || echo "FAILED $db"; done >> logs/parity_gate.log 2>&1
 ```
 
 ### CI/CD Integration
@@ -491,7 +491,7 @@ parity-check:
     - run: |
         python scripts/check_ts_python_replay_parity.py \
           --db data/games/test_sample.db \
-          --max-games 100
+          --limit-games-per-db 100 --fail-on-divergence
 ```
 
 ---

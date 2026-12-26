@@ -155,11 +155,7 @@ print(f'TRAINING_COMPLETED subscribers: {len(router.get_subscribers(\"TRAINING_C
 "
 ```
 
-**Fix**: Restart coordination bootstrap
-
-```bash
-python scripts/launch_daemons.py --restart EVENT_ROUTER FEEDBACK_LOOP DATA_PIPELINE
-```
+**Fix**: Restart the program that runs the daemons (`master_loop.py` or `launch_daemons.py`, or its service)
 
 ### 6. Model Checkpoint Corruption
 

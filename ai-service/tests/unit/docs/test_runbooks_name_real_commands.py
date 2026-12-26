@@ -18,6 +18,12 @@ SCRIPT = re.compile(r"(?<![\w/.-])scripts/[\w/]+\.(?:py|sh)\b")
 MODULE = re.compile(r"python3? -m ((?:app|scripts)\.[\w.]+)")
 ADDRESS = re.compile(r":8770(/[\w/.-]*\w)")
 
+# Scripts that define their options in another file
+OPTIONS_DEFINED_IN = {
+    "scripts/p2p_orchestrator.py": "scripts/p2p/entrypoint.py",
+    "scripts/selfplay.py": "app/training/selfplay_config.py",
+}
+
 
 def _p2p_addresses() -> list[re.Pattern[str]]:
     """The addresses the P2P orchestrator answers, with `{name}` parts as patterns."""
@@ -69,13 +75,34 @@ def test_runbook_names_only_what_exists(runbook: Path):
     assert not missing, f"{runbook.name} names things that don't exist: {sorted(missing)}"
 
 
+def _commands(runbook: Path) -> list[str]:
+    """The lines of a runbook, with commands that continue on the next line joined."""
+    return runbook.read_text().replace("\\\n", " ").splitlines()
+
+
+@pytest.mark.parametrize("runbook", RUNBOOKS, ids=lambda path: path.stem)
+def test_scripts_have_the_options_they_are_called_with(runbook: Path):
+    unknown = set()
+    for command in _commands(runbook):
+        for script, arguments in re.findall(r"(?<![\w/.-])(scripts/[\w/]+\.py)([^|;&`#]*)", command):
+            path = AI_SERVICE / OPTIONS_DEFINED_IN.get(script, script)
+            if not path.exists():
+                continue
+            known = set(re.findall(r"[\"'](--[a-z][\w-]*)[\"']", path.read_text()))
+            for option in re.findall(r"(?<=\s)--[a-z][\w-]*", arguments):
+                # argparse accepts the beginning of an option as well
+                if not any(name.startswith(option) for name in known):
+                    unknown.add(f"{script} {option}")
+
+    assert not unknown, f"{runbook.name} uses options that don't exist: {sorted(unknown)}"
+
+
 @pytest.mark.parametrize("runbook", RUNBOOKS, ids=lambda path: path.stem)
 def test_changing_requests_carry_the_cluster_token(runbook: Path):
     """The orchestrator refuses every POST without the token."""
-    commands = runbook.read_text().replace("\\\n", " ").splitlines()
     refused = [
         command.strip()
-        for command in commands
+        for command in _commands(runbook)
         if "curl -X POST" in command and ":8770/" in command and "Authorization: Bearer" not in command
     ]
 

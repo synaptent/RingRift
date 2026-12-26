@@ -153,10 +153,11 @@ rsync -avz --progress \
   ${NODE_USER}@${NODE_IP}:/root/ringrift/ai-service/data/games/*.db \
   /Volumes/RingRift-Data/cluster_games/recovered/
 
-# Consolidate into canonical databases
+# Consolidate into canonical databases. Look at the plan first, then run it without --dry-run
 python scripts/consolidate_jsonl_databases.py \
-  --source /Volumes/RingRift-Data/cluster_games/recovered \
-  --output data/games
+  --source-dir /Volumes/RingRift-Data/cluster_games/recovered \
+  --dest-dir data/games \
+  --dry-run
 ```
 
 ### Option 3: Database Consolidation
@@ -166,8 +167,8 @@ Merge scattered databases into canonical databases:
 ```bash
 # Run consolidation script
 python scripts/consolidate_jsonl_databases.py \
-  --strict \
-  --deduplicate-by game_id
+  --dest-dir data/games \
+  --strict
 
 # Verify consolidation
 for db in data/games/canonical_*.db; do

@@ -35,16 +35,16 @@ Parity mismatches occur when the Python rules engine (`ai-service/app/rules/`) p
 ```bash
 # Validate specific database
 python scripts/check_ts_python_replay_parity.py \
-  --db data/games/my_games.db \
-  --verbose
+  --db data/games/my_games.db
 
 # Validate with state bundle emission for debugging
 python scripts/check_ts_python_replay_parity.py \
   --db data/games/my_games.db \
   --emit-state-bundles-dir parity_bundles/
 
-# Run canonical parity gate (validates all configs)
-python scripts/run_canonical_selfplay_parity_gate.py --board-type hex8
+# Run canonical parity gate (plays new games on one board and checks them)
+python scripts/run_canonical_selfplay_parity_gate.py --board-type hex8 \
+  --num-games 20 --db data/games/hex8_parity_gate.db
 ```
 
 ### 3.2 Identify Divergence Point
@@ -213,7 +213,7 @@ if is_anm_state(state):
 # Re-run parity validation
 python scripts/check_ts_python_replay_parity.py \
   --db data/games/my_games.db \
-  --fail-fast
+  --fail-on-divergence
 
 # Run full parity test suite
 pytest tests/parity/ -v
@@ -240,8 +240,8 @@ Always run parity validation before training:
 # Parity gate script
 python scripts/run_canonical_selfplay_parity_gate.py \
   --board-type hex8 \
-  --games 100 \
-  --fail-threshold 0  # Zero tolerance
+  --num-games 100 \
+  --db data/games/hex8_parity_gate.db
 ```
 
 ### 5.2 CI/CD Parity Tests

@@ -22,8 +22,9 @@ curl -s http://leader:8770/status | jq '
   {node: .key, jobs: .value.selfplay_jobs, gpu: .value.gpu_percent}
 '
 
-# Auto-cleanup zombies (Dec 2025)
-cd ai-service && python scripts/auto_start_idle_selfplay.py --cleanup-only
+# End the stuck jobs of a node
+curl -X POST http://NODE_IP:8770/restart_stuck_jobs \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
 
 ## Diagnosis
@@ -71,18 +72,15 @@ sqlite3 data/games/selfplay.db "SELECT COUNT(*) FROM games"
 
 ## Resolution
 
-### Option 1: Automated Cleanup (Recommended)
+### Option 1: Ask the Node's Orchestrator (Recommended)
 
 ```bash
-# From coordinator node (has SSH access to cluster)
-cd ai-service
-
-# Clean up all zombie nodes
-python scripts/auto_start_idle_selfplay.py --cleanup-only
-
-# Or clean up and restart selfplay
-python scripts/auto_start_idle_selfplay.py --cleanup-zombies
+# Ends all selfplay jobs the orchestrator on that node knows, and clears its job list
+curl -X POST http://NODE_IP:8770/restart_stuck_jobs \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
+
+New jobs start by themselves only where `RINGRIFT_SELFPLAY_AUTOSTART` is `true`.
 
 ### Option 2: Manual Process Cleanup
 
@@ -123,13 +121,6 @@ The `IdleDetectionLoop` now automatically detects zombie nodes:
 curl -s http://localhost:8770/status | jq '.idle_detection_stats.zombie_nodes'
 ```
 
-### Automatic Cleanup in Daemon Mode
-
-```bash
-# Run auto-start with zombie cleanup enabled
-python scripts/auto_start_idle_selfplay.py --daemon --cleanup-zombies
-```
-
 ## Related
 
 - [DAEMON_FAILURE_RECOVERY.md](./DAEMON_FAILURE_RECOVERY.md) - Daemon restart procedures
@@ -140,4 +131,3 @@ python scripts/auto_start_idle_selfplay.py --daemon --cleanup-zombies
 
 - Dec 2025: Added zombie detection to IdleDetectionLoop
 - Dec 2025: Added `/admin/reset_node_jobs` endpoint
-- Dec 2025: Added `--cleanup-zombies` flag to auto_start_idle_selfplay.py
