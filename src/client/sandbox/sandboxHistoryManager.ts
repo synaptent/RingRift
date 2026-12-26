@@ -25,6 +25,7 @@ import {
   deserializeGameState,
   type SerializedGameState,
 } from '../../shared/engine/contracts/serialization';
+import { scenarioPositionError } from './scenarioValidation';
 
 /**
  * Interface for accessing and modifying game state from the sandbox engine.
@@ -236,6 +237,9 @@ export function restoreOpening(
   finalState: GameState
 ): GameState | null {
   try {
+    // A device save can bypass file import. Replaying to the same final
+    // position does not check a stack's own coordinates against its cell.
+    if (scenarioPositionError(saved, finalState.boardType, finalState.players.length)) return null;
     const opening = deserializeGameState(saved);
     if (opening.moveHistory.length > 0 || opening.boardType !== finalState.boardType) return null;
     const players = playersAtStart(finalState).flatMap((player) => {

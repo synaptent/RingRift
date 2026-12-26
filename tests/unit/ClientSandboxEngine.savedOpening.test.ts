@@ -210,6 +210,36 @@ describe('the opening saved with a custom sandbox game', () => {
     expect(loaded.getStateAtMoveIndex(0)).toBeNull();
   });
 
+  it.each([
+    ['the final landing', { x: 3, y: 2 }],
+    ['an off-board cell', { x: 8, y: 0 }],
+  ] as const)(
+    'blocks Undo into a saved opening whose stack points to %s',
+    async (_label, position) => {
+      const original = customGame();
+      await original.handleHumanCellClick({ x: 3, y: 4 });
+      await original.handleHumanCellClick({ x: 3, y: 2 });
+      const saved = original.getSerializedState();
+      const opening = original.getSerializedOpening();
+      if (!opening) throw new Error('no opening');
+      expect(
+        undo(undo(load(saved, opening)))
+          .getGameState()
+          .board.stacks.get('0,0')?.position
+      ).toEqual({ x: 0, y: 0 });
+
+      // A device save goes straight to the engine without the file import checks.
+      opening.board.stacks['0,0'].position = position;
+      const loaded = load(saved, opening);
+      expect(loaded.getSerializedState().board).toEqual(saved.board);
+      expect(loaded.getGameState().currentPlayer).toBe(2);
+      const undoIndex = loaded.getUndoIndex();
+      expect(undoIndex === null ? null : loaded.getPlaybackUntil(undoIndex)).toBeNull();
+      expect(loaded.getStateAtMoveIndex(0)).toBeNull();
+      expect(loaded.getSerializedOpening()).toBeNull();
+    }
+  );
+
   it('still rebuilds an ordinary game when its saved opening is damaged', async () => {
     const original = engine();
     await playRandomly(original, 5, 12);
