@@ -273,7 +273,7 @@ const DERIVED_PAYMENT_ID = 'derived-territory-elim-';
  */
 export const SandboxGameHost: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user } = useAuth();
+  const { user, isLoading } = useAuth();
   const { colorVisionMode } = useAccessibility();
   const { markWelcomeSeen, markGameCompleted } = useFirstTimePlayer();
   const presetParam = searchParams.get('preset');
@@ -540,6 +540,22 @@ export const SandboxGameHost: React.FC = () => {
     if (!stage) setStartingPreset(false);
   }, []);
   const launch = useGameLaunch(updateLaunchStage);
+
+  // A profile can arrive after a visitor opens a link or starts typing.
+  // Resolving that initial lookup keeps the same drafts and local launch.
+  // A later account change retires both, leaving the running board intact.
+  const account = user?.id ?? (isLoading ? undefined : null);
+  const [session, setSession] = useState({ account, generation: 0 });
+  if (session.account !== account) {
+    setSession({
+      account,
+      generation: session.account === undefined ? session.generation : session.generation + 1,
+    });
+  }
+  React.useLayoutEffect(() => {
+    if (session.generation > 0) launch.cancel();
+  }, [launch, session.generation]);
+
   const pendingFork = useRef<{ position: GameState; signal: AbortSignal } | null>(null);
   const checkScenario = useCallback(
     (
@@ -2620,6 +2636,7 @@ export const SandboxGameHost: React.FC = () => {
             aria-busy={!!launchStage}
           >
             <SandboxGameConfig
+              key={`setup-${session.generation}`}
               config={config}
               onConfigChange={handleSetupChange}
               onPlayerTypeChange={handlePlayerTypeChange}
@@ -2646,6 +2663,7 @@ export const SandboxGameHost: React.FC = () => {
           <div className="fixed inset-x-3 bottom-24 z-40 sm:bottom-4">{launchProgress}</div>
         )}
         <ScenarioPickerModal
+          key={`picker-${session.generation}`}
           isOpen={showScenarioPicker}
           onClose={() => setShowScenarioPicker(false)}
           onSelectScenario={handleLoadScenario}
@@ -2990,6 +3008,7 @@ export const SandboxGameHost: React.FC = () => {
       )}
 
       <ScenarioPickerModal
+        key={`picker-${session.generation}`}
         isOpen={showScenarioPicker}
         onClose={() => setShowScenarioPicker(false)}
         onSelectScenario={handleLoadScenario}
@@ -2997,6 +3016,7 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       <SaveStateDialog
+        key={`save-${session.generation}`}
         isOpen={diagnosticsState.showSaveStateDialog}
         onClose={() => diagnosticsActions.setShowSaveStateDialog(false)}
         gameState={sandboxGameState}
