@@ -313,16 +313,7 @@ python scripts/fix_elo_database.py --db data/unified_elo.db --deduplicate --dry-
 
 ## Alerting
 
-Alerts are configured in `config/monitoring/alerting-rules.yaml`:
-
-| Alert                        | Severity | Description                           |
-| ---------------------------- | -------- | ------------------------------------- |
-| `PromotionExecutionFailures` | High     | Multiple promotion execution failures |
-| `HighPromotionRejectionRate` | Warning  | >80% promotion rejections             |
-| `SignificantEloDrift`        | High     | Significant Elo drift detected        |
-| `EloSyncFailureSpike`        | High     | Multiple sync failures                |
-| `EloSyncConflicts`           | Warning  | High conflict rate                    |
-| `HighEloDriftPersistent`     | Warning  | Drift >100 for >1 hour                |
+No Prometheus alerts are set up for these figures.
 
 ## Grafana Dashboard
 
@@ -836,18 +827,6 @@ The Rollback Monitoring section includes:
 | Model Elo Regression | Timeseries | Elo regression over time         |
 | Rollback Events      | Timeseries | Rollback events with results     |
 | Regression Checks    | Timeseries | Check frequency and trigger rate |
-
-## Alerting Rules
-
-Additional alerts in `config/monitoring/alerting-rules.yaml`:
-
-| Alert                    | Severity | Description                        |
-| ------------------------ | -------- | ---------------------------------- |
-| `AutoRollbackTriggered`  | High     | Automatic rollback triggered       |
-| `AutoRollbackFailed`     | Critical | Automatic rollback FAILED          |
-| `ModelAtRiskOfRollback`  | Warning  | Model at risk for 15+ minutes      |
-| `SevereEloRegression`    | High     | Elo regression >50 for 10+ minutes |
-| `MultipleRollbacksInDay` | Warning  | 3+ rollbacks in 24 hours           |
 
 ---
 

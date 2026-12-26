@@ -287,25 +287,7 @@ Then in Grafana:
 
 ### Alerting
 
-Configure alerts in Prometheus using `config/monitoring/alerting-rules.yaml`:
-
-**Critical Alerts:**
-
-- `AILoopDown` - Loop process is down for 5+ minutes
-- `NoGamesSynced` - No games synced in 30 minutes
-- `AllHostsFailed` - All hosts unreachable
-
-**High Severity:**
-
-- `TrainingStuck` - Training running for 2+ hours
-- `HighSyncErrorRate` - Sync errors exceeding threshold
-- `GamesPendingThresholdExceeded` - 5000+ games pending training
-
-**Warning:**
-
-- `NoPromotionsIn24h` - Training but no improvements
-- `EloDecline` - Elo trending negative
-- `LowActiveHosts` - Fewer than 5 hosts active
+The alerts on training that Prometheus loads are in `monitoring/prometheus/alerting-rules.yaml`, at the top of the repository. They need the jobs for training computers from `monitoring/prometheus.yml.example`.
 
 ### Quick Health Check
 
@@ -544,20 +526,6 @@ The unified AI loop dashboard includes a "Cluster Utilization" section with:
 - Utilization over time chart
 - Config weight distribution
 
-### Prometheus Alerts
-
-Utilization alerts in `monitoring/prometheus/rules/utilization_alerts.yml`:
-
-| Alert                     | Condition                | Severity |
-| ------------------------- | ------------------------ | -------- |
-| `CPUUnderutilized`        | CPU < 60% for 30m        | Warning  |
-| `CPUOverutilized`         | CPU > 80% for 30m        | Warning  |
-| `GPUUnderutilized`        | GPU < 60% for 30m        | Warning  |
-| `GPUOverutilized`         | GPU > 80% for 30m        | Warning  |
-| `GPUCriticallyOverloaded` | GPU > 95% for 10m        | Critical |
-| `HighMemoryUtilization`   | Memory > 85% for 30m     | Warning  |
-| `ProlongedBackpressure`   | Backpressure active > 1h | Warning  |
-
 ### Predictive Scaling
 
 The system predicts future utilization and proactively adjusts:
@@ -644,24 +612,22 @@ status = get_utilization_status()
 
 ## Files Reference
 
-| File                                                 | Purpose                            |
-| ---------------------------------------------------- | ---------------------------------- |
-| `scripts/master_loop.py`                             | Main daemon coordinator            |
-| `scripts/deploy_unified_loop.sh`                     | Cluster deployment script          |
-| `scripts/run_strength_regression_gate.py`            | Pre-promotion regression tests     |
-| `config/unified_loop.yaml`                           | Main configuration                 |
-| `config/distributed_hosts.yaml`                      | Cluster host inventory (canonical) |
-| `config/distributed_hosts.yaml`                      | Data sync host definitions (SSoT)  |
-| `config/systemd/master-loop.service`                 | Systemd service file               |
-| `config/monitoring/grafana-dashboard.json`           | Grafana dashboard                  |
-| `config/monitoring/alerting-rules.yaml`              | Prometheus alert rules             |
-| `app/coordination/resource_optimizer.py`             | Resource utilization optimizer     |
-| `app/coordination/resource_targets.py`               | Utilization target definitions     |
-| `monitoring/prometheus/rules/utilization_alerts.yml` | Utilization-specific alerts        |
-| `deploy/grafana/unified-ai-loop-dashboard.json`      | Main Grafana dashboard             |
-| `logs/unified_loop/daemon.log`                       | Daemon log file                    |
-| `data/coordination/master_loop_state.db`             | Persistent state                   |
-| `data/coordination/resource_state.db`                | Resource optimizer state DB        |
+| File                                            | Purpose                            |
+| ----------------------------------------------- | ---------------------------------- |
+| `scripts/master_loop.py`                        | Main daemon coordinator            |
+| `scripts/deploy_unified_loop.sh`                | Cluster deployment script          |
+| `scripts/run_strength_regression_gate.py`       | Pre-promotion regression tests     |
+| `config/unified_loop.yaml`                      | Main configuration                 |
+| `config/distributed_hosts.yaml`                 | Cluster host inventory (canonical) |
+| `config/distributed_hosts.yaml`                 | Data sync host definitions (SSoT)  |
+| `config/systemd/master-loop.service`            | Systemd service file               |
+| `config/monitoring/grafana-dashboard.json`      | Grafana dashboard                  |
+| `app/coordination/resource_optimizer.py`        | Resource utilization optimizer     |
+| `app/coordination/resource_targets.py`          | Utilization target definitions     |
+| `deploy/grafana/unified-ai-loop-dashboard.json` | Main Grafana dashboard             |
+| `logs/unified_loop/daemon.log`                  | Daemon log file                    |
+| `data/coordination/master_loop_state.db`        | Persistent state                   |
+| `data/coordination/resource_state.db`           | Resource optimizer state DB        |
 
 ## Command Reference
 

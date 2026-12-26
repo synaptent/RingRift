@@ -292,8 +292,8 @@ Graceful degradation exposes Prometheus metrics for monitoring:
 
 ### Alerting Rules
 
-Prometheus alerts are configured in `monitoring/prometheus/rules/utilization_alerts.yml`.
-Alert thresholds are intentionally conservative compared to `resource_guard` limits.
+No Prometheus alerts are set up for these figures. Suggested limits, on the cautious side of the
+`resource_guard` limits:
 
 | Alert                       | Threshold | Severity |
 | --------------------------- | --------- | -------- |
