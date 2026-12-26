@@ -281,6 +281,34 @@ describe('the opening saved with a custom sandbox game', () => {
     check(back);
   });
 
+  it('keeps absent game settings absent even if the opening supplies them', () => {
+    const game = customGame();
+    const opening = {
+      ...game.getSerializedState(),
+      rulesOptions: { swapRuleEnabled: true },
+      lpsRoundsRequired: 1,
+      territoryVictoryMinimum: 1,
+    };
+    const saved = { ...game.getGameState() };
+    delete saved.rulesOptions;
+    delete saved.lpsRoundsRequired;
+    delete saved.territoryVictoryMinimum;
+
+    const restored = restoreOpening(opening, saved);
+    expect(restored).not.toBeNull();
+    expect(restored).not.toHaveProperty('rulesOptions');
+    expect(restored).not.toHaveProperty('lpsRoundsRequired');
+    expect(restored).not.toHaveProperty('territoryVictoryMinimum');
+
+    const settings = {
+      rulesOptions: { swapRuleEnabled: false },
+      lpsRoundsRequired: 3,
+      territoryVictoryMinimum: 33,
+    };
+    expect(restoreOpening(opening, { ...saved, ...settings })).toMatchObject(settings);
+    expect(opening.rulesOptions.swapRuleEnabled).toBe(true);
+  });
+
   it('plays on by the rules of the saved game, not those in an edited opening', async () => {
     const original = customGame();
     await original.handleHumanCellClick({ x: 3, y: 4 });

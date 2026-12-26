@@ -248,22 +248,21 @@ export function restoreOpening(
       return null;
     // The game goes on by its own rules after Undo, whatever an edited file says here.
     const {
-      id,
-      rulesOptions,
-      victoryThreshold,
-      territoryVictoryThreshold,
-      territoryVictoryMinimum,
-      lpsRoundsRequired,
-    } = finalState;
+      rulesOptions: _openingOptions,
+      territoryVictoryMinimum: _openingMinimum,
+      lpsRoundsRequired: _openingRounds,
+      ...position
+    } = opening;
+    const { rulesOptions, territoryVictoryMinimum, lpsRoundsRequired } = finalState;
     return {
-      ...opening,
-      id,
+      ...position,
+      id: finalState.id,
       players,
-      rulesOptions,
-      victoryThreshold,
-      territoryVictoryThreshold,
-      territoryVictoryMinimum,
-      lpsRoundsRequired,
+      victoryThreshold: finalState.victoryThreshold,
+      territoryVictoryThreshold: finalState.territoryVictoryThreshold,
+      ...(rulesOptions !== undefined && { rulesOptions }),
+      ...(territoryVictoryMinimum !== undefined && { territoryVictoryMinimum }),
+      ...(lpsRoundsRequired !== undefined && { lpsRoundsRequired }),
     };
   } catch {
     return null;
