@@ -120,8 +120,6 @@ def build_player_config(agent_id: str, model_dir: Path, seed: int | None = None)
         player = {"ai_type": "random", "difficulty": 1}
     elif agent_id == "heuristic":
         player = {"ai_type": "heuristic", "difficulty": 2}
-    elif agent_id.startswith("gmo"):
-        player = {"ai_type": "gmo", "difficulty": 5, "nn_model_id": agent_id}
     else:
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+=-]*", agent_id):
             raise ValueError(f"{agent_id!r} is no model ID")

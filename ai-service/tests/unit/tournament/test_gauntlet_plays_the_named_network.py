@@ -54,6 +54,18 @@ def test_a_network_plays_from_the_file_that_was_found(models):
         build_player_config("unknown", models)
 
 
+@pytest.mark.parametrize("name", ["gmo", "gmo_square8_2p"])
+def test_a_name_that_starts_with_gmo_is_a_network_like_any_other(models, name):
+    from app.tournament.distributed_gauntlet import build_player_config
+
+    with pytest.raises(FileNotFoundError, match=name):
+        build_player_config(name, models)
+    (models / f"{name}.pth").touch()
+    config = build_player_config(name, models)
+    assert config["nn_model_id"] == str((models / f"{name}.pth").resolve())
+    assert config["require_network"] is True
+
+
 @pytest.mark.parametrize("form", ["../outside", "{outside}", "sub/../../outside", "known\n", ""])
 def test_only_files_in_the_models_folder_can_play(models, form):
     from app.tournament.distributed_gauntlet import build_player_config
