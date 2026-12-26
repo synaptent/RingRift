@@ -431,3 +431,25 @@ async def test_evaluation_worker_fails_persistent_queue_when_model_file_missing(
     daemon._persistent_queue.fail_batch.assert_called_once_with(
         ["sib-missing"], "model_not_found"
     )
+
+
+def test_evaluation_runs_are_recorded(tmp_path):
+    """The start and the end of an evaluation have to reach the gauntlet_runs table."""
+    from app.tournament.unified_elo_db import EloDatabase
+
+    daemon = EvaluationDaemon()
+    database = EloDatabase(tmp_path / "elo.db")
+    with patch("app.tournament.unified_elo_db.get_elo_database", return_value=database):
+        daemon._record_gauntlet_start("run-1", "hex8_2p")
+        daemon._record_gauntlet_start("run-2", "hex8_3p")
+        daemon._record_gauntlet_complete("run-1", 1, 40, "completed")
+
+    rows = database._get_connection().execute(
+        "SELECT run_id, config_key, models_evaluated, total_games, status, completed_at IS NOT NULL "
+        "FROM gauntlet_runs ORDER BY run_id"
+    ).fetchall()
+    database.close()
+    assert [tuple(row) for row in rows] == [
+        ("run-1", "hex8_2p", 1, 40, "completed", 1),
+        ("run-2", "hex8_3p", 0, 0, "running", 0),
+    ]

@@ -32,12 +32,14 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import logging
 import sqlite3
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Awaitable
 
@@ -50,6 +52,22 @@ logger = logging.getLogger(__name__)
 
 # Default database path
 DEFAULT_DLQ_PATH = Path("data/coordination/dead_letter_queue.db")
+
+# Entries that are failed work and not a failed event: nobody subscribes to them, so the
+# module that queued them retries them. By name, as these modules import this one.
+RETRY_FUNCTIONS = {
+    "elo_recording_failed": ("app.training.elo_recording", "retry_failed_recording"),
+}
+
+
+async def _retry_by_function(event_type: str, payload: dict) -> None:
+    """Retry an entry of RETRY_FUNCTIONS, in a thread as it may wait for a database."""
+    module_name, function_name = RETRY_FUNCTIONS[event_type]
+
+    def _retry() -> None:
+        getattr(importlib.import_module(module_name), function_name)(payload)
+
+    await asyncio.to_thread(_retry)
 
 
 @dataclass
@@ -333,6 +351,8 @@ class DeadLetterQueue:
 
         # Check if handlers registered
         handlers = self._handlers.get(event.event_type, [])
+        if not handlers and event.event_type in RETRY_FUNCTIONS:
+            handlers = [partial(_retry_by_function, event.event_type)]
         if not handlers:
             # Feb 2026: Fall back to re-publishing through the event router.
             # Previously, events with no DLQ-specific handlers were silently

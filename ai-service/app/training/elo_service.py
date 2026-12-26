@@ -82,7 +82,7 @@ from app.training.elo_backend import (
     get_raft_elo_store,
     reset_raft_elo_store_cache,  # noqa: F401
 )
-from app.training.elo_match_layout import insert_match, match_columns, normalize_match
+from app.training.elo_match_layout import has_text_id, insert_match, match_columns, normalize_match
 from app.training.elo_reporting_mixin import EloReportingMixin
 from app.training.elo_types import (
     EloRating,
@@ -1294,6 +1294,13 @@ class EloService(EloReportingMixin):
             confidence=0.0
         )
 
+    def has_match(self, match_id: str) -> bool:
+        """Whether a match with this id is saved."""
+        conn = self._get_connection()
+        id_column = "id" if has_text_id(match_columns(conn)) else "game_id"
+        row = conn.execute(f"SELECT 1 FROM match_history WHERE {id_column} = ? LIMIT 1", (match_id,)).fetchone()
+        return row is not None
+
     def record_match(
         self,
         participant_a: str,
@@ -1309,6 +1316,7 @@ class EloService(EloReportingMixin):
         # January 2026: Default to "gumbel_mcts" to ensure harness tracking
         harness_type: str = "gumbel_mcts",
         is_multi_harness: bool = False,
+        match_id: str | None = None,
     ) -> MatchResult:
         """Record a match result and update Elo ratings.
 
@@ -1342,6 +1350,7 @@ class EloService(EloReportingMixin):
                 all matches have harness tracking. PREFER using elo_recording facade.
             is_multi_harness: True if this match is part of a multi-harness evaluation.
                 When True, the harness_type is included in emitted events.
+            match_id: Id to save the match under (default: a new one). See has_match().
         """
         if not isinstance(participant_a, str) or not participant_a.strip():
             raise ValueError(f"participant_a must be a non-empty string, got {participant_a!r}")
@@ -1369,7 +1378,7 @@ class EloService(EloReportingMixin):
         game_length = int(game_length)
         duration_sec = float(duration_sec)
 
-        match_id = str(uuid.uuid4())
+        match_id = match_id or str(uuid.uuid4())
         timestamp = datetime.now(timezone.utc).isoformat()
 
         # December 30, 2025: Merge harness info into metadata without mutating caller's dict
