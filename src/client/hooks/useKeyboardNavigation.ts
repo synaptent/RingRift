@@ -398,7 +398,14 @@ export function useGlobalGameShortcuts(shortcuts: GlobalGameShortcuts) {
         case 'z':
           if (isModifier && !e.altKey) {
             const handler = e.shiftKey ? current.onRedo : current.onUndo;
-            if (handler) {
+            // Practice allows Undo on the result. A second dialog such as Controls
+            // still owns the keys even when focus falls back to the document.
+            if (
+              handler &&
+              !document.querySelector(
+                'dialog[open], [aria-modal="true"]:not([aria-labelledby="victory-title"])'
+              )
+            ) {
               e.preventDefault();
               handler();
             }

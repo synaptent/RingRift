@@ -135,6 +135,44 @@ describe('sandbox undo', () => {
     expect(game.moves().slice(0, 2)).toEqual(['place_ring', 'move_stack']);
   });
 
+  it.each([{ metaKey: true }, { ctrlKey: true }])(
+    'limits Undo to an unobscured result (%j)',
+    async (modifier) => {
+      jest.spyOn(storage, 'storeGameLocally').mockResolvedValue({ success: true, id: 'x' });
+      const game = await open('You and a friend');
+      await game.press({ x: 3, y: 4 });
+      await game.press({ x: 3, y: 2 });
+      const first = game.engine().getGameState().id;
+      await act(async () => {
+        finish(game.engine(), 2);
+        game.state().setSandboxStateVersion((v) => v + 1);
+      });
+      // Skip the final move and the pause on the last position.
+      for (let i = 0; i < 2; i++) {
+        fireEvent.keyDown(document.body, { key: ' ' });
+        fireEvent.keyUp(document.body, { key: ' ' });
+      }
+      const result = screen.getByTestId('victory-modal');
+      expect(result.closest('[aria-modal="true"]')).toBeInTheDocument();
+      fireEvent.keyDown(result, { key: '?' });
+      const controls = screen.getByTestId('board-controls-close-button');
+      await act(async () => {
+        fireEvent.keyDown(controls, { key: 'z', ...modifier });
+      });
+      expect(game.engine().getGameState().id).toBe(first);
+      expect(game.engine().getGameState().gameStatus).toBe('completed');
+      fireEvent.click(controls);
+      expect(result).toBeInTheDocument();
+      await act(async () => {
+        fireEvent.keyDown(result, { key: 'z', ...modifier });
+      });
+      expect(result).not.toBeInTheDocument();
+      expect(game.engine().getGameState().gameStatus).toBe('active');
+      expect(game.engine().getGameState().id).not.toBe(first);
+      expect(game.moves()).toEqual(['place_ring']);
+    }
+  );
+
   it('plays on after a finished game, and saves the new ending as its own game', async () => {
     const store = jest
       .spyOn(storage, 'storeGameLocally')
