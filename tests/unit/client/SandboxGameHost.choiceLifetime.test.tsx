@@ -52,7 +52,7 @@ jest.mock('../../../src/client/sandbox/sandboxRulesUxTelemetry', () => ({
 const stack = { x: 5, y: 4 };
 const cell = { x: 3, y: 2 };
 
-function setup(numPlayers = 2, renderBoard = false) {
+function setup(numPlayers = 2, renderBoard = false, rulesSnippet?: string) {
   jest.mocked(checkOpponents).mockReset().mockResolvedValue('service');
   const lifetime = jest.spyOn(lifecycle, 'useSandboxGameLifecycle');
   const interact = jest.spyOn(interactions, 'useSandboxInteractions');
@@ -171,6 +171,7 @@ function setup(numPlayers = 2, renderBoard = false) {
         id: withPayment ? 'payment' : 'practice',
         name: 'Territory',
         description: 'Synthetic',
+        ...(rulesSnippet && { onboarding: true, rulesSnippet }),
         category: 'custom',
         tags: [],
         boardType: 'square8',
@@ -273,6 +274,28 @@ describe('sandbox choice lifetime across game boundaries', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     mockSignedIn = false;
+  });
+
+  it('keeps the practice lesson with its original board across replay', async () => {
+    const { open, finish } = heldReplay();
+    const lesson = 'Close the square along the top edge.';
+    const game = setup(2, true, lesson);
+    await game.restore(false);
+    const original = game.engine();
+    await open();
+    expect(screen.getByText(lesson)).toBeVisible();
+    await act(async () => finish());
+    expect(game.view().boardState.type).toBe('hex8');
+    expect(screen.queryByText(lesson)).toBeNull();
+    expect(screen.queryByText('Scenario: Territory')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Exit Replay' }));
+    });
+    expect(game.engine()).toBe(original);
+    expect(game.view().boardState.type).toBe('square8');
+    expect(screen.getByText(lesson)).toBeVisible();
+    expect(game.fromScenario()).toBe(true);
   });
 
   it.each([

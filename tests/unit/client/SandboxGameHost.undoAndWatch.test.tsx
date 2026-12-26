@@ -12,6 +12,9 @@ import { SoundProvider } from '../../../src/client/contexts/SoundContext';
 import { AccessibilityProvider } from '../../../src/client/contexts/AccessibilityContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { saveCurrentGameState } from '../../../src/client/sandbox/statePersistence';
+import { loadCustomScenarios } from '../../../src/client/sandbox/scenarioLoader';
+import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../../src/client/sandbox/scenarioTypes';
 import * as rng from '../../../src/shared/utils/rng';
 import * as storage from '../../../src/client/services/LocalGameStorage';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
@@ -77,6 +80,75 @@ const finish = (engine: ClientSandboxEngine, winner: number) => {
     finalScore: { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} },
   } as ReturnType<ClientSandboxEngine['getVictoryResult']>;
 };
+
+describe('seats when loading a saved position', () => {
+  const friends = 'You and a friend';
+  const computer = 'You and the computer';
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    localStorage.removeItem(CUSTOM_SCENARIOS_STORAGE_KEY);
+  });
+
+  it.each([
+    [friends, friends, 'human'],
+    [friends, computer, 'ai'],
+    [computer, computer, 'ai'],
+  ])('saves with %s and reloads with %s', async (start, resume, expected) => {
+    const game = await open(start);
+    await game.press({ x: 3, y: 4 });
+    const engine = game.engine();
+    saveCurrentGameState(engine.getGameState(), {
+      name: 'Before moving',
+      opening: engine.getSerializedOpening(),
+    });
+    cleanup();
+    jest.restoreAllMocks();
+    const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
+    const fresh = await open(resume);
+    const before = fresh.engine();
+    const [saved] = loadCustomScenarios();
+    if (start === computer) expect(saved.keepSeats).toBeUndefined();
+    await act(async () => {
+      modal.mock.calls.at(-1)?.[0].onSelectScenario(saved);
+    });
+    expect(fresh.engine()).not.toBe(before);
+    expect(fresh.moves()).toEqual(['place_ring']);
+    expect(
+      fresh
+        .engine()
+        .getGameState()
+        .players.map((p) => p.type)
+    ).toEqual(['human', expected]);
+  });
+
+  it('keeps the ordinary two-player scenario opponent', async () => {
+    const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
+    const game = await open(friends);
+    const before = game.engine();
+    await act(async () => {
+      modal.mock.calls.at(-1)?.[0].onSelectScenario({
+        id: 'plain',
+        name: 'Plain',
+        description: '',
+        category: 'custom',
+        tags: [],
+        boardType: 'square8',
+        playerCount: 2,
+        createdAt: '2026-01-01T00:00:00Z',
+        source: 'custom',
+        state: before.getSerializedState(),
+      });
+    });
+    expect(game.engine()).not.toBe(before);
+    expect(
+      game
+        .engine()
+        .getGameState()
+        .players.map((p) => p.type)
+    ).toEqual(['human', 'ai']);
+  });
+});
 
 describe('sandbox undo', () => {
   afterEach(() => jest.restoreAllMocks());

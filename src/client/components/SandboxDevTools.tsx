@@ -28,6 +28,8 @@ export interface SandboxDevToolsProps {
   onExportScenario: () => void;
   onCopyTestFixture: () => void;
 
+  // The evaluator always reads the current sandbox engine, even during playback.
+  isReviewing?: boolean;
   // AI Evaluation state and handlers
   evaluationHistory: PositionEvaluationPayload['data'][];
   evaluationError: string | null;
@@ -75,6 +77,7 @@ export function SandboxDevTools({
   onRefreshLadderHealth,
   onCopyLadderHealth,
   onCopyAiMeta,
+  isReviewing = false,
   evaluationHistory,
   evaluationError,
   isEvaluating,
@@ -92,17 +95,28 @@ export function SandboxDevTools({
           <button
             type="button"
             onClick={onRequestEvaluation}
-            disabled={!sandboxEngine || !gameState || isEvaluating}
+            disabled={isReviewing || !sandboxEngine || !gameState || isEvaluating}
             className="px-3 py-1 rounded-full border border-slate-600 text-xs font-semibold text-slate-100 hover:border-emerald-400 hover:text-emerald-200 disabled:opacity-60 disabled:cursor-not-allowed transition"
           >
-            {isEvaluating ? 'Evaluating…' : 'Request evaluation'}
+            {isEvaluating && !isReviewing ? 'Evaluating…' : 'Request evaluation'}
           </button>
         </div>
-        <EvaluationPanel evaluationHistory={evaluationHistory} players={gameState?.players ?? []} />
-        {evaluationError && (
-          <p className="text-xs text-amber-400" data-testid="sandbox-evaluation-error">
-            {evaluationError}
+        {isReviewing ? (
+          <p className="text-sm text-slate-300">
+            Return to the current position to request an evaluation.
           </p>
+        ) : (
+          <>
+            <EvaluationPanel
+              evaluationHistory={evaluationHistory}
+              players={gameState?.players ?? []}
+            />
+            {evaluationError && (
+              <p className="text-xs text-amber-400" data-testid="sandbox-evaluation-error">
+                {evaluationError}
+              </p>
+            )}
+          </>
         )}
       </div>
 

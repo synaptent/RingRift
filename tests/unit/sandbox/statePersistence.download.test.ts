@@ -146,6 +146,59 @@ describe('file-only scenario export', () => {
       return importScenarioFromFile({ text: async () => text } as File);
     };
 
+    it.each(['save', 'direct'])(
+      'keeps the local seat choice through a %s download',
+      async (path) => {
+        if (path === 'save') {
+          const saved = saveCurrentGameState(game, { name: 'Two friends' });
+          expect(saved.keepSeats).toBe(true);
+          exportScenarioToFile(saved);
+        } else {
+          exportGameStateToFile(game, 'Two friends');
+        }
+        const before = localStorage.getItem(key);
+        const loaded = await fromDownload();
+        expect(loaded.keepSeats).toBe(true);
+        expect(loaded.state).toEqual(JSON.parse(JSON.stringify(getSerializedState(game))));
+        expect(localStorage.getItem(key)).toBe(before);
+      }
+    );
+
+    it('leaves the seat choice unset for a computer opponent and larger games', async () => {
+      const versusAI = createTestGameState({ currentPlayer: 1 });
+      versusAI.players[1].type = 'ai';
+      const saved = saveCurrentGameState(versusAI, { name: 'Computer' });
+      expect(saved.keepSeats).toBeUndefined();
+      exportGameStateToFile(versusAI, 'Computer');
+      expect((await fromDownload()).keepSeats).toBeUndefined();
+      const three = saveCurrentGameState(createTestGameState({ currentPlayer: 1, numPlayers: 3 }), {
+        name: 'Three',
+      });
+      expect(three.keepSeats).toBeUndefined();
+      expect(
+        (await importScenarioFromFile(file({ ...three, keepSeats: true }))).keepSeats
+      ).toBeUndefined();
+    });
+
+    it('never takes a seat list or a truthy substitute for the setup flag from a file', async () => {
+      const saved = saveCurrentGameState(game, { name: 'Plain' });
+      for (const keepSeats of [undefined, false, 1, 'true', ['human', 'ai']]) {
+        const loaded = await importScenarioFromFile(
+          file({ ...saved, keepSeats, playerTypes: ['ai', 'ai'] })
+        );
+        expect(loaded).not.toHaveProperty('keepSeats');
+        expect(loaded).not.toHaveProperty('playerTypes');
+      }
+      const recording = await importScenarioFromFile(
+        file({
+          ...saved,
+          keepSeats: true,
+          selfPlayMeta: { dbPath: 'sandbox_fixture', gameId: 'fixture', totalMoves: 0 },
+        })
+      );
+      expect(recording.keepSeats).toBeUndefined();
+    });
+
     it.each(['square8', 'hex8'] as const)(
       'reopens every exported %s playback frame',
       async (boardType) => {

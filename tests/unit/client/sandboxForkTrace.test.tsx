@@ -8,6 +8,8 @@ import { SoundProvider } from '../../../src/client/contexts/SoundContext';
 import { AccessibilityProvider } from '../../../src/client/contexts/AccessibilityContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { loadCustomScenarios } from '../../../src/client/sandbox/scenarioLoader';
+import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
 import * as tools from '../../../src/client/components/sandbox/SandboxGameTools';
 import type { GameState } from '../../../src/shared/types/game';
@@ -81,6 +83,84 @@ afterEach(() => {
   jest.restoreAllMocks();
   localStorage.clear();
 });
+it.each(['history', 'replay', 'live'])(
+  'saves the displayed %s position with its own history',
+  async (mode) => {
+    jest.useFakeTimers();
+    const modal = jest.spyOn(picker, 'ScenarioPickerModal').mockReturnValue(null);
+    const game = await open('You and a friend');
+    await game.press(3, 4);
+    await game.press(3, 2);
+    await act(() => jest.advanceTimersByTimeAsync(1800));
+    const parent = game.engine();
+    const live = parent.getGameState();
+    const first = parent.getStateAtMoveIndex(1) as GameState;
+    expect(live.board.stacks.has('3,2')).toBe(true);
+    if (mode === 'history') {
+      await act(async () => {
+        game.controls().onHistoryIndexChange(1);
+        game.controls().onEnterHistoryView();
+      });
+    } else if (mode === 'replay') {
+      await game.watch({ ...first, id: 'separate-replay' });
+    }
+    const key = mode === 'live' ? '3,2' : '3,4';
+    expect(game.view().boardState.stacks.has(key)).toBe(true);
+    await act(async () => game.controls().onSaveState());
+    fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Chosen board' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const [saved] = loadCustomScenarios();
+    expect(Object.keys(saved.state.board.stacks)).toEqual([key]);
+    expect(saved.state.moveHistory.map((move) => move.type)).toEqual(
+      mode === 'live' ? live.moveHistory.map((move) => move.type) : ['place_ring']
+    );
+    if (mode === 'replay') {
+      expect(saved.state.gameId).toBe('separate-replay');
+      expect(saved.opening).toBeUndefined();
+    } else {
+      expect(saved.opening?.moveHistory).toEqual([]);
+    }
+    expect(parent.getGameState().board.stacks.has('3,2')).toBe(true);
+
+    if (mode === 'live') return;
+    await act(async () => {
+      modal.mock.calls.at(-1)?.[0].onSelectScenario(saved);
+    });
+    const loaded = game.engine();
+    expect(loaded).not.toBe(parent);
+    expect(loaded.getGameState().players.map((player) => player.type)).toEqual(['human', 'human']);
+    expect(loaded.getGameState().moveHistory.map((move) => move.type)).toEqual(['place_ring']);
+    expect(game.view().isInReplayMode).toBe(false);
+    expect(game.view().validTargets).toContainEqual({ x: 5, y: 4 });
+    await game.press(5, 4);
+    const continued = loaded.getGameState();
+    expect(continued.moveHistory[1]).toMatchObject({
+      type: 'move_stack',
+      from: { x: 3, y: 4 },
+      to: { x: 5, y: 4 },
+    });
+    expect(continued.board.stacks.get('5,4')?.rings).toEqual([1]);
+    expect(continued.board.stacks.has('3,2')).toBe(false);
+    await act(() => jest.advanceTimersByTimeAsync(1800));
+    const undo = () => screen.getByRole('button', { name: 'Undo' });
+    expect(undo()).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(undo());
+    });
+    const resumed = game.engine().getGameState();
+    expect(resumed.moveHistory.map((move) => move.type)).toEqual(['place_ring']);
+    expect([...resumed.board.stacks.keys()]).toEqual(['3,4']);
+    expect(game.view().selectedPosition).toEqual({ x: 3, y: 4 });
+    expect(game.view().validTargets).toContainEqual({ x: 3, y: 6 });
+    await game.press(3, 6);
+    const next = game.engine().getGameState();
+    expect(next.moveHistory[1]).toMatchObject({ type: 'move_stack', to: { x: 3, y: 6 } });
+    expect([...next.board.stacks.keys()]).toEqual(['3,6']);
+    expect([...loaded.getGameState().board.stacks.keys()]).toEqual(['5,4']);
+    expect(parent.getGameState().board.stacks.has('3,2')).toBe(true);
+  }
+);
+
 it('does not carry a live arrow into a new game forked from a replay', async () => {
   jest.useFakeTimers();
   const game = await open('You and a friend');
