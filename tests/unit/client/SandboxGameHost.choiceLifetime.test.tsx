@@ -174,7 +174,7 @@ function setup(numPlayers = 2, renderBoard = false) {
         category: 'custom',
         tags: [],
         boardType: 'square8',
-        playerCount: 2,
+        playerCount: numPlayers,
         createdAt: '2026-01-01T00:00:00Z',
         source: 'custom',
         ...(saved && { keepSeats: true }),
@@ -525,6 +525,133 @@ describe('sandbox choice lifetime across game boundaries', () => {
       }
     }
   );
+
+  async function restoreBlocked(seats: number) {
+    const game = setup(seats, true);
+    const saved = game.engine().getGameState();
+    saved.currentPhase = 'forced_elimination';
+    saved.players[0].ringsInHand = 0;
+    saved.players[1].eliminatedRings = 15;
+    saved.totalRingsEliminated = 15;
+    saved.players[1].territorySpaces = 6;
+    for (const cell of ['1,0', '1,1', '0,1', '6,7', '6,6', '7,6']) {
+      saved.board.collapsedSpaces.set(cell, 2);
+    }
+    for (const [n, height] of [
+      [0, 2],
+      [7, 1],
+    ]) {
+      saved.board.stacks.set(n + ',' + n, {
+        position: { x: n, y: n },
+        controllingPlayer: 1,
+        rings: Array(height).fill(1),
+        stackHeight: height,
+        capHeight: height,
+      });
+    }
+    await game.restore(false, saved);
+    expect(game.engine().getGameState().currentPhase).toBe('forced_elimination');
+    expect(
+      game
+        .engine()
+        .getValidMoves(1)
+        .map((move) => move.type)
+    ).toEqual(['forced_elimination', 'forced_elimination']);
+    return game;
+  }
+
+  it('highlights both controlled stacks after restoring forced elimination', async () => {
+    const game = await restoreBlocked(2);
+    expect(game.view().validTargets).toHaveLength(2);
+    expect(game.view().validTargets).toEqual(
+      expect.arrayContaining([
+        { x: 0, y: 0 },
+        { x: 7, y: 7 },
+      ])
+    );
+  });
+
+  it.each([
+    [2, 0, 2],
+    [3, 7, 1],
+  ])(
+    'resumes forced elimination for %i players at corner %i for %i rings',
+    async (seats, n, height) => {
+      const game = await restoreBlocked(seats);
+      const engine = game.engine();
+      const submit = jest.spyOn(engine, 'applyCanonicalMove');
+      await act(async () => {
+        fireEvent.click(getSquareCell(4, 4));
+      });
+      expect(submit).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.click(getSquareCell(n, n));
+        fireEvent.click(getSquareCell(n, n));
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+      const after = engine.getGameState();
+      expect(after.moveHistory).toMatchObject([
+        { type: 'forced_elimination', player: 1, to: { x: n, y: n } },
+      ]);
+      expect(after.players[0].eliminatedRings).toBe(height);
+      expect(after.board.stacks.has(n + ',' + n)).toBe(false);
+      expect(after.board.stacks.get(n === 0 ? '7,7' : '0,0')?.capHeight).toBe(3 - height);
+      expect(after.currentPlayer).toBe(2);
+      expect(after.currentPhase).toBe('ring_placement');
+      expect(game.view().validTargets).not.toContainEqual({ x: n, y: n });
+    }
+  );
+
+  it('answers a waiting forced elimination prompt without applying a second move', async () => {
+    const game = await restoreBlocked(2);
+    const engine = game.engine();
+    const apply = jest.spyOn(engine, 'applyCanonicalMove');
+    const answered = jest.fn();
+    const choice = engine.getValidMoves(1).find((move) => move.to.x === 0);
+    if (!choice) throw new Error('Expected a forced move at the corner');
+    await act(async () => {
+      void engine['interactionHandler']
+        .requestChoice({
+          type: 'ring_elimination',
+          id: 'forced',
+          gameId: engine.getGameState().id,
+          playerNumber: 1,
+          prompt: 'Select a stack',
+          options: [
+            {
+              stackPosition: choice.to,
+              capHeight: 2,
+              totalHeight: 2,
+              ringsToEliminate: 2,
+              moveId: choice.id,
+            },
+          ],
+        })
+        .then(answered);
+    });
+    await act(async () => {
+      fireEvent.click(getSquareCell(0, 0));
+      fireEvent.click(getSquareCell(0, 0));
+    });
+    expect(answered).toHaveBeenCalledTimes(1);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('keeps the forced elimination playable after a rejected submission', async () => {
+    const game = await restoreBlocked(2);
+    const engine = game.engine();
+    jest.spyOn(engine, 'applyCanonicalMove').mockRejectedValueOnce(new Error('Rejected'));
+    await act(async () => {
+      fireEvent.click(getSquareCell(0, 0));
+    });
+    expect(engine.getGameState().moveHistory).toEqual([]);
+    await act(async () => {
+      fireEvent.click(getSquareCell(7, 7));
+    });
+    expect(engine.getGameState().moveHistory).toMatchObject([
+      { type: 'forced_elimination', to: { x: 7, y: 7 } },
+    ]);
+  });
 
   it('resumes the timed local game at departure time on return from Help', async () => {
     jest.useFakeTimers();
@@ -992,6 +1119,61 @@ describe('sandbox choice lifetime across game boundaries', () => {
     }
   );
 
+  it.each([1, 2])(
+    'moves a stack of %i on the first landing after returning to practice',
+    async (count) => {
+      const game = setup(2, true);
+      const engine = game.engine();
+      const openingTargets = game.view().validTargets;
+      const press = async (x: number, y: number) => {
+        await act(async () => {
+          fireEvent.click(getSquareCell(x, y));
+        });
+      };
+      const destination = { x: cell.x, y: cell.y + 3 };
+      for (let i = 0; i < count; i++) await press(cell.x, cell.y);
+      expect(engine.getGameState().currentPhase).toBe('movement');
+      expect(engine.getGameState().board.stacks.get('3,2')?.stackHeight).toBe(count);
+      expect(game.view().selectedPosition).toEqual(cell);
+      expect(game.view().validTargets).toContainEqual(destination);
+      for (let i = 0; i < count; i++) {
+        await game.visit('/help');
+        await game.visit('/sandbox');
+        expect(game.engine()).toBe(engine);
+      }
+      const resumed = game.view();
+      await press(destination.x, destination.y);
+      const moved = engine.getGameState();
+      expect(moved.moveHistory.slice(0, 2).map((move) => move.type)).toEqual([
+        'place_ring',
+        'move_stack',
+      ]);
+      expect(moved.board.stacks.get('3,5')?.rings).toEqual(Array(count).fill(1));
+      expect(moved.board.stacks.has('3,2')).toBe(false);
+      expect(resumed.selectedPosition).toEqual(cell);
+      expect(resumed.validTargets).toContainEqual(destination);
+
+      // The next player keeps their own placement targets after returning.
+      expect(moved.currentPlayer).toBe(2);
+      expect(moved.currentPhase).toBe('ring_placement');
+      const nextTargets = engine
+        .getValidMoves(2)
+        .filter((move) => move.type === 'place_ring')
+        .map((move) => move.to);
+      expect(nextTargets.length).toBeGreaterThan(0);
+      await game.visit('/help');
+      await game.visit('/sandbox');
+      expect(game.view().selectedPosition).toBeUndefined();
+      expect(game.view().validTargets).toEqual(nextTargets);
+      game.changeSetup();
+      game.start();
+      expect(game.engine()).not.toBe(engine);
+      expect(game.engine().getGameState().moveHistory).toHaveLength(0);
+      expect(game.view().selectedPosition).toBeUndefined();
+      expect(game.view().validTargets).toEqual(openingTargets);
+    }
+  );
+
   it('retains the active scenario and its decision if a preset is declined', async () => {
     const game = setup();
     await game.restore(false);
@@ -1062,6 +1244,78 @@ describe('sandbox choice lifetime across game boundaries', () => {
     });
     expect(game.state().sandboxEngine).toBeNull();
     expect(game.state().config).toEqual(prior);
+  });
+
+  it('finishes a saved blocked turn with the requested cap and an explicit history', async () => {
+    const game = setup(2, true);
+    const state = game.engine().getGameState();
+    state.players[0].ringsInHand = 0;
+    state.players[1].eliminatedRings = 15;
+    state.totalRingsEliminated = 15;
+    state.players[1].territorySpaces = 6;
+    for (const key of ['1,0', '0,1', '1,1', '6,7', '7,6', '6,6'])
+      state.board.collapsedSpaces.set(key, 2);
+    for (const [n, height] of [
+      [0, 2],
+      [7, 1],
+    ]) {
+      state.board.stacks.set(n + ',' + n, {
+        position: { x: n, y: n },
+        rings: Array(height).fill(1),
+        stackHeight: height,
+        controllingPlayer: 1,
+        capHeight: height,
+      });
+    }
+    await game.restore(false, state);
+    for (const reset of [false, true]) {
+      if (reset)
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+        });
+      const engine = game.engine();
+      const snapshot = () => [
+        engine.getGameState().currentPhase,
+        game.state().sandboxPendingChoice?.type,
+        ...engine.getGameState().moveHistory.map((m) => m.type),
+      ];
+      expect(engine.getValidMoves(1).map((m) => m.type)).toEqual(['no_placement_action']);
+      await act(async () => {
+        fireEvent.click(getSquareCell(0, 0));
+      });
+      expect(snapshot()).toEqual([
+        'territory_processing',
+        'region_order',
+        'no_placement_action',
+        'no_movement_action',
+        'no_line_action',
+      ]);
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('sandbox-skip-territory-button'));
+      });
+      expect(snapshot()).toEqual([
+        'forced_elimination',
+        'ring_elimination',
+        'no_placement_action',
+        'no_movement_action',
+        'no_line_action',
+        'skip_territory_processing',
+      ]);
+      await act(async () => {
+        fireEvent.click(getSquareCell(7, 7));
+      });
+      expect(snapshot()).toEqual([
+        'ring_placement',
+        undefined,
+        'no_placement_action',
+        'no_movement_action',
+        'no_line_action',
+        'skip_territory_processing',
+        'forced_elimination',
+      ]);
+      expect(engine.getGameState().currentPlayer).toBe(2);
+      expect(engine.getGameState().board.stacks.has('7,7')).toBe(false);
+    }
   });
 
   it('keeps a declined preset editable when there was no game', async () => {
@@ -1240,6 +1494,87 @@ describe('sandbox choice lifetime across game boundaries', () => {
       expect(engine.getGameState().board.stacks.has('5,4')).toBe(false);
     }
   );
+
+  it('waits for the visible region decision on a blocked turn before accepting a claim', async () => {
+    const game = setup(2, true);
+    const state = game.engine().getGameState();
+    state.players[0].ringsInHand = 0;
+    state.players[1].eliminatedRings = 15;
+    state.totalRingsEliminated = 15;
+    state.players[1].territorySpaces = 6;
+    for (const key of ['1,0', '0,1', '1,1', '6,7', '7,6', '6,6'])
+      state.board.collapsedSpaces.set(key, 2);
+    for (const [n, height] of [
+      [0, 2],
+      [7, 1],
+    ]) {
+      state.board.stacks.set(n + ',' + n, {
+        position: { x: n, y: n },
+        rings: Array(height).fill(1),
+        stackHeight: height,
+        controllingPlayer: 1,
+        capHeight: height,
+      });
+    }
+    await game.restore(false, state);
+    const engine = game.engine();
+    const submit = jest.spyOn(engine, 'applyCanonicalMove');
+    const snapshot = () => [
+      engine.getGameState().currentPhase,
+      game.state().sandboxPendingChoice?.type,
+      ...engine.getGameState().moveHistory.map((m) => m.type),
+    ];
+    expect(engine.getValidMoves(1).map((m) => m.type)).toEqual(['no_placement_action']);
+    await act(async () => {
+      fireEvent.click(getSquareCell(0, 0));
+      fireEvent.click(getSquareCell(0, 0));
+      // The engine is waiting for the human, but the UI still shows the old board.
+      expect(typeof game.resolver()).toBe('function');
+      const offer = engine.getValidMoves(1).find((m) => m.type === 'choose_territory_option');
+      const inside = offer?.disconnectedRegions?.[0]?.spaces[0];
+      if (!inside) throw new Error('Expected a legal region on the blocked board');
+      fireEvent.click(getSquareCell(inside.x, inside.y));
+    });
+    expect(submit.mock.calls.map(([move]) => move.type)).toEqual([
+      'no_placement_action',
+      'no_movement_action',
+    ]);
+    expect(typeof game.resolver()).toBe('function');
+    expect(snapshot()).toEqual([
+      'territory_processing',
+      'region_order',
+      'no_placement_action',
+      'no_movement_action',
+      'no_line_action',
+    ]);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('sandbox-skip-territory-button'));
+    });
+    expect(snapshot()).toEqual([
+      'forced_elimination',
+      'ring_elimination',
+      'no_placement_action',
+      'no_movement_action',
+      'no_line_action',
+      'skip_territory_processing',
+    ]);
+    await act(async () => {
+      fireEvent.click(getSquareCell(7, 7));
+    });
+    expect(snapshot()).toEqual([
+      'ring_placement',
+      undefined,
+      'no_placement_action',
+      'no_movement_action',
+      'no_line_action',
+      'skip_territory_processing',
+      'forced_elimination',
+    ]);
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(game.resolver()).toBeNull();
+    expect(engine.getGameState().currentPlayer).toBe(2);
+    expect(engine.getGameState().board.stacks.has('7,7')).toBe(false);
+  });
 
   it('allows a legal opening placement after Change setup during a capture', async () => {
     const game = setup();

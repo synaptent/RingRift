@@ -168,6 +168,41 @@ describe('the opening saved with a custom sandbox game', () => {
     expect(reload(original).getLpsTrackingState()).toEqual(live);
   });
 
+  it('can reduce a maximum placement after reload without recording another placement', async () => {
+    const cell = { x: 3, y: 4 };
+    const original = customGame();
+    for (let i = 0; i < 3; i++) await original.handleHumanCellClick(cell);
+    expect(original.getPlacementChoice()).toEqual({ counts: [1, 2, 3], current: 3 });
+    expect(load(original.getSerializedState()).getPlacementChoice()).toBeNull();
+
+    const loaded = reload(original);
+    expect(loaded.getPlacementChoice()).toEqual(original.getPlacementChoice());
+    expect(await loaded.changePlacementCount(4)).toBe(false);
+    expect(await loaded.changePlacementCount(1)).toBe(true);
+    const { board, players, moveHistory } = loaded.getGameState();
+    expect(board.stacks.get('3,4')?.rings).toEqual([1]);
+    expect(board.stacks.get('0,0')?.rings).toEqual([2]);
+    expect(players.map((p) => p.ringsInHand)).toEqual([17, 17]);
+    expect(moveHistory).toMatchObject([{ type: 'place_ring', placementCount: 1 }]);
+    expect(boardOf(undo(loaded).getGameState())).toEqual(boardOf(customGame().getGameState()));
+
+    await loaded.handleHumanCellClick({ x: 3, y: 2 });
+    expect(loaded.getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+    expect(loaded.getPlacementChoice()).toBeNull();
+  });
+
+  it('keeps the editor closed for a single legal amount on an existing stack', async () => {
+    const original = customGame();
+    const cell = { x: 0, y: 0 };
+    expect(original.getLegalPlacementCounts(cell)).toEqual([1]);
+    await original.handleHumanCellClick(cell);
+    await original.handleHumanCellClick(cell);
+    const loaded = reload(original);
+    expect(loaded.getGameState().board.stacks.get('0,0')?.rings).toEqual([1, 2]);
+    expect(loaded.getPlacementChoice()).toBeNull();
+    expect(await loaded.changePlacementCount(2)).toBe(false);
+  });
+
   it('keeps an unfinished placement editable', async () => {
     const cell = { x: 3, y: 4 };
     const original = customGame();

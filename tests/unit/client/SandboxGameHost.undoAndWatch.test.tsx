@@ -81,6 +81,72 @@ const finish = (engine: ClientSandboxEngine, winner: number) => {
 describe('sandbox undo', () => {
   afterEach(() => jest.restoreAllMocks());
 
+  it('updates landings when the ring count changes after Undo', async () => {
+    const game = await open('You and a friend');
+    const stack = { x: 3, y: 4 };
+    const near = { x: 3, y: 3 };
+    await game.press(stack);
+    await game.press(near);
+    await act(async () => {
+      fireEvent.click(game.undoButton());
+    });
+    expect(game.view().validTargets).toContainEqual(near);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '3', pressed: false }));
+    });
+    expect(game.view().selectedPosition).toEqual(stack);
+    expect(game.view().validTargets).not.toContainEqual(near);
+    expect(game.moves()).toEqual(['place_ring']);
+    expect(game.engine().getGameState().moveHistory[0].placementCount).toBe(3);
+    await game.press({ x: 3, y: 1 });
+    expect(game.engine().getGameState().board.stacks.get('3,1')?.rings).toEqual([1, 1, 1]);
+  });
+
+  it.each(['Undo', 'the next turn'])(
+    'ignores a late ring count result after %s',
+    async (action) => {
+      const game = await open('You and a friend');
+      await game.press({ x: 3, y: 4 });
+      const earlier = game.engine();
+      const change = earlier.changePlacementCount.bind(earlier);
+      let finishChange!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finishChange = resolve;
+      });
+      jest.spyOn(earlier, 'changePlacementCount').mockImplementationOnce(async (count) => {
+        const changed = await change(count);
+        await pending;
+        return changed;
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '3', pressed: false }));
+      });
+      expect(earlier.getPlacementChoice()?.current).toBe(3);
+      if (action === 'Undo') {
+        await act(async () => {
+          fireEvent.click(game.undoButton());
+        });
+        expect(game.engine()).not.toBe(earlier);
+      } else {
+        await game.press({ x: 3, y: 1 });
+        expect(game.engine()).toBe(earlier);
+        expect(earlier.getGameState().currentPlayer).toBe(2);
+      }
+      const stack = { x: 1, y: 2 };
+      const landing = { x: 1, y: 3 };
+      await game.press(stack);
+      const targets = game.view().validTargets;
+      expect(targets).toContainEqual(landing);
+      await act(async () => finishChange());
+      expect(game.view().selectedPosition).toEqual(stack);
+      expect(game.view().validTargets).toEqual(targets);
+      await game.press(landing);
+      expect(game.engine().getGameState().board.stacks.get('1,3')?.rings).toEqual([
+        action === 'Undo' ? 1 : 2,
+      ]);
+    }
+  );
+
   it('takes back a move with the button, then the ring with the keyboard', async () => {
     const game = await open('You and a friend');
     expect(game.undoButton()).toBeDisabled();
@@ -102,6 +168,37 @@ describe('sandbox undo', () => {
     expect(game.moves()).toEqual([]);
     expect(game.view().selectedPosition).toBeUndefined();
     expect(game.undoButton()).toBeDisabled();
+  });
+
+  it('keeps the required stack selected if tapped again after Undo', async () => {
+    const game = await open('You and a friend');
+    const stack = { x: 3, y: 2 };
+    const landing = { x: 5, y: 2 };
+    await game.press({ x: 3, y: 4 });
+    await game.press(stack);
+    await game.press({ x: 7, y: 6 });
+    await game.press({ x: 7, y: 7 });
+    // Place on the existing stack. Only one ring may be added.
+    await game.press(stack);
+    await game.press(stack);
+    await game.press(landing);
+    expect(game.engine().getGameState().currentPlayer).toBe(2);
+
+    await act(async () => {
+      fireEvent.click(game.undoButton());
+    });
+    expect(game.engine().getGameState().mustMoveFromStackKey).toBe('3,2');
+    expect(game.engine().getPlacementChoice()).toBeNull();
+    expect(game.view().selectedPosition).toEqual(stack);
+    expect(game.view().validTargets).toContainEqual(landing);
+    const history = game.moves();
+    await game.press(stack);
+    expect(game.moves()).toEqual(history);
+    expect(game.view().selectedPosition).toEqual(stack);
+    expect(game.view().validTargets).toContainEqual(landing);
+    await game.press(landing);
+    expect(game.engine().getGameState().board.stacks.get('5,2')?.rings).toEqual([1, 1]);
+    expect(game.engine().getGameState().currentPlayer).toBe(2);
   });
 
   it('drops a question that belonged to the move it takes back', async () => {
