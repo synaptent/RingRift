@@ -75,11 +75,13 @@ npm run validate:monitoring
 
 ### What Gets Validated
 
-1. **YAML Syntax**: Basic syntax validation to catch malformed YAML
-2. **Prometheus Config**: Using official `promtool check config`
-3. **Alert Rules**: Using official `promtool check rules` (validates PromQL)
-4. **Alertmanager Config**: Using official `amtool check-config`
-5. **Common Issues**: Hardcoded secrets, tabs vs spaces, short intervals
+1. **YAML**: every settings and alert file can be read
+2. **Prometheus**: `promtool check config`, with the paths the Docker setups use
+3. **Alerts**: `promtool check rules` for `alerts.yml`, `alerting-rules.yaml` and `staging-alerts.yml`
+4. **Test cases**: `promtool test rules` for `alerts.test.yml`
+5. **Alertmanager**: `amtool check-config`
+
+It also names lines that look like a password or key. If Docker isn't running, the script ends with code 2: then promtool and amtool have checked nothing.
 
 ### CI Integration
 
@@ -88,7 +90,7 @@ Validation runs automatically in GitHub Actions when:
 - Any file in `monitoring/**` is modified
 - The validation script itself is modified
 
-The CI job uses Docker containers with official Prometheus/Alertmanager images for accurate validation using `promtool` and `amtool`.
+The CI job runs the same script.
 
 ## Making Changes
 
