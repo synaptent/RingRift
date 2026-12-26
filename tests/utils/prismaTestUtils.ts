@@ -71,11 +71,11 @@ export const mockDb: MockDatabase = {
 interface UserWhereInput {
   id?: string;
   email?: string;
-  username?: string;
+  username?: string | { equals: string; mode?: string };
   deletedAt?: Date | null;
   passwordResetToken?: string;
   passwordResetExpires?: { gt?: Date };
-  OR?: Array<{ email?: string; username?: string }>;
+  OR?: Array<Pick<UserWhereInput, 'email' | 'username'>>;
   [key: string]: unknown;
 }
 
@@ -146,16 +146,22 @@ const userModelStub = {
 
     // Handle OR-based queries (for checking existing users by email/username)
     if (args.where.OR) {
-      const { email, username } = args.where.OR.reduce(
-        (acc: { email?: string; username?: string }, cond) => ({
+      const { email, username } = args.where.OR.reduce<{ email?: string; username?: string }>(
+        (acc, cond) => ({
           email: cond.email ?? acc.email,
-          username: cond.username ?? acc.username,
+          // The routes compare usernames with a filter that ignores capital letters
+          username:
+            (typeof cond.username === 'object'
+              ? cond.username.equals.replace(/\\(.)/g, '$1')
+              : cond.username) ?? acc.username,
         }),
         { email: undefined, username: undefined }
       );
       return (
         mockDb.users.find(
-          (u) => (email && u.email === email) || (username && u.username === username)
+          (u) =>
+            (email && u.email === email) ||
+            (username && u.username.toLowerCase() === username.toLowerCase())
         ) || null
       );
     }

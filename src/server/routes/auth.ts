@@ -15,6 +15,7 @@ import { readCookie } from '../utils/cookies';
 import { authRegisterRateLimiter, authPasswordResetRateLimiter } from '../middleware/rateLimiter';
 import { logger, httpLogger, redactEmail } from '../utils/logger';
 import { p2002Target } from '../utils/prismaErrors';
+import { usernameIgnoringCase } from '../utils/usernames';
 import {
   audit,
   auditLoginSuccess,
@@ -484,7 +485,7 @@ router.post(
     // Check if user already exists (exclude soft-deleted users to allow email/username reuse)
     const existingUser = await prisma.user.findFirst({
       where: {
-        OR: [{ email }, { username }],
+        OR: [{ email }, { username: usernameIgnoringCase(username) }],
         deletedAt: null,
       },
     });
