@@ -617,6 +617,40 @@ describe('GameHistoryPanel', () => {
         await click(await screen.findByTestId('open-replay-button'));
         expect(screen.getByLabelText('Move scrubber')).toBeEnabled();
       }
+      it.each(['before loading', 'during loading', 'after opening'])(
+        'rejects a replay on the wrong board when the room board is known %s',
+        async (when) => {
+          // The same placement is legal on both square boards, but the rank is different.
+          mockGetGameHistory.mockResolvedValueOnce(timeline());
+          const details = deferred<GameDetailsResponse>();
+          mockGetGameDetails.mockReturnValueOnce(details.promise);
+          const room = <GameHistoryPanel gameId="game-1" boardType="square8" />;
+          const view = render(
+            when === 'before loading' ? room : <GameHistoryPanel gameId="game-1" />
+          );
+          await click(await screen.findByTestId('open-replay-button'));
+          if (when === 'during loading') view.rerender(room);
+          await act(async () => {
+            details.resolve(createGameDetails({ boardType: 'square19', moveCount: 1 }));
+          });
+          if (when === 'after opening') {
+            expect(screen.getByTestId('board-view')).toBeInTheDocument();
+            view.rerender(room);
+          }
+          expect(screen.queryAllByTestId('board-view')).toHaveLength(0);
+          expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+          expect(screen.getByText(/board does not match/i)).toBeInTheDocument();
+          mockGetGameDetails.mockResolvedValueOnce(createGameDetails({ moveCount: 1 }));
+          await click(screen.getByRole('button', { name: 'Retry replay' }));
+          const board = screen.getByTestId('board-view');
+          expect(board.querySelectorAll('button[data-x]')).toHaveLength(64);
+          expect(
+            board.querySelector('[data-x="3"][data-y="3"]')?.getAttribute('aria-label')
+          ).toMatch(/d5.*Stack height/i);
+          expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+          expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+        }
+      );
       it.each(['open', 'hidden'])(
         'retires the %s cached board when only the recorded destination changes',
         async (mode) => {

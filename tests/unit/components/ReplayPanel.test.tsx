@@ -312,6 +312,22 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     ).not.toBeInTheDocument();
   });
 
+  // The list first renders with a spinner. Wait for a real selection.
+  const waitForFirstGame = () =>
+    waitFor(() =>
+      expect(mockGameListProps.mock.calls.at(-1)?.[0].games).toContainEqual(
+        expect.objectContaining({ gameId: 'game-1' })
+      )
+    );
+
+  it('ignores a selection outside the account list', async () => {
+    render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
+    await waitForFirstGame();
+    act(() => mockGameListProps.mock.calls.at(-1)[0].onSelectGame('unlisted'));
+    expect(mockGetGameHistory).not.toHaveBeenCalled();
+    expect(mockGetGameDetails).not.toHaveBeenCalled();
+  });
+
   it('loads and displays user games when expanded by default', async () => {
     render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
 
@@ -323,19 +339,14 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       );
     });
 
-    // GameList should be rendered with some games prop
-    await waitFor(() => {
-      expect(mockGameListProps).toHaveBeenCalled();
-    });
+    await waitForFirstGame();
   });
 
   it('selecting a game loads replay data and enters replay mode', async () => {
     render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
 
     // Wait for GameList to receive games
-    await waitFor(() => {
-      expect(mockGameListProps).toHaveBeenCalled();
-    });
+    await waitForFirstGame();
 
     const latestCall = mockGameListProps.mock.calls[mockGameListProps.mock.calls.length - 1][0] as {
       onSelectGame: (gameId: string) => void;
@@ -366,9 +377,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
 
     // Load games and get GameList props
-    await waitFor(() => {
-      expect(mockGameListProps).toHaveBeenCalled();
-    });
+    await waitForFirstGame();
 
     const latestCall = mockGameListProps.mock.calls[mockGameListProps.mock.calls.length - 1][0] as {
       onSelectGame: (gameId: string) => void;
@@ -402,9 +411,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
 
     // Load games and get GameList props
-    await waitFor(() => {
-      expect(mockGameListProps).toHaveBeenCalled();
-    });
+    await waitForFirstGame();
 
     const latestCall = mockGameListProps.mock.calls[mockGameListProps.mock.calls.length - 1][0] as {
       onSelectGame: (gameId: string) => void;
@@ -436,9 +443,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
   it('supports keyboard controls: arrow keys step moves and Escape exits replay', async () => {
     render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
 
-    await waitFor(() => {
-      expect(mockGameListProps).toHaveBeenCalled();
-    });
+    await waitForFirstGame();
 
     const latestCall = mockGameListProps.mock.calls[mockGameListProps.mock.calls.length - 1][0] as {
       onSelectGame: (gameId: string) => void;
@@ -478,9 +483,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
   it('supports Home/End keyboard shortcuts to jump to start/end of replay', async () => {
     render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
 
-    await waitFor(() => {
-      expect(mockGameListProps).toHaveBeenCalled();
-    });
+    await waitForFirstGame();
 
     const latestCall = mockGameListProps.mock.calls[mockGameListProps.mock.calls.length - 1][0] as {
       onSelectGame: (gameId: string) => void;
@@ -519,9 +522,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
   it('toggles play/pause via Space key and updates play button label', async () => {
     render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
 
-    await waitFor(() => {
-      expect(mockGameListProps).toHaveBeenCalled();
-    });
+    await waitForFirstGame();
 
     const latestCall = mockGameListProps.mock.calls[mockGameListProps.mock.calls.length - 1][0] as {
       onSelectGame: (gameId: string) => void;
@@ -1384,7 +1385,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       throw new Error('Missing move 7.');
     });
     render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
-    await waitFor(() => expect(mockGameListProps).toHaveBeenCalled());
+    await waitForFirstGame();
     act(() => mockGameListProps.mock.calls.at(-1)[0].onSelectGame('game-1'));
     expect(await screen.findByText('Missing move 7.')).toBeInTheDocument();
   });

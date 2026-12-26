@@ -640,7 +640,8 @@ function AccountReplayPanel({
    * understands.
    */
   const loadReplayForGame = useCallback(
-    async (gameId: string) => {
+    async (selected: GameSummary) => {
+      const gameId = selected.id;
       clearPlaybackTimer();
 
       retireRead();
@@ -662,7 +663,14 @@ function AccountReplayPanel({
           );
 
         if (request !== activeRead.current) return;
-        if (history.gameId !== gameId || details.id !== gameId) {
+        // A legal opening can replay on several boards. Match the configured
+        // seats too, including AI seats that may be absent from the human list.
+        if (
+          history.gameId !== gameId ||
+          details.id !== gameId ||
+          details.boardType !== selected.boardType ||
+          details.maxPlayers !== selected.maxPlayers
+        ) {
           throw new Error('The recording does not match the selected game. Please try again.');
         }
         const { record: nextRecord, movesForDisplay: nextMoves } = adaptHistoryToGameRecord(
@@ -732,10 +740,11 @@ function AccountReplayPanel({
   // Select a game from the list
   const handleSelectGame = useCallback(
     (gameId: string) => {
+      const selected = userGames.find((g) => g.id === gameId);
+      if (!selected) return;
       setSelectedGameId(gameId);
-      const meta = userGames.find((g) => g.id === gameId);
-      setSelectedGameSource(meta?.source);
-      void loadReplayForGame(gameId);
+      setSelectedGameSource(selected.source);
+      void loadReplayForGame(selected);
     },
     [userGames, loadReplayForGame]
   );
