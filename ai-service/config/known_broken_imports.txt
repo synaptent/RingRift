@@ -52,8 +52,6 @@ app/distributed/sync_orchestrator.py app.training.registry_sync_manager:get_regi
 app/models/loader.py app.ai.nnue_policy:PolicyNetwork
 app/models/owc_discovery.py app.training.evaluation_status:get_evaluation_status_tracker
 app/monitoring/unified_cluster_monitor.py app.config.cluster_config:get_cluster_config
-app/monitoring/unified_health.py app.distributed.health_checks:DataSyncHealth
-app/monitoring/unified_health.py app.distributed.health_checks:TrainingSchedulerHealth
 app/rules/legacy/replay_compatibility.py app.rules:replay_game_canonical
 app/tournament/orchestrator.py app.coordination.event_router:emit_elo_updated
 app/training/_deprecated_orchestrated_training.py app.training.data_coordinator:DataCoordinator

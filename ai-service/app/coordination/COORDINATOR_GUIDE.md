@@ -150,7 +150,6 @@ already depend on its behavior.
 ### High Priority
 
 1. **Merge health orchestrators** → Single `HealthOrchestrator`
-   - `UnifiedHealthOrchestrator`
    - `NodeHealthOrchestrator`
    - `UnifiedHealthManager`
 
