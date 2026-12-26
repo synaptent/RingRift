@@ -171,6 +171,29 @@ def get_p2p_status() -> dict | None:
     return None
 
 
+# What a peer reports about its work (NodeInfo). cpu_job_count is left out: no program ever sets it.
+WORK_FIELDS = (
+    "selfplay_jobs",
+    "training_jobs",
+    "gpu_job_count",
+    "active_job_count",
+    "cmaes_running",
+    "gauntlet_running",
+    "tournament_running",
+    "data_merge_running",
+)
+# A peer that stops answering stays in /status for minutes with its last figures
+MAX_REPORT_AGE_SECONDS = 90
+
+
+def reports_no_work(peer: dict) -> bool:
+    """True only if a fresh report says that the peer does nothing. Anything missing means unknown."""
+    age = peer.get("seconds_since_heartbeat")
+    known_age = isinstance(age, (int, float)) and not isinstance(age, bool)
+    fresh = peer.get("is_alive") is True and known_age and 0 <= age <= MAX_REPORT_AGE_SECONDS
+    return fresh and all(peer.get(field) in (0, False) for field in WORK_FIELDS)
+
+
 def analyze_workload(p2p_status: dict) -> dict[str, Any]:
     """Analyze P2P workload to determine scaling needs."""
     peers = p2p_status.get("peers", {})
@@ -186,6 +209,14 @@ def analyze_workload(p2p_status: dict) -> dict[str, Any]:
     idle_vast = sum(1 for p in vast_peers.values() if p.get("selfplay_jobs", 0) == 0)
     busy_vast = len(vast_peers) - idle_vast
 
+    # Peers are named "vast-<instance id>". If several entries mean the same instance, all must report no work.
+    reports: dict[str, list[bool]] = {}
+    for name, p in peers.items():
+        if "vast" in name.lower():
+            no_work = reports_no_work(p) and not p.get("retired", False)
+            reports.setdefault(name.lower().removeprefix("vast-"), []).append(no_work)
+    idle_vast_ids = {instance_id for instance_id, no_work in reports.items() if all(no_work)}
+
     # Calculate utilization (jobs per instance, normalized)
     avg_utilization = total_selfplay / max(len(active_peers), 1) / 100  # Normalize to 0-1
     vast_utilization = vast_selfplay / max(len(vast_peers), 1) / 100
@@ -197,6 +228,7 @@ def analyze_workload(p2p_status: dict) -> dict[str, Any]:
         "vast_selfplay_jobs": vast_selfplay,
         "idle_vast_instances": idle_vast,
         "busy_vast_instances": busy_vast,
+        "idle_vast_ids": idle_vast_ids,
         "avg_utilization": min(avg_utilization, 1.0),
         "vast_utilization": min(vast_utilization, 1.0),
     }
@@ -536,11 +568,12 @@ def should_scale_down(
     if workload["idle_vast_instances"] == 0:
         return False, "No idle instances", []
 
-    # Find candidates (prefer most expensive idle instances)
-    # We need to match Vast instances to P2P status
+    # Find candidates (prefer most expensive idle instances). An instance that the
+    # P2P network doesn't know, or that reports no job figures, may be busy.
     idle_candidates = []
     for inst in vast_running:
-        str(inst.get("id", ""))
+        if str(inst.get("id", "")) not in workload["idle_vast_ids"]:
+            continue
         cost = inst.get("dph_total", 0) or 0
         idle_candidates.append({"instance": inst, "cost": cost})
 
@@ -548,7 +581,7 @@ def should_scale_down(
     idle_candidates.sort(key=lambda x: -x["cost"])
 
     if idle_candidates:
-        return True, f"Found {workload['idle_vast_instances']} idle instances", idle_candidates[:2]
+        return True, f"Found {len(idle_candidates)} idle instances", idle_candidates[:2]
 
     return False, "No suitable candidates", []
 

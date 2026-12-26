@@ -235,6 +235,17 @@ class P2PBackend:
 
         return await _retry_request(_do_request, "get_cluster_status")
 
+    async def get_work_status(self) -> dict[str, Any]:
+        """Get the leader's work queue, with the number of items per state in "by_status"."""
+        async def _do_request() -> dict[str, Any]:
+            session = await self._get_session()
+            async with session.get(f"{self.leader_url}/work/status") as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"Failed to get work status: {resp.status}")
+                return await resp.json()
+
+        return await _retry_request(_do_request, "get_work_status")
+
     async def get_nodes(self) -> list[P2PNodeInfo]:
         """Get all nodes in the cluster."""
         status = await self.get_cluster_status()
