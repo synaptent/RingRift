@@ -1511,22 +1511,18 @@ class AutoPromotionDaemon(HandlerBase):
                     f"insufficient_games: {game_count} < {self.config.min_training_games}"
                 )
 
-            # Try to get quality score if available
-            try:
-                from app.training.data_quality import get_database_quality_score
+            from app.training.data_quality import DatabaseQualityChecker
 
-                raw_quality_score = get_database_quality_score(str(db_path))
-                quality_score = _coerce_finite_float(raw_quality_score)
-                if quality_score is None:
-                    return False, f"invalid_quality_score: {raw_quality_score!r}"
-                if quality_score < self.config.min_quality_score:
-                    return False, (
-                        f"low_quality_score: {quality_score:.2f} < {self.config.min_quality_score}"
-                    )
-
-            except (ImportError, AttributeError):
-                # Quality score not available, skip this check
-                logger.debug("[AutoPromotion] Quality score check not available")
+            raw_quality_score = await asyncio.to_thread(
+                DatabaseQualityChecker().get_quality_score, str(db_path), emit_events=False
+            )
+            quality_score = _coerce_finite_float(raw_quality_score)
+            if quality_score is None:
+                return False, f"invalid_quality_score: {raw_quality_score!r}"
+            if quality_score < self.config.min_quality_score:
+                return False, (
+                    f"low_quality_score: {quality_score:.2f} < {self.config.min_quality_score}"
+                )
 
             return True, f"quality_ok: {game_count} games"
 

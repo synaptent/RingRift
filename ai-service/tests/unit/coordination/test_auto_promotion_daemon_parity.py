@@ -344,9 +344,8 @@ class TestPromotionCompletionAndGates:
         with (
             patch("app.db.game_replay.GameReplayDB", return_value=fake_db),
             patch(
-                "app.training.data_quality.get_database_quality_score",
+                "app.training.data_quality.DatabaseQualityChecker.get_quality_score",
                 return_value=float("nan"),
-                create=True,
             ),
         ):
             q_ok, _ = await daemon._check_data_quality("hex8", 2)

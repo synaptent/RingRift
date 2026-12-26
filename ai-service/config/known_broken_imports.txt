@@ -8,7 +8,6 @@ app/ai/neural_net/architecture_registry.py app.training.encoding:HexStateEncoder
 app/ai/policy_only_ai.py app.ai.nnue_policy:encode_move_for_policy
 app/ai/unified_factory.py app.training.game_gauntlet:get_ai_for_gauntlet
 app/ai/universal_ai.py app.ai.mutable
-app/coordination/auto_promotion_daemon.py app.training.data_quality:get_database_quality_score
 app/coordination/comprehensive_model_scan_daemon.py app.training.evaluation_status:get_evaluation_status_tracker
 app/coordination/coordination_bootstrap.py app.coordination.multi_provider_orchestrator:get_multi_provider_orchestrator
 app/coordination/curriculum_momentum_bridge.py app.coordination.curriculum
@@ -96,7 +95,6 @@ app/training/train_setup.py app.training.exception_integration:get_training_brea
 app/utils/game_discovery.py app.coordination.data_events
 app/utils/unified_game_aggregator.py app.coordination.data_events
 scripts/aggregate_cluster_data.py scripts.db_to_training_npz
-scripts/auto_promote.py app.training.model_versioning:load_versioned_checkpoint
 scripts/auto_promote.py scripts.p2p.constants:MAX_CONCURRENT_GAUNTLETS
 scripts/auto_promote.py scripts.p2p.constants:MAX_CPU_LOAD_RATIO_FOR_GAUNTLET
 scripts/auto_promote.py scripts.p2p.constants:MAX_GAUNTLET_PROCESSES
