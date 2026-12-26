@@ -2704,6 +2704,7 @@ export const SandboxGameHost: React.FC = () => {
           variant="secondary"
           size="sm"
           className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
+          disabled={launchStage === 'creating'}
           onClick={() => {
             if (launchStage === 'checking') launch.cancel();
             resetSandboxEngine();
