@@ -46,9 +46,7 @@ app/coordination/task_coordinator.py app.coordination.event_router:emit_task_com
 app/coordination/task_coordinator.py app.coordination.event_router:emit_task_failed
 app/coordination/task_coordinator.py app.coordination.event_router:emit_task_spawned
 app/coordination/task_decorators.py app.coordination.task_coordinator:get_task_coordinator
-app/coordination/training_data_availability.py app.coordination.training_data_manifest:get_training_manifest
 app/coordination/training_data_availability.py app.coordination.training_freshness:DataFreshnessChecker
-app/coordination/training_executor_actions.py app.coordination.training_data_manifest:get_training_manifest
 app/coordination/training_executor_actions.py app.coordination.training_freshness:DataFreshnessChecker
 app/coordination/unified_distribution_daemon.py app.coordination.event_router:emit
 app/coordination/unified_idle_shutdown_daemon.py app.coordination.p2p_backend:get_p2p_status

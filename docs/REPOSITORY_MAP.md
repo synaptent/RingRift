@@ -62,6 +62,14 @@ Broken imports are places in the code that ask for a module or a name that doesn
 9. **Skipped tests**: 104 TypeScript tests in 46 files, and 263 marks in 121 Python files. Some are right (no graphics card on GitHub), others hide faults. They are still being sorted.
 10. **Monitoring settings are a template.** Jobs and addresses have to be filled in, and some rules use figures that no code exports.
 
+### Not Repaired on Purpose
+
+A repair of these would change what a running program does by itself, so the project owner decides first. Please don't just correct the import or the call.
+
+- **Freshness check before training** (`training_executor_actions.py`, `training_data_availability.py`): the name `DataFreshnessChecker` is wrong. Repaired, the training daemon would download data and then train where it now refuses.
+- **`scripts/unified_loop/training.py`** is on hold as a whole. Its health check for the machines, its early trigger for fast progress and its temperature schedule are imported from modules that don't exist, so all three are off.
+- **`scripts/hot_data_path.py`** calls `evaluate_ai_models.py` with options it doesn't have, so its evaluations fail. Repaired, it could start to promote models.
+
 ## Start Here
 
 If you want to understand the project quickly, read these in order:
