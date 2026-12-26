@@ -1,6 +1,6 @@
 # RingRift Privacy Policy
 
-**Last Updated:** 2025-12-11
+**Last Updated:** 2026-12-25
 **Effective Date:** 2025-12-11
 
 > **Note:** This is a placeholder document for an open-source, limited-scale project.
@@ -123,7 +123,7 @@ No system is 100% secure. While we take reasonable precautions, we cannot guaran
 | Server logs (IP, etc.) | 30 days                       |
 | Anonymized game data   | Indefinite                    |
 
-After account deletion, your personal data is removed within 30 days. Some anonymized data may be retained for AI training and statistics.
+After account deletion, your personal data is removed after 30 days. Backup copies are kept longer. Some anonymized data may be retained for AI training and statistics.
 
 ---
 
@@ -138,7 +138,7 @@ You can view your account information and game history through the Settings page
 You can request a copy of your data by:
 
 - Using the "Export My Data" feature in Settings, OR
-- Contacting us at [your-email@example.com]
+- Contacting us at privacy@ringrift.ai
 
 We will provide your data in a machine-readable format (JSON) within 30 days.
 
@@ -147,7 +147,7 @@ We will provide your data in a machine-readable format (JSON) within 30 days.
 You can delete your account and associated data by:
 
 - Using "Delete my account" at the end of your profile page, OR
-- Contacting us at [your-email@example.com]
+- Contacting us at privacy@ringrift.ai
 
 Account deletion is permanent and cannot be undone.
 
@@ -188,7 +188,7 @@ You can disable cookies in your browser settings, but this may prevent the Servi
 
 RingRift is not intended for children under 13 years of age. We do not knowingly collect personal information from children under 13.
 
-If you believe we have collected data from a child under 13, please contact us immediately at [your-email@example.com], and we will delete the information.
+If you believe we have collected data from a child under 13, please contact us immediately at privacy@ringrift.ai, and we will delete the information.
 
 ---
 
@@ -210,7 +210,7 @@ For significant changes, we will make reasonable efforts to notify you (e.g., vi
 
 For privacy-related questions or to exercise your rights, contact us at:
 
-- **Email:** [your-email@example.com]
+- **Email:** privacy@ringrift.ai
 - **GitHub:** [your-github-repo-url]
 
 We aim to respond to all requests within 30 days.
