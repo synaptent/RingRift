@@ -179,14 +179,6 @@ class EvaluationConfig:
     # which is the minimum for reliable promotion decisions.
     games_per_baseline: int = 30
 
-    # Jan 10, 2026: Bootstrap fast evaluation for weak models
-    # Models below bootstrap_elo_threshold use fewer games per baseline for faster iteration
-    # This helps break the promotion logjam during early training
-    # Feb 23, 2026: Raised from 5 to 15 to give bootstrap models a meaningful
-    # evaluation signal (95% CI ±25% instead of ±44%).
-    bootstrap_games_per_baseline: int = 15
-    bootstrap_elo_threshold: float = 1300.0
-
     # Baselines to evaluate against
     # Dec 31, 2025: Expanded from 2 to 6 baselines for better Elo resolution
     # Previous: ["random", "heuristic"] capped Elo measurement at ~1200
@@ -279,29 +271,6 @@ class EvaluationConfig:
         player_multiplier = {2: 1.0, 3: 1.5, 4: 2.0}.get(num_players, 1.0)
 
         return float(base_timeout) * player_multiplier
-
-    def get_games_per_baseline(self, model_elo: float | None = None) -> int:
-        """Get games per baseline based on model Elo.
-
-        January 10, 2026: Bootstrap fast evaluation for weak models.
-        Models below bootstrap_elo_threshold use fewer games for faster iteration.
-        This helps break the promotion logjam during early training phases.
-
-        Args:
-            model_elo: Current model Elo rating, or None for full evaluation
-
-        Returns:
-            Number of games per baseline opponent
-        """
-        if (
-            model_elo is not None
-            and not isinstance(model_elo, bool)
-            and isinstance(model_elo, (int, float))
-            and math.isfinite(model_elo)
-            and model_elo < self.bootstrap_elo_threshold
-        ):
-            return self.bootstrap_games_per_baseline
-        return self.games_per_baseline
 
     # Deduplication settings (December 2025)
     # January 4, 2026: Reduced from 300s to 30s to allow rapid re-evaluations

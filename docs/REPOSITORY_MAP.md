@@ -53,9 +53,9 @@ Broken imports are places in the code that ask for a module or a name that doesn
 
 1. **Checks of recorded games passed without comparing anything.** Seven are repaired in [PR 908](https://github.com/synaptent/RingRift/pull/908). Verdicts stored before that may be wrong.
 2. **Promotion checks that don't check.** `scripts/auto_promote.py` promotes a model although its check that the model fits the board always fails, and `auto_promotion_daemon.py` reports good data quality without looking at the score.
-3. **Results that are lost.** An Elo result that can't be stored is never tried again (`app/training/elo_recording.py`), and `evaluation_executor.py` never records its gauntlet runs. Repaired in [PR 911](https://github.com/synaptent/RingRift/pull/911).
-4. **Games that can be lost.** `generate_data.py` replaces the collected samples if it can't read the old file, and `selfplay_runner.py` has a path that plays a batch and saves none of it.
-5. **Results under the wrong name.** `distributed_gauntlet.py` lets a generic player stand in for a missing model, under the model's name; `evaluate_ai_models.py` counts a crash as a draw.
+3. **Results that were lost.** An Elo result that couldn't be stored was never tried again (`app/training/elo_recording.py`), and `evaluation_executor.py` never recorded its gauntlet runs. Both are repaired in [PR 911](https://github.com/synaptent/RingRift/pull/911).
+4. **Games that could be lost.** `generate_data.py` replaced the collected samples if it couldn't read the old file, and `selfplay_runner.py` had a path that played a batch and saved none of it. Both are repaired in [PR 912](https://github.com/synaptent/RingRift/pull/912).
+5. **Results under the wrong name.** `distributed_gauntlet.py` lets a generic player stand in for a missing model, under the model's name. `evaluate_ai_models.py` counted a crash as a draw; that is repaired in [PR 913](https://github.com/synaptent/RingRift/pull/913).
 6. **Code that stops when it is reached.** 22 uses of names that don't exist, in 13 files. Those that can be repaired safely are in [PR 907](https://github.com/synaptent/RingRift/pull/907).
 7. **Broken imports** in 228 places. The old check in CI looked only at imports at the top of files in `app/` and reported that all was well.
 8. **The live AI server depends on dormant code.** It loads 373 of our own modules when it starts, 62 of them from cluster coordination and 83 from training, so a fault there can stop the players.
