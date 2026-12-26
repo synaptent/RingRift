@@ -5,6 +5,7 @@ scripts/*.plist
 
 # Host configuration with private IPs and credentials (use .example files as templates)
 config/distributed_hosts.yaml
+config/.config_backups/
 config/.tailscale-authkey
 config/.cloudflare*
 config/cluster_env.sh
