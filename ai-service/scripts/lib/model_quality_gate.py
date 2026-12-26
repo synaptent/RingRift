@@ -592,7 +592,9 @@ def _check_seat_fairness(
 def check_model_quality(tracker: QualityGateTracker) -> QualityGateVerdict:
     """Aggregate behavioral diversity and value head health into a verdict.
 
-    Returns QualityGateVerdict with passed/critical flags.
+    Returns QualityGateVerdict with passed/critical flags. Findings that aren't
+    critical still pass. A check that crashes hasn't passed. It is critical if
+    a finding of that check could be, because such a finding may be missing.
     """
     verdict = QualityGateVerdict()
 
@@ -607,6 +609,9 @@ def check_model_quality(tracker: QualityGateTracker) -> QualityGateVerdict:
     except Exception as e:
         logger.warning("Behavioral diversity check error: %s", e)
         verdict.details["behavioral_diversity"] = {"error": str(e)}
+        verdict.critical = True
+        verdict.passed = False
+        verdict.warnings.append(f"CHECK_FAILED: behavioral_diversity: {e!r}")
 
     # Value head health
     try:
@@ -619,6 +624,9 @@ def check_model_quality(tracker: QualityGateTracker) -> QualityGateVerdict:
     except Exception as e:
         logger.warning("Value head health check error: %s", e)
         verdict.details["value_head_health"] = {"error": str(e)}
+        verdict.critical = True
+        verdict.passed = False
+        verdict.warnings.append(f"CHECK_FAILED: value_head_health: {e!r}")
 
     # Seat fairness (multiplayer diagnostic; never critical by itself)
     try:
@@ -631,9 +639,7 @@ def check_model_quality(tracker: QualityGateTracker) -> QualityGateVerdict:
     except Exception as e:
         logger.warning("Seat fairness check error: %s", e)
         verdict.details["seat_fairness"] = {"error": str(e)}
-
-    # Warnings without critical still pass, but flag for logging
-    if verdict.warnings and not verdict.critical:
-        verdict.passed = True
+        verdict.passed = False
+        verdict.warnings.append(f"CHECK_FAILED: seat_fairness: {e!r}")
 
     return verdict
