@@ -1,0 +1,121 @@
+import '@testing-library/jest-dom';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { toast } from 'react-hot-toast';
+import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
+import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
+import { CUSTOM_SCENARIOS_STORAGE_KEY as key } from '../../../src/client/sandbox/scenarioTypes';
+import { checkOpponents } from '../../../src/client/utils/aiOpponent';
+import * as local from '../../../src/client/services/LocalGameStorage';
+import { getSquareCell } from './SandboxGameHost.testUtils';
+
+jest.mock('../../../src/client/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: null }),
+}));
+jest.mock('../../../src/client/utils/aiOpponent', () => ({
+  ...jest.requireActual('../../../src/client/utils/aiOpponent'),
+  checkOpponents: jest.fn().mockResolvedValue('service'),
+}));
+
+const savedFetch = global.fetch;
+afterEach(() => {
+  global.fetch = savedFetch;
+  jest.restoreAllMocks();
+  localStorage.clear();
+  toast.remove();
+});
+
+async function saveDuringMovement() {
+  global.fetch = jest.fn(async () => ({ ok: false, status: 503 }) as Response);
+  jest.spyOn(local, 'getPendingCount').mockResolvedValue(0);
+  let sandbox!: ReturnType<typeof useSandbox>;
+  function Board() {
+    sandbox = useSandbox();
+    return <SandboxGameHost />;
+  }
+  render(
+    <MemoryRouter initialEntries={['/sandbox?preset=sq8-2h']}>
+      <SandboxProvider>
+        <Board />
+      </SandboxProvider>
+    </MemoryRouter>
+  );
+  await screen.findByTestId('board-view');
+  const engine = () => {
+    if (!sandbox.sandboxEngine) throw new Error('No sandbox');
+    return sandbox.sandboxEngine;
+  };
+  const place = getSquareCell(3, 4);
+  await act(async () => {
+    fireEvent.click(place);
+  });
+  expect(engine().getGameState().currentPhase).toBe('movement');
+  const panel = screen.getByTestId('sandbox-advanced-sidebar-panels');
+  if (!panel.hasAttribute('open')) fireEvent.click(within(panel).getByText('More'));
+  fireEvent.click(await within(panel).findByRole('button', { name: 'Save this position' }));
+  fireEvent.change(screen.getByPlaceholderText('My saved game'), { target: { value: 'My move' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  const bytes = localStorage.getItem(key);
+  if (!bytes) throw new Error('Missing position');
+  jest.mocked(checkOpponents).mockClear();
+  const open = async () => {
+    await act(async () => {
+      fireEvent.click(within(panel).getByRole('button', { name: 'Load a position' }));
+    });
+    fireEvent.click(screen.getByText(/My Scenarios/));
+  };
+  const choose = async () => {
+    expect(screen.getByText('My move')).toBeVisible();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+    });
+  };
+  return { engine, bytes, open, choose };
+}
+
+it('recovers a mid-turn position in place when browser storage becomes available again', async () => {
+  const { engine, bytes, open, choose } = await saveDuringMovement();
+  const original = engine();
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const read = Storage.prototype.getItem;
+  const deny = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (
+    this: Storage,
+    name
+  ) {
+    if (name === key) throw new Error('Denied');
+    return read.call(this, name);
+  });
+  await open();
+  deny.mockRestore();
+  warn.mockRestore();
+  expect(screen.queryByText(/no saved scenarios yet/i)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry device saves' }));
+  await choose();
+  expect(engine()).not.toBe(original);
+  expect(engine().getGameState().currentPhase).toBe('movement');
+  expect(
+    engine()
+      .getGameState()
+      .moveHistory.map((move) => move.type)
+  ).toEqual(['place_ring']);
+  expect(engine().getGameState().board.stacks.get('3,4')?.rings).toEqual([1]);
+  expect(localStorage.getItem(key)).toBe(bytes);
+});
+
+it('can still move the placed ring after a damaged save was refused', async () => {
+  const { engine, bytes, open, choose } = await saveDuringMovement();
+  const original = engine();
+  const [saved] = JSON.parse(bytes);
+  const damaged = JSON.stringify([{ ...saved, playerCount: 3 }]);
+  localStorage.setItem(key, damaged);
+  await open();
+  await choose();
+  expect(engine() === original).toBe(true);
+  expect(checkOpponents).not.toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.click(getSquareCell(3, 2));
+  });
+  expect(engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+  expect(engine().getGameState().currentPlayer).toBe(2);
+  expect(localStorage.getItem(key)).toBe(damaged);
+});
