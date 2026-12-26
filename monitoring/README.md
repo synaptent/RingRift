@@ -6,12 +6,17 @@ This directory contains the Prometheus and Alertmanager configurations for monit
 
 ```
 monitoring/
-├── README.md                      # This file
+├── README.md                  # This file
+├── prometheus.yml.example     # Example jobs for training computers
 ├── prometheus/
-│   ├── prometheus.yml             # Main Prometheus configuration
-│   └── alerts.yml                 # Alerting rules (616+ alert rules)
-└── alertmanager/
-    └── alertmanager.yml           # Alertmanager routing and receivers
+│   ├── prometheus.yml         # Prometheus configuration (loaded by docker-compose)
+│   ├── alerts.yml             # Alerts: game server, AI service, training computers
+│   ├── alerting-rules.yaml    # Alerts: training (not loaded by the staging setup)
+│   └── alerts.test.yml        # Cases for `promtool test rules`
+├── alertmanager/              # Alert routing and receivers
+├── grafana/                   # Dashboards and their provisioning
+├── loki/                      # Log storage
+└── promtail/                  # Log collection
 ```
 
 ## Configuration Files
@@ -122,6 +127,8 @@ Example:
     impact: 'What is affected when this alert fires.'
 ```
 
+Every figure an alert uses has to be exported by our code or by one of the usual exporters. `ai-service/tests/unit/monitoring/test_alert_figures_exist.py` checks this.
+
 ### Adding New Scrape Targets
 
 1. Add to `prometheus/prometheus.yml` under `scrape_configs`
@@ -168,5 +175,5 @@ docker info
 
 ---
 
-**Last Updated**: November 2025
+**Last Updated**: December 2026
 **Maintainer**: RingRift Development Team

@@ -311,59 +311,47 @@ groups:
           impact: 'Potential resource exhaustion.'
 
       # -------------------------------------------------------------------------
-      # Cluster Node Memory Pressure
+      # Cluster Node Memory and Disk (figures of the P2P program). Each computer
+      # reports its own disk; memory is also reported for its peers.
       # -------------------------------------------------------------------------
       - alert: ClusterNodeHighMemory
-        expr: ringrift_cluster_node_memory_percent > 85
+        expr: ringrift_memory_percent > 85
         for: 10m
         labels:
           severity: warning
           team: ai
           component: cluster
         annotations:
-          summary: 'Cluster node {{ $labels.node_id }} high memory usage ({{ $value | printf "%.1f" }}%)'
-          description: 'Memory usage on cluster node {{ $labels.node_id }} exceeds 85%. Selfplay jobs may be throttled.'
+          summary: 'Cluster node {{ $labels.node }} high memory usage ({{ $value | printf "%.1f" }}%)'
+          description: 'Memory usage on cluster node {{ $labels.node }} exceeds 85%. Selfplay jobs may be throttled.'
           runbook_url: 'https://github.com/ringrift/ringrift/blob/main/docs/runbooks/CLUSTER_HEALTH.md'
           impact: 'Reduced selfplay throughput on affected node.'
 
       - alert: ClusterNodeCriticalMemory
-        expr: ringrift_cluster_node_memory_percent > 95
+        expr: ringrift_memory_percent > 95
         for: 5m
         labels:
           severity: critical
           team: ai
           component: cluster
         annotations:
-          summary: 'Cluster node {{ $labels.node_id }} critical memory ({{ $value | printf "%.1f" }}%)'
-          description: 'Memory usage on cluster node {{ $labels.node_id }} exceeds 95%. OOM imminent.'
+          summary: 'Cluster node {{ $labels.node }} critical memory ({{ $value | printf "%.1f" }}%)'
+          description: 'Memory usage on cluster node {{ $labels.node }} exceeds 95%. OOM imminent.'
           runbook_url: 'https://github.com/ringrift/ringrift/blob/main/docs/runbooks/CLUSTER_HEALTH.md'
           impact: 'Node may OOM and lose in-progress work.'
 
       - alert: ClusterNodeHighDisk
-        expr: ringrift_cluster_node_disk_percent > 90
+        expr: ringrift_disk_percent > 90
         for: 10m
         labels:
           severity: warning
           team: ai
           component: cluster
         annotations:
-          summary: 'Cluster node {{ $labels.node_id }} high disk usage ({{ $value | printf "%.1f" }}%)'
-          description: 'Disk usage on cluster node {{ $labels.node_id }} exceeds 90%. Data writes may fail.'
+          summary: 'Cluster node {{ $labels.node }} high disk usage ({{ $value | printf "%.1f" }}%)'
+          description: 'Disk usage on cluster node {{ $labels.node }} exceeds 90%. Data writes may fail.'
           runbook_url: 'https://github.com/ringrift/ringrift/blob/main/docs/runbooks/CLUSTER_HEALTH.md'
           impact: 'Game database writes and model checkpoints may fail.'
-
-      - alert: ClusterNodeHighGPUMemory
-        expr: ringrift_cluster_node_gpu_memory_percent > 90
-        for: 5m
-        labels:
-          severity: warning
-          team: ai
-          component: cluster
-        annotations:
-          summary: 'Cluster node {{ $labels.node_id }} high GPU memory ({{ $value | printf "%.1f" }}%)'
-          description: 'GPU memory usage on cluster node {{ $labels.node_id }} exceeds 90%.'
-          runbook_url: 'https://github.com/ringrift/ringrift/blob/main/docs/runbooks/CLUSTER_HEALTH.md'
-          impact: 'Neural network evaluation may fail or slow down.'
 
   # ===========================================================================
   # BUSINESS METRIC ALERTS
@@ -566,35 +554,6 @@ groups:
               - ringrift_ai_fallback_total{reason=~"timeout|connection_refused|service_unavailable|overloaded"}
           runbook_url: 'https://github.com/ringrift/ringrift/blob/main/docs/runbooks/AI_ERRORS.md'
           impact: 'AI game experience degraded.'
-
-      # -------------------------------------------------------------------------
-      # Cluster Elo Divergence
-      # -------------------------------------------------------------------------
-      - alert: ClusterEloDivergence
-        expr: ringrift_cluster_elo_divergence_max > 100
-        for: 30m
-        labels:
-          severity: warning
-          team: ai
-          component: cluster
-        annotations:
-          summary: 'Cluster Elo ratings diverging (max diff: {{ $value | printf "%.0f" }})'
-          description: 'Elo ratings between cluster nodes differ by more than 100 points. Run validate_cluster_elo.py --fix to sync.'
-          runbook_url: 'https://github.com/ringrift/ringrift/blob/main/docs/runbooks/CLUSTER_ELO.md'
-          impact: 'Model selection may be inconsistent across cluster nodes.'
-
-      - alert: ClusterEloSourceUnreachable
-        expr: ringrift_cluster_elo_source_reachable == 0
-        for: 10m
-        labels:
-          severity: warning
-          team: ai
-          component: cluster
-        annotations:
-          summary: 'Authoritative Elo source (Mac Studio) unreachable'
-          description: 'Cannot reach Mac Studio to validate Elo ratings. Cluster nodes may drift.'
-          runbook_url: 'https://github.com/ringrift/ringrift/blob/main/docs/runbooks/CLUSTER_ELO.md'
-          impact: 'Elo validation disabled, ratings may diverge.'
 
       # -------------------------------------------------------------------------
       # D5 (issue #82): Silent-fallback observability.
