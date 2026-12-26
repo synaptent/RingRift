@@ -42,7 +42,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.coordination.dead_letter_queue import (
     DeadLetterQueue,
-    DLQRetryDaemon,
     FailedEvent,
     get_dead_letter_queue,
 )
@@ -149,27 +148,6 @@ def print_events(events: list[FailedEvent], title: str = "Events") -> None:
             print(f"      Payload:     {payload_str}")
 
 
-def print_daemon_status(daemon: DLQRetryDaemon | None) -> None:
-    """Print retry daemon status."""
-    print_header("Retry Daemon Status")
-
-    if daemon is None:
-        print("  Daemon not initialized.")
-        return
-
-    health = daemon.health_check()
-
-    status = "RUNNING" if health.healthy else "STOPPED"
-    print(f"  Status:          {status}")
-    print(f"  Message:         {health.message}")
-
-    details = health.details or {}
-    print(f"  Cycles:          {details.get('cycles', 0):,}")
-    print(f"  Recovered:       {details.get('recovered', 0):,}")
-    print(f"  Failed retries:  {details.get('failed', 0):,}")
-    print(f"  Abandoned:       {details.get('abandoned', 0):,}")
-
-
 async def retry_events(dlq: DeadLetterQueue, max_events: int = 10) -> None:
     """Retry pending events."""
     print_header(f"Retrying Events (max {max_events})")
@@ -184,17 +162,16 @@ async def retry_events(dlq: DeadLetterQueue, max_events: int = 10) -> None:
     results = await dlq.retry_failed_events(max_events=max_events)
 
     print(f"\n  Retry Results:")
-    print(f"    Attempted:  {results.get('attempted', 0)}")
-    print(f"    Succeeded:  {results.get('succeeded', 0)}")
-    print(f"    Failed:     {results.get('failed', 0)}")
-    print(f"    Skipped:    {results.get('skipped', 0)}")
+    print(f"    Recovered:  {results['recovered']}")
+    print(f"    Failed:     {results['failed']}")
+    print(f"    Skipped:    {results['skipped']} (too soon for another try)")
 
 
 def purge_old_events(dlq: DeadLetterQueue, older_than_days: int = 7) -> None:
-    """Purge old events from DLQ."""
+    """Purge old events that were recovered or abandoned. Pending ones stay."""
     print_header(f"Purging Events Older Than {older_than_days} Days")
 
-    purged = dlq.purge_old_events(older_than_days=older_than_days)
+    purged = dlq.purge_old_events(days=older_than_days)
 
     print(f"  Purged {purged:,} old events.")
 
@@ -298,11 +275,6 @@ def main() -> None:
         action="store_true",
         help="Include abandoned events in failed list",
     )
-    parser.add_argument(
-        "--daemon-status",
-        action="store_true",
-        help="Show retry daemon status",
-    )
 
     # Filter options
     parser.add_argument(
@@ -332,7 +304,7 @@ def main() -> None:
     parser.add_argument(
         "--purge",
         action="store_true",
-        help="Purge old events",
+        help="Purge old recovered and abandoned events",
     )
     parser.add_argument(
         "--older-than-days",
@@ -395,14 +367,6 @@ def main() -> None:
         event_type=args.event_type,
         limit=args.limit,
     )
-
-    if args.daemon_status:
-        # Try to get daemon instance if it exists
-        try:
-            from app.coordination.dead_letter_queue import _dlq_retry_daemon
-            print_daemon_status(_dlq_retry_daemon)
-        except (ImportError, AttributeError):
-            print_daemon_status(None)
 
 
 if __name__ == "__main__":

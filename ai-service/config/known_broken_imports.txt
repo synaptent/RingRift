@@ -102,7 +102,6 @@ scripts/check_vectorized_movement.py app.ai.gpu_parallel_games:generate_capture_
 scripts/check_vectorized_movement.py app.ai.gpu_parallel_games:generate_movement_moves_batch_vectorized
 scripts/cli.py scripts.unified_cluster_monitor
 scripts/distributed_tournament.py scripts.run_massive_tournament:run_local_tournament
-scripts/dlq_dashboard.py app.coordination.dead_letter_queue:_dlq_retry_daemon
 scripts/dynamic_data_distribution.py app.coordination.event_router:emit
 scripts/elo_metrics_exporter.py app.utils.resource_guard:update_prometheus_metrics
 scripts/evaluate_nn_models.py app.ai.ebmo_ai:create_ebmo_ai
