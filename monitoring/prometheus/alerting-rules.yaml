@@ -14,17 +14,6 @@ groups:
           summary: 'Elo regression detected for {{ $labels.board_type }}_{{ $labels.num_players }}p'
           description: 'Best Elo dropped by more than 50 points in the last hour. Current: {{ $value | printf "%.1f" }}'
 
-      # Training Stalled
-      - alert: TrainingStalled
-        expr: |
-          time() - ringrift_last_training_time > 7200
-        for: 15m
-        labels:
-          severity: warning
-        annotations:
-          summary: 'Training stalled for {{ $labels.board_type }}_{{ $labels.num_players }}p'
-          description: 'No training completed in the last 2 hours'
-
       # Low Game Generation
       - alert: LowGameGeneration
         expr: |
@@ -68,17 +57,6 @@ groups:
         annotations:
           summary: 'High memory usage on {{ $labels.node }}'
           description: 'Memory usage is {{ $value | printf "%.1f" }}%'
-
-      # GPU Memory Full
-      - alert: GPUMemoryFull
-        expr: |
-          ringrift_gpu_memory_percent > 95
-        for: 5m
-        labels:
-          severity: critical
-        annotations:
-          summary: 'GPU memory nearly full on {{ $labels.node }}'
-          description: 'GPU memory usage is {{ $value | printf "%.1f" }}%'
 
       # Stale Training Data
       - alert: StaleTrainingData
@@ -273,88 +251,15 @@ groups:
           summary: 'Phase accuracy imbalance for {{ $labels.board_type }}_{{ $labels.num_players }}p'
           description: 'Large gap between phase accuracies - consider phase-specific training'
 
-      # Curriculum Learning Alerts
-      - alert: CurriculumAllTooEasy
-        expr: |
-          count(ringrift_curriculum_winrate > 0.70) by (board_type, num_players) >= 8
-        for: 2h
-        labels:
-          severity: warning
-        annotations:
-          summary: 'Curriculum too easy for {{ $labels.board_type }}_{{ $labels.num_players }}p'
-          description: 'Model beats most difficulty levels >70% - needs harder opponents or self-play'
-
-      - alert: CurriculumAllTooHard
-        expr: |
-          count(ringrift_curriculum_winrate < 0.30) by (board_type, num_players) >= 5
-        for: 2h
-        labels:
-          severity: warning
-        annotations:
-          summary: 'Curriculum too hard for {{ $labels.board_type }}_{{ $labels.num_players }}p'
-          description: 'Model loses to most difficulty levels - may need easier opponents or more training'
-
-      - alert: CurriculumNoOptimalDifficulty
-        expr: |
-          count(ringrift_curriculum_winrate > 0.45 and ringrift_curriculum_winrate < 0.65) by (board_type, num_players) == 0
-        for: 4h
-        labels:
-          severity: info
-        annotations:
-          summary: 'No optimal difficulty level for {{ $labels.board_type }}_{{ $labels.num_players }}p'
-          description: 'No opponents in the 45-65% win rate sweet spot - curriculum may not be optimal'
-
-      # Ensemble Alerts
-      - alert: EnsembleCreationFailed
-        expr: |
-          increase(ringrift_ensemble_failures_total[6h]) > 2
-        for: 30m
-        labels:
-          severity: warning
-        annotations:
-          summary: 'Ensemble creation failures for {{ $labels.board_type }}_{{ $labels.num_players }}p'
-          description: '{{ $value }} ensemble creation failures in last 6 hours'
-
-      - alert: EnsembleStale
-        expr: |
-          time() - ringrift_last_ensemble_time > 172800
-        for: 1h
-        labels:
-          severity: info
-        annotations:
-          summary: 'Stale ensemble for {{ $labels.board_type }}_{{ $labels.num_players }}p'
-          description: 'No ensemble created in 48+ hours - may be missing model diversity benefits'
-
-      # A/B Testing Alerts
-      - alert: ABTestStalled
-        expr: |
-          ringrift_abtest_games_remaining > 0 and increase(ringrift_abtest_games_played[2h]) == 0
-        for: 2h
-        labels:
-          severity: warning
-        annotations:
-          summary: 'A/B test stalled'
-          description: 'A/B test {{ $labels.test_id }} has {{ $value }} games remaining but no progress in 2 hours'
-
-      - alert: ABTestLowConfidence
-        expr: |
-          ringrift_abtest_games_played > 80 and ringrift_abtest_confidence < 0.80
-        for: 1h
-        labels:
-          severity: info
-        annotations:
-          summary: 'A/B test inconclusive after many games'
-          description: 'A/B test {{ $labels.test_id }} has {{ $value }} games but only {{ $labels.confidence }}% confidence - models may be equal'
-
       # Data Quality Gating Alerts
       - alert: TrainingBlockedByQuality
         expr: |
-          increase(ringrift_training_blocked_by_quality_total[1h]) > 0
+          increase(ringrift_data_quality_blocked_training_total{reason!="circuit_breaker_open"}[1h]) > 0
         for: 30m
         labels:
           severity: warning
         annotations:
-          summary: 'Training blocked by data quality for {{ $labels.board_type }}_{{ $labels.num_players }}p'
+          summary: 'Training blocked by data quality ({{ $labels.reason }})'
           description: 'Data quality issues preventing training - check /data/quality endpoint'
 
       - alert: PersistentQualityIssues
