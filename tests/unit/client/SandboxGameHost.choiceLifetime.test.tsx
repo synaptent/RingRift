@@ -1,4 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
+import {
+  loadVectorScenarios,
+  loadCuratedScenarios,
+} from '../../../src/client/sandbox/scenarioLoader';
 import React from 'react';
+import { toast } from 'react-hot-toast';
 import { getSquareCell } from './SandboxGameHost.testUtils';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { gameApi } from '../../../src/client/services/api';
@@ -835,6 +842,104 @@ describe('sandbox choice lifetime across game boundaries', () => {
           .getGameState()
           .players.map((p) => p.type)
       ).toEqual(['human', 'human', 'human']);
+    }
+  );
+
+  it('admits both built-in catalogs before opponent checks but rejects a damaged copy', async () => {
+    const original = globalThis.fetch;
+    const catalogs = async () => {
+      // Vite copies contract fixtures into the client. The top-level public/
+      // folder contains a different, older set of vectors.
+      globalThis.fetch = jest.fn(async (url: string) => {
+        const file =
+          url === '/scenarios/curated.json'
+            ? resolve(__dirname, '../../../src/client/public/scenarios/curated.json')
+            : resolve(__dirname, '../../fixtures/contract-vectors/v2', basename(url));
+        return { ok: true, json: async () => JSON.parse(readFileSync(file, 'utf8')) };
+      }) as unknown as typeof fetch;
+      try {
+        return await Promise.all([loadVectorScenarios(), loadCuratedScenarios()]);
+      } finally {
+        globalThis.fetch = original;
+      }
+    };
+    const [vectors, curated] = await catalogs();
+    expect(vectors).toHaveLength(44);
+    expect(curated).toHaveLength(34);
+
+    const game = setup();
+    const current = game.engine();
+    const select = jest.mocked(picker.ScenarioPickerModal).mock.calls.at(-1)?.[0].onSelectScenario;
+    if (!select) throw new Error('No scenario picker');
+    // End at the handoff to readiness. No AI or replacement game is needed.
+    const check = jest.mocked(checkOpponents).mockClear().mockResolvedValue(null);
+    const refused: string[] = [];
+    await act(async () => {
+      for (const position of [...vectors, ...curated]) {
+        check.mockClear();
+        await select(position);
+        if (check.mock.calls.length !== 1) refused.push(position.id);
+      }
+    });
+    expect(refused).toEqual([]);
+
+    const diagonal = vectors.find((s) => s.id === 'line.diagonal.no_line');
+    if (!diagonal) throw new Error('Missing diagonal position');
+    const damaged = JSON.parse(JSON.stringify(diagonal));
+    delete damaged.state.board.markers['4,4'].type;
+    check.mockClear();
+    await act(async () => {
+      await select(damaged);
+    });
+    expect(check).not.toHaveBeenCalled();
+    expect(game.engine()).toBe(current);
+  });
+
+  it.each(['wrong board', 'wrong seats', 'missing state', 'missing origin'])(
+    'keeps a pending capture playable after choosing a device save with %s',
+    async (damage) => {
+      const game = setup(2, true);
+      const engine = game.engine();
+      const config = game.state().config;
+      const answer = game.request();
+      const waiting = game.resolver();
+      const select = jest
+        .mocked(picker.ScenarioPickerModal)
+        .mock.calls.at(-1)?.[0].onSelectScenario;
+      if (!select) throw new Error('No scenario picker');
+      const state = serializeGameState(engine.getGameState());
+      if (damage === 'missing origin') {
+        state.currentPhase = 'movement';
+        state.mustMoveFromStackKey = '7,7';
+      }
+      const error = jest.spyOn(toast, 'error');
+      jest.mocked(checkOpponents).mockClear();
+      await act(async () => {
+        await select({
+          id: 'saved',
+          name: 'Device save',
+          description: '',
+          category: 'custom',
+          tags: [],
+          boardType: damage === 'wrong board' ? 'hex8' : 'square8',
+          playerCount: damage === 'wrong seats' ? 3 : 2,
+          source: 'custom',
+          createdAt: '2026-01-01T00:00:00Z',
+          state: damage === 'missing state' ? JSON.parse('null') : state,
+        });
+      });
+      expect(game.engine() === engine).toBe(true);
+      expect(game.state().config).toEqual(config);
+      expect(checkOpponents).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/position|board|player/i));
+      expect(game.resolver()).toBe(waiting);
+      await act(async () => {
+        game.view().onCellClick(cell);
+      });
+      expect(answer).toHaveBeenCalledTimes(1);
+      await game.restore(false);
+      expect(game.fromScenario()).toBe(true);
+      expect(game.engine()).not.toBe(engine);
     }
   );
 

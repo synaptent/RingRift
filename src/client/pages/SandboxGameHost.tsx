@@ -21,6 +21,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { scenarioPositionError } from '../sandbox/scenarioValidation';
 import { prepareRecordedPlayback } from '../sandbox/recordedPlayback';
 import { RecordingError } from '../../shared/replay/recordedActions';
 import { loadSandboxReview } from '../services/gameReview';
@@ -698,6 +699,20 @@ export const SandboxGameHost: React.FC = () => {
   const handleLoadScenario = useCallback(
     async (scenario: LoadableScenario) => {
       try {
+        // Device cards only need display metadata to appear in the picker.
+        // Validate the actual position before checking seats or replacing a
+        // live game. Recorded timelines have their own full replay check.
+        if (!scenario.selfPlayMeta?.moves) {
+          const problem = scenarioPositionError(
+            scenario.state,
+            scenario.boardType,
+            scenario.playerCount
+          );
+          if (problem) {
+            toast.error(problem);
+            return;
+          }
+        }
         const mode = await checkScenario(scenario.boardType, scenario.playerCount, {
           playback: Boolean(scenario.selfPlayMeta),
           keepSeats: scenario.keepSeats,
