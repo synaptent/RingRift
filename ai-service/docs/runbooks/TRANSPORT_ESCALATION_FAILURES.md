@@ -3,61 +3,59 @@
 This runbook covers diagnosis and resolution of transport escalation failures - when the sync system exhausts all transport options for a node.
 
 **Created**: December 28, 2025
-**Version**: 1.0
+**Version**: 2.0 (December 2026: checked against the code)
 **Severity**: High
 
 ---
 
 ## Overview
 
-The RingRift sync infrastructure uses a transport escalation chain:
+Two parts of the program choose another way when a copy fails:
 
-```
-P2P HTTP → SSH/Rsync → Base64 Transfer → Disable Node
-```
+- `ClusterTransport` (`app/coordination/cluster_transport.py`) copies files. It leaves out a way that failed twice for
+  a node and tries it again after 60 seconds.
+- `SyncRouter` (`app/coordination/sync_router.py`) decides which node gets data. For every stalled copy it notes the way
+  that failed. When all ways in its list have failed, that node gets no more data of this kind.
 
-Transport escalation failures occur when all transports fail for a node, resulting in the node being disabled for sync operations.
+Both keep this in the memory of their own process. A Python session you start yourself shows nothing of it, so look at
+the logs and at the addresses of the P2P orchestrator.
 
 ---
 
 ## Transport Escalation Order
 
-| Priority | Transport | Use Case                           | Typical Failure            |
-| -------- | --------- | ---------------------------------- | -------------------------- |
-| 1        | P2P HTTP  | Fast, low overhead                 | Port blocked, node offline |
-| 2        | SSH/Rsync | Reliable, resumable                | SSH key issues, firewall   |
-| 3        | Base64    | Last resort, works through proxies | Timeout on large files     |
+The order in `SyncRouter`:
+
+| Order | Transport | Typical Failure            |
+| ----- | --------- | -------------------------- |
+| 1     | `p2p`     | Port blocked, node offline |
+| 2     | `http`    | Port blocked, node offline |
+| 3     | `rsync`   | SSH key issues, firewall   |
+| 4     | `base64`  | Timeout on large files     |
+
+After a failure `SyncRouter` reports the next way with the event `SYNC_RETRY_REQUESTED`. No program listens to that
+event at the moment: the next try is the next regular copy.
 
 ---
 
 ## Detection Methods
 
-### Method 1: Check Sync Router State
-
-```python
-from app.coordination.sync_router import get_sync_router
-
-router = get_sync_router()
-
-# Check disabled nodes
-disabled = router.get_disabled_nodes()
-for node, info in disabled.items():
-    print(f"{node}: disabled at {info['disabled_at']}, reason: {info['reason']}")
-    print(f"  Failed transports: {info['failed_transports']}")
-
-# Check transport failures per node
-for node, failures in router.get_transport_failures().items():
-    print(f"{node}: {failures}")
-```
-
-### Method 2: Event Monitoring
+### Method 1: Check the Logs
 
 ```bash
-# Check for SYNC_STALLED events
-grep "SYNC_STALLED\|SYNC_RETRY" logs/coordination.log | tail -20
+# A node that gets no more data after all ways failed
+grep -hE "All transports failed to|after exhausting all transports" logs/*.log | tail -20
 
-# Check for transport escalation
-grep "transport escalat\|fallback" logs/sync.log | tail -20
+# A way failed, another one is left
+grep -h "Sync stalled to" logs/*.log | tail -20
+```
+
+### Method 2: Ask the P2P Orchestrator
+
+```bash
+# Ways the orchestrator uses for each node, with their failures
+curl -s http://localhost:8770/connectivity/transport_stats \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.nodes'
 ```
 
 ### Method 3: Manual Transport Tests
@@ -79,38 +77,15 @@ rsync --dry-run -e "ssh -i ~/.ssh/id_cluster" /tmp/test.txt ubuntu@${NODE_IP}:/t
 
 ## Diagnosis
 
-### Identify Failed Transport Chain
-
-```python
-from app.coordination.sync_router import get_sync_router
-
-router = get_sync_router()
-node = "vast-12345"
-
-# Get full transport history
-history = router.get_transport_history(node)
-for entry in history[-10:]:
-    print(f"{entry['time']}: {entry['transport']} -> {entry['result']}")
-    if entry.get('error'):
-        print(f"  Error: {entry['error']}")
-```
-
-### Check Node Connectivity
+### Check One Node
 
 ```bash
-# Full connectivity check
-python -c "
-from app.coordination.sync_router import SyncRouter
-
-router = SyncRouter.get_instance()
-node = 'vast-12345'
-
-# Test each transport
-for transport in ['p2p', 'ssh', 'rsync', 'base64']:
-    result = router._test_transport(node, transport)
-    print(f'{transport}: {\"OK\" if result.success else \"FAILED\"} - {result.message}')
-"
+# Put the name of the node, as /status shows it, in place of NODE_ID
+curl -s "http://localhost:8770/connectivity/diagnose/NODE_ID" \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 ```
+
+The answer shows for each way whether the node can be reached (`probes`), and the best one (`best_transport`).
 
 ### Check for Network Issues
 
@@ -130,49 +105,34 @@ nc -zv ${NODE_IP} 22 2>&1 | grep -o "succeeded\|failed"
 
 ## Recovery Procedures
 
-### Option 1: Re-enable Node with Preferred Transport
+### Option 1: Let the Node Receive Data Again
 
-```python
-from app.coordination.sync_router import get_sync_router
+First repair the connection. `SyncRouter` then allows the node again by itself when it is reported as online or
+recovered, or after the event `SYNC_FAILURE_CRITICAL`. If that doesn't happen, restart the program that runs the sync.
+It starts without any noted failures.
 
-router = get_sync_router()
-
-# Re-enable node and reset transport failures
-router.reenable_node("vast-12345")
-router.reset_transport_failures("vast-12345")
-
-# Set preferred transport if one works
-router.set_preferred_transport("vast-12345", "rsync")
-```
-
-### Option 2: Force Specific Transport
-
-```python
-from app.coordination.sync_router import get_sync_router
-
-router = get_sync_router()
-
-# Force rsync for all operations to this node
-await router.sync_to_node(
-    node="vast-12345",
-    data_path="data/games/canonical_hex8.db",
-    force_transport="rsync"
-)
-```
-
-### Option 3: Manual Sync with Base64
-
-When all automated transports fail:
+### Option 2: Copy a Model by Hand
 
 ```bash
-# Base64 transfer (works through most firewalls/proxies)
-cat data/games/canonical_hex8.db | base64 | \
-  ssh -i ~/.ssh/id_cluster ubuntu@${NODE_IP} \
-  'base64 -d > ~/ringrift/ai-service/data/games/canonical_hex8.db'
+rsync -av -e "ssh -i ~/.ssh/id_cluster" models/canonical_hex8_2p.pth \
+  ubuntu@${NODE_IP}:~/ringrift/ai-service/models/
+```
 
-# Verify transfer
+### Option 3: Copy a Database by Hand
+
+Never write over a database on the other computer: it may hold games that exist nowhere else. Make a copy, send it
+under a new name, and check it there.
+
+```bash
+sqlite3 data/games/canonical_hex8_2p.db ".backup '/tmp/canonical_hex8_2p.copy.db'"
+
+# base64 works through most firewalls and proxies
+base64 < /tmp/canonical_hex8_2p.copy.db | ssh -i ~/.ssh/id_cluster ubuntu@${NODE_IP} \
+  'base64 -d > ~/ringrift/ai-service/data/games/canonical_hex8_2p.incoming.db'
+
+# Must print "ok"
 ssh -i ~/.ssh/id_cluster ubuntu@${NODE_IP} \
-  "ls -la ~/ringrift/ai-service/data/games/canonical_hex8.db"
+  'sqlite3 ~/ringrift/ai-service/data/games/canonical_hex8_2p.incoming.db "PRAGMA integrity_check"'
 ```
 
 ### Option 4: Fix Underlying Network Issue
@@ -213,9 +173,7 @@ ssh -i ~/.ssh/id_cluster ubuntu@${NODE_IP} "
   curl -s http://localhost:8770/status || echo 'P2P not running'
 
   # Restart if needed
-  cd ~/ringrift/ai-service
-  pkill -f p2p_orchestrator
-  nohup python scripts/p2p_orchestrator.py > logs/p2p.log 2>&1 &
+  sudo systemctl restart ringrift-p2p
 "
 ```
 
@@ -254,111 +212,20 @@ ssh -i ~/.ssh/id_cluster ubuntu@${NODE_IP} "cat ~/.ssh/authorized_keys"
 # Check disk space on target
 ssh -i ~/.ssh/id_cluster ubuntu@${NODE_IP} "df -h ~/ringrift"
 
-# Use chunked transfer for large files
-split -b 100M data/games/large.db large_chunk_
-for chunk in large_chunk_*; do
-  cat "$chunk" | base64 | ssh -i ~/.ssh/id_cluster ubuntu@${NODE_IP} \
-    "base64 -d >> ~/ringrift/ai-service/data/games/large.db"
-done
-```
-
----
-
-## SYNC_STALLED Event Handler
-
-The `SyncRouter._on_sync_stalled()` handler (December 2025) implements automatic escalation:
-
-```python
-TRANSPORT_ESCALATION_ORDER = ["p2p", "http", "rsync", "base64"]
-
-async def _on_sync_stalled(self, event: dict) -> None:
-    node = event.get("node")
-    failed_transport = event.get("transport")
-
-    # Track failure
-    self._failed_transports.setdefault(node, set()).add(failed_transport)
-
-    # Try next transport
-    current_idx = TRANSPORT_ESCALATION_ORDER.index(failed_transport)
-    if current_idx < len(TRANSPORT_ESCALATION_ORDER) - 1:
-        next_transport = TRANSPORT_ESCALATION_ORDER[current_idx + 1]
-        await self.emit_event("SYNC_RETRY_REQUESTED", {
-            "node": node,
-            "preferred_transport": next_transport
-        })
-    else:
-        # All transports exhausted
-        self._disable_node_sync(node, "all_transports_exhausted")
-```
-
----
-
-## Prevention
-
-### 1. Multi-Transport Configuration
-
-```yaml
-# In distributed_hosts.yaml
-vast-12345:
-  transports:
-    - type: p2p
-      priority: 1
-    - type: ssh
-      priority: 2
-      fallback: true
-    - type: base64
-      priority: 3
-      last_resort: true
-```
-
-### 2. Transport Health Monitoring
-
-```python
-from app.coordination.sync_router import get_sync_router
-
-router = get_sync_router()
-
-# Periodic transport health check
-for node in router.get_sync_nodes():
-    for transport in ["p2p", "ssh", "rsync"]:
-        result = await router.test_transport(node, transport)
-        if not result.success:
-            # Log warning, don't disable yet
-            logger.warning(f"Transport {transport} degraded for {node}")
-```
-
-### 3. Proactive Failover
-
-```bash
-# Set up backup transport before primary fails
-export RINGRIFT_SYNC_BACKUP_TRANSPORT=rsync
-export RINGRIFT_SYNC_FAILOVER_THRESHOLD=2  # Fail over after 2 failures
+# Large files: send a compressed copy. Always use a new name on the other computer
+gzip -c /tmp/copy.db | base64 | ssh -i ~/.ssh/id_cluster ubuntu@${NODE_IP} \
+  "base64 -d | gunzip > ~/ringrift/ai-service/data/games/copy.incoming.db"
 ```
 
 ---
 
 ## Monitoring
 
-### Key Metrics
-
-| Metric             | Alert Threshold   | Source            |
-| ------------------ | ----------------- | ----------------- |
-| transport_failures | > 5 per node/hour | SyncRouter        |
-| disabled_nodes     | > 20% of cluster  | SyncRouter        |
-| escalation_count   | > 10 per hour     | SyncRouter events |
-
-### Dashboard Query
-
-```python
-from app.coordination.sync_router import get_sync_router
-
-router = get_sync_router()
-stats = router.get_stats()
-
-print(f"Active transports: {stats['active_transports']}")
-print(f"Disabled nodes: {stats['disabled_node_count']}")
-print(f"Escalations today: {stats['escalations_today']}")
-```
+| What                       | Look closer when     | Where                                            |
+| -------------------------- | -------------------- | ------------------------------------------------ |
+| Failures per node and way  | > 5                  | `/connectivity/transport_stats`: `http_failures` |
+| Nodes that get no data     | > 20% of the cluster | Logs, see Method 1                               |
+| Nodes left out for a while | any stays so         | `/circuit-breakers/nodes`                        |
 
 ---
 
