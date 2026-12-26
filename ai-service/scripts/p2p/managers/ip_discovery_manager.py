@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     import aiohttp
-    from scripts.p2p.models import PeerInfo
 
 logger = logging.getLogger(__name__)
 

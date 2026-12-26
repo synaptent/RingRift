@@ -29,7 +29,7 @@ from app.rules.default_engine import DefaultRulesEngine
 from app.training.initial_state import create_initial_state
 
 if TYPE_CHECKING:
-    from app.ai.base_ai import BaseAI
+    from app.ai.base import BaseAI
     from app.models import GameState
 
 

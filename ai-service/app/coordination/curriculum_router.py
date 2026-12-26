@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from app.coordination.event_utils import extract_config_key
 
 if TYPE_CHECKING:
-    from app.coordination.health_facade import HealthCheckResult
+    from app.coordination.contracts import HealthCheckResult
 
 __all__ = [
     "CurriculumSignalBridge",

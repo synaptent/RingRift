@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 from app.config.thresholds import ARCHIVE_ELO_THRESHOLD
 
 if TYPE_CHECKING:
-    from app.elo.database import EloDatabase
+    from app.tournament.unified_elo_db import EloDatabase
 
 
 # ============================================================================

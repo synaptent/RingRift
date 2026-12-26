@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from torch.optim.lr_scheduler import _LRScheduler, ReduceLROnPlateau
     from torch.utils.data import DataLoader, DistributedSampler
 
-    from app.training.train_config import TrainConfig
+    from app.training.config import TrainConfig
 
 
 # =============================================================================

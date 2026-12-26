@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from app.coordination.data_pipeline_orchestrator import PipelineCircuitBreaker
-    from app.coordination.stage_events import PipelineStage
+    from app.coordination.pipeline_shared import PipelineStage
 
 logger = logging.getLogger(__name__)
 

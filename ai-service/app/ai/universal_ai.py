@@ -34,7 +34,7 @@ from app.ai.unified_loader import (
 from app.models import AIConfig, BoardType, GameState, GameStatus, Move
 
 if TYPE_CHECKING:
-    from app.ai.mutable import MutableGameState
+    from app.rules.mutable_state import MutableGameState
 
 logger = logging.getLogger(__name__)
 

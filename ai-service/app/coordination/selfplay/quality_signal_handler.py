@@ -39,7 +39,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
-    from app.coordination.selfplay.types import ConfigPriority
+    from app.coordination.selfplay_priority_types import ConfigPriority
 
 logger = logging.getLogger(__name__)
 
