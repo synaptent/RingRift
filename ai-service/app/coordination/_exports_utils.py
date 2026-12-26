@@ -192,14 +192,6 @@ from app.coordination.work_distributor import (
     get_work_distributor,
 )
 
-# Unified Registry
-from app.coordination.unified_registry import (
-    ClusterHealth,
-    UnifiedRegistry,
-    get_unified_registry,
-    reset_unified_registry,
-)
-
 __all__ = [
     # Async Bridge
     "AsyncBridgeManager",
@@ -347,14 +339,10 @@ __all__ = [
     "subscribe_process_safe",
     "warn_if_orchestrator_running",
     # Work Distribution
-    "ClusterHealth",
     "DistributedWorkConfig",
-    "UnifiedRegistry",
     "WorkDistributor",
     "distribute_evaluation",
     "distribute_selfplay",
     "distribute_training",
-    "get_unified_registry",
     "get_work_distributor",
-    "reset_unified_registry",
 ]

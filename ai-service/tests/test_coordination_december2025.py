@@ -6,7 +6,6 @@ Tests the new coordination infrastructure:
 - event_emitters: Typed event emission functions
 - async_bridge_manager: Shared executor pool
 - task_decorators: Task lifecycle decorators
-- unified_registry: Registry facade
 """
 
 import asyncio
@@ -359,83 +358,6 @@ class TestTaskDecorators:
 
         with pytest.raises(ValueError, match="Test error"):
             failing_task()
-
-
-class TestUnifiedRegistry:
-    """Tests for UnifiedRegistry facade."""
-
-    def test_registry_singleton(self):
-        """Test singleton pattern."""
-        from app.coordination.unified_registry import (
-            get_unified_registry,
-            reset_unified_registry,
-        )
-
-        reset_unified_registry()
-
-        reg1 = get_unified_registry()
-        reg2 = get_unified_registry()
-
-        assert reg1 is reg2
-
-        reset_unified_registry()
-
-    def test_cluster_health(self):
-        """Test cluster health retrieval."""
-        from app.coordination.unified_registry import (
-            get_unified_registry,
-            reset_unified_registry,
-        )
-
-        reset_unified_registry()
-        registry = get_unified_registry()
-
-        health = registry.get_cluster_health()
-
-        assert hasattr(health, "healthy")
-        assert hasattr(health, "registries")
-
-
-    def test_get_status(self):
-        """Test status retrieval."""
-        from app.coordination.unified_registry import (
-            get_unified_registry,
-            reset_unified_registry,
-        )
-
-        reset_unified_registry()
-        registry = get_unified_registry()
-
-        status = registry.get_status()
-
-        assert "healthy" in status
-        assert "registries" in status
-        assert isinstance(status["registries"], dict)
-
-        reset_unified_registry()
-
-    def test_lazy_loading(self):
-        """Test registries are lazily loaded."""
-        from app.coordination.unified_registry import (
-            UnifiedRegistry,
-            reset_unified_registry,
-        )
-
-        reset_unified_registry()
-        registry = UnifiedRegistry()
-
-        # Internal registries should be None initially
-        assert registry._model_registry is None
-        assert registry._orchestrator_registry is None
-
-        # Accessing triggers lazy load
-        registry.get_models(limit=1)
-
-        # Model registry should now be loaded (or have init error)
-        # Either loaded or recorded error
-        assert registry._model_registry is not None or "model_registry" in registry._init_errors
-
-        reset_unified_registry()
 
 
 class TestCacheCoordinationOrchestrator:

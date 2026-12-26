@@ -252,7 +252,6 @@ Coordinator patterns and dependencies.
 | `coordinator_config.py`       | ~100 | Active | Coordinator configuration     |
 | `coordinator_dependencies.py` | ~150 | Active | Coordinator dependency graph  |
 | `coordinator_persistence.py`  | ~200 | Active | Coordinator state persistence |
-| `unified_registry.py`         | ~300 | Active | Unified coordinator registry  |
 | `unified_inventory.py`        | ~200 | Active | Inventory management          |
 | `event_subscription_mixin.py` | ~100 | Active | Event subscription helpers    |
 

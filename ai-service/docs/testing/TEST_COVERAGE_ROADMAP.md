@@ -68,7 +68,6 @@ Important supporting modules but less critical to core operations.
 | `quality_monitor_daemon.py`     | 602  | Data quality monitoring        | P2       |
 | `unified_inventory.py`          | 602  | Resource inventory tracking    | P2       |
 | `unified_node_health_daemon.py` | 622  | Node health daemon             | P2       |
-| `unified_registry.py`           | 672  | Model registry                 | P2       |
 
 **Estimated Tests:** ~250 tests
 **Estimated Effort:** 5-6 days
