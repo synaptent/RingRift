@@ -21,6 +21,11 @@ function rolledBackForConflict(error: unknown): boolean {
  * 0.6 to 1.3 seconds of growing, randomised waits before giving up. */
 const MAX_ATTEMPTS = 8;
 
+/** Every turn stores the whole game. After some 1,400 steps on a large board
+ * that is about 10 MB, and one save can take longer than Prisma's default limit
+ * of 5 seconds. Without more time, such a game could neither go on nor end. */
+const TIMEOUT_MS = 30_000;
+
 /** Only for callbacks whose effects are entirely in tx. Re-read every
  * precondition after a confirmed rollback. Never retry ambiguous failures. */
 export async function serializableWrite<T>(
@@ -29,7 +34,10 @@ export async function serializableWrite<T>(
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await db.$transaction(write, { isolationLevel: 'Serializable' });
+      return await db.$transaction(write, {
+        isolationLevel: 'Serializable',
+        timeout: TIMEOUT_MS,
+      });
     } catch (error) {
       if (attempt >= MAX_ATTEMPTS || !rolledBackForConflict(error)) throw error;
       const wait = 10 * 2 ** (attempt - 1);

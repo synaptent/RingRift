@@ -38,14 +38,17 @@ describe('serializableWrite', () => {
 
   beforeEach(() => jest.mocked(delay).mockClear());
 
-  it('returns the value after one call, using Serializable isolation', async () => {
+  it('returns the value after one call, with Serializable isolation and time for a long game', async () => {
     const { db, $transaction } = makeDb();
     $transaction.mockResolvedValueOnce('value');
 
     await expect(serializableWrite(db, write)).resolves.toBe('value');
 
     expect($transaction).toHaveBeenCalledTimes(1);
-    expect($transaction).toHaveBeenCalledWith(write, { isolationLevel: 'Serializable' });
+    expect($transaction).toHaveBeenCalledWith(write, {
+      isolationLevel: 'Serializable',
+      timeout: 30_000,
+    });
   });
 
   it('retries P2034 twice and returns the value from the third attempt', async () => {
@@ -153,7 +156,10 @@ describe('serializableWrite', () => {
     expect($transaction).toHaveBeenCalledTimes(3);
     for (const call of $transaction.mock.calls) {
       expect(call[0]).toBe(write);
-      expect(call[1]).toEqual({ isolationLevel: 'Serializable' });
+      expect(call[1]).toEqual({
+        isolationLevel: 'Serializable',
+        timeout: 30_000,
+      });
     }
   });
 });
