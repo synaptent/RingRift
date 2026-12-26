@@ -26,7 +26,7 @@ import { prepareRecordedPlayback } from '../sandbox/recordedPlayback';
 import { RecordingError } from '../../shared/replay/recordedActions';
 import { loadSandboxReview } from '../services/gameReview';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { v4 as uuid } from 'uuid';
 import { ChoiceDialog } from '../components/ChoiceDialog';
@@ -272,7 +272,6 @@ const DERIVED_PAYMENT_ID = 'derived-territory-elim-';
  * sandbox UI and engine lifecycle.
  */
 export const SandboxGameHost: React.FC = () => {
-  const _navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const { colorVisionMode } = useAccessibility();
@@ -715,7 +714,7 @@ export const SandboxGameHost: React.FC = () => {
         }
         const mode = await checkScenario(scenario.boardType, scenario.playerCount, {
           playback: Boolean(scenario.selfPlayMeta),
-          keepSeats: scenario.keepSeats,
+          keepSeats: scenario.keepSeats ?? false,
         });
         if (!mode) return;
         const engine = hookHandleLoadScenario(scenario);
@@ -849,7 +848,7 @@ export const SandboxGameHost: React.FC = () => {
     numPlayers: config.numPlayers,
     stateVersion: _sandboxStateVersion,
     serverPersistenceEnabled: Boolean(user),
-    accountId: user?.id,
+    ...(user && { accountId: user.id }),
     ending: playback.ending,
   });
 
@@ -2925,10 +2924,10 @@ export const SandboxGameHost: React.FC = () => {
                   onEnterHistoryView={() => setIsViewingHistory(true)}
                   onToggleMovementGrid={setShowMovementGrid}
                   onToggleValidTargets={setShowValidTargets}
-                  onToggleLineOverlays={developerToolsEnabled ? setShowLineOverlays : undefined}
-                  onToggleTerritoryOverlays={
-                    developerToolsEnabled ? setShowTerritoryOverlays : undefined
-                  }
+                  {...(developerToolsEnabled && {
+                    onToggleLineOverlays: setShowLineOverlays,
+                    onToggleTerritoryOverlays: setShowTerritoryOverlays,
+                  })}
                   onAdvancedPanelsToggle={setShowAdvancedSidebarPanels}
                   onToggleAutoSave={setAutoSaveGames}
                   onRefreshLadderHealth={aiTrackingActions.refreshLadderHealth}
