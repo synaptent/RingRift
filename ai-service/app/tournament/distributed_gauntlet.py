@@ -107,6 +107,37 @@ MAX_MOVES = {
 }
 
 
+def build_player_config(agent_id: str, model_dir: Path, seed: int | None = None) -> dict[str, Any]:
+    """Build a GameExecutor player config for a model or baseline ID.
+
+    Raises:
+        FileNotFoundError: If the model has no file here. Another player would
+            earn the rating in its place.
+        ValueError: If the ID isn't a plain file name. Workers get IDs from the
+            network, and only files in model_dir may be loaded.
+    """
+    if agent_id == "random_ai":
+        player = {"ai_type": "random", "difficulty": 1}
+    elif agent_id == "heuristic":
+        player = {"ai_type": "heuristic", "difficulty": 2}
+    elif agent_id.startswith("gmo"):
+        player = {"ai_type": "gmo", "difficulty": 5, "nn_model_id": agent_id}
+    else:
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+=-]*", agent_id):
+            raise ValueError(f"{agent_id!r} is no model ID")
+        model_path = model_dir / f"{agent_id}.pth"
+        if not model_path.exists():
+            raise FileNotFoundError(f"{agent_id} can't play, there is no {model_path}")
+        # The path, not the ID: with an ID the loader only looks in ai-service/models
+        player = {
+            "ai_type": "mcts_25",
+            "difficulty": 5,
+            "nn_model_id": str(model_path.resolve()),
+            "require_network": True,
+        }
+    return player if seed is None else {**player, "rngSeed": seed}
+
+
 @dataclass
 class GauntletConfig:
     """Configuration for gauntlet evaluation."""
@@ -725,13 +756,13 @@ class DistributedNNGauntlet:
             # Mark complete
             self._current_run.completed_at = time.time()
             self._current_run.status = "completed"
-            self._current_run.models_evaluated = len(unrated)
+            self._current_run.models_evaluated = len({r.model_id for r in results})
 
-            self._mark_run_complete(run_id, "completed", len(unrated), len(results))
+            self._mark_run_complete(run_id, "completed", self._current_run.models_evaluated, len(results))
 
             duration = self._current_run.completed_at - self._current_run.started_at
             logger.info(
-                f"[Gauntlet] Completed {run_id}: {len(unrated)} models, "
+                f"[Gauntlet] Completed {run_id}: {self._current_run.models_evaluated} of {len(unrated)} models, "
                 f"{len(tasks)} games in {duration:.1f}s"
             )
 
@@ -789,29 +820,6 @@ class DistributedNNGauntlet:
 
         return results
 
-    def _build_player_config(self, agent_id: str, seed: int) -> dict[str, Any]:
-        """Build a GameExecutor player config dict for a model or baseline ID."""
-        if agent_id == "random_ai":
-            return {"ai_type": "random", "difficulty": 1, "rngSeed": seed}
-        if agent_id == "heuristic":
-            return {"ai_type": "heuristic", "difficulty": 2, "rngSeed": seed}
-        if agent_id.startswith("gmo"):
-            return {
-                "ai_type": "gmo",
-                "difficulty": 5,
-                "nn_model_id": agent_id,
-                "rngSeed": seed,
-            }
-        model_path = self.model_dir / f"{agent_id}.pth"
-        if model_path.exists():
-            return {
-                "ai_type": "mcts_25",
-                "difficulty": 5,
-                "nn_model_id": agent_id,
-                "rngSeed": seed,
-            }
-        return {"ai_type": "mcts_25", "difficulty": 4, "rngSeed": seed}
-
     def _run_game_sync(
         self,
         task: GameTask,
@@ -836,8 +844,8 @@ class DistributedNNGauntlet:
             player_0_seed = (base_seed * 104729 + 1 * 7919) & 0x7FFFFFFF
             player_1_seed = (base_seed * 104729 + 2 * 7919) & 0x7FFFFFFF
             player_configs = [
-                self._build_player_config(task.model_id, player_0_seed),
-                self._build_player_config(task.baseline_id, player_1_seed),
+                build_player_config(task.model_id, self.model_dir, player_0_seed),
+                build_player_config(task.baseline_id, self.model_dir, player_1_seed),
             ]
 
             # Add random players for 3p/4p games
@@ -1046,13 +1054,13 @@ class DistributedNNGauntlet:
             # Mark complete
             self._current_run.completed_at = time.time()
             self._current_run.status = "completed"
-            self._current_run.models_evaluated = len(unrated)
+            self._current_run.models_evaluated = len({r.model_id for r in results})
 
-            self._mark_run_complete(run_id, "completed", len(unrated), len(results))
+            self._mark_run_complete(run_id, "completed", self._current_run.models_evaluated, len(results))
 
             duration = self._current_run.completed_at - self._current_run.started_at
             logger.info(
-                f"[Gauntlet] Completed {run_id}: {len(unrated)} models, "
+                f"[Gauntlet] Completed {run_id}: {self._current_run.models_evaluated} of {len(unrated)} models, "
                 f"{len(results)} games in {duration:.1f}s"
             )
 
@@ -1376,6 +1384,10 @@ class DistributedNNGauntlet:
                 model_id = r["model_id"]
                 baseline_id = r["baseline_id"]
                 if not all(isinstance(v, str) and v for v in (task_id, model_id, baseline_id)):
+                    continue
+
+                if r.get("error"):
+                    logger.warning(f"[Gauntlet] Skipping game {task_id}: {r['error']}")
                     continue
 
                 raw_len = r.get("game_length", 0)

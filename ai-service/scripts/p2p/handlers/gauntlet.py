@@ -48,6 +48,23 @@ logger = logging.getLogger(__name__)
 _event_bridge = get_event_bridge()
 
 
+def _failed_game(
+    task_id: str, model_id: str, baseline_id: str, error: object, duration_sec: float = 0.0
+) -> dict[str, Any]:
+    """The answer for a game without a result. It isn't a draw."""
+    return {
+        "task_id": task_id,
+        "model_id": model_id,
+        "baseline_id": baseline_id,
+        "model_won": False,
+        "baseline_won": False,
+        "draw": False,
+        "game_length": 0,
+        "duration_sec": duration_sec,
+        "error": str(error) or repr(error),
+    }
+
+
 class GauntletHandlersMixin(BaseP2PHandler):
     """Mixin providing gauntlet HTTP handlers.
 
@@ -144,26 +161,6 @@ class GauntletHandlersMixin(BaseP2PHandler):
         board_type = parts[0]
         num_players = int(parts[1].replace("p", ""))
 
-        # Import game execution modules
-        try:
-            pass
-        except ImportError as e:
-            logger.info(f"Gauntlet: Import error: {e}")
-            # Return simulated results if modules not available
-            for task in tasks:
-                results.append({
-                    "task_id": task["task_id"],
-                    "model_id": task["model_id"],
-                    "baseline_id": task["baseline_id"],
-                    "model_won": False,
-                    "baseline_won": True,
-                    "draw": False,
-                    "game_length": 0,
-                    "duration_sec": 0.0,
-                    "error": "Game modules not available",
-                })
-            return results
-
         # Load model paths
         model_dir = Path(self.ringrift_path) / "ai-service" / "data" / "models"
 
@@ -183,17 +180,9 @@ class GauntletHandlersMixin(BaseP2PHandler):
 
             for task, result in zip(batch, batch_results, strict=False):
                 if isinstance(result, Exception):
-                    results.append({
-                        "task_id": task["task_id"],
-                        "model_id": task["model_id"],
-                        "baseline_id": task["baseline_id"],
-                        "model_won": False,
-                        "baseline_won": False,
-                        "draw": True,
-                        "game_length": 0,
-                        "duration_sec": 0.0,
-                        "error": str(result),
-                    })
+                    results.append(
+                        _failed_game(task["task_id"], task["model_id"], task["baseline_id"], result)
+                    )
                 else:
                     results.append(result)
 
@@ -239,17 +228,7 @@ class GauntletHandlersMixin(BaseP2PHandler):
             return result
 
         except Exception as e:
-            return {
-                "task_id": task_id,
-                "model_id": model_id,
-                "baseline_id": baseline_id,
-                "model_won": False,
-                "baseline_won": False,
-                "draw": True,
-                "game_length": 0,
-                "duration_sec": time.time() - start_time,
-                "error": str(e),
-            }
+            return _failed_game(task_id, model_id, baseline_id, e, time.time() - start_time)
 
     def _run_gauntlet_game_sync(
         self,
@@ -267,40 +246,10 @@ class GauntletHandlersMixin(BaseP2PHandler):
         """
         try:
             from app.execution.game_executor import GameExecutor
+            from app.tournament.distributed_gauntlet import build_player_config
 
-            # Map model IDs to player configs
-            player_configs = []
-
-            # Model agent (player 0)
-            # Use mcts_25 for fast gauntlet evaluation (25 simulations = ~0.15s/move)
-            if model_id == "random_ai":
-                player_configs.append({"ai_type": "random", "difficulty": 1})
-            else:
-                model_path = model_dir / f"{model_id}.pth"
-                if model_path.exists():
-                    # Use MCTS with neural guidance - 25 sims for speed
-                    player_configs.append({
-                        "ai_type": "mcts_25",
-                        "difficulty": 5,
-                        "nn_model_id": model_id,
-                    })
-                else:
-                    # Model file not found, use MCTS fallback
-                    player_configs.append({"ai_type": "mcts_25", "difficulty": 4})
-
-            # Baseline agent (player 1)
-            if baseline_id == "random_ai":
-                player_configs.append({"ai_type": "random", "difficulty": 1})
-            else:
-                baseline_path = model_dir / f"{baseline_id}.pth"
-                if baseline_path.exists():
-                    player_configs.append({
-                        "ai_type": "mcts_25",
-                        "difficulty": 5,
-                        "nn_model_id": baseline_id,
-                    })
-                else:
-                    player_configs.append({"ai_type": "mcts_25", "difficulty": 4})
+            # Model is player 1, baseline is player 2
+            player_configs = [build_player_config(agent_id, model_dir) for agent_id in (model_id, baseline_id)]
 
             # Add random players for 3p/4p games
             while len(player_configs) < num_players:
@@ -316,54 +265,25 @@ class GauntletHandlersMixin(BaseP2PHandler):
 
             game_length = result.move_count
 
-            # Convert executor result to gauntlet result format
-            # GameExecutor uses 1-indexed winner (1 = player 1 = model)
-            if result.winner is None or result.outcome.value == "draw":
-                return {
-                    "task_id": task_id,
-                    "model_id": model_id,
-                    "baseline_id": baseline_id,
-                    "model_won": False,
-                    "baseline_won": False,
-                    "draw": True,
-                    "game_length": game_length,
-                    "duration_sec": 0.0,
-                }
-            elif result.winner == 1:  # Player 1 (model) won
-                return {
-                    "task_id": task_id,
-                    "model_id": model_id,
-                    "baseline_id": baseline_id,
-                    "model_won": True,
-                    "baseline_won": False,
-                    "draw": False,
-                    "game_length": game_length,
-                    "duration_sec": 0.0,
-                }
-            else:  # Player 2+ (baseline or other) won
-                return {
-                    "task_id": task_id,
-                    "model_id": model_id,
-                    "baseline_id": baseline_id,
-                    "model_won": False,
-                    "baseline_won": True,
-                    "draw": False,
-                    "game_length": game_length,
-                    "duration_sec": 0.0,
-                }
+            if result.outcome.value == "error":
+                return _failed_game(task_id, model_id, baseline_id, result.error_message or "the game failed")
 
-        except Exception as e:
+            # GameExecutor uses 1-indexed winners. In 3p/4p an extra player can win:
+            # then neither of the two did, and it isn't a draw either.
+            draw = result.winner is None or result.outcome.value == "draw"
             return {
                 "task_id": task_id,
                 "model_id": model_id,
                 "baseline_id": baseline_id,
-                "model_won": False,
-                "baseline_won": False,
-                "draw": True,
-                "game_length": 0,
+                "model_won": not draw and result.winner == 1,
+                "baseline_won": not draw and result.winner == 2,
+                "draw": draw,
+                "game_length": game_length,
                 "duration_sec": 0.0,
-                "error": str(e),
             }
+
+        except Exception as e:
+            return _failed_game(task_id, model_id, baseline_id, e)
 
     @handler_timeout(HANDLER_TIMEOUT_TOURNAMENT)
     async def handle_gauntlet_status(self, request: web.Request) -> web.Response:
@@ -412,31 +332,20 @@ class GauntletHandlersMixin(BaseP2PHandler):
             loop = asyncio.get_running_loop()
 
             for game_num in range(games_per_side * 2):
-                try:
-                    if game_num < games_per_side:
-                        # Model plays first
-                        result = await loop.run_in_executor(
-                            None,
-                            self._run_gauntlet_game_sync,
-                            f"quick_eval_{game_num}", model_id, baseline_id,
-                            board_type, num_players, model_dir
-                        )
-                        if result.get("model_won"):
-                            wins += 1
-                    else:
-                        # Baseline plays first
-                        result = await loop.run_in_executor(
-                            None,
-                            self._run_gauntlet_game_sync,
-                            f"quick_eval_{game_num}", baseline_id, model_id,
-                            board_type, num_players, model_dir
-                        )
-                        if result.get("baseline_won"):
-                            wins += 1
-                    total_games += 1
-                except Exception as e:
-                    logger.info(f"Quick eval game {game_num} error: {e}")
-                    total_games += 1
+                model_first = game_num < games_per_side
+                players = (model_id, baseline_id) if model_first else (baseline_id, model_id)
+                result = await loop.run_in_executor(
+                    None,
+                    self._run_gauntlet_game_sync,
+                    f"quick_eval_{game_num}", *players,
+                    board_type, num_players, model_dir
+                )
+                if result.get("error"):
+                    # Neither passed nor failed: no result may be announced
+                    return self.error_response(f"Game {game_num} failed: {result['error']}", status=500)
+                if result.get("model_won" if model_first else "baseline_won"):
+                    wins += 1
+                total_games += 1
 
             win_rate = wins / total_games if total_games > 0 else 0
             passed = win_rate >= 0.50
