@@ -1232,7 +1232,8 @@ Minimum Lambda nodes to retain.
 | -------- | -------- | ----------- |
 | Type     | `string` | `INFO`      |
 
-Log level (DEBUG, INFO, WARNING, ERROR).
+Log level (DEBUG, INFO, WARNING, ERROR) of a script and of the modules it uses. If it isn't set, the script itself logs from
+INFO on and its modules, such as the daemons in the master loop, only from WARNING on.
 
 ### `RINGRIFT_LOG_FORMAT`
 
