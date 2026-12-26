@@ -20,8 +20,8 @@ import numpy as np
 import torch
 
 from app.ai.gpu_batch import get_device
-from app.ai.gpu_parallel_games import (
-    BatchGameState,
+from app.ai.gpu_batch_state import BatchGameState
+from app.ai.gpu_move_generation import (
     _generate_capture_moves_batch_legacy,
     _generate_movement_moves_batch_legacy,
     generate_capture_moves_batch_vectorized,
@@ -31,7 +31,7 @@ from app.ai.gpu_parallel_games import (
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
 
-logger = setup_script_logging("test_vectorized_movement")
+logger = setup_script_logging("check_vectorized_movement")
 
 
 def moves_to_set(moves):
