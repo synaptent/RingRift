@@ -169,6 +169,7 @@ class EvaluationResults:
     player1_wins: int = 0
     player2_wins: int = 0
     draws: int = 0
+    failed_games: int = 0  # Ended with an error: neither a win nor a draw
     games: list[dict[str, Any]] = field(default_factory=list)
     total_runtime_seconds: float = 0.0
 
@@ -891,6 +892,26 @@ def run_evaluation(
             verbose=verbose,
         )
 
+        if game_result.error is not None:
+            print(f"Game {i + 1} failed: {game_result.error}", file=sys.stderr)
+            results.failed_games += 1
+            results.games.append(
+                {
+                    "game_number": i + 1,
+                    "winner": None,
+                    "winner_label": None,
+                    "winner_number": None,
+                    "length": game_result.length,
+                    "victory_type": game_result.victory_type,
+                    "p1_was": p1_ai_type,
+                    "p2_was": p2_ai_type,
+                    "p1_was_label": p1_ai_label,
+                    "p2_was_label": p2_ai_label,
+                    "error": game_result.error,
+                }
+            )
+            continue
+
         # Map result back to player1_type/player2_type win
         if game_result.winner is not None:
             if p1_is_player1_type:
@@ -1029,6 +1050,7 @@ def format_results_json(results: EvaluationResults) -> dict[str, Any]:
             "player1_wins": results.player1_wins,
             "player2_wins": results.player2_wins,
             "draws": results.draws,
+            "failed_games": results.failed_games,
             "player1_win_rate": round(p1_win_rate, 4),
             "player1_win_rate_ci95": list(p1_win_rate_ci),
             "avg_game_length": round(avg_game_length, 2),
@@ -1071,6 +1093,8 @@ def print_summary(results: EvaluationResults) -> None:
     print(f"  {p1_label} wins: {res['player1_wins']}")
     print(f"  {p2_label} wins: {res['player2_wins']}")
     print(f"  Draws: {res['draws']}")
+    if res["failed_games"]:
+        print(f"  Failed: {res['failed_games']} (not in the figures below)")
 
     print(f"\nWin Rate ({p1_label}):")
     print(f"  Rate:   {res['player1_win_rate']:.1%}")
@@ -1233,6 +1257,9 @@ def main() -> int:
             json.dump(formatted_results, f, indent=2)
         print(f"\nResults written to: {args.output}")
 
+    if results.failed_games:
+        print(f"{results.failed_games} of {args.games} games failed", file=sys.stderr)
+        return 1
     return 0
 
 

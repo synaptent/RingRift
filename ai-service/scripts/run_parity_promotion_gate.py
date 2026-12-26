@@ -138,6 +138,7 @@ def _evaluate_promotion(
           - matrices: per-matrix summaries with:
               - board
               - games
+              - failed_games
               - player1_win_rate
               - player1_win_rate_ci95
               - piece_advantage_p1
@@ -160,14 +161,17 @@ def _evaluate_promotion(
         piece_adv = float(res.get("piece_advantage_p1", 0.0))
 
         # Simple non-inferiority gate: candidate must have CI lower bound
-        # above the configured threshold for this matrix.
-        passes = ci_lo >= min_ci_lower_bound
+        # above the configured threshold for this matrix. A game that failed
+        # says nothing about the candidate, so the matrix is not proven then.
+        failed_games = int(res.get("failed_games", 0))
+        passes = ci_lo >= min_ci_lower_bound and failed_games == 0
         overall_pass = overall_pass and passes
         worst_ci_lower = min(worst_ci_lower, ci_lo)
 
         matrices_summary[name] = {
             "board": cfg.get("board", name),
             "games": cfg.get("games"),
+            "failed_games": failed_games,
             "player1_win_rate": win_rate,
             "player1_win_rate_ci95": [ci_lo, ci_hi],
             "piece_advantage_p1": piece_adv,

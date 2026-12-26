@@ -142,6 +142,10 @@ def check_nn_quality_gate(
                 winrate = float(match.group(1)) / 100.0
 
         passed = winrate >= quality_threshold
+        if result.returncode != 0:
+            # The win rate only covers the games that finished
+            print(f"[NN Quality Gate] The evaluation failed: {result.stderr[-500:]}")
+            passed = False
 
         print("\nResults:")
         print(f"  Neural win rate: {winrate:.1%}")
