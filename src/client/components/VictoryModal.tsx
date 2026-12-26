@@ -403,7 +403,8 @@ function RematchSection({
     return (
       <div className="space-y-2">
         <p role="status">{rematchStatus.requesterUsername || 'Your opponent'} wants a rematch.</p>
-        <div className="grid grid-cols-2 gap-3">
+        {/* A press begun on the previous offer must not answer this one. */}
+        <div key={requestId} className="grid grid-cols-2 gap-3">
           <Button
             type="button"
             size="lg"
