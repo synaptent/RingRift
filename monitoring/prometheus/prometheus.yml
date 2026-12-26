@@ -31,8 +31,7 @@ global:
 rule_files:
   - '/etc/prometheus/alerts.yml'
   - '/etc/prometheus/alerting-rules.yaml' # AI cluster alerts (Elo regression, training, etc.)
-  # Additional rule files can be added here
-  # - '/etc/prometheus/rules/*.yml'
+  - '/etc/prometheus/staging/*.yml' # Only docker-compose.staging.yml mounts a file here
 
 # Alertmanager configuration
 alerting:

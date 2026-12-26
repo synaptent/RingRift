@@ -26,7 +26,7 @@ This guide covers incidents related to resource exhaustion including memory, CPU
 - Memory approaching container limit
 - May see increased GC activity
 - Response times may be slightly elevated
-- `process_resident_memory_bytes / 1024 / 1024 / 1024 > 1.5`
+- `process_resident_memory_bytes{job="ringrift-app"} / 1024 / 1024 / 1024 > 1.5`
 
 ### Impact
 

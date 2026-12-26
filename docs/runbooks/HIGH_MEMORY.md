@@ -31,7 +31,7 @@
 
 **Conceptual behaviour (exact thresholds live in `alerts.yml`):**
 
-- Both alerts watch `process_resident_memory_bytes` for the Node.js process.
+- Both alerts watch `process_resident_memory_bytes{job="ringrift-app"}`, the Node.js process. The AI service exports a figure with the same name, but these alerts leave it out.
 - `HighMemoryUsage` fires when resident memory exceeds a **warning threshold** for a sustained period (e.g. around 1.5 GiB).
 - `HighMemoryUsageCritical` fires when resident memory exceeds a **critical threshold** (e.g. around 2 GiB), indicating high risk of out-of-memory (OOM) kills from the container runtime or host.
 

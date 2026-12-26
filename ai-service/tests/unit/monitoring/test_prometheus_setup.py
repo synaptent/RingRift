@@ -61,3 +61,32 @@ def test_no_real_addresses_and_labels_prometheus_accepts(path):
             assert all(isinstance(value, str) for value in labels.values()), name
         for target in _targets(job):
             assert not re.match(r"\d+\.\d+\.\d+\.\d+", target), f"{name}: {target}"
+
+
+def _rules(name: str) -> list:
+    return [rule for group in _load(REPO / "monitoring/prometheus" / name)["groups"] for rule in group["rules"]]
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_only_the_staging_setup_loads_the_staging_alerts(compose_file):
+    mounts = _load(REPO / compose_file)["services"]["prometheus"]["volumes"]
+    targets = [mount.split(":")[1] for mount in mounts if "staging-alerts.yml" in mount]
+    if compose_file == "docker-compose.staging.yml":
+        assert targets == ["/etc/prometheus/staging/alerts.yml"]
+        assert "/etc/prometheus/staging/*.yml" in _load(SETTINGS)["rule_files"]
+    else:
+        assert targets == []
+
+
+def test_staging_alerts_are_not_in_the_lists_for_every_setup():
+    for name in ("alerts.yml", "alerting-rules.yaml"):
+        for rule in _rules(name):
+            assert "staging" not in rule["alert"].lower()
+            assert rule.get("labels", {}).get("environment") != "staging"
+    assert _rules("staging-alerts.yml")
+
+
+def test_memory_alerts_name_the_program_they_describe():
+    alerts = [rule for rule in _rules("alerts.yml") if "process_resident_memory_bytes" in rule["expr"]]
+    assert len(alerts) == 2
+    assert all('process_resident_memory_bytes{job="ringrift-app"}' in rule["expr"] for rule in alerts)

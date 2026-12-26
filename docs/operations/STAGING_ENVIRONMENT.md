@@ -420,7 +420,7 @@ sum(rate(ringrift_ai_fallback_total[5m])) / sum(rate(ringrift_ai_requests_total[
 
 ### Staging-Specific Alerts
 
-Alerts are configured with staging-appropriate thresholds:
+These alerts are in `monitoring/prometheus/staging-alerts.yml`, which only `docker-compose.staging.yml` loads. Some of them:
 
 | Alert                 | Threshold            | Severity |
 | --------------------- | -------------------- | -------- |

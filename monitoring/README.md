@@ -12,6 +12,7 @@ monitoring/
 │   ├── prometheus.yml         # Prometheus configuration (loaded by docker-compose)
 │   ├── alerts.yml             # Alerts: game server, AI service, training computers
 │   ├── alerting-rules.yaml    # Alerts: training (not loaded by the staging setup)
+│   ├── staging-alerts.yml     # Alerts: staging targets (only loaded by the staging setup)
 │   └── alerts.test.yml        # Cases for `promtool test rules`
 ├── alertmanager/              # Alert routing and receivers
 ├── grafana/                   # Dashboards and their provisioning
