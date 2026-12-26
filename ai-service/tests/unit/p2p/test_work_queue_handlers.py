@@ -868,3 +868,40 @@ class TestErrorHandling:
             response = await handler.handle_work_status(request)
 
             assert response.status == 500
+
+
+class TestBatchReachesTheQueue:
+    """POST /work/add_batch against a real queue in a temporary folder."""
+
+    @pytest.fixture
+    def queue(self, tmp_path):
+        from app.coordination.work_queue import WorkQueue
+
+        queue = WorkQueue(db_path=tmp_path / "work.db", use_raft=False)
+        with patch("scripts.p2p.handlers.work_queue.get_work_queue", return_value=queue):
+            yield queue
+
+    @staticmethod
+    async def _post(handler, items):
+        request = MagicMock()
+        request.json = AsyncMock(return_value={"items": items})
+        return json.loads((await handler.handle_work_add_batch(request)).body)
+
+    @pytest.mark.asyncio
+    async def test_add_batch_reaches_the_queue(self, handler, queue):
+        """Every item used to be lost while the answer said "added"."""
+        config = {"board_type": "hex8", "num_players": 2}
+        data = await self._post(handler, [{"work_type": "tournament", "config": config}] * 2)
+
+        assert data["status"] == "added"
+        assert data["errors"] is None
+        assert data["count"] == 2
+        assert set(data["work_ids"]) == set(queue.items)
+
+    @pytest.mark.asyncio
+    async def test_add_batch_says_so_when_nothing_was_added(self, handler, queue):
+        data = await self._post(handler, [{"work_type": "no such work"}])
+
+        assert data["status"] == "rejected"
+        assert "no such work" in data["error"]
+        assert not queue.items

@@ -46,11 +46,8 @@ SCRIPT_DIR = Path(__file__).parent.resolve()
 PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.db.parity_validator import (
-    ParityDivergence,
-    ParityMode,
-    validate_game_parity,
-)
+from app.db.game_replay import GameReplayDB
+from app.db.parity_validator import compare_game_with_typescript
 
 logging.basicConfig(
     level=logging.INFO,
@@ -191,10 +188,11 @@ def update_game_parity_status(
     conn.close()
 
 
-def check_game_parity(db_path: str, game_id: str) -> TagResult:
+def check_game_parity(replay_db: GameReplayDB, db_path: str, game_id: str) -> TagResult:
     """Check parity for a single game.
 
     Args:
+        replay_db: The opened database
         db_path: Path to the database
         game_id: Game ID to check
 
@@ -204,12 +202,8 @@ def check_game_parity(db_path: str, game_id: str) -> TagResult:
     start_time = time.time()
 
     try:
-        # Run parity validation in 'warn' mode to get divergence details
-        divergence = validate_game_parity(
-            db_path=db_path,
-            game_id=game_id,
-            mode=ParityMode.WARN,
-        )
+        # Raises if the game couldn't be compared, so that "passed" always means compared
+        divergence = compare_game_with_typescript(replay_db, Path(db_path), game_id)
 
         duration_ms = int((time.time() - start_time) * 1000)
 
@@ -224,7 +218,7 @@ def check_game_parity(db_path: str, game_id: str) -> TagResult:
                 game_id=game_id,
                 status="failed",
                 duration_ms=duration_ms,
-                divergence_move=divergence.divergence_move_index,
+                divergence_move=divergence.diverged_at,
             )
 
     except Exception as e:
@@ -264,7 +258,7 @@ def tag_database(
                 total_games=0,
                 passed=0,
                 failed=0,
-                errors=0,
+                errors=1,
                 skipped=0,
                 duration_seconds=0,
             )
@@ -291,9 +285,10 @@ def tag_database(
     failed = 0
     errors = 0
     skipped = 0
+    replay_db = GameReplayDB(db_path)
 
     for i, game_id in enumerate(game_ids, 1):
-        result = check_game_parity(db_path, game_id)
+        result = check_game_parity(replay_db, db_path, game_id)
 
         if result.status == "passed":
             passed += 1
@@ -444,12 +439,12 @@ def main():
     if total_games > 0:
         overall_pass_rate = (total_passed / total_games) * 100
         print(f"TOTAL: {total_passed}/{total_games} passed ({overall_pass_rate:.1f}%)")
-        print(f"Failed: {total_failed}, Errors: {total_errors}")
+    print(f"Failed: {total_failed}, Errors: {total_errors}")
 
     if args.dry_run:
         print("\n(DRY RUN - no changes made)")
 
-    return 0 if total_failed == 0 else 1
+    return 0 if total_failed == 0 and total_errors == 0 else 1
 
 
 if __name__ == "__main__":

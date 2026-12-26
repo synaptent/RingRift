@@ -154,6 +154,8 @@ def main():
     # Validate mode arguments
     if args.use_ts_hashes and args.populate_ts_hashes:
         parser.error("Cannot use both --use-ts-hashes and --populate-ts-hashes")
+    if args.dry_run and args.populate_ts_hashes:
+        parser.error("--populate-ts-hashes always writes to the database, so it has no --dry-run")
 
     # Determine which databases to validate
     if args.db:
@@ -217,10 +219,12 @@ def main():
     total_passed = 0
     total_failed = 0
     total_hashes_stored = 0
+    not_checked = []  # Whatever wasn't checked can't pass
 
     for db_path in databases:
         if not db_path.exists():
             print(f"Database not found: {db_path}")
+            not_checked.append(f"{db_path.name}: not found")
             continue
 
         print(f"\nValidating: {db_path.name}")
@@ -246,6 +250,7 @@ def main():
             print(f"  ERROR: {result['error']}")
             if "detail" in result:
                 print(f"  Detail: {result['detail']}")
+            not_checked.append(f"{db_path.name}: {result['error']}")
             continue
 
         results.append(result)
@@ -255,7 +260,9 @@ def main():
             games_processed = result.get("games_processed", 0)
             hashes_stored = result.get("hashes_stored", 0)
             failed = result.get("failed", 0)
-            total_passed += games_processed
+            total_passed += result["passed"]
+            if not games_processed and not failed:
+                not_checked.append(f"{db_path.name}: no games")
             total_failed += failed
             total_hashes_stored += hashes_stored
             status = "COMPLETE" if failed == 0 else "PARTIAL"
@@ -265,8 +272,11 @@ def main():
         else:
             total_passed += result["passed"]
             total_failed += result["failed"]
+            without_hashes = result["total_games"] - result["passed"] - result["failed"]
+            if without_hashes:
+                not_checked.append(f"{db_path.name}: {without_hashes} games have no TypeScript hashes")
 
-            status = "PASSED" if result["failed"] == 0 else "FAILED"
+            status = "FAILED" if result["failed"] else "PARTIAL" if without_hashes else "PASSED"
             games_info = f"{result['passed']}/{result.get('total_games', result['passed'] + result['failed'])} games"
             print(f"  Result: {status} - {games_info}")
             if result.get("failed_games"):
@@ -281,12 +291,15 @@ def main():
     print(f"Databases validated: {len(results)}")
 
     if args.populate_ts_hashes:
-        print(f"Total games processed: {total_passed}")
+        print(f"Total games that Python replays the same: {total_passed}")
         print(f"Total hashes stored: {total_hashes_stored}")
         print(f"Total games failed: {total_failed}")
     else:
         print(f"Total games passed: {total_passed}")
         print(f"Total games failed: {total_failed}")
+
+    for reason in not_checked:
+        print(f"NOT CHECKED: {reason}")
 
     if total_passed + total_failed > 0:
         rate = total_passed / (total_passed + total_failed)
@@ -298,12 +311,13 @@ def main():
         print("\n(Dry run - no database status changes made)")
 
     # Mode-specific guidance
-    if args.populate_ts_hashes and total_failed == 0:
+    complete = total_failed == 0 and not not_checked
+    if args.populate_ts_hashes and complete:
         print("\n*** TS hashes populated successfully! ***")
         print("Next steps:")
         print("  1. Sync these databases to cluster nodes")
         print("  2. On cluster: python scripts/run_python_parity_gate.py --all --use-ts-hashes")
-    elif args.use_ts_hashes and total_failed == 0:
+    elif args.use_ts_hashes and complete:
         print("\n*** Parity gate PASSED! ***")
         print("All games validated against TypeScript reference hashes.")
 
@@ -316,15 +330,15 @@ def main():
             "summary": {
                 "total_passed": total_passed,
                 "total_failed": total_failed,
-                "pass_rate": rate if total_passed + total_failed > 0 else 1.0,
+                "pass_rate": rate if total_passed + total_failed > 0 else 0.0,
+                "not_checked": not_checked,
             },
         }
         if args.populate_ts_hashes:
             output["summary"]["total_hashes_stored"] = total_hashes_stored
         print("\n" + json.dumps(output, indent=2))
 
-    # Exit code based on failures
-    return 0 if total_failed == 0 else 1
+    return 0 if complete else 1
 
 
 if __name__ == "__main__":

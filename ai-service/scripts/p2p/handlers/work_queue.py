@@ -27,6 +27,7 @@ Work Item States:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import TYPE_CHECKING, Protocol
@@ -986,8 +987,11 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
         {
             "status": "added",
             "count": 2,
-            "work_ids": ["abc123", "def456"]
+            "work_ids": ["abc123", "def456"],
+            "errors": null
         }
+
+        "status" is "rejected", with the first reason in "error", if no item was added.
         """
         try:
             if not self.is_leader:
@@ -1037,12 +1041,17 @@ class WorkQueueHandlersMixin(BaseP2PHandler):
                 except Exception as e:
                     errors.append({"index": i, "error": str(e)})
 
-            return self.json_response({
-                "status": "added",
+            if errors:
+                logger.warning(f"Batch: {len(errors)} of {len(items)} items not added, first: {errors[0]}")
+            response = {
+                "status": "added" if work_ids else "rejected",
                 "count": len(work_ids),
                 "work_ids": work_ids,
                 "errors": errors if errors else None,
-            })
+            }
+            if not work_ids:
+                response["error"] = errors[0]["error"]
+            return self.json_response(response)
         except Exception as e:
             logger.error(f"Error adding batch work: {e}")
             return self.error_response(str(e), status=500)

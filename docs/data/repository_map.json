@@ -1,0 +1,331 @@
+{
+  "about": "Judgement behind the table in docs/REPOSITORY_MAP.md. Edit this, then run scripts/repo_map.py.",
+  "parts": [
+    {
+      "name": "Rules engine (TypeScript)",
+      "paths": ["src/shared/"],
+      "use": "Live",
+      "works": "Yes (CI on main)",
+      "verdict": "Keep. Source of truth for the rules"
+    },
+    {
+      "name": "Game server",
+      "paths": ["src/server/", "prisma/", "prisma.config.ts"],
+      "use": "Live",
+      "works": "Yes (CI on main)",
+      "verdict": "Keep"
+    },
+    {
+      "name": "Web client",
+      "paths": ["src/client/", "public/"],
+      "use": "Live",
+      "works": "Yes (CI on main)",
+      "verdict": "Keep"
+    },
+    {
+      "name": "TypeScript tests",
+      "paths": ["tests/"],
+      "use": "CI",
+      "works": "Most run in CI; see skipped tests below",
+      "verdict": "Keep; repair or remove the skipped ones"
+    },
+    {
+      "name": "Load tests",
+      "paths": ["tests/load/"],
+      "use": "By hand",
+      "works": "All 6 scenarios load; `load:stress` can't start; not run against a server",
+      "verdict": "Keep; repair `load:stress`"
+    },
+    {
+      "name": "AI server: entry and routes",
+      "paths": [
+        "ai-service/app/main.py",
+        "ai-service/app/routes/",
+        "ai-service/app/__init__.py",
+        "ai-service/app/errors/",
+        "ai-service/app/metrics/",
+        "ai-service/app/caching/",
+        "ai-service/app/tracing.py",
+        "ai-service/app/metrics_base.py",
+        "ai-service/app/errors.py"
+      ],
+      "use": "Live",
+      "works": "Yes (loads here; CI)",
+      "verdict": "Keep; stop it from loading training and cluster code"
+    },
+    {
+      "name": "AI players and networks",
+      "paths": [
+        "ai-service/app/ai/",
+        "ai-service/app/mcts/",
+        "ai-service/app/evaluation/",
+        "ai-service/app/analysis/",
+        "ai-service/app/interfaces/",
+        "ai-service/app/notation/",
+        "ai-service/app/model_lineage.py"
+      ],
+      "use": "Live, part dormant",
+      "works": "Levels 1 to 10 in CI; experimental players only load",
+      "verdict": "Keep; repair broken imports; sort the experimental players"
+    },
+    {
+      "name": "Rules mirror (Python)",
+      "paths": [
+        "ai-service/app/rules/",
+        "ai-service/app/game_engine/",
+        "ai-service/app/board_manager.py",
+        "ai-service/app/_game_engine_legacy.py",
+        "ai-service/app/models/",
+        "ai-service/app/validation/"
+      ],
+      "use": "Live",
+      "works": "Yes (parity checks in CI)",
+      "verdict": "Keep"
+    },
+    {
+      "name": "Game databases",
+      "paths": ["ai-service/app/db/", "ai-service/app/storage/", "ai-service/app/quality/"],
+      "use": "Live, training",
+      "works": "Yes (CI); checks that passed without checking are repaired in PR 908",
+      "verdict": "Keep"
+    },
+    {
+      "name": "Training",
+      "paths": [
+        "ai-service/app/training/",
+        "ai-service/app/execution/",
+        "ai-service/app/integration/",
+        "ai-service/app/events/"
+      ],
+      "use": "Minimal loop only; rest dormant",
+      "works": "Loads; CI tests with made-up data; no training run",
+      "verdict": "Keep the minimal loop's part; repair or merge the rest"
+    },
+    {
+      "name": "Tournaments and ratings",
+      "paths": ["ai-service/app/tournament/"],
+      "use": "Dormant",
+      "works": "Loads; CI tests",
+      "verdict": "Repair"
+    },
+    {
+      "name": "Cluster coordination (daemons)",
+      "paths": ["ai-service/app/coordination/"],
+      "use": "Dormant, but the live AI server loads part of it",
+      "works": "Loads; CI tests; no daemon started",
+      "verdict": "Repair the main jobs, merge duplicates, separate from the AI server"
+    },
+    {
+      "name": "Cluster transfer and sync",
+      "paths": [
+        "ai-service/app/distributed/",
+        "ai-service/app/sync/",
+        "ai-service/app/p2p/",
+        "ai-service/app/providers/"
+      ],
+      "use": "Dormant",
+      "works": "Loads; CI tests; no transfer made",
+      "verdict": "Repair; merge duplicates"
+    },
+    {
+      "name": "Settings and helpers",
+      "paths": [
+        "ai-service/app/config/",
+        "ai-service/app/core/",
+        "ai-service/app/utils/",
+        "ai-service/app/README.md",
+        "ai-service/app/DEPRECATION_AUDIT.md"
+      ],
+      "use": "Live",
+      "works": "Yes (CI)",
+      "verdict": "Keep"
+    },
+    {
+      "name": "Python monitoring and small tools",
+      "paths": [
+        "ai-service/app/monitoring/",
+        "ai-service/app/observability/",
+        "ai-service/app/testing/",
+        "ai-service/app/cli/"
+      ],
+      "use": "Dormant",
+      "works": "Loads",
+      "verdict": "Check what is used, remove the rest"
+    },
+    {
+      "name": "P2P cluster program",
+      "paths": [
+        "ai-service/scripts/p2p/",
+        "ai-service/scripts/P2P_ORCHESTRATION.md",
+        "ai-service/scripts/P2P_ORCHESTRATOR_REMOVED_CODE.md"
+      ],
+      "use": "Dormant",
+      "works": "Loads; CI tests; not started",
+      "verdict": "Repair; some faults need the owner first"
+    },
+    {
+      "name": "Old training loop",
+      "paths": ["ai-service/scripts/unified_loop/"],
+      "use": "Dormant",
+      "works": "Loads; not started",
+      "verdict": "Decide: repair or archive"
+    },
+    {
+      "name": "AI service command-line programs",
+      "paths": ["ai-service/scripts/"],
+      "use": "A few supported, most dormant",
+      "works": "`--help` works for 495 of 507 programs with options; their jobs are not tested",
+      "verdict": "Repair broken ones, merge doubles, archive one-off tools"
+    },
+    {
+      "name": "Archived Python",
+      "paths": ["ai-service/archive/", "ai-service/scripts/archive/", "ai-service/tests/archive/"],
+      "use": "Archive; one file is linked into live code",
+      "works": "Not checked",
+      "verdict": "Keep the linked file, review the rest"
+    },
+    {
+      "name": "Python tests",
+      "paths": ["ai-service/tests/"],
+      "use": "CI",
+      "works": "Most run in CI; see skipped tests below",
+      "verdict": "Keep; repair or remove the skipped ones"
+    },
+    {
+      "name": "AI service settings, services, deployment files",
+      "paths": [
+        "ai-service/config/",
+        "ai-service/deploy/",
+        "ai-service/systemd/",
+        "ai-service/docker/",
+        "ai-service/infrastructure/",
+        "ai-service/cloud/",
+        "ai-service/monitoring/",
+        "ai-service/Dockerfile",
+        "ai-service/.dockerignore"
+      ],
+      "use": "Dockerfile live; rest dormant",
+      "works": "Image built in CI; service files read, not started: several call missing programs, two installers can't finish",
+      "verdict": "Keep the four services of the supported runtime; merge or archive the rest"
+    },
+    {
+      "name": "AI service workflows",
+      "paths": ["ai-service/.github/"],
+      "use": "Dead",
+      "works": "No: GitHub only reads the top `.github` folder",
+      "verdict": "Delete"
+    },
+    {
+      "name": "AI service data, models and records",
+      "paths": [
+        "ai-service/data/",
+        "ai-service/models/",
+        "ai-service/results/",
+        "ai-service/reports/",
+        "ai-service/parity_fixtures/",
+        "ai-service/parity_bundles/",
+        "ai-service/examples/"
+      ],
+      "use": "Mixed",
+      "works": "Not checked",
+      "verdict": "Keep; ask the owner before removing any"
+    },
+    {
+      "name": "AI service documents",
+      "paths": [
+        "ai-service/docs/",
+        "ai-service/AGENTS.md",
+        "ai-service/CLAUDE.md",
+        "ai-service/README.md",
+        "ai-service/CONTRIBUTING.md",
+        "ai-service/SECURITY.md",
+        "ai-service/LICENSE",
+        "ai-service/TRAINING_DATA_REGISTRY.md"
+      ],
+      "use": "Mixed",
+      "works": "Many name files that are gone",
+      "verdict": "Correct the how-tos, archive finished plans"
+    },
+    {
+      "name": "AI service loose files",
+      "paths": ["ai-service/"],
+      "use": "Mixed",
+      "works": "Set-up files work; notes and logs are left over",
+      "verdict": "Archive finished reports, delete old logs"
+    },
+    {
+      "name": "Monitoring",
+      "paths": ["monitoring/"],
+      "use": "Template",
+      "works": "Settings read, not run: a template, jobs and addresses have to be filled in",
+      "verdict": "Repair; merge the alert lists that nothing loads"
+    },
+    {
+      "name": "Top-level scripts",
+      "paths": ["scripts/"],
+      "use": "Live, CI",
+      "works": "Those used by CI work; all others only parse, and nothing uses some debugging scripts",
+      "verdict": "Keep; archive the unused ones"
+    },
+    {
+      "name": "Build, deployment and workflows",
+      "paths": ["./", ".github/", "infrastructure/", ".claude/", ".grok/", ".husky/"],
+      "use": "Live",
+      "works": "Yes (CI on main), but the production Compose file needs files that aren't here",
+      "verdict": "Keep; repair or delete the production Compose file"
+    },
+    {
+      "name": "Small packages",
+      "paths": ["packages/"],
+      "use": "By hand",
+      "works": "Not run; its tests aren't in CI",
+      "verdict": "Keep; add to CI"
+    },
+    {
+      "name": "Separate AI image",
+      "paths": ["ai-inference/"],
+      "use": "Dead: its README says it isn't used",
+      "works": "No: its Dockerfile copies a folder that doesn't exist",
+      "verdict": "Delete, after asking the owner"
+    },
+    {
+      "name": "Documents",
+      "paths": [
+        "docs/",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "README.md",
+        "TODO.md",
+        "CHANGELOG.md",
+        "CONTRIBUTING.md",
+        "DOCUMENTATION_INDEX.md",
+        "KNOWN_ISSUES.md",
+        "LICENSE",
+        "PRIVACY_POLICY.md",
+        "PROJECT_GOALS.md",
+        "QUICKSTART.md",
+        "RULES_CANONICAL_SPEC.md",
+        "SECURITY.md",
+        "TERMS_OF_SERVICE.md",
+        "src/AGENTS.md"
+      ],
+      "use": "Mixed",
+      "works": "Links of the supported path are checked in CI",
+      "verdict": "Correct the how-tos, archive finished plans"
+    },
+    {
+      "name": "Loose files",
+      "paths": [
+        "screenshots/",
+        ".serena/",
+        "ringrift icon.png",
+        "ringrift_favicon.ico",
+        "ssh-cluster.config.example",
+        "setup-ssh-cluster.sh"
+      ],
+      "use": "Unused",
+      "works": "Not checked",
+      "verdict": "Delete after a check"
+    }
+  ]
+}

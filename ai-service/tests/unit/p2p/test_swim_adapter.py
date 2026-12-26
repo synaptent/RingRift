@@ -394,3 +394,18 @@ class TestSeedRotation:
         rotation = 3 % len(seeds)
         rotated_3 = seeds[rotation:] + seeds[:rotation]
         assert rotated_3[0] == ("10.0.0.1", 7947)
+
+
+@pytest.mark.asyncio
+async def test_stop_finishes_when_the_protocol_was_cancelled():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    manager = SwimMembershipManager(node_id="node-1", bind_port=7947)
+    manager._swim = MagicMock(stop=AsyncMock(side_effect=asyncio.CancelledError))
+    manager._started = True
+
+    await manager.stop()
+
+    assert manager._swim is None
+    assert manager._started is False
