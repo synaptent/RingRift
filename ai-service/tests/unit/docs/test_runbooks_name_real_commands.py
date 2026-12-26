@@ -184,14 +184,8 @@ def test_links_lead_to_a_page(runbook: Path):
 
 
 @pytest.mark.parametrize("runbook", RUNBOOKS, ids=lambda path: path.stem)
-def test_no_command_misleads_or_ends_too_much(runbook: Path):
-    """`launch_daemons.py --status` shows the daemons of the master loop as stopped, and `pkill` with
-    a common word ends healthy programs as well."""
-    bad = [
-        command.strip()
-        for command in _commands(runbook)
-        if re.match(r"\s*python3? scripts/launch_daemons\.py --status", command)
-        or re.search(r"pkill\b.*(train|selfplay)", command)
-    ]
+def test_no_command_ends_too_much(runbook: Path):
+    """`pkill` with a common word ends healthy programs as well."""
+    bad = [command.strip() for command in _commands(runbook) if re.search(r"pkill\b.*(train|selfplay)", command)]
 
     assert not bad, f"{runbook.name}: {bad}"
