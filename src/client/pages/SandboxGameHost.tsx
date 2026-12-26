@@ -532,6 +532,15 @@ export const SandboxGameHost: React.FC = () => {
     [setSelectedCell, setValidTargets]
   );
 
+  // Leaving practice unmounts the board selection, while its engine survives.
+  // Restore only the engine we returned to. Later turns own their own selection.
+  const engineOnEntry = useRef(sandboxEngine);
+  useEffect(() => {
+    const engine = engineOnEntry.current;
+    engineOnEntry.current = null;
+    if (engine && engine === sandboxEngine) restorePlacedStack(engine);
+  }, [sandboxEngine, restorePlacedStack]);
+
   // Choose the same seats for the preflight, the engine and a future rematch.
   const scenarioSeats = useCallback(
     (count: number, playback: boolean, keepSeats = false): LocalPlayerType[] => {
@@ -1893,12 +1902,22 @@ export const SandboxGameHost: React.FC = () => {
     !sandboxPendingChoice &&
     (sandboxGameState?.currentPhase === 'ring_placement' ||
       sandboxGameState?.currentPhase === 'movement');
+  // A restored forced choice has no prompt to highlight its stacks.
+  const forcedTargets =
+    isPersonsTurn &&
+    displayGameState === sandboxGameState &&
+    sandboxGameState?.currentPhase === 'forced_elimination' &&
+    !sandboxPendingChoice &&
+    !sandboxCaptureChoice
+      ? allValidMoves.filter((move) => move.type === 'forced_elimination').map((move) => move.to)
+      : undefined;
   const primaryValidTargets =
-    sandboxCaptureTargets.length > 0
+    forcedTargets ??
+    (sandboxCaptureTargets.length > 0
       ? sandboxCaptureTargets
       : validTargets.length > 0 && !nothingPicked
         ? validTargets
-        : placementTargets;
+        : placementTargets);
 
   const displayedValidTargets = overlays.showValidTargets ? primaryValidTargets : [];
 
@@ -2357,9 +2376,20 @@ export const SandboxGameHost: React.FC = () => {
     scheduleFollowUp(sandboxPendingChoice);
   };
 
+  const placementOwner = useRef<ClientSandboxEngine | null>(null);
+  React.useLayoutEffect(() => {
+    placementOwner.current = sandboxEngine;
+    return () => {
+      placementOwner.current = null;
+    };
+  }, [sandboxEngine]);
+
   const changePlacementCount = async (count: number) => {
     if (!sandboxEngine || !selected) return;
     if (!(await sandboxEngine.changePlacementCount(count))) return;
+    // Undo can replace the engine, or play can advance while the edit resolves.
+    if (placementOwner.current !== sandboxEngine || !sandboxEngine.canAdjustPlacement(selected))
+      return;
     setValidTargets(sandboxEngine.getValidLandingPositionsForCurrentPlayer(selected));
     setSandboxStateVersion((v) => v + 1);
   };

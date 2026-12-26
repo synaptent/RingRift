@@ -21,7 +21,7 @@
 
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
-import { positionsEqual } from '../../shared/types/game';
+import { positionsEqual, positionToString } from '../../shared/types/game';
 import { useSandbox } from '../contexts/SandboxContext';
 import { missedDropReason, useInvalidMoveFeedback } from './useInvalidMoveFeedback';
 import { useSandboxAILoop } from './useSandboxAILoop';
@@ -59,6 +59,7 @@ export function useSandboxInteractions({
 
   const applyingPayment = useRef<PlayerChoice | null>(null);
   const activeEngine = useRef(sandboxEngine);
+  const applyingForced = useRef<typeof sandboxEngine>(null);
   useLayoutEffect(() => {
     activeEngine.current = sandboxEngine;
     return () => {
@@ -153,6 +154,8 @@ export function useSandboxInteractions({
     // highlight. Do not turn a double click into the next player's placement.
     if (sandboxPendingChoice && applyingPayment.current === sandboxPendingChoice) return;
 
+    if (applyingForced.current && applyingForced.current === sandboxEngine) return;
+
     // Check if this is a decision click
     if (handleDecisionClick(pos)) return;
 
@@ -171,6 +174,35 @@ export function useSandboxInteractions({
     }
 
     const phaseBefore = stateBefore.currentPhase;
+
+    // A saved forced elimination has no waiting resolver. Use the engine's
+    // explicit move for the chosen cap, never a normal move or a line payment.
+    if (phaseBefore === 'forced_elimination') {
+      if (sandboxPendingChoice || choiceResolverRef.current || current?.type !== 'human') return;
+      const choice = engine
+        .getValidMoves(stateBefore.currentPlayer)
+        .find(
+          (move) => move.type === 'forced_elimination' && move.to && positionsEqual(move.to, pos)
+        );
+      if (!choice) return;
+      applyingForced.current = engine;
+      void (async () => {
+        try {
+          await engine.applyCanonicalMove(choice);
+        } catch {
+          if (activeEngine.current === engine) triggerInvalidMove(pos, 'unknown');
+          return;
+        } finally {
+          if (applyingForced.current === engine) applyingForced.current = null;
+        }
+        if (activeEngine.current !== engine) return;
+        clearSelection();
+        bumpSandboxTurn();
+        setSandboxStateVersion((v) => v + 1);
+        maybeRunSandboxAiIfNeeded();
+      })();
+      return;
+    }
 
     // Ring placement phase
     if (phaseBefore === 'ring_placement') {
@@ -197,7 +229,15 @@ export function useSandboxInteractions({
             after.moveHistory.length === stateBefore.moveHistory.length + 1 &&
             after.moveHistory[after.moveHistory.length - 1]?.type === 'no_placement_action'
           ) {
-            handleFirstClick(pos);
+            // A completely blocked stack cannot be selected for movement.
+            // Record the engine's required step and stop at the next choice.
+            const moves = engine.getValidMoves(after.currentPlayer);
+            if (moves.length === 1 && moves[0].type === 'no_movement_action') {
+              await engine.applyCanonicalMove(moves[0]);
+              if (activeEngine.current !== engine) return;
+            } else {
+              handleFirstClick(pos);
+            }
           }
           bumpSandboxTurn();
           setSandboxStateVersion((v) => v + 1);
@@ -263,6 +303,10 @@ export function useSandboxInteractions({
     // Territory processing phase - auto-apply no_territory_action when no regions to process
     // RR-FIX-2025-01-10: Handle stuck territory_processing phase for human players
     if (phaseBefore === 'territory_processing') {
+      // The engine can request a choice before React renders the question.
+      // Never bypass that request with a second, direct territory move.
+      if (choiceResolverRef.current && !sandboxPendingChoice) return;
+
       const validMoves = engine.getValidMoves(stateBefore.currentPlayer);
 
       // Check if the only valid move is no_territory_action (no regions to process)
@@ -375,8 +419,14 @@ export function useSandboxInteractions({
       return;
     }
 
-    // Clicking same cell clears selection
+    // Only a freely chosen origin can be deselected. The placed stack must move.
     if (positionsEqual(selected, pos)) {
+      if (
+        phaseBefore === 'movement' &&
+        stateBefore.mustMoveFromStackKey === positionToString(selected)
+      ) {
+        return;
+      }
       setSelected(undefined);
       setValidTargets([]);
       engine.clearSelection();

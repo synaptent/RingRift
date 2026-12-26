@@ -1378,7 +1378,8 @@ export class ClientSandboxEngine {
       const counts = this.placementCountsInState(last.to, before);
       const count = last.placementCount ?? 1;
       this._ringsPlacedThisTurn = count;
-      if (counts.includes(count) && counts.some((n) => n > count)) {
+      // At the maximum the player can still choose fewer rings before moving.
+      if (counts.includes(count) && counts.length > 1) {
         this.editablePlacement = { before, counts, key: loadedMustMove };
       }
     }

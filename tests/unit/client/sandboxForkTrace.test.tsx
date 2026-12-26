@@ -133,3 +133,34 @@ it('keeps the placed stack ready to move when playing on from a replay', async (
   ]);
   expect(state.board.stacks.get('3,2')?.rings).toEqual([1]);
 });
+
+it('reduces a replay placement only in the fork and moves one step', async () => {
+  const game = await open('You and a friend');
+  for (let i = 0; i < 3; i++) await game.press(3, 4);
+  const parent = game.engine();
+  const recorded = parent.getGameState();
+  expect(recorded.moveHistory).toMatchObject([{ type: 'place_ring', placementCount: 3 }]);
+  await game.playOnFrom(recorded);
+  const fork = game.engine();
+  expect(fork).not.toBe(parent);
+  expect(fork.getGameState().id).not.toBe(recorded.id);
+  const near = { x: 3, y: 3 };
+  expect(game.view().validTargets).not.toContainEqual(near);
+  expect(screen.queryByRole('button', { name: '3', pressed: true })).not.toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '1', pressed: false }));
+  });
+  expect(fork.getGameState().moveHistory).toMatchObject([
+    { type: 'place_ring', placementCount: 1 },
+  ]);
+  expect(game.view().validTargets).toContainEqual(near);
+  await game.press(3, 3);
+  const moved = fork.getGameState();
+  expect(moved.currentPlayer).toBe(2);
+  expect(moved.board.stacks.get('3,3')?.rings).toEqual([1]);
+  expect(moved.moveHistory.slice(0, 2).map((m) => m.type)).toEqual(['place_ring', 'move_stack']);
+  expect(recorded.board.stacks.get('3,4')?.rings).toEqual([1, 1, 1]);
+  expect(recorded.moveHistory).toMatchObject([{ type: 'place_ring', placementCount: 3 }]);
+  expect(parent.getGameState().moveHistory).toEqual(recorded.moveHistory);
+  expect(parent.getGameState().board.stacks.get('3,4')?.rings).toEqual([1, 1, 1]);
+});
