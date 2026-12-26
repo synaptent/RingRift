@@ -1,11 +1,20 @@
-"""The autoscaler proposes only computers without a job for stopping. No provider is contacted."""
+"""The autoscaler proposes only computers without any work for stopping. No provider is contacted."""
 
 import pytest
 
 from scripts import vast_autoscaler
-from scripts.vast_autoscaler import ScalingConfig, ScalingState, analyze_workload, should_scale_down
+from scripts.p2p.models import NodeInfo
+from scripts.vast_autoscaler import (
+    WORK_FIELDS,
+    ScalingConfig,
+    ScalingState,
+    analyze_workload,
+    reports_no_work,
+    should_scale_down,
+)
 
-IDLE = {"selfplay_jobs": 0, "training_jobs": 0}
+# What /status shows for a computer that answered 5 seconds ago and does nothing
+IDLE = {**dict.fromkeys(WORK_FIELDS, 0), "is_alive": True, "seconds_since_heartbeat": 5}
 
 
 @pytest.fixture
@@ -28,15 +37,37 @@ def choose(monkeypatch):
 
 def test_busy_computers_are_not_proposed(choose):
     peers = {
-        "vast-101": {"selfplay_jobs": 3, "training_jobs": 0},
-        "vast-102": {"selfplay_jobs": 0, "training_jobs": 1},
+        "vast-101": {**IDLE, "selfplay_jobs": 3},
+        "vast-102": {**IDLE, "training_jobs": 1},
         "vast-103": IDLE,
     }
     assert choose(peers) == [103]
 
 
+def test_a_computer_with_only_a_tournament_is_not_proposed(choose):
+    assert choose({"vast-102": {**IDLE, "tournament_running": True}, "vast-103": IDLE}) == [103]
+
+
+@pytest.mark.parametrize(
+    "old", [{"seconds_since_heartbeat": 300}, {"seconds_since_heartbeat": -1}, {"is_alive": False}]
+)
+def test_an_old_report_does_not_count(choose, old):
+    assert choose({"vast-102": {**IDLE, **old}, "vast-103": IDLE}) == [103]
+
+
 def test_a_computer_nobody_reported_on_is_not_proposed(choose):
     assert choose({"vast-102": {}, "vast-103": IDLE}) == [103]
+
+
+@pytest.mark.parametrize("field", WORK_FIELDS)
+def test_every_kind_of_work_counts_and_none_may_be_missing(field):
+    assert reports_no_work(IDLE)
+    assert not reports_no_work({**IDLE, field: 1})
+    assert not reports_no_work({k: v for k, v in IDLE.items() if k != field})
+
+
+def test_the_fields_are_the_ones_a_computer_reports():
+    assert set(WORK_FIELDS) <= set(NodeInfo.__dataclass_fields__)
 
 
 def test_the_most_expensive_idle_computers_come_first(choose):

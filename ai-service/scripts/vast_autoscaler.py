@@ -171,6 +171,28 @@ def get_p2p_status() -> dict | None:
     return None
 
 
+# What a peer reports about its work (NodeInfo). cpu_job_count is left out: no program ever sets it.
+WORK_FIELDS = (
+    "selfplay_jobs",
+    "training_jobs",
+    "gpu_job_count",
+    "active_job_count",
+    "cmaes_running",
+    "gauntlet_running",
+    "tournament_running",
+    "data_merge_running",
+)
+# A peer that stops answering stays in /status for minutes with its last figures
+MAX_REPORT_AGE_SECONDS = 90
+
+
+def reports_no_work(peer: dict) -> bool:
+    """True only if a fresh report says that the peer does nothing. Anything missing means unknown."""
+    age = peer.get("seconds_since_heartbeat")
+    fresh = peer.get("is_alive") is True and age is not None and 0 <= age <= MAX_REPORT_AGE_SECONDS
+    return fresh and all(peer.get(field) in (0, False) for field in WORK_FIELDS)
+
+
 def analyze_workload(p2p_status: dict) -> dict[str, Any]:
     """Analyze P2P workload to determine scaling needs."""
     peers = p2p_status.get("peers", {})
@@ -186,12 +208,8 @@ def analyze_workload(p2p_status: dict) -> dict[str, Any]:
     idle_vast = sum(1 for p in vast_peers.values() if p.get("selfplay_jobs", 0) == 0)
     busy_vast = len(vast_peers) - idle_vast
 
-    # Peers are named "vast-<instance id>"; one that reports no job at all may be stopped
-    idle_vast_ids = {
-        name.lower().removeprefix("vast-")
-        for name, p in vast_peers.items()
-        if p.get("selfplay_jobs") == 0 and p.get("training_jobs") == 0
-    }
+    # Peers are named "vast-<instance id>"
+    idle_vast_ids = {name.lower().removeprefix("vast-") for name, p in vast_peers.items() if reports_no_work(p)}
 
     # Calculate utilization (jobs per instance, normalized)
     avg_utilization = total_selfplay / max(len(active_peers), 1) / 100  # Normalize to 0-1
