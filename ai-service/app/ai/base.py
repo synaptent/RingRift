@@ -112,8 +112,8 @@ class BaseAI(ABC):
 
         # Per-instance RNG used for all stochastic behaviour (random move
         # selection, rollout policies, etc.). Prefer an explicit
-        # rng_seed from AIConfig when provided; otherwise fall back to a
-        # deterministic but non-SSOT training seed derived from the config.
+        # rng_seed from AIConfig when provided; otherwise every instance draws
+        # a different seed, so repeated games don't come out the same.
         # In production, the FastAPI /ai/move endpoint is responsible for
         # supplying a concrete seed based on the TypeScript engine's
         # GameState.rngSeed so that cross-host parity tools can treat that
