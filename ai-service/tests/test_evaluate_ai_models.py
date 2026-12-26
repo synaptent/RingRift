@@ -185,6 +185,36 @@ class TestCreateAI:
         assert args[1].num_players == 4
         assert kwargs["board_type"] == BoardType.HEX8
 
+    def test_a_failed_game_is_neither_a_draw_nor_a_result(self, tmp_path, monkeypatch, capsys) -> None:
+        """It is reported on its own, and the program doesn't end as successful."""
+        from scripts import evaluate_ai_models
+
+        games = [
+            GameResult(winner=1, length=10, victory_type="elimination", p1_final_pieces=4),
+            GameResult(winner=None, length=3, victory_type="error", error="no such network"),
+            GameResult(winner=None, length=20, victory_type="timeout"),
+        ]
+        output = tmp_path / "result.json"
+        monkeypatch.setattr(evaluate_ai_models, "create_ai", lambda *args, **kwargs: object())
+        monkeypatch.setattr(evaluate_ai_models, "play_single_game", lambda *args, **kwargs: games.pop(0))
+        monkeypatch.setattr(sys, "argv", [
+            "evaluate_ai_models.py", "--player1", "random", "--player2", "random",
+            "--games", "3", "--board", "square8", "--output", str(output), "--quiet",
+        ])
+
+        assert evaluate_ai_models.main() == 1
+
+        written = json.loads(output.read_text())
+        results = written["results"]
+        assert (results["player1_wins"], results["player2_wins"], results["draws"]) == (1, 0, 1)
+        assert (results["failed_games"], results["player1_win_rate"]) == (1, 0.5)
+        assert results["avg_game_length"] == 15
+        assert results["victory_types"] == {"elimination": 1, "timeout": 1}
+        assert [(g["winner"], g["error"]) for g in written["games"]] == [
+            ("random", None), (None, "no such network"), ("draw", None),
+        ]
+        assert "no such network" in capsys.readouterr().err
+
     def test_non_neural_opponent_does_not_inherit_checkpoint_label(self) -> None:
         """baseline_heuristic must not be labeled with player1's neural checkpoint."""
         from scripts.evaluate_ai_models import run_evaluation

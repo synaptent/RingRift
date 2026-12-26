@@ -114,6 +114,20 @@ def test_evaluate_promotion_any_failure_fails_gate() -> None:
     assert summary["worst_case_ci_lower_bound"] == pytest.approx(0.49)
 
 
+def test_evaluate_promotion_fails_when_games_failed() -> None:
+    """Good figures from the games that finished don't prove the matrix."""
+    results = {"player1_win_rate": 0.8, "player1_win_rate_ci95": [0.7, 0.9]}
+
+    def passes(failed_games: int) -> bool:
+        payload = {"config": {"games": 200}, "results": {**results, "failed_games": failed_games}}
+        summary = parity_gate._evaluate_promotion({"square8_2p": payload}, min_ci_lower_bound=0.5)
+        assert summary["matrices"]["square8_2p"]["failed_games"] == failed_games
+        return summary["overall_pass"]
+
+    assert passes(0)
+    assert not passes(1)
+
+
 def test_evaluate_promotion_empty_matrix_is_conservative_failure() -> None:
     """With no matrices provided, gate should fail rather than pass vacuously."""
     summary = parity_gate._evaluate_promotion({}, min_ci_lower_bound=0.5)
