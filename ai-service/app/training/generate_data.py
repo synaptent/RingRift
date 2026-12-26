@@ -1837,7 +1837,13 @@ def generate_dataset(
     write_metadata = True
     write_mp = multi_player_values
     has_new_samples = len(new_values) > 0
+    set_aside_path = None
     if os.path.exists(output_path):
+        only_new = (
+            new_features, new_globals, new_values, new_policy_indices, new_policy_values,
+            new_move_numbers_arr, new_total_game_moves_arr, new_phases_arr, new_engines_arr,
+            new_values_mp_arr, new_num_players_arr,
+        )
         try:
             with safe_load_npz(output_path) as data:
                 # Check if keys exist (handling potential format changes)
@@ -1966,8 +1972,23 @@ def generate_dataset(
                         new_values = existing_values
                         new_policy_indices = existing_policy_indices
                         new_policy_values = existing_policy_values
+                else:
+                    raise ValueError("it has no features")
         except Exception as e:
-            print(f"Could not load existing data (starting fresh): {e}")
+            if not has_new_samples:
+                print(f"Could not load existing data, leaving it as it is: {e}")
+                return
+            # Some arrays may already hold both the old and the new samples
+            (
+                new_features, new_globals, new_values, new_policy_indices, new_policy_values,
+                new_move_numbers_arr, new_total_game_moves_arr, new_phases_arr, new_engines_arr,
+                new_values_mp_arr, new_num_players_arr,
+            ) = only_new
+            write_metadata = True
+            write_mp = multi_player_values
+            # The end of the name keeps it out of every search for *.npz
+            set_aside_path = f"{output_path}.unreadable-{uuid.uuid4().hex[:8]}"
+            print(f"Could not add to the existing data, keeping it as {set_aside_path}: {e}")
 
     # Limit buffer size (Experience Replay Buffer)
     MAX_BUFFER_SIZE = 50000
@@ -2028,7 +2049,14 @@ def generate_dataset(
             f"{available_gb:.1f}GB available. Path: {output_path}"
         )
 
-    _save_npz_atomic(output_path, **save_kwargs)
+    if set_aside_path is not None:
+        os.replace(output_path, set_aside_path)
+    try:
+        _save_npz_atomic(output_path, **save_kwargs)
+    except BaseException:
+        if set_aside_path is not None:
+            os.replace(set_aside_path, output_path)
+        raise
 
 
 # Stored in every file generate_dataset_gpu_parallel() writes. Raise the version

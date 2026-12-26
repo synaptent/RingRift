@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -255,6 +256,48 @@ class TestSelfplayRunnerRegressions:
         stats = runner.run()
         assert runner.run_indices == [0, 1, 2]
         assert (stats.games_completed, stats.games_failed) == (2, 1)
+
+    def test_no_game_is_played_when_the_database_cannot_be_opened(self, tmp_path):
+        """Otherwise the whole run is played and nothing of it is saved."""
+        path = tmp_path / "games.db"
+        path.write_bytes(b"not a database, but long enough to be read as a broken one" * 20)
+        runner = _StubRunner(SelfplayConfig(board_type="square8", num_players=2, num_games=2, record_db=str(path)))
+        runner.setup = runner._open_database
+        runner._register_database_immediately = MagicMock()
+
+        with pytest.raises((OSError, sqlite3.Error)):
+            runner.run()
+
+        assert runner.run_indices == []
+        runner._register_database_immediately.assert_not_called()
+
+    def test_a_game_that_is_not_saved_counts_as_failed(self, tmp_path):
+        """It is reported as lost, not as completed, and the next game starts."""
+        runner = _StubRunner(
+            SelfplayConfig(board_type="square8", num_players=2, num_games=2, record_db=str(tmp_path / "games.db"))
+        )
+        runner._db = MagicMock()
+        runner._db.store_game.side_effect = [sqlite3.OperationalError("disk is full"), None]
+        runner._register_game_location = MagicMock()
+        runner._emit_game_complete = MagicMock()
+        runner._emit_orchestrator_event = MagicMock()
+        play = runner.run_game
+
+        def run_game(game_idx):
+            result = play(game_idx)
+            result.initial_state = result.final_state = SimpleNamespace()
+            result.move_objects = [SimpleNamespace()]
+            return result
+
+        runner.run_game = run_game
+        with patch("app.coordination.event_router.safe_emit_event") as emit:
+            stats = runner.run()
+
+        assert (stats.games_completed, stats.games_failed) == (1, 1)
+        assert [c.args[0].game_id for c in runner._emit_game_complete.call_args_list] == ["g-1"]
+        emit.assert_called_once()
+        assert emit.call_args.args[0] == "GAME_SAVE_FAILED"
+        assert emit.call_args.args[1]["game_id"] == "g-0"
 
     def test_register_game_location_passes_engine_mode_value(self):
         cfg = SelfplayConfig(

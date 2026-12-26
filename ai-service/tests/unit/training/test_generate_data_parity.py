@@ -304,6 +304,118 @@ class TestGenerateDatasetIntegrity:
             assert len(loaded["values"]) == 3
             assert loaded["features"].shape == (3, 2, 2, 2)
 
+    @staticmethod
+    def _add_samples(out_path: Path, num_games: int) -> None:
+        """Run generate_dataset with a made-up game of one move, so nothing is played."""
+
+        def state(status: GameStatus) -> MagicMock:
+            made_up = _make_mock_state()
+            made_up.game_status = status
+            made_up.current_player = 1
+            made_up.current_phase = GamePhase.MOVEMENT
+            made_up.zobrist_hash = 123
+            made_up.board.type = BoardType.SQUARE8
+            made_up.model_copy.return_value = made_up
+            return made_up
+
+        env = MagicMock()
+        env.max_moves = 10
+        env.reset.return_value = state(GameStatus.ACTIVE)
+        env.step.return_value = (state(GameStatus.COMPLETED), 0.0, True, {})
+        ai = MagicMock()
+        ai.select_move.return_value = Move(
+            id="m1", type=MoveType.PLACE_RING, player=1, to=Position(x=0, y=0), move_number=1
+        )
+        ai.get_search_data.return_value = []
+        ai._get_state_key.return_value = "k"
+        ai.transposition_table = {}
+        ai.neural_net._extract_features.return_value = (
+            np.zeros((1, 2, 2), dtype=np.float32),
+            np.zeros((4,), dtype=np.float32),
+        )
+        with (
+            patch("app.training.generate_data.make_env", return_value=env),
+            patch(
+                "app.training.generate_data.augment_data",
+                side_effect=lambda f, g, pi, pv, *a, **kw: [(f, g, pi, pv)],
+            ),
+            patch("app.training.generate_data.encode_move_for_board", return_value=7),
+            patch("app.training.generate_data.check_disk_space", return_value=True),
+        ):
+            generate_dataset(
+                num_games=num_games,
+                output_file=str(out_path),
+                ai1=ai,
+                ai2=ai,
+                board_type=BoardType.SQUARE8,
+                history_length=0,
+            )
+
+    @staticmethod
+    def _write_file_that_cannot_be_extended(path: Path, kind: str) -> None:
+        if kind == "damaged":
+            path.write_bytes(b"not a data file")
+        elif kind == "no features":
+            np.savez_compressed(path, values=np.ones(3, dtype=np.float32))
+        else:  # The metadata fits, the features don't: it fails halfway
+            np.savez_compressed(
+                path,
+                features=np.ones((3, 5, 2, 2), dtype=np.float32),
+                globals=np.ones((3, 4), dtype=np.float32),
+                values=np.ones(3, dtype=np.float32),
+                policy_indices=np.array([np.array([1], dtype=np.int32)] * 3, dtype=object),
+                policy_values=np.array([np.array([1.0], dtype=np.float32)] * 3, dtype=object),
+                move_numbers=np.ones(3, dtype=np.int32),
+                total_game_moves=np.ones(3, dtype=np.int32),
+                phases=np.array(["movement"] * 3, dtype=object),
+                engines=np.array(["descent"] * 3, dtype=object),
+            )
+
+    @pytest.mark.parametrize("kind", ["damaged", "no features", "other shape"])
+    def test_a_file_that_cannot_be_extended_is_kept(self, tmp_path: Path, kind: str) -> None:
+        out_path = tmp_path / "dataset.npz"
+        self._write_file_that_cannot_be_extended(out_path, kind)
+        before = out_path.read_bytes()
+
+        self._add_samples(out_path, num_games=1)
+
+        kept = [p for p in tmp_path.iterdir() if p != out_path]
+        assert [p.read_bytes() for p in kept] == [before]
+        assert list(tmp_path.glob("*.npz")) == [out_path]
+        # Pickle is safe here: this test wrote the file itself
+        with np.load(out_path, allow_pickle=True) as loaded:
+            lengths = {
+                len(loaded[key])
+                for key in ("features", "globals", "values", "policy_indices", "policy_values",
+                            "move_numbers", "total_game_moves", "phases", "engines")
+            }
+        assert lengths == {1}
+
+    def test_such_a_file_keeps_its_name_when_saving_fails(self, tmp_path: Path) -> None:
+        out_path = tmp_path / "dataset.npz"
+        self._write_file_that_cannot_be_extended(out_path, "damaged")
+        before = out_path.read_bytes()
+
+        with (
+            patch("app.training.generate_data.np.savez_compressed", side_effect=OSError("disk is full")),
+            pytest.raises(OSError, match="disk is full"),
+        ):
+            self._add_samples(out_path, num_games=1)
+
+        assert list(tmp_path.iterdir()) == [out_path]
+        assert out_path.read_bytes() == before
+
+    @pytest.mark.parametrize("kind", ["damaged", "no features"])
+    def test_without_new_samples_such_a_file_stays_as_it_is(self, tmp_path: Path, kind: str) -> None:
+        out_path = tmp_path / "dataset.npz"
+        self._write_file_that_cannot_be_extended(out_path, kind)
+        before = out_path.read_bytes()
+
+        self._add_samples(out_path, num_games=0)
+
+        assert list(tmp_path.iterdir()) == [out_path]
+        assert out_path.read_bytes() == before
+
     def test_jsonl_file_closed_on_exception_during_game_loop(self, tmp_path: Path) -> None:
         """jsonl_file must be closed via try/finally even if game generation raises."""
         jsonl_path = tmp_path / "records.jsonl"
@@ -487,7 +599,14 @@ class TestCanonicalGateAndCLI:
     ) -> None:
         """A failed NPZ write must not corrupt an existing output file on disk."""
         out_path = tmp_path / "atomic.npz"
-        np.savez_compressed(out_path, values=np.array([42.0], dtype=np.float32))
+        np.savez_compressed(
+            out_path,
+            features=np.ones((1, 2, 2, 2), dtype=np.float32),
+            globals=np.ones((1, 4), dtype=np.float32),
+            values=np.array([42.0], dtype=np.float32),
+            policy_indices=np.array([[1]], dtype=np.int32),
+            policy_values=np.array([[1.0]], dtype=np.float32),
+        )
         original_bytes = out_path.read_bytes()
 
         fake_env = MagicMock()
