@@ -104,6 +104,7 @@ export interface SerializedGameState {
   /** Optional rules options (e.g., swapRuleEnabled for 2p pie rule). */
   rulesOptions?: GameState['rulesOptions'];
   turnEvidence?: GameState['turnEvidence'];
+  turnPoints?: GameState['turnPoints'];
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -384,6 +385,7 @@ export function serializeGameState(state: GameState): SerializedGameState {
   if (state.turnEvidence && state.rulesOptions?.turnProtocol === 'explicit-v2') {
     serialized.turnEvidence = state.turnEvidence.map((row) => [...row]);
   }
+  if (state.turnPoints) serialized.turnPoints = structuredClone(state.turnPoints);
   if (state.lpsRoundsRequired !== undefined) {
     serialized.lpsRoundsRequired = state.lpsRoundsRequired;
   }
@@ -511,6 +513,7 @@ export function deserializeGameState(data: SerializedGameState): GameState {
           ),
         }
       : {}),
+    ...(data.turnPoints && { turnPoints: structuredClone(data.turnPoints) }),
   };
 }
 

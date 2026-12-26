@@ -250,6 +250,12 @@ export interface RulesOptions {
   ringsPerPlayer?: number;
   /** Override LPS victory rounds (default 3). */
   lpsRoundsRequired?: number;
+  /**
+   * Experimental and off by default. 'multiplier-36': two players on square8 score
+   * rings eliminated in a turn × stacks controlled at its end, and 36 points win
+   * instead of the ring count. Not a RingRift rule (engine/multiplierScoring.ts).
+   */
+  scoring?: 'multiplier-36';
 }
 
 /**
@@ -837,6 +843,8 @@ export type TurnEvidence = [
 export interface GameState {
   /** Bounded R172 turn evidence for explicit-v2. Omitted on v1 records. */
   turnEvidence?: TurnEvidence[];
+  /** Points under the experimental multiplier scoring only. Seat one first. */
+  turnPoints?: { points: number[]; ringsAtTurnStart: number };
   id: string;
   boardType: BoardType;
   /** Per-game RNG seed for deterministic replay and testing */
@@ -1080,11 +1088,7 @@ export type BoardConfig = (typeof BOARD_CONFIGS)[keyof typeof BOARD_CONFIGS];
 // --- Player choice system types ---
 
 export type PlayerChoiceType =
-  | 'line_order'
-  | 'line_reward_option'
-  | 'ring_elimination'
-  | 'region_order'
-  | 'capture_direction';
+  'line_order' | 'line_reward_option' | 'ring_elimination' | 'region_order' | 'capture_direction';
 
 export interface PlayerChoiceBase {
   id: string;
