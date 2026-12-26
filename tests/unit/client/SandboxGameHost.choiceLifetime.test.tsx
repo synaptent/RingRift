@@ -11,6 +11,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { gameApi } from '../../../src/client/services/api';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { MemoryRouter, useNavigate, Route, Routes } from 'react-router-dom';
+import { addCornerClaim } from '../../helpers/territoryChoices';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import * as lifecycle from '../../../src/client/hooks/useSandboxGameLifecycle';
@@ -325,6 +326,53 @@ describe('sandbox choice lifetime across game boundaries', () => {
       fireEvent.click(getSquareCell(cell.x, cell.y));
     });
     expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+  });
+
+  it('lets a restored territory be declined exactly once without claiming or paying', async () => {
+    const game = setup(2, true);
+    const position = game.engine().getGameState();
+    position.currentPhase = 'territory_processing';
+    addCornerClaim(position);
+    await game.restore(false, position);
+    const engine = game.engine();
+    expect(engine.getValidMoves(1).map((m) => m.type)).toEqual(
+      expect.arrayContaining(['choose_territory_option', 'skip_territory_processing'])
+    );
+    const submit = jest.spyOn(engine, 'applyCanonicalMove');
+    const button = screen.getByTestId('sandbox-skip-territory-button');
+    await act(async () => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+    expect(submit).toHaveBeenCalledTimes(1);
+    const after = engine.getGameState();
+    expect(after.moveHistory.slice(1).map((m) => m.type)).toEqual(['skip_territory_processing']);
+    expect(after.board.stacks.get('4,4')?.capHeight).toBe(1);
+    expect(after.board.collapsedSpaces.size).toBe(0);
+    expect(after.currentPlayer).toBe(2);
+    expect(screen.queryByTestId('sandbox-skip-territory-button')).not.toBeInTheDocument();
+  });
+
+  it('highlights the legal corner of a restored territory without cached regions', async () => {
+    const game = setup(2, true);
+    const position = game.engine().getGameState();
+    position.currentPhase = 'territory_processing';
+    addCornerClaim(position);
+    expect(position.board.territories.size).toBe(0);
+    await game.restore(false, position);
+    expect(game.view().validTargets).toEqual([{ x: 7, y: 0 }]);
+  });
+
+  it('never offers a restored territory decline during mandatory payment', async () => {
+    const game = setup(2, true);
+    await game.restore();
+    expect(
+      game
+        .engine()
+        .getValidMoves(1)
+        .map((m) => m.type)
+    ).toContain('eliminate_rings_from_stack');
+    expect(screen.queryByTestId('sandbox-skip-territory-button')).not.toBeInTheDocument();
   });
 
   it('only the returned page starts the AI after a synthetic cross-route choice', async () => {

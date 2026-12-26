@@ -1779,8 +1779,6 @@ export const SandboxGameHost: React.FC = () => {
       return;
     }
 
-    const currentPlayer = sandboxGameState.currentPlayer;
-
     // RR-FIX-2026-01-11: When a ring_elimination pending choice is active,
     // force update targets from the choice options. This handles the case where
     // territory claim targets are set, then the player claims a territory, and
@@ -1853,18 +1851,11 @@ export const SandboxGameHost: React.FC = () => {
 
     // Check for choose_territory_option moves - highlight claimable territory spaces (using memoized)
     if (territoryOptionMoves.length > 0) {
-      // Collect all spaces from claimable territories owned by current player
-      const territories = sandboxGameState.board.territories;
-      const claimableSpaces: Position[] = [];
-
-      for (const [, territory] of territories.entries()) {
-        // Only show territories owned by the current player
-        if (territory.controllingPlayer !== currentPlayer) continue;
-        if (!territory.isDisconnected) continue;
-
-        const spaces = territory.spaces ?? [];
-        claimableSpaces.push(...spaces);
-      }
+      // A saved board may not have a territory cache. Highlight exactly the
+      // regions offered by the engine, as the board click handler does.
+      const claimableSpaces = territoryOptionMoves.flatMap(
+        (move) => move.disconnectedRegions?.[0]?.spaces ?? []
+      );
 
       if (claimableSpaces.length > 0) {
         setValidTargets(claimableSpaces);
@@ -2184,8 +2175,24 @@ export const SandboxGameHost: React.FC = () => {
     };
   }
 
+  // A restored decision has no pending request to answer. Offer a decline
+  // only if the engine actually lists a skip, never during a required payment.
+  const restoredTerritorySkip =
+    !activePendingChoice &&
+    displayGameState === sandboxGameState &&
+    sandboxGameState?.currentPhase === 'territory_processing'
+      ? allValidMoves.find((move) => move.type === 'skip_territory_processing')
+      : undefined;
+  const declining = useRef<ClientSandboxEngine | null>(null);
+  React.useLayoutEffect(
+    () => () => {
+      declining.current = null;
+    },
+    [sandboxEngine]
+  );
   const canSkipTerritoryProcessing =
-    !!sandboxHudVM?.decisionPhase?.canSkip && sandboxPendingChoice?.type === 'region_order';
+    !!restoredTerritorySkip ||
+    (!!sandboxHudVM?.decisionPhase?.canSkip && sandboxPendingChoice?.type === 'region_order');
 
   const sandboxSquareRankFromBottom = boardTypeValue === 'square8' || boardTypeValue === 'square19';
   const sandboxEventLogViewModel = toEventLogViewModel(
@@ -2293,16 +2300,28 @@ export const SandboxGameHost: React.FC = () => {
   };
 
   const declineOptionalStep = async () => {
-    if (optionalStep === 'territory') {
+    if (optionalStep === 'territory' && !restoredTerritorySkip) {
       declineTerritory();
       return;
     }
-    const skipMove = optionalStep === 'capture' ? skipCaptureMoves[0] : skipRecoveryMoves[0];
-    if (!sandboxEngine || !skipMove) return;
-    await sandboxEngine.applyCanonicalMove(skipMove as Move);
-    setSandboxStateVersion((v) => v + 1);
-    clearSandboxSelection();
-    maybeRunSandboxAiIfNeeded();
+    const skipMove =
+      optionalStep === 'capture'
+        ? skipCaptureMoves[0]
+        : optionalStep === 'recovery'
+          ? skipRecoveryMoves[0]
+          : restoredTerritorySkip;
+    if (!sandboxEngine || !skipMove || declining.current === sandboxEngine) return;
+    if (restoredTerritorySkip && sandboxChoiceResolverRef.current) return;
+    declining.current = sandboxEngine;
+    try {
+      await sandboxEngine.applyCanonicalMove(skipMove as Move);
+      if (declining.current !== sandboxEngine) return;
+      setSandboxStateVersion((v) => v + 1);
+      clearSandboxSelection();
+      maybeRunSandboxAiIfNeeded();
+    } finally {
+      if (declining.current === sandboxEngine) declining.current = null;
+    }
   };
 
   const canSwapColours =
