@@ -903,17 +903,19 @@ class StatusMonitoringMixin(P2PMixinBase):
 
         # 2. Work discovery manager status
         try:
-            from scripts.p2p.loops.job_loops import get_work_discovery_manager
+            from scripts.p2p.managers.work_discovery_manager import get_work_discovery_manager
             manager = get_work_discovery_manager()
             if manager is not None:
-                mgr_status = manager.get_status() if hasattr(manager, "get_status") else {}
+                active_channels = [name for name, on in manager.health_check()["channels_enabled"].items() if on]
+                discovery = manager.get_stats()
+                claims = discovery["successes"]
                 result["work_discovery"] = {
-                    "enabled": mgr_status.get("enabled", False),
-                    "active_channels": mgr_status.get("active_channels", []),
-                    "last_work_time": mgr_status.get("last_work_time", 0.0),
-                    "claims_via_leader": mgr_status.get("claims_via_leader", 0),
-                    "claims_via_peer": mgr_status.get("claims_via_peer", 0),
-                    "claims_via_local": mgr_status.get("claims_via_local", 0),
+                    "enabled": bool(active_channels),
+                    "active_channels": active_channels,
+                    "last_work_time": discovery["last_success_time"] or 0.0,
+                    "claims_via_leader": claims.get("leader", 0),
+                    "claims_via_peer": claims.get("peer", 0),
+                    "claims_via_local": claims.get("autonomous", 0) + claims.get("direct", 0),
                 }
             else:
                 result["work_discovery"] = {"error": "manager_not_initialized"}

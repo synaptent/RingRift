@@ -101,7 +101,6 @@ scripts/p2p/loop_registry.py app.distributed.circuit_breaker:get_node_circuit_st
 scripts/p2p/loop_registry.py app.distributed.circuit_breaker:reset_node_circuit
 scripts/p2p/loop_registry.py scripts.p2p.async_lock
 scripts/p2p/loops/autonomous_queue_loop.py app.coordination.selfplay_priority_types:get_config_game_counts
-scripts/p2p/loops/evaluation_worker_loop.py app.coordination.health_check_protocol
 scripts/p2p/loops/tournament_data_pipeline_loop.py app.training.parallel_encoding:export_database_to_npz
 scripts/p2p/managers/heartbeat_manager.py scripts.p2p.utils:NonBlockingAsyncLockWrapper
 scripts/p2p/managers/initialization_manager.py scripts.p2p.ramdrive
@@ -109,13 +108,10 @@ scripts/p2p/managers/ip_discovery_manager.py app.distributed.dynamic_host_regist
 scripts/p2p/managers/job_coordination_manager.py app.config.coordination_defaults:get_board_priority_overrides
 scripts/p2p/managers/job_manager.py app.coordination.event_router:emit_sync
 scripts/p2p/managers/recovery_manager.py scripts.p2p.utils.http_utils
-scripts/p2p/managers/sync_planner.py scripts.p2p.utils:MAX_DISK_USAGE_PERCENT
-scripts/p2p/managers/sync_planner.py scripts.p2p.utils:check_disk_has_capacity
 scripts/p2p/managers/tournament_manager.py scripts.p2p.http_utils
 scripts/p2p/mixins/advertise_validation_mixin.py app.coordination.data_events
 scripts/p2p/mixins/leadership_transitions_mixin.py scripts.p2p.ulsm
 scripts/p2p/mixins/relay_command_execution_mixin.py app.distributed.circuit_breaker:reset_circuit_breaker
-scripts/p2p/mixins/status_monitoring_mixin.py scripts.p2p.loops.job_loops:get_work_discovery_manager
 scripts/p2p/mixins/training_pipeline_mixin.py app.coordination.data_events
 scripts/p2p/orchestrators/job_orchestrator.py app.coordination.backpressure:QueueType
 scripts/p2p/orchestrators/job_orchestrator.py app.coordination.backpressure:get_throttle_factor

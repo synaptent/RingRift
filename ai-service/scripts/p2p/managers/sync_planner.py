@@ -1116,14 +1116,7 @@ class SyncPlanner(EventSubscriptionMixin):
             }
 
         # Check disk capacity before pulling files
-        try:
-            from scripts.p2p.utils import check_disk_has_capacity, MAX_DISK_USAGE_PERCENT
-            has_capacity, disk_percent = check_disk_has_capacity()
-        except ImportError:
-            # Fallback: assume we have capacity
-            has_capacity, disk_percent = True, 0.0
-            MAX_DISK_USAGE_PERCENT = 90
-
+        has_capacity, disk_percent = self._check_disk_capacity()
         if not has_capacity:
             return {
                 "success": False,
