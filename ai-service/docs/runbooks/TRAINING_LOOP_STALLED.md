@@ -140,14 +140,7 @@ print(f"Last training: {d.get(\"last_training_time\", \"unknown\")}")
 '
 ```
 
-**Fix**: Wait for cooldown (5 minutes) or manually dispatch
-
-```bash
-# Force dispatch training job
-curl -X POST http://localhost:8770/dispatch_training \
-  -H "Content-Type: application/json" \
-  -d '{"config": "hex8_2p", "force": true}'
-```
+**Fix**: Wait for cooldown (5 minutes), or start training by hand as in [Step 4](#step-4-restart-training)
 
 ### 5. Event System Not Wired
 
@@ -222,9 +215,11 @@ lock.force_release()
 print('Lock released')
 "
 
-# Clear P2P training job records
-curl -X POST http://localhost:8770/clear_training_state \
-  -H "Content-Type: application/json"
+# Set the job counts of a node to 0 (ask the leader; only after its jobs have ended)
+curl -X POST http://localhost:8770/admin/reset_node_jobs \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"node_id": "nebius-h100-3"}'
 ```
 
 ### Step 3: Verify Data Ready
@@ -244,12 +239,6 @@ rsync -avz data/training/hex8_2p.npz \
 ### Step 4: Restart Training
 
 ```bash
-# Via P2P (recommended)
-curl -X POST http://localhost:8770/dispatch_training \
-  -H "Content-Type: application/json" \
-  -d '{"config": "hex8_2p"}'
-
-# Or manually
 ssh nebius-h100-3 'cd ~/ringrift/ai-service && nohup python -m app.training.train \
   --board-type hex8 --num-players 2 \
   --data-path data/training/hex8_2p.npz \

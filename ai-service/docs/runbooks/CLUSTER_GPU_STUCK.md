@@ -104,6 +104,7 @@ If processes are killed but P2P still shows inflated job count:
 ```bash
 # Reset job count for specific node
 curl -X POST http://leader:8770/admin/reset_node_jobs \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"node_id": "NODE_ID_HERE"}'
 ```

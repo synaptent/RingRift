@@ -178,8 +178,9 @@ python scripts/selfplay.py \
 
 # 2. Dispatch cluster-wide regeneration
 curl -X POST http://leader-ip:8770/dispatch_selfplay \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"config": "hex8_4p", "games": 500, "engine": "heuristic"}'
+  -d '{"board_type": "hex8", "num_players": 4, "num_games": 500, "engine_mode": "heuristic-only"}'
 ```
 
 Check the new database with the steps under [Post-Recovery Validation](#post-recovery-validation). Replacing

@@ -51,13 +51,14 @@ watch -n 5 'curl -s http://localhost:8770/status | jq ".leader_id"'
 
 # Option 2: Force leader election restart
 # On any voter node:
-curl -X POST http://localhost:8770/admin/election/reset \
-  -H "Authorization: Bearer $CLUSTER_AUTH_TOKEN"
+curl -X POST http://localhost:8770/election/reset \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 
 # Option 3: Manual leader designation (emergency only)
-curl -X POST http://localhost:8770/admin/set-leader \
-  -H "Authorization: Bearer $CLUSTER_AUTH_TOKEN" \
-  -d '{"node_id": "nebius-backbone-1"}'
+curl -X POST http://localhost:8770/election/force_leader \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"leader_id": "nebius-backbone-1"}'
 ```
 
 ### Verification
@@ -67,7 +68,8 @@ curl -X POST http://localhost:8770/admin/set-leader \
 curl -s http://localhost:8770/status | jq '.leader_id'
 
 # Verify job distribution resumed
-curl -s http://localhost:8770/jobs | jq '.active_jobs | length'
+curl -s "http://localhost:8770/api/jobs?status=running" \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.total'
 ```
 
 ---
@@ -124,7 +126,7 @@ curl -s http://localhost:8770/status | jq '.alive_peers, .leader_id'
 
 ### Prevention
 
-- Increase `PEER_RETIRE_AFTER_SECONDS` to 86400 (24h)
+- Increase `RINGRIFT_P2P_PEER_RETIRE_AFTER_SECONDS` to 86400 (24h)
 - Enable SSH fallback in IdleResourceDaemon
 - Monitor heartbeat health proactively
 
@@ -157,13 +159,9 @@ ssh $AFFECTED_HOST "find data/games -name '*.db' -exec du -h {} \;"
 
 ```bash
 # Option 1: Re-sync from cluster (if data exists elsewhere)
-# Trigger sync FROM healthy nodes TO affected node
-python -c "
-from app.coordination.auto_sync_daemon import AutoSyncDaemon
-import asyncio
-daemon = AutoSyncDaemon()
-asyncio.run(daemon.sync_to_host('$AFFECTED_HOST'))
-"
+# Run this ON the affected node: it collects the games the other nodes have
+python scripts/unified_data_sync.py --dry-run
+python scripts/unified_data_sync.py --once
 
 # Option 2: Recover from backup (if available)
 # Check NFS backup
@@ -221,6 +219,7 @@ for host, counts in rd.get_cluster_game_counts().items():
 3. **Restart selfplay** - Begin regenerating lost games
 
 ```bash
+# Do steps 1 and 2 on the same computer.
 # Step 1: Copy the game databases of the healthy nodes into one folder,
 # then combine them into a new database. The result is for analysis:
 # it isn't approved training data until it has passed the canonical gate.
@@ -228,12 +227,19 @@ python scripts/aggregate_cluster_dbs.py \
   --input-dir data/recovery/collected \
   --output data/games/recovered.db
 
-# Step 2: Create backup of aggregated data
-ssh nebius-backbone-1 "cd ~/ringrift/ai-service && \
-  cp -r data/games /lambda/nfs/RingRift/backups/games_$(date +%Y%m%d)"
+# Step 2: Save the new database and the collected ones on another disk
+BACKUP=/path/on/another/disk/recovery_$(date +%Y%m%d_%H%M%S)
+mkdir -p "$BACKUP"
+sqlite3 data/games/recovered.db ".backup '$BACKUP/recovered.db'"
+sqlite3 "$BACKUP/recovered.db" "PRAGMA integrity_check; SELECT COUNT(*) FROM games"
+cp -R data/recovery/collected "$BACKUP/"
 
-# Step 3: Restart selfplay across cluster
-python scripts/launch_selfplay_cluster.py --all-nodes
+# Step 3: Restart selfplay, one request for each kind of game.
+# Nodes only take these jobs where RINGRIFT_SELFPLAY_AUTOSTART is true
+curl -X POST http://localhost:8770/dispatch_selfplay \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"board_type": "hex8", "num_players": 2, "num_games": 200}'
 
 # Step 4: Monitor recovery progress
 watch -n 60 'python -c "
@@ -273,8 +279,8 @@ PYTHONPATH=. venv/bin/python scripts/p2p_orchestrator.py --node-id mac-studio --
 # Step 4: Reconnect cloud nodes as they come online
 # They will auto-rejoin the P2P mesh
 
-# Step 5: Trigger full cluster sync once nodes are online
-python scripts/sync_cluster_data.py --full
+# Step 5: Collect the games of all nodes once they are online
+python scripts/unified_data_sync.py --once
 
 # Step 6: Restart all daemons
 python scripts/launch_daemons.py --all
@@ -349,7 +355,7 @@ After any disaster recovery:
 - [ ] Verify game data is aggregating: `python -m app.distributed.cluster_monitor`
 - [ ] Verify models are accessible: `ls -la models/canonical_*.pth`
 - [ ] Verify selfplay is running: `ps aux | grep selfplay`
-- [ ] Verify training pipeline works: `python -m app.training.train --dry-run`
+- [ ] Verify training is ready to start: `python scripts/training_preflight_check.py`
 - [ ] Check data quality: `python -m app.training.data_quality --all`
 - [ ] Document incident in `/docs/incidents/YYYY-MM-DD_description.md`
 

@@ -31,8 +31,8 @@ curl -s http://localhost:8770/status | jq '.voters'
 # Check alive peers
 curl -s http://localhost:8770/status | jq '.alive_peers'
 
-# Force leader check (from any node)
-curl -s http://localhost:8770/election/status
+# Check which leader this voter supports
+curl -s http://localhost:8770/election/grant
 ```
 
 ## Identifying Leader Issues
@@ -96,7 +96,8 @@ print(f"Voters reachable: {len([v for v in d.get(\"voters\", {}).values() if v.g
 3. Or manually trigger re-election:
    ```bash
    # On any voter node
-   curl -X POST http://localhost:8770/election/trigger
+   curl -X POST http://localhost:8770/election/trigger \
+     -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
    ```
 
 ### Scenario 3: Split Brain

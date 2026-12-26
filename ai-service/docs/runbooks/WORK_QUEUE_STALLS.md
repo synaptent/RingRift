@@ -42,12 +42,12 @@ print(f"Queue age (oldest): {stats['oldest_item_age_seconds']}s")
 
 ```bash
 # Check via P2P leader
-curl -s http://localhost:8770/work_queue_status | python3 -c '
+curl -s http://localhost:8770/work/status | python3 -c '
 import sys, json
 data = json.load(sys.stdin)
-print(f"Pending: {data.get(\"pending\", 0)}")
-print(f"Active workers: {data.get(\"active_workers\", 0)}")
-print(f"Stalled jobs: {data.get(\"stalled\", 0)}")
+print("Jobs by status:", data.get("by_status"))
+print("Active workers:", len({job["claimed_by"] for job in data.get("running", [])}))
+print("Over their time limit, just released:", len(data.get("timed_out_this_check", [])))
 '
 ```
 
@@ -333,7 +333,7 @@ if not health.is_healthy:
 
 ```bash
 # Quick queue status
-watch -n 10 'curl -s http://localhost:8770/work_queue_status | jq'
+watch -n 10 'curl -s http://localhost:8770/work/status | jq'
 ```
 
 ---
@@ -356,11 +356,10 @@ print(f"Pull failures: {loop.stats.get('pull_failures', 0)}")
 
 ```bash
 # On leader node
-curl -s http://localhost:8770/work_assignment_status | python3 -c '
+curl -s http://localhost:8770/work/status | python3 -c '
 import sys, json
-data = json.load(sys.stdin)
-for worker, info in data.items():
-    print(f"{worker}: assigned={info[\"assigned\"]}, completed={info[\"completed\"]}")
+for job in json.load(sys.stdin).get("running", []):
+    print(job["claimed_by"], job["work_type"], job["work_id"])
 '
 ```
 

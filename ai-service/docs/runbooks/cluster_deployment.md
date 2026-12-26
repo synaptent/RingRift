@@ -270,8 +270,8 @@ export RINGRIFT_CLUSTER_AUTH_TOKEN=your-secret-token
 ### Verify Configuration
 
 ```bash
-# On coordinator, test SSH connectivity to all nodes
-python3 scripts/cluster_health_check.py
+# On coordinator, test over SSH whether P2P answers on every node
+python3 scripts/check_p2p_cluster_status.py
 
 # Or test manually
 python3 -c "
@@ -518,23 +518,11 @@ Ensure nodes have sufficient disk space:
 ### Cluster-Wide Health Check
 
 ```bash
-# Comprehensive health check across all nodes
-python3 scripts/cluster_health_check.py
+# Nodes, GPUs, disks, games and training across all nodes
+python3 -m app.distributed.cluster_monitor
 
 # Check specific nodes
-python3 scripts/cluster_health_check.py --nodes lambda-gh200-a lambda-gh200-b
-
-# Attempt to fix common issues (install dependencies, etc.)
-python3 scripts/cluster_health_check.py --fix
-```
-
-**Expected Output:**
-
-```
-✅ lambda-gh200-a: reachable, pytorch_ok, cuda_available (1 GPU), disk: 450GB free
-✅ lambda-gh200-b: reachable, pytorch_ok, cuda_available (1 GPU), disk: 480GB free
-⚠️ vast-rtx5090-1: reachable, pytorch_ok, cuda_available (1 GPU), disk: 50GB free (low!)
-❌ hetzner-cpu-1: unreachable (SSH timeout)
+python3 -m app.distributed.cluster_monitor --hosts lambda-gh200-a lambda-gh200-b
 ```
 
 ### P2P Connectivity Check
@@ -1037,7 +1025,7 @@ done
   - [Sync Host Critical](SYNC_HOST_CRITICAL.md)
 
 - **Scripts:**
-  - `scripts/cluster_health_check.py` - Comprehensive health checks
+  - `scripts/check_p2p_cluster_status.py` - Whether P2P answers on every node
   - `scripts/start_p2p_cluster.py` - P2P orchestrator management
   - `scripts/sync_models.py` - Model distribution
   - `app/distributed/cluster_monitor.py` - Real-time monitoring

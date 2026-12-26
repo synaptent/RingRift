@@ -70,12 +70,13 @@ hosts:
 ### Manual Triggers
 
 ```bash
-# Trigger immediate sync
-curl -X POST http://localhost:8770/admin/sync/trigger
+# Trigger immediate sync (the leader does it, other nodes pass the request on)
+curl -X POST http://localhost:8770/sync/start \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 
-# Trigger priority sync for specific config
-curl -X POST http://localhost:8770/admin/sync/priority \
-  -d '{"config_key": "hex8_2p", "reason": "urgent_training"}'
+# See how far it is
+curl -s http://localhost:8770/sync/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 ```
 
 ## Data Flow
@@ -184,8 +185,10 @@ iftop -i eth0
 **Diagnosis**:
 
 ```bash
-# Check game counts across cluster
-curl -s http://localhost:8770/manifest | jq '.nodes | to_entries | .[] | {node: .key, games: .value.total_games}'
+# Check game counts across cluster (ask the leader)
+curl -s http://localhost:8770/cluster_data_manifest \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.cluster_manifest.node_manifests | to_entries | .[] | {node: .key, games: .value.selfplay_games}'
 ```
 
 **Resolution**:

@@ -25,10 +25,10 @@ that have insufficient training data or failing gauntlet evaluations.
 
 ```bash
 # Quick check via P2P status
-curl -s http://localhost:8770/manifest | python3 -c '
+curl -s http://localhost:8770/game_counts | python3 -c '
 import sys, json
 m = json.load(sys.stdin)
-games = m.get("games", {})
+games = m.get("game_counts", {})
 for config, count in sorted(games.items(), key=lambda x: x[1]):
     status = "CRITICAL" if count < 600 else "LOW" if count < 2000 else "OK"
     print(f"{config}: {count} games [{status}]")
@@ -57,8 +57,9 @@ ORDER BY config_key, elo_rating DESC
 ### 3. Check Selfplay Allocation
 
 ```bash
-# Current allocation from P2P
-curl -s http://localhost:8770/selfplay/allocation | python3 -m json.tool
+# Games made lately, by kind of game
+curl -s http://localhost:8770/api/selfplay/stats \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | python3 -m json.tool
 
 # Verify priority weights
 grep -A 20 "board_priority_overrides" config/unified_loop.yaml
@@ -105,31 +106,26 @@ If the config isn't in underserved_configs or has wrong priority:
 ### Step 3: Dispatch Targeted Selfplay
 
 ```bash
-# Dispatch high-priority selfplay jobs via P2P
-# Adjust num_games based on current deficit
-
-# For CRITICAL configs (<600 games)
-curl -X POST http://localhost:8770/selfplay/dispatch \
+# Put high-priority selfplay jobs in the work queue via P2P, one request for each config.
+# Adjust num_games based on current deficit. priority goes from 1 to 100, higher is more urgent:
+# for example 90 for CRITICAL configs (<600 games) and 70 for HIGH configs (<1500 games)
+curl -X POST http://localhost:8770/dispatch_selfplay \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"config_key": "hex8_3p", "num_games": 2000, "priority": "critical"}'
-
-curl -X POST http://localhost:8770/selfplay/dispatch \
-  -d '{"config_key": "square19_4p", "num_games": 2000, "priority": "critical"}'
-
-# For HIGH configs (<1500 games)
-curl -X POST http://localhost:8770/selfplay/dispatch \
-  -d '{"config_key": "square19_3p", "num_games": 1000, "priority": "high"}'
+  -d '{"board_type": "hex8", "num_players": 3, "num_games": 2000, "priority": 90}'
 ```
+
+Nodes only take these jobs where `RINGRIFT_SELFPLAY_AUTOSTART` is `true`.
 
 ### Step 4: Force Data Sync
 
 ```bash
 # Trigger immediate sync to consolidate games from cluster
-curl -X POST http://localhost:8770/sync/trigger \
-  -d '{"type": "games", "force": true}'
+curl -X POST http://localhost:8770/sync/start \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 
 # Or run manual sync from coordinator
-python scripts/unified_data_sync.py --force-sync --config YOUR_CONFIG
+python scripts/unified_data_sync.py --once
 ```
 
 ### Step 5: Verify Progress
@@ -139,10 +135,12 @@ python scripts/unified_data_sync.py --force-sync --config YOUR_CONFIG
 watch -n 60 'sqlite3 data/games/canonical_hex8_3p.db "SELECT COUNT(*) FROM games"'
 
 # Check work queue status
-curl -s http://localhost:8770/status | jq '.work_queue | length'
+curl -s http://localhost:8770/work/status | jq '.by_status'
 
 # Verify selfplay jobs running
-curl -s http://localhost:8770/jobs | jq '[.[] | select(.type=="selfplay")] | length'
+curl -s "http://localhost:8770/api/jobs?status=running" \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '[.jobs[] | select(.job_type | contains("selfplay"))] | length'
 ```
 
 ## Prevention

@@ -100,7 +100,7 @@ curl -s http://localhost:8770/status | jq '.leader_id, .role'
 
 1. Check voter quorum: Need 3/5 voters alive
 2. Check network connectivity between voters
-3. Force election: `curl -X POST http://localhost:8770/admin/election/start`
+3. Force election: `curl -X POST http://localhost:8770/election/start -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"`
 
 ### 2. Event Subscriptions Failed
 
@@ -125,13 +125,13 @@ curl -s http://localhost:8770/status | jq '.event_subscription_status'
 **Diagnosis**:
 
 ```bash
-curl -s http://localhost:8770/status | jq '.work_queue.by_status'
+curl -s http://localhost:8770/work/status | jq '.by_status'
 ```
 
 **Resolution**:
 
 1. JobReaperLoop should auto-reset after 2 hours
-2. Manual reset: `curl -X POST http://localhost:8770/admin/jobs/reset-stale`
+2. Don't want to wait? Asking the leader for `/work/status`, as above, also releases every job that is over its time limit
 3. Check worker node connectivity
 
 ### 4. Node Not Joining Cluster
@@ -166,10 +166,8 @@ python scripts/p2p_orchestrator.py \
 ### Manual Scale Down
 
 ```bash
-# Graceful shutdown
-curl -X POST http://localhost:8770/admin/shutdown
-
-# Or kill process (will be detected as dead peer)
+# On the node: stop its service, or end the process (the others notice that it's gone)
+sudo systemctl stop ringrift-p2p
 pkill -f p2p_orchestrator.py
 ```
 
@@ -228,19 +226,21 @@ print(f"Jobs: selfplay={d.get(\"selfplay_jobs\")}, training={d.get(\"training_jo
 ### Trigger Manual Sync
 
 ```bash
-curl -X POST http://localhost:8770/admin/sync/trigger
+curl -X POST http://localhost:8770/sync/start \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
 
 ### Get Work Queue Stats
 
 ```bash
-curl -s http://localhost:8770/status | jq '.work_queue'
+curl -s http://localhost:8770/work/status | jq
 ```
 
 ### List Active Jobs
 
 ```bash
-curl -s http://localhost:8770/jobs | jq '.active_jobs'
+curl -s "http://localhost:8770/api/jobs?status=running" \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.jobs'
 ```
 
 ## Logging
