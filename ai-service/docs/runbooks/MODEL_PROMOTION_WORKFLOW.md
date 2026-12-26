@@ -144,27 +144,6 @@ explicitly when promoting this way.
 
 The P2P orchestrator has no web address for promoting a model.
 
-### Direct Programmatic API
-
-```python
-from app.training.promotion_controller import PromotionController
-
-controller = PromotionController()
-
-# Run gauntlet and promote if passes
-result = await controller.evaluate_and_promote(
-    model_path="models/my_model.pth",
-    board_type="hex8",
-    num_players=2,
-    gauntlet_games=50,
-)
-
-if result.promoted:
-    print(f"Model promoted to: {result.canonical_path}")
-else:
-    print(f"Promotion failed: {result.failure_reason}")
-```
-
 ## Model Distribution
 
 After promotion, models are distributed via `UnifiedDistributionDaemon`:
@@ -172,16 +151,12 @@ After promotion, models are distributed via `UnifiedDistributionDaemon`:
 ### Distribution Status
 
 ```bash
-# Check distribution status
-curl -s http://localhost:8770/status | jq '.model_distribution'
+# Is the daemon running?
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.daemons.model_distribution'
 
-# Check which nodes have the model
-python -c "
-from app.coordination.unified_distribution_daemon import check_model_availability
-availability = check_model_availability('canonical_hex8_2p.pth')
-for node, has_model in availability.items():
-    print(f'{node}: {\"OK\" if has_model else \"MISSING\"}')
-"
+# Which models are on which host?
+python scripts/sync_models.py --discover
 ```
 
 ### Manual Distribution
@@ -190,13 +165,6 @@ for node, has_model in availability.items():
 # Show what would be sent, then send this computer's models to all hosts
 python scripts/sync_models.py --distribute --dry-run
 python scripts/sync_models.py --distribute
-
-# Wait for distribution to complete
-python -c "
-from app.coordination.unified_distribution_daemon import wait_for_model_distribution
-await wait_for_model_distribution('canonical_hex8_2p.pth', timeout=300)
-print('Distribution complete')
-"
 ```
 
 ## Troubleshooting
@@ -208,25 +176,23 @@ print('Distribution complete')
 **Diagnosis**:
 
 ```bash
-# Check if EVALUATION_COMPLETED was emitted
-curl -s http://localhost:8770/status | jq '.recent_events | map(select(.type | contains("EVAL")))'
+# Was the evaluation finished? (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE 'evaluation_%' ORDER BY event_id DESC LIMIT 20"
 
-# Check gauntlet results
-grep -i "gauntlet" logs/coordination.log | tail -20
+# Trouble with the gauntlet
+grep -i "gauntlet" logs/master_loop.log | tail -20
 
-# Check promotion controller status
-python -c "
-from app.training.promotion_controller import PromotionController
-ctrl = PromotionController.get_instance()
-print(f'Last evaluation: {ctrl.last_evaluation}')
-"
+# Which check rejected the model?
+tail -n 5 data/promotion_rejections.jsonl
 ```
 
 **Common Fixes**:
 
 1. Model failed thresholds - check win rates in logs
 2. Gauntlet not triggered - verify FeedbackLoopController subscription
-3. Event not reaching PromotionController - check subscription wiring
+3. Event not reaching AutoPromotionDaemon - see [COORDINATION_EVENT_SYSTEM.md](COORDINATION_EVENT_SYSTEM.md)
 
 ### 2. Distribution Stuck
 
@@ -236,16 +202,14 @@ print(f'Last evaluation: {ctrl.last_evaluation}')
 
 ```bash
 # Check distribution daemon status
-curl -s http://localhost:8770/status | jq '.daemons.MODEL_DISTRIBUTION'
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.daemons.model_distribution'
 
 # Check for transfer errors
-grep -i "distribution" logs/coordination.log | grep -i "error\|fail" | tail -10
+grep -i "distribution" logs/master_loop.log | tail -10
 
 # Check node connectivity
-for node in $(curl -s http://localhost:8770/status | jq -r '.alive_peers[]'); do
-  echo "Checking $node..."
-  curl -s --connect-timeout 5 "http://$node:8780/health" || echo "UNREACHABLE"
-done
+curl -s http://localhost:8770/status | jq '.all_peers | map_values(.is_alive)'
 ```
 
 **Common Fixes**:
@@ -294,11 +258,13 @@ python scripts/sync_models.py --distribute
 **Diagnosis**:
 
 ```bash
-# Check if gauntlet was triggered
-grep "run_gauntlet" logs/coordination.log | tail -10
+# Was an evaluation started? (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE 'evaluation_%' ORDER BY event_id DESC LIMIT 20"
 
-# Check for exceptions
-grep -i "gauntlet.*exception\|gauntlet.*error" logs/coordination.log | tail -10
+# Trouble with the gauntlet
+grep -i "gauntlet" logs/master_loop.log | tail -20
 
 # Check GPU availability
 nvidia-smi --query-gpu=memory.used,memory.free --format=csv

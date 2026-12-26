@@ -26,7 +26,7 @@ Leader election requires a quorum of 3 voters to prevent split-brain.
 curl -s http://localhost:8770/status | jq '.leader_id'
 
 # Check voter status
-curl -s http://localhost:8770/status | jq '.voters'
+curl -s http://localhost:8770/status | jq '.voter_health'
 
 # Check alive peers
 curl -s http://localhost:8770/status | jq '.alive_peers'
@@ -54,7 +54,7 @@ d = json.load(sys.stdin)
 print(f"Leader: {d.get(\"leader_id\", \"NONE\")}")
 print(f"Role: {d.get(\"role\", \"unknown\")}")
 print(f"Alive peers: {d.get(\"alive_peers\", 0)}")
-print(f"Voters reachable: {len([v for v in d.get(\"voters\", {}).values() if v.get(\"alive\")])}/5")
+print(f"Voters reachable: {d.get(\"voters_alive\")} of {len(d.get(\"voter_node_ids\", []))}")
 '
 ```
 

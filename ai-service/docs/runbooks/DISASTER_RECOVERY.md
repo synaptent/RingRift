@@ -35,11 +35,11 @@ This runbook covers recovery procedures for major cluster failures affecting the
 # Check P2P status
 curl -s http://localhost:8770/status | jq '.leader_id, .alive_peers'
 
-# Check if leader election is stuck
-curl -s http://localhost:8770/status | jq '.election_state'
+# Do the nodes agree on the leader, and are enough voters there?
+curl -s http://localhost:8770/status | jq '.leader_consensus, .voters_alive, .voter_quorum_ok'
 
 # Check voter nodes
-curl -s http://localhost:8770/status | jq '.voters'
+curl -s http://localhost:8770/status | jq '.voter_health'
 ```
 
 ### Recovery

@@ -75,10 +75,11 @@ Is the cluster responding?
 
 ### Daemon Management
 
-| Runbook                                                      | Severity | When to Use                        |
-| ------------------------------------------------------------ | -------- | ---------------------------------- |
-| [DAEMON_FAILURE_RECOVERY.md](DAEMON_FAILURE_RECOVERY.md)     | High     | Daemon won't start, keeps crashing |
-| [DAEMON_MANAGER_OPERATIONS.md](DAEMON_MANAGER_OPERATIONS.md) | Medium   | DaemonManager health issues        |
+| Runbook                                                                  | Severity | When to Use                          |
+| ------------------------------------------------------------------------ | -------- | ------------------------------------ |
+| [DAEMON_FAILURE_RECOVERY.md](DAEMON_FAILURE_RECOVERY.md)                 | High     | Daemon won't start, keeps crashing   |
+| [DAEMON_MANAGER_OPERATIONS.md](DAEMON_MANAGER_OPERATIONS.md)             | Medium   | DaemonManager health issues          |
+| [COORDINATION_BOOTSTRAP_FAILURES.md](COORDINATION_BOOTSTRAP_FAILURES.md) | High     | The master loop fails while starting |
 
 ### Data Synchronization
 
@@ -96,15 +97,16 @@ Is the cluster responding?
 
 ### Training & Parity
 
-| Runbook                                                              | Severity | When to Use                          |
-| -------------------------------------------------------------------- | -------- | ------------------------------------ |
-| [TRAINING_LOOP_STALLED.md](TRAINING_LOOP_STALLED.md)                 | High     | Training jobs not progressing        |
-| [PIPELINE_STAGE_FAILURES.md](PIPELINE_STAGE_FAILURES.md)             | High     | Export/train/evaluate stage failures |
-| [PARITY_GATE_RESOLUTION.md](PARITY_GATE_RESOLUTION.md)               | High     | Parity gate blocking training        |
-| [PARITY_MISMATCH_DEBUG.md](PARITY_MISMATCH_DEBUG.md)                 | Critical | TS/Python game replay mismatch       |
-| [HEXAGONAL_PARITY_BUG.md](HEXAGONAL_PARITY_BUG.md)                   | Critical | Hexagonal board parity issues        |
-| [GAME_DATA_CORRUPTION_RECOVERY.md](GAME_DATA_CORRUPTION_RECOVERY.md) | Critical | Corrupted game data (moves, phases)  |
-| [WORK_QUEUE_STALLS.md](WORK_QUEUE_STALLS.md)                         | High     | Work queue not processing jobs       |
+| Runbook                                                              | Severity | When to Use                                  |
+| -------------------------------------------------------------------- | -------- | -------------------------------------------- |
+| [TRAINING_LOOP_STALLED.md](TRAINING_LOOP_STALLED.md)                 | High     | Training jobs not progressing                |
+| [PIPELINE_STAGE_FAILURES.md](PIPELINE_STAGE_FAILURES.md)             | High     | Export/train/evaluate stage failures         |
+| [PARITY_GATE_RESOLUTION.md](PARITY_GATE_RESOLUTION.md)               | High     | Parity gate blocking training                |
+| [PARITY_MISMATCH_DEBUG.md](PARITY_MISMATCH_DEBUG.md)                 | Critical | TS/Python game replay mismatch               |
+| [HEXAGONAL_PARITY_BUG.md](HEXAGONAL_PARITY_BUG.md)                   | Critical | Hexagonal board parity issues                |
+| [GAME_DATA_CORRUPTION_RECOVERY.md](GAME_DATA_CORRUPTION_RECOVERY.md) | Critical | Corrupted game data (moves, phases)          |
+| [WORK_QUEUE_STALLS.md](WORK_QUEUE_STALLS.md)                         | High     | Work queue not processing jobs               |
+| [UNDERSERVED_CONFIG_RECOVERY.md](UNDERSERVED_CONFIG_RECOVERY.md)     | Medium   | Too few games for one board and player count |
 
 ### Model Promotion & Feedback
 
@@ -157,23 +159,17 @@ python scripts/launch_daemons.py --status
 ### Check Specific Subsystems
 
 ```bash
-# Sync status
-python -c "
-from app.coordination import get_sync_scheduler
-print(get_sync_scheduler().get_stats())
-"
+# All daemons that aren't running
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.daemons | with_entries(select(.value.state != "running"))'
 
-# Event router health
-python -c "
-from app.coordination.event_router import get_event_stats
-print(get_event_stats())
-"
+# Synchronising between the nodes
+curl -s http://localhost:8770/sync/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 
-# Daemon manager health
-python -c "
-from app.coordination.daemon_manager import DaemonManager
-print(DaemonManager.get_instance().get_health_report())
-"
+# Queue of events between processes
+python -m app.coordination.cross_process_events --stats
 ```
 
 ---

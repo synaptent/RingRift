@@ -390,13 +390,13 @@ RINGRIFT_CB_RECOVERY_TIMEOUT=300
 1. Verify event emitter is being called:
 
    ```bash
-   grep "emit.*EVENT_NAME" logs/coordination.log
+   grep "emit.*EVENT_NAME" logs/master_loop.log
    ```
 
 2. Check for handler errors:
 
    ```bash
-   grep "Error handling" logs/coordination.log
+   grep "Error handling" logs/master_loop.log
    ```
 
 3. Verify source tracking isn't blocking:

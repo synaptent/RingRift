@@ -38,9 +38,10 @@ Each entry shows the `state` and how often the program was restarted (`restart_c
 ### Check Stage Events
 
 ```bash
-# Look for stage completion/failure events
-grep -iE "npz_export_complete|export_validation_failed|(training|evaluation)_(completed|failed)|model_promoted|promotion_(failed|rejected)" \
-  logs/coordination.log | tail -30
+# Which stages began, ended or failed? (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE 'training_%' OR event_type LIKE 'evaluation_%' OR event_type LIKE '%promot%' ORDER BY event_id DESC LIMIT 20"
 ```
 
 ---
@@ -53,7 +54,7 @@ grep -iE "npz_export_complete|export_validation_failed|(training|evaluation)_(co
 # When was the training file written last?
 ls -l data/training/hex8_2p.npz
 
-grep -i "export" logs/coordination.log | grep -i "error\|failed" | tail -20
+grep -i "export" logs/master_loop.log | tail -20
 ```
 
 ### Common Causes
@@ -87,7 +88,7 @@ check off.
 
 ```bash
 # Check for training errors
-grep -i "training\|train" logs/training.log | grep -i "error\|failed" | tail -20
+grep -i "training\|train" logs/training.log | tail -20
 
 # Check GPU status
 nvidia-smi
@@ -141,7 +142,7 @@ curl -s http://localhost:8790/status \
   -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
   jq '.daemons.evaluation'
 
-grep -i "evaluation" logs/coordination.log | grep -i "error\|failed" | tail -20
+grep -i "evaluation" logs/master_loop.log | tail -20
 ```
 
 ### Common Causes
@@ -173,8 +174,10 @@ queue.
 ### Detection
 
 ```bash
-# Check promotion events
-grep -iE "promotion|model_promoted" logs/coordination.log | tail -10
+# Promotions and rejections (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE '%promot%' ORDER BY event_id DESC LIMIT 20"
 ```
 
 ### Common Causes
@@ -206,7 +209,7 @@ Don't report a promotion by hand that didn't take place: other programs then sen
 After several failures the pipeline leaves out a configuration for a while, so that it doesn't fail again and again.
 
 ```bash
-grep -i "circuit" logs/coordination.log | tail -20
+grep -i "circuit" logs/master_loop.log | tail -20
 ```
 
 It tries again by itself after the waiting time. Repair the cause first. The state is part of the master loop, so there

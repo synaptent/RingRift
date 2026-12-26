@@ -25,18 +25,11 @@ Quick reference for diagnosing and resolving common issues in the RingRift AI Se
 ### Diagnosis
 
 ```bash
-# Check node health status
-python -c "
-from app.coordination.node_health_monitor import get_node_health_monitor
-monitor = get_node_health_monitor()
-node = monitor.get_node_health('<node-id>')
-print(f'Status: {node.status}')
-print(f'Consecutive failures: {node.consecutive_failures}')
-print(f'Last error: {node.last_error}')
-"
+# What does the cluster know about the node?
+curl -s http://localhost:8770/status | jq '.all_peers["NODE_ID"]'
 
-# Try direct health check
-curl -s --connect-timeout 5 http://<node-ip>:8765/health
+# Ask the node itself
+curl -s --connect-timeout 5 http://<node-ip>:8770/health
 ```
 
 ### Resolution
@@ -51,22 +44,17 @@ curl -s --connect-timeout 5 http://<node-ip>:8765/health
 2. **Check if service is running:**
 
    ```bash
-   ssh ubuntu@<node-ip> "ps aux | grep python"
-   ssh ubuntu@<node-ip> "curl localhost:8765/health"
+   ssh ubuntu@<node-ip> "systemctl status ringrift-p2p"
+   ssh ubuntu@<node-ip> "curl -s localhost:8770/health"
    ```
 
 3. **Restart service if needed:**
 
    ```bash
-   ssh ubuntu@<node-ip> "pkill -f 'python.*app.main'; sleep 2; cd ~/ringrift/ai-service && nohup python -m app.main &"
+   ssh ubuntu@<node-ip> "sudo systemctl restart ringrift-p2p"
    ```
 
-4. **Force recover node after fix:**
-   ```python
-   from app.coordination.node_health_monitor import get_node_health_monitor
-   monitor = get_node_health_monitor()
-   monitor.force_recover("<node-id>")
-   ```
+The node shows up again by itself once it answers. More in [CLUSTER_CONNECTIVITY.md](CLUSTER_CONNECTIVITY.md).
 
 ---
 
@@ -81,22 +69,8 @@ curl -s --connect-timeout 5 http://<node-ip>:8765/health
 ### Diagnosis
 
 ```bash
-# Check training status
-python -c "
-from app.coordination.facade import get_coordination_facade
-facade = get_coordination_facade()
-status = facade.get_training_status('hex8', 2)
-print(f'Status: {status}')
-"
-
-# Check for active tasks
-python -c "
-from app.coordination.facade import get_coordination_facade
-facade = get_coordination_facade()
-tasks = facade.get_active_tasks()
-for t in tasks:
-    print(f'{t.task_id}: {t.task_type} on {t.node_id} ({t.runtime_seconds:.0f}s)')
-"
+curl -s http://localhost:8770/training/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 ```
 
 ### Resolution
@@ -104,7 +78,7 @@ for t in tasks:
 1. **Check logs on training node:**
 
    ```bash
-   ssh ubuntu@<node-ip> "tail -100 ~/ringrift/ai-service/logs/train.log"
+   ssh ubuntu@<node-ip> "tail -100 ~/ringrift/ai-service/logs/training.log"
    ```
 
 2. **Check GPU status:**
@@ -113,18 +87,14 @@ for t in tasks:
    ssh ubuntu@<node-ip> "nvidia-smi"
    ```
 
-3. **Cancel stuck job:**
+3. **End the stuck jobs of the node:**
 
-   ```python
-   from app.coordination.facade import get_coordination_facade
-   facade = get_coordination_facade()
-   facade.stop_training("hex8", 2)
-   ```
-
-4. **Kill process manually if needed:**
    ```bash
-   ssh ubuntu@<node-ip> "pkill -f 'train.*hex8'"
+   curl -X POST http://<node-ip>:8770/restart_stuck_jobs \
+     -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
    ```
+
+More in [TRAINING_LOOP_STALLED.md](TRAINING_LOOP_STALLED.md).
 
 ---
 
@@ -138,26 +108,22 @@ for t in tasks:
 
 ### Diagnosis
 
-```python
-from app.distributed.circuit_breaker import get_circuit_breaker_status
+```bash
+# Breakers of the P2P orchestrator
+curl -s http://localhost:8770/circuit-breakers/status | jq
 
-status = get_circuit_breaker_status()
-for name, state in status.items():
-    print(f"{name}: {state['state']} (failures: {state['failure_count']})")
+# Breakers of the other programs
+grep -i "circuit" logs/master_loop.log | tail -20
 ```
 
 ### Resolution
 
-1. **Wait for automatic recovery** (default: 60 seconds half-open period)
+1. **Repair the service behind it.** The breaker only protects it from more requests.
+2. **Then wait.** After its waiting time the breaker lets a request through (between 30 seconds and 2 minutes at first,
+   longer after repeated failures) and closes if that works.
 
-2. **Force reset if underlying issue is fixed:**
-
-   ```python
-   from app.distributed.circuit_breaker import reset_circuit_breaker
-   reset_circuit_breaker("training_pipeline")
-   ```
-
-3. **Check and fix underlying service before reset**
+A breaker lives inside the process that uses it. A Python session you start yourself can't reset it; restarting the
+program does.
 
 ---
 
@@ -172,17 +138,11 @@ for name, state in status.items():
 ### Diagnosis
 
 ```bash
-# Check promotion logs
-cat logs/promotion.log | tail -50
+# Which check rejected the model, and why?
+tail -n 5 data/promotion_rejections.jsonl
 
-# Check model registry
-python -c "
-from app.training.model_registry import ModelRegistry
-registry = ModelRegistry()
-models = registry.list_models('hex8', 2)
-for m in models:
-    print(f'{m.version}: {m.status} ({m.policy_accuracy:.1%})')
-"
+# Trouble with the promotion
+grep -i "promot" logs/master_loop.log | tail -30
 ```
 
 ### Resolution
@@ -193,15 +153,7 @@ for m in models:
    python scripts/auto_promote.py --gauntlet --model <path> --board-type hex8 --num-players 2 --dry-run
    ```
 
-2. **Force promotion if evaluation passed:**
-
-   ```python
-   from app.training.model_registry import ModelRegistry
-   registry = ModelRegistry()
-   registry.promote_model("hex8", 2, "<version>")
-   ```
-
-3. **Evaluate, promote if it passes, and sync to cluster:**
+2. **Evaluate, promote if it passes, and sync to cluster:**
    ```bash
    python scripts/auto_promote.py --gauntlet --model models/hex8_2p/best.pth --board-type hex8 --num-players 2 --sync-to-cluster
    ```
@@ -281,33 +233,22 @@ sqlite3 data/games/selfplay.db "PRAGMA integrity_check;"
 
 ### Diagnosis
 
-```python
-from app.coordination.task_coordinator import get_task_coordinator
+```bash
+# Jobs that ended without a result
+curl -s "http://localhost:8770/work/history" | jq
 
-coord = get_task_coordinator()
-timed_out = coord.registry.get_timed_out_tasks()
-for t in timed_out:
-    print(f"{t.task_id}: ran for {t.runtime_seconds():.0f}s (timeout: {t.timeout_seconds}s)")
+# Look at the log of the job on its node
+ssh ubuntu@<node-ip> "tail -50 ~/ringrift/ai-service/logs/training.log"
 ```
 
 ### Resolution
 
-1. **Increase timeout for long tasks:**
-
-   ```python
-   # When spawning task
-   facade.spawn_task("training", "<node-id>", timeout_seconds=7200)  # 2 hours
-   ```
-
-2. **Check why task is slow:**
+1. **Check why the task is slow:**
    - GPU memory issues
    - Network bottleneck
    - Data loading problems
 
-3. **Clean up timed-out task state:**
-   ```python
-   coord.registry.update_task_status(task_id, "cancelled")
-   ```
+2. **Put it in the queue again** once the cause is gone, see [WORK_QUEUE_STALLS.md](WORK_QUEUE_STALLS.md).
 
 ---
 
@@ -321,63 +262,33 @@ for t in timed_out:
 
 ### Diagnosis
 
-```python
-from app.coordination.dead_letter_queue import get_dead_letter_queue
-
-dlq = get_dead_letter_queue()
-stats = dlq.get_stats()
-print(f"Pending: {stats['pending']}")
-print(f"Recovered: {stats['recovered']}")
-print(f"Abandoned: {stats['abandoned']}")
-print(f"By type: {stats['by_event_type']}")
-```
-
-Or use the dashboard:
-
 ```bash
 python scripts/dlq_dashboard.py --pending --failed --limit 20
 ```
 
 ### Resolution
 
-1. **Check DLQ daemon is running:**
+1. **Find the cause in the log and repair it:**
 
-   ```python
-   from app.coordination.dead_letter_queue import DLQRetryDaemon
-   daemon = DLQRetryDaemon()
-   # Start if not running
-   import asyncio
-   asyncio.run(daemon.start())
-   ```
-
-2. **Manually retry specific events:**
-
-   ```python
-   import asyncio
-   asyncio.run(dlq.retry_event("<event_id>"))
-   ```
-
-3. **Purge old abandoned events:**
-
-   ```python
-   dlq.purge_old_events(days=7)
-   ```
-
-4. **Check handler errors in logs:**
    ```bash
    grep "DLQ" logs/*.log | tail -50
    ```
+
+2. **Try the events again:**
+
+   ```bash
+   python scripts/dlq_dashboard.py --retry --max-events 10
+   ```
+
+More in [COORDINATION_EVENT_SYSTEM.md](COORDINATION_EVENT_SYSTEM.md).
 
 ---
 
 ## General Debugging Tips
 
-### Enable Debug Logging
+### Find the Log
 
-```bash
-export RINGRIFT_LOG_LEVEL=DEBUG
-python -m app.main
-```
+See [Where the Log Is](DAEMON_MANAGER_OPERATIONS.md#where-the-log-is).
 
 ### Check System Resources
 
@@ -392,20 +303,19 @@ df -h /path/to/ai-service
 nvidia-smi
 
 # Network
-ss -tulpn | grep 8765
+ss -tulpn | grep -E "8001|8770|8790"
 ```
 
 ### Restart All Services
 
-```bash
-# Stop all
-pkill -f "python.*app.main"
-pkill -f "python.*selfplay"
-pkill -f "python.*train"
+Restart only the program that has the problem. Ending everything whose name contains "train" or "selfplay", as an older
+version of this page did, also ends work that is fine, and games that aren't saved yet are lost.
 
-# Start fresh
-cd ai-service && python -m app.main &
-```
+| Program          | Port | Restart                                                      |
+| ---------------- | ---- | ------------------------------------------------------------ |
+| AI service       | 8001 | Its service, or stop it and run `python -m app.main`         |
+| P2P orchestrator | 8770 | `sudo systemctl restart ringrift-p2p`                        |
+| Master loop      | 8790 | See [DAEMON_FAILURE_RECOVERY.md](DAEMON_FAILURE_RECOVERY.md) |
 
 ### Contact
 

@@ -130,7 +130,7 @@ curl -s http://localhost:8770/sync/status \
 1. Check AUTO_SYNC daemon status
 2. Verify network connectivity to peers
 3. Check disk space on source and destination
-4. Review logs: `grep "AUTO_SYNC" logs/coordination.log`
+4. Review logs: `grep "AUTO_SYNC" logs/master_loop.log`
 
 ### 2. Sync Failures
 
@@ -140,7 +140,7 @@ curl -s http://localhost:8770/sync/status \
 
 ```bash
 # The errors are in the log
-grep -i "sync" logs/coordination.log | grep -i "error\|failed" | tail -20
+grep -i "sync" logs/master_loop.log | tail -20
 ```
 
 **Resolution**:

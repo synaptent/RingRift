@@ -32,9 +32,9 @@ curl -s http://localhost:8790/status \
   -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
   jq '.daemons | {feedback_loop, gauntlet_feedback, curriculum_integration, quality_monitor, evaluation}'
 
-# What do they report?
+# What trouble do they report?
 grep -E "\[(FeedbackLoop|FeedbackLoopController|EvaluationFeedback|SelfplayFeedback|QualityFeedback)\]" \
-  logs/coordination.log | tail -30
+  logs/master_loop.log | tail -30
 
 # Do the ratings still rise?
 python scripts/elo_progress_report.py --days 7
@@ -51,8 +51,8 @@ A rating that no longer rises doesn't prove a fault in the feedback. A strong mo
 The log says why it ended:
 
 ```bash
-grep -iE "feedback_loop|gauntlet_feedback|curriculum_integration|quality_monitor" logs/coordination.log |
-  grep -i "error\|failed" | tail -20
+grep -iE "feedback_loop|gauntlet_feedback|curriculum_integration|quality_monitor" logs/master_loop.log |
+  tail -20
 ```
 
 **Fix**: Repair the cause, then restart the master loop. It starts these programs and connects them to the events. See
@@ -63,8 +63,8 @@ grep -iE "feedback_loop|gauntlet_feedback|curriculum_integration|quality_monitor
 **Diagnosis**:
 
 ```bash
-# Must appear after every start
-grep -E "\[FeedbackLoopController\] (Subscribed to|Failed to subscribe)" logs/coordination.log | tail -5
+# Must find nothing after the last start
+grep -E "\[FeedbackLoopController\] Failed to subscribe" logs/master_loop.log | tail -5
 ```
 
 **Fix**: Restart the master loop. The connection is only made at its start.
@@ -74,7 +74,10 @@ grep -E "\[FeedbackLoopController\] (Subscribed to|Failed to subscribe)" logs/co
 **Diagnosis**:
 
 ```bash
-grep -iE "training_completed|evaluation_(completed|failed)" logs/coordination.log | tail -10
+# What was sent? (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE 'training_%' OR event_type LIKE 'evaluation_%' ORDER BY event_id DESC LIMIT 20"
 ```
 
 **Fix**: See stage 3 in [PIPELINE_STAGE_FAILURES.md](PIPELINE_STAGE_FAILURES.md). To evaluate a model by hand:
@@ -93,7 +96,10 @@ python scripts/quick_gauntlet.py \
 **Diagnosis**:
 
 ```bash
-grep -iE "curriculum_rebalanced|curriculum" logs/coordination.log | tail -10
+# Changes of the weights (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE 'curriculum%' ORDER BY event_id DESC LIMIT 20"
 ```
 
 The weights depend on evaluation results. Without new evaluations, start with issue 3.
@@ -106,7 +112,10 @@ The weights depend on evaluation results. Without new evaluations, start with is
 # Quality of one database
 python -m app.training.data_quality --db data/games/selfplay.db
 
-grep -iE "quality_(degraded|check_failed|score_updated)" logs/coordination.log | tail -10
+# Quality reports (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE '%quality%' ORDER BY event_id DESC LIMIT 20"
 ```
 
 The limits are in `app/config/thresholds.py`. Change them there, in a pull request, not on one computer.
@@ -118,7 +127,7 @@ The limits are in `app/config/thresholds.py`. Change them there, in a pull reque
 **Diagnosis**:
 
 ```bash
-grep -i "handler_timeout\|timed out" logs/coordination.log | tail -10
+grep -i "handler_timeout\|timed out" logs/master_loop.log | tail -10
 
 # Events that failed and wait for another try
 python scripts/dlq_dashboard.py --pending

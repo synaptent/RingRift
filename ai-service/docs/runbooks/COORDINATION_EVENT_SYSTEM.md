@@ -28,6 +28,10 @@ All events are listed in [EVENT_SYSTEM_REFERENCE.md](../EVENT_SYSTEM_REFERENCE.m
 
 ## Quick Diagnosis
 
+The log of the master loop shows only warnings and errors of the daemons, see
+[Where the Log Is](DAEMON_MANAGER_OPERATIONS.md#where-the-log-is). An event that was sent without trouble isn't in it.
+The events themselves are in the queue between processes.
+
 ```bash
 # Does every important event have a subscriber in the code? Only reads files
 python scripts/audit_event_wiring.py
@@ -50,8 +54,10 @@ The numbers of the queue are per user: it lies in `$XDG_RUNTIME_DIR/ringrift_coo
 ### 1. A Handler Isn't Called
 
 ```bash
-# Was the event sent? Was somebody subscribed?
-grep -i "training_completed" logs/coordination.log | tail -20
+# Was the event sent? (kept for a day)
+sqlite3 "file:/tmp/ringrift_coordination_$(id -u)/events.db?mode=ro" \
+  "SELECT datetime(created_at, 'unixepoch', 'localtime'), event_type, source FROM events
+   WHERE event_type LIKE 'training%' ORDER BY event_id DESC LIMIT 20"
 ```
 
 | Cause                                      | Fix                                                          |
@@ -65,7 +71,7 @@ grep -i "training_completed" logs/coordination.log | tail -20
 ### 2. A Handler Takes Too Long
 
 ```bash
-grep -i "handler_timeout\|timed out" logs/coordination.log | tail -10
+grep -i "handler_timeout\|timed out" logs/master_loop.log | tail -10
 ```
 
 A handler that waits for a file, a database or the network must not block the others:
@@ -139,11 +145,10 @@ evaluate, promote or distribute models because of it. In tests, use a router of 
 
 ## Environment Variables
 
-| Variable                           | Default | Description                              |
-| ---------------------------------- | ------- | ---------------------------------------- |
-| `RINGRIFT_EVENT_HANDLER_TIMEOUT`   | 600     | Event handler timeout (seconds)          |
-| `RINGRIFT_EVENT_VALIDATION_STRICT` | false   | Reject unknown events                    |
-| `RINGRIFT_LOG_LEVEL`               | INFO    | Log verbosity (use DEBUG for event logs) |
+| Variable                           | Default | Description                     |
+| ---------------------------------- | ------- | ------------------------------- |
+| `RINGRIFT_EVENT_HANDLER_TIMEOUT`   | 600     | Event handler timeout (seconds) |
+| `RINGRIFT_EVENT_VALIDATION_STRICT` | false   | Reject unknown events           |
 
 ## See Also
 

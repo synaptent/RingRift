@@ -176,6 +176,20 @@ curl http://localhost:8790/ready
 curl -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:8790/metrics
 ```
 
+## Where the Log Is
+
+The daemons have no log file of their own. They write to the output of the master loop:
+
+| Started by                           | Log                            |
+| ------------------------------------ | ------------------------------ |
+| launchd (`com.ringrift.master-loop`) | `logs/master_loop.log`         |
+| systemd (`master-loop.service`)      | `logs/unified_loop/daemon.log` |
+| By hand                              | The window it was started in   |
+
+The other pages name `logs/master_loop.log`; use the one that fits. Lines of the daemons start with the time and `[W]`
+(warning), `[E]` (error) or `[C]` (critical). Their other messages aren't written at the moment, and
+`RINGRIFT_LOG_LEVEL` doesn't change that. So a search without a result means "no trouble reported", not "nothing happened".
+
 ## Programmatic Access
 
 For code that runs inside the master loop. From outside, use the commands above.
@@ -227,7 +241,7 @@ curl -s http://localhost:8790/status \
 
 1. Check for import errors in daemon module
 2. Verify dependencies are available
-3. Check logs: `grep -i "auto_sync" logs/coordination.log`
+3. Check logs: `grep -i "auto_sync" logs/master_loop.log`
 
 ### 2. Daemon Keeps Crashing
 
@@ -253,7 +267,7 @@ curl -s http://localhost:8790/status \
 **Diagnosis**:
 
 ```bash
-grep -iE "unhealthy|health check" logs/coordination.log | tail -20
+grep -iE "unhealthy|health check" logs/master_loop.log | tail -20
 ```
 
 **Resolution**:

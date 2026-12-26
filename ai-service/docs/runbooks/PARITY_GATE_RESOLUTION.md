@@ -454,11 +454,11 @@ RINGRIFT_TS_REPLAY_DUMP_STATE_AT_K=42 \
 3. **Compare Python state:**
 
 ```python
-# In Python
-from app.db.game_replay_db import GameReplayDB
-db = GameReplayDB("data/games/canonical_hex8_2p.db")
-game = db.get_game("<game_id>")
-state = replay_to_move(game, move_index=42)
+from app.db.game_replay import GameReplayDB
+
+# Work on a copy: opening a database can bring its tables up to date
+db = GameReplayDB("/tmp/copy_of_canonical_hex8_2p.db")
+state = db.get_state_at_move("<game_id>", 42, auto_inject=False)
 print(state)
 ```
 

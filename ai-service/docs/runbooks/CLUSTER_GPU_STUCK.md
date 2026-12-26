@@ -114,11 +114,10 @@ curl -X POST http://leader:8770/admin/reset_node_jobs \
 The `IdleDetectionLoop` now automatically detects zombie nodes:
 
 - Nodes with `selfplay_jobs > 0` AND `gpu_percent < 5%` for > 10 minutes
-- Triggers `on_zombie_detected` callback when threshold exceeded
-- Check zombie status:
+- The nodes it finds are named in the P2P log:
 
 ```bash
-curl -s http://localhost:8770/status | jq '.idle_detection_stats.zombie_nodes'
+grep -i "zombie" logs/p2p.log | tail -20
 ```
 
 ## Related

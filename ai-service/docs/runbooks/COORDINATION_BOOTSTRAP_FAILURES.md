@@ -12,7 +12,7 @@ The bootstrap runs inside the master loop. Look at its log and its status addres
 
 ```bash
 # What failed at the start?
-grep -iE "\[Bootstrap\]" logs/coordination.log | grep -i "error\|failed\|warning" | tail -20
+grep -F "[Bootstrap]" logs/master_loop.log | tail -20
 
 # Which daemons run now?
 curl -s http://localhost:8790/status \
@@ -61,7 +61,7 @@ ImportError: cannot import name 'X' from partially initialized module 'Y'
 
 ```python
 def my_function():
-    from app.coordination.other_module import X  # Lazy import
+    from app.coordination.<other_module> import X  # Lazy import
     return X()
 ```
 
@@ -72,7 +72,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from app.coordination.other_module import X
+    from app.coordination.<other_module> import X
 ```
 
 ### 3. Missing Dependency Coordinator
@@ -179,7 +179,7 @@ And create runner in `daemon_runners.py`:
 
 ```python
 async def create_new_type() -> None:
-    from app.coordination.new_type import NewType
+    from app.coordination.<new_type> import NewType
     instance = NewType()
     await instance.start()
     await instance.wait_for_shutdown()
@@ -213,22 +213,6 @@ validate_startup_order_or_raise()  # Raises if inconsistent
 
 Repair the cause first. Then restart the master loop as a whole: it starts the coordinators in the right order and makes
 all subscriptions. Parts of the bootstrap can't be repeated in a running process.
-
-## Logging
-
-Enable verbose bootstrap logging:
-
-```bash
-export RINGRIFT_LOG_LEVEL=DEBUG
-
-python scripts/master_loop.py
-```
-
-Check bootstrap logs:
-
-```bash
-grep -i "bootstrap\|coordinator\|initialized" logs/coordination.log | tail -50
-```
 
 ## Prevention
 

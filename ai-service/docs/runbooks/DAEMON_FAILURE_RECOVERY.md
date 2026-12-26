@@ -65,7 +65,7 @@ curl -s http://localhost:8790/status \
 grep -r "ImportError\|ModuleNotFound" logs/
 
 # Check for configuration issues
-grep -r "Config\|ValueError" logs/coordination.log
+grep -r "Config\|ValueError" logs/master_loop.log
 ```
 
 **Recovery**: Fix the underlying issue and restart the master loop.
@@ -89,7 +89,7 @@ curl -s http://localhost:8790/status \
   -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.daemons.auto_sync'
 
 # The reason is in the log
-grep -i "auto_sync" logs/coordination.log | grep -i "error\|failed\|restart" | tail -20
+grep -i "auto_sync" logs/master_loop.log | tail -20
 ```
 
 **Recovery**: Remove the cause. The daemon is then started again by itself, see [Restarts](#restarts).
@@ -109,7 +109,7 @@ grep -i "auto_sync" logs/coordination.log | grep -i "error\|failed\|restart" | t
 **Diagnosis**:
 
 ```bash
-grep -iE "unhealthy|health check" logs/coordination.log | tail -20
+grep -iE "unhealthy|health check" logs/master_loop.log | tail -20
 ```
 
 **Recovery**: Remove the cause the message names.
@@ -127,11 +127,8 @@ grep -iE "unhealthy|health check" logs/coordination.log | tail -20
 
 **Diagnosis**:
 
-```bash
-export RINGRIFT_LOG_LEVEL=DEBUG
-# Check if events are being delivered
-grep "Delivered to" logs/coordination.log | grep -v "YOUR_DAEMON"
-```
+Compare the events that were sent with what the daemon did, see
+[COORDINATION_EVENT_SYSTEM.md](COORDINATION_EVENT_SYSTEM.md#1-a-handler-isnt-called).
 
 **Recovery**: Restart the master loop. Daemons subscribe to their events when they start.
 
@@ -178,7 +175,7 @@ If multiple daemons are failing, restart the master loop as a whole:
 
 ## Troubleshooting Checklist
 
-1. **Check logs**: `grep "ERROR\|CRITICAL" logs/coordination.log`
+1. **Check logs**: `grep -E "\[(E|C)\]|ERROR|CRITICAL" logs/master_loop.log`
 2. **Check restart count**: Is daemon in crash loop?
 3. **Check dependencies**: Are required services running (P2P, DB)?
 4. **Check resources**: Disk space, memory, connections

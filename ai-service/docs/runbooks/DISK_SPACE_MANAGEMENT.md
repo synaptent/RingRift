@@ -341,24 +341,8 @@ done
 
 ```bash
 # Recent disk space events
-python -c "
-from app.coordination.event_router import get_router
-import json
-
-router = get_router()
-events = router.get_recent_events('DISK_SPACE_LOW', limit=10)
-for e in events:
-    print(json.dumps(e, indent=2))
-"
+grep "DISK_SPACE_LOW" logs/master_loop.log | tail -10
 ```
-
-### Dashboard Metrics
-
-Monitor via `/metrics` endpoint:
-
-- `disk_usage_percent` - Current usage
-- `disk_cleanup_runs` - Cleanup executions
-- `disk_space_recovered_bytes` - Space freed
 
 ---
 

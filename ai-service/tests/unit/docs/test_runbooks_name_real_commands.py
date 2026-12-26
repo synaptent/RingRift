@@ -5,6 +5,7 @@ These tests only read files. Nothing from the runbooks is run.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -17,6 +18,9 @@ RUNBOOKS = sorted((AI_SERVICE / "docs" / "runbooks").glob("*.md"))
 SCRIPT = re.compile(r"(?<![\w/.-])scripts/[\w/]+\.(?:py|sh)\b")
 MODULE = re.compile(r"python3? -m ((?:app|scripts)\.[\w.]+)")
 ADDRESS = re.compile(r":8770(/[\w/.-]*\w)")
+IMPORT = re.compile(r"^\s*from ((?:app|scripts)[\w.]*) import (\([^)]*\)|[^\n#]+)", re.M)
+STATUS_WITH_JQ = re.compile(r":8770/status[\"']?\s*\|\s*jq(?: -r)? (['\"])(.*?)\1", re.S)
+STATUS_WITH_PYTHON = re.compile(r":8770/status\s*\|\s*python3 -c '(.*?)'", re.S)
 
 # Scripts that define their options in another file
 OPTIONS_DEFINED_IN = {
@@ -107,3 +111,54 @@ def test_changing_requests_carry_the_cluster_token(runbook: Path):
     ]
 
     assert not refused, f"{runbook.name} has requests that would be refused: {refused}"
+
+
+def _names_in(module: str) -> set[str] | None:
+    """Everything a module defines or imports; None if there is no such module. Nothing is imported."""
+    path = AI_SERVICE / module.replace(".", "/")
+    source = next((p for p in (path.with_suffix(".py"), path / "__init__.py") if p.exists()), None)
+    if source is None:
+        return None
+    names = {p.stem for p in path.glob("*.py")} | {p.name for p in path.glob("*/")}
+    for node in ast.walk(ast.parse(source.read_text())):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(alias.asname or alias.name for alias in node.names)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+    return names
+
+
+@pytest.mark.parametrize("runbook", RUNBOOKS, ids=lambda path: path.stem)
+def test_python_examples_import_only_what_exists(runbook: Path):
+    wrong = []
+    for module, imported in IMPORT.findall(runbook.read_text()):
+        names = _names_in(module)
+        if names is None:
+            wrong.append(module)
+            continue
+        wanted = re.findall(r"\w+", re.sub(r"#.*|\bas \w+", "", imported))
+        wrong += [f"{module}.{name}" for name in wanted if name not in names]
+    assert not wrong, f"{runbook.name} imports what doesn't exist: {wrong}"
+
+
+@pytest.mark.parametrize("runbook", RUNBOOKS, ids=lambda path: path.stem)
+def test_status_fields_are_ones_the_orchestrator_answers(runbook: Path):
+    answered = set(re.findall(r'^\s+"(\w+)":', (P2P / "mixins" / "status_monitoring_mixin.py").read_text(), re.M))
+    text = runbook.read_text()
+    asked = []
+    for _, expression in STATUS_WITH_JQ.findall(text):
+        asked += re.findall(r"(?:^|,)[\s(]*\.(\w+)", expression)
+    for program in STATUS_WITH_PYTHON.findall(text):
+        asked += re.findall(r'(?<![\w.])d\.get\(\\?"(\w+)', program)
+    assert {"leader_id", "alive_peers"} <= answered
+    wrong = sorted(set(asked) - answered)
+    assert not wrong, f"{runbook.name} reads fields that /status doesn't have: {wrong}"
+
+
+@pytest.mark.parametrize("runbook", RUNBOOKS, ids=lambda path: path.stem)
+def test_links_lead_to_a_page(runbook: Path):
+    links = re.findall(r"\]\(([^)#:\s]+\.md)", runbook.read_text())
+    wrong = sorted({link for link in links if not (runbook.parent / link).exists()})
+    assert not wrong, f"{runbook.name} links to pages that don't exist: {wrong}"

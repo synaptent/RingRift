@@ -29,15 +29,13 @@ Common issues include:
 
 ### Method 1: Distribution Daemon Health
 
-```python
-from app.coordination.unified_distribution_daemon import get_distribution_daemon
+```bash
+# Is the daemon running?
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.daemons.model_distribution'
 
-daemon = get_distribution_daemon()
-health = daemon.health_check()
-
-print(f"Healthy: {health.is_healthy}")
-print(f"Pending: {health.details.get('pending_distributions', 0)}")
-print(f"Failed: {health.details.get('failed_last_hour', 0)}")
+# What failed?
+grep -i "distribution" logs/master_loop.log | tail -30
 ```
 
 ### Method 2: Check Model Availability
@@ -117,15 +115,14 @@ find models -type l ! -exec test -e {} \; -print
 **Resolution**:
 
 ```bash
-# Remove broken symlinks
-find models -type l ! -exec test -e {} \; -delete
-
-# Recreate from canonical models
+# Point the links at the canonical models again (a broken link is replaced)
 for model in models/canonical_*.pth; do
   name=$(basename "$model" .pth | sed 's/canonical_//')
   ln -sf "$(basename $model)" "models/ringrift_best_${name}.pth"
 done
 ```
+
+Don't delete all broken links under `models/`: links to an external drive also look broken while it isn't mounted.
 
 ---
 
@@ -137,34 +134,18 @@ done
 
 ```bash
 # Check distribution logs
-grep -i "transfer\|failed\|error" logs/distribution.log | tail -50
+grep -i "transfer\|failed\|error" logs/master_loop.log | tail -50
 
-# Test connectivity to failing nodes
-for node in $(grep "Failed to distribute" logs/distribution.log | \
-              grep -oP 'to \K[a-z0-9-]+'); do
-  echo "Testing $node..."
-  ssh -o ConnectTimeout=5 -i ~/.ssh/id_cluster ubuntu@$(get_node_ip $node) "echo OK"
-done
+# Can the node be reached?
+ssh -o ConnectTimeout=5 -i ~/.ssh/id_cluster ubuntu@${NODE_IP} "echo OK"
 ```
 
 **Resolution**:
 
 ```bash
-# Force redistribution using fallback transport
-python -c "
-from app.coordination.unified_distribution_daemon import UnifiedDistributionDaemon
-from app.coordination.unified_distribution_daemon import DataType
-
-daemon = UnifiedDistributionDaemon.get_instance()
-
-# Retry with fallback transport
-await daemon.distribute_file(
-    file_path='models/canonical_hex8_2p.pth',
-    data_type=DataType.MODEL,
-    force_transport='rsync',  # Force rsync instead of HTTP
-    target_nodes=['nebius-h100-1'],
-)
-"
+# Show what would be sent to one node, then send it
+python scripts/sync_models.py --distribute --host nebius-h100-1 --dry-run
+python scripts/sync_models.py --distribute --host nebius-h100-1
 ```
 
 ---
@@ -222,15 +203,8 @@ print(f'PyTorch version saved: {ckpt.get(\"_versioning_metadata\", {}).get(\"tor
 
 **Resolution**:
 
-```bash
-# Re-export model with compatibility settings
-python -c "
-import torch
-ckpt = torch.load('models/canonical_hex8_2p.pth', map_location='cpu')
-# Save with backward compatibility
-torch.save(ckpt, 'models/canonical_hex8_2p.pth', _use_new_zipfile_serialization=False)
-"
-```
+Update PyTorch on the node that can't load the model. Don't save the canonical model again in an older format, as an older
+version of this page did: that overwrites the file directly, and an interrupted save destroys it.
 
 ---
 
@@ -257,20 +231,9 @@ MODEL_DISTRIBUTION_COMPLETE event
 ### Manual Distribution
 
 ```bash
-# Distribute model manually
-python -c "
-from app.coordination.unified_distribution_daemon import get_distribution_daemon
-
-daemon = get_distribution_daemon()
-await daemon.start()
-
-# Distribute to all GPU nodes
-result = await daemon.distribute_model(
-    model_path='models/canonical_hex8_2p.pth',
-    target_nodes=None,  # All GPU nodes
-)
-print(f'Distributed to {result.success_count} nodes')
-"
+# Show what would be sent, then send this computer's models to all hosts
+python scripts/sync_models.py --distribute --dry-run
+python scripts/sync_models.py --distribute
 ```
 
 ---
@@ -280,14 +243,8 @@ print(f'Distributed to {result.success_count} nodes')
 ### Verify Distribution
 
 ```bash
-# Check model on all active nodes
-python -c "
-from app.config.cluster_config import get_gpu_nodes
-
-for node in get_gpu_nodes():
-    print(f'Checking {node.name}...')
-    # SSH check for model
-"
+# Which models are on which host?
+python scripts/sync_models.py --discover
 ```
 
 ### Verify Model Loads
@@ -309,42 +266,9 @@ print(f\"Keys: {list(model.keys())[:5]}\")
 
 ## Prevention
 
-### 1. Pre-Distribution Validation
-
-```python
-# In unified_distribution_daemon.py
-async def distribute_file(self, file_path, ...):
-    # Validate before distributing
-    if not self._validate_model(file_path):
-        raise DistributionError(f"Model validation failed: {file_path}")
-```
-
-### 2. Symlink Management
-
-```bash
-# Add to post-promotion hook
-models/create_symlinks.sh:
-#!/bin/bash
-for model in models/canonical_*.pth; do
-  name=$(basename "$model" .pth | sed 's/canonical_//')
-  ln -sf "$(basename $model)" "models/ringrift_best_${name}.pth"
-done
-```
-
-### 3. Distribution Monitoring
-
-```python
-from app.coordination.daemon_manager import get_daemon_manager
-from app.coordination.daemon_types import DaemonType
-
-dm = get_daemon_manager()
-
-# Check distribution health periodically
-health = await dm.get_daemon_health(DaemonType.MODEL_DISTRIBUTION)
-if not health.is_healthy:
-    # Alert and investigate
-    pass
-```
+- After a manual change of a canonical model, renew its `ringrift_best_*` link, see [Issue 2](#issue-2-stale-symlinks).
+- Look at the state of the daemon `model_distribution` now and then, see
+  [Method 1](#method-1-distribution-daemon-health).
 
 ---
 
