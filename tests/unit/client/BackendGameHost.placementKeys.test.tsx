@@ -107,3 +107,61 @@ it('still cancels on plain Escape', () => {
   fireEvent.keyDown(document.body, { key: 'Enter' });
   expect(moves()).toHaveLength(0);
 });
+
+function previewWithFocusOnLanding() {
+  const moves = preview();
+  const landing = document.querySelector<HTMLButtonElement>('button[data-x="5"][data-y="4"]');
+  if (!landing) throw new Error('Missing landing two spaces from the preview');
+  act(() => landing.focus());
+  expect(landing).toHaveFocus();
+  return { landing, moves };
+}
+
+it.each([
+  { key: 'Enter', ctrlKey: true },
+  { key: ' ', metaKey: true },
+  { key: ' ', shiftKey: true },
+  { key: 'Enter', altKey: true },
+  { key: 'Enter', isComposing: true },
+  { key: ' ', isComposing: true },
+])('keeps a focused landing pending for %j until a plain press', (init) => {
+  const { landing, moves } = previewWithFocusOnLanding();
+  expect(fireEvent.keyDown(landing, init)).toBe(false);
+  expect(moves()).toHaveLength(0);
+  fireEvent.keyDown(landing, { key: init.key });
+  expect(moves()).toHaveLength(1);
+  expect(JSON.parse(moves()[0][1].move.position)).toMatchObject({
+    to: { x: 3, y: 4 },
+    placementCount: 2,
+  });
+});
+
+it('ignores a landing activation already handled in capture', () => {
+  const { landing, moves } = previewWithFocusOnLanding();
+  landing.addEventListener('keydown', (event) => event.preventDefault(), {
+    capture: true,
+    once: true,
+  });
+  fireEvent.keyDown(landing, { key: 'Enter' });
+  expect(moves()).toHaveLength(0);
+  commitPreview(moves);
+});
+
+it('preserves the placement if Escape is used in composition on the board', () => {
+  const { landing, moves } = previewWithFocusOnLanding();
+  fireEvent.keyDown(landing, { key: 'Escape', isComposing: true });
+  commitPreview(moves);
+});
+
+it('cannot play on the board behind Controls if focus returns there', () => {
+  const { landing, moves } = previewWithFocusOnLanding();
+  fireEvent.keyDown(landing, { key: '?' });
+  expect(screen.getByTestId('board-controls-overlay')).toBeVisible();
+  act(() => landing.focus());
+  expect(landing).toHaveFocus();
+  fireEvent.keyDown(landing, { key: 'Enter' });
+  expect(moves()).toHaveLength(0);
+  fireEvent.keyDown(screen.getByTestId('board-controls-overlay'), { key: 'Escape' });
+  expect(screen.queryByTestId('board-controls-overlay')).toBeNull();
+  commitPreview(moves);
+});
