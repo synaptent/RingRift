@@ -894,9 +894,9 @@ export const SandboxGameHost: React.FC = () => {
   // when setting elimination targets. Without this, the useEffect that handles ring_elimination
   // choices would call setValidTargets on every render, triggering itself via validTargets.length.
   const lastProcessedPendingChoiceIdRef = useRef<string | null>(null);
-  // RR-FIX-2026-01-12: Track chain capture initialization to prevent redundant effect runs.
-  // Key format: `${fromX}-${fromY}-${landingsCount}-${moveHistoryLength}` to detect state changes.
-  const lastChainCaptureInitRef = useRef<string | null>(null);
+  // Reset clears the board selection and creates a new engine, even when
+  // the new position has exactly the same forced continuation.
+  const lastChainCaptureInitRef = useRef<{ engine: ClientSandboxEngine; key: string } | null>(null);
 
   // Sandbox-only visual cue: transient highlight of newly-collapsed line
   // segments, populated from the engine after automatic line processing.
@@ -1634,11 +1634,12 @@ export const SandboxGameHost: React.FC = () => {
 
     // Create a unique key for this chain capture context to prevent re-initialization
     const ctxKey = `${ctx.from.x}-${ctx.from.y}-${ctx.landings.length}-${sandboxGameState.moveHistory.length}`;
-    if (lastChainCaptureInitRef.current === ctxKey) {
+    const previous = lastChainCaptureInitRef.current;
+    if (previous?.engine === sandboxEngine && previous.key === ctxKey) {
       return; // Already initialized for this context
     }
 
-    lastChainCaptureInitRef.current = ctxKey;
+    lastChainCaptureInitRef.current = { engine: sandboxEngine, key: ctxKey };
     setSelected(ctx.from);
     setValidTargets(ctx.landings);
   }, [sandboxEngine, sandboxGameState, setSelected, setValidTargets, validTargets.length]);

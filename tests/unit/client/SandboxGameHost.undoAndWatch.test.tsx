@@ -346,6 +346,27 @@ describe('sandbox undo', () => {
         expect(game.undoButton()).toBeDisabled();
         expect(game.engine().getUndoIndex()).toBeNull();
       }
+      if (phase === 'chain_capture') {
+        const previous = game.engine();
+        const chain = previous.getChainCaptureContextForCurrentPlayer();
+        if (!chain) throw new Error('expected the next capture');
+        const landing = chain.landings[0];
+        expect(game.view().validTargets).toContainEqual(landing);
+
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+        });
+        expect(game.engine()).not.toBe(previous);
+        expect(position(game.engine())).toEqual(before);
+        expect(game.view().selectedPosition).toEqual(chain.from);
+        expect(game.view().validTargets).toContainEqual(landing);
+        await game.press(landing);
+        expect(game.moves()[before.played.length]).toBe('continue_capture_segment');
+        expect(game.engine().getGameState().board.stacks.has(`${landing.x},${landing.y}`)).toBe(
+          true
+        );
+        return;
+      }
       if (phase !== 'movement') return;
 
       // The ring for this turn is on the board already, so this press places no other.
