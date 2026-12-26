@@ -239,6 +239,14 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         );
       }
 
+      if (requestedRulesOptions?.scoring !== undefined) {
+        throw createError(
+          'Experimental scoring is not available for server games.',
+          400,
+          'INVALID_RULES_OPTIONS'
+        );
+      }
+
       const swapRuleEnabled =
         gameData.maxPlayers === 2
           ? typeof requestedRulesOptions?.swapRuleEnabled === 'boolean'

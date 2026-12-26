@@ -103,7 +103,13 @@ import {
 } from '../aggregates/TerritoryAggregate';
 import type { TerritoryEliminationScope } from '../aggregates/TerritoryAggregate';
 
-import { evaluateVictory, getTerritoryCount } from '../aggregates/VictoryAggregate';
+import {
+  checkScoreThreshold,
+  evaluateVictory,
+  getTerritoryCount,
+} from '../aggregates/VictoryAggregate';
+import { pointsWinner, usesMultiplierScoring, withTurnPoints } from '../multiplierScoring';
+import { startsNextTurn } from '../turnStartLps';
 
 import {
   enumerateRecoveryMoves,
@@ -1532,6 +1538,25 @@ export function processTurn(
         isGameOver: true,
         winner,
         reason: 'last_player_standing',
+      });
+      finalPendingDecision = undefined;
+      finalFsmDecisionSurface = undefined;
+    }
+  }
+
+  if (usesMultiplierScoring(state)) {
+    const turnIsOver = finalState.gameStatus !== 'active' || startsNextTurn(finalState, move);
+    finalState = withTurnPoints(state, move, finalState, turnIsOver);
+    const winner = pointsWinner(finalState);
+    // Territory wins during the turn. Points win at its end, before the tie-break
+    // of a stuck board.
+    if (winner !== undefined && checkScoreThreshold(finalState) === null) {
+      finalState = { ...finalState, gameStatus: 'completed', winner, currentPhase: 'game_over' };
+      finalVictory = describeVictory(finalState, {
+        isGameOver: true,
+        winner,
+        reason: 'ring_elimination',
+        handCountsAsEliminated: false,
       });
       finalPendingDecision = undefined;
       finalFsmDecisionSurface = undefined;
@@ -3177,19 +3202,17 @@ export function getValidMoves(state: GameState): Move[] {
       // Expose a separate move for each valid count, in ascending order.
       const moves: Move[] = enumeratePlacementOptions(state, player).flatMap(
         ({ position: pos, counts }) =>
-          counts.map(
-            (placementCount): Move => ({
-              id: `place-${positionToString(pos)}-${placementCount}-${moveNumber}`,
-              type: 'place_ring',
-              player,
-              to: pos,
-              placementCount,
-              placedOnStack: state.board.stacks.has(positionToString(pos)),
-              timestamp: new Date(),
-              thinkTime: 0,
-              moveNumber,
-            })
-          )
+          counts.map((placementCount): Move => ({
+            id: `place-${positionToString(pos)}-${placementCount}-${moveNumber}`,
+            type: 'place_ring',
+            player,
+            to: pos,
+            placementCount,
+            placedOnStack: state.board.stacks.has(positionToString(pos)),
+            timestamp: new Date(),
+            thinkTime: 0,
+            moveNumber,
+          }))
       );
 
       // Add skip placement if eligible
