@@ -464,6 +464,7 @@ class GameExecutor:
                 - ai_type: AI type string (e.g., "mcts", "heuristic")
                 - difficulty: Difficulty level (1-10)
                 - Optional: rng_seed, think_time, etc.
+                - require_network: Stop instead of playing without the network
             max_moves: Maximum moves (uses default if None)
             seed: Random seed for game state
             game_id: Optional game ID
@@ -472,6 +473,7 @@ class GameExecutor:
             GameResult with outcome and game data
         """
         from app.ai.factory import AIFactory
+        from app.errors import NetworkRequiredError
 
         # Create AI instances
         ais = []
@@ -488,6 +490,13 @@ class GameExecutor:
                 rng_seed=config.get("rng_seed"),
                 nn_model_id=config.get("nn_model_id"),
             )
+            if config.get("require_network"):
+                if getattr(ai, "neural_net", None) is None:
+                    raise NetworkRequiredError(
+                        f"{ai_type} can't play with {config.get('nn_model_id')}: "
+                        "the network is missing, broken or switched off"
+                    )
+                ai.require_neural_net = True  # A failure on a later position ends the game too
             ais.append(ai)
 
         return self.run_game_with_ais(

@@ -259,6 +259,8 @@ class TestDistributedGauntletParity:
         self, tmp_path: Path
     ) -> None:
         """_run_game_sync skips extra-seat 3p/4p wins and game errors, while scoring true draws."""
+        (tmp_path / "models").mkdir()
+        (tmp_path / "models" / "cand_m.pth").touch()
         g = DistributedNNGauntlet(tmp_path / "elo.db", tmp_path / "models")
         task = GameTask("t1", "cand_m", "heuristic", "square8_3p", 0)
         captured_configs: list[dict] = []
@@ -392,6 +394,8 @@ class TestDistributedGauntletParity:
         conn.commit()
         conn.close()
 
+        (tmp_path / "models").mkdir()
+        (tmp_path / "models" / "cand_m.pth").touch()
         g = DistributedNNGauntlet(db_path, tmp_path / "models", config=GauntletConfig(parallel_games=1))
         g._init_gauntlet_tables()
 
