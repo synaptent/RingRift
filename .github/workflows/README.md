@@ -527,11 +527,13 @@ Validates Prometheus and Alertmanager configurations to catch misconfigurations 
 
 ### What Gets Validated
 
-1. **YAML Syntax**: Basic syntax validation using Python's yaml parser
-2. **Prometheus Config**: Using official `promtool check config`
-3. **Alert Rules**: Using official `promtool check rules` (validates PromQL expressions)
-4. **Alertmanager Config**: Using official `amtool check-config`
-5. **Common Issues**: Checks for hardcoded secrets, tabs in YAML, etc.
+1. **YAML**: every settings and alert file can be read
+2. **Prometheus**: `promtool check config`, with the paths the Docker setups use
+3. **Alerts**: `promtool check rules` for `alerts.yml`, `alerting-rules.yaml` and `staging-alerts.yml`
+4. **Test cases**: `promtool test rules` for `alerts.test.yml`
+5. **Alertmanager**: `amtool check-config`
+
+It also names lines that look like a password or key. If Docker isn't running, the script ends with code 2: then promtool and amtool have checked nothing.
 
 ### Trigger Conditions
 
@@ -556,18 +558,10 @@ npm run validate:monitoring
 ./scripts/validate-monitoring-configs.sh --docker-only # Requires Docker
 ```
 
-### Files Validated
-
-| File                                       | Tool Used | Checks                          |
-| ------------------------------------------ | --------- | ------------------------------- |
-| `monitoring/prometheus.yml`                | promtool  | Config syntax, scrape configs   |
-| `monitoring/prometheus/alerts.yml`         | promtool  | PromQL syntax, rule format      |
-| `monitoring/alertmanager/alertmanager.yml` | amtool    | Routing, receivers, inhibitions |
-
 ### Requirements
 
 - **Docker**: Required for full validation (uses official Prometheus/Alertmanager images)
-- **Python 3 + pyyaml**: Fallback for basic YAML validation if Docker unavailable
+- **Python 3 with PyYAML**: Required for the YAML check
 
 ---
 
