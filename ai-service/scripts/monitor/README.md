@@ -13,8 +13,14 @@ Python modules for cluster health monitoring and dashboards.
 ## Usage
 
 ```bash
-# Run as a module
-python -m scripts.monitor
+# Overview of all nodes; ends with 1 if the cluster doesn't answer
+python -m scripts.monitor status
+
+# Health report; with --exit-code: 0 healthy, 1 degraded, 2 critical, 3 no answer
+python -m scripts.monitor health --exit-code
+
+# Check that the health metrics are there; ends with 1 or 2 if not
+python -m scripts.monitor metrics
 
 # Or import directly
 from scripts.monitor import dashboard, health

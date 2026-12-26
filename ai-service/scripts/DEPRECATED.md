@@ -189,7 +189,7 @@ A cleanup script is provided to safely remove deprecated files:
 | Module                          | Purpose                       | Usage                                                       |
 | ------------------------------- | ----------------------------- | ----------------------------------------------------------- |
 | `scripts/p2p/cluster_config.py` | Unified cluster configuration | `from scripts.p2p.cluster_config import get_cluster_config` |
-| `scripts/monitor/`              | Consolidated monitoring       | `python -m scripts.monitor status\|health\|alert`           |
+| `scripts/monitor/`              | Consolidated monitoring       | `python -m scripts.monitor status\|health\|metrics`         |
 
 ---
 

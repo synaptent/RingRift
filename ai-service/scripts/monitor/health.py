@@ -193,7 +193,8 @@ def main():
     parser = argparse.ArgumentParser(description="Cluster Health Check")
     parser.add_argument("--host", default="localhost", help="P2P orchestrator host")
     parser.add_argument("--port", type=int, default=8770, help="P2P orchestrator port")
-    parser.add_argument("--exit-code", action="store_true", help="Exit with code based on health")
+    parser.add_argument("--exit-code", action="store_true",
+                        help="Exit with 0 healthy, 1 degraded, 2 critical, 3 unknown (no answer from the cluster)")
     args = parser.parse_args()
 
     entry = f"{args.host}:{args.port}"
@@ -202,12 +203,12 @@ def main():
     print_health_report(health)
 
     if args.exit_code:
-        if health.status == MonitorHealthStatus.CRITICAL:
-            exit(2)
-        elif health.status == MonitorHealthStatus.DEGRADED:
-            exit(1)
-        else:
-            exit(0)
+        exit({
+            MonitorHealthStatus.HEALTHY: 0,
+            MonitorHealthStatus.DEGRADED: 1,
+            MonitorHealthStatus.CRITICAL: 2,
+            MonitorHealthStatus.UNKNOWN: 3,
+        }[health.status])
 
 
 if __name__ == "__main__":

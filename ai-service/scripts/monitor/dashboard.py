@@ -6,6 +6,7 @@ Consolidates cluster_monitor.py, cluster_status.sh, monitor_*.sh into one tool.
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -178,8 +179,8 @@ def print_cluster_status(status: ClusterStatus, verbose: bool = False) -> None:
     print()
 
 
-def main():
-    """CLI entry point."""
+def main() -> int:
+    """CLI entry point. Returns 1 if the cluster doesn't answer."""
     import argparse
 
     parser = argparse.ArgumentParser(description="Cluster Dashboard")
@@ -195,9 +196,14 @@ def main():
     if args.json:
         import dataclasses
         print(json.dumps(dataclasses.asdict(status), indent=2))
-    else:
+    elif status.total_nodes:
         print_cluster_status(status, verbose=args.verbose)
+
+    if not status.total_nodes:
+        print(f"No answer from {entry}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
