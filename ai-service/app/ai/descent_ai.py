@@ -1994,7 +1994,8 @@ class DescentAI(BaseAI):
         """
         # Import here to avoid circular deps at module load
         from .gpu_batch import get_device
-        from .gpu_parallel_games import BatchGameState, evaluate_positions_batch
+        from .gpu_batch_state import BatchGameState
+        from .gpu_heuristic import evaluate_positions_batch
         from .heuristic_weights import get_weights_for_player_count
 
         # Convert states to BatchGameState for full-parity evaluation

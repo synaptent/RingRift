@@ -514,7 +514,7 @@ class RandomHarness(AIHarness):
         player_number: int,
     ) -> tuple[Move | None, dict[str, Any]]:
         import random
-        from ...rules import GameEngine
+        from ...game_engine import GameEngine
 
         valid_moves = GameEngine.get_valid_moves(game_state, player_number)
         if not valid_moves:

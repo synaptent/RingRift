@@ -316,7 +316,8 @@ def benchmark_gpu_batch_evaluation(
     device: torch.device,
 ) -> BenchmarkResult:
     """Benchmark GPU batch heuristic evaluation."""
-    from app.ai.gpu_parallel_games import BatchGameState, evaluate_positions_batch
+    from app.ai.gpu_batch_state import BatchGameState
+    from app.ai.gpu_heuristic import evaluate_positions_batch
 
     # Get default weights from gpu_parallel_games
     default_weights = {
