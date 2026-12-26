@@ -216,8 +216,10 @@ the canonical databases. Older versions also deleted quarantined files, `.bak` f
 `scripts/launch_coordinator_disk_manager.py` starts the second one, a variant of the first for coordinator nodes.
 
 ```bash
-# Check daemon status
-python scripts/launch_daemons.py --status | grep DISK_SPACE
+# Does one of them run in the master loop?
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.daemons | {disk_space_manager, coordinator_disk_manager}'
 ```
 
 To copy games to the external drive, use [step 3](#step-3-copy-games-to-external-storage) below. An older version

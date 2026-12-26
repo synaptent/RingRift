@@ -152,8 +152,10 @@ print(f"Role: {d.get(\"role\")}")
 curl -s http://localhost:8790/health | jq
 curl -s http://localhost:8790/ready | jq
 
-# Daemon status
-python scripts/launch_daemons.py --status
+# State of every daemon in the master loop
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.daemons | map_values(.state)'
 ```
 
 ### Check Specific Subsystems

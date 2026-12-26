@@ -427,8 +427,10 @@ The `MODEL_DISTRIBUTION` daemon, backed by `UnifiedDistributionDaemon`,
 automatically syncs models after promotion:
 
 ```bash
-# Verify daemon is running
-python3 scripts/launch_daemons.py --status | grep MODEL_DISTRIBUTION
+# Does it run in the master loop?
+curl -s http://localhost:8790/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '.daemons.model_distribution'
 
 # If not running, start it
 python3 scripts/launch_daemons.py --daemon MODEL_DISTRIBUTION
@@ -775,8 +777,9 @@ ssh worker-node "df -h"
 2. **Memory leak in selfplay:**
 
    ```bash
-   # Restart stuck processes
-   ssh worker-node "pkill -f selfplay.py"
+   # Find the program that uses too much memory, and end it by its number
+   ssh worker-node "ps aux --sort=-rss | head -5"
+   ssh worker-node "kill PID"
 
    # Set process limits
    export RINGRIFT_RUNAWAY_SELFPLAY_PROCESS_THRESHOLD=64

@@ -24,6 +24,7 @@ Program that reports → UnifiedEventRouter → subscribers in the same process
 The subscriptions exist only in the process that made them. `get_router()` in a Python session you start yourself has
 none of those of the master loop. To see what the running programs do, use the log and the two databases.
 
+The names are defined in `app/distributed/data_events/event_types.py` and re-exported via `app.distributed.data_events`.
 All events are listed in [EVENT_SYSTEM_REFERENCE.md](../EVENT_SYSTEM_REFERENCE.md).
 
 ## Quick Diagnosis

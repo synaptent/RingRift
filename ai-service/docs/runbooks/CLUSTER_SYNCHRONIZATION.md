@@ -200,24 +200,28 @@ curl -s http://localhost:8770/cluster_data_manifest \
 
 ### 5. A Computer No Longer Delivers Its Games
 
-Its games exist nowhere else until they are copied. Before you give the computer up or end its rental:
+Its games exist nowhere else until they are copied. Only give the computer up or end its rental after step 4 has
+shown that every fetched database is whole.
 
 1. Check whether it can be reached: [CLUSTER_CONNECTIVITY.md](CLUSTER_CONNECTIVITY.md).
 2. Look for games on it: `ls -la ~/ringrift/ai-service/data/games/`
-3. Fetch them into a new, empty folder. Never copy them over databases you already have:
+3. Fetch them into a new, empty folder that stays (`/tmp` can be emptied at a restart). Never copy them over
+   databases you already have:
 
    ```bash
-   mkdir -p /tmp/recovered/NODE_ID
-   rsync -av user@peer:ringrift/ai-service/data/games/ /tmp/recovered/NODE_ID/
+   mkdir -p data/recovery/collected/NODE_ID
+   rsync -av user@peer:ringrift/ai-service/data/games/ data/recovery/collected/NODE_ID/
    ```
 
 4. Check every fetched database:
 
    ```bash
-   for db in /tmp/recovered/NODE_ID/*.db; do
-     echo "$db: $(sqlite3 "$db" 'PRAGMA integrity_check')"
+   for db in data/recovery/collected/NODE_ID/*.db; do
+     echo "$db: $(sqlite3 "$db" 'PRAGMA integrity_check; SELECT COUNT(*) FROM games')"
    done
    ```
+
+   Each must say `ok`, and the number of games must match the one on the other computer.
 
 5. Add the games to your own databases as described in [ORPHAN_GAMES_DETECTION.md](ORPHAN_GAMES_DETECTION.md).
 6. Write down what was lost: how many games, from which time.

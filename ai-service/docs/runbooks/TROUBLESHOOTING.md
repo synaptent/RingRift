@@ -87,12 +87,15 @@ curl -s http://localhost:8770/training/status \
    ssh ubuntu@<node-ip> "nvidia-smi"
    ```
 
-3. **End the stuck jobs of the node:**
+3. **End the stuck training process by its number:**
 
    ```bash
-   curl -X POST http://<node-ip>:8770/restart_stuck_jobs \
-     -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
+   ssh ubuntu@<node-ip> "pgrep -af app.training.train"
+   ssh ubuntu@<node-ip> "kill PID"
    ```
+
+   Its checkpoints stay, so continue with `--resume`. Don't use `/restart_stuck_jobs` for this: it ends all selfplay
+   programs of the node at once, and leaves training running.
 
 More in [TRAINING_LOOP_STALLED.md](TRAINING_LOOP_STALLED.md).
 

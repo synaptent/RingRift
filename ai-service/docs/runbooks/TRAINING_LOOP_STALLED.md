@@ -168,10 +168,14 @@ If quick fixes don't work:
 ### Step 1: Stop All Training
 
 ```bash
-# Kill training processes on all nodes
+# List the training programs on the nodes
 for node in nebius-h100-3 runpod-h100 lambda-gh200-b-new; do
-  ssh $node 'pkill -f "train.py" || true'
+  echo "== $node"
+  ssh $node 'pgrep -af app.training.train'
 done
+
+# End those that belong to this problem, by their numbers
+ssh NODE 'kill PID'
 ```
 
 ### Step 2: Clear Training State
