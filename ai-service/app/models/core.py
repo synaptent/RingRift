@@ -751,6 +751,17 @@ class AIConfig(BaseModel):
         "compiled turn search does not cover get the hand evaluation. Off for "
         "every level.",
     )
+    multiplayer_territory_rule: bool = Field(
+        False,
+        alias="multiplayerTerritoryRule",
+        description="HeuristicAI, and the hand evaluation in MinimaxAI and "
+        "MCTSAI, with 3 or 4 players. True: measure how near a player is to a "
+        "Territory win by both conditions of RR-CANON-R062 (the minimum for "
+        "this number of players, and more than all opponents together). "
+        "False: by half the board, as with 2 players. The simplified "
+        "evaluation of RINGRIFT_USE_MAKE_UNMAKE and the GPU evaluations do not "
+        "read it. Players built on HeuristicAI do. Off for every level.",
+    )
     network_history: Optional[Literal["blank", "copies", "real"]] = Field(
         None,
         alias="networkHistory",
