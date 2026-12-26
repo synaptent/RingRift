@@ -109,8 +109,6 @@ scripts/evaluate_nn_models.py app.ai.ebmo_ai:create_ebmo_ai
 scripts/evaluate_nn_models.py app.ai.ig_gmo:create_ig_gmo
 scripts/holdout_validation.py app.training.nnue_model
 scripts/model_promotion_manager.py app.coordination.event_router:emit_error
-scripts/monitor/__init__.py scripts.monitor.health:HealthStatus
-scripts/monitor/__main__.py scripts.monitor.alerting
 scripts/p2p/gossip_protocol.py app.coordination.data_events
 scripts/p2p/gossip_protocol.py app.coordination.sync_planner
 scripts/p2p/gossip_protocol.py scripts.app.coordination.sync_planner
