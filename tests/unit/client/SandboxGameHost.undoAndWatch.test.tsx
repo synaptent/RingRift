@@ -317,6 +317,8 @@ describe('sandbox undo', () => {
       expect(before).toMatchObject({ status: 'active', phase, player: 1 });
       const undoIndex = saved.getUndoIndex();
       expect(saved.forfeitOnTime(1)).toBe(true);
+      const opening = withOpening ? saved.getSerializedOpening() : null;
+      expect(opening !== null).toBe(withOpening);
 
       await act(async () => {
         modal.mock.calls.at(-1)?.[0].onSelectScenario({
@@ -330,7 +332,7 @@ describe('sandbox undo', () => {
           createdAt: '2026-01-01T00:00:00Z',
           source: 'custom',
           state: saved.getSerializedState(),
-          opening: withOpening ? (saved.getSerializedOpening() ?? undefined) : undefined,
+          ...(opening && { opening }),
         });
       });
       expect(position(game.engine())).toEqual(before);

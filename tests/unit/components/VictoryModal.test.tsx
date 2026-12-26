@@ -77,7 +77,7 @@ function createGameState(players: Player[]): GameState {
 
 function createGameResult(winner: number | undefined, reason: GameResult['reason']): GameResult {
   return {
-    winner,
+    ...(winner !== undefined && { winner }),
     reason,
     finalScore: {
       ringsEliminated: { 1: 10, 2: 8 },
