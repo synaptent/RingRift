@@ -23,12 +23,8 @@ from typing import Any
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from app.db import (
-    ParityValidationError,
-    validate_game_parity,
-)
 from app.db.game_replay import GameReplayDB
-from app.db.parity_validator import ParityDivergence
+from app.db.parity_validator import compare_game_with_typescript
 
 
 def validate_database(
@@ -89,7 +85,7 @@ def validate_database(
     for i, game_id in enumerate(game_ids):
         results["total_games_checked"] += 1
         try:
-            divergence = _compare(replay_db, db_path, game_id)
+            divergence = compare_game_with_typescript(replay_db, db_path, game_id)
         except Exception as e:  # noqa: BLE001 - reported, and fails the check
             results["games_with_replay_errors"] += 1
             results["games_not_compared"].append({"game_id": game_id, "reason": _describe(e)})
@@ -133,21 +129,6 @@ def _why_it_failed(aggregate: dict) -> str:
 
 def _describe(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"[:500]
-
-
-def _compare(replay_db: GameReplayDB, db_path: Path, game_id: str) -> ParityDivergence | None:
-    """Return the first difference between the two engines, or None. Raise if they can't be compared."""
-    if not replay_db.get_moves(game_id):
-        raise ValueError("no moves are stored")
-    try:
-        # Only strict mode tells a replay that didn't run from one without a difference
-        return validate_game_parity(db_path=str(db_path), game_id=game_id, mode="strict")
-    except ParityValidationError as e:
-        if e.divergence.mismatch_kinds == ["structure_error"]:
-            raise (e.__context__ or e)
-        if not e.divergence.total_moves_ts:  # It ended without an error, but printed nothing that can be read
-            raise ValueError("the TypeScript replay reported no moves") from e
-        return e.divergence
 
 
 def main():

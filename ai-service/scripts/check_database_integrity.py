@@ -10,7 +10,7 @@ moves had null 'to' fields causing 100% replay failures.
 Usage:
     python scripts/check_database_integrity.py data/games/canonical_*.db
     python scripts/check_database_integrity.py --all
-    python scripts/check_database_integrity.py --fix data/games/corrupted.db
+    python scripts/check_database_integrity.py --all --json
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,133 +54,41 @@ class IntegrityReport:
         return len(self.issues)
 
 
-def check_null_move_fields(conn: sqlite3.Connection) -> list[IntegrityIssue]:
-    """Find moves with null to/from fields that shouldn't be null.
-
-    PLACE_RING and MOVE_STACK moves must have 'to' field.
-    ATTACK moves must have 'from' and 'to' fields (sometimes 'target').
-    """
-    issues = []
-
-    # Check for null 'to' in place_ring moves
-    try:
-        cursor = conn.execute("""
-            SELECT game_id, move_number, move_type, move_data
-            FROM moves
-            WHERE move_type IN ('place_ring', 'PLACE_RING')
-            AND (
-                move_data IS NULL
-                OR json_extract(move_data, '$.to') IS NULL
-            )
-        """)
-        for row in cursor:
-            issues.append(IntegrityIssue(
-                game_id=str(row[0]),
-                move_number=row[1],
-                issue_type="null_to_field",
-                description=f"place_ring move missing 'to' field",
-            ))
-    except sqlite3.OperationalError:
-        pass  # Table/column might not exist
-
-    # Check for null 'to' in move_stack moves
-    try:
-        cursor = conn.execute("""
-            SELECT game_id, move_number, move_type, move_data
-            FROM moves
-            WHERE move_type IN ('move_stack', 'MOVE_STACK')
-            AND (
-                move_data IS NULL
-                OR json_extract(move_data, '$.to') IS NULL
-            )
-        """)
-        for row in cursor:
-            issues.append(IntegrityIssue(
-                game_id=str(row[0]),
-                move_number=row[1],
-                issue_type="null_to_field",
-                description=f"move_stack move missing 'to' field",
-            ))
-    except sqlite3.OperationalError:
-        pass
-
-    return issues
-
-
-def check_invalid_json(conn: sqlite3.Connection) -> list[IntegrityIssue]:
-    """Find moves with invalid JSON in move_data."""
-    issues = []
-
-    try:
-        cursor = conn.execute("""
-            SELECT game_id, move_number, move_type, move_data
-            FROM moves
-            WHERE move_data IS NOT NULL
-        """)
-        for row in cursor:
-            game_id, move_number, move_type, move_data = row
-            if move_data:
-                try:
-                    json.loads(move_data)
-                except json.JSONDecodeError:
-                    issues.append(IntegrityIssue(
-                        game_id=str(game_id),
-                        move_number=move_number,
-                        issue_type="invalid_json",
-                        description=f"{move_type} move has invalid JSON: {move_data[:50]}...",
-                    ))
-    except sqlite3.OperationalError:
-        pass
-
-    return issues
-
-
-def check_negative_move_numbers(conn: sqlite3.Connection) -> list[IntegrityIssue]:
-    """Find moves with negative or out-of-order move numbers."""
-    issues = []
-
-    try:
-        cursor = conn.execute("""
-            SELECT game_id, move_number, move_type
-            FROM moves
-            WHERE move_number < 0
-        """)
-        for row in cursor:
-            issues.append(IntegrityIssue(
-                game_id=str(row[0]),
-                move_number=row[1],
-                issue_type="negative_move_number",
-                description=f"Move has negative move_number: {row[1]}",
-            ))
-    except sqlite3.OperationalError:
-        pass
-
-    return issues
-
-
-def check_orphan_moves(conn: sqlite3.Connection) -> list[IntegrityIssue]:
-    """Find moves that reference non-existent games."""
-    issues = []
-
-    try:
-        cursor = conn.execute("""
-            SELECT m.game_id, m.move_number, m.move_type
-            FROM moves m
-            LEFT JOIN games g ON m.game_id = g.id
-            WHERE g.id IS NULL
-            LIMIT 100
-        """)
-        for row in cursor:
-            issues.append(IntegrityIssue(
-                game_id=str(row[0]),
-                move_number=row[1],
-                issue_type="orphan_move",
-                description=f"Move references non-existent game",
-            ))
-    except sqlite3.OperationalError:
-        pass
-
-    return issues
+# Each check: issue type, description, and a query for the games, moves and move types it is about
+CHECKS = [
+    (
+        "invalid_json",
+        "{move_type} move is empty or no valid JSON",
+        """
+        SELECT game_id, move_number, move_type FROM game_moves
+        WHERE move_json IS NULL OR NOT json_valid(move_json)
+        """,
+    ),
+    (
+        "null_to_field",
+        "{move_type} move missing 'to' field",
+        """
+        SELECT game_id, move_number, move_type FROM game_moves
+        WHERE lower(move_type) IN ('place_ring', 'move_stack')
+        AND CASE WHEN json_valid(move_json) THEN json_extract(move_json, '$.to') IS NULL END
+        """,
+    ),
+    (
+        "negative_move_number",
+        "Move has negative move_number: {move_number}",
+        "SELECT game_id, move_number, move_type FROM game_moves WHERE move_number < 0",
+    ),
+    (
+        "orphan_move",
+        "Move references non-existent game",
+        """
+        SELECT m.game_id, m.move_number, m.move_type
+        FROM game_moves m LEFT JOIN games g ON m.game_id = g.game_id
+        WHERE g.game_id IS NULL
+        LIMIT 100
+        """,
+    ),
+]
 
 
 def check_database_integrity(db_path: str) -> IntegrityReport:
@@ -204,32 +113,36 @@ def check_database_integrity(db_path: str) -> IntegrityReport:
             )],
         )
 
-    conn = sqlite3.connect(db_path)
     issues: list[IntegrityIssue] = []
+    counts = {"games": 0, "game_moves": 0}
 
-    # Get counts
-    try:
-        total_games = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-    except sqlite3.OperationalError:
-        total_games = 0
+    def could_not_check(what: str, error: sqlite3.Error) -> None:
+        # A check that didn't run has found nothing out, so the database isn't clean
+        issues.append(IntegrityIssue("N/A", 0, "check_failed", f"{what}: {error}"))
 
-    try:
-        total_moves = conn.execute("SELECT COUNT(*) FROM moves").fetchone()[0]
-    except sqlite3.OperationalError:
-        total_moves = 0
+    with closing(sqlite3.connect(db_path)) as conn:
+        for table in counts:
+            try:
+                counts[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            except sqlite3.Error as e:
+                could_not_check(f"Couldn't count {table}", e)
 
-    # Run all checks
-    issues.extend(check_null_move_fields(conn))
-    issues.extend(check_invalid_json(conn))
-    issues.extend(check_negative_move_numbers(conn))
-    issues.extend(check_orphan_moves(conn))
-
-    conn.close()
+        for issue_type, description, query in CHECKS:
+            try:
+                for game_id, move_number, move_type in conn.execute(query):
+                    issues.append(IntegrityIssue(
+                        game_id=str(game_id),
+                        move_number=move_number,
+                        issue_type=issue_type,
+                        description=description.format(move_number=move_number, move_type=move_type),
+                    ))
+            except sqlite3.Error as e:
+                could_not_check(f"Couldn't check for {issue_type}", e)
 
     return IntegrityReport(
         db_path=db_path,
-        total_games=total_games,
-        total_moves=total_moves,
+        total_games=counts["games"],
+        total_moves=counts["game_moves"],
         issues=issues,
     )
 
@@ -318,7 +231,6 @@ def main():
 
     # Output results
     if args.json:
-        import json as json_module
         output = {
             "databases": [
                 {
@@ -344,7 +256,7 @@ def main():
                 "total_issues": sum(r.issue_count for r in reports),
             },
         }
-        print(json_module.dumps(output, indent=2))
+        print(json.dumps(output, indent=2))
     else:
         print("=" * 60)
         print("DATABASE INTEGRITY CHECK")

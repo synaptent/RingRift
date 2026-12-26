@@ -7,17 +7,23 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
+from app.coordination.parity_validation_daemon import ParityValidationDaemon
 from app.db import parity_validator
 from app.db.game_replay import GameReplayDB
 from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
 from scripts import (
+    check_database_integrity,
+    check_ts_python_replay_parity,
     run_automated_parity_gate as gate,
     run_parity_validation,
+    run_python_parity_gate,
+    tag_games_parity_status,
 )
 from scripts.p2p.handlers import pipeline
 
@@ -238,3 +244,154 @@ def test_databases_without_games_beside_a_full_one_do_no_harm(monkeypatch, tmp_p
     assert gate.run_database_parity_check().passed
 
     assert _run_gate(tmp_path, str(folder / "jobs.db"))[0] == 1  # Nothing was compared
+
+
+# ---- The tools that write a verdict into the database ----
+
+
+def _verdicts(database):
+    with closing(sqlite3.connect(database)) as conn:
+        games = dict(conn.execute("SELECT game_id, parity_status FROM games"))
+        gate_status = conn.execute("SELECT value FROM schema_metadata WHERE key = 'parity_gate_status'").fetchone()
+    return games, gate_status and gate_status[0]
+
+
+def _run_script(monkeypatch, script, *arguments):
+    monkeypatch.setattr(sys, "argv", ["script", *arguments])
+    return script.main()
+
+
+def test_tagging_says_passed_only_of_games_that_were_compared(monkeypatch, make_db, typescript):
+    database = make_db("games.db", "one", "two", "three")
+    typescript.differs.add("two")
+    typescript.fails["three"] = RuntimeError("npx executable not found")
+
+    assert _run_script(monkeypatch, tag_games_parity_status, database) == 1
+
+    assert _verdicts(database)[0] == {"one": "passed", "two": "failed", "three": "error"}
+    with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute("SELECT parity_divergence_move FROM games WHERE game_id = 'two'").fetchone() == (2,)
+
+
+def test_tagging_fails_if_no_game_could_be_compared(monkeypatch, make_db):
+    monkeypatch.setattr(parity_validator, "_find_npx", lambda: None)
+    database = make_db("games.db", "one")
+
+    assert _run_script(monkeypatch, tag_games_parity_status, database) == 1
+    assert _verdicts(database)[0] == {"one": "error"}
+
+
+def test_tagging_still_succeeds(monkeypatch, make_db, typescript):
+    database = make_db("games.db", "one", "two")
+
+    assert _run_script(monkeypatch, tag_games_parity_status, database) == 0
+    assert _verdicts(database)[0] == {"one": "passed", "two": "passed"}
+
+
+def test_storing_hashes_compares_the_engines(monkeypatch, make_db, typescript):
+    database = make_db("games.db", "one", "two", "three")
+    typescript.differs.add("two")
+    typescript.fails["three"] = RuntimeError("npx executable not found")
+    monkeypatch.setattr(parity_validator, "_is_ts_replay_available", lambda: True)
+
+    assert _run_script(monkeypatch, run_python_parity_gate, "--db", database, "--populate-ts-hashes") == 1
+    assert _verdicts(database) == ({"one": "passed", "two": "failed", "three": "error"}, "partial")
+
+
+def test_the_two_steps_of_the_gate_pass_with_equal_games(monkeypatch, capsys, make_db, typescript):
+    database = make_db("games.db", "one", "two")
+    monkeypatch.setattr(parity_validator, "_is_ts_replay_available", lambda: True)
+
+    assert _run_script(monkeypatch, run_python_parity_gate, "--db", database, "--populate-ts-hashes") == 0
+    assert _verdicts(database) == ({"one": "passed", "two": "passed"}, "passed")
+    assert _run_script(monkeypatch, run_python_parity_gate, "--db", database, "--use-ts-hashes") == 0
+    assert "Parity gate PASSED" in capsys.readouterr().out
+
+
+def test_a_game_without_hashes_keeps_the_gate_from_passing(monkeypatch, capsys, make_db, typescript):
+    database = make_db("games.db", "one", "two")
+    with GameReplayDB(database) as db:
+        parity_validator.populate_ts_hashes_for_game(db, database, "one")
+
+    assert _run_script(monkeypatch, run_python_parity_gate, "--db", database, "--use-ts-hashes") == 1
+
+    out = capsys.readouterr().out
+    assert "NOT CHECKED: games.db: 1 games have no TypeScript hashes" in out
+    assert "Parity gate PASSED" not in out
+    assert _verdicts(database)[1] == "partial"
+
+
+@pytest.mark.parametrize("mode", [(), ("--use-ts-hashes",), ("--populate-ts-hashes",)])
+@pytest.mark.parametrize("exists", [True, False])
+def test_the_gate_fails_without_games(monkeypatch, tmp_path, make_db, mode, exists):
+    monkeypatch.setattr(parity_validator, "_is_ts_replay_available", lambda: True)
+    database = make_db("games.db") if exists else str(tmp_path / "missing.db")
+
+    assert _run_script(monkeypatch, run_python_parity_gate, "--db", database, *mode) == 1
+    if exists:
+        assert _verdicts(database)[1] is None
+
+
+def test_storing_hashes_has_no_dry_run(monkeypatch, make_db):
+    with pytest.raises(SystemExit) as end:
+        _run_script(
+            monkeypatch, run_python_parity_gate, "--db", make_db("games.db"), "--populate-ts-hashes", "--dry-run")
+    assert end.value.code == 2
+
+
+def test_the_daemon_compares_the_games(monkeypatch, tmp_path, make_db, typescript):
+    database = make_db("canonical_square8_2p.db", "one", "two", "three")
+    typescript.differs.add("two")
+    typescript.fails["three"] = RuntimeError("npx executable not found")
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("UPDATE games SET game_status = 'completed'")
+    monkeypatch.chdir(tmp_path)
+
+    result = asyncio.run(ParityValidationDaemon()._validate_database(Path(database)))
+
+    assert (result.games_passed, result.games_failed, result.games_skipped) == (1, 1, 1)
+    games = _verdicts(database)[0]
+    assert (games["one"], games["two"]) == ("passed", "failed")
+    assert games["three"] != "passed"
+    assert [path.name for path in tmp_path.iterdir() if path.name.startswith("<")] == []
+
+
+def test_the_replay_check_fails_if_it_finds_no_database(monkeypatch, tmp_path):
+    monkeypatch.setattr(check_ts_python_replay_parity, "find_dbs", lambda _path=None: [])
+    with pytest.raises(SystemExit) as end:
+        _run_script(monkeypatch, check_ts_python_replay_parity)
+    assert end.value.code == 1
+
+
+@pytest.mark.parametrize(("change", "found"), [
+    (None, set()),
+    ("UPDATE game_moves SET move_json = 'x' WHERE game_id = 'two' AND move_number = 1", {"invalid_json"}),
+    ("UPDATE game_moves SET move_json = json_set(move_json, '$.to', NULL) WHERE move_type = 'place_ring'",
+     {"null_to_field"}),
+    ("UPDATE game_moves SET move_number = -1 WHERE game_id = 'two' AND move_number = 1", {"negative_move_number"}),
+    ("DELETE FROM games WHERE game_id = 'two'", {"orphan_move"}),
+    ("DROP TABLE game_moves", {"check_failed"}),
+])
+def test_the_integrity_check_finds_damage(monkeypatch, make_db, change, found):
+    database = make_db("games.db", "one", "two")
+    if change:
+        with closing(sqlite3.connect(database)) as conn, conn:
+            conn.execute(change)
+
+    report = check_database_integrity.check_database_integrity(database)
+
+    assert {issue.issue_type for issue in report.issues} == found
+    assert report.is_clean == (change is None)
+    if change is None:
+        assert (report.total_games, report.total_moves) == (2, 12)
+        assert _run_script(monkeypatch, check_database_integrity, database) is None
+    else:
+        with pytest.raises(SystemExit) as end:
+            _run_script(monkeypatch, check_database_integrity, database)
+        assert end.value.code == 1
+
+
+def test_the_integrity_check_reports_a_file_that_is_no_database(tmp_path):
+    bad = tmp_path / "bad.db"
+    bad.write_text("not a database " * 100)
+    assert not check_database_integrity.check_database_integrity(str(bad)).is_clean

@@ -315,10 +315,7 @@ class ParityValidationDaemon(HandlerBase):
         # Import here to avoid circular imports
         try:
             from app.db.game_replay import GameReplayDB
-            from app.db.parity_validator import (
-                store_ts_hashes,
-                validate_game_parity,
-            )
+            from app.db.parity_validator import populate_ts_hashes_for_game
         except ImportError as e:
             result.errors.append(f"Import error: {e}")
             return result
@@ -335,14 +332,11 @@ class ParityValidationDaemon(HandlerBase):
 
             for game_id in games_to_validate:
                 try:
-                    # Run parity validation
-                    divergence = validate_game_parity(db, game_id)
+                    # Raises if it couldn't be compared, so None always means that the engines agree
+                    _stored, divergence = populate_ts_hashes_for_game(db, db_path, game_id)
 
                     if divergence is None:
-                        # Passed - store TS hashes
                         result.games_passed += 1
-                        # Note: store_ts_hashes will run TS replay and store the hashes
-                        self._store_validated_hashes(db, game_id)
                     else:
                         # Failed
                         result.games_failed += 1
@@ -403,32 +397,6 @@ class ParityValidationDaemon(HandlerBase):
             logger.debug(f"Error getting games needing validation: {e}")
 
         return games_needing_validation
-
-    def _store_validated_hashes(self, db: "GameReplayDB", game_id: str) -> None:
-        """Store TS hashes for a validated game and update parity status."""
-        try:
-            from app.db.parity_validator import (
-                populate_ts_hashes_from_validation,
-            )
-
-            # This function runs TS replay and stores the hashes
-            populate_ts_hashes_from_validation(db, game_id)
-
-            # Update parity_status to 'passed'
-            # Jan 2026: Fixed column name (parity_status not parity_gate)
-            # Jan 2026: Use _get_conn() context manager
-            try:
-                with db._get_conn() as conn:
-                    conn.execute(
-                        "UPDATE games SET parity_status = 'passed' WHERE game_id = ?",
-                        (game_id,),
-                    )
-                    conn.commit()
-            except Exception as e:
-                logger.debug(f"Error updating parity_status for {game_id}: {e}")
-
-        except Exception as e:
-            logger.debug(f"Error storing TS hashes for {game_id}: {e}")
 
     # -------------------------------------------------------------------------
     # Event Emission
