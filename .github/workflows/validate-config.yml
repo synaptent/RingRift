@@ -123,6 +123,7 @@ jobs:
           files = [
               'monitoring/prometheus/prometheus.yml',
               'monitoring/prometheus/alerts.yml',
+              'monitoring/prometheus/staging-alerts.yml',
               'monitoring/alertmanager/alertmanager.yml'
           ]
 
@@ -170,6 +171,8 @@ jobs:
             check rules /config/alerts.yml
           docker run --rm --entrypoint promtool -v $(pwd)/monitoring/prometheus:/config:ro prom/prometheus:latest \
             check rules /config/alerting-rules.yaml
+          docker run --rm --entrypoint promtool -v $(pwd)/monitoring/prometheus:/config:ro prom/prometheus:latest \
+            check rules /config/staging-alerts.yml
 
           echo "✅ Prometheus alert rules validation passed"
 

@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[4]
-RULE_FILES = ["alerts.yml", "alerting-rules.yaml"]
+RULE_FILES = ["alerts.yml", "alerting-rules.yaml", "staging-alerts.yml"]
 SOURCES = ["src/server", "ai-service/app", "ai-service/scripts"]
 # This module writes alert rules itself, so a name in it proves nothing.
 NOT_AN_EXPORTER = {"p2p_monitoring.py"}

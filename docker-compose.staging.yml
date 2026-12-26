@@ -306,6 +306,7 @@ services:
     volumes:
       - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./monitoring/prometheus/staging-alerts.yml:/etc/prometheus/staging/alerts.yml:ro
       - prometheus_staging_data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
