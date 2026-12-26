@@ -1095,6 +1095,9 @@ export class ClientSandboxEngine {
    * makes that move again.
    */
   public getUndoIndex(): number | null {
+    // Undo needs every position from move zero. New moves cannot fill in
+    // the missing prefix of a custom save.
+    if (this._unverifiedOpening) return null;
     const { moveHistory, players } = this.gameState;
     let people = players.filter((p) => p.type === 'human').map((p) => p.playerNumber);
     for (let i = moveHistory.length - 1; i >= 0; i--) {

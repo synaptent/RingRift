@@ -339,6 +339,12 @@ describe('sandbox undo', () => {
       if (withOpening) {
         expect(game.engine().getUndoIndex()).toBe(undoIndex);
         expect(game.engine().getPlaybackUntil(undoIndex ?? -1)).not.toBeNull();
+        expect(game.undoButton()).toBeEnabled();
+      } else {
+        // A custom position cannot be recreated from an empty board.
+        expect(game.engine().getStateAtMoveIndex(0)).toBeNull();
+        expect(game.undoButton()).toBeDisabled();
+        expect(game.engine().getUndoIndex()).toBeNull();
       }
       if (phase !== 'movement') return;
 
