@@ -393,6 +393,25 @@ class TestCheckModelQuality:
         assert verdict.passed
         assert not verdict.critical
 
+    @pytest.mark.parametrize(("check", "blocks"), [
+        ("behavioral_diversity", True),
+        ("value_head_health", True),
+        ("seat_fairness", False),  # Its findings never block a model either
+    ])
+    def test_a_check_that_crashes_has_not_passed(self, monkeypatch, check, blocks):
+        def crash(tracker):
+            raise ZeroDivisionError("made-up fault")
+
+        monkeypatch.setattr(f"scripts.lib.model_quality_gate._check_{check}", crash)
+        tracker = QualityGateTracker()
+        _play_diverse_games(tracker, n_games=30, n_legal=50)
+
+        verdict = check_model_quality(tracker)
+
+        assert (verdict.passed, verdict.critical) == (False, blocks)
+        assert f"CHECK_FAILED: {check}: ZeroDivisionError('made-up fault')" in verdict.summary
+        assert verdict.details[check] == {"error": "made-up fault"}
+
     def test_partial_tracker_skips_critical_value_head_check(self):
         """Partial resumed value samples are not enough to block promotion."""
         tracker = QualityGateTracker()
