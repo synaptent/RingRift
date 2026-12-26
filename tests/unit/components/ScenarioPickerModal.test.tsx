@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
@@ -556,6 +555,60 @@ describe('ScenarioPickerModal', () => {
         expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument();
       });
     });
+
+    it.each(['access denied', 'truncated list', 'unreadable card', 'mixed list'])(
+      'keeps device load failures distinct from an empty list and retries in place (%s)',
+      async (reason) => {
+        const storage = jest.requireActual<typeof scenarioLoader>(
+          '../../../src/client/sandbox/scenarioLoader'
+        );
+        const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+        const original = JSON.stringify(mockCustomScenarios);
+        const raw =
+          reason === 'access denied'
+            ? original
+            : reason === 'truncated list'
+              ? original.slice(0, -1)
+              : JSON.stringify(reason === 'mixed list' ? [null, ...mockCustomScenarios] : [null]);
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const read = Storage.prototype.getItem;
+        const get = jest.spyOn(Storage.prototype, 'getItem');
+        try {
+          localStorage.setItem(key, raw);
+          if (reason === 'access denied') {
+            get.mockImplementation(function (this: Storage, name) {
+              if (name === key) throw new Error('denied');
+              return read.call(this, name);
+            });
+          }
+          mockLoadCustomScenarios.mockImplementation(storage.loadCustomScenarios);
+          const { user, finish } = await startImport();
+          expect(screen.queryByText(/No saved scenarios yet/i)).not.toBeInTheDocument();
+          expect(screen.getByRole('alert')).toHaveTextContent(/could not read/i);
+          expect(read.call(localStorage, key)).toBe(raw);
+          if (reason === 'mixed list') expect(screen.getByText('My Saved Game')).toBeVisible();
+          await act(async () => finish());
+          await user.click(screen.getByRole('button', { name: /retry device saves/i }));
+          expect(screen.getByRole('alert')).toHaveTextContent(/could not read/i);
+          await user.click(screen.getByText(/Learning \(Rules/));
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+          await user.click(screen.getByText(/My Scenarios/));
+          get.mockImplementation(read);
+          localStorage.setItem(key, original);
+          await user.click(screen.getByRole('button', { name: /retry device saves/i }));
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+          expect(screen.getByText('My Saved Game')).toBeVisible();
+          expect(screen.getByText('Earlier file')).toBeVisible();
+          expect(localStorage.getItem(key)).toBe(original);
+          expect(mockLoadCuratedScenarios).toHaveBeenCalledTimes(1);
+          expect(mockLoadVectorScenarios).toHaveBeenCalledTimes(1);
+        } finally {
+          get.mockRestore();
+          warn.mockRestore();
+          localStorage.removeItem(key);
+        }
+      }
+    );
 
     it('corrupt delete keeps the real stored card and error until retry succeeds', async () => {
       const storage = jest.requireActual<typeof scenarioLoader>(

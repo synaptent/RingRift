@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import type { LoadableScenario, ScenarioCategory } from '../sandbox/scenarioTypes';
 import { CATEGORY_LABELS, DIFFICULTY_LABELS } from '../sandbox/scenarioTypes';
 import {
+  type DeviceSaveIssue,
   loadVectorScenarios,
   loadCuratedScenarios,
   loadCustomScenarios,
@@ -42,6 +43,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   // Imported files belong to this picker session, even when their IDs
   // overlap a saved position. Only device saves can write through Delete.
   const [previews, setPreviews] = useState<LoadableScenario[]>([]);
+  const [deviceIssue, setDeviceIssue] = useState<DeviceSaveIssue | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
@@ -50,6 +52,16 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<ScenarioCategory | 'all'>('all');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const readDeviceSaves = useCallback(() => {
+    setDeviceIssue(null);
+    return loadCustomScenarios(setDeviceIssue);
+  }, []);
+
+  const retryDeviceSaves = () => {
+    const custom = readDeviceSaves();
+    setScenarios((prev) => ({ ...prev, custom }));
+  };
 
   // Load scenarios when modal opens
   useEffect(() => {
@@ -64,7 +76,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
       try {
         // Device saves need no network. Preserve any imports or deletions
         // made before the catalog downloads finish.
-        setScenarios({ curated: [], vectors: [], custom: loadCustomScenarios() });
+        setScenarios({ curated: [], vectors: [], custom: readDeviceSaves() });
         const [curated, vectors] = await Promise.all([
           loadCuratedScenarios(),
           loadVectorScenarios(),
@@ -85,7 +97,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen]);
+  }, [isOpen, readDeviceSaves]);
 
   const handleDelete = (scenario: LoadableScenario) => {
     if (previews.includes(scenario)) {
@@ -199,7 +211,9 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
               : tab === 'vectors'
                 ? 'Test Scenarios'
                 : 'My Scenarios'}
-            <span className="ml-1 text-xs opacity-60">({cards[tab].length})</span>
+            {!(tab === 'custom' && deviceIssue) && (
+              <span className="ml-1 text-xs opacity-60">({cards[tab].length})</span>
+            )}
           </button>
         ))}
       </div>
@@ -271,11 +285,29 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
         </div>
       )}
 
+      {activeTab === 'custom' && deviceIssue && (
+        <StatusBanner
+          variant="warning"
+          role="alert"
+          actions={
+            <Button type="button" variant="secondary" size="sm" onClick={retryDeviceSaves}>
+              Retry device saves
+            </Button>
+          }
+        >
+          {deviceIssue === 'partial'
+            ? 'Could not read some saved scenarios on this device. They are still in storage.'
+            : 'Could not read saved scenarios on this device. Check browser storage access before saving again.'}
+        </StatusBanner>
+      )}
+
       {/* Scenario List */}
       <div className="flex-1 overflow-y-auto p-4">
         {loading && activeTab !== 'custom' ? (
           <div className="text-center text-slate-400 py-8">Loading scenarios...</div>
-        ) : filteredScenarios.length === 0 ? (
+        ) : activeTab === 'custom' &&
+          deviceIssue &&
+          currentScenarios.length === 0 ? null : filteredScenarios.length === 0 ? (
           <div className="text-center text-slate-400 py-8">
             {currentScenarios.length > 0
               ? 'No scenarios match your filters.'
