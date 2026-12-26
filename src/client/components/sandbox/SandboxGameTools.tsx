@@ -263,7 +263,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       const size = boardState?.size ?? 0;
       return {
         boardType: gameState.boardType,
-        boardSizeOverride: size > 0 ? size : undefined,
+        ...(size > 0 ? { boardSizeOverride: size } : {}),
         squareRankFromBottom: true,
       };
     }
@@ -371,7 +371,10 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
             },
           ]}
         />
-        {saveNote[gameSaveStatus] && <p className="text-base">{saveNote[gameSaveStatus]}</p>}
+        {/* Only the sandbox game owns this receipt. The sync queue spans games. */}
+        {!isInReplayMode && saveNote[gameSaveStatus] && (
+          <p className="text-base">{saveNote[gameSaveStatus]}</p>
+        )}
         {isLoggedIn && pendingLocalGames > 0 && !syncConfigured && (
           <p className="text-base">{games} saved on this device</p>
         )}
@@ -458,6 +461,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
               onCopyAiMeta={onCopyAiMeta}
               onExportScenario={onExportScenario}
               onCopyTestFixture={onCopyTestFixture}
+              isReviewing={isInReplayMode || isViewingHistory}
               evaluationHistory={evaluationHistory}
               evaluationError={evaluationError}
               isEvaluating={isEvaluating}

@@ -132,6 +132,9 @@ function buildScenario(gameState: GameState, metadata: SavedGameMetadata): Loada
   const turnNumber = (gameState.moveHistory?.length ?? 0) + 1;
   const defaultDescription = `Saved at turn ${turnNumber}, ${gameState.currentPhase} phase`;
 
+  // Both local saves and downloads should respect the setup chosen on reload.
+  const keepSeats =
+    gameState.players.length === 2 && gameState.players.every((player) => player.type === 'human');
   const trimmedName = typeof metadata.name === 'string' ? metadata.name.trim() : '';
 
   return {
@@ -145,6 +148,7 @@ function buildScenario(gameState: GameState, metadata: SavedGameMetadata): Loada
     createdAt: new Date().toISOString(),
     source: 'custom',
     state: serializedState,
+    ...(keepSeats && { keepSeats }),
     ...(metadata.opening && { opening: metadata.opening }),
   };
 }
@@ -457,6 +461,10 @@ function validateScenario(data: unknown): ScenarioValidationResult {
     source: 'custom',
     state: obj.state as LoadableScenario['state'],
   };
+  // Keep the local setup choice, never a list of seats supplied by the file.
+  if (obj.keepSeats === true && playerCount === 2 && obj.selfPlayMeta === undefined) {
+    scenario.keepSeats = true;
+  }
   // The history needs the opening, the position does not. Leave out one that cannot be used.
   if (obj.opening && !scenarioPositionError(obj.opening, scenario.boardType, playerCount)) {
     const opening = obj.opening as SerializedGameState;

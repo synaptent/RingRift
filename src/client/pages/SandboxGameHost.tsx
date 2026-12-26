@@ -2394,7 +2394,7 @@ export const SandboxGameHost: React.FC = () => {
     setSandboxStateVersion((v) => v + 1);
   };
 
-  const practice = lastLoadedScenario?.onboarding ? lastLoadedScenario : null;
+  const practice = !isInReplayMode && lastLoadedScenario?.onboarding ? lastLoadedScenario : null;
   const help = useTurnHelp(
     sandboxHudVM,
     {
@@ -3081,8 +3081,9 @@ export const SandboxGameHost: React.FC = () => {
         key={`save-${session.generation}`}
         isOpen={diagnosticsState.showSaveStateDialog}
         onClose={() => diagnosticsActions.setShowSaveStateDialog(false)}
-        gameState={sandboxGameState}
-        getOpening={getSavedOpening}
+        gameState={reviewPosition ?? sandboxGameState}
+        // Only local history shares the live game's opening.
+        getOpening={isInReplayMode && replayState ? undefined : getSavedOpening}
         onSaved={(scenario) => {
           toast.success(`Saved state: ${scenario.name}`);
         }}

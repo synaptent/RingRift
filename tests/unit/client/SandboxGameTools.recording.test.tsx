@@ -52,6 +52,50 @@ function sidebar(
   return <SandboxGameTools {...(props as SandboxGameToolsProps)} />;
 }
 
+it.each(['isViewingHistory', 'isInReplayMode'] as const)(
+  'keeps live evaluation out of review when %s is set',
+  (reviewMode) => {
+    const gameState = createTestGameState();
+    const request = jest.fn();
+    const tools = (reviewing: boolean) =>
+      sidebar(0, 'idle', null, {
+        developerToolsEnabled: true,
+        isBeginnerMode: false,
+        [reviewMode]: reviewing,
+        gameState,
+        sandboxEngine: { getGameState: () => gameState } as SandboxGameToolsProps['sandboxEngine'],
+        onRequestEvaluation: request,
+        evaluationHistory: [
+          {
+            gameId: gameState.id,
+            boardType: gameState.boardType,
+            moveNumber: 3,
+            engineProfile: 'live-engine',
+            evaluationScale: 'zero_sum_margin',
+            perPlayer: { 1: { totalEval: 1 }, 2: { totalEval: -1 } },
+          },
+        ],
+        evaluationError: 'Latest position failed',
+      });
+    const { rerender } = render(tools(false));
+    expect(screen.getByTestId('evaluation-panel')).toHaveTextContent('live-engine');
+    rerender(tools(true));
+    const button = screen.getByRole('button', { name: 'Request evaluation' });
+    fireEvent.click(button);
+    expect(request).not.toHaveBeenCalled();
+    expect(button).toBeDisabled();
+    expect(screen.queryByTestId('evaluation-panel')).not.toBeInTheDocument();
+    expect(screen.queryByText('Latest position failed')).not.toBeInTheDocument();
+    expect(screen.getByText(/return to the current position/i)).toBeInTheDocument();
+    expect(screen.getByText('AI Ladder Diagnostics (sandbox)')).toBeInTheDocument();
+
+    rerender(tools(false));
+    expect(screen.getByTestId('evaluation-panel')).toHaveTextContent('live-engine');
+    fireEvent.click(screen.getByRole('button', { name: 'Request evaluation' }));
+    expect(request).toHaveBeenCalledTimes(1);
+  }
+);
+
 describe('about this game', () => {
   const human = createTestPlayer(1);
   const service = createTestPlayer(2, {
@@ -140,6 +184,32 @@ describe('recording sync availability', () => {
     jest.clearAllMocks();
     mockConfigured.mockReturnValue(true);
   });
+
+  it.each([
+    ['saving', 'Saving…'],
+    ['saved', 'Saved to your account.'],
+    ['saved-local', 'Saved in this browser.'],
+    ['error', 'This game could not be saved.'],
+  ] as const)(
+    'keeps the %s notice with its own recording during replay',
+    (gameSaveStatus, note) => {
+      const gameState = createTestGameState();
+      const view = (isInReplayMode: boolean, isViewingHistory = false) =>
+        sidebar(1, 'idle', null, { gameState, gameSaveStatus, isInReplayMode, isViewingHistory });
+
+      const { rerender } = render(view(false));
+      expect(screen.getByText(note)).toBeVisible();
+      rerender(view(true));
+      expect(screen.queryByText(note)).not.toBeInTheDocument();
+      expect(screen.getByText('1 game pending')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Sync' })).toBeEnabled();
+      rerender(view(false, true));
+      expect(screen.getByText(note)).toBeVisible();
+      rerender(view(false));
+      expect(screen.getByText(note)).toBeVisible();
+      expect(GameSyncService.triggerSync).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([1, 2])('shows local storage instead of a dead upload for %i recording(s)', (count) => {
     mockConfigured.mockReturnValue(false);
