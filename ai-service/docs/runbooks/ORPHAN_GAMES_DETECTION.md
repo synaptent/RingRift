@@ -88,15 +88,18 @@ for node, status in daemon.get_sync_status().items():
 ### Identify Orphan Sources
 
 ```bash
-# List nodes with unsynchronized data
-curl -s http://localhost:8770/cluster_manifest | python3 -c '
+# List the game files that some nodes don't have (ask the leader)
+curl -s http://localhost:8770/cluster_data_manifest \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | python3 -c '
 import sys, json
-manifest = json.load(sys.stdin)
-for node, data in manifest.get("nodes", {}).items():
-    games = data.get("games", 0)
-    synced = data.get("synced_games", 0)
-    if games > synced:
-        print(f"{node}: {games - synced} orphans ({games} total, {synced} synced)")
+answer = json.load(sys.stdin)
+manifest = answer.get("cluster_manifest")
+if not manifest:
+    sys.exit("No manifest: " + str(answer.get("error")))
+nodes = manifest["total_nodes"]
+for path, missing in sorted(manifest["missing_from_nodes"].items()):
+    if "games" in path or "selfplay" in path:
+        print(f"{path}: on {nodes - len(missing)} of {nodes} nodes")
 '
 ```
 
@@ -150,10 +153,11 @@ rsync -avz --progress \
   ${NODE_USER}@${NODE_IP}:/root/ringrift/ai-service/data/games/*.db \
   /Volumes/RingRift-Data/cluster_games/recovered/
 
-# Consolidate into canonical databases
+# Consolidate into canonical databases. Look at the plan first, then run it without --dry-run
 python scripts/consolidate_jsonl_databases.py \
-  --source /Volumes/RingRift-Data/cluster_games/recovered \
-  --output data/games
+  --source-dir /Volumes/RingRift-Data/cluster_games/recovered \
+  --dest-dir data/games \
+  --dry-run
 ```
 
 ### Option 3: Database Consolidation
@@ -163,8 +167,8 @@ Merge scattered databases into canonical databases:
 ```bash
 # Run consolidation script
 python scripts/consolidate_jsonl_databases.py \
-  --strict \
-  --deduplicate-by game_id
+  --dest-dir data/games \
+  --strict
 
 # Verify consolidation
 for db in data/games/canonical_*.db; do
@@ -235,16 +239,10 @@ vast-*:
   sync_on_idle: true
 ```
 
-### 2. Termination Hooks
+### 2. Before a Rented Node Ends
 
-Vast.ai and RunPod support termination hooks:
-
-```bash
-# Set up pre-termination sync
-curl -X POST http://localhost:8770/register_termination_hook \
-  -H "Content-Type: application/json" \
-  -d '{"action": "sync_all_data", "timeout": 300}'
-```
+Nothing syncs a node's games by itself at the moment it ends. Before you end one, copy its games as in
+[Option 4](#option-4-recover-from-terminating-node).
 
 ### 3. Gossip Replication
 

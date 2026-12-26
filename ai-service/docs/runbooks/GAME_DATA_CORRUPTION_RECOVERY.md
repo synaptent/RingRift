@@ -33,13 +33,12 @@ anyway: a game whose moves are damaged or missing can often be rebuilt from its 
 ```bash
 # Check a specific database
 python scripts/check_ts_python_replay_parity.py \
-  --db data/games/canonical_hex8_4p.db \
-  --verbose
+  --db data/games/canonical_hex8_4p.db
 
 # Check all canonical databases
 for db in data/games/canonical_*.db; do
   echo "=== Checking $db ==="
-  python scripts/check_ts_python_replay_parity.py --db "$db" --limit 100
+  python scripts/check_ts_python_replay_parity.py --db "$db" --limit-games-per-db 100
 done
 ```
 
@@ -178,8 +177,9 @@ python scripts/selfplay.py \
 
 # 2. Dispatch cluster-wide regeneration
 curl -X POST http://leader-ip:8770/dispatch_selfplay \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"config": "hex8_4p", "games": 500, "engine": "heuristic"}'
+  -d '{"board_type": "hex8", "num_players": 4, "num_games": 500, "engine_mode": "heuristic-only"}'
 ```
 
 Check the new database with the steps under [Post-Recovery Validation](#post-recovery-validation). Replacing
@@ -217,7 +217,7 @@ Run parity validation before training:
 # Require parity pass before export
 python scripts/check_ts_python_replay_parity.py \
   --db data/games/canonical_hex8_4p.db \
-  --fail-on-mismatch
+  --fail-on-divergence
 ```
 
 ### 3. IntegrityCheckDaemon

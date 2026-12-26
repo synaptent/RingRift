@@ -80,7 +80,6 @@ python scripts/export_replay_dataset.py \
   --db data/games/canonical_hex8.db \
   --board-type hex8 --num-players 2 \
   --output data/training/hex8_2p.npz \
-  --verbose \
   --max-samples 100000
 
 # Skip parity validation if needed (temporary)
@@ -175,18 +174,11 @@ print(f"Last evaluation: {status}")
 ### Recovery
 
 ```bash
-# Manual gauntlet evaluation
+# Manual gauntlet evaluation against the random and the heuristic player
 python scripts/quick_gauntlet.py \
   --model models/canonical_hex8_2p.pth \
   --board-type hex8 --num-players 2 \
-  --games 50 \
-  --verbose
-
-# With specific opponents
-python scripts/quick_gauntlet.py \
-  --model models/canonical_hex8_2p.pth \
-  --board-type hex8 --num-players 2 \
-  --opponents random,heuristic
+  --games 50
 ```
 
 ### Trigger Re-evaluation

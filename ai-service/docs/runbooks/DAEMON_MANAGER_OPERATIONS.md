@@ -188,14 +188,14 @@ python scripts/launch_daemons.py --all
 ### Start Specific Daemons
 
 ```bash
-python scripts/launch_daemons.py --daemons AUTO_SYNC,DATA_PIPELINE,FEEDBACK_LOOP
+python scripts/launch_daemons.py \
+  --daemon auto_sync --daemon data_pipeline --daemon feedback_loop
 ```
 
 ### Stop All Daemons
 
-```bash
-python scripts/launch_daemons.py --stop
-```
+Press Ctrl-C in the program that runs them (`launch_daemons.py` or `master_loop.py`), or stop its service.
+`launch_daemons.py --stop-all` doesn't reach daemons that another process runs.
 
 ### Health Check via HTTP
 

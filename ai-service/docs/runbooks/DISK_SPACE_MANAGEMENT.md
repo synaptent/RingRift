@@ -232,12 +232,18 @@ When disk is > 90% full:
 ### Step 1: Stop Data Ingestion
 
 ```bash
-# Stop selfplay (prevents new game data)
-curl -X POST http://localhost:8770/pause_selfplay
-
-# Stop sync daemon
-python scripts/launch_daemons.py --stop AUTO_SYNC
+# End the selfplay jobs that run on this computer
+curl -X POST http://localhost:8770/reduce_selfplay \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"target": 0, "reason": "disk_full"}'
 ```
+
+New jobs start by themselves only where `RINGRIFT_SELFPLAY_AUTOSTART` is `true`. There, unset it and restart the
+P2P orchestrator first, or they come back.
+
+Then stop the program that runs the `auto_sync` daemon (`master_loop.py` or `launch_daemons.py`): Ctrl-C, or stop
+its service. `launch_daemons.py --stop` doesn't reach daemons that another process runs.
 
 ### Step 2: Free Space Without Touching Games
 
@@ -290,12 +296,11 @@ If the disk is still too full, keep selfplay paused.
 
 ### Step 4: Resume Operations
 
-```bash
-# Resume selfplay
-curl -X POST http://localhost:8770/resume_selfplay
+Start the program that runs the sync again. If you unset `RINGRIFT_SELFPLAY_AUTOSTART`, set it back to `true` and
+restart the P2P orchestrator. If you ran only the sync daemon:
 
-# Restart sync
-python scripts/launch_daemons.py --start AUTO_SYNC
+```bash
+python scripts/launch_daemons.py --daemon auto_sync
 ```
 
 ---

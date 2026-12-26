@@ -3,7 +3,7 @@
 This runbook covers diagnosis and resolution of work queue stalls - when the distributed work queue stops processing jobs.
 
 **Created**: December 28, 2025
-**Version**: 1.0
+**Version**: 2.0 (December 2026: every step uses the P2P orchestrator's addresses)
 **Severity**: High
 
 ---
@@ -19,36 +19,36 @@ The work queue system distributes:
 
 Work queue stalls prevent the cluster from generating new training data.
 
+The queue lives in the P2P orchestrator of the leader. Run the commands below on the leader. To find it:
+
+```bash
+curl -s http://localhost:8770/status | jq -r '.leader_id'
+```
+
 ---
 
 ## Detection Methods
 
 ### Method 1: Check Queue Status
 
-```python
-from app.coordination.work_queue import get_work_queue
-
-queue = get_work_queue()
-stats = queue.get_stats()
-
-print(f"Pending: {stats['pending']}")
-print(f"In progress: {stats['in_progress']}")
-print(f"Completed (last hour): {stats['completed_hour']}")
-print(f"Failed (last hour): {stats['failed_hour']}")
-print(f"Queue age (oldest): {stats['oldest_item_age_seconds']}s")
-```
-
-### Method 2: P2P Leader Status
-
 ```bash
-# Check via P2P leader
-curl -s http://localhost:8770/work_queue_status | python3 -c '
+curl -s http://localhost:8770/work/status | python3 -c '
 import sys, json
 data = json.load(sys.stdin)
-print(f"Pending: {data.get(\"pending\", 0)}")
-print(f"Active workers: {data.get(\"active_workers\", 0)}")
-print(f"Stalled jobs: {data.get(\"stalled\", 0)}")
+print("Jobs by status:", data.get("by_status"))
+print("Jobs by type:", data.get("by_type"))
+print("Active workers:", len({job["claimed_by"] for job in data.get("running", [])}))
+print("Over their time limit, just released:", len(data.get("timed_out_this_check", [])))
 '
+```
+
+Asking for the status also ends the claim of every job that is over its time limit. Such a job is offered again, or
+gets the status `timeout` when it has no tries left.
+
+### Method 2: Watch the Queue
+
+```bash
+watch -n 10 'curl -s http://localhost:8770/work/status | jq .by_status'
 ```
 
 ### Method 3: Event Monitoring
@@ -67,22 +67,18 @@ grep -i "stall\|stuck\|timeout" logs/work_queue.log | tail -10
 
 ### Pattern 1: No Workers Claiming Jobs
 
-**Symptom**: Jobs sit in queue, `in_progress = 0`.
+**Symptom**: Jobs stay `pending`, none is `claimed` or `running`.
 
 **Diagnosis**:
 
-```python
-from app.coordination.work_queue import get_work_queue
+```bash
+# Why the queue refuses to hand out jobs
+curl -s http://localhost:8770/dispatch/stats \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq
 
-queue = get_work_queue()
-print(f"Pending: {queue.get_pending_count()}")
-print(f"In progress: {queue.get_in_progress_count()}")
-
-# Check for active workers
-workers = queue.get_active_workers()
-print(f"Active workers: {len(workers)}")
-for w in workers:
-    print(f"  {w['node']}: last_heartbeat={w['last_heartbeat']}")
+# On a worker node: does its worker loop run?
+curl -s http://localhost:8770/loops/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.loops.worker_pull'
 ```
 
 **Common Causes**:
@@ -90,6 +86,7 @@ for w in workers:
 - All nodes offline
 - Worker loop not running
 - Job requirements don't match available nodes
+- Selfplay jobs: nodes only take them where `RINGRIFT_SELFPLAY_AUTOSTART` is `true`
 
 **Fix**:
 
@@ -97,27 +94,28 @@ for w in workers:
 # Check P2P cluster health
 curl -s http://localhost:8770/status | jq '.alive_peers'
 
-# Restart worker loops on nodes
-ssh -i ~/.ssh/id_cluster ubuntu@${NODE_IP} "
-  pkill -f 'p2p_orchestrator'
-  cd ~/ringrift/ai-service
-  nohup python scripts/p2p_orchestrator.py > logs/p2p.log 2>&1 &
-"
+# On the worker node: start its worker loop again
+curl -X POST http://localhost:8770/loops/restart/worker_pull \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
+
+If that doesn't help, restart the P2P orchestrator on the node.
 
 ---
 
 ### Pattern 2: Jobs Stuck In Progress
 
-**Symptom**: `in_progress` count high, jobs never complete.
+**Symptom**: Many jobs are `claimed` or `running` and never complete.
 
 **Diagnosis**:
 
-```python
-queue = get_work_queue()
-stuck = queue.get_stuck_jobs(threshold_seconds=3600)  # 1 hour
-for job in stuck:
-    print(f"{job['id']}: claimed by {job['worker']} at {job['claimed_at']}")
+```bash
+curl -s http://localhost:8770/work/status | python3 -c '
+import sys, json, time
+for job in json.load(sys.stdin).get("running", []):
+    hours = (time.time() - job["claimed_at"]) / 3600
+    print(job["work_id"], job["work_type"], job["claimed_by"], "for %.1f hours" % hours)
+'
 ```
 
 **Common Causes**:
@@ -126,18 +124,17 @@ for job in stuck:
 - Job running longer than timeout
 - Deadlock in job execution
 
-**Fix**:
+**Fix**: A job that is over its time limit is released at the next status request, see Method 1. To give up on a job
+earlier, cancel it:
 
-```python
-from app.coordination.work_queue import get_work_queue
-
-queue = get_work_queue()
-
-# Release stuck jobs back to pending
-for job in queue.get_stuck_jobs(threshold_seconds=3600):
-    queue.release_job(job['id'], reason="stuck_timeout")
-    print(f"Released: {job['id']}")
+```bash
+curl -X POST http://localhost:8770/work/cancel \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"work_id": "WORK_ID"}'
 ```
+
+A cancelled job isn't offered again. The process on the worker node isn't ended by this.
 
 ---
 
@@ -147,12 +144,10 @@ for job in queue.get_stuck_jobs(threshold_seconds=3600):
 
 **Diagnosis**:
 
-```python
-queue = get_work_queue()
-recent_failures = queue.get_recent_failures(limit=20)
-
-for f in recent_failures:
-    print(f"{f['id']}: {f['error']}")
+```bash
+# The last 20 failures
+curl -s "http://localhost:8770/work/history?status=failed&limit=20" |
+  jq -r '.history[] | "\(.work_id) \(.work_type) \(.claimed_by): \(.error)"'
 ```
 
 **Common Causes**:
@@ -164,10 +159,6 @@ for f in recent_failures:
 **Fix**:
 
 ```bash
-# Check common failure causes
-grep -oP 'error": "\K[^"]+' logs/work_queue.log | sort | uniq -c | sort -rn | head -10
-
-# Fix based on error type
 # For "model not found":
 python scripts/sync_models.py --distribute
 
@@ -183,229 +174,78 @@ python scripts/sync_models.py --distribute
 
 **Diagnosis**:
 
-```python
-from app.coordination.unified_queue_populator import get_queue_populator
-
-pop = get_queue_populator()
-health = pop.health_check()
-
-print(f"Healthy: {health.is_healthy}")
-print(f"Last populate: {health.details.get('last_populate_time')}")
-print(f"Items added (hour): {health.details.get('items_added_hour', 0)}")
+```bash
+curl -s http://localhost:8770/work/populator \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" |
+  jq '{enabled, message, all_targets_met, current_queue_depth, min_queue_depth, last_populate_time}'
 ```
+
+When `all_targets_met` is `true`, the queue stays empty on purpose.
 
 **Fix**:
 
-```python
-from app.coordination.daemon_manager import get_daemon_manager
-from app.coordination.daemon_types import DaemonType
-
-dm = get_daemon_manager()
-await dm.restart_daemon(DaemonType.QUEUE_POPULATOR)
+```bash
+curl -X POST http://localhost:8770/loops/restart/queue_populator \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
 
 ---
 
 ## Recovery Procedures
 
-### Option 1: Clear Stuck Jobs
+### Option 1: Clear Failed Jobs
 
-```python
-from app.coordination.work_queue import get_work_queue
+Failed and timed-out jobs count towards the limit of waiting jobs, so many of them can keep new work out. This marks
+them as cancelled:
 
-queue = get_work_queue()
-
-# Release all stuck jobs
-stuck = queue.get_stuck_jobs(threshold_seconds=1800)  # 30 min
-for job in stuck:
-    queue.release_job(job['id'])
-print(f"Released {len(stuck)} stuck jobs")
+```bash
+curl -X POST http://localhost:8770/work/flush_stale \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
 
-### Option 2: Reset Worker Registrations
+### Option 2: Restart All Stopped Loops
 
-```python
-from app.coordination.work_queue import get_work_queue
-
-queue = get_work_queue()
-
-# Clear stale worker registrations
-queue.clear_inactive_workers(threshold_seconds=300)
+```bash
+curl -X POST http://localhost:8770/loops/restart_stopped \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
 
-### Option 3: Purge Failed Jobs
+### Option 3: Empty the Queue
 
-```python
-from app.coordination.work_queue import get_work_queue
+For severe issues. This also cancels every job that is still waiting:
 
-queue = get_work_queue()
-
-# Remove permanently failed jobs (exceeded retry limit)
-purged = queue.purge_failed_jobs(max_age_hours=24)
-print(f"Purged {purged} failed jobs")
+```bash
+curl -X POST "http://localhost:8770/work/flush_stale?include_pending=true" \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
 
-### Option 4: Force Queue Repopulate
-
-```python
-from app.coordination.unified_queue_populator import get_queue_populator
-
-pop = get_queue_populator()
-
-# Force immediate repopulation
-await pop.populate_all_queues(force=True)
-```
-
-### Option 5: Full Queue Reset
-
-For severe issues:
-
-```python
-from app.coordination.work_queue import get_work_queue
-
-queue = get_work_queue()
-
-# Clear all queued work (WARNING: loses pending jobs)
-queue.clear_all()
-
-# Repopulate from scratch
-from app.coordination.unified_queue_populator import get_queue_populator
-pop = get_queue_populator()
-await pop.populate_all_queues(force=True)
-```
+The queue populator fills the queue again in its next cycle.
 
 ---
 
 ## Job Reaper Loop
 
-The JobReaperLoop automatically handles stuck jobs:
+The `job_reaper` loop handles stuck jobs by itself:
 
-```python
-from scripts.p2p.loops.job_loops import JobReaperLoop
-
-# Check reaper status
-reaper = JobReaperLoop.get_instance()
-print(f"Running: {reaper.is_running}")
-print(f"Last run: {reaper.last_run_time}")
-print(f"Jobs reaped: {reaper.stats.get('jobs_reaped', 0)}")
+```bash
+curl -s http://localhost:8770/loops/status \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" | jq '.loops.job_reaper'
 ```
 
-### Configure Reaper
-
-```python
-from scripts.p2p.loops.job_loops import JobReaperConfig
-
-config = JobReaperConfig(
-    stale_job_threshold_seconds=1800,  # 30 min
-    stuck_job_threshold_seconds=3600,  # 1 hour
-    max_jobs_to_reap_per_cycle=10,
-)
-```
+Its time limits are in `JobReaperConfig` in `scripts/p2p/loops/job_loops.py`.
 
 ---
 
-## Queue Health Monitoring
+## Key Metrics
 
-### Key Metrics
-
-| Metric                | Alert Threshold     | Source    |
-| --------------------- | ------------------- | --------- |
-| queue_depth           | > 1000 for > 1 hour | WorkQueue |
-| stuck_jobs            | > 10                | WorkQueue |
-| failure_rate          | > 50%               | WorkQueue |
-| time_since_completion | > 30 min            | WorkQueue |
-
-### Health Check Query
-
-```python
-from app.coordination.work_queue import get_work_queue
-
-queue = get_work_queue()
-health = queue.health_check()
-
-print(f"Healthy: {health.is_healthy}")
-if not health.is_healthy:
-    print(f"Issues: {health.message}")
-    print(f"Details: {health.details}")
-```
-
-### Dashboard Query
-
-```bash
-# Quick queue status
-watch -n 10 'curl -s http://localhost:8770/work_queue_status | jq'
-```
-
----
-
-## P2P Work Distribution
-
-### Check Worker Pull Loop
-
-```python
-# On worker node
-from scripts.p2p.loops.job_loops import WorkerPullLoop
-
-loop = WorkerPullLoop.get_instance()
-print(f"Running: {loop.is_running}")
-print(f"Jobs pulled: {loop.stats.get('jobs_pulled', 0)}")
-print(f"Pull failures: {loop.stats.get('pull_failures', 0)}")
-```
-
-### Check Leader Work Assignment
-
-```bash
-# On leader node
-curl -s http://localhost:8770/work_assignment_status | python3 -c '
-import sys, json
-data = json.load(sys.stdin)
-for worker, info in data.items():
-    print(f"{worker}: assigned={info[\"assigned\"]}, completed={info[\"completed\"]}")
-'
-```
-
----
-
-## Prevention
-
-### 1. Job Timeout Configuration
-
-```bash
-# Set reasonable timeouts
-export RINGRIFT_SELFPLAY_TIMEOUT=7200    # 2 hours
-export RINGRIFT_TRAINING_TIMEOUT=86400   # 24 hours
-export RINGRIFT_EVALUATION_TIMEOUT=3600  # 1 hour
-```
-
-### 2. Worker Health Monitoring
-
-```python
-# In health check daemon
-async def check_worker_health():
-    from app.coordination.work_queue import get_work_queue
-
-    queue = get_work_queue()
-    workers = queue.get_active_workers()
-
-    for w in workers:
-        age = time.time() - w['last_heartbeat']
-        if age > 300:  # 5 min without heartbeat
-            emit_alert(f"Worker {w['node']} may be dead (no heartbeat for {age}s)")
-```
-
-### 3. Queue Depth Alerting
-
-```python
-# In monitoring loop
-async def check_queue_depth():
-    from app.coordination.work_queue import get_work_queue
-
-    queue = get_work_queue()
-    depth = queue.get_pending_count()
-
-    if depth > 500:
-        emit_alert(f"Work queue depth high: {depth} pending jobs")
-```
+| Metric                 | Look closer when    | Source                                   |
+| ---------------------- | ------------------- | ---------------------------------------- |
+| Waiting jobs           | > 1000 for > 1 hour | `/work/status`: `by_status.pending`      |
+| Claimed for > 1 hour   | > 10                | `/work/status`: `running`, see Pattern 2 |
+| Failed jobs            | > 50%               | `/work/status`: `by_status`              |
+| Time since a completed | > 30 min            | `/work/history?status=completed&limit=1` |
+| Queue refuses new jobs | at all              | `/work/status`: `backpressure`           |
+| Stopped loops          | any                 | `/loops/status`: `stopped_enabled_loops` |
 
 ---
 

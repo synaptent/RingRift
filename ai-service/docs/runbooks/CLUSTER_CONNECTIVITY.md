@@ -153,7 +153,8 @@ If the leader node is down:
 
 ```bash
 # From any healthy node
-curl -X POST http://localhost:8770/admin/trigger-election
+curl -X POST http://localhost:8770/election/trigger \
+  -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN"
 ```
 
 Or restart P2P on voter nodes to trigger election:

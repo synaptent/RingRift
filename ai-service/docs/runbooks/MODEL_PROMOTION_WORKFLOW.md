@@ -142,22 +142,7 @@ python scripts/auto_promote.py --gauntlet \
 Manual promotion bypasses AutoPromotionDaemon gates; run parity/quality checks
 explicitly when promoting this way.
 
-### Via P2P Admin Endpoint
-
-```bash
-# Trigger promotion evaluation
-curl -X POST http://localhost:8770/admin/promote \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model_path": "models/my_model.pth",
-    "board_type": "hex8",
-    "num_players": 2,
-    "gauntlet_games": 50
-  }'
-
-# Check promotion status
-curl -s http://localhost:8770/status | jq '.promotion_status'
-```
+The P2P orchestrator has no web address for promoting a model.
 
 ### Direct Programmatic API
 
@@ -202,10 +187,9 @@ for node, has_model in availability.items():
 ### Manual Distribution
 
 ```bash
-# Force distribution of a model
-curl -X POST http://localhost:8770/admin/distribute-model \
-  -H "Content-Type: application/json" \
-  -d '{"model_path": "models/canonical_hex8_2p.pth"}'
+# Show what would be sent, then send this computer's models to all hosts
+python scripts/sync_models.py --distribute --dry-run
+python scripts/sync_models.py --distribute
 
 # Wait for distribution to complete
 python -c "
@@ -299,9 +283,8 @@ cp models/backup/canonical_hex8_2p.pth.bak models/canonical_hex8_2p.pth
 # Update symlink
 ln -sf canonical_hex8_2p.pth models/ringrift_best_hex8_2p.pth
 
-# Trigger redistribution
-curl -X POST http://localhost:8770/admin/distribute-model \
-  -d '{"model_path": "models/canonical_hex8_2p.pth", "force": true}'
+# Send the models to all hosts again
+python scripts/sync_models.py --distribute
 ```
 
 ### 4. Gauntlet Evaluation Failing

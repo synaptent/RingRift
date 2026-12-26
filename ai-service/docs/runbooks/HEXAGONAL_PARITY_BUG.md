@@ -59,10 +59,10 @@ python scripts/check_ts_python_replay_parity.py \
   --db data/games/hex_parity.db \
   --fail-on-divergence
 
-# 3. Analyze specific failure
-python scripts/analyze_parity_failures.py \
-  parity_failures/canonical_hexagonal__*.json \
-  --verbose
+# 3. Analyze a specific game, step by step
+python scripts/check_ts_python_replay_parity.py \
+  --db data/games/hex_parity.db \
+  --trace-game <game_id>
 ```
 
 ## Diagnostic Data

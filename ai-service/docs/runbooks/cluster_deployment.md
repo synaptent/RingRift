@@ -270,8 +270,8 @@ export RINGRIFT_CLUSTER_AUTH_TOKEN=your-secret-token
 ### Verify Configuration
 
 ```bash
-# On coordinator, test SSH connectivity to all nodes
-python3 scripts/cluster_health_check.py
+# On coordinator, test over SSH whether P2P answers on every node
+python3 scripts/check_p2p_cluster_status.py
 
 # Or test manually
 python3 -c "
@@ -447,15 +447,13 @@ python3 scripts/launch_daemons.py --daemon MODEL_DISTRIBUTION
 If automatic distribution fails or you need to sync models immediately:
 
 ```bash
-# Distribute a specific model to all nodes
+# Send this computer's models to all nodes. Look at the plan first
 cd ai-service
-python3 scripts/sync_models.py --distribute --model models/canonical_hex8_2p.pth
+python3 scripts/sync_models.py --distribute --dry-run
+python3 scripts/sync_models.py --distribute
 
-# Distribute all canonical models
-python3 scripts/sync_models.py --distribute --all-canonical
-
-# Verify distribution (checks checksums on remote nodes)
-python3 scripts/sync_models.py --verify --model models/canonical_hex8_2p.pth
+# See which models each node has
+python3 scripts/sync_models.py --discover
 ```
 
 ### Create `ringrift_best_*` Symlinks
@@ -488,10 +486,10 @@ ls -lh ringrift_best_*
 Check that models are correctly distributed and have valid checksums:
 
 ```bash
-# Check model checksums on all nodes
-python3 scripts/validate_models.py --all-nodes
+# Check whether the models on a node can be loaded
+python3 scripts/validate_models.py --scan --host worker-node-1
 
-# Or manually verify on a single node
+# Compare a checksum by hand
 ssh worker-node-1 "
 cd ~/ringrift/ai-service/models
 sha256sum canonical_hex8_2p.pth
@@ -518,23 +516,11 @@ Ensure nodes have sufficient disk space:
 ### Cluster-Wide Health Check
 
 ```bash
-# Comprehensive health check across all nodes
-python3 scripts/cluster_health_check.py
+# Nodes, GPUs, disks, games and training across all nodes
+python3 -m app.distributed.cluster_monitor
 
 # Check specific nodes
-python3 scripts/cluster_health_check.py --nodes lambda-gh200-a lambda-gh200-b
-
-# Attempt to fix common issues (install dependencies, etc.)
-python3 scripts/cluster_health_check.py --fix
-```
-
-**Expected Output:**
-
-```
-✅ lambda-gh200-a: reachable, pytorch_ok, cuda_available (1 GPU), disk: 450GB free
-✅ lambda-gh200-b: reachable, pytorch_ok, cuda_available (1 GPU), disk: 480GB free
-⚠️ vast-rtx5090-1: reachable, pytorch_ok, cuda_available (1 GPU), disk: 50GB free (low!)
-❌ hetzner-cpu-1: unreachable (SSH timeout)
+python3 -m app.distributed.cluster_monitor --hosts lambda-gh200-a lambda-gh200-b
 ```
 
 ### P2P Connectivity Check
@@ -587,8 +573,8 @@ done
 ### Database Integrity Check
 
 ```bash
-# Verify game databases on all nodes
-python3 scripts/db_health_check.py --all-nodes
+# Verify the game databases on this node
+python3 scripts/db_health_check.py
 
 # Check specific database
 python3 scripts/db_health_check.py --db data/games/selfplay.db
@@ -715,10 +701,10 @@ ssh worker-node "netstat -tuln | grep -E '8770|8765'"
 
 ```bash
 # Check model distribution logs
-python3 scripts/launch_daemons.py --logs MODEL_DISTRIBUTION
+grep -i "distribution" logs/coordination.log | tail -50
 
 # Manually test model sync to a node
-python3 scripts/sync_models.py --distribute --model models/canonical_hex8_2p.pth --host worker-node
+python3 scripts/sync_models.py --distribute --host worker-node
 
 # Check remote model directory
 ssh worker-node "ls -lh ~/ringrift/ai-service/models/"
@@ -750,15 +736,13 @@ ssh worker-node "ls -lh ~/ringrift/ai-service/models/"
    # Verify checksum on source
    sha256sum models/canonical_hex8_2p.pth
 
-   # Re-download or re-train
-   python3 scripts/sync_models.py --force --model models/canonical_hex8_2p.pth
+   # Move the damaged file away, then fetch the model from another node
+   mv models/canonical_hex8_2p.pth models/canonical_hex8_2p.pth.damaged
+   python3 scripts/sync_models.py --collect
    ```
 
-4. **Missing symlinks:**
-   ```bash
-   # Recreate symlinks on all nodes
-   python3 scripts/sync_models.py --create-symlinks
-   ```
+4. **Missing symlinks:** create them on each node as shown under
+   [Create `ringrift_best_*` Symlinks](#create-ringrift_best_-symlinks).
 
 ### High Resource Usage
 
@@ -1019,7 +1003,7 @@ tar -czf backup_$(date +%Y%m%d).tar.gz backup/
 
 ```bash
 # Restore models to all nodes
-python3 scripts/sync_models.py --distribute --all-canonical
+python3 scripts/sync_models.py --distribute
 
 # Or from backup
 for node in worker-1 worker-2 worker-3; do
@@ -1037,7 +1021,7 @@ done
   - [Sync Host Critical](SYNC_HOST_CRITICAL.md)
 
 - **Scripts:**
-  - `scripts/cluster_health_check.py` - Comprehensive health checks
+  - `scripts/check_p2p_cluster_status.py` - Whether P2P answers on every node
   - `scripts/start_p2p_cluster.py` - P2P orchestrator management
   - `scripts/sync_models.py` - Model distribution
   - `app/distributed/cluster_monitor.py` - Real-time monitoring
