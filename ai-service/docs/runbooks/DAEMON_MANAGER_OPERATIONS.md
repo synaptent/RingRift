@@ -143,7 +143,7 @@ curl -s http://localhost:8790/status \
   jq -r '.daemons | to_entries[] | "\(.key): \(.value.state), \(.value.restart_count) restarts"'
 ```
 
-`launch_daemons.py --status` doesn't show the daemons of another process. It lists them all as stopped.
+`python scripts/launch_daemons.py --status` asks the same address. It ends with code 1 if nobody answers.
 
 ### Start All Daemons
 

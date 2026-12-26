@@ -363,27 +363,14 @@ curl -s http://localhost:8765/health/ready
 
 ### Stop All Daemons
 
-```bash
-python scripts/launch_daemons.py --stop-all
-pkill -f "p2p_orchestrator"
-pkill -f "daemon_manager"
-```
+Daemons end with the program that runs them, usually the master loop. No other command stops them;
+`launch_daemons.py --stop-all` only says so.
 
-### Clean Restart
+### Restart
 
-```bash
-# Kill everything
-pkill -f ringrift
-pkill -f python
-
-# Clean state
-rm /tmp/p2p_state.json
-rm data/work_queue.db  # WARNING: loses pending work
-
-# Fresh start
-cd ai-service
-python scripts/launch_daemons.py --all
-```
+Restart the master loop as a whole: [DAEMON_FAILURE_RECOVERY.md](../runbooks/DAEMON_FAILURE_RECOVERY.md). For the
+P2P orchestrator see [P2P_ORCHESTRATOR_OPERATIONS.md](../runbooks/P2P_ORCHESTRATOR_OPERATIONS.md). Don't delete
+`data/work_queue.db` for a restart: it holds the pending work.
 
 ### Recover Corrupted Database
 

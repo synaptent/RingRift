@@ -14,7 +14,7 @@ The RingRift AI service runs its daemons inside one program, the master loop, ma
 3. Restart patterns
 
 A `DaemonManager` in a Python session you start yourself is a new one: it shows every daemon as stopped, and can't
-reach the ones of the master loop. The same goes for `launch_daemons.py --status` and `--stop`. So ask the master loop.
+reach the ones of the master loop. So ask the master loop, as below or with `python scripts/launch_daemons.py --status`.
 
 ---
 

@@ -19,14 +19,14 @@ Usage:
     # Start specific daemons
     python scripts/launch_daemons.py --daemon sync_coordinator --daemon event_router
 
-    # Show daemon status
+    # Show the daemons of the program that runs on this computer (the master loop, or this script)
     python scripts/launch_daemons.py --status
 
-    # Stop all daemons
-    python scripts/launch_daemons.py --stop-all
+    # The same, again and again
+    python scripts/launch_daemons.py --status --watch --interval 5
 
-    # Watch mode (show live status)
-    python scripts/launch_daemons.py --watch --interval 5
+Daemons end with the program that runs them. Another process can't stop them, so --stop and
+--stop-all only say so.
 """
 
 from __future__ import annotations
@@ -35,14 +35,19 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import signal
 import sys
 import time
+import urllib.error
+import urllib.request
+from collections import Counter
 from pathlib import Path
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from app.config.cluster_auth import cluster_auth_headers
 from app.coordination.daemon_manager import (
     DAEMON_PROFILES,
     DaemonManager,
@@ -153,9 +158,9 @@ Examples:
     # Actions
     action_group = parser.add_argument_group("Actions")
     action_group.add_argument("--status", action="store_true", help="Show daemon status")
-    action_group.add_argument("--stop-all", action="store_true", help="Stop all daemons")
+    action_group.add_argument("--stop-all", action="store_true", help="Not possible from another process; says what to do")
     action_group.add_argument("--stop", action="append", dest="stop_daemons",
-                               help="Stop specific daemon(s)")
+                               help="Not possible from another process; says what to do")
     action_group.add_argument("--diagnostics", action="store_true",
                                help="Run startup diagnostics without starting daemons")
     action_group.add_argument("--skip-diagnostics", action="store_true",
@@ -332,23 +337,46 @@ def format_status(status: dict, use_json: bool = False) -> str:
     return "\n".join(lines)
 
 
-async def show_status(manager: DaemonManager, args: argparse.Namespace) -> None:
-    """Show daemon status."""
-    status = manager.get_status()
-    print(format_status(status, use_json=args.json))
+def ask_running_manager() -> dict:
+    """Ask the program that runs the daemons on this computer for their state.
+
+    A DaemonManager made here would be a new one that shows every daemon as stopped.
+    """
+    port = int(os.environ.get("RINGRIFT_HEALTH_PORT", "8790"))
+    url = f"http://localhost:{port}/status"
+    request = urllib.request.Request(url, headers=cluster_auth_headers(url))
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            status = json.load(response)
+    except urllib.error.HTTPError as e:
+        reason = "the cluster token is missing or wrong" if e.code == 401 else f"HTTP {e.code}"
+        return {"error": f"State unknown: {url} refused to answer ({reason})."}
+    except (OSError, ValueError) as e:
+        return {"error": f"State unknown: no usable answer from {url} ({e}). Does the master loop run on this computer?"}
+
+    states = Counter(info.get("state") for info in status.get("daemons", {}).values())
+    status["summary"] = {"total": sum(states.values()), **{name: states[name] for name in ("running", "failed", "stopped")}}
+    return status
 
 
-async def watch_status(manager: DaemonManager, args: argparse.Namespace) -> None:
+def show_status(args: argparse.Namespace) -> bool:
+    """Show the state of the running daemons. False if nobody answered."""
+    status = ask_running_manager()
+    if "error" in status and not args.json:
+        print(status["error"])
+    else:
+        print(format_status(status, use_json=args.json))
+    return "error" not in status
+
+
+async def watch_status(args: argparse.Namespace) -> None:
     """Watch daemon status with live updates."""
-    import os
-
     try:
         while True:
             # Clear screen
             os.system("clear" if os.name == "posix" else "cls")
 
-            status = manager.get_status()
-            print(format_status(status, use_json=args.json))
+            show_status(args)
             print(f"\nRefreshing every {args.interval}s... (Ctrl+C to exit)")
 
             await asyncio.sleep(args.interval)
@@ -558,26 +586,6 @@ async def start_daemons(
     logger.info(f"Started {success}/{len(results)} daemons ({failed} failed)")
 
 
-async def stop_daemons(
-    manager: DaemonManager,
-    daemons: list[str] | None,
-    args: argparse.Namespace,
-) -> None:
-    """Stop specified or all daemons."""
-    if daemons:
-        for name in daemons:
-            try:
-                daemon_type = DaemonType(name)
-                await manager.stop(daemon_type)
-                logger.info(f"Stopped {name}")
-            except ValueError:
-                logger.warning(f"Unknown daemon: {name}")
-    else:
-        logger.info("Stopping all daemons...")
-        await manager.stop_all()
-        logger.info("All daemons stopped")
-
-
 async def run_foreground(manager: DaemonManager) -> None:
     """Run in foreground, waiting for shutdown signal."""
     shutdown_event = asyncio.Event()
@@ -604,6 +612,20 @@ async def main() -> int:
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
+    if args.status:
+        if args.watch:
+            await watch_status(args)
+            return 0
+        return 0 if show_status(args) else 1
+
+    if args.stop_all or args.stop_daemons:
+        print(
+            "Nothing was stopped. Daemons end with the program that runs them, so stop that program: "
+            "the master loop, or launch_daemons.py in the terminal or service where it was started. "
+            "See docs/runbooks/DAEMON_FAILURE_RECOVERY.md."
+        )
+        return 1
+
     # Configure manager
     config = DaemonManagerConfig(
         health_check_interval=args.health_interval,
@@ -616,22 +638,6 @@ async def main() -> int:
     setup_signal_handlers()
 
     try:
-        # Handle actions
-        if args.status:
-            if args.watch:
-                await watch_status(manager, args)
-            else:
-                await show_status(manager, args)
-            return 0
-
-        if args.stop_all:
-            await stop_daemons(manager, None, args)
-            return 0
-
-        if args.stop_daemons:
-            await stop_daemons(manager, args.stop_daemons, args)
-            return 0
-
         # Handle diagnostics-only mode
         if args.diagnostics:
             daemons = get_daemons_to_start(args)
@@ -644,7 +650,7 @@ async def main() -> int:
         # Determine daemons to start
         daemons = get_daemons_to_start(args)
 
-        if not daemons and not args.status:
+        if not daemons:
             print("No daemons specified. Use --help for options.")
             return 1
 

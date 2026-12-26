@@ -240,7 +240,7 @@ python scripts/launch_daemons.py --all
 python scripts/master_loop.py
 
 # Check specific daemon health
-python scripts/launch_daemons.py --status | grep AUTO_SYNC
+python scripts/launch_daemons.py --status | grep auto_sync
 
 # Force sync
 python scripts/unified_data_sync.py --force
