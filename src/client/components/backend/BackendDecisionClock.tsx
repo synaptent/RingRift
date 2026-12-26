@@ -59,6 +59,7 @@ export function BackendDecisionClock({ children }: React.PropsWithChildren) {
   );
   const { effectiveTimeRemainingMs, isServerCapped } = useDecisionCountdown({
     pendingChoice,
+    choiceDeadline,
     baseTimeRemainingMs: choiceTimeRemainingMs,
     timeoutWarning: decisionPhaseTimeoutWarning,
   });

@@ -66,6 +66,12 @@ describe('offline actions', () => {
     mockSocket.connected = false;
   });
 
+  it('reports a rejected choice even before the disconnect event', () => {
+    mockSocket.connected = false;
+    expect(connection.respondToChoice(choice, 'line')).toBe(false);
+    expect(mockSocket.emit).not.toHaveBeenCalled();
+  });
+
   it('leaves offline chat for explicit resubmission instead of enqueuing it', () => {
     mockSocket.connected = false;
     const submitted = connection.sendChatMessage('hello');
@@ -197,6 +203,17 @@ describe('offline actions', () => {
       connection.submitMove(move);
       expect(packet).toHaveBeenCalledTimes(1);
       expect(socket.sendBuffer).toEqual([pendingJoin]);
+    });
+
+    it('reports a dropped choice on wake without replaying it or disturbing the join', () => {
+      const { socket, expired, pendingJoin, packet } = wakingSocket();
+      expect(connection.respondToChoice(choice, 'line')).toBe(false);
+      expect(socket.sendBuffer).toEqual([pendingJoin]);
+      expect(packet).not.toHaveBeenCalled();
+
+      expired.mockReturnValue(false);
+      expect(connection.respondToChoice(choice, 'line')).toBe(true);
+      expect(packet).toHaveBeenCalledTimes(1);
     });
 
     it('leaves an expired chat unsent for explicit retry', () => {

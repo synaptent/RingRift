@@ -86,8 +86,8 @@ export interface GameConnection {
   /** Submit one of the authoritative moves from the latest game_state by id. */
   submitMoveById(moveId: string): void;
 
-  /** Respond to a pending PlayerChoice. */
-  respondToChoice(choice: PlayerChoice, selectedOption: unknown): void;
+  /** True on local send only. This does not confirm server acceptance. */
+  respondToChoice(choice: PlayerChoice, selectedOption: unknown): boolean;
 
   respondToAIFallback(offerId: string, action: 'local' | 'retry'): void;
 

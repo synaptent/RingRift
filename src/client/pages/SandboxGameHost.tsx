@@ -21,11 +21,12 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { scenarioPositionError } from '../sandbox/scenarioValidation';
 import { prepareRecordedPlayback } from '../sandbox/recordedPlayback';
 import { RecordingError } from '../../shared/replay/recordedActions';
 import { loadSandboxReview } from '../services/gameReview';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { v4 as uuid } from 'uuid';
 import { ChoiceDialog } from '../components/ChoiceDialog';
@@ -271,9 +272,8 @@ const DERIVED_PAYMENT_ID = 'derived-territory-elim-';
  * sandbox UI and engine lifecycle.
  */
 export const SandboxGameHost: React.FC = () => {
-  const _navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user } = useAuth();
+  const { user, isLoading } = useAuth();
   const { colorVisionMode } = useAccessibility();
   const { markWelcomeSeen, markGameCompleted } = useFirstTimePlayer();
   const presetParam = searchParams.get('preset');
@@ -516,6 +516,22 @@ export const SandboxGameHost: React.FC = () => {
     setSandboxLastProgressAt(null);
   }, [clearSandboxChoices, clearBoardSelection, setSandboxStallWarning, setSandboxLastProgressAt]);
 
+  // Loading a mid-turn position already selects the placed stack in the engine.
+  // Mirror that selection after resetting the UI so a landing works immediately.
+  const { setSelectedCell } = boardSelectionActions;
+  const restorePlacedStack = useCallback(
+    (engine: ClientSandboxEngine) => {
+      const { gameStatus, currentPhase, mustMoveFromStackKey, players, currentPlayer } =
+        engine.getGameState();
+      if (gameStatus !== 'active' || currentPhase !== 'movement' || !mustMoveFromStackKey) return;
+      if (!players.some((p) => p.playerNumber === currentPlayer && p.type === 'human')) return;
+      const stack = stringToPosition(mustMoveFromStackKey);
+      setSelectedCell(stack);
+      setValidTargets(engine.getValidLandingPositionsForCurrentPlayer(stack));
+    },
+    [setSelectedCell, setValidTargets]
+  );
+
   // Choose the same seats for the preflight, the engine and a future rematch.
   const scenarioSeats = useCallback(
     (count: number, playback: boolean, keepSeats = false): LocalPlayerType[] => {
@@ -540,6 +556,22 @@ export const SandboxGameHost: React.FC = () => {
     if (!stage) setStartingPreset(false);
   }, []);
   const launch = useGameLaunch(updateLaunchStage);
+
+  // A profile can arrive after a visitor opens a link or starts typing.
+  // Resolving that initial lookup keeps the same drafts and local launch.
+  // A later account change retires both, leaving the running board intact.
+  const account = user?.id ?? (isLoading ? undefined : null);
+  const [session, setSession] = useState({ account, generation: 0 });
+  if (session.account !== account) {
+    setSession({
+      account,
+      generation: session.account === undefined ? session.generation : session.generation + 1,
+    });
+  }
+  React.useLayoutEffect(() => {
+    if (session.generation > 0) launch.cancel();
+  }, [launch, session.generation]);
+
   const pendingFork = useRef<{ position: GameState; signal: AbortSignal } | null>(null);
   const checkScenario = useCallback(
     (
@@ -698,14 +730,29 @@ export const SandboxGameHost: React.FC = () => {
   const handleLoadScenario = useCallback(
     async (scenario: LoadableScenario) => {
       try {
+        // Device cards only need display metadata to appear in the picker.
+        // Validate the actual position before checking seats or replacing a
+        // live game. Recorded timelines have their own full replay check.
+        if (!scenario.selfPlayMeta?.moves) {
+          const problem = scenarioPositionError(
+            scenario.state,
+            scenario.boardType,
+            scenario.playerCount
+          );
+          if (problem) {
+            toast.error(problem);
+            return;
+          }
+        }
         const mode = await checkScenario(scenario.boardType, scenario.playerCount, {
           playback: Boolean(scenario.selfPlayMeta),
-          keepSeats: scenario.keepSeats,
+          keepSeats: scenario.keepSeats ?? false,
         });
         if (!mode) return;
         const engine = hookHandleLoadScenario(scenario);
         if (!engine) return;
         engine.configureOpponents(mode === 'local_heuristic');
+        restorePlacedStack(engine);
         // useSandboxAITracking schedules each live turn. A second timer here
         // would race the same request or open another consent prompt.
 
@@ -719,7 +766,7 @@ export const SandboxGameHost: React.FC = () => {
         toast.error('Failed to load scenario');
       }
     },
-    [checkScenario, hookHandleLoadScenario]
+    [checkScenario, hookHandleLoadScenario, restorePlacedStack]
   );
 
   /**
@@ -733,11 +780,12 @@ export const SandboxGameHost: React.FC = () => {
       const engine = hookHandleForkFromReplay(state, state.moveHistory?.length ?? 0);
       if (!engine) return;
       engine.configureOpponents(mode === 'local_heuristic');
+      restorePlacedStack(engine);
       setSandboxStateVersion(0);
       await engine.takeEmptySteps();
       setSandboxStateVersion((v) => v + 1);
     },
-    [checkScenario, hookHandleForkFromReplay, setSandboxStateVersion]
+    [checkScenario, hookHandleForkFromReplay, restorePlacedStack, setSandboxStateVersion]
   );
 
   /**
@@ -834,7 +882,7 @@ export const SandboxGameHost: React.FC = () => {
     numPlayers: config.numPlayers,
     stateVersion: _sandboxStateVersion,
     serverPersistenceEnabled: Boolean(user),
-    accountId: user?.id,
+    ...(user && { accountId: user.id }),
     ending: playback.ending,
   });
 
@@ -846,9 +894,9 @@ export const SandboxGameHost: React.FC = () => {
   // when setting elimination targets. Without this, the useEffect that handles ring_elimination
   // choices would call setValidTargets on every render, triggering itself via validTargets.length.
   const lastProcessedPendingChoiceIdRef = useRef<string | null>(null);
-  // RR-FIX-2026-01-12: Track chain capture initialization to prevent redundant effect runs.
-  // Key format: `${fromX}-${fromY}-${landingsCount}-${moveHistoryLength}` to detect state changes.
-  const lastChainCaptureInitRef = useRef<string | null>(null);
+  // Reset clears the board selection and creates a new engine, even when
+  // the new position has exactly the same forced continuation.
+  const lastChainCaptureInitRef = useRef<{ engine: ClientSandboxEngine; key: string } | null>(null);
 
   // Sandbox-only visual cue: transient highlight of newly-collapsed line
   // segments, populated from the engine after automatic line processing.
@@ -921,13 +969,7 @@ export const SandboxGameHost: React.FC = () => {
     engine.resumeFrom(sandboxEngine, earlier, interactionHandler);
     continueGame(sandboxEngine, engine, gameId);
     resumedEngine.current = engine;
-    // A ring placed this turn is in hand again, as it was right after placing it.
-    const { currentPhase, mustMoveFromStackKey } = earlier.final;
-    if (currentPhase === 'movement' && mustMoveFromStackKey) {
-      const stack = stringToPosition(mustMoveFromStackKey);
-      setSelected(stack);
-      setValidTargets(engine.getValidLandingPositionsForCurrentPlayer(stack));
-    }
+    restorePlacedStack(engine);
     setSandboxStateVersion((v) => v + 1);
   };
   const choosingInDialog =
@@ -1592,11 +1634,12 @@ export const SandboxGameHost: React.FC = () => {
 
     // Create a unique key for this chain capture context to prevent re-initialization
     const ctxKey = `${ctx.from.x}-${ctx.from.y}-${ctx.landings.length}-${sandboxGameState.moveHistory.length}`;
-    if (lastChainCaptureInitRef.current === ctxKey) {
+    const previous = lastChainCaptureInitRef.current;
+    if (previous?.engine === sandboxEngine && previous.key === ctxKey) {
       return; // Already initialized for this context
     }
 
-    lastChainCaptureInitRef.current = ctxKey;
+    lastChainCaptureInitRef.current = { engine: sandboxEngine, key: ctxKey };
     setSelected(ctx.from);
     setValidTargets(ctx.landings);
   }, [sandboxEngine, sandboxGameState, setSelected, setValidTargets, validTargets.length]);
@@ -1736,8 +1779,6 @@ export const SandboxGameHost: React.FC = () => {
       return;
     }
 
-    const currentPlayer = sandboxGameState.currentPlayer;
-
     // RR-FIX-2026-01-11: When a ring_elimination pending choice is active,
     // force update targets from the choice options. This handles the case where
     // territory claim targets are set, then the player claims a territory, and
@@ -1810,18 +1851,11 @@ export const SandboxGameHost: React.FC = () => {
 
     // Check for choose_territory_option moves - highlight claimable territory spaces (using memoized)
     if (territoryOptionMoves.length > 0) {
-      // Collect all spaces from claimable territories owned by current player
-      const territories = sandboxGameState.board.territories;
-      const claimableSpaces: Position[] = [];
-
-      for (const [, territory] of territories.entries()) {
-        // Only show territories owned by the current player
-        if (territory.controllingPlayer !== currentPlayer) continue;
-        if (!territory.isDisconnected) continue;
-
-        const spaces = territory.spaces ?? [];
-        claimableSpaces.push(...spaces);
-      }
+      // A saved board may not have a territory cache. Highlight exactly the
+      // regions offered by the engine, as the board click handler does.
+      const claimableSpaces = territoryOptionMoves.flatMap(
+        (move) => move.disconnectedRegions?.[0]?.spaces ?? []
+      );
 
       if (claimableSpaces.length > 0) {
         setValidTargets(claimableSpaces);
@@ -2141,8 +2175,24 @@ export const SandboxGameHost: React.FC = () => {
     };
   }
 
+  // A restored decision has no pending request to answer. Offer a decline
+  // only if the engine actually lists a skip, never during a required payment.
+  const restoredTerritorySkip =
+    !activePendingChoice &&
+    displayGameState === sandboxGameState &&
+    sandboxGameState?.currentPhase === 'territory_processing'
+      ? allValidMoves.find((move) => move.type === 'skip_territory_processing')
+      : undefined;
+  const declining = useRef<ClientSandboxEngine | null>(null);
+  React.useLayoutEffect(
+    () => () => {
+      declining.current = null;
+    },
+    [sandboxEngine]
+  );
   const canSkipTerritoryProcessing =
-    !!sandboxHudVM?.decisionPhase?.canSkip && sandboxPendingChoice?.type === 'region_order';
+    !!restoredTerritorySkip ||
+    (!!sandboxHudVM?.decisionPhase?.canSkip && sandboxPendingChoice?.type === 'region_order');
 
   const sandboxSquareRankFromBottom = boardTypeValue === 'square8' || boardTypeValue === 'square19';
   const sandboxEventLogViewModel = toEventLogViewModel(
@@ -2250,16 +2300,28 @@ export const SandboxGameHost: React.FC = () => {
   };
 
   const declineOptionalStep = async () => {
-    if (optionalStep === 'territory') {
+    if (optionalStep === 'territory' && !restoredTerritorySkip) {
       declineTerritory();
       return;
     }
-    const skipMove = optionalStep === 'capture' ? skipCaptureMoves[0] : skipRecoveryMoves[0];
-    if (!sandboxEngine || !skipMove) return;
-    await sandboxEngine.applyCanonicalMove(skipMove as Move);
-    setSandboxStateVersion((v) => v + 1);
-    clearSandboxSelection();
-    maybeRunSandboxAiIfNeeded();
+    const skipMove =
+      optionalStep === 'capture'
+        ? skipCaptureMoves[0]
+        : optionalStep === 'recovery'
+          ? skipRecoveryMoves[0]
+          : restoredTerritorySkip;
+    if (!sandboxEngine || !skipMove || declining.current === sandboxEngine) return;
+    if (restoredTerritorySkip && sandboxChoiceResolverRef.current) return;
+    declining.current = sandboxEngine;
+    try {
+      await sandboxEngine.applyCanonicalMove(skipMove as Move);
+      if (declining.current !== sandboxEngine) return;
+      setSandboxStateVersion((v) => v + 1);
+      clearSandboxSelection();
+      maybeRunSandboxAiIfNeeded();
+    } finally {
+      if (declining.current === sandboxEngine) declining.current = null;
+    }
   };
 
   const canSwapColours =
@@ -2606,6 +2668,7 @@ export const SandboxGameHost: React.FC = () => {
             aria-busy={!!launchStage}
           >
             <SandboxGameConfig
+              key={`setup-${session.generation}`}
               config={config}
               onConfigChange={handleSetupChange}
               onPlayerTypeChange={handlePlayerTypeChange}
@@ -2632,6 +2695,7 @@ export const SandboxGameHost: React.FC = () => {
           <div className="fixed inset-x-3 bottom-24 z-40 sm:bottom-4">{launchProgress}</div>
         )}
         <ScenarioPickerModal
+          key={`picker-${session.generation}`}
           isOpen={showScenarioPicker}
           onClose={() => setShowScenarioPicker(false)}
           onSelectScenario={handleLoadScenario}
@@ -2689,6 +2753,7 @@ export const SandboxGameHost: React.FC = () => {
           variant="secondary"
           size="sm"
           className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
+          disabled={launchStage === 'creating'}
           onClick={() => {
             if (launchStage === 'checking') launch.cancel();
             resetSandboxEngine();
@@ -2754,8 +2819,10 @@ export const SandboxGameHost: React.FC = () => {
           onReview={
             sandboxEngine && sandboxGameState.moveHistory.length
               ? () =>
-                  loadSandboxReview(sandboxGameState, (step) =>
-                    sandboxEngine.getStateAtMoveIndex(step)
+                  loadSandboxReview(
+                    sandboxGameState,
+                    (step) => sandboxEngine.getStateAtMoveIndex(step),
+                    sandboxVictoryResult
                   )
               : undefined
           }
@@ -2907,10 +2974,10 @@ export const SandboxGameHost: React.FC = () => {
                   onEnterHistoryView={() => setIsViewingHistory(true)}
                   onToggleMovementGrid={setShowMovementGrid}
                   onToggleValidTargets={setShowValidTargets}
-                  onToggleLineOverlays={developerToolsEnabled ? setShowLineOverlays : undefined}
-                  onToggleTerritoryOverlays={
-                    developerToolsEnabled ? setShowTerritoryOverlays : undefined
-                  }
+                  {...(developerToolsEnabled && {
+                    onToggleLineOverlays: setShowLineOverlays,
+                    onToggleTerritoryOverlays: setShowTerritoryOverlays,
+                  })}
                   onAdvancedPanelsToggle={setShowAdvancedSidebarPanels}
                   onToggleAutoSave={setAutoSaveGames}
                   onRefreshLadderHealth={aiTrackingActions.refreshLadderHealth}
@@ -2973,6 +3040,7 @@ export const SandboxGameHost: React.FC = () => {
       )}
 
       <ScenarioPickerModal
+        key={`picker-${session.generation}`}
         isOpen={showScenarioPicker}
         onClose={() => setShowScenarioPicker(false)}
         onSelectScenario={handleLoadScenario}
@@ -2980,6 +3048,7 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       <SaveStateDialog
+        key={`save-${session.generation}`}
         isOpen={diagnosticsState.showSaveStateDialog}
         onClose={() => diagnosticsActions.setShowSaveStateDialog(false)}
         gameState={sandboxGameState}

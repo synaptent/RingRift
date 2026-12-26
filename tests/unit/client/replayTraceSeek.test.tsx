@@ -11,14 +11,15 @@ import { positionToString, type GameState } from '../../../src/shared/types/game
 
 const mockDetails = jest.fn();
 const mockHistory = jest.fn();
+const mockGames = jest.fn();
 jest.mock('../../../src/client/contexts/AuthContext', () => ({
   useAuth: () => ({ user: { id: 'p1' } }),
 }));
 jest.mock('../../../src/client/services/api', () => ({
   gameApi: {
     getUserGames: async () => ({
-      games: [],
-      pagination: { page: 1, limit: 100, total: 0, totalPages: 1 },
+      games: mockGames(),
+      pagination: { limit: 100, offset: 0, total: 1, hasMore: false },
     }),
     getGameDetails: () => mockDetails(),
     getGameHistory: () => mockHistory(),
@@ -111,10 +112,19 @@ describe.each(['square8', 'hex8'] as const)('%s recording', (boardType) => {
           moveData: { ...move, player, moveNumber: i + 1 },
         };
       });
+      // Only a listed game can be opened, and only on its own board.
+      const game = { id: 'record', maxPlayers: 2, boardType };
+      mockGames.mockReturnValue([
+        {
+          ...game,
+          status: 'completed',
+          playerCount: 2,
+          moveCount: moves.length,
+          createdAt: time,
+        },
+      ]);
       mockDetails.mockResolvedValue({
-        id: 'record',
-        maxPlayers: 2,
-        boardType,
+        ...game,
         players: [
           { id: 'p1', username: 'P1' },
           { id: 'p2', username: 'P2' },

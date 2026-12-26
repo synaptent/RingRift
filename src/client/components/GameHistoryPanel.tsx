@@ -341,7 +341,12 @@ export function GameHistoryPanel({
   // Backend replay state (single-game, backend-history based).
   const [replayOpen, setReplayOpen] = useState(false);
   const [replayLoading, setReplayLoading] = useState(false);
-  const [replayRecord, setReplayRecord] = useState<GameRecord | null>(null);
+  const [cachedRecord, setReplayRecord] = useState<GameRecord | null>(null);
+  // A legal prefix can fit several boards. Check the current room even if
+  // its board became known after the replay request or a cached review.
+  const wrongBoard =
+    cachedRecord && boardType !== undefined && cachedRecord.boardType !== boardType;
+  const replayRecord = wrongBoard ? null : cachedRecord;
   const [replayMoves, setReplayMoves] = useState<Move[]>([]);
   const [metadataError, setMetadataError] = useState<string | null>(null);
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
@@ -374,7 +379,7 @@ export function GameHistoryPanel({
   const reconcileReplay = useEffectEvent((data: GameHistoryResponse) => {
     // Reopening refetches the JSON even without a new live revision. Retain a
     // scrubbed replay only for an identical response, including rules and result.
-    if ((replayRecord || metadataError) && JSON.stringify(history) !== JSON.stringify(data)) {
+    if ((cachedRecord || metadataError) && JSON.stringify(history) !== JSON.stringify(data)) {
       resetReplay();
     }
   });
@@ -454,7 +459,9 @@ export function GameHistoryPanel({
   }, [position]);
 
   const replayGameState = position?.state;
-  const replayError = metadataError ?? position?.message;
+  const replayError = wrongBoard
+    ? 'The replay board does not match this game.'
+    : (metadataError ?? position?.message);
   // Fetch the moves again when the cached list itself could not be replayed.
   // Retrying metadata alone would keep rejecting the same recording.
   const reloadHistory = () => {
@@ -485,6 +492,7 @@ export function GameHistoryPanel({
     replayRequest.current = request;
     setReplayOpen(false);
     setReplayLoading(true);
+    setReplayRecord(null);
     setMetadataError(null);
 
     try {

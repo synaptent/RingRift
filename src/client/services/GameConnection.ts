@@ -413,10 +413,10 @@ export class SocketGameConnection implements GameConnection {
     emitNow(this.socket, 'player_move_by_id', payload);
   }
 
-  respondToChoice(choice: PlayerChoice, selectedOption: unknown): void {
+  respondToChoice(choice: PlayerChoice, selectedOption: unknown): boolean {
     if (!this.socket?.connected || !this._gameId) {
       console.warn('respondToChoice called without active socket/game');
-      return;
+      return false;
     }
 
     // RR-FIX-2026-01-15: Always use player_choice_response instead of player_move_by_id.
@@ -431,7 +431,7 @@ export class SocketGameConnection implements GameConnection {
       selectedOption,
     };
 
-    emitNow(this.socket, 'player_choice_response', response);
+    return emitNow(this.socket, 'player_choice_response', response);
   }
 
   respondToAIFallback(offerId: string, action: 'local' | 'retry'): void {

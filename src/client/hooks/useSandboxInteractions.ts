@@ -307,53 +307,24 @@ export function useSandboxInteractions({
         return;
       }
 
-      // RR-FIX-2026-01-11: Handle choose_territory_option moves for disconnected regions.
-      // When there are disconnected territory regions to process, let the player click
-      // anywhere to claim them. Auto-apply if there's only one option.
-      const territoryOptionMoves = validMoves.filter((m) => m.type === 'choose_territory_option');
-      if (territoryOptionMoves.length > 0) {
-        if (territoryOptionMoves.length === 1) {
-          // Only one region to claim - auto-apply on any click
-          // Clear validTargets so elimination targets can be computed after the move
-          setValidTargets([]);
-          void (async () => {
-            await engine.applyCanonicalMove(territoryOptionMoves[0]);
-            bumpSandboxTurn();
-            setSandboxStateVersion((v) => v + 1);
-            maybeRunSandboxAiIfNeeded();
-          })();
-          return;
-        }
-
-        // Multiple regions - check if click is within any move's disconnected region.
-        // RR-FIX-2026-01-12: Use move.disconnectedRegions[0].spaces directly instead of
-        // board.territories, which may not accurately represent the disconnected regions
-        // being offered for processing. Each choose_territory_option move carries its
-        // own region definition in disconnectedRegions[0].
-        for (const move of territoryOptionMoves) {
-          // Get the region's spaces from the move itself
-          const regionSpaces = move.disconnectedRegions?.[0]?.spaces ?? [];
-          if (regionSpaces.length === 0) continue;
-
-          // Check if the clicked position is within this move's region
-          const clickedInRegion = regionSpaces.some((space) => positionsEqual(space, pos));
-          if (clickedInRegion) {
-            // Clear validTargets so elimination targets can be computed after the move
-            setValidTargets([]);
-            void (async () => {
-              await engine.applyCanonicalMove(move);
-              bumpSandboxTurn();
-              setSandboxStateVersion((v) => v + 1);
-              maybeRunSandboxAiIfNeeded();
-            })();
-            return;
-          }
-        }
-        // Click wasn't in any claimable region - don't process further
+      // Even a lone region is optional. Clicking a stack or an unrelated
+      // square must not commit the player to paying for that region.
+      const regions = validMoves.filter((move) => move.type === 'choose_territory_option');
+      if (regions.length > 0) {
+        const claim = regions.find((move) =>
+          move.disconnectedRegions?.[0]?.spaces.some((space) => positionsEqual(space, pos))
+        );
+        if (!claim) return;
+        setValidTargets([]);
+        void (async () => {
+          await engine.applyCanonicalMove(claim);
+          if (activeEngine.current !== engine) return;
+          bumpSandboxTurn();
+          setSandboxStateVersion((v) => v + 1);
+          maybeRunSandboxAiIfNeeded();
+        })();
         return;
       }
-
-      // Fall through to normal handling if there are region choices (handled by handleDecisionClick)
     }
 
     // Line processing phase - auto-apply no_line_action when no lines to process

@@ -77,7 +77,7 @@ function createGameState(players: Player[]): GameState {
 
 function createGameResult(winner: number | undefined, reason: GameResult['reason']): GameResult {
   return {
-    winner,
+    ...(winner !== undefined && { winner }),
     reason,
     finalScore: {
       ringsEliminated: { 1: 10, 2: 8 },
@@ -779,7 +779,7 @@ describe('VictoryModal rematch deadline', () => {
     jest.useRealTimers();
   });
 
-  function offer(expiresAt: string, isRequester = false) {
+  function offer(expiresAt: string, isRequester = false, requestId = 'offer') {
     const players = createPlayers();
     return (
       <VictoryModal
@@ -796,12 +796,40 @@ describe('VictoryModal rematch deadline', () => {
           status: 'pending',
           isPending: true,
           isRequester,
-          requestId: 'offer',
+          requestId,
           expiresAt,
         }}
       />
     );
   }
+
+  it.each(['Accept', 'Decline'])('does not carry a held %s into a new offer', async (name) => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    const { rerender } = render(offer(at(10000)));
+    const answer = () => screen.getByRole('button', { name });
+
+    await user.pointer({ target: answer(), keys: '[MouseLeft>]' });
+    rerender(offer(at(30000), false, 'replacement'));
+    await user.pointer({ target: answer(), keys: '[/MouseLeft]' });
+    expect(respond).not.toHaveBeenCalled();
+
+    await user.click(answer());
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(respond).toHaveBeenCalledWith('replacement');
+  });
+
+  it('preserves a held answer across a countdown tick on the same offer', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    render(offer(at(30000)));
+    const accept = () => screen.getByRole('button', { name: 'Accept' });
+    await user.pointer({ target: accept(), keys: '[MouseLeft>]' });
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+    await user.pointer({ target: accept(), keys: '[/MouseLeft]' });
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(respond).toHaveBeenCalledWith('offer');
+  });
 
   it.each([1, 999])('keeps the offer usable for the last %i ms only', (ms) => {
     render(offer(at(ms)));

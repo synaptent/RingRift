@@ -202,24 +202,31 @@ export async function loadCuratedScenarios(): Promise<LoadableScenario[]> {
   }
 }
 
+export type DeviceSaveIssue = 'unavailable' | 'partial';
+
 /**
  * Load custom scenarios from localStorage.
+ * Report unreadable saves separately so the picker can still show healthy cards.
  *
  * @returns Array of user-saved scenarios
  */
-export function loadCustomScenarios(): LoadableScenario[] {
+export function loadCustomScenarios(
+  onIssue?: (issue: DeviceSaveIssue) => void
+): LoadableScenario[] {
   try {
     // Repair only the picker's copy. An unrelated save must not rewrite a
     // position's original metadata or discard an entry we cannot display.
-    return readCustomScenarios('display')
-      .filter(hasScenarioCard)
-      .map((s) => ({
-        ...s,
-        name: typeof s.name === 'string' ? s.name : s.id,
-        ...scenarioDisplayMetadata(s),
-      }));
+    const rows = readCustomScenarios('display');
+    const cards = rows.filter(hasScenarioCard);
+    if (cards.length < rows.length) onIssue?.('partial');
+    return cards.map((s) => ({
+      ...s,
+      name: typeof s.name === 'string' ? s.name : s.id,
+      ...scenarioDisplayMetadata(s),
+    }));
   } catch (err) {
     console.warn('Failed to load custom scenarios from localStorage', err);
+    onIssue?.('unavailable');
     return [];
   }
 }
@@ -252,7 +259,7 @@ function readCustomScenarios(operation: 'display' | 'save' | 'delete'): unknown[
     if (!Array.isArray(parsed)) throw new Error('Stored scenario list is not an array.');
     return parsed;
   } catch (err) {
-    if (operation === 'delete') throw err;
+    if (operation !== 'save') throw err;
     console.warn('Failed to parse custom scenarios from localStorage', err);
     return [];
   }

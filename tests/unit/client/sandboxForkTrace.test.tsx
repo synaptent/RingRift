@@ -114,3 +114,22 @@ it('does not carry a live arrow into a new game forked from a replay', async () 
   expect(game.view().boardState.stacks.has('3,2')).toBe(true);
   expect(arrow()).toBeUndefined();
 });
+
+it('keeps the placed stack ready to move when playing on from a replay', async () => {
+  const game = await open('You and a friend');
+  await game.press(3, 4);
+  const original = game.engine();
+  const recorded = original.getGameState();
+  expect(recorded.mustMoveFromStackKey).toBe('3,4');
+  await game.playOnFrom(recorded);
+  expect(game.engine()).not.toBe(original);
+  expect(game.view().selectedPosition).toEqual({ x: 3, y: 4 });
+  expect(game.view().validTargets).toContainEqual({ x: 3, y: 2 });
+  await game.press(3, 2);
+  const state = game.engine().getGameState();
+  expect(state.moveHistory.slice(0, 2).map((move) => move.type)).toEqual([
+    'place_ring',
+    'move_stack',
+  ]);
+  expect(state.board.stacks.get('3,2')?.rings).toEqual([1]);
+});

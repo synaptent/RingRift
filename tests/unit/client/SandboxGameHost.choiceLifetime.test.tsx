@@ -1,16 +1,25 @@
+import { readFileSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
+import {
+  loadVectorScenarios,
+  loadCuratedScenarios,
+} from '../../../src/client/sandbox/scenarioLoader';
 import React from 'react';
+import { toast } from 'react-hot-toast';
 import { getSquareCell } from './SandboxGameHost.testUtils';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { gameApi } from '../../../src/client/services/api';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { MemoryRouter, useNavigate, Route, Routes } from 'react-router-dom';
+import { addCornerClaim } from '../../helpers/territoryChoices';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import * as lifecycle from '../../../src/client/hooks/useSandboxGameLifecycle';
 import * as interactions from '../../../src/client/hooks/useSandboxInteractions';
 import * as clock from '../../../src/client/hooks/useSandboxClock';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
-import type { GameState, PlayerChoice } from '../../../src/shared/types/game';
+import { addMarker, addStack, createTestMove } from '../../utils/fixtures';
+import type { GameState, Move, PlayerChoice } from '../../../src/shared/types/game';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
 
@@ -318,6 +327,53 @@ describe('sandbox choice lifetime across game boundaries', () => {
       fireEvent.click(getSquareCell(cell.x, cell.y));
     });
     expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+  });
+
+  it('lets a restored territory be declined exactly once without claiming or paying', async () => {
+    const game = setup(2, true);
+    const position = game.engine().getGameState();
+    position.currentPhase = 'territory_processing';
+    addCornerClaim(position);
+    await game.restore(false, position);
+    const engine = game.engine();
+    expect(engine.getValidMoves(1).map((m) => m.type)).toEqual(
+      expect.arrayContaining(['choose_territory_option', 'skip_territory_processing'])
+    );
+    const submit = jest.spyOn(engine, 'applyCanonicalMove');
+    const button = screen.getByTestId('sandbox-skip-territory-button');
+    await act(async () => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+    expect(submit).toHaveBeenCalledTimes(1);
+    const after = engine.getGameState();
+    expect(after.moveHistory.slice(1).map((m) => m.type)).toEqual(['skip_territory_processing']);
+    expect(after.board.stacks.get('4,4')?.capHeight).toBe(1);
+    expect(after.board.collapsedSpaces.size).toBe(0);
+    expect(after.currentPlayer).toBe(2);
+    expect(screen.queryByTestId('sandbox-skip-territory-button')).not.toBeInTheDocument();
+  });
+
+  it('highlights the legal corner of a restored territory without cached regions', async () => {
+    const game = setup(2, true);
+    const position = game.engine().getGameState();
+    position.currentPhase = 'territory_processing';
+    addCornerClaim(position);
+    expect(position.board.territories.size).toBe(0);
+    await game.restore(false, position);
+    expect(game.view().validTargets).toEqual([{ x: 7, y: 0 }]);
+  });
+
+  it('never offers a restored territory decline during mandatory payment', async () => {
+    const game = setup(2, true);
+    await game.restore();
+    expect(
+      game
+        .engine()
+        .getValidMoves(1)
+        .map((m) => m.type)
+    ).toContain('eliminate_rings_from_stack');
+    expect(screen.queryByTestId('sandbox-skip-territory-button')).not.toBeInTheDocument();
   });
 
   it('only the returned page starts the AI after a synthetic cross-route choice', async () => {
@@ -838,6 +894,104 @@ describe('sandbox choice lifetime across game boundaries', () => {
     }
   );
 
+  it('admits both built-in catalogs before opponent checks but rejects a damaged copy', async () => {
+    const original = globalThis.fetch;
+    const catalogs = async () => {
+      // Vite copies contract fixtures into the client. The top-level public/
+      // folder contains a different, older set of vectors.
+      globalThis.fetch = jest.fn(async (url: string) => {
+        const file =
+          url === '/scenarios/curated.json'
+            ? resolve(__dirname, '../../../src/client/public/scenarios/curated.json')
+            : resolve(__dirname, '../../fixtures/contract-vectors/v2', basename(url));
+        return { ok: true, json: async () => JSON.parse(readFileSync(file, 'utf8')) };
+      }) as unknown as typeof fetch;
+      try {
+        return await Promise.all([loadVectorScenarios(), loadCuratedScenarios()]);
+      } finally {
+        globalThis.fetch = original;
+      }
+    };
+    const [vectors, curated] = await catalogs();
+    expect(vectors).toHaveLength(44);
+    expect(curated).toHaveLength(34);
+
+    const game = setup();
+    const current = game.engine();
+    const select = jest.mocked(picker.ScenarioPickerModal).mock.calls.at(-1)?.[0].onSelectScenario;
+    if (!select) throw new Error('No scenario picker');
+    // End at the handoff to readiness. No AI or replacement game is needed.
+    const check = jest.mocked(checkOpponents).mockClear().mockResolvedValue(null);
+    const refused: string[] = [];
+    await act(async () => {
+      for (const position of [...vectors, ...curated]) {
+        check.mockClear();
+        await select(position);
+        if (check.mock.calls.length !== 1) refused.push(position.id);
+      }
+    });
+    expect(refused).toEqual([]);
+
+    const diagonal = vectors.find((s) => s.id === 'line.diagonal.no_line');
+    if (!diagonal) throw new Error('Missing diagonal position');
+    const damaged = JSON.parse(JSON.stringify(diagonal));
+    delete damaged.state.board.markers['4,4'].type;
+    check.mockClear();
+    await act(async () => {
+      await select(damaged);
+    });
+    expect(check).not.toHaveBeenCalled();
+    expect(game.engine()).toBe(current);
+  });
+
+  it.each(['wrong board', 'wrong seats', 'missing state', 'missing origin'])(
+    'keeps a pending capture playable after choosing a device save with %s',
+    async (damage) => {
+      const game = setup(2, true);
+      const engine = game.engine();
+      const config = game.state().config;
+      const answer = game.request();
+      const waiting = game.resolver();
+      const select = jest
+        .mocked(picker.ScenarioPickerModal)
+        .mock.calls.at(-1)?.[0].onSelectScenario;
+      if (!select) throw new Error('No scenario picker');
+      const state = serializeGameState(engine.getGameState());
+      if (damage === 'missing origin') {
+        state.currentPhase = 'movement';
+        state.mustMoveFromStackKey = '7,7';
+      }
+      const error = jest.spyOn(toast, 'error');
+      jest.mocked(checkOpponents).mockClear();
+      await act(async () => {
+        await select({
+          id: 'saved',
+          name: 'Device save',
+          description: '',
+          category: 'custom',
+          tags: [],
+          boardType: damage === 'wrong board' ? 'hex8' : 'square8',
+          playerCount: damage === 'wrong seats' ? 3 : 2,
+          source: 'custom',
+          createdAt: '2026-01-01T00:00:00Z',
+          state: damage === 'missing state' ? JSON.parse('null') : state,
+        });
+      });
+      expect(game.engine() === engine).toBe(true);
+      expect(game.state().config).toEqual(config);
+      expect(checkOpponents).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/position|board|player/i));
+      expect(game.resolver()).toBe(waiting);
+      await act(async () => {
+        game.view().onCellClick(cell);
+      });
+      expect(answer).toHaveBeenCalledTimes(1);
+      await game.restore(false);
+      expect(game.fromScenario()).toBe(true);
+      expect(game.engine()).not.toBe(engine);
+    }
+  );
+
   it('retains the active scenario and its decision if a preset is declined', async () => {
     const game = setup();
     await game.restore(false);
@@ -1032,6 +1186,58 @@ describe('sandbox choice lifetime across game boundaries', () => {
       fireEvent.change(current, { target: { value: '0' } });
       expect(game.view().isInReplayMode).toBe(true);
       expect(current).toHaveValue('0');
+    }
+  );
+
+  it.each([false, true])(
+    'requires a deliberate claim inside a saved region before payment (two regions %s)',
+    async (two) => {
+      const game = setup(2, true);
+      const position = game.engine().getGameState();
+      position.currentPhase = 'territory_processing';
+      position.players[0].ringsInHand -= 2;
+      addStack(position.board, stack, 1, 2);
+      addMarker(position.board, { x: 6, y: 0 }, 1);
+      addMarker(position.board, { x: 6, y: 1 }, 1);
+      addMarker(position.board, { x: 7, y: 2 }, 1);
+      if (two) {
+        addMarker(position.board, { x: 0, y: 6 }, 1);
+        addMarker(position.board, { x: 1, y: 7 }, 1);
+      }
+      addMarker(position.board, { x: 3, y: 4 }, 1);
+      position.moveHistory = [
+        createTestMove(1, { type: 'move_stack', from: { x: 3, y: 4 }, to: stack }) as Move,
+      ];
+      await game.restore(false, position);
+      const engine = game.engine();
+      expect(engine.getGameState().currentPhase).toBe('territory_processing');
+      const claims = engine.getValidMoves(1).filter((m) => m.type === 'choose_territory_option');
+      expect(claims).toHaveLength(two ? 2 : 1);
+      const submit = jest.spyOn(engine, 'applyCanonicalMove');
+      // A tap on the stack or an empty square cannot buy the region.
+      await act(async () => {
+        fireEvent.click(getSquareCell(stack.x, stack.y));
+        fireEvent.click(getSquareCell(3, 3));
+      });
+      expect(submit).not.toHaveBeenCalled();
+      expect(engine.getGameState().moveHistory).toHaveLength(1);
+
+      await act(async () => {
+        fireEvent.click(getSquareCell(7, 1));
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+      const after = engine.getGameState();
+      expect(after.moveHistory[1]?.type).toBe('choose_territory_option');
+      expect(after.board.collapsedSpaces.get('7,0')).toBe(1);
+      expect(after.board.collapsedSpaces.get('7,1')).toBe(1);
+      expect(after.board.collapsedSpaces.has('0,7')).toBe(false);
+      expect(after.board.stacks.get('5,4')?.capHeight).toBe(2);
+      expect(engine.getValidMoves(1).map((m) => m.type)).toContain('eliminate_rings_from_stack');
+      await act(async () => {
+        fireEvent.click(getSquareCell(stack.x, stack.y));
+      });
+      expect(engine.getGameState().moveHistory[2]?.type).toBe('eliminate_rings_from_stack');
+      expect(engine.getGameState().board.stacks.has('5,4')).toBe(false);
     }
   );
 

@@ -210,6 +210,36 @@ describe('the opening saved with a custom sandbox game', () => {
     expect(loaded.getStateAtMoveIndex(0)).toBeNull();
   });
 
+  it.each([
+    ['the final landing', { x: 3, y: 2 }],
+    ['an off-board cell', { x: 8, y: 0 }],
+  ] as const)(
+    'blocks Undo into a saved opening whose stack points to %s',
+    async (_label, position) => {
+      const original = customGame();
+      await original.handleHumanCellClick({ x: 3, y: 4 });
+      await original.handleHumanCellClick({ x: 3, y: 2 });
+      const saved = original.getSerializedState();
+      const opening = original.getSerializedOpening();
+      if (!opening) throw new Error('no opening');
+      expect(
+        undo(undo(load(saved, opening)))
+          .getGameState()
+          .board.stacks.get('0,0')?.position
+      ).toEqual({ x: 0, y: 0 });
+
+      // A device save goes straight to the engine without the file import checks.
+      opening.board.stacks['0,0'].position = position;
+      const loaded = load(saved, opening);
+      expect(loaded.getSerializedState().board).toEqual(saved.board);
+      expect(loaded.getGameState().currentPlayer).toBe(2);
+      const undoIndex = loaded.getUndoIndex();
+      expect(undoIndex === null ? null : loaded.getPlaybackUntil(undoIndex)).toBeNull();
+      expect(loaded.getStateAtMoveIndex(0)).toBeNull();
+      expect(loaded.getSerializedOpening()).toBeNull();
+    }
+  );
+
   it('still rebuilds an ordinary game when its saved opening is damaged', async () => {
     const original = engine();
     await playRandomly(original, 5, 12);
@@ -279,6 +309,34 @@ describe('the opening saved with a custom sandbox game', () => {
     check(back);
     back['_stateSnapshots'].pop();
     check(back);
+  });
+
+  it('keeps absent game settings absent even if the opening supplies them', () => {
+    const game = customGame();
+    const opening = {
+      ...game.getSerializedState(),
+      rulesOptions: { swapRuleEnabled: true },
+      lpsRoundsRequired: 1,
+      territoryVictoryMinimum: 1,
+    };
+    const saved = { ...game.getGameState() };
+    delete saved.rulesOptions;
+    delete saved.lpsRoundsRequired;
+    delete saved.territoryVictoryMinimum;
+
+    const restored = restoreOpening(opening, saved);
+    expect(restored).not.toBeNull();
+    expect(restored).not.toHaveProperty('rulesOptions');
+    expect(restored).not.toHaveProperty('lpsRoundsRequired');
+    expect(restored).not.toHaveProperty('territoryVictoryMinimum');
+
+    const settings = {
+      rulesOptions: { swapRuleEnabled: false },
+      lpsRoundsRequired: 3,
+      territoryVictoryMinimum: 33,
+    };
+    expect(restoreOpening(opening, { ...saved, ...settings })).toMatchObject(settings);
+    expect(opening.rulesOptions.swapRuleEnabled).toBe(true);
   });
 
   it('plays on by the rules of the saved game, not those in an edited opening', async () => {

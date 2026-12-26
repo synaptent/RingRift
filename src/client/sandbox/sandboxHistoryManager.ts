@@ -25,6 +25,7 @@ import {
   deserializeGameState,
   type SerializedGameState,
 } from '../../shared/engine/contracts/serialization';
+import { scenarioPositionError } from './scenarioValidation';
 
 /**
  * Interface for accessing and modifying game state from the sandbox engine.
@@ -113,15 +114,13 @@ export function appendHistoryEntry(
     normalizeMoveNumber: true,
   });
 
-  // Capture state snapshots for history playback.
-  // For the first move, also capture the initial state (before any moves).
-  const currentHistory = after.history;
-  if (currentHistory.length === 0) {
+  // Reloading a saved position rebuilds snapshots but starts a new structured
+  // history. Its first entry must not replace the opening with the saved board.
+  const snapshots = hooks.getStateSnapshots();
+  if (after.history.length === 0 && snapshots.length === 0) {
     hooks.setInitialStateSnapshot(cloneGameState(before));
   }
 
-  // Capture the "after" state for this move.
-  const snapshots = hooks.getStateSnapshots();
   hooks.setStateSnapshots([...snapshots, cloneGameState(after)]);
 
   const newState: GameState = {
@@ -238,6 +237,9 @@ export function restoreOpening(
   finalState: GameState
 ): GameState | null {
   try {
+    // A device save can bypass file import. Replaying to the same final
+    // position does not check a stack's own coordinates against its cell.
+    if (scenarioPositionError(saved, finalState.boardType, finalState.players.length)) return null;
     const opening = deserializeGameState(saved);
     if (opening.moveHistory.length > 0 || opening.boardType !== finalState.boardType) return null;
     const players = playersAtStart(finalState).flatMap((player) => {
@@ -250,22 +252,21 @@ export function restoreOpening(
       return null;
     // The game goes on by its own rules after Undo, whatever an edited file says here.
     const {
-      id,
-      rulesOptions,
-      victoryThreshold,
-      territoryVictoryThreshold,
-      territoryVictoryMinimum,
-      lpsRoundsRequired,
-    } = finalState;
+      rulesOptions: _openingOptions,
+      territoryVictoryMinimum: _openingMinimum,
+      lpsRoundsRequired: _openingRounds,
+      ...position
+    } = opening;
+    const { rulesOptions, territoryVictoryMinimum, lpsRoundsRequired } = finalState;
     return {
-      ...opening,
-      id,
+      ...position,
+      id: finalState.id,
       players,
-      rulesOptions,
-      victoryThreshold,
-      territoryVictoryThreshold,
-      territoryVictoryMinimum,
-      lpsRoundsRequired,
+      victoryThreshold: finalState.victoryThreshold,
+      territoryVictoryThreshold: finalState.territoryVictoryThreshold,
+      ...(rulesOptions !== undefined && { rulesOptions }),
+      ...(territoryVictoryMinimum !== undefined && { territoryVictoryMinimum }),
+      ...(lpsRoundsRequired !== undefined && { lpsRoundsRequired }),
     };
   } catch {
     return null;

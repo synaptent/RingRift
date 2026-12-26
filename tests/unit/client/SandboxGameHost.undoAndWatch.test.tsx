@@ -135,6 +135,44 @@ describe('sandbox undo', () => {
     expect(game.moves().slice(0, 2)).toEqual(['place_ring', 'move_stack']);
   });
 
+  it.each([{ metaKey: true }, { ctrlKey: true }])(
+    'limits Undo to an unobscured result (%j)',
+    async (modifier) => {
+      jest.spyOn(storage, 'storeGameLocally').mockResolvedValue({ success: true, id: 'x' });
+      const game = await open('You and a friend');
+      await game.press({ x: 3, y: 4 });
+      await game.press({ x: 3, y: 2 });
+      const first = game.engine().getGameState().id;
+      await act(async () => {
+        finish(game.engine(), 2);
+        game.state().setSandboxStateVersion((v) => v + 1);
+      });
+      // Skip the final move and the pause on the last position.
+      for (let i = 0; i < 2; i++) {
+        fireEvent.keyDown(document.body, { key: ' ' });
+        fireEvent.keyUp(document.body, { key: ' ' });
+      }
+      const result = screen.getByTestId('victory-modal');
+      expect(result.closest('[aria-modal="true"]')).toBeInTheDocument();
+      fireEvent.keyDown(result, { key: '?' });
+      const controls = screen.getByTestId('board-controls-close-button');
+      await act(async () => {
+        fireEvent.keyDown(controls, { key: 'z', ...modifier });
+      });
+      expect(game.engine().getGameState().id).toBe(first);
+      expect(game.engine().getGameState().gameStatus).toBe('completed');
+      fireEvent.click(controls);
+      expect(result).toBeInTheDocument();
+      await act(async () => {
+        fireEvent.keyDown(result, { key: 'z', ...modifier });
+      });
+      expect(result).not.toBeInTheDocument();
+      expect(game.engine().getGameState().gameStatus).toBe('active');
+      expect(game.engine().getGameState().id).not.toBe(first);
+      expect(game.moves()).toEqual(['place_ring']);
+    }
+  );
+
   it('plays on after a finished game, and saves the new ending as its own game', async () => {
     const store = jest
       .spyOn(storage, 'storeGameLocally')
@@ -279,6 +317,8 @@ describe('sandbox undo', () => {
       expect(before).toMatchObject({ status: 'active', phase, player: 1 });
       const undoIndex = saved.getUndoIndex();
       expect(saved.forfeitOnTime(1)).toBe(true);
+      const opening = withOpening ? saved.getSerializedOpening() : null;
+      expect(opening !== null).toBe(withOpening);
 
       await act(async () => {
         modal.mock.calls.at(-1)?.[0].onSelectScenario({
@@ -292,19 +332,53 @@ describe('sandbox undo', () => {
           createdAt: '2026-01-01T00:00:00Z',
           source: 'custom',
           state: saved.getSerializedState(),
-          opening: withOpening ? (saved.getSerializedOpening() ?? undefined) : undefined,
+          ...(opening && { opening }),
         });
       });
       expect(position(game.engine())).toEqual(before);
       if (withOpening) {
         expect(game.engine().getUndoIndex()).toBe(undoIndex);
         expect(game.engine().getPlaybackUntil(undoIndex ?? -1)).not.toBeNull();
+        expect(game.undoButton()).toBeEnabled();
+      } else {
+        // A custom position cannot be recreated from an empty board.
+        expect(game.engine().getStateAtMoveIndex(0)).toBeNull();
+        expect(game.undoButton()).toBeDisabled();
+        expect(game.engine().getUndoIndex()).toBeNull();
+      }
+      if (phase === 'chain_capture') {
+        const previous = game.engine();
+        const chain = previous.getChainCaptureContextForCurrentPlayer();
+        if (!chain) throw new Error('expected the next capture');
+        const landing = chain.landings[0];
+        expect(game.view().validTargets).toContainEqual(landing);
+
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+        });
+        expect(game.engine()).not.toBe(previous);
+        expect(position(game.engine())).toEqual(before);
+        expect(game.view().selectedPosition).toEqual(chain.from);
+        expect(game.view().validTargets).toContainEqual(landing);
+        await game.press(landing);
+        expect(game.moves()[before.played.length]).toBe('continue_capture_segment');
+        expect(game.engine().getGameState().board.stacks.has(`${landing.x},${landing.y}`)).toBe(
+          true
+        );
+        return;
       }
       if (phase !== 'movement') return;
 
       // The ring for this turn is on the board already, so this press places no other.
       await game.press({ x: 5, y: 1 });
       expect(position(game.engine())).toEqual(before);
+
+      // The placed stack is already selected. Picking it again could add a ring.
+      expect(game.view().selectedPosition).toEqual({ x: 0, y: 3 });
+      expect(game.view().validTargets).toContainEqual({ x: 0, y: 1 });
+      await game.press({ x: 0, y: 1 });
+      expect(game.moves().slice(0, 2)).toEqual(['place_ring', 'move_stack']);
+      expect(game.engine().getGameState().board.stacks.get('0,1')?.rings).toEqual([1]);
     });
   });
 

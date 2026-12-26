@@ -14,6 +14,7 @@ import type {
   BoardDecisionHighlightsViewModel,
 } from '../adapters/gameViewModels';
 import { useAccessibility } from '../contexts/AccessibilityContext';
+import { isInTopDialog } from './ui/Dialog';
 import { BoardSurface } from './board/BoardSurface';
 import { ChainPath, LastMoveTrace, MovingStack } from './board/BoardPaths';
 import { ClaimFill, LeavingRings, fillDelay } from './board/BoardEffects';
@@ -573,7 +574,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
   // Clear selection handler
   const clearSelection = useCallback(() => {
-    setFocusedPosition(null);
+    // Escape clears the selection while keyboard focus stays on the same cell.
     onClearSelection?.();
     // Announce to screen readers
     setAnnouncement('Selection cleared');
@@ -584,6 +585,23 @@ export const BoardView: React.FC<BoardViewProps> = ({
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       // Only handle navigation if we're in the board area
       if (!boardContainerRef.current?.contains(e.target as Node)) {
+        return;
+      }
+
+      // Pressing a landing can submit pending rings before the host sees the key.
+      if (e.defaultPrevented) return;
+      const activatesCell = e.key === 'Enter' || e.key === ' ';
+      if (
+        (activatesCell || e.key === 'Escape') &&
+        (e.nativeEvent.isComposing ||
+          e.ctrlKey ||
+          e.metaKey ||
+          e.altKey ||
+          e.shiftKey ||
+          !isInTopDialog(e.currentTarget))
+      ) {
+        // Suppress the button's native click, but leave Escape to the dialog.
+        if (activatesCell) e.preventDefault();
         return;
       }
 
@@ -610,6 +628,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
           // A second press can commit a move. Holding the key only selects once.
           if (e.repeat) return;
           if (focusedPosition && onCellClick && !isSpectator) {
+            // The board region is a separate tab stop. Only activate the focused cell.
+            const cell = cellRefs.current.get(positionToString(focusedPosition));
+            if (cell !== e.currentTarget.ownerDocument.activeElement) return;
             onCellClick(focusedPosition);
             // Announce selection
             const stack = board.stacks.get(positionToString(focusedPosition));

@@ -47,6 +47,17 @@ describe('puzzleProgress utilities', () => {
     expect(loadSolvedPuzzleIds().size).toBe(0);
   });
 
+  it('never overwrites unknown progress after a storage read failure', () => {
+    const storage = {
+      getItem() {
+        throw new Error('Storage unavailable');
+      },
+      setItem: jest.fn(),
+    };
+    saveSolvedPuzzleIds(['p1'], storage);
+    expect(storage.setItem).not.toHaveBeenCalled();
+  });
+
   it('builds a clean shareable puzzle URL with encoded id', () => {
     expect(buildPuzzleShareUrl('https://ringrift.gg/', '/puzzles', 'hex8_2p_abc_12')).toBe(
       'https://ringrift.gg/puzzles?id=hex8_2p_abc_12'
