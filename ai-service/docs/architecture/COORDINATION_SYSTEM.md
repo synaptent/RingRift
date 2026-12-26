@@ -78,15 +78,16 @@ class MyCoordinator(CoordinatorBase):
 ```
 
 **Status States:**
-| Status | Description |
-|--------------|----------------------------------------|
-| INITIALIZING | Initial state before setup |
-| READY | Initialized, ready to start |
-| RUNNING | Actively processing |
-| PAUSED | Temporarily suspended |
-| DRAINING | Finishing in-progress work |
-| ERROR | Error state |
-| STOPPED | Shutdown complete |
+
+| Status       | Description                 |
+| ------------ | --------------------------- |
+| INITIALIZING | Initial state before setup  |
+| READY        | Initialized, ready to start |
+| RUNNING      | Actively processing         |
+| PAUSED       | Temporarily suspended       |
+| DRAINING     | Finishing in-progress work  |
+| ERROR        | Error state                 |
+| STOPPED      | Shutdown complete           |
 
 ### Mixins
 
@@ -223,14 +224,15 @@ async with CoordinatedTask(TaskType.TRAINING, "node-1") as task:
 ```
 
 **Task Limits:**
-| Resource | Per-Node | Cluster-Wide |
-|-------------------|----------|--------------|
-| Selfplay | 32 | 500 |
-| Training | 1 | 3 |
-| CMA-ES | - | 1 |
-| Tournament | - | 2 |
-| Pipeline | - | 1 |
-| Improvement Loop | - | 1 |
+
+| Resource         | Per-Node | Cluster-Wide |
+| ---------------- | -------- | ------------ |
+| Selfplay         | 32       | 500          |
+| Training         | 1        | 3            |
+| CMA-ES           | -        | 1            |
+| Tournament       | -        | 2            |
+| Pipeline         | -        | 1            |
+| Improvement Loop | -        | 1            |
 
 **Resource Types:**
 
@@ -288,13 +290,14 @@ max_jobs = get_max_selfplay_for_node(
 ```
 
 **Utilization Targets:**
-| Threshold | Value | Action |
-|------------------|-------|---------------------|
-| Scale Up | <55% | Add more jobs |
-| Target Min | 60% | Lower bound |
-| Target Optimal | 70% | Sweet spot |
-| Target Max | 80% | Upper bound |
-| Scale Down | >85% | Reduce jobs |
+
+| Threshold      | Value | Action        |
+| -------------- | ----- | ------------- |
+| Scale Up       | <55%  | Add more jobs |
+| Target Min     | 60%   | Lower bound   |
+| Target Optimal | 70%   | Sweet spot    |
+| Target Max     | 80%   | Upper bound   |
+| Scale Down     | >85%  | Reduce jobs   |
 
 **PID Controller:**
 
@@ -305,14 +308,15 @@ max_jobs = get_max_selfplay_for_node(
 - Output smoothing with EMA
 
 **Hardware-Aware Limits:**
-| GPU Type | Max Jobs/GPU | Notes |
-|--------------|--------------|--------------------------|
-| GH200 | ~48 | Limited by CPU cores |
-| H100/H200 | 24 | 80GB VRAM |
-| A100/L40 | 16 | 40-80GB VRAM |
-| RTX 4090 | 10 | 24GB VRAM |
-| RTX 4080 | 8 | 16GB VRAM |
-| RTX 3070 | 4 | 8GB VRAM |
+
+| GPU Type  | Max Jobs/GPU | Notes                |
+| --------- | ------------ | -------------------- |
+| GH200     | ~48          | Limited by CPU cores |
+| H100/H200 | 24           | 80GB VRAM            |
+| A100/L40  | 16           | 40-80GB VRAM         |
+| RTX 4090  | 10           | 24GB VRAM            |
+| RTX 4080  | 8            | 16GB VRAM            |
+| RTX 3070  | 4            | 8GB VRAM             |
 
 ### 3. Safeguards (`safeguards.py`)
 
@@ -355,13 +359,14 @@ safeguards.deactivate_emergency()
 - `HALF_OPEN` - Testing recovery
 
 **Resource Thresholds (enforced 2025-12-16):**
-| Resource | Warning | Critical |
-|----------|---------|----------|
-| Disk | 65% | 70% |
-| Memory | 70% | 80% |
-| CPU | 70% | 80% |
-| GPU | 70% | 80% |
-| Load Avg | - | 1.5x CPUs|
+
+| Resource | Warning | Critical  |
+| -------- | ------- | --------- |
+| Disk     | 65%     | 70%       |
+| Memory   | 70%     | 80%       |
+| CPU      | 70%     | 80%       |
+| GPU      | 70%     | 80%       |
+| Load Avg | -       | 1.5x CPUs |
 
 ### 4. Bandwidth Manager (`bandwidth_manager.py`)
 
@@ -389,20 +394,22 @@ if bw_mgr.can_transfer("runpod-a100-1", "models"):
 ```
 
 **Bandwidth Limits:**
+
 | Host Type | Bandwidth |
-|------------|------------|
-| Runpod | 1 Gbps |
-| GH200 | 2.5 Gbps |
-| AWS | 500 Mbps |
-| Default | 100 Mbps |
+| --------- | --------- |
+| Runpod    | 1 Gbps    |
+| GH200     | 2.5 Gbps  |
+| AWS       | 500 Mbps  |
+| Default   | 100 Mbps  |
 
 **Priority Factors:**
-| Priority | Factor |
-|------------|--------|
-| Critical | 1.0 |
-| High | 0.5 |
-| Normal | 0.25 |
-| Background | 0.1 |
+
+| Priority   | Factor |
+| ---------- | ------ |
+| Critical   | 1.0    |
+| High       | 0.5    |
+| Normal     | 0.25   |
+| Background | 0.1    |
 
 ### 5. Duration Scheduler (`duration_scheduler.py`)
 
@@ -433,12 +440,13 @@ scheduler.record_duration("training", "square8_2p", actual_seconds=14400)
 ```
 
 **Default Durations:**
+
 | Task Type | Duration |
-|------------|----------|
-| Selfplay | 1 hour |
-| Training | 4 hours |
-| CMA-ES | 8 hours |
-| Pipeline | 6 hours |
+| --------- | -------- |
+| Selfplay  | 1 hour   |
+| Training  | 4 hours  |
+| CMA-ES    | 8 hours  |
+| Pipeline  | 6 hours  |
 
 **Peak Hours:**
 
@@ -672,7 +680,6 @@ print(json.dumps(get_utilization_status(), indent=2))
 ### Monitoring
 
 - **Grafana Dashboard**: `monitoring/grafana/dashboards/coordinators.json`
-- **Prometheus Alerts**: `monitoring/prometheus/rules/coordinator_alerts.yml`
 - **Admin Endpoints**:
   - `GET /admin/health/coordinators` - Coordinator health status
   - `GET /admin/health/full` - Full system health check
