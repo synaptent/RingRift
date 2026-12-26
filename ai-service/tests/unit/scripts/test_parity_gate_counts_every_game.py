@@ -16,6 +16,7 @@ from app.db import parity_validator
 from app.db.game_replay import GameReplayDB
 from app.game_engine import GameEngine
 from app.models import BoardType
+from app.training.canonical_sources import check_database_parity_status
 from app.training.initial_state import create_initial_state
 from scripts import (
     check_database_integrity,
@@ -364,6 +365,53 @@ def test_the_gate_fails_without_games(monkeypatch, tmp_path, make_db, mode, exis
     assert _run_script(monkeypatch, run_python_parity_gate, "--db", database, *mode) == 1
     if exists:
         assert _verdicts(database)[1] is None
+
+
+def test_a_replay_in_python_alone_is_no_verdict(monkeypatch, capsys, make_db):
+    marks = {
+        "new": "pending", "waiting": "pending_gate", "unknown": None, "compared": "passed", "differs": "failed",
+        "old": "non_canonical_history",
+    }
+    database = make_db("games.db", *marks)
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.executemany("UPDATE games SET parity_status = ? WHERE game_id = ?", [(m, g) for g, m in marks.items()])
+
+    assert _run_script(monkeypatch, run_python_parity_gate, "--db", database) == 0
+
+    assert "REPLAYED, NOT COMPARED WITH TYPESCRIPT - 5/5 games" in capsys.readouterr().out
+    waiting = dict.fromkeys(("new", "waiting", "unknown"), "pending_gate")
+    assert _verdicts(database) == ({**marks, **waiting}, None)
+    with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute("SELECT COUNT(parity_checked_at) FROM games").fetchone() == (0,)
+    assert check_database_parity_status(Path(database))[0] is False
+
+
+def test_a_game_that_only_python_replayed_is_compared_later(monkeypatch, make_db, typescript):
+    database = make_db("games.db", "one")
+
+    assert _run_script(monkeypatch, run_python_parity_gate, "--db", database) == 0
+    assert _run_script(monkeypatch, tag_games_parity_status, database, "--pending-only") == 0
+
+    assert _verdicts(database)[0] == {"one": "passed"}
+
+
+@pytest.mark.parametrize("stored", ["passed", None])
+def test_a_game_that_python_cannot_replay_fails(monkeypatch, make_db, stored):
+    database = make_db("games.db", "one", "two")
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("UPDATE games SET parity_status = ?", (stored,))
+    replay = parity_validator.validate_game_python_only
+
+    def fail_one(db, game_id, **kwargs):
+        result = replay(db, game_id, **kwargs)
+        if game_id == "two":
+            result.passed, result.error_message = False, "made-up fault"
+        return result
+
+    monkeypatch.setattr(parity_validator, "validate_game_python_only", fail_one)
+
+    assert _run_script(monkeypatch, run_python_parity_gate, "--db", database) == 1
+    assert _verdicts(database) == ({"one": stored or "pending_gate", "two": "failed"}, "failed")
 
 
 def test_storing_hashes_has_no_dry_run(monkeypatch, make_db):

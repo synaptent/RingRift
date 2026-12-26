@@ -138,7 +138,7 @@ def check_database_parity_status(db_path: Path) -> tuple[bool, str]:
         total = sum(status_counts.values())
         passed = status_counts.get("passed", 0)
         failed = status_counts.get("failed", 0)
-        pending = status_counts.get("pending", 0) + status_counts.get(None, 0)
+        pending = sum(status_counts.get(status, 0) for status in ("pending", "pending_gate", None))
 
         if total == 0:
             return False, "no games in database"

@@ -148,7 +148,8 @@ python scripts/run_python_parity_gate.py --all --use-ts-hashes
 # STATUS CHECK: See which databases have TS hashes
 python scripts/run_python_parity_gate.py --all --check-ts-hash-status
 
-# LEGACY MODE: Python-only replay (checks Python consistency, not TS parity)
+# LEGACY MODE: Python-only replay (checks Python consistency, not TS parity).
+# Games that replay get the status "pending_gate", never "passed"; stored verdicts stay.
 python scripts/run_python_parity_gate.py --all
 ```
 

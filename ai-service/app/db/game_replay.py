@@ -137,7 +137,7 @@ CREATE TABLE IF NOT EXISTS games (
     -- v12 additions: engine_mode for fast AI type filtering
     engine_mode TEXT,
     -- v13 additions: parity validation tracking (TS/Python replay verification)
-    parity_status TEXT DEFAULT 'pending',  -- 'passed', 'failed', 'error', 'pending', 'skipped'
+    parity_status TEXT DEFAULT 'pending',  -- 'passed', 'failed', 'error', 'pending', 'pending_gate', 'skipped'
     parity_checked_at TEXT,
     parity_divergence_move INTEGER,
     -- v16 additions: opponent tracking for training data diversity
@@ -1092,7 +1092,7 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         """Migrate from schema v12 to v13.
 
         Adds parity validation columns for TS/Python replay verification:
-        - parity_status: 'passed', 'failed', 'error', 'pending', 'skipped'
+        - parity_status: 'passed', 'failed', 'error', 'pending', 'pending_gate', 'skipped'
         - parity_checked_at: Timestamp of last parity check
         - parity_divergence_move: Move number where divergence occurred (if failed)
 

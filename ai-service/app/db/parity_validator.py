@@ -1230,9 +1230,11 @@ def validate_database_python_only(
     update_status: bool = True,
     verbose: bool = False,
 ) -> dict[str, Any]:
-    """Validate all games in a database using Python-only replay.
+    """Replay all games in a database with the Python engine only.
 
-    This enables parity validation on cluster nodes without Node.js.
+    This finds games that Python can't replay, on machines without Node.js. It compares nothing
+    with the TypeScript engine, so a game that replays gets the status "pending_gate": it still
+    waits for that comparison. A verdict that is already stored stays.
 
     Args:
         db_path: Path to the GameReplayDB database
@@ -1243,7 +1245,7 @@ def validate_database_python_only(
     Returns:
         Dict with validation statistics:
         - total_games: Number of games checked
-        - passed: Number that passed
+        - passed: Number that Python can replay
         - failed: Number that failed
         - failed_games: List of (game_id, error_message)
         - elapsed_seconds: Total validation time
@@ -1273,7 +1275,7 @@ def validate_database_python_only(
         if result.passed:
             passed += 1
             if update_status:
-                _update_parity_status(db, game_id, "passed")
+                _wait_for_comparison(db, game_id)
         else:
             failed += 1
             failed_games.append((game_id, result.error_message or "unknown error"))
@@ -1288,10 +1290,9 @@ def validate_database_python_only(
 
     elapsed = time.time() - start_time
 
-    # Update database-level parity gate status. Without games, nothing was checked.
-    if update_status and game_ids:
-        gate_status = "passed" if failed == 0 else "failed"
-        _update_database_parity_gate(db, gate_status, passed, failed)
+    # A failure settles the database's gate. Without one, it still waits for the comparison.
+    if update_status and failed:
+        _update_database_parity_gate(db, "failed", passed, failed)
 
     result = {
         "database": str(db_path),
@@ -1307,11 +1308,30 @@ def validate_database_python_only(
 
     logger.info(
         f"[PythonParity] {db_path.name}: Complete. "
-        f"{passed}/{len(game_ids)} passed ({result['pass_rate']:.1%}), "
+        f"{passed}/{len(game_ids)} can be replayed ({result['pass_rate']:.1%}), "
         f"elapsed={elapsed:.1f}s"
     )
 
     return result
+
+
+def _wait_for_comparison(db: GameReplayDB, game_id: str) -> None:
+    """Note that a game replays in Python and still has to be compared with TypeScript.
+
+    Only for games without a verdict. The time of the check stays empty, because there was none.
+    """
+    try:
+        with db._get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE games SET parity_status = 'pending_gate'
+                WHERE game_id = ? AND COALESCE(parity_status, 'pending') = 'pending'
+                """,
+                (game_id,),
+            )
+            conn.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Failed to update parity status for {game_id}: {e}")
 
 
 def _update_parity_status(
