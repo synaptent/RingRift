@@ -221,8 +221,12 @@ for host, counts in rd.get_cluster_game_counts().items():
 3. **Restart selfplay** - Begin regenerating lost games
 
 ```bash
-# Step 1: Aggregate data from healthy nodes to coordinator
-python scripts/aggregate_cluster_data.py --target-host nebius-backbone-1
+# Step 1: Copy the game databases of the healthy nodes into one folder,
+# then combine them into a new database. The result is for analysis:
+# it isn't approved training data until it has passed the canonical gate.
+python scripts/aggregate_cluster_dbs.py \
+  --input-dir data/recovery/collected \
+  --output data/games/recovered.db
 
 # Step 2: Create backup of aggregated data
 ssh nebius-backbone-1 "cd ~/ringrift/ai-service && \
