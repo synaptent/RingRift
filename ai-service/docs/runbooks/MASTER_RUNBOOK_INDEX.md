@@ -43,7 +43,6 @@ Is the cluster responding?
     │   ├── Model promotion issues → MODEL_PROMOTION_WORKFLOW.md
     │   ├── Model distribution → MODEL_DISTRIBUTION_TROUBLESHOOTING.md
     │   ├── Feedback loops broken → FEEDBACK_LOOP_TROUBLESHOOTING.md
-    │   ├── Feedback degraded → FEEDBACK_LOOP_DEGRADATION.md
     │   ├── Data corruption → GAME_DATA_CORRUPTION_RECOVERY.md
     │   └── Work queue stalled → WORK_QUEUE_STALLS.md
     │
@@ -120,7 +119,6 @@ Is the cluster responding?
 | [MODEL_PROMOTION_WORKFLOW.md](MODEL_PROMOTION_WORKFLOW.md)                     | High     | Model promotion issues, gauntlet failing |
 | [MODEL_DISTRIBUTION_TROUBLESHOOTING.md](MODEL_DISTRIBUTION_TROUBLESHOOTING.md) | High     | Model sync, symlink, distribution issues |
 | [FEEDBACK_LOOP_TROUBLESHOOTING.md](FEEDBACK_LOOP_TROUBLESHOOTING.md)           | High     | Feedback loops not updating              |
-| [FEEDBACK_LOOP_DEGRADATION.md](FEEDBACK_LOOP_DEGRADATION.md)                   | Medium   | Feedback loops losing effectiveness      |
 
 ### GPU & Resources
 
