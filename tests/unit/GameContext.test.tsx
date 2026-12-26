@@ -2095,6 +2095,41 @@ describe('GameContext', () => {
       });
     });
 
+    it('warns once when a choice never left this device and waits for a fresh prompt', async () => {
+      const { result, reply } = await openPrompt();
+      mockRespondToChoice.mockReturnValueOnce(false);
+      act(() => {
+        reply(offer, selected);
+        reply(offer, selected);
+      });
+      expect(mockToast.error).toHaveBeenCalledWith(
+        'Choice not sent. Check the board after reconnecting.',
+        { id: 'choice-offline' }
+      );
+      expect(result.current.pendingChoice).toBeNull();
+      expect(result.current.choiceDeadline).toBeNull();
+      expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+
+      const reissued = { ...offer };
+      act(() => capturedHandlers?.onChoiceRequired(reissued));
+      mockRespondToChoice.mockReturnValueOnce(true);
+      act(() => result.current.respondToChoice(reissued, selected));
+      expect(mockRespondToChoice).toHaveBeenCalledTimes(2);
+      expect(mockToast.error).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not attach a failed send to a replacement choice', async () => {
+      const { result, reply } = await openPrompt();
+      const next = { ...offer };
+      mockRespondToChoice.mockImplementationOnce(() => {
+        capturedHandlers?.onChoiceRequired(next);
+        return false;
+      });
+      act(() => reply(offer, selected));
+      expect(result.current.pendingChoice).toBe(next);
+      expect(mockToast.error).not.toHaveBeenCalled();
+    });
+
     it('submits once for rapid duplicate selections before React renders', async () => {
       const { result, reply } = await openPrompt();
       act(() => {

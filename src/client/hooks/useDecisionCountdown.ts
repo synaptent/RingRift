@@ -9,6 +9,8 @@ export interface UseDecisionCountdownArgs {
    * timeout override should be cleared.
    */
   pendingChoice: PlayerChoice | null;
+  /** A prompt reissued with the same ID can have a new absolute deadline. */
+  choiceDeadline?: number | null;
   /**
    * Baseline client-side countdown in milliseconds. This is
    * typically derived from a choice deadline and maintained
@@ -66,6 +68,7 @@ function normalizeMs(value: number | null | undefined): number | null {
 type DecisionCap = Pick<PlayerChoice, 'gameId' | 'playerNumber' | 'id'> & {
   remainingMs: number;
   baseAtWarningMs: number | null;
+  choiceDeadline: number | null;
 };
 
 // Mirror server decisionTimeoutPolicy.classifyDecisionSurface for warnings without a
@@ -104,6 +107,7 @@ function belongsTo(cap: DecisionCap, choice: PlayerChoice | null): boolean {
 
 export function useDecisionCountdown({
   pendingChoice,
+  choiceDeadline = null,
   baseTimeRemainingMs,
   timeoutWarning,
 }: UseDecisionCountdownArgs): DecisionCountdownState {
@@ -112,7 +116,8 @@ export function useDecisionCountdown({
 
   // A replacement choice renders before effects run. Do not briefly display
   // the previous choice's cap or emit a warning based on it.
-  const activeCap = cap && belongsTo(cap, pendingChoice) ? cap : null;
+  const activeCap =
+    cap && cap.choiceDeadline === choiceDeadline && belongsTo(cap, pendingChoice) ? cap : null;
   const base = normalizeMs(baseTimeRemainingMs);
 
   useEffect(() => {
@@ -134,7 +139,7 @@ export function useDecisionCountdown({
       lastAppliedWarning.current = timeoutWarning;
       if (activeCap?.remainingMs !== remainingMs) {
         const { gameId, playerNumber, id } = pendingChoice;
-        setCap({ gameId, playerNumber, id, remainingMs, baseAtWarningMs: base });
+        setCap({ gameId, playerNumber, id, choiceDeadline, remainingMs, baseAtWarningMs: base });
         return;
       }
     }
@@ -145,7 +150,7 @@ export function useDecisionCountdown({
       // A prompt can arrive one render before its first deadline sample.
       setCap({ ...activeCap, baseAtWarningMs: base });
     }
-  }, [pendingChoice, timeoutWarning, base, cap, activeCap]);
+  }, [pendingChoice, choiceDeadline, timeoutWarning, base, cap, activeCap]);
 
   const { effectiveTimeRemainingMs, isServerOverrideActive, isServerCapped } = useMemo(() => {
     // Use the existing deadline ticks so the server sample counts down too.

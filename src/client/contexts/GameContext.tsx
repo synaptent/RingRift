@@ -813,13 +813,21 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         return;
 
       current.sending = true;
+      let sent: boolean;
       try {
-        connection.respondToChoice(choice, selectedOption);
+        sent = connection.respondToChoice(choice, selectedOption);
       } finally {
         current.sending = false;
       }
       // A synchronous replacement belongs to the next decision.
-      if (liveChoice.current === current) updateChoice(null);
+      if (liveChoice.current !== current) return;
+      // Never replay a dropped choice. Only the server can reissue it.
+      updateChoice(null);
+      if (sent === false) {
+        toast.error('Choice not sent. Check the board after reconnecting.', {
+          id: 'choice-offline',
+        });
+      }
     },
     [gameId, updateChoice]
   );
