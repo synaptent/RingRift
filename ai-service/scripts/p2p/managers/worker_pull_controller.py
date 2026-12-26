@@ -22,7 +22,6 @@ from scripts.p2p.selfplay_pauses import UNPAUSED_SELFPLAY, selfplay_pauses
 
 if TYPE_CHECKING:
     from aiohttp import ClientTimeout
-    from scripts.p2p.models import PeerInfo
 
 logger = logging.getLogger(__name__)
 

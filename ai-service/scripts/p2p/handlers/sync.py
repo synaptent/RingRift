@@ -45,7 +45,7 @@ import tempfile
 import time
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from aiohttp import web
 
@@ -54,9 +54,6 @@ from app.utils.remote_database import DatabaseReplacementRefusedError, replace_d
 from scripts.p2p.handlers.base import BaseP2PHandler
 from scripts.p2p.handlers.timeout_decorator import handler_timeout, HANDLER_TIMEOUT_DELIVERY
 from app.config.s3_switch import s3_enabled
-
-if TYPE_CHECKING:
-    from scripts.p2p.models import DataManifest, SyncJob, SyncPlan
 
 
 logger = logging.getLogger(__name__)

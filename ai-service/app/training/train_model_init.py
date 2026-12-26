@@ -9,16 +9,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import torch
 import torch.nn as nn
 
 from app.ai.feature_versions import refuse_weights_of_other_version, set_network_feature_version
 from app.utils.torch_utils import safe_load_checkpoint
-
-if TYPE_CHECKING:
-    from .train_config import TrainConfig
 
 logger = logging.getLogger(__name__)
 

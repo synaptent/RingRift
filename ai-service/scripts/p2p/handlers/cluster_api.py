@@ -44,14 +44,11 @@ import inspect
 import logging
 import time
 from dataclasses import asdict
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from aiohttp import ClientTimeout, web
 
 from app.core.async_context import safe_create_task
-
-if TYPE_CHECKING:
-    from ..types import NodeInfo
 
 logger = logging.getLogger(__name__)
 

@@ -26,7 +26,7 @@ from app.core.async_context import safe_create_task
 
 if TYPE_CHECKING:
     from scripts.p2p_orchestrator import P2POrchestrator
-    from scripts.p2p.types import NodeInfo
+    from scripts.p2p.models import NodeInfo
 
 
 logger = logging.getLogger(__name__)

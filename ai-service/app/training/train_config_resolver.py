@@ -31,7 +31,7 @@ from app.config.thresholds import (
 from app.training.train_context import ResolvedConfig
 
 if TYPE_CHECKING:
-    from app.training.train_config import TrainConfig
+    from app.training.config import TrainConfig
 
 logger = logging.getLogger(__name__)
 

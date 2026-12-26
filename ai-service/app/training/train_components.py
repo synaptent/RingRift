@@ -52,7 +52,7 @@ from app.training.model_initializer import (
 )
 
 if TYPE_CHECKING:
-    from app.training.train_config import TrainConfig
+    from app.training.config import TrainConfig
 
 logger = logging.getLogger(__name__)
 
