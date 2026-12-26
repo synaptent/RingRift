@@ -90,3 +90,27 @@ async def test_download_file_uses_db_tmp_suffix_recognized_by_may_hold_games(
 
 async def _async_return(value: Any) -> Any:
     return value
+
+
+@pytest.mark.asyncio
+async def test_unreachable_peer_is_an_ordinary_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lost connection used to escape as NameError, past the caller's fallbacks."""
+    import aiohttp
+
+    class _DeadSession:
+        def get(self, *args: Any, **kwargs: Any) -> Any:
+            raise aiohttp.ClientConnectionError("no route")
+
+        post = get
+
+    client = p2p_sync_client.P2PSyncClient()
+
+    async def dead_session() -> _DeadSession:
+        return _DeadSession()
+
+    monkeypatch.setattr(client, "_get_session", dead_session)
+    monkeypatch.setattr(p2p_sync_client, "HAS_CIRCUIT_BREAKER", False)
+
+    assert await client.list_peer_files("peer", 1) == []
+    assert await client._download_file("peer", 1, "data/games/a.db", tmp_path / "a.db") == (False, 0, "")
+    assert not list(tmp_path.iterdir())

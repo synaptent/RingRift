@@ -369,3 +369,34 @@ class TestLambdaCheckerClose:
 
         # Should not raise
         await checker.close()
+
+
+class TestProviderUnreachable:
+    """A provider we can't reach says nothing about its nodes."""
+
+    @pytest.mark.asyncio
+    async def test_connection_error_retires_no_node(self):
+        import aiohttp
+
+        checker = LambdaChecker(api_key="test-key")
+        session = MagicMock()
+        session.get.side_effect = aiohttp.ClientConnectionError("no route")
+        hosts = {"lambda-node-1": {"ssh_host": "192.168.1.100", "status": "ready"}}
+
+        with patch.object(checker, "_get_session", return_value=session):
+            assert await checker.get_instance_states() == []
+            assert await checker.get_terminated_instances(hosts) == []
+            assert await checker.check_api_availability() is False
+
+    @pytest.mark.asyncio
+    async def test_refused_key_retires_no_node(self):
+        """An expired key used to look like "all nodes are gone"."""
+        checker = LambdaChecker(api_key="expired")
+        response = MagicMock(status=401, text=AsyncMock(return_value="Unauthorized"))
+        session = MagicMock()
+        session.get.return_value.__aenter__ = AsyncMock(return_value=response)
+        session.get.return_value.__aexit__ = AsyncMock(return_value=None)
+        hosts = {"lambda-node-1": {"ssh_host": "192.168.1.100", "status": "ready"}}
+
+        with patch.object(checker, "_get_session", return_value=session):
+            assert await checker.get_terminated_instances(hosts) == []

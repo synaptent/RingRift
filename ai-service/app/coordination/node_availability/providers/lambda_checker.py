@@ -112,8 +112,9 @@ class LambdaChecker(StateChecker):
         if not session:
             return False
 
+        import aiohttp
+
         try:
-            import aiohttp
             async with session.get(f"{LAMBDA_API_BASE}/instances") as resp:
                 return resp.status == 200
         except asyncio.TimeoutError:
@@ -138,6 +139,8 @@ class LambdaChecker(StateChecker):
         session = await self._get_session()
         if not session:
             return []
+
+        import aiohttp
 
         try:
             async with session.get(f"{LAMBDA_API_BASE}/instances") as resp:
@@ -261,6 +264,12 @@ class LambdaChecker(StateChecker):
         """
         # Get current instances
         instances = await self.get_instance_states()
+
+        # If we got an error, don't mark anything as terminated
+        if self._last_error is not None:
+            logger.warning(f"API error during termination check: {self._last_error}")
+            return []
+
         active_ips = {inst.public_ip for inst in instances if inst.public_ip}
         active_hostnames = {inst.hostname for inst in instances if inst.hostname}
 

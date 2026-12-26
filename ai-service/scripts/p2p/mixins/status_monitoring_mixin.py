@@ -13,6 +13,7 @@ from typing import Any
 
 from aiohttp import web
 
+from app.core.async_context import fire_and_forget
 from scripts.p2p.constants import NAT_INBOUND_HEARTBEAT_STALE_SECONDS
 from scripts.p2p.p2p_mixin_base import P2PMixinBase
 from scripts.p2p.types import NodeRole
