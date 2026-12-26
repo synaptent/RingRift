@@ -351,6 +351,13 @@ describe('sandbox undo', () => {
       // The ring for this turn is on the board already, so this press places no other.
       await game.press({ x: 5, y: 1 });
       expect(position(game.engine())).toEqual(before);
+
+      // The placed stack is already selected. Picking it again could add a ring.
+      expect(game.view().selectedPosition).toEqual({ x: 0, y: 3 });
+      expect(game.view().validTargets).toContainEqual({ x: 0, y: 1 });
+      await game.press({ x: 0, y: 1 });
+      expect(game.moves().slice(0, 2)).toEqual(['place_ring', 'move_stack']);
+      expect(game.engine().getGameState().board.stacks.get('0,1')?.rings).toEqual([1]);
     });
   });
 

@@ -516,6 +516,22 @@ export const SandboxGameHost: React.FC = () => {
     setSandboxLastProgressAt(null);
   }, [clearSandboxChoices, clearBoardSelection, setSandboxStallWarning, setSandboxLastProgressAt]);
 
+  // Loading a mid-turn position already selects the placed stack in the engine.
+  // Mirror that selection after resetting the UI so a landing works immediately.
+  const { setSelectedCell } = boardSelectionActions;
+  const restorePlacedStack = useCallback(
+    (engine: ClientSandboxEngine) => {
+      const { gameStatus, currentPhase, mustMoveFromStackKey, players, currentPlayer } =
+        engine.getGameState();
+      if (gameStatus !== 'active' || currentPhase !== 'movement' || !mustMoveFromStackKey) return;
+      if (!players.some((p) => p.playerNumber === currentPlayer && p.type === 'human')) return;
+      const stack = stringToPosition(mustMoveFromStackKey);
+      setSelectedCell(stack);
+      setValidTargets(engine.getValidLandingPositionsForCurrentPlayer(stack));
+    },
+    [setSelectedCell, setValidTargets]
+  );
+
   // Choose the same seats for the preflight, the engine and a future rematch.
   const scenarioSeats = useCallback(
     (count: number, playback: boolean, keepSeats = false): LocalPlayerType[] => {
@@ -736,6 +752,7 @@ export const SandboxGameHost: React.FC = () => {
         const engine = hookHandleLoadScenario(scenario);
         if (!engine) return;
         engine.configureOpponents(mode === 'local_heuristic');
+        restorePlacedStack(engine);
         // useSandboxAITracking schedules each live turn. A second timer here
         // would race the same request or open another consent prompt.
 
@@ -749,7 +766,7 @@ export const SandboxGameHost: React.FC = () => {
         toast.error('Failed to load scenario');
       }
     },
-    [checkScenario, hookHandleLoadScenario]
+    [checkScenario, hookHandleLoadScenario, restorePlacedStack]
   );
 
   /**
@@ -763,11 +780,12 @@ export const SandboxGameHost: React.FC = () => {
       const engine = hookHandleForkFromReplay(state, state.moveHistory?.length ?? 0);
       if (!engine) return;
       engine.configureOpponents(mode === 'local_heuristic');
+      restorePlacedStack(engine);
       setSandboxStateVersion(0);
       await engine.takeEmptySteps();
       setSandboxStateVersion((v) => v + 1);
     },
-    [checkScenario, hookHandleForkFromReplay, setSandboxStateVersion]
+    [checkScenario, hookHandleForkFromReplay, restorePlacedStack, setSandboxStateVersion]
   );
 
   /**
@@ -951,13 +969,7 @@ export const SandboxGameHost: React.FC = () => {
     engine.resumeFrom(sandboxEngine, earlier, interactionHandler);
     continueGame(sandboxEngine, engine, gameId);
     resumedEngine.current = engine;
-    // A ring placed this turn is in hand again, as it was right after placing it.
-    const { currentPhase, mustMoveFromStackKey } = earlier.final;
-    if (currentPhase === 'movement' && mustMoveFromStackKey) {
-      const stack = stringToPosition(mustMoveFromStackKey);
-      setSelected(stack);
-      setValidTargets(engine.getValidLandingPositionsForCurrentPlayer(stack));
-    }
+    restorePlacedStack(engine);
     setSandboxStateVersion((v) => v + 1);
   };
   const choosingInDialog =
