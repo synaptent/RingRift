@@ -10,7 +10,7 @@ This module provides comprehensive monitoring:
 - Base classes for health monitors
 - Cluster-wide health checks
 - P2P-integrated monitoring via `MonitoringManager`
-- Unified cluster and health orchestration at the package root
+- Unified cluster monitoring at the package root
 
 Advanced monitoring tools still live in submodules:
 

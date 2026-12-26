@@ -181,9 +181,8 @@ scripts/
 - `TrainingLifecycleManager` (lifecycle_integration.py)
 - `IntegratedTrainingManager` (integrated_enhancements.py)
 
-**Health/Monitoring (4 overlapping)**:
+**Health/Monitoring (3 overlapping)**:
 
-- `UnifiedHealthOrchestrator` (unified_health.py)
 - `NodeHealthOrchestrator` (node_health_orchestrator.py)
 - `UnifiedHealthManager` (unified_health_manager.py)
 - `MonitoringManager` (p2p_monitoring.py)
@@ -241,7 +240,7 @@ app/coordination/
 
 3. **Merge health orchestrators**:
    - Keep `UnifiedHealthManager` (extends CoordinatorBase)
-   - Merge `NodeHealthOrchestrator`, `UnifiedHealthOrchestrator`
+   - Merge `NodeHealthOrchestrator`
 
 4. **Simplify CoordinatorBase**:
    - Remove unused mixins (keep: SQLitePersistence, Singleton, Callback)

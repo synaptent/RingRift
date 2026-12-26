@@ -77,14 +77,6 @@ from app.monitoring.unified_cluster_monitor import (
     print_cluster_status,
 )
 
-# Unified health orchestrator
-from app.monitoring.unified_health import (
-    UnifiedHealthOrchestrator,
-    check_system_health,
-    get_health_orchestrator,
-    is_system_healthy,
-)
-
 __all__ = [
     # Thresholds
     "THRESHOLDS",
@@ -111,17 +103,12 @@ __all__ = [
     "TrainingStatus",
     # Unified cluster monitor
     "UnifiedClusterMonitor",
-    # Unified health
-    "UnifiedHealthOrchestrator",
     "check_local_health",
-    "check_system_health",
     "create_cluster_monitor",
     "get_all_thresholds",
     "get_cluster_monitor",
     "get_cluster_status",
-    "get_health_orchestrator",
     "get_threshold",
-    "is_system_healthy",
     "print_cluster_status",
     "should_alert",
 ]
