@@ -187,8 +187,9 @@ The daemons have no log file of their own. They write to the output of the maste
 | By hand                              | The window it was started in   |
 
 The other pages name `logs/master_loop.log`; use the one that fits. Lines of the daemons start with the time and `[W]`
-(warning), `[E]` (error) or `[C]` (critical). Their other messages aren't written at the moment, and
-`RINGRIFT_LOG_LEVEL` doesn't change that. So a search without a result means "no trouble reported", not "nothing happened".
+(warning), `[E]` (error) or `[C]` (critical). Their other messages are
+only written if `RINGRIFT_LOG_LEVEL` is set to `INFO` or `DEBUG` before the start. Without it, a search without a result
+means "no trouble reported", not "nothing happened".
 
 ## Programmatic Access
 
