@@ -25,7 +25,7 @@ Additional gates applied before promotion:
   `data/games/canonical_<board>_<players>p.db` and can run live TS↔Python parity
   validation on coordinator nodes if the DB status is pending.
 - **Quality gate**: enforces `min_training_games` and `min_quality_score`
-  (via `app/training/data_quality.get_database_quality_score` when available).
+  (via `DatabaseQualityChecker` in `app/training/data_quality.py`; no score, no promotion).
 - **Stability gate**: blocks volatile/declining models using
   `app/coordination/stability_heuristic.py` (`max_volatility_score`).
 

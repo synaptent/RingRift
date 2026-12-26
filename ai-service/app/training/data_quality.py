@@ -717,7 +717,7 @@ class DatabaseQualityChecker:
             logger.error(f"Quality check failed: {e}")
             return False
 
-    def get_quality_score(self, db_path: str | Path) -> float:
+    def get_quality_score(self, db_path: str | Path, *, emit_events: bool = True) -> float:
         """Compute overall quality score for database.
 
         Combines results from schema, integrity, and quality checks
@@ -725,6 +725,7 @@ class DatabaseQualityChecker:
 
         Args:
             db_path: Path to SQLite database
+            emit_events: Tell the selfplay and training programs about the score.
 
         Returns:
             Quality score between 0.0 and 1.0
@@ -735,12 +736,12 @@ class DatabaseQualityChecker:
             return 0.0
 
         # Generate comprehensive report
-        report = self._generate_full_report(db_path)
+        report = self._generate_full_report(db_path, emit_events=emit_events)
         self.last_report = report
 
         return report.quality_score
 
-    def _generate_full_report(self, db_path: Path) -> DataQualityReport:
+    def _generate_full_report(self, db_path: Path, *, emit_events: bool = True) -> DataQualityReport:
         """Generate comprehensive quality report.
 
         Args:
@@ -861,7 +862,8 @@ class DatabaseQualityChecker:
                 )
 
             # Phase 3 Feedback Loop: Emit quality events for selfplay throttling
-            self._emit_quality_events(report)
+            if emit_events:
+                self._emit_quality_events(report)
 
         except Exception as e:  # noqa: BLE001
             report.issues.append(f"Failed to generate report: {e}")

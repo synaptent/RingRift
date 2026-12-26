@@ -585,6 +585,33 @@ def run_gauntlet_evaluation(
     }
 
 
+def find_config_problems(model_path: Path, board_type: str, num_players: int) -> list[str]:
+    """Why the model doesn't fit this board and player count, or why that can't be checked.
+
+    An empty list means that it fits.
+    """
+    try:
+        from app.models import BoardType
+        from app.training.model_config_contract import validate_checkpoint_for_promotion
+        from app.training.player_count_transfer import infer_source_players
+        from app.utils.torch_utils import safe_load_checkpoint
+
+        checkpoint = safe_load_checkpoint(str(model_path), map_location="cpu")
+        metadata = checkpoint.get("_versioning_metadata") or {}
+        config = dict(metadata.get("config") or {})
+        config["board_type"] = config.get("board_type") or metadata.get("board_type")
+        if not config["board_type"]:
+            return ["The model file doesn't say which board it was trained for. Save it again with its metadata."]
+        # Some networks don't record their player count; the weights show it.
+        config["num_players"] = infer_source_players(checkpoint, checkpoint.get("model_state_dict", checkpoint))
+        _, violations = validate_checkpoint_for_promotion(
+            {"config": config}, BoardType[board_type.upper()], num_players
+        )
+        return violations
+    except Exception as e:  # noqa: BLE001 - whatever goes wrong here, the model hasn't been checked
+        return [f"The model file could not be checked: {type(e).__name__}: {e}"]
+
+
 def promote_after_gauntlet(
     model_path: Path,
     board_type: str,
@@ -604,41 +631,13 @@ def promote_after_gauntlet(
     Returns:
         True if promotion successful
     """
-    # Pre-promotion validation (added Dec 2025)
-    # Validates that checkpoint metadata matches the target configuration
-    try:
-        from app.models import BoardType
-        from app.training.model_config_contract import (
-            ModelConfigContract,
-            validate_checkpoint_for_promotion,
-        )
-        from app.training.model_versioning import load_versioned_checkpoint
-
-        # Load checkpoint metadata
-        _, metadata = load_versioned_checkpoint(str(model_path))
-        metadata_dict = metadata.to_dict()
-
-        # Validate against target configuration
-        board_type_enum = BoardType[board_type.upper()]
-        is_valid, violations = validate_checkpoint_for_promotion(
-            metadata_dict, board_type_enum, num_players
-        )
-
-        if not is_valid:
-            print(f"\n✗ Cannot promote - configuration violations:")
-            for v in violations:
-                print(f"  - {v}")
-            print(f"\nModel configuration does not match target {board_type}_{num_players}p")
-            print("Please retrain with correct configuration.")
-            return False
-
-        print(f"✓ Model config validated for {board_type}_{num_players}p")
-
-    except Exception as e:
-        # If validation fails due to missing metadata, warn but allow promotion
-        # (for backwards compatibility with legacy checkpoints)
-        print(f"⚠ Warning: Could not validate checkpoint metadata: {e}")
-        print("  Proceeding with promotion (legacy checkpoint assumed)")
+    problems = find_config_problems(model_path, board_type, num_players)
+    if problems:
+        print(f"\n✗ Cannot promote {model_path} to {board_type}_{num_players}p:")
+        for problem in problems:
+            print(f"  - {problem}")
+        return False
+    print(f"✓ Model config validated for {board_type}_{num_players}p")
 
     config = f"{board_type}_{num_players}p"
     dest_dir = PRODUCTION_DIR / config

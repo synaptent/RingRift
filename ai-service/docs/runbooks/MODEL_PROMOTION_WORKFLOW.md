@@ -75,7 +75,7 @@ Auto-promotion includes additional gates beyond win rates:
 - **Parity gate** (optional): requires `parity_gate` in canonical DB to be mostly
   `passed`; if pending, the daemon may run live TS↔Python parity validation.
 - **Quality gate**: requires `min_training_games` and `min_quality_score`
-  (uses `app/training/data_quality.get_database_quality_score` when available).
+  (uses `DatabaseQualityChecker` in `app/training/data_quality.py`; no score, no promotion).
 - **Stability gate**: blocks volatile/declining models using
   `app/coordination/stability_heuristic.py` (`max_volatility_score`).
 - **Elo improvement**: requires `min_elo_improvement` unless the model beat the
