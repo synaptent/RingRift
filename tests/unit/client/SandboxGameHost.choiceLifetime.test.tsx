@@ -18,7 +18,8 @@ import * as lifecycle from '../../../src/client/hooks/useSandboxGameLifecycle';
 import * as interactions from '../../../src/client/hooks/useSandboxInteractions';
 import * as clock from '../../../src/client/hooks/useSandboxClock';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
-import type { GameState, PlayerChoice } from '../../../src/shared/types/game';
+import { addMarker, addStack, createTestMove } from '../../utils/fixtures';
+import type { GameState, Move, PlayerChoice } from '../../../src/shared/types/game';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
 
@@ -1185,6 +1186,58 @@ describe('sandbox choice lifetime across game boundaries', () => {
       fireEvent.change(current, { target: { value: '0' } });
       expect(game.view().isInReplayMode).toBe(true);
       expect(current).toHaveValue('0');
+    }
+  );
+
+  it.each([false, true])(
+    'requires a deliberate claim inside a saved region before payment (two regions %s)',
+    async (two) => {
+      const game = setup(2, true);
+      const position = game.engine().getGameState();
+      position.currentPhase = 'territory_processing';
+      position.players[0].ringsInHand -= 2;
+      addStack(position.board, stack, 1, 2);
+      addMarker(position.board, { x: 6, y: 0 }, 1);
+      addMarker(position.board, { x: 6, y: 1 }, 1);
+      addMarker(position.board, { x: 7, y: 2 }, 1);
+      if (two) {
+        addMarker(position.board, { x: 0, y: 6 }, 1);
+        addMarker(position.board, { x: 1, y: 7 }, 1);
+      }
+      addMarker(position.board, { x: 3, y: 4 }, 1);
+      position.moveHistory = [
+        createTestMove(1, { type: 'move_stack', from: { x: 3, y: 4 }, to: stack }) as Move,
+      ];
+      await game.restore(false, position);
+      const engine = game.engine();
+      expect(engine.getGameState().currentPhase).toBe('territory_processing');
+      const claims = engine.getValidMoves(1).filter((m) => m.type === 'choose_territory_option');
+      expect(claims).toHaveLength(two ? 2 : 1);
+      const submit = jest.spyOn(engine, 'applyCanonicalMove');
+      // A tap on the stack or an empty square cannot buy the region.
+      await act(async () => {
+        fireEvent.click(getSquareCell(stack.x, stack.y));
+        fireEvent.click(getSquareCell(3, 3));
+      });
+      expect(submit).not.toHaveBeenCalled();
+      expect(engine.getGameState().moveHistory).toHaveLength(1);
+
+      await act(async () => {
+        fireEvent.click(getSquareCell(7, 1));
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+      const after = engine.getGameState();
+      expect(after.moveHistory[1]?.type).toBe('choose_territory_option');
+      expect(after.board.collapsedSpaces.get('7,0')).toBe(1);
+      expect(after.board.collapsedSpaces.get('7,1')).toBe(1);
+      expect(after.board.collapsedSpaces.has('0,7')).toBe(false);
+      expect(after.board.stacks.get('5,4')?.capHeight).toBe(2);
+      expect(engine.getValidMoves(1).map((m) => m.type)).toContain('eliminate_rings_from_stack');
+      await act(async () => {
+        fireEvent.click(getSquareCell(stack.x, stack.y));
+      });
+      expect(engine.getGameState().moveHistory[2]?.type).toBe('eliminate_rings_from_stack');
+      expect(engine.getGameState().board.stacks.has('5,4')).toBe(false);
     }
   );
 
