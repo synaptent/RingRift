@@ -76,6 +76,24 @@ groups:
           impact: 'AI player games continue with reduced move quality via local fallback.'
 
       # -------------------------------------------------------------------------
+      # Service Down - Game Server
+      # The other alerts about the game server use its own figures, which are
+      # missing while it is down.
+      # -------------------------------------------------------------------------
+      - alert: GameServerDown
+        expr: up{job="ringrift-app"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: backend
+          component: backend
+        annotations:
+          summary: 'Game server is down'
+          description: 'Prometheus has not been able to read the figures of the game server for more than 2 minutes.'
+          runbook_url: 'https://github.com/ringrift/ringrift/blob/main/docs/runbooks/SERVICE_OFFLINE.md'
+          impact: 'Nobody can play, or the server runs without being watched.'
+
+      # -------------------------------------------------------------------------
       # High Error Rate (5xx responses)
       # -------------------------------------------------------------------------
       - alert: HighErrorRate

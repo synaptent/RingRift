@@ -1,99 +1,78 @@
+# Example: Prometheus jobs for training computers.
+#
+# The setup in monitoring/prometheus/prometheus.yml watches the game server and
+# the AI service. Copy the jobs you need from here into it (or into the file of a
+# separate Prometheus) and replace every <...> with your own names and addresses.
+# Don't commit real addresses.
 
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
   external_labels:
-    monitor: 'ringrift-p2p-monitor'
-    leader_node: 'local-mac'
-
-rule_files:
-  # - /etc/prometheus/alerting-rules.yaml
+    monitor: 'ringrift-cluster-monitor'
 
 scrape_configs:
-  # Prometheus self-monitoring
-  - job_name: 'prometheus'
+  # Computers: processor, memory, disk (needs node_exporter on each)
+  - job_name: 'node-exporter-cluster'
     static_configs:
-      - targets: ['localhost:9090']
+      - targets: ['<node-address-1>:9100']
         labels:
-          instance: 'leader'
+          node: '<node-name-1>'
+      - targets: ['<node-address-2>:9100']
+        labels:
+          node: '<node-name-2>'
+    scrape_interval: 30s
 
-  # P2P orchestrator on all nodes
-  - job_name: 'ringrift-p2p'
+  # P2P program on the same computer as Prometheus
+  - job_name: 'ringrift-p2p-local'
     static_configs:
-      - targets: ['<node-ip-1>:9091']
+      - targets: ['host.docker.internal:8770']
         labels:
-          node="gpu-node-1"
-      - targets: ['<node-ip-2>:9091']
-        labels:
-          node="gpu-node-2"
-      - targets: ['<node-ip-3>:9091']
-        labels:
-          node="gpu-node-3"
-      - targets: ['<node-ip-4>:9091']
-        labels:
-          node="cpu-voter-1"
-      - targets: ['localhost:8770']
-        labels:
-          node="local-mac", role="leader"
+          service: 'ringrift'
+          component: 'p2p-orchestrator'
+          node: 'local'
 
-  # Node exporter on all nodes
-  - job_name: 'node_exporter'
+  # P2P program on the other computers
+  - job_name: 'ringrift-p2p-cluster'
     static_configs:
-      - targets: ['<node-ip-1>:9100']
+      - targets: ['<node-address-1>:8770']
         labels:
-          node="gpu-node-1"
-      - targets: ['<node-ip-2>:9100']
+          node: '<node-name-1>'
+          gpu: '<gpu-type-1>'
+      - targets: ['<node-address-2>:8770']
         labels:
-          node="gpu-node-2"
-      - targets: ['<node-ip-3>:9100']
-        labels:
-          node="gpu-node-3"
-      - targets: ['<node-ip-4>:9100']
-        labels:
-          node="cpu-voter-1"
-      - targets: ['localhost:9100']
-        labels:
-          node="local-mac", role="leader"
+          node: '<node-name-2>'
+          gpu: '<gpu-type-2>'
+    scrape_interval: 30s
+    scrape_timeout: 15s
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        regex: '([^:]+):\d+'
+        replacement: '${1}'
 
-  # Unified AI loop (leader only by default)
+  # Training loop (training, evaluation, promotion)
   - job_name: 'ringrift-unified-loop'
     static_configs:
-      - targets: ['localhost:9091']
+      - targets: ['host.docker.internal:9091']
         labels:
-          instance: 'leader'
-    scrape_interval: 15s
+          service: 'ringrift'
+          component: 'unified-loop'
 
-  # Elo metrics exporter (leader only)
+  # Elo figures (scripts/elo_metrics_exporter.py)
   - job_name: 'ringrift-elo-metrics'
     static_configs:
-      - targets: ['localhost:9092']
+      - targets: ['host.docker.internal:9092']
         labels:
-          instance: 'leader'
+          service: 'ringrift'
+          component: 'elo-metrics'
     scrape_interval: 30s
 
-  # Data quality monitor (leader only)
+  # Quality of the training data (scripts/data_quality_monitor.py)
   - job_name: 'ringrift-data-quality'
     static_configs:
-      - targets: ['localhost:9093']
+      - targets: ['host.docker.internal:9093']
         labels:
-          instance: 'leader'
+          service: 'ringrift'
+          component: 'data-quality'
     scrape_interval: 60s
-
-  # Prometheus Federation - scrape metrics from other Prometheus instances
-  - job_name: 'prometheus-federation'
-    honor_labels: true
-    metrics_path: '/federate'
-    params:
-      'match[]':
-        - '{job=~"ringrift.*"}'
-        - '{job="node_exporter"}'
-        - '{__name__=~".*_total|.*_seconds|.*_bytes"}'
-    static_configs:
-      - targets: ['<federation-node-1>:9090']
-        labels:
-          source_node="federation-node-1"
-      - targets: ['<federation-node-2>:9090']
-        labels:
-          source_node="federation-node-2"
-    scrape_interval: 30s
-    scrape_timeout: 25s

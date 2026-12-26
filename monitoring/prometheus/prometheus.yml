@@ -2,8 +2,9 @@
 # RingRift Prometheus Configuration
 # =============================================================================
 #
-# This is an example Prometheus configuration for monitoring RingRift.
-# Copy this to the root directory as prometheus.yml for use with docker-compose.
+# Loaded by docker-compose.yml, docker-compose.staging.yml and
+# docker-compose.production.yml. It watches the services those files start.
+# For training computers, see monitoring/prometheus.yml.example.
 #
 # For production use, customize:
 # - scrape_interval based on your needs
@@ -55,184 +56,36 @@ scrape_configs:
 
   # ---------------------------------------------------------------------------
   # RingRift Application (Node.js backend)
-  # NOTE: Commented out - not deployed on aws-staging monitoring host
+  # Reached inside the Docker network, on the port of the API. If METRICS_PORT is
+  # set to another port, change the target too. If METRICS_API_KEY is set, this
+  # job also needs an "authorization" section with that key.
   # ---------------------------------------------------------------------------
-  # - job_name: 'ringrift-app'
-  #   static_configs:
-  #     - targets: ['app:3000']
-  #       labels:
-  #         service: 'ringrift'
-  #         component: 'backend'
-  #   metrics_path: '/metrics'
-  #   scrape_interval: 15s
+  - job_name: 'ringrift-app'
+    static_configs:
+      - targets: ['app:3000']
+        labels:
+          service: 'ringrift'
+          component: 'backend'
+    metrics_path: '/metrics'
+    scrape_interval: 15s
 
   # ---------------------------------------------------------------------------
   # RingRift AI Service (Python FastAPI)
-  # NOTE: Commented out - not deployed on aws-staging monitoring host
   # ---------------------------------------------------------------------------
-  # - job_name: 'ringrift-ai-service'
-  #   static_configs:
-  #     - targets: ['ai-service:8001']
-  #       labels:
-  #         service: 'ringrift'
-  #         component: 'ai-service'
-  #   metrics_path: '/metrics'
-  #   scrape_interval: 15s
-
-  # ---------------------------------------------------------------------------
-  # RingRift Elo Metrics Exporter (for model improvement tracking)
-  # NOTE: Commented out - not deployed on aws-staging monitoring host
-  # ---------------------------------------------------------------------------
-  # - job_name: 'ringrift-elo-metrics'
-  #   static_configs:
-  #     - targets: ['host.docker.internal:9092']
-  #       labels:
-  #         service: 'ringrift'
-  #         component: 'elo-metrics'
-  #   metrics_path: '/metrics'
-  #   scrape_interval: 30s
-
-  # ---------------------------------------------------------------------------
-  # RingRift Data Quality Monitor (training data quality metrics)
-  # NOTE: Commented out - not deployed on aws-staging monitoring host
-  # ---------------------------------------------------------------------------
-  # - job_name: 'ringrift-data-quality'
-  #   static_configs:
-  #     - targets: ['host.docker.internal:9093']
-  #       labels:
-  #         service: 'ringrift'
-  #         component: 'data-quality'
-  #   metrics_path: '/metrics'
-  #   scrape_interval: 60s
-
-  # ---------------------------------------------------------------------------
-  # RingRift Unified AI Loop (training, evaluation, promotion metrics)
-  # NOTE: Commented out - not deployed on aws-staging monitoring host
-  # ---------------------------------------------------------------------------
-  # - job_name: 'ringrift-unified-loop'
-  #   static_configs:
-  #     - targets: ['host.docker.internal:9091']
-  #       labels:
-  #         service: 'ringrift'
-  #         component: 'unified-loop'
-  #   metrics_path: '/metrics'
-  #   scrape_interval: 15s
-
-  # ---------------------------------------------------------------------------
-  # Node Exporter - Cluster Host Metrics
-  # ---------------------------------------------------------------------------
-  - job_name: 'node-exporter-cluster'
+  - job_name: 'ringrift-ai-service'
     static_configs:
-      - targets: ['100.78.101.123:9100']
-        labels:
-          node: 'lambda-h100'
-      - targets: ['100.97.104.89:9100']
-        labels:
-          node: 'lambda-2xh100'
-      - targets: ['100.91.25.13:9100']
-        labels:
-          node: 'lambda-a10'
-      - targets: ['100.115.97.24:9100']
-        labels:
-          node: 'aws-staging'
-    metrics_path: '/metrics'
-    scrape_interval: 30s
-    scrape_timeout: 10s
-
-  # ---------------------------------------------------------------------------
-  # RingRift P2P Orchestrator - Local node
-  # ---------------------------------------------------------------------------
-  - job_name: 'ringrift-p2p-local'
-    static_configs:
-      - targets: ['host.docker.internal:8770']
+      - targets: ['ai-service:8001']
         labels:
           service: 'ringrift'
-          component: 'p2p-orchestrator'
-          node: 'local'
+          component: 'ai-service'
     metrics_path: '/metrics'
     scrape_interval: 15s
-    scrape_timeout: 10s
 
   # ---------------------------------------------------------------------------
-  # RingRift P2P Cluster Nodes (via Tailscale)
+  # Training computers (P2P, node exporter, training loop, Elo, data quality)
+  # Not part of this setup. Copy the jobs you need from
+  # monitoring/prometheus.yml.example and fill in your own addresses.
   # ---------------------------------------------------------------------------
-  - job_name: 'ringrift-p2p-cluster'
-    static_configs:
-      # Lambda H100/A10 nodes
-      - targets: ['100.78.101.123:8770']
-        labels:
-          node: 'lambda-h100'
-          gpu: 'H100'
-      - targets: ['100.97.104.89:8770']
-        labels:
-          node: 'lambda-2xh100'
-          gpu: '2xH100'
-      - targets: ['100.91.25.13:8770']
-        labels:
-          node: 'lambda-a10'
-          gpu: 'A10'
-      # Lambda GH200 cluster
-      - targets: ['100.123.183.70:8770']
-        labels:
-          node: 'lambda-gh200-a'
-          gpu: 'GH200'
-      - targets: ['100.104.34.73:8770']
-        labels:
-          node: 'lambda-gh200-b'
-          gpu: 'GH200'
-      - targets: ['100.88.35.19:8770']
-        labels:
-          node: 'lambda-gh200-c'
-          gpu: 'GH200'
-      - targets: ['100.75.84.47:8770']
-        labels:
-          node: 'lambda-gh200-d'
-          gpu: 'GH200'
-      - targets: ['100.88.176.74:8770']
-        labels:
-          node: 'lambda-gh200-e'
-          gpu: 'GH200'
-      - targets: ['100.104.165.116:8770']
-        labels:
-          node: 'lambda-gh200-f'
-          gpu: 'GH200'
-      - targets: ['100.104.126.58:8770']
-        labels:
-          node: 'lambda-gh200-g'
-          gpu: 'GH200'
-      - targets: ['100.65.88.62:8770']
-        labels:
-          node: 'lambda-gh200-h'
-          gpu: 'GH200'
-      - targets: ['100.99.27.56:8770']
-        labels:
-          node: 'lambda-gh200-i'
-          gpu: 'GH200'
-      - targets: ['100.96.142.42:8770']
-        labels:
-          node: 'lambda-gh200-k'
-          gpu: 'GH200'
-      - targets: ['100.76.145.60:8770']
-        labels:
-          node: 'lambda-gh200-l'
-          gpu: 'GH200'
-      # AWS nodes
-      - targets: ['100.115.97.24:8770']
-        labels:
-          node: 'aws-staging'
-          provider: 'aws'
-      - targets: ['100.121.198.28:8770']
-        labels:
-          node: 'aws-proxy'
-          provider: 'aws'
-    metrics_path: '/metrics'
-    scrape_interval: 30s
-    scrape_timeout: 15s
-    relabel_configs:
-      - source_labels: [__address__]
-        target_label: instance
-        regex: '([^:]+):\d+'
-        replacement: '${1}'
 
   # ---------------------------------------------------------------------------
   # Redis (if using redis_exporter)

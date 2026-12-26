@@ -6,7 +6,7 @@
 > **SSoT alignment:** This is **derived operational guidance** over:
 >
 > - Prometheus alert rules in `monitoring/prometheus/alerts.yml` (e.g. `ServiceOffline`, `ServiceMinimalMode`, `ServiceDegraded`, `ringrift_degradation_level`, `DatabaseDown`).
-> - Prometheus configuration in `monitoring/prometheus.yml`.
+> - Prometheus configuration in `monitoring/prometheus/prometheus.yml`.
 > - Backend degradation and offline plumbing in `src/server/services/ServiceStatusManager.ts` and `src/server/middleware/degradationHeaders.ts`.
 > - Health / readiness and dependency checks implemented by `HealthCheckService` and related routes.
 >
@@ -16,11 +16,15 @@
 
 ## 1. When This Alert Fires
 
-**Primary alert (see `monitoring/prometheus/alerts.yml`):**
+**Primary alerts (see `monitoring/prometheus/alerts.yml`):**
 
 - `ServiceOffline` (critical)
   - `expr: ringrift_degradation_level == 3` (for 30s).
   - Indicates the backend has entered **OFFLINE** mode and is treating the situation as a full outage.
+
+- `GameServerDown` (critical)
+  - `expr: up{job="ringrift-app"} == 0` (for 2m).
+  - Prometheus can't read the figures of the game server. Usually the server is down. If it runs, check the address and `METRICS_PORT` / `METRICS_API_KEY`.
 
 Related degradation alerts that often accompany `ServiceOffline`:
 
@@ -228,7 +232,7 @@ While remediation is in progress:
 **Metrics / alerts:**
 
 - [ ] `ringrift_degradation_level` returns to the non-offline levels, then to `0` and remains there for at least one full alerting window:  
-       `max_over_time(ringrift_degradation_level[10m]) == 0`.
+      `max_over_time(ringrift_degradation_level[10m]) == 0`.
 - [ ] `ServiceOffline` alert has cleared in Alertmanager and stays clear.
 - [ ] `ServiceMinimalMode` / `ServiceDegraded` alerts also clear, or stabilise at an acceptable level if you are intentionally running in a temporary degraded mode.
 - [ ] Correlated alerts (`DatabaseDown`, `RedisDown`, `HighErrorRate`, `HighP99Latency`, `AIServiceDown`, etc.) are resolved.
