@@ -1,9 +1,7 @@
 # Imports of our own code that can never succeed (see scripts/check_import_integrity.py).
 # Repair or remove them; never add a line. Form: file module[:name]
 app/ai/cache_invalidation.py app.ai.territory_cache:get_territory_cache
-app/ai/descent_ai.py app.ai.gpu_parallel_games:evaluate_positions_batch
 app/ai/gpu_minimax_ai.py app.ai.gpu_parallel_games:evaluate_positions_batch
-app/ai/harness/implementations.py app.rules:GameEngine
 app/ai/neural_net/architecture_registry.py app.training.encoding:HexStateEncoderV3Lite
 app/ai/policy_only_ai.py app.ai.nnue_policy:encode_move_for_policy
 app/ai/unified_factory.py app.training.game_gauntlet:get_ai_for_gauntlet
@@ -85,7 +83,6 @@ scripts/auto_promote.py scripts.p2p.constants:MAX_CONCURRENT_GAUNTLETS
 scripts/auto_promote.py scripts.p2p.constants:MAX_CPU_LOAD_RATIO_FOR_GAUNTLET
 scripts/auto_promote.py scripts.p2p.constants:MAX_GAUNTLET_PROCESSES
 scripts/auto_promote.py scripts.p2p.constants:MIN_MEMORY_GB_FOR_GAUNTLET
-scripts/benchmark_gpu_cpu.py app.ai.gpu_parallel_games:evaluate_positions_batch
 scripts/benchmark_move_application.py app.ai.gpu_parallel_games:_apply_capture_moves_batch_legacy
 scripts/benchmark_move_application.py app.ai.gpu_parallel_games:_apply_movement_moves_batch_legacy
 scripts/benchmark_move_application.py app.ai.gpu_parallel_games:_apply_placement_moves_batch_legacy
