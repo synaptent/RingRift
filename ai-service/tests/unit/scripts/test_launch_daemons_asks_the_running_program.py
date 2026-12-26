@@ -64,6 +64,18 @@ def test_status_shows_the_running_daemons(monkeypatch, capsys, master_loop):
     assert "evaluation: failed [restarts: 4]" in shown
 
 
+def test_daemons_with_a_problem_stand_out(monkeypatch, capsys, master_loop):
+    monkeypatch.setitem(DAEMONS, "elo_sync", {"state": "degraded", "restart_count": 9})
+    monkeypatch.setitem(DAEMONS, "s3_push", {"state": "import_failed"})
+
+    assert _run(monkeypatch, "--status") == 0
+
+    shown = capsys.readouterr().out
+    assert "Total: 4 | Running: 1 | Failed: 1 | Stopped: 0 | Degraded: 1 | Import failed: 1" in shown
+    assert "! elo_sync: degraded [restarts: 9]" in shown
+    assert "✗ s3_push: import_failed" in shown
+
+
 def test_status_as_json(monkeypatch, capsys, master_loop):
     assert _run(monkeypatch, "--status", "--json") == 0
     assert json.loads(capsys.readouterr().out)["daemons"] == DAEMONS
