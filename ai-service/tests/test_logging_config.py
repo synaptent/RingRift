@@ -1,6 +1,9 @@
 """Tests for app/core/logging_config.py - Unified logging configuration."""
 
 import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -199,6 +202,45 @@ class TestLogContext:
 
         with LogContext(logger, logging.DEBUG) as ctx_logger:
             assert ctx_logger is logger
+
+
+class TestLogLevelOfTheModules:
+    """RINGRIFT_LOG_LEVEL counts for the modules a program uses, not only for the program itself."""
+
+    # The master loop is set up like this, and its daemons are such modules
+    PROGRAM = """
+import logging, sys
+from app.core.logging_config import script_logger
+script_logger("a_program", log_dir=sys.argv[1])
+daemon = logging.getLogger("app.coordination.a_daemon")
+daemon.debug("daemon debug")
+daemon.info("daemon info")
+daemon.warning("daemon warning")
+logging.getLogger("a_library").info("library info")
+"""
+
+    def _output(self, tmp_path, level):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("RINGRIFT_LOG")}
+        if level:
+            env["RINGRIFT_LOG_LEVEL"] = level
+        ai_service = Path(__file__).resolve().parents[1]
+        env["PYTHONPATH"] = str(ai_service)
+        command = [sys.executable, "-c", self.PROGRAM, str(tmp_path)]
+        return subprocess.run(command, env=env, cwd=ai_service, capture_output=True, text=True, check=True).stdout
+
+    @pytest.mark.parametrize(
+        ("level", "shown"),
+        [
+            (None, ["warning"]),
+            ("WARNING", ["warning"]),
+            ("INFO", ["info", "warning"]),
+            ("DEBUG", ["debug", "info", "warning"]),
+        ],
+    )
+    def test_messages_that_are_shown(self, tmp_path, level, shown):
+        output = self._output(tmp_path, level)
+        assert [word for word in ("debug", "info", "warning") if f"daemon {word}" in output] == shown
+        assert "library info" not in output
 
 
 class TestFormatConstants:

@@ -14,7 +14,8 @@ Usage:
     logger = setup_logging(__name__)
 
 Environment Variables (December 2025):
-    RINGRIFT_LOG_LEVEL: Set log level (DEBUG, INFO, WARNING, ERROR)
+    RINGRIFT_LOG_LEVEL: Set log level (DEBUG, INFO, WARNING, ERROR) of the script and of
+        the modules it uses. Not set: INFO for the script, WARNING for the modules.
     RINGRIFT_LOG_FORMAT: Set format style (default, compact, detailed, json)
     RINGRIFT_LOG_FILE: Path to log file (optional)
     RINGRIFT_LOG_JSON: Set to "true" for JSON structured logging
@@ -407,6 +408,11 @@ def setup_logging(
             root_handler = logging.StreamHandler(sys.stdout)
             root_handler.setFormatter(logging.Formatter(COMPACT_FORMAT, datefmt=DATE_FORMAT))
             root.addHandler(root_handler)
+        # The modules log under their package. Without a level of their own they follow the
+        # quiet root logger, and a level somebody asked for would only reach the script itself.
+        if os.environ.get("RINGRIFT_LOG_LEVEL"):
+            for package in ("app", "scripts"):
+                logging.getLogger(package).setLevel(_get_env_log_level())
         _logging_configured = True
 
     return logger
