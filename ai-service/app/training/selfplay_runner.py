@@ -584,7 +584,12 @@ class SelfplayRunner(ABC):
             logger.warning(f"[ModelDistribution] Error waiting for model: {e}")
 
     def _open_database(self) -> None:
-        """Open database for game recording if record_db is configured."""
+        """Open database for game recording if record_db is configured.
+
+        Raises:
+            OSError, sqlite3.Error: If it can't be opened. The run must not start then,
+                as none of its games would be saved.
+        """
         if not self.config.record_db:
             return
 
@@ -594,13 +599,13 @@ class SelfplayRunner(ABC):
             db_path = Path(self.config.record_db)
             db_path.parent.mkdir(parents=True, exist_ok=True)
             self._db = GameReplayDB(str(db_path))
-            logger.info(f"  Database: {self.config.record_db}")
-
-            # Phase 4A.3: Emit DATABASE_CREATED event for immediate registration
-            self._register_database_immediately(db_path)
         except (OSError, sqlite3.Error) as e:
-            logger.warning(f"Failed to open database {self.config.record_db}: {e}")
-            self._db = None
+            logger.error(f"No game is played, the database {self.config.record_db} can't be opened: {e}")
+            raise
+        logger.info(f"  Database: {self.config.record_db}")
+
+        # Phase 4A.3: Emit DATABASE_CREATED event for immediate registration
+        self._register_database_immediately(db_path)
 
     def _register_database_immediately(self, db_path: Path) -> None:
         """Register database immediately for cluster-wide visibility.
@@ -642,7 +647,7 @@ class SelfplayRunner(ABC):
                     config_key=config_key,
                     engine_mode=self.config.engine_mode.value if self.config.engine_mode else None,
                 )
-            except (AttributeError, KeyError, TypeError, OSError) as e:
+            except (AttributeError, KeyError, TypeError, OSError, sqlite3.Error) as e:
                 logger.debug(f"[SelfplayRunner] Could not register in manifest: {e}")
 
         except ImportError:
@@ -1298,6 +1303,9 @@ class SelfplayRunner(ABC):
 
         Args:
             result: Game result with initial_state, final_state, and move_objects
+
+        Raises:
+            OSError, sqlite3.Error, ValueError, TypeError: If the game can't be saved.
         """
         if self._db is None:
             return
@@ -1346,11 +1354,10 @@ class SelfplayRunner(ABC):
             # This was previously a silent failure causing data loss
             logger.error(f"CRITICAL: Failed to save game {result.game_id} to database: {e}")
             try:
-                from app.distributed.data_events import DataEventType
-                from app.coordination.event_router import emit_data_event
+                from app.coordination.event_router import safe_emit_event
 
-                emit_data_event(
-                    DataEventType.GAME_SAVE_FAILED,
+                safe_emit_event(
+                    "GAME_SAVE_FAILED",
                     {
                         "game_id": result.game_id,
                         "error": str(e),
@@ -1363,6 +1370,7 @@ class SelfplayRunner(ABC):
                 )
             except ImportError:
                 pass  # Event system not available, already logged error
+            raise
 
     def _register_game_location(self, game_id: str, db_path: Path) -> None:
         """Register game location in ClusterManifest for immediate cluster visibility.
@@ -1668,8 +1676,8 @@ class SelfplayRunner(ABC):
 
                 try:
                     result = self.run_game(game_idx)
+                    self._save_game_to_db(result)  # First, so that a lost game counts as failed
                     self.stats.record_game(result)
-                    self._save_game_to_db(result)
                     self._emit_game_complete(result)
                     # No rating: a player's games against itself say nothing about its strength
 
