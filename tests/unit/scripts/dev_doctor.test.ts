@@ -1,4 +1,3 @@
-/** @jest-environment node */
 import { engines } from '../../../package.json';
 import { report, runDoctor, serviceChecks, versionCheck } from '../../../scripts/dev_doctor';
 
