@@ -24,6 +24,14 @@ export function WayChoiceDialog({
   const firstRef = useRef<HTMLButtonElement | null>(null);
   const [{ from, to }] = choices;
   if (!from) return null;
+  // The shortest first: it has the focus, and is what people mostly mean.
+  const ways = choices
+    .flatMap((move) =>
+      move.direction
+        ? [{ move, path: getPathOnBoard({ edges: 'joined' }, from, to, move.direction) }]
+        : []
+    )
+    .sort((a, b) => a.path.length - b.path.length);
   const coord = (pos: Position) => formatPosition(pos, { boardType, squareRankFromBottom: true });
 
   return (
@@ -45,9 +53,7 @@ export function WayChoiceDialog({
         </p>
       </div>
       <div className="grid gap-3">
-        {choices.map((move, index) => {
-          if (!move.direction) return null;
-          const path = getPathOnBoard({ edges: 'joined' }, from, to, move.direction);
+        {ways.map(({ move, path }, index) => {
           const over = path.some(
             ({ x, y }, i) =>
               i > 0 && Math.max(Math.abs(x - path[i - 1].x), Math.abs(y - path[i - 1].y)) > 1
@@ -64,7 +70,7 @@ export function WayChoiceDialog({
               <SpacesPicture spaces={path} all={WHOLE_BOARD} />
               <span>
                 <span className="block font-bold">
-                  Go {nameOf(move.direction)}
+                  Go {move.direction && nameOf(move.direction)}
                   {over && ', over the edge'}
                 </span>
                 <span className="mt-1 block text-sm text-soft">

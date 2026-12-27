@@ -109,7 +109,7 @@ export function legLines(
   const lines: Array<[Point, Point]> = [];
   let start: Point = from;
   let at = from;
-  for (let step = 0; step < layout.extent && at !== to; step++) {
+  for (let step = 0; step < layout.extent && at.key !== to.key; step++) {
     const ahead = { x: at.position.x + by.x, y: at.position.y + by.y };
     const next = layout.byKey.get(positionToString(squareOn({ edges: 'joined' }, ahead)));
     if (!next) break;

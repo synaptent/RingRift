@@ -200,6 +200,16 @@ describe('choosing the way', () => {
     expect(formatMove(goingLeft(choices) as Move, { boardType: 'square8' })).toMatch(/ ←$/);
   });
 
+  it('offers the shortest way first', () => {
+    const engine = withStacks([stack(0, 0, [1])]);
+    const choices = engine.getWaysTo(A8, { x: 5, y: 0 });
+    render(<WayChoiceDialog boardType="square8" choices={choices} onChoose={jest.fn()} />);
+    const [first, second] = screen.getAllByRole('button', { name: /^Go / });
+    expect(first).toHaveTextContent('Go left, over the edge3 spaces.');
+    expect(first).toHaveFocus();
+    expect(second).toHaveTextContent('Go right5 spaces.');
+  });
+
   it('warns of the way that costs the last stack', () => {
     // Landing on the marker at e8 takes the only ring.
     const engine = withStacks([stack(0, 0, [1]), stack(3, 5, [2])], 'movement', [E8]);
@@ -260,6 +270,22 @@ describe('drawing a move over an edge', () => {
       settled: true,
     });
     expect(screen.getByTestId('last-move-trace').querySelectorAll('polyline')).toHaveLength(2);
+  });
+
+  it('draws a move inside the board in one stroke, not once around', () => {
+    show(true, {
+      type: 'move',
+      from: { x: 1, y: 2 },
+      to: { x: 6, y: 2 },
+      direction: { x: 1, y: 0 },
+      playerNumber: 1,
+      id: 'inside',
+      settled: true,
+    });
+    const strokes = screen.getByTestId('last-move-trace').querySelectorAll('polyline');
+    expect(Array.from(strokes, (stroke) => stroke.getAttribute('points'))).toEqual([
+      '100,200 600,200',
+    ]);
   });
 
   it('marks the frame of a joined board only', () => {
