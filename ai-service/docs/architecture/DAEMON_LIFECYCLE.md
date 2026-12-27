@@ -48,7 +48,7 @@ dm = get_daemon_manager()
 await dm.start(DaemonType.AUTO_SYNC)
 
 # Check health
-health = await dm.get_daemon_health(DaemonType.AUTO_SYNC)
+info = dm.get_daemon_info(DaemonType.AUTO_SYNC)  # info.state, info.last_error
 
 # Stop daemon
 await dm.stop(DaemonType.AUTO_SYNC)
@@ -259,8 +259,8 @@ After max_restarts, daemon enters `FAILED` state permanently until manual interv
 ```python
 dm = get_daemon_manager()
 
-# Reset restart count and force restart
-await dm.restart(DaemonType.AUTO_SYNC, reset_count=True)
+# Reset the restart count and start a failed or stopped daemon again
+await dm.restart_failed_daemon(DaemonType.AUTO_SYNC, force=True)
 ```
 
 ## HTTP Health Endpoints
@@ -403,7 +403,7 @@ async def _emit_my_event(self, payload: dict) -> None:
 
 ### Daemon Won't Start
 
-1. Check dependencies: `dm.get_missing_dependencies(DaemonType.MY_DAEMON)`
+1. Check dependencies: `dm.get_daemon_info(DaemonType.MY_DAEMON).depends_on`
 2. Check logs: `tail -f logs/daemons/my_daemon.log`
 3. Verify runner exists: `get_runner(DaemonType.MY_DAEMON)`
 

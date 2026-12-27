@@ -55,10 +55,11 @@ output_dir: Path = "data/training"      # NPZ output directory
 The daemon is automatically started by `DaemonManager` when enabled:
 
 ```python
-from app.coordination.daemon_manager import DaemonManager
+from app.coordination.daemon_manager import get_daemon_manager
+from app.coordination.daemon_types import DaemonType
 
-manager = DaemonManager()
-await manager.start_daemon(DaemonType.AUTO_EXPORT)
+manager = get_daemon_manager()
+await manager.start(DaemonType.AUTO_EXPORT)
 ```
 
 ### Manual Control

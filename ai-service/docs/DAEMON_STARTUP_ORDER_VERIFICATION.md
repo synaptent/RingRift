@@ -91,13 +91,8 @@ python scripts/launch_daemons.py --status
 # Via P2P status
 curl -s http://localhost:8770/status | jq '.daemons'
 
-# Programmatically
-python -c "
-from app.coordination.daemon_manager import get_daemon_manager
-dm = get_daemon_manager()
-for name, info in dm.get_all_daemon_health().items():
-    print(f'{name}: {info.get(\"status\", \"unknown\")}')
-"
+# Directly from the program that runs the daemons
+curl -s -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:8790/status | jq
 ```
 
 ### Verify Event Wiring

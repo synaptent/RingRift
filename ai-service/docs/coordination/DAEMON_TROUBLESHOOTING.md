@@ -348,15 +348,15 @@ async def _cleanup_memory(self):
 ### Liveness Check
 
 ```bash
-curl -s http://localhost:8765/health/live
-# Expected: {"status": "ok"}
+curl -s http://localhost:8790/health
+# Expected: "alive": true
 ```
 
 ### Readiness Check
 
 ```bash
-curl -s http://localhost:8765/health/ready
-# Expected: {"status": "ready", "daemons": {...}}
+curl -s http://localhost:8790/ready
+# Expected: "ready": true
 ```
 
 ## Emergency Recovery

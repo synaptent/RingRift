@@ -206,8 +206,7 @@ flowchart LR
 All event emissions use `safe_emit_event()` for consistent error handling:
 
 ```python
-from app.coordination.event_router import emit_event
-from app.coordination.data_events import DataEventType
+from app.coordination.event_router import DataEventType, emit_event
 
 emit_event(DataEventType.TRAINING_COMPLETED, {
     "config_key": "hex8_2p",

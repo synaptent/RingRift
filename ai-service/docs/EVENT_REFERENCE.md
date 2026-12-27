@@ -268,10 +268,10 @@ class MyDaemon:
 ### In Daemon Manager
 
 ```python
-from app.coordination.daemon_manager import DaemonManager
+from app.coordination.daemon_manager import get_daemon_manager
 
-dm = DaemonManager()
-dm.subscribe_to_events()  # Auto-subscribes to all relevant events
+dm = get_daemon_manager()
+await dm.start_all()  # Also subscribes the manager to the events it needs
 ```
 
 ---

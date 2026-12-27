@@ -143,9 +143,9 @@ Daemons with `depends_on` will wait for dependencies to reach RUNNING state befo
 ### Starting Daemons
 
 ```python
-from app.coordination.daemon_manager import DaemonManager, DaemonType
+from app.coordination.daemon_manager import DaemonType, get_daemon_manager, start_profile
 
-manager = DaemonManager()
+manager = get_daemon_manager()
 
 # Start specific daemon
 await manager.start(DaemonType.AUTO_SYNC)
@@ -153,8 +153,8 @@ await manager.start(DaemonType.AUTO_SYNC)
 # Start all daemons (respects dependencies)
 await manager.start_all()
 
-# Start recommended production set
-await manager.start_production_daemons()
+# Start the set for a kind of computer, for example the coordinator
+await start_profile("coordinator")
 ```
 
 ### Monitoring

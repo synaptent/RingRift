@@ -6,14 +6,14 @@ This guide explains when to use the different health monitoring components in Ri
 
 ## Quick Reference
 
-| What You Need                | Module to Use    | Function                     |
-| ---------------------------- | ---------------- | ---------------------------- |
-| Should I pause the pipeline? | `health_facade`  | `should_pause_pipeline()`    |
-| Is a specific node healthy?  | `health_facade`  | `get_node_health(node_id)`   |
-| Overall cluster health score | `health_facade`  | `get_system_health_score()`  |
-| Which nodes are healthy?     | `health_facade`  | `get_healthy_nodes()`        |
-| Daemon health status         | `daemon_manager` | `dm.get_daemon_health(type)` |
-| Should new jobs be allowed?  | `health_facade`  | `should_allow_new_jobs()`    |
+| What You Need                | Module to Use    | Function                    |
+| ---------------------------- | ---------------- | --------------------------- |
+| Should I pause the pipeline? | `health_facade`  | `should_pause_pipeline()`   |
+| Is a specific node healthy?  | `health_facade`  | `get_node_health(node_id)`  |
+| Overall cluster health score | `health_facade`  | `get_system_health_score()` |
+| Which nodes are healthy?     | `health_facade`  | `get_healthy_nodes()`       |
+| Daemon health status         | `daemon_manager` | `dm.get_daemon_info(type)`  |
+| Should new jobs be allowed?  | `health_facade`  | `should_allow_new_jobs()`   |
 
 ## The Three Layers
 
@@ -110,18 +110,14 @@ from app.coordination.daemon_types import DaemonType
 
 dm = get_daemon_manager()
 
-# Get specific daemon health
-health = dm.get_daemon_health(DaemonType.AUTO_SYNC)
-if health:
-    print(f"Running: {health.running}")
-    print(f"Healthy: {health.healthy}")
-    print(f"Last error: {health.last_error}")
+# One daemon
+info = dm.get_daemon_info(DaemonType.AUTO_SYNC)
+if info:
+    print(f"State: {info.state.value}, restarts: {info.restart_count}, last error: {info.last_error}")
 
-# Get all daemon health
-all_health = dm.get_all_daemon_health()
-for daemon_type, info in all_health.items():
-    status = "✓" if info.healthy else "✗"
-    print(f"{status} {daemon_type.value}: {info.status}")
+# All daemons
+for name, daemon in dm.get_status()["daemons"].items():
+    print(f"{name}: {daemon['state']}")
 ```
 
 ## Common Patterns
@@ -268,9 +264,9 @@ Routing work to specific nodes?
 └── Node error history? → get_node_health().error_count
 
 Debugging daemon issues?
-├── Is daemon running? → dm.get_daemon_health(type)
-├── All daemon status? → dm.get_all_daemon_health()
-└── Restart unhealthy? → dm.restart_unhealthy_daemons()
+├── Is daemon running? → dm.is_running(type)
+├── All daemon status? → dm.get_status()["daemons"]
+└── Restart a failed one? → await dm.restart_failed_daemon(type)
 ```
 
 ## HTTP Endpoints

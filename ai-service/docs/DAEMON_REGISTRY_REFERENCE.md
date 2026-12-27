@@ -334,8 +334,8 @@ from app.coordination.daemon_manager import get_daemon_manager
 from app.coordination.daemon_types import DaemonType
 
 dm = get_daemon_manager()
-health = await dm.get_daemon_health(DaemonType.AUTO_SYNC)
-print(f"AUTO_SYNC health: {health}")
+info = dm.get_daemon_info(DaemonType.AUTO_SYNC)
+print(f"AUTO_SYNC: {info.state.value}, last error: {info.last_error}")
 ```
 
 ### Validate Registry at Startup

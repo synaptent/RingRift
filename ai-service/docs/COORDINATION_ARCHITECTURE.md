@@ -291,7 +291,7 @@ python scripts/launch_daemons.py --all
 
 # Launch specific types
 python scripts/launch_daemons.py --sync
-python scripts/launch_daemons.py --training-only
+python scripts/launch_daemons.py --training
 
 # Check status
 python scripts/launch_daemons.py --status

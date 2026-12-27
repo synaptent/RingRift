@@ -178,10 +178,10 @@ Triggers:
 curl http://localhost:8770/status
 
 # Queue status
-curl http://localhost:8765/queue/status
+curl http://localhost:8770/work/status
 
-# Daemon health
-curl http://localhost:8765/daemons/health
+# Daemon health (master loop)
+curl -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:8790/status
 ```
 
 ---
