@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
 from app.coordination.queue_monitor import BackpressureLevel, QueueType, get_queue_monitor
 from app.core.async_context import safe_create_task
+from app.utils.resource_guard import LIMITS, get_disk_usage, get_memory_usage
 from scripts.p2p.orchestrators.base_orchestrator import BaseOrchestrator, HealthCheckResult, get_job_attr
 
 if TYPE_CHECKING:
@@ -187,6 +188,10 @@ class JobOrchestrator(BaseOrchestrator):
     MAX_ACTIVE_PROCESSES_GPU = 8
     MAX_ACTIVE_PROCESSES_CPU = 2
 
+    # No new process from this share of the disk and memory limits in resource_guard:
+    # 95% of 95% (disk) and of 90% (memory)
+    SPAWN_SHARE_OF_LIMIT = 0.95
+
     def _get_max_active_processes(self) -> int:
         """Get the max active process limit, respecting env override."""
         env_val = os.environ.get("RINGRIFT_MAX_ACTIVE_PROCESSES", "").strip()
@@ -292,31 +297,18 @@ class JobOrchestrator(BaseOrchestrator):
                 return False, msg
 
         # Check 5: Graceful degradation - don't spawn under heavy resource pressure
-        try:
-            from app.coordination.resource_guard import (
-                get_degradation_level,
-                should_proceed_with_priority,
-                OperationPriority,
-            )
-            HAS_RESOURCE_GUARD = True
-        except ImportError:
-            HAS_RESOURCE_GUARD = False
-            get_degradation_level = None
-            should_proceed_with_priority = None
-            OperationPriority = None
-
-        if HAS_RESOURCE_GUARD and get_degradation_level is not None:
-            degradation = get_degradation_level()
-            if degradation >= 4:  # CRITICAL - resources at/above limits
-                msg = f"Graceful degradation: critical resource pressure (level {degradation})"
+        # Disk and memory only: processor load must not hold back anything here, so
+        # get_degradation_level(), which includes it, is not used. Both are measured
+        # anew each time, and one that can't be measured counts as 0%.
+        for name, used, limit in (
+            ("disk", get_disk_usage()[0], LIMITS.DISK_MAX_PERCENT),
+            ("memory", get_memory_usage()[0], LIMITS.MEMORY_MAX_PERCENT),
+        ):
+            most = limit * self.SPAWN_SHARE_OF_LIMIT
+            if used >= most:
+                msg = f"Machine overloaded: {name} {used:.1f}% used, no new process from {most:.1f}%"
                 self._log_info(f"BLOCKED spawn ({reason}): {msg}")
                 return False, msg
-            elif degradation >= 3:  # HEAVY - only critical ops proceed
-                # Selfplay is NORMAL priority, blocked under heavy pressure
-                if should_proceed_with_priority is not None and not should_proceed_with_priority(OperationPriority.NORMAL):
-                    msg = f"Graceful degradation: heavy resource pressure (level {degradation})"
-                    self._log_info(f"BLOCKED spawn ({reason}): {msg}")
-                    return False, msg
 
         return True, "All safeguards passed"
 
