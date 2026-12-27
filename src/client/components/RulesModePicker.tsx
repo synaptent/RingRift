@@ -3,6 +3,7 @@ import { SQUARE8_MODES, type Square8ModeId } from '../../shared/engine/square8Mo
 
 const TEXT: Record<Square8ModeId, { name: string; note: string }> = {
   points: { name: 'Points', note: 'Trial rules. Keeping several stacks pays.' },
+  wrap: { name: 'Points, joined edges', note: 'The same, on a board without edges.' },
 };
 
 /** Normal rules or one of the optional ones, for two players on the small square board. */
@@ -45,6 +46,13 @@ export function RulesModePicker({
             {rules.pointsTarget} points win.
           </li>
           <li>Each player has {rules.ringsPerPlayer} rings.</li>
+          {rules.boardEdges && (
+            <li>
+              Left joins right and top joins bottom, for moves, jumps, lines and territory. A move
+              goes at most 7 spaces.
+              {rules.territoryJoins && ' Territory also connects over corners.'}
+            </li>
+          )}
           <li>
             You may claim territory only if you still control a stack after paying for it. More than
             half the board still wins at once.

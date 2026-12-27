@@ -45,6 +45,7 @@ import { positionToString, stringToPosition } from '../../types/game';
 import { getEffectiveLineLengthThreshold } from '../rulesConfig';
 import { isEligibleForRecovery, countBuriedRings } from '../playerStateHelpers';
 import { calculateCapHeight } from '../core';
+import { isPieceOfLine, piecesOfLine, squareOn } from '../joinedEdges';
 import { isRecoveryStackStrikeV1Enabled } from '../../utils/envFlags';
 
 // ===============================================================================
@@ -212,7 +213,7 @@ export function enumerateRecoverySlideTargets(
 
     // Check each adjacent direction
     for (const dir of directions) {
-      const toPos = addPositions(fromPos, dir);
+      const toPos = squareOn(state.board, addPositions(fromPos, dir));
 
       // Must be valid position
       if (!isValidPosition(toPos, state.board)) continue;
@@ -285,7 +286,7 @@ export function enumerateExpandedRecoverySlideTargets(
     const fromPos = stringToPosition(posKey);
 
     for (const dir of directions) {
-      const toPos = addPositions(fromPos, dir);
+      const toPos = squareOn(state.board, addPositions(fromPos, dir));
 
       if (!isValidPosition(toPos, state.board)) continue;
       if (getMarker(toPos, state.board) !== undefined) continue;
@@ -364,7 +365,7 @@ export function hasAnyRecoveryMove(state: GameState, playerNumber: number): bool
     const fromPos = stringToPosition(posKey);
 
     for (const dir of directions) {
-      const toPos = addPositions(fromPos, dir);
+      const toPos = squareOn(state.board, addPositions(fromPos, dir));
 
       if (!isValidPosition(toPos, state.board)) continue;
       if (isCollapsedSpace(toPos, state.board)) continue;
@@ -509,7 +510,7 @@ export function validateRecoverySlide(
   }
 
   // Check to position is adjacent
-  if (!isAdjacent(from, to, state.board.type)) {
+  if (!isAdjacent(from, to, state.board)) {
     return {
       valid: false,
       reason: 'Destination is not adjacent to source',
@@ -691,7 +692,7 @@ export function validateRecoverySlide(
       collapsePositions,
       chosenLine.positions,
       to,
-      state.board.type
+      state.board
     );
     if (!validationResult.valid) {
       return validationResult;
@@ -749,8 +750,9 @@ function validateCollapsePositions(
   collapsePositions: Position[],
   linePositions: Position[],
   destinationPos: Position,
-  boardType: string
+  board: BoardState
 ): RecoveryValidationResult {
+  const boardType = board.type;
   const isHex = boardType === 'hexagonal' || boardType === 'hex8';
   const canonKey = (p: Position) =>
     isHex ? `${p.x},${p.y},${p.z ?? (-p.x - p.y || 0)}` : positionToString(p);
@@ -778,6 +780,16 @@ function validateCollapsePositions(
     };
   }
 
+  if (board.edges) {
+    return isPieceOfLine(board, linePositions, collapsePositions)
+      ? { valid: true }
+      : {
+          valid: false,
+          reason: 'Collapse positions must be consecutive',
+          code: 'RECOVERY_COLLAPSE_NOT_CONSECUTIVE',
+        };
+  }
+
   // Collapse positions must be consecutive
   // Sort by position along the line direction
   const sortedCollapse = [...collapsePositions].sort((a, b) => {
@@ -789,7 +801,7 @@ function validateCollapsePositions(
 
   // Verify adjacency between consecutive positions
   for (let i = 0; i < sortedCollapse.length - 1; i++) {
-    if (!isAdjacent(sortedCollapse[i], sortedCollapse[i + 1], boardType)) {
+    if (!isAdjacent(sortedCollapse[i], sortedCollapse[i + 1], board)) {
       return {
         valid: false,
         reason: 'Collapse positions must be consecutive',
@@ -1060,14 +1072,16 @@ function getAdjacencyDirections(boardType: string): Position[] {
 /**
  * Check if two positions are adjacent.
  */
-function isAdjacent(from: Position, to: Position, boardType: string): boolean {
+function isAdjacent(from: Position, to: Position, board: BoardState): boolean {
+  const boardType = board.type;
   const directions = getAdjacencyDirections(boardType);
   const isHex = boardType === 'hexagonal' || boardType === 'hex8';
   const fromZ = isHex ? (from.z ?? (-from.x - from.y || 0)) : 0;
   const toZ = isHex ? (to.z ?? (-to.x - to.y || 0)) : 0;
-  return directions.some(
-    (d) => from.x + d.x === to.x && from.y + d.y === to.y && (!isHex || fromZ + (d.z ?? 0) === toZ)
-  );
+  return directions.some((d) => {
+    const { x, y } = squareOn(board, { x: from.x + d.x, y: from.y + d.y });
+    return x === to.x && y === to.y && (!isHex || fromZ + (d.z ?? 0) === toZ);
+  });
 }
 
 /**
@@ -1261,8 +1275,8 @@ function collectLinePositionsInDirection(
 
   // Check forward
   let current = start;
-  while (true) {
-    const next = addPositions(current, direction);
+  while (positions.length < board.size) {
+    const next = squareOn(board, addPositions(current, direction));
     if (!isValidPosition(next, board)) break;
     const markerPlayer = getMarker(next, board);
     if (markerPlayer !== player) break;
@@ -1280,8 +1294,8 @@ function collectLinePositionsInDirection(
     reverseDir.z = -direction.z;
   }
   current = start;
-  while (true) {
-    const prev = addPositions(current, reverseDir);
+  while (positions.length < board.size) {
+    const prev = squareOn(board, addPositions(current, reverseDir));
     if (!isValidPosition(prev, board)) break;
     const markerPlayer = getMarker(prev, board);
     if (markerPlayer !== player) break;
@@ -1369,8 +1383,8 @@ export function enumerateRecoveryMoves(state: GameState, player: number): Move[]
       // R112: the free segment must contain the landing cell. A prefix of
       // the formed line does not necessarily include it.
       if (target.option2Available) {
-        for (let start = 0; start + lineLength <= linePositions.length; start++) {
-          const collapsePositions = linePositions.slice(start, start + lineLength);
+        const pieces = piecesOfLine(state.board, linePositions, lineLength);
+        for (const [start, collapsePositions] of pieces.entries()) {
           if (!collapsePositions.some((p) => positionToString(p) === positionToString(to)))
             continue;
           recoveryMoves.push({

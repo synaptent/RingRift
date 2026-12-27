@@ -336,6 +336,7 @@ export function evaluateSkipPlacementEligibility(
 
   // Build a movement board view for checking legal moves/captures
   const boardView: MovementBoardView = {
+    edges: state.board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
     isCollapsedSpace: (pos: Position) => state.board.collapsedSpaces.has(positionToString(pos)),
     getStackAt: (pos: Position) => {

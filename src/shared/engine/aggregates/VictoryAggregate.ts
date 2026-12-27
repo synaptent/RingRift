@@ -228,6 +228,7 @@ function hasAnyLegalPlacementOnBareBoard(state: GameState, playerNumber: number)
     const hypotheticalAltKey = isHex ? hexAltKey(pos) : undefined;
 
     const view: MovementBoardView = {
+      edges: board.edges,
       isValidPosition: (p) => isValidBoardPosition(boardType, board.size, p),
       isCollapsedSpace: isCollapsedAt,
       getStackAt: (p) => {

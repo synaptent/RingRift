@@ -18,7 +18,7 @@ import { isInTopDialog } from './ui/Dialog';
 import { BoardSurface } from './board/BoardSurface';
 import { ChainPath, LastMoveTrace, MovingStack } from './board/BoardPaths';
 import { ClaimFill, LeavingRings, fillDelay } from './board/BoardEffects';
-import { createBoardLayout, isHexBoardType } from './board/geometry';
+import { createBoardLayout, isHexBoardType, type PathStep } from './board/geometry';
 import { MarkerArt, SelectedArt, SpaceNote, StackArt, TargetArt } from './board/pieces';
 import { useStackDrag, type StackDrag } from './board/useStackDrag';
 import type { BoardClaim, BoardDeparture } from '../utils/boardPlayback';
@@ -56,6 +56,8 @@ export interface MoveAnimationData {
   from?: Position;
   /** Destination position (where the piece ended) */
   to: Position;
+  /** The way it went, on a board with joined edges. */
+  direction?: Position | undefined;
   /**
    * For chain captures: array of intermediate landing positions visited
    * during the chain, in order. The animation will visit each position sequentially.
@@ -186,7 +188,7 @@ export interface BoardViewProps {
    * arrows connecting the positions in the capture sequence. Used during
    * chain_capture phase to show the path traversed so far.
    */
-  chainCapturePath?: Position[];
+  chainCapturePath?: PathStep[];
   /**
    * Position key of a cell that should display the invalid-move shake animation.
    * Used to provide visual feedback when a player attempts an invalid move.
@@ -830,12 +832,12 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // The travelling stack is drawn once. The settled one stays hidden until it arrives.
   const [arrivedAnimationId, setArrivedAnimationId] = useState<string | null>(null);
   const travelPath = useMemo(
-    () =>
+    (): PathStep[] =>
       pendingAnimation?.from
         ? [
             pendingAnimation.from,
             ...(pendingAnimation.intermediatePositions ?? []),
-            pendingAnimation.to,
+            { ...pendingAnimation.to, by: pendingAnimation.direction },
           ]
         : pendingAnimation
           ? [pendingAnimation.to]
@@ -872,7 +874,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   // including the live trace while someone looks back through the moves.
   const [liveTrace, setLiveTrace] = useState<{
     owner: object | undefined;
-    path: readonly Position[];
+    path: readonly PathStep[];
   }>();
   const livePath = liveTrace && liveTrace.owner === liveSession ? liveTrace.path : [];
   useEffect(() => {
@@ -885,7 +887,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
   const [reviewTrace, setReviewTrace] = useState<{
     id: string;
-    path: readonly Position[];
+    path: readonly PathStep[];
     frame?: BoardState;
   }>();
   useEffect(() => {
@@ -1224,6 +1226,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     });
   }
 
+  const joined = board.edges === 'joined';
   const ratio = layout.view.width / layout.view.height;
   const carriedRings = pendingAnimation
     ? (pendingAnimation.rings ??
@@ -1255,7 +1258,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       role="region"
-      aria-label={`${boardAriaName} game board. Use arrow keys to navigate, Enter or Space to select, Escape to clear selection, Home or End to jump, question mark for board controls and shortcuts`}
+      aria-label={`${boardAriaName} game board.${joined ? ' Its edges are joined: left to right and top to bottom.' : ''} Use arrow keys to navigate, Enter or Space to select, Escape to clear selection, Home or End to jump, question mark for board controls and shortcuts`}
     >
       {!boardSize || boardSize < 1 ? (
         <BoardError />
@@ -1272,6 +1275,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
             mode={colorVisionMode}
             showLines={showMovementGrid}
             edgeLabels={edgeLabels}
+            joined={joined}
           />
           {claim && (
             <ClaimFill key={claim.id} layout={layout} claim={claim} mode={colorVisionMode} />

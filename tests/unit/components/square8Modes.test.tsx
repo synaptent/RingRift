@@ -112,7 +112,7 @@ describe('practice games with optional Square8 rules', () => {
     const onChange = jest.fn();
     const { rerender } = render(<RulesModePicker value={undefined} onChange={onChange} />);
     expect(screen.queryByText(/36 points win/)).toBeNull();
-    fireEvent.click(screen.getByLabelText(/^Points/));
+    fireEvent.click(screen.getByRole('radio', { name: /^Points Trial/ }));
     expect(onChange).toHaveBeenCalledWith('points');
     rerender(<RulesModePicker value="points" onChange={onChange} />);
     expect(screen.getByText(/36 points win/)).toBeInTheDocument();

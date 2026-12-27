@@ -39,6 +39,7 @@ import type {
 import { BOARD_CONFIGS, positionToString, stringToPosition } from '../../types/game';
 
 import type { ProcessLineAction, ChooseLineRewardAction } from '../types';
+import { isPieceOfLine, piecesOfLine, squareOn } from '../joinedEdges';
 import { getEffectiveLineLengthThreshold } from '../rulesConfig';
 
 /**
@@ -314,15 +315,15 @@ export function findLineInDirection(
         z: currentZ + sign * (direction.z || 0),
       };
     }
-    return {
+    return squareOn(board, {
       x: current.x + sign * direction.x,
       y: current.y + sign * direction.y,
-    };
+    });
   };
 
   // Check forward direction
   let current = startPosition;
-  while (true) {
+  while (line.length < board.size) {
     const next = step(current, 1);
 
     if (!isValidBoardPosition(next, board)) break;
@@ -338,7 +339,7 @@ export function findLineInDirection(
 
   // Check backward direction
   current = startPosition;
-  while (true) {
+  while (line.length < board.size) {
     const prev = step(current, -1);
 
     if (!isValidBoardPosition(prev, board)) break;
@@ -871,6 +872,16 @@ export function validateChooseLineReward(
       }
     }
 
+    if (state.board.edges) {
+      return isPieceOfLine(state.board, line.positions, action.collapsedPositions)
+        ? { valid: true }
+        : {
+            valid: false,
+            reason: 'Selected positions must be consecutive',
+            code: 'NON_CONSECUTIVE',
+          };
+    }
+
     // Verify selected positions are consecutive
     const indices = action.collapsedPositions
       .map((pos) => {
@@ -1074,10 +1085,7 @@ export function enumerateChooseLineOptionsForLine(
   } as Move);
 
   // Option 2: all legal minimum-collapse segments of length L along the line.
-  const maxStart = line.length - requiredLength;
-  for (let start = 0; start <= maxStart; start++) {
-    const segment = line.positions.slice(start, start + requiredLength);
-
+  piecesOfLine(state.board, line.positions, requiredLength).forEach((segment, start) => {
     moves.push({
       id: `choose-line-option-${lineIndex}-${lineKey}-min-${start}`,
       type: 'choose_line_option',
@@ -1089,7 +1097,7 @@ export function enumerateChooseLineOptionsForLine(
       thinkTime: 0,
       moveNumber: nextMoveNumber,
     } as Move);
-  }
+  });
 
   return moves;
 }
@@ -1131,9 +1139,7 @@ export function enumerateLineCollapseOptions(
 
   // Option 2: Minimum collapse segments (only for overlength lines)
   if (line.length > requiredLength) {
-    const maxStart = line.length - requiredLength;
-    for (let start = 0; start <= maxStart; start++) {
-      const segment = line.positions.slice(start, start + requiredLength);
+    for (const segment of piecesOfLine(state.board, line.positions, requiredLength)) {
       decisions.push({
         lineIndex,
         selection: 'MINIMUM_COLLAPSE',

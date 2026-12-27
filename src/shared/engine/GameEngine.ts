@@ -302,6 +302,7 @@ export class GameEngine {
       // Check if chain continues
       const boardType = this.state.board.type;
       const adapters: CaptureBoardAdapters = {
+        edges: this.state.board.edges,
         isValidPosition: (pos) => isValidPosition(pos, boardType, this.state.board.size),
         isCollapsedSpace: (pos) =>
           this.state.board.collapsedSpaces.has(normalizePositionKey(pos, boardType)),

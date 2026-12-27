@@ -1,22 +1,34 @@
 import type { BoardType, RulesOptions } from '../types/game';
 
 /** Optional Square8 modes for two players. See docs/planning/SQUARE8_OPTIONAL_MODES.md. */
-export type Square8ModeId = 'points';
+export type Square8ModeId = 'points' | 'wrap';
 
 export interface Square8Mode {
   id: Square8ModeId;
   rulesOptions: RulesOptions & { pointsTarget: number; ringsPerPlayer: number };
 }
 
+const POINTS: Square8Mode['rulesOptions'] = {
+  swapRuleEnabled: false,
+  ringsPerPlayer: 24,
+  scoring: 'multiplier',
+  pointsTarget: 36,
+  territoryClaim: 'keep-a-stack',
+};
+
+/** For `wrap`: what wins, and whether territory also connects over corners. */
+const WRAP_POINTS_TARGET = 36;
+const WRAP_TERRITORY_JOINS: RulesOptions['territoryJoins'] = 'corners';
+
 export const SQUARE8_MODES: readonly Square8Mode[] = [
+  { id: 'points', rulesOptions: POINTS },
   {
-    id: 'points',
+    id: 'wrap',
     rulesOptions: {
-      swapRuleEnabled: false,
-      ringsPerPlayer: 24,
-      scoring: 'multiplier',
-      pointsTarget: 36,
-      territoryClaim: 'keep-a-stack',
+      ...POINTS,
+      pointsTarget: WRAP_POINTS_TARGET,
+      boardEdges: 'joined',
+      territoryJoins: WRAP_TERRITORY_JOINS,
     },
   },
 ];

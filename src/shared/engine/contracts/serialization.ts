@@ -17,6 +17,7 @@ import type {
   Territory,
 } from '../../types/game';
 import { computeProgressSnapshot } from '../core';
+import { edgesOf } from '../joinedEdges';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -28,6 +29,9 @@ import { computeProgressSnapshot } from '../core';
 export interface SerializedBoardState {
   type: string;
   size: number;
+  /** Only on a board with joined edges, as in BoardState. */
+  edges?: 'joined';
+  territoryJoins?: 'corners';
   stacks: { [key: string]: SerializedStack };
   markers: { [key: string]: SerializedMarker };
   collapsedSpaces: { [key: string]: number };
@@ -151,6 +155,7 @@ export function serializeBoardState(board: BoardState): SerializedBoardState {
   return {
     type: board.type,
     size: board.size,
+    ...edgesOf(board),
     stacks,
     markers,
     collapsedSpaces,
@@ -243,6 +248,7 @@ export function deserializeBoardState(data: SerializedBoardState): BoardState {
   return {
     type: data.type as BoardState['type'],
     size: data.size,
+    ...edgesOf(data),
     stacks,
     markers,
     collapsedSpaces,

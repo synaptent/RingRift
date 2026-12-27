@@ -76,11 +76,50 @@ export interface BoardSurfaceProps {
   mode: ColorVisionMode;
   showLines: boolean;
   edgeLabels?: EdgeLabels | undefined;
+  /** Left joins right and top joins bottom: the frame shows it with arrows. */
+  joined?: boolean | undefined;
+}
+
+/** Arrows on the frame, out over every edge: what leaves here comes in on the other side. */
+function JoinedEdges({ layout: { extent, frame } }: { layout: BoardLayout }) {
+  const middle = (extent - 1) * 50;
+  const out = extent * 50 + frame / 2;
+  const size = frame * 0.3;
+  return (
+    <g
+      data-testid="joined-edges"
+      fill="none"
+      stroke="var(--color-on-wood)"
+      strokeWidth={5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {[0, 90, 180, 270].flatMap((turn) =>
+        Array.from({ length: extent - 1 }, (_, i) => {
+          const along = (i + 1 - extent / 2) * 100;
+          return (
+            <path
+              key={`${turn}.${i}`}
+              d={`M${along - size} ${size / 2 - out}l${size} ${-size}l${size} ${size}`}
+              transform={`translate(${middle} ${middle}) rotate(${turn})`}
+            />
+          );
+        })
+      )}
+    </g>
+  );
 }
 
 /** Everything under the pieces: the slab, the spaces, claimed ground and labels. */
 export const BoardSurface = React.memo(
-  function BoardSurface({ layout, owners, mode, showLines, edgeLabels }: BoardSurfaceProps) {
+  function BoardSurface({
+    layout,
+    owners,
+    mode,
+    showLines,
+    edgeLabels,
+    joined,
+  }: BoardSurfaceProps) {
     const lines = useMemo(() => (showLines ? neighbourLines(layout) : []), [showLines, layout]);
     const Space = layout.hex ? HexSpaceArt : SquareSpaceArt;
     const last = (layout.extent - 1) * 100;
@@ -134,6 +173,7 @@ export const BoardSurface = React.memo(
             ))}
           </g>
         )}
+        {joined && <JoinedEdges layout={layout} />}
         {showLines && (
           <g data-testid="movement-grid" stroke="var(--color-on-wood)" opacity={0.38}>
             {lines.map(({ key, from, to }) => (
@@ -153,6 +193,7 @@ export const BoardSurface = React.memo(
     a.mode === b.mode &&
     a.showLines === b.showLines &&
     a.edgeLabels === b.edgeLabels &&
+    a.joined === b.joined &&
     a.owners.size === b.owners.size &&
     Array.from(a.owners).every(([key, player]) => b.owners.get(key) === player)
 );

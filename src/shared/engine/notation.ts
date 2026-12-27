@@ -104,6 +104,13 @@ export function formatPosition(pos: Position, options: MoveNotationOptions = {})
   return `(${pos.x},${pos.y},${z})`;
 }
 
+const WAY_ARROWS = ['↖', '↑', '↗', '←', '', '→', '↙', '↓', '↘'];
+
+/** On joined edges two ways can lead to one space: an arrow for the one a move took. */
+export function formatWay({ direction }: Pick<Move, 'direction'>): string {
+  return direction ? ` ${WAY_ARROWS[(direction.y + 1) * 3 + direction.x + 1]}` : '';
+}
+
 function formatMoveType(move: Move): string {
   if (isLegacyMoveType(move.type)) {
     const normalizedType = normalizeLegacyMoveType(move.type);
@@ -155,7 +162,7 @@ export function formatMove(move: Move, options: MoveNotationOptions = {}): strin
 
   if (normalizedType === 'move_stack') {
     if (fromPos && toPos) {
-      return `${prefix} ${kind} ${fromPos}→${toPos}`;
+      return `${prefix} ${kind} ${fromPos}→${toPos}${formatWay(move)}`;
     }
     if (toPos) {
       return `${prefix} ${kind} ${toPos}`;
@@ -165,10 +172,10 @@ export function formatMove(move: Move, options: MoveNotationOptions = {}): strin
 
   if (normalizedType === 'overtaking_capture') {
     if (fromPos && targetPos && toPos) {
-      return `${prefix} ${kind} ${fromPos}×${targetPos}→${toPos}`;
+      return `${prefix} ${kind} ${fromPos}×${targetPos}→${toPos}${formatWay(move)}`;
     }
     if (fromPos && toPos) {
-      return `${prefix} ${kind} ${fromPos}→${toPos}`;
+      return `${prefix} ${kind} ${fromPos}→${toPos}${formatWay(move)}`;
     }
     return `${prefix} ${kind}`;
   }

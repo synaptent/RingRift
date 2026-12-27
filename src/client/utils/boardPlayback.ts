@@ -282,6 +282,7 @@ function stepsForMove(
         type: move.captureTarget ? 'capture' : 'move',
         from,
         to,
+        ...(move.direction && { direction: move.direction }),
         hopMs: ms,
         ...(carried ? { rings: carried } : { asMarker: true }),
       },

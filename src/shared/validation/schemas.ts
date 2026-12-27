@@ -364,6 +364,8 @@ const createGameFields = z.object({
       scoring: z.enum(['multiplier']).optional(),
       pointsTarget: z.number().int().min(1).max(200).optional(),
       territoryClaim: z.enum(['keep-a-stack']).optional(),
+      boardEdges: z.enum(['joined']).optional(),
+      territoryJoins: z.enum(['corners']).optional(),
     })
     .optional(),
   /**

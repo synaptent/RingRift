@@ -1747,6 +1747,7 @@ function applyMoveWithChainInfo(
       const outcome = applySimpleMovement(state, {
         from: move.from,
         to: move.to,
+        direction: move.direction,
         player: move.player,
       });
       // Update mustMoveFromStackKey to track the landing position when the
@@ -1856,6 +1857,7 @@ function applyMoveWithChainInfo(
         from: move.from,
         target: move.captureTarget,
         landing: move.to,
+        direction: move.direction,
         player: move.player,
       });
       // Update mustMoveFromStackKey to track the landing position when the
@@ -3127,6 +3129,7 @@ export function validateMove(state: GameState, move: Move): { valid: boolean; re
         playerId: move.player,
         from: move.from,
         to: move.to,
+        direction: move.direction,
       };
       return validateMovement(state, action);
     }

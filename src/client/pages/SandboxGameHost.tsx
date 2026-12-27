@@ -39,6 +39,8 @@ import { SaveStateDialog } from '../components/SaveStateDialog';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { LastStackDialog } from '../components/LastStackDialog';
 import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
+import { WayChoiceDialog } from '../components/WayChoiceDialog';
+import type { PathStep } from '../components/board/geometry';
 import { TerritoryRegionChoiceDialog } from '../components/TerritoryRegionChoiceDialog';
 import { LineRewardChoices } from '../components/game/LineRewardChoices';
 import { GameTable } from '../components/game/GameTable';
@@ -1531,7 +1533,7 @@ export const SandboxGameHost: React.FC = () => {
 
     // Walk backwards from the end to find all chain capture moves by the current player
     const currentPlayer = sandboxGameState.currentPlayer;
-    const path: Position[] = [];
+    const path: PathStep[] = [];
 
     for (let i = moveHistory.length - 1; i >= 0; i--) {
       const move = moveHistory[i];
@@ -1547,7 +1549,7 @@ export const SandboxGameHost: React.FC = () => {
 
       // Add the landing position to the front of the path
       if (move.to) {
-        path.unshift(move.to);
+        path.unshift({ ...move.to, by: move.direction });
       }
 
       // If this is the first capture in the chain, add the starting position
@@ -3049,11 +3051,19 @@ export const SandboxGameHost: React.FC = () => {
         onConfirm={lastStack.confirm}
       />
 
-      <RecoveryLineChoiceDialog
-        boardType={boardTypeValue}
-        choices={sandboxRecoveryChoices}
-        onChoose={resolveSandboxRecoveryChoice}
-      />
+      {sandboxRecoveryChoices[0]?.direction ? (
+        <WayChoiceDialog
+          boardType={boardTypeValue}
+          choices={sandboxRecoveryChoices}
+          onChoose={resolveSandboxRecoveryChoice}
+        />
+      ) : (
+        <RecoveryLineChoiceDialog
+          boardType={boardTypeValue}
+          choices={sandboxRecoveryChoices}
+          onChoose={resolveSandboxRecoveryChoice}
+        />
+      )}
 
       <TerritoryRegionChoiceDialog
         isOpen={!!sandboxTerritoryRegionPrompt}

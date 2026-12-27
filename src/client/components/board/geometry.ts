@@ -1,3 +1,4 @@
+import { squareOn } from '../../../shared/engine/joinedEdges';
 import { positionToString, type BoardType, type Position } from '../../../shared/types/game';
 
 /**
@@ -84,6 +85,41 @@ export function createBoardLayout(
       height: side + SLAB_EDGE + SHADOW,
     },
   };
+}
+
+/** A space on a path, with the direction that led to it where the edges are joined. */
+export type PathStep = Position & { by?: Position | undefined };
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+/**
+ * One leg of a path as straight lines. Over joined edges it leaves the board at
+ * one edge and comes back at the other, so it takes two lines, or three.
+ */
+export function legLines(
+  layout: BoardLayout,
+  from: BoardSpaceLayout,
+  to: BoardSpaceLayout,
+  by: Position | undefined
+): Array<[Point, Point]> {
+  if (!by) return [[from, to]];
+  const lines: Array<[Point, Point]> = [];
+  let start: Point = from;
+  let at = from;
+  for (let step = 0; step < layout.extent && at !== to; step++) {
+    const ahead = { x: at.position.x + by.x, y: at.position.y + by.y };
+    const next = layout.byKey.get(positionToString(squareOn({ edges: 'joined' }, ahead)));
+    if (!next) break;
+    if (next.position.x !== ahead.x || next.position.y !== ahead.y) {
+      lines.push([start, { x: at.x + by.x * 50, y: at.y + by.y * 50 }]);
+      start = { x: next.x - by.x * 50, y: next.y - by.y * 50 };
+    }
+    at = next;
+  }
+  return [...lines, [start, to]];
 }
 
 /** The lines pieces can travel along, one per pair of neighbouring spaces. */
