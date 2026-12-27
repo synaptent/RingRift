@@ -14,6 +14,7 @@ import { findLinesForPlayer } from '../../src/shared/engine/lineDetection';
 import { moveMatchKey } from '../../src/shared/engine/serviceMove';
 import { square8ModeRules } from '../../src/shared/engine/square8Modes';
 import { findDisconnectedRegions } from '../../src/shared/engine/territoryDetection';
+import { detectTerritoryMiniRegions } from '../../src/shared/engine/victoryExplanation';
 import {
   getValidMoves,
   processTurn,
@@ -234,6 +235,18 @@ describe('the state of the board', () => {
     const joined = position(SIDES, { a1: [1, 1] });
     expect(fingerprintGameState(joined)).not.toBe(fingerprintGameState(normal));
     expect(hashGameState(normal)).toBe(hashGameState(position({}, { a1: [1, 1] })));
+  });
+
+  it('explains a territory win with regions that go over the edge', () => {
+    const regions = (rules: RulesOptions, ...at: string[]) => {
+      const { board } = position(rules, {});
+      at.forEach((square) => board.collapsedSpaces.set(key(square), 1));
+      return detectTerritoryMiniRegions(board, 1).regionCount;
+    };
+    expect(regions(NORMAL, 'a1', 'h1')).toBe(2);
+    expect(regions(SIDES, 'a1', 'h1')).toBe(1);
+    expect(regions(SIDES, 'a1', 'h8')).toBe(2);
+    expect(regions(CORNERS, 'a1', 'h8')).toBe(1);
   });
 
   it('exists for two players on square8 as a mode', () => {
