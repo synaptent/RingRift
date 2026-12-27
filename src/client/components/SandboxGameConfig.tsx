@@ -241,10 +241,6 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
         onChange={(boardType) => onConfigChange({ boardType })}
       />
 
-      {config.boardType === 'square8' && config.numPlayers === 2 && (
-        <RulesModePicker value={config.mode} onChange={(mode) => onConfigChange({ mode })} />
-      )}
-
       {/* The computers are never timed. */}
       {!watching && (
         <label className="flex min-h-11 cursor-pointer items-start gap-3">
@@ -369,6 +365,10 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                 <AILevelAvailability board={config.boardType} players={config.numPlayers} />
               )}
             </section>
+
+            {config.boardType === 'square8' && config.numPlayers === 2 && (
+              <RulesModePicker value={config.mode} onChange={(mode) => onConfigChange({ mode })} />
+            )}
 
             <section className="space-y-3">
               <h2 className="text-xl font-bold">Study a position</h2>
