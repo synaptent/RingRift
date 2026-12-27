@@ -140,6 +140,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
 
   const summary = [
     board?.name,
+    config.mode && config.boardType === 'square8' && config.numPlayers === 2 ? 'trial rules' : null,
     opponent === 'friend'
       ? 'two people'
       : opponent === 'computer'
