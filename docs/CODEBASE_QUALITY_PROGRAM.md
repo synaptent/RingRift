@@ -99,6 +99,12 @@ static test markers in 126 files: 315 under `ai-service/tests/` and 21 under
 Of 1,500 production modules measured, the largest was
 `src/client/sandbox/ClientSandboxEngine.ts` at 5,045 lines.
 
+**Hosted browser evidence, separate from the static snapshot.** In
+[run 52185438968, attempt 1](https://github.com/synaptent/RingRift/actions/runs/52185438968/attempts/1)
+at `e00f6df5f`, the three functional shards reported 86, 95 and 72 passes
+and no flaky results. Both latency tests passed with one worker and zero
+retries. This is one observation, not a historical flake rate.
+
 Run `npm run quality:baseline` with Python 3.11 as `python3` (or run
 `python3.11 scripts/code_health_baseline.py` directly) to refresh
 `docs/data/code_health_baseline.json`. The generator reads the working copies
