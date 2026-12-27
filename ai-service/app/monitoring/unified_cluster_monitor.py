@@ -154,12 +154,11 @@ class EloStatus:
 
 @dataclass
 class DataQualityStatus:
-    """Data quality status."""
-    total_games: int = 0
-    games_24h: int = 0
-    parity_pass_rate: float = 1.0
-    quality_score: float = 1.0
-    quarantined_games: int = 0
+    """Figures from the games database. None: not known."""
+    total_games: int | None = None
+    games_24h: int | None = None
+    parity_pass_rate: float | None = None  # of the games that were checked
+    quality_score: float | None = None  # average of the games that have one
 
 
 @dataclass
@@ -175,7 +174,7 @@ class ClusterStatus:
     data_quality: DataQualityStatus
     health_summary: dict[str, Any] | None = None
     alerts: list[str] = field(default_factory=list)
-    node_alerts: list[str] = field(default_factory=list)  # the part of alerts about machines
+    shown_only_alerts: list[str] = field(default_factory=list)  # the part of alerts not passed on
 
 
 # Path to cluster config file
@@ -307,7 +306,8 @@ class UnifiedClusterMonitor:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "ClusterMonitor/1.0"})
             with urllib.request.urlopen(req, timeout=timeout) as response:
-                return json.loads(response.read().decode())
+                answer = json.loads(response.read().decode())
+            return answer if isinstance(answer, dict) else {"error": "not a JSON object"}
         except Exception as e:
             return {"error": str(e)}
 
@@ -329,18 +329,28 @@ class UnifiedClusterMonitor:
         for key in ("primary_url", "tailscale_url"):
             url = node_config.get(key)
             result = self._http_get_json(url) if url else {"error": "no address"}
-            if "error" not in result:
-                health.status = "healthy" if result.get("healthy") else "unhealthy"
-                health.via_tailscale = key == "tailscale_url"
-                health.cpu_percent = result.get("cpu_percent", 0.0)
-                health.memory_percent = result.get("memory_percent", 0.0)
-                health.disk_percent = result.get("disk_percent", 0.0)
-                health.selfplay_active = result.get("selfplay_jobs", 0) > 0
-                health.gpu_util = result.get("gpu_percent", 0.0)
-                return health
+            if "error" in result:
+                continue
+            try:
+                answer = NodeHealth(
+                    name=node_name,
+                    status="healthy" if result.get("healthy") else "unhealthy",
+                    via_tailscale=key == "tailscale_url",
+                    cpu_percent=float(result.get("cpu_percent", 0.0)),
+                    memory_percent=float(result.get("memory_percent", 0.0)),
+                    disk_percent=float(result.get("disk_percent", 0.0)),
+                    selfplay_active=result.get("selfplay_jobs", 0) > 0,
+                    gpu_util=float(result.get("gpu_percent", 0.0)),
+                )
+            except (TypeError, ValueError) as e:
+                health.status = "unreadable"
+                health.error = f"Unreadable answer: {e}"
+                continue
+            return answer
 
-        health.status = "unreachable"
-        health.error = "Failed to reach node via primary and Tailscale URLs"
+        if health.status != "unreadable":
+            health.status = "unreachable"
+            health.error = "Failed to reach node via primary and Tailscale URLs"
         return health
 
     def check_leader(self) -> LeaderHealth | None:
@@ -411,6 +421,8 @@ class UnifiedClusterMonitor:
                 cluster.critical_alerts.append(f"CRITICAL: {name} is unreachable")
             elif health.status == "unhealthy":
                 cluster.alerts.append(f"Warning: {name} says it is not healthy")
+            elif health.status == "unreadable":
+                cluster.alerts.append(f"Warning: {name} sent an unreadable answer")
 
         # Cluster down alert - check both total_nodes field and nodes dict
         node_count = cluster.total_nodes if cluster.total_nodes > 0 else len(cluster.nodes)
@@ -509,8 +521,8 @@ class UnifiedClusterMonitor:
         data_quality = await self._get_data_quality()
 
         # Compile alerts
-        node_alerts = self._compile_node_alerts(nodes)
-        alerts = self._compile_alerts(health_summary, elo, data_quality) + node_alerts
+        shown_only = self._compile_quality_alerts(data_quality) + self._compile_node_alerts(nodes)
+        alerts = self._compile_alerts(health_summary, elo) + shown_only
 
         return ClusterStatus(
             timestamp=timestamp,
@@ -523,7 +535,7 @@ class UnifiedClusterMonitor:
             data_quality=data_quality,
             health_summary=health_summary,
             alerts=alerts,
-            node_alerts=node_alerts,
+            shown_only_alerts=shown_only,
         )
 
     async def _get_node_statuses(self) -> list[ClusterNodeStatus]:
@@ -641,20 +653,24 @@ class UnifiedClusterMonitor:
             conn = sqlite3.connect(str(self._games_db), timeout=5)
             cursor = conn.cursor()
 
-            # Total games
-            cursor.execute("SELECT COUNT(*) FROM games")
-            status.total_games = cursor.fetchone()[0]
+            # datetime() reads both ways of writing a time; without a zone it is UTC
+            cursor.execute("""
+                SELECT COUNT(*), COALESCE(SUM(datetime(created_at) > datetime('now', '-24 hours')), 0)
+                FROM games
+            """)
+            status.total_games, status.games_24h = cursor.fetchone()
 
-            # Games in last 24h (simplified - would check timestamp)
-            status.games_24h = min(status.total_games, 1000)
-
-            # Parity pass rate (simplified)
-            status.parity_pass_rate = 0.95
-            status.quality_score = 0.9
+            # Older databases don't have these columns
+            cursor.execute("""
+                SELECT AVG(CASE parity_status WHEN 'passed' THEN 1.0 WHEN 'failed' THEN 0.0 END),
+                       AVG(quality_score)
+                FROM games
+            """)
+            status.parity_pass_rate, status.quality_score = cursor.fetchone()
 
             conn.close()
         except Exception as e:
-            logger.debug(f"Failed to get data quality: {e}")
+            logger.warning(f"Failed to get data quality: {e}")
 
         return status
 
@@ -665,13 +681,13 @@ class UnifiedClusterMonitor:
         unhealthy = [n.name for n in nodes if not n.is_healthy]
         return [f"{len(unhealthy)} nodes unhealthy: {', '.join(unhealthy)}"] if unhealthy else []
 
-    def _compile_alerts(
-        self,
-        health_summary: dict | None,
-        elo: EloStatus,
-        data_quality: DataQualityStatus
-    ) -> list[str]:
-        """Compile alerts from all sources but the machines."""
+    def _compile_quality_alerts(self, data_quality: DataQualityStatus) -> list[str]:
+        """Say when many of the checked games failed the parity check."""
+        rate = data_quality.parity_pass_rate
+        return [f"Low parity pass rate: {rate:.0%}"] if rate is not None and rate < 0.9 else []
+
+    def _compile_alerts(self, health_summary: dict | None, elo: EloStatus) -> list[str]:
+        """Compile the alerts that are also passed on to other programs."""
         alerts = []
 
         # Health alerts
@@ -684,10 +700,6 @@ class UnifiedClusterMonitor:
 
         if elo.elo_trend < -20:
             alerts.append(f"Elo declining: {elo.elo_trend:.0f} pts")
-
-        # Data quality alerts
-        if data_quality.parity_pass_rate < 0.9:
-            alerts.append(f"Low parity pass rate: {data_quality.parity_pass_rate:.0%}")
 
         return alerts
 
@@ -763,11 +775,12 @@ class UnifiedClusterMonitor:
         if not HAS_EVENT_ROUTER:
             return
 
-        # Machines that are down are shown, not passed on: listeners pause training or
-        # try to repair the machine. Without other alerts there is no all-clear either.
-        alerts = [a for a in status.alerts if a not in status.node_alerts]
+        # Machines that are down and a low parity rate are shown, not passed on: listeners
+        # pause training or try to repair the machine. Without other alerts there is no
+        # all-clear either.
+        alerts = [a for a in status.alerts if a not in status.shown_only_alerts]
         healthy = not alerts
-        if healthy and status.node_alerts:
+        if healthy and status.shown_only_alerts:
             return
 
         # Detect overall health state change
@@ -871,10 +884,14 @@ def print_cluster_status(status: ClusterStatus) -> None:
     print(f"  Trend: {status.elo.elo_trend:+.0f}")
     print()
 
+    def known(value: float | None, form: str) -> str:
+        return "unknown" if value is None else format(value, form)
+
     print("DATA:")
-    print(f"  Total Games: {status.data_quality.total_games:,}")
-    print(f"  24h: {status.data_quality.games_24h:,}")
-    print(f"  Quality: {status.data_quality.quality_score:.0%}")
+    print(f"  Total Games: {known(status.data_quality.total_games, ',')}")
+    print(f"  24h: {known(status.data_quality.games_24h, ',')}")
+    print(f"  Parity: {known(status.data_quality.parity_pass_rate, '.0%')}")
+    print(f"  Quality: {known(status.data_quality.quality_score, '.0%')}")
     print()
 
     if status.alerts:
