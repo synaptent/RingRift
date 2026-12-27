@@ -672,7 +672,7 @@ describe('persisted history', () => {
 
     it.each([
       { record: null, status: 404, code: 'GAME_NOT_FOUND' },
-      { record: game, status: 403, code: 'ACCESS_DENIED' },
+      { record: game, status: 403, code: 'RESOURCE_ACCESS_DENIED' },
     ])('returns $code without reading any moves', async ({ record, status, code }) => {
       mockGameFindUnique.mockResolvedValue(record);
       mockMoveFindMany.mockResolvedValue([]);
