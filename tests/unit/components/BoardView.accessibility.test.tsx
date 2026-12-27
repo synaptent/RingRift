@@ -103,6 +103,47 @@ describe('BoardView accessibility announcements', () => {
     });
   });
 
+  it.each([
+    { name: 'plain', init: {}, opens: true },
+    { name: 'Shift', init: { shiftKey: true }, opens: true },
+    { name: 'Ctrl', init: { ctrlKey: true }, opens: false },
+    { name: 'Meta', init: { metaKey: true }, opens: false },
+    { name: 'Alt', init: { altKey: true }, opens: false },
+    { name: 'composition', init: { isComposing: true }, opens: false },
+    { name: 'repeat', init: { repeat: true }, opens: false, consumed: true },
+    { name: 'already handled', init: {}, opens: false, prevented: true },
+    { name: 'no handler', init: {}, opens: false, missing: true },
+  ])(
+    'handles the board help shortcut with $name',
+    ({ init, opens, consumed, prevented, missing }) => {
+      const onShowKeyboardHelp = jest.fn();
+      const onCellClick = jest.fn();
+      render(
+        <BoardView
+          boardType="square8"
+          board={emptyBoard()}
+          onCellClick={onCellClick}
+          {...(missing ? {} : { onShowKeyboardHelp })}
+        />
+      );
+
+      const cell = screen.getByTestId('board-view').querySelector('button')!;
+      act(() => cell.focus());
+      const event = new KeyboardEvent('keydown', {
+        key: '?',
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      if (prevented) event.preventDefault();
+      fireEvent(cell, event);
+
+      expect(onShowKeyboardHelp).toHaveBeenCalledTimes(opens ? 1 : 0);
+      expect(event.defaultPrevented).toBe(Boolean(opens || consumed || prevented));
+      expect(onCellClick).not.toHaveBeenCalled();
+    }
+  );
+
   it('announces when selection is cleared via Escape', async () => {
     const selected: Position = { x: 0, y: 0 };
     const validTargets: Position[] = [{ x: 0, y: 1 }];

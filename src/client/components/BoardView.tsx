@@ -670,10 +670,18 @@ export const BoardView: React.FC<BoardViewProps> = ({
           break;
         }
         case '?':
-          if (onShowKeyboardHelp) {
-            e.preventDefault();
-            onShowKeyboardHelp();
+          // Shift can produce '?' on the keyboard. Match the global help shortcut.
+          if (
+            !onShowKeyboardHelp ||
+            e.nativeEvent.isComposing ||
+            e.ctrlKey ||
+            e.metaKey ||
+            e.altKey
+          ) {
+            return;
           }
+          e.preventDefault();
+          if (!e.repeat) onShowKeyboardHelp();
           break;
         default:
           break;
