@@ -1,6 +1,6 @@
 # RingRift Privacy Policy
 
-**Last Updated:** 2026-12-25
+**Last Updated:** 2026-12-26
 **Effective Date:** 2025-12-11
 
 > **Note:** This is a placeholder document for an open-source, limited-scale project.
@@ -31,9 +31,9 @@ We are committed to protecting your privacy and being transparent about our data
 
 | Data Type               | Purpose                                   | Retention               |
 | ----------------------- | ----------------------------------------- | ----------------------- |
-| **Game history**        | Statistics, replays, matchmaking          | Until account deletion  |
-| **IP address**          | Security, rate limiting, abuse prevention | 30 days in logs         |
-| **Browser/device info** | Compatibility, debugging                  | 30 days in logs         |
+| **Game history**        | Statistics, replays, matchmaking          | See section 6           |
+| **IP address**          | Security, rate limiting, abuse prevention | See section 6           |
+| **Browser/device info** | Compatibility, debugging                  | See section 6           |
 | **Game actions**        | Replays, AI training (anonymized)         | Indefinite (anonymized) |
 
 ### 2.3 Information We Do NOT Collect
@@ -65,9 +65,8 @@ We use collected information to:
    - Enforce our Terms of Service
 
 4. **Communicate with You**
-   - Password reset emails
+   - Emails to confirm your address and to reset your password
    - Important service announcements
-   - (Optional) Game notifications if you opt in
 
 ---
 
@@ -84,7 +83,7 @@ We may share data only in these circumstances:
 | Recipient             | Data Shared               | Purpose                   |
 | --------------------- | ------------------------- | ------------------------- |
 | **Other players**     | Username, game statistics | Multiplayer functionality |
-| **Service providers** | As needed for hosting     | Infrastructure operation  |
+| **Service providers** | As needed                 | Hosting, sending emails   |
 | **Legal authorities** | As required by law        | Legal compliance          |
 
 ### 4.3 Anonymized Data
@@ -97,7 +96,7 @@ We may share anonymized, aggregated data (e.g., "X games played this month") for
 
 ### 5.1 Where Data is Stored
 
-Your data is stored on servers located in [Your Server Location/Region].
+Your data is stored on servers located in Finland.
 
 ### 5.2 Security Measures
 
@@ -116,12 +115,13 @@ No system is 100% secure. While we take reasonable precautions, we cannot guaran
 
 ## 6. Data Retention
 
-| Data Type              | Retention Period              |
-| ---------------------- | ----------------------------- |
-| Account information    | Until you delete your account |
-| Game history           | Until you delete your account |
-| Server logs (IP, etc.) | 30 days                       |
-| Anonymized game data   | Indefinite                    |
+| Data Type              | Retention Period                                                         |
+| ---------------------- | ------------------------------------------------------------------------ |
+| Account information    | Until you delete your account                                            |
+| Unconfirmed accounts   | 7 days after the confirmation email, then deleted                        |
+| Finished games         | Indefinite; after you delete your account they name you "Deleted Player" |
+| Server logs (IP, etc.) | Until newer entries replace them                                         |
+| Anonymized game data   | Indefinite                                                               |
 
 After account deletion, your personal data is removed after 30 days. Backup copies are kept longer. Some anonymized data may be retained for AI training and statistics.
 
@@ -131,14 +131,11 @@ After account deletion, your personal data is removed after 30 days. Backup copi
 
 ### 7.1 Access Your Data
 
-You can view your account information and game history through the Settings page.
+You can view your account information on your profile page and your finished games on the history page.
 
 ### 7.2 Export Your Data
 
-You can request a copy of your data by:
-
-- Using the "Export My Data" feature in Settings, OR
-- Contacting us at privacy@ringrift.ai
+You can request a copy of your data by contacting us at privacy@ringrift.ai.
 
 We will provide your data in a machine-readable format (JSON) within 30 days.
 
@@ -153,11 +150,11 @@ Account deletion is permanent and cannot be undone.
 
 ### 7.4 Correct Your Data
 
-You can update your email address and username through the Settings page.
+You can change your username on your profile page. To change your email address, contact us at privacy@ringrift.ai.
 
 ### 7.5 Opt-Out of Communications
 
-You can opt out of non-essential emails through the Settings page. We will still send essential emails (password reset, critical security notices).
+We only send essential emails: to confirm your address, to reset your password, and important notices about the Service.
 
 ---
 
@@ -165,11 +162,11 @@ You can opt out of non-essential emails through the Settings page. We will still
 
 ### 8.1 What We Use
 
-| Technology          | Purpose                 | Duration                              |
-| ------------------- | ----------------------- | ------------------------------------- |
-| **Session cookies** | Keep you logged in      | Until browser closes or logout        |
-| **JWT tokens**      | Authentication          | 15 minutes (access), 7 days (refresh) |
-| **Local storage**   | Game preferences, theme | Until cleared                         |
+| Technology         | Purpose                                        | Duration                                                  |
+| ------------------ | ---------------------------------------------- | --------------------------------------------------------- |
+| **Sign-in cookie** | Keep you signed in                             | 7 days, or 30 days with "remember me"; until you sign out |
+| **Access token**   | Authentication                                 | 15 minutes, then renewed; kept in local storage           |
+| **Local storage**  | Preferences, theme, games saved on your device | Until cleared                                             |
 
 ### 8.2 What We Don't Use
 
@@ -194,7 +191,7 @@ If you believe we have collected data from a child under 13, please contact us i
 
 ## 10. International Users
 
-If you access the Service from outside [Your Country], please be aware that your data may be transferred to and processed in [Your Country]. By using the Service, you consent to this transfer.
+Your data is stored in Finland. If you use the Service from another country, your data is transferred there.
 
 ---
 
@@ -211,7 +208,7 @@ For significant changes, we will make reasonable efforts to notify you (e.g., vi
 For privacy-related questions or to exercise your rights, contact us at:
 
 - **Email:** privacy@ringrift.ai
-- **GitHub:** [your-github-repo-url]
+- **GitHub:** https://github.com/synaptent/RingRift
 
 We aim to respond to all requests within 30 days.
 
@@ -238,6 +235,6 @@ We believe in transparency and welcome security researchers to review our code.
 | Do you sell my data?  | **No**                        |
 | What do you collect?  | Email, username, game history |
 | Can I delete my data? | **Yes**, on your profile page |
-| Can I export my data? | **Yes**, anytime in Settings  |
+| Can I export my data? | **Yes**, ask us by email      |
 | Do you use tracking?  | **No** third-party tracking   |
 | Is my password safe?  | **Yes**, hashed with bcrypt   |
