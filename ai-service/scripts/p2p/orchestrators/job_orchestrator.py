@@ -18,16 +18,12 @@ import logging
 import os
 import random
 import shutil
+import sqlite3
 import subprocess
 import time
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
-from app.coordination.queue_monitor import (
-    QueueType,
-    get_throttle_factor,
-    should_stop_production,
-    should_throttle_production,
-)
+from app.coordination.queue_monitor import BackpressureLevel, QueueType, get_queue_monitor
 from app.core.async_context import safe_create_task
 from scripts.p2p.orchestrators.base_orchestrator import BaseOrchestrator, HealthCheckResult, get_job_attr
 
@@ -69,6 +65,9 @@ class JobOrchestrator(BaseOrchestrator):
     # Rate limiting constants
     SPAWN_RATE_LIMIT_PER_MINUTE = 30
 
+    # An older queue length says nothing about now
+    QUEUE_LENGTH_MAX_AGE_SECONDS = 3600
+
     def __init__(self, p2p: "P2POrchestrator") -> None:
         """Initialize the job orchestrator.
 
@@ -79,6 +78,9 @@ class JobOrchestrator(BaseOrchestrator):
 
         # Rate limiting state
         self._spawn_timestamps: list[float] = []
+
+        # Time of the old queue length that was last logged, to log each only once
+        self._old_queue_length_logged: float | None = None
 
         # Job statistics
         self._jobs_spawned: int = 0
@@ -212,6 +214,23 @@ class JobOrchestrator(BaseOrchestrator):
             if (get_job_attr(j, "status") == "running")
         )
 
+    def _training_queue_level(self) -> BackpressureLevel:
+        """How full the training queue is; NONE when nobody has said so lately."""
+        try:
+            status = get_queue_monitor().get_status(QueueType.TRAINING_DATA)
+        except (sqlite3.Error, OSError, ValueError) as e:
+            logger.warning(f"[jobs] Training queue length can't be read, not used: {e}")
+            return BackpressureLevel.NONE
+
+        if status is None:
+            return BackpressureLevel.NONE
+        if time.time() - status.last_updated > self.QUEUE_LENGTH_MAX_AGE_SECONDS:
+            if status.last_updated != self._old_queue_length_logged:
+                self._old_queue_length_logged = status.last_updated
+                logger.warning("[jobs] Training queue length is more than an hour old, not used")
+            return BackpressureLevel.NONE
+        return status.backpressure
+
     def can_spawn_process(self, reason: str = "job") -> tuple[bool, str]:
         """Combined safeguard check before spawning any process.
 
@@ -261,16 +280,16 @@ class JobOrchestrator(BaseOrchestrator):
         # Check 4: Backpressure - if training queue is saturated,
         # don't spawn more selfplay jobs that would produce more data
         if "selfplay" in reason.lower():
-            if should_stop_production(QueueType.TRAINING_DATA):
+            level = self._training_queue_level()
+            if level == BackpressureLevel.STOP:
                 msg = "Backpressure: training queue at STOP level"
                 self._log_info(f"BLOCKED spawn ({reason}): {msg}")
                 return False, msg
-            if should_throttle_production(QueueType.TRAINING_DATA):
-                throttle = get_throttle_factor(QueueType.TRAINING_DATA)
-                if random.random() > throttle:
-                    msg = f"Backpressure: throttled (factor={throttle:.2f})"
-                    self._log_info(f"BLOCKED spawn ({reason}): {msg}")
-                    return False, msg
+            throttle = level.reduction_factor()
+            if level.is_throttling() and random.random() > throttle:
+                msg = f"Backpressure: throttled (factor={throttle:.2f})"
+                self._log_info(f"BLOCKED spawn ({reason}): {msg}")
+                return False, msg
 
         # Check 5: Graceful degradation - don't spawn under heavy resource pressure
         try:
