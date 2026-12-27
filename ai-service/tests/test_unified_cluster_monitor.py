@@ -8,10 +8,12 @@ Tests the consolidated cluster monitoring system that provides:
 
 import argparse
 import json
+import sqlite3
 
 # Import from app.monitoring module
 import sys
-from datetime import datetime
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, Mock, patch
@@ -24,6 +26,7 @@ from app.monitoring.unified_cluster_monitor import (
     LeaderHealth,
     NodeHealth,
     UnifiedClusterMonitor,
+    print_cluster_status,
 )
 from scripts import cli, dashboard
 
@@ -580,12 +583,70 @@ class TestDisplaysTellTheTruth:
 
             assert not [text for text in sent if "node2" in text or "NODE_UNHEALTHY" in text]
 
-            status.alerts = list(status.node_alerts)
+            status.alerts = list(status.shown_only_alerts)
             half_down._last_healthy = False
             emit.reset_mock()
             await half_down._emit_status_events(status)
 
             emit.assert_not_called()
+
+    @pytest.mark.parametrize("answer", [{"healthy": True, "gpu_percent": None}, {"healthy": True, "disk_percent": "?"}])
+    def test_an_unreadable_answer_does_not_end_the_display(self, half_down, monkeypatch, answer):
+        answers = {**ONE_IS_DOWN, "http://10.0.0.2:8770/health": answer}
+        monkeypatch.setattr(half_down, "_http_get_json", lambda url: answers.get(url, {"error": "no answer"}))
+
+        cluster = half_down.check_cluster()
+
+        assert cluster.nodes["node1"].status == "healthy"
+        assert cluster.nodes["node2"].status == "unreadable"
+        assert "Warning: node2 sent an unreadable answer" in cluster.alerts
+        assert "node2: unreadable" in half_down.format_text(cluster)
+
+    def test_an_answer_that_is_no_object_is_an_error(self, monitor):
+        with patch("app.monitoring.unified_cluster_monitor.urllib.request.urlopen") as mock_urlopen:
+            mock_urlopen.return_value.__enter__.return_value.read.return_value = b"[]"
+
+            assert monitor._http_get_json("http://10.0.0.1:8770/health") == {"error": "not a JSON object"}
+
+    @pytest.mark.asyncio
+    async def test_figures_about_the_games_are_counted(self, half_down, tmp_path, capsys):
+        now = datetime.now(timezone.utc)
+        rows = [
+            (now.isoformat(), "passed", 0.8),
+            ((now - timedelta(hours=23)).replace(tzinfo=None).isoformat(), "failed", 0.4),
+            ((now - timedelta(hours=25)).isoformat(), "pending", None),
+            ((now - timedelta(days=9)).strftime("%Y-%m-%d %H:%M:%S"), "pending_gate", None),
+        ]
+        half_down._games_db = tmp_path / "games.db"
+        with closing(sqlite3.connect(half_down._games_db)) as conn, conn:
+            conn.execute("CREATE TABLE games (created_at TEXT, parity_status TEXT, quality_score REAL)")
+            conn.executemany("INSERT INTO games VALUES (?, ?, ?)", rows)
+
+        status = await half_down.get_full_status()
+
+        data = status.data_quality
+        assert (data.total_games, data.games_24h, data.parity_pass_rate) == (4, 2, 0.5)
+        assert data.quality_score == pytest.approx(0.6)
+        assert "Low parity pass rate: 50%" in status.alerts
+        assert "Low parity pass rate: 50%" in status.shown_only_alerts  # not passed on
+
+        print_cluster_status(status)
+        assert "Parity: 50%" in capsys.readouterr().out
+
+    @pytest.mark.asyncio
+    async def test_figures_nobody_knows_are_called_unknown(self, half_down, tmp_path, capsys):
+        half_down._games_db = tmp_path / "old.db"
+        with closing(sqlite3.connect(half_down._games_db)) as conn, conn:
+            conn.execute("CREATE TABLE games (created_at TEXT)")  # as before the checks existed
+
+        status = await half_down.get_full_status()
+        print_cluster_status(status)
+
+        page = capsys.readouterr().out
+        assert "Total Games: 0" in page
+        assert "Parity: unknown" in page
+        assert "Quality: unknown" in page
+        assert not [alert for alert in status.alerts if "parity" in alert]
 
     def test_dashboard_page(self, half_down, capsys):
         dashboard.render_cluster(argparse.Namespace(json=False))

@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from app.config.cluster_config import get_cluster_nodes
 from app.config.coordination_defaults import SelfplayAllocationDefaults
+from app.coordination.queue_monitor import QueueType
 
 if TYPE_CHECKING:
     from app.coordination.node_allocator import NodeCapability
@@ -174,8 +175,6 @@ class NodeTargetingMixin:
         backpressure_factor = 1.0
         if self._should_stop_production_fn:
             try:
-                # Import QueueType lazily to avoid circular imports
-                from app.coordination.backpressure import QueueType
                 if self._should_stop_production_fn(QueueType.TRAINING_DATA):
                     if self._verbose:
                         logger.info(f"Backpressure STOP: training queue full, halting selfplay on {getattr(node, 'node_id', 'unknown')}")
@@ -186,7 +185,6 @@ class NodeTargetingMixin:
 
         if self._should_throttle_production_fn and self._get_throttle_factor_fn:
             try:
-                from app.coordination.backpressure import QueueType
                 if self._should_throttle_production_fn(QueueType.TRAINING_DATA):
                     backpressure_factor = self._get_throttle_factor_fn(QueueType.TRAINING_DATA)
                     if self._verbose:
