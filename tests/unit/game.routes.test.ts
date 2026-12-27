@@ -653,6 +653,75 @@ describe('Game HTTP routes', () => {
 });
 
 describe('persisted history', () => {
+  describe('history access', () => {
+    const gameId = '550e8400-e29b-41d4-a716-446655440000';
+    const game = {
+      ...mockGame,
+      id: gameId,
+      status: 'active',
+      player2Id: 'second-player',
+      allowSpectators: false,
+    };
+    const getHistory = () => request(createTestApp()).get(`/api/games/${gameId}/history`);
+
+    beforeEach(() => {
+      mockAuthUser = { id: 'spectator' };
+      mockAuthError = null;
+      mockMoveFindMany.mockClear();
+    });
+
+    it.each([
+      { record: null, status: 404, code: 'GAME_NOT_FOUND' },
+      { record: game, status: 403, code: 'ACCESS_DENIED' },
+    ])('returns $code without reading any moves', async ({ record, status, code }) => {
+      mockGameFindUnique.mockResolvedValue(record);
+      mockMoveFindMany.mockResolvedValue([]);
+
+      const { body } = await getHistory().expect(status);
+
+      expect(body.error.code).toBe(code);
+      expect(body.data).toBeUndefined();
+      expect(mockMoveFindMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { viewer: 'spectator', allowSpectators: true },
+      { viewer: game.player2Id, allowSpectators: false },
+    ])('returns ordered history to the $viewer', async ({ viewer, allowSpectators }) => {
+      mockAuthUser = { id: viewer };
+      mockGameFindUnique.mockResolvedValue({ ...game, allowSpectators });
+      mockMoveFindMany.mockResolvedValue(
+        [game.player1Id, game.player2Id].map((playerId, index) => ({
+          playerId,
+          player: { username: playerId },
+          moveNumber: index + 1,
+          moveType: 'place_ring',
+          moveData: { type: 'place_ring', player: index + 1 },
+          timestamp: new Date(Date.UTC(2024, 0, 15, 10, 5, 30 + index)),
+        }))
+      );
+
+      const { body } = await getHistory().expect(200);
+
+      expect(mockMoveFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { gameId }, orderBy: { moveNumber: 'asc' } })
+      );
+      expect(body.data).toMatchObject({
+        gameId,
+        totalMoves: 2,
+        moves: [
+          {
+            moveNumber: 1,
+            moveType: 'place_ring',
+            playerId: game.player1Id,
+            timestamp: '2024-01-15T10:05:30.000Z',
+          },
+          { moveNumber: 2, moveType: 'place_ring', playerId: game.player2Id },
+        ],
+      });
+    });
+  });
+
   describe('imported move names', () => {
     const gameId = '550e8400-e29b-41d4-a716-446655440000';
 
@@ -767,7 +836,7 @@ describe('persisted history', () => {
       decisionAutoResolved: { reason: 'timeout', choiceKind: 'movement' },
     };
 
-    function history(moveData: unknown) {
+    function history(moveData: unknown, moveType = 'move_stack') {
       mockAuthUser = { id: 'user-123' };
       mockAuthError = null;
       mockGameFindUnique.mockResolvedValue({ ...mockGame, id: gameId, status: 'active' });
@@ -776,7 +845,7 @@ describe('persisted history', () => {
           playerId: 'user-123',
           player: { username: 'sample' },
           moveNumber: 1,
-          moveType: 'move_stack',
+          moveType,
           moveData,
           timestamp: new Date('2025-01-01'),
         },
@@ -792,6 +861,15 @@ describe('persisted history', () => {
       });
       const encoded = await history(JSON.stringify(action)).expect(200);
       expect(encoded.body.data).toEqual(direct.body.data);
+    });
+
+    it('projects the choice type of an automatically resolved line reward', async () => {
+      const decisionAutoResolved = { reason: 'timeout', choiceKind: 'line', choiceType: 'reward' };
+      const result = await history(
+        { type: 'choose_line_option', player: 1, decisionAutoResolved },
+        'choose_line_option'
+      ).expect(200);
+      expect(result.body.data.moves[0].autoResolved).toEqual(decisionAutoResolved);
     });
 
     it.each(['{', '[]', 'null', '42', '"text"'])(
