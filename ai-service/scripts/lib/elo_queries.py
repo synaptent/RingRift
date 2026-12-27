@@ -44,6 +44,7 @@ from app.config.thresholds import (
     PRODUCTION_ELO_THRESHOLD,
     PRODUCTION_MIN_GAMES,
 )
+from app.utils.rated_models import rated_models_condition
 
 DEFAULT_DB = _AI_SERVICE_ROOT / "data" / "unified_elo.db"
 
@@ -131,7 +132,7 @@ def get_production_candidates(
 
     Args:
         db_path: Path to ELO database (defaults to unified_elo.db)
-        include_baselines: Whether to include baseline models
+        include_baselines: Whether to include everyone that rated_models_condition() leaves out
 
     Returns:
         List of ModelRating objects for production-ready models, sorted by rating DESC
@@ -148,7 +149,7 @@ def get_production_candidates(
     params: list[Any] = [PRODUCTION_ELO_THRESHOLD, PRODUCTION_MIN_GAMES]
 
     if not include_baselines:
-        query += " AND participant_id NOT LIKE 'baseline_%'"
+        query += f" AND {rated_models_condition(conn)}"
 
     query += " ORDER BY rating DESC"
 
@@ -179,7 +180,7 @@ def get_top_models(
     Args:
         db_path: Path to ELO database
         limit: Maximum number of models to return
-        include_baselines: Whether to include baseline models
+        include_baselines: Whether to include everyone that rated_models_condition() leaves out
         config: Optional config filter (e.g., "square8_2p")
         tier: Optional tier filter (e.g., "expert", "master")
 
@@ -198,7 +199,7 @@ def get_top_models(
     params: list[Any] = []
 
     if not include_baselines:
-        query += " AND participant_id NOT LIKE 'baseline_%'"
+        query += f" AND {rated_models_condition(conn)}"
 
     if config:
         # Parse config like "square8_2p" -> board_type="square8", num_players=2
@@ -249,7 +250,7 @@ def get_all_ratings(
 
     Args:
         db_path: Path to ELO database
-        include_baselines: Whether to include baseline models
+        include_baselines: Whether to include everyone that rated_models_condition() leaves out
 
     Returns:
         Dictionary mapping participant_id to rating
@@ -260,7 +261,7 @@ def get_all_ratings(
 
     query = "SELECT participant_id, rating FROM elo_ratings"
     if not include_baselines:
-        query += " WHERE participant_id NOT LIKE 'baseline_%'"
+        query += f" WHERE {rated_models_condition(conn)}"
     query += " ORDER BY rating DESC"
 
     cursor = conn.execute(query)
@@ -282,31 +283,32 @@ def get_model_stats(db_path: Path | None = None) -> ModelStats | None:
     if not conn:
         return None
 
-    # Total models and games (excluding baselines)
-    cursor = conn.execute("""
+    # Total models and games
+    is_rated_model = rated_models_condition(conn)
+    cursor = conn.execute(f"""
         SELECT COUNT(*), COALESCE(SUM(games_played), 0)
         FROM elo_ratings
-        WHERE participant_id NOT LIKE 'baseline_%'
+        WHERE {is_rated_model}
     """)
     total_models, total_games = cursor.fetchone()
 
     # Production ready count
     cursor = conn.execute(
-        """
+        f"""
         SELECT COUNT(*)
         FROM elo_ratings
         WHERE rating >= ? AND games_played >= ?
-          AND participant_id NOT LIKE 'baseline_%'
+          AND {is_rated_model}
     """,
         (PRODUCTION_ELO_THRESHOLD, PRODUCTION_MIN_GAMES),
     )
     production_ready = cursor.fetchone()[0]
 
     # Best model
-    cursor = conn.execute("""
+    cursor = conn.execute(f"""
         SELECT participant_id, rating
         FROM elo_ratings
-        WHERE participant_id NOT LIKE 'baseline_%'
+        WHERE {is_rated_model}
         ORDER BY rating DESC
         LIMIT 1
     """)
@@ -426,13 +428,13 @@ def get_near_production(
         return []
 
     cursor = conn.execute(
-        """
+        f"""
         SELECT participant_id, rating, games_played, board_type, num_players
         FROM elo_ratings
         WHERE games_played >= ?
           AND rating >= ?
           AND rating < ?
-          AND participant_id NOT LIKE 'baseline_%'
+          AND {rated_models_condition(conn)}
         ORDER BY rating DESC
         LIMIT ?
     """,
@@ -470,7 +472,7 @@ def get_models_by_tier(
 
     Args:
         db_path: Path to ELO database
-        include_baselines: Whether to include baseline models
+        include_baselines: Whether to include everyone that rated_models_condition() leaves out
 
     Returns:
         Dictionary mapping tier name to model count
@@ -480,7 +482,7 @@ def get_models_by_tier(
         return {}
 
     baseline_filter = (
-        "" if include_baselines else " WHERE participant_id NOT LIKE 'baseline_%'"
+        "" if include_baselines else f" WHERE {rated_models_condition(conn)}"
     )
 
     tier_counts = {}

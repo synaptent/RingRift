@@ -43,6 +43,7 @@ except ImportError:
 
 from app.config.cluster_config import INACTIVE_NODE_STATUSES
 from app.config.thresholds import DISK_CRITICAL_PERCENT, DISK_PRODUCTION_HALT_PERCENT
+from app.utils.rated_models import rated_models_condition
 
 logger = logging.getLogger(__name__)
 
@@ -629,22 +630,11 @@ class UnifiedClusterMonitor:
         return status
 
     def _read_best_rating(self, conn: sqlite3.Connection, status: EloStatus) -> None:
-        """Find the best rated model that has played.
-
-        Leaves out the same participants as the work queue (queue_strategies/
-        population_state.py): baselines, and models that play with the heuristic, whose
-        ratings are too high.
-        """
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(elo_ratings)")}
-        not_archived = "AND COALESCE(archived_at, 0) = 0" if "archived_at" in columns else ""
+        """Find the best rated model."""
         best = conn.execute(f"""
             SELECT participant_id, board_type, num_players, rating
             FROM elo_ratings
-            WHERE games_played > 0 AND rating IS NOT NULL {not_archived}
-              AND participant_id NOT LIKE '%:heuristic:%'
-              AND participant_id NOT IN ('random', 'heuristic')
-              AND participant_id NOT LIKE 'none:%'
-              AND participant_id NOT LIKE 'baseline_%'
+            WHERE {rated_models_condition(conn)}
             ORDER BY rating DESC
             LIMIT 1
         """).fetchone()
