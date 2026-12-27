@@ -29,7 +29,6 @@ from app.coordination.queue_monitor import (
     should_throttle_production,
 )
 from app.core.async_context import safe_create_task
-from app.utils.resource_guard import get_degradation_level
 from scripts.p2p.orchestrators.base_orchestrator import BaseOrchestrator, HealthCheckResult, get_job_attr
 
 if TYPE_CHECKING:
@@ -274,13 +273,31 @@ class JobOrchestrator(BaseOrchestrator):
                     return False, msg
 
         # Check 5: Graceful degradation - don't spawn under heavy resource pressure
-        # (level 3: at 95% of a disk, memory or CPU limit, level 4: at the limit)
-        degradation = get_degradation_level()
-        if degradation >= 3:
-            pressure = "critical" if degradation >= 4 else "heavy"
-            msg = f"Graceful degradation: {pressure} resource pressure (level {degradation})"
-            self._log_info(f"BLOCKED spawn ({reason}): {msg}")
-            return False, msg
+        try:
+            from app.coordination.resource_guard import (
+                get_degradation_level,
+                should_proceed_with_priority,
+                OperationPriority,
+            )
+            HAS_RESOURCE_GUARD = True
+        except ImportError:
+            HAS_RESOURCE_GUARD = False
+            get_degradation_level = None
+            should_proceed_with_priority = None
+            OperationPriority = None
+
+        if HAS_RESOURCE_GUARD and get_degradation_level is not None:
+            degradation = get_degradation_level()
+            if degradation >= 4:  # CRITICAL - resources at/above limits
+                msg = f"Graceful degradation: critical resource pressure (level {degradation})"
+                self._log_info(f"BLOCKED spawn ({reason}): {msg}")
+                return False, msg
+            elif degradation >= 3:  # HEAVY - only critical ops proceed
+                # Selfplay is NORMAL priority, blocked under heavy pressure
+                if should_proceed_with_priority is not None and not should_proceed_with_priority(OperationPriority.NORMAL):
+                    msg = f"Graceful degradation: heavy resource pressure (level {degradation})"
+                    self._log_info(f"BLOCKED spawn ({reason}): {msg}")
+                    return False, msg
 
         return True, "All safeguards passed"
 

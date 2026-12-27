@@ -1,6 +1,6 @@
-"""No new process while the training queue is full or the machine is overloaded.
+"""No new self-play while the training queue is full; training is not affected.
 
-Stand-ins only: no process is started and no real load is read.
+Stand-ins only: no process is started and no real queue is read.
 """
 
 from __future__ import annotations
@@ -15,33 +15,22 @@ from scripts.p2p.orchestrators import job_orchestrator
 from scripts.p2p.orchestrators.job_orchestrator import JobOrchestrator
 
 
-@pytest.fixture
-def set_load(monkeypatch):
-    def set_to(stop: bool = False, throttle: float | None = None, level: int = 0) -> None:
-        monkeypatch.setattr(job_orchestrator, "should_stop_production", lambda _: stop)
-        monkeypatch.setattr(job_orchestrator, "should_throttle_production", lambda _: throttle is not None)
-        monkeypatch.setattr(job_orchestrator, "get_throttle_factor", lambda _: throttle)
-        monkeypatch.setattr(job_orchestrator, "get_degradation_level", lambda: level)
-        monkeypatch.setattr(job_orchestrator.random, "random", lambda: 0.5)
-
-    return set_to
-
-
 @pytest.mark.parametrize(
-    ("load", "reason", "allowed", "words"),
+    ("stop", "throttle", "reason", "allowed", "words"),
     [
-        ({}, "selfplay", True, "All safeguards passed"),
-        ({"stop": True}, "selfplay", False, "training queue at STOP level"),
-        ({"stop": True}, "training", True, "All safeguards passed"),
-        ({"throttle": 0.25}, "selfplay", False, "throttled"),
-        ({"throttle": 0.75}, "selfplay", True, "All safeguards passed"),
-        ({"level": 2}, "training", True, "All safeguards passed"),
-        ({"level": 3}, "training", False, "heavy resource pressure"),
-        ({"level": 4}, "training", False, "critical resource pressure"),
+        (False, None, "selfplay", True, "All safeguards passed"),
+        (True, None, "gpu-selfplay-hex8-2p", False, "training queue at STOP level"),
+        (False, 0.25, "selfplay", False, "throttled"),
+        (False, 0.75, "selfplay", True, "All safeguards passed"),
+        (True, None, "training-hex8_2p", True, "All safeguards passed"),
+        (False, 0.25, "training-hex8_2p", True, "All safeguards passed"),
     ],
 )
-def test_new_process(set_load, load, reason, allowed, words) -> None:
-    set_load(**load)
+def test_new_process(monkeypatch, stop, throttle, reason, allowed, words) -> None:
+    monkeypatch.setattr(job_orchestrator, "should_stop_production", lambda _: stop)
+    monkeypatch.setattr(job_orchestrator, "should_throttle_production", lambda _: throttle is not None)
+    monkeypatch.setattr(job_orchestrator, "get_throttle_factor", lambda _: throttle)
+    monkeypatch.setattr(job_orchestrator.random, "random", lambda: 0.5)
 
     can_spawn, explanation = JobOrchestrator(SimpleNamespace()).can_spawn_process(reason)
 
