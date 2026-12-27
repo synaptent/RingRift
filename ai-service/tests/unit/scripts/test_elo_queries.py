@@ -2,12 +2,13 @@
 
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from app.monitoring.unified_cluster_monitor import EloStatus, UnifiedClusterMonitor
 from app.training.elo_service import EloService
-from scripts import check_production_candidates, elo_alerts, elo_leaderboard
+from scripts import check_production_candidates, elo_alerts, elo_dashboard, elo_leaderboard
 from scripts.lib.elo_queries import get_top_models
 
 MODELS = ["model_a:gumbel_mcts:b200", "model_b"]
@@ -31,6 +32,16 @@ def ratings_db(tmp_path):
             )
         conn.commit()
     return path
+
+
+def add_matches(path, *moments):
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executemany(
+            "INSERT INTO match_history (id, participant_ids, board_type, num_players, timestamp)"
+            " VALUES (?, '[]', 'hex8', 2, ?)",
+            [(str(moment), moment) for moment in moments],
+        )
+        conn.commit()
 
 
 def names(rows):
@@ -76,3 +87,19 @@ def test_production_report_is_about_models_only(ratings_db):
         conn.execute("UPDATE elo_ratings SET rating = rating - 350")
         conn.commit()
     assert names(check_production_candidates.get_near_candidates(ratings_db)) == MODELS
+
+
+@pytest.mark.parametrize("hours, stale", [(0.5, False), (5, True)])
+@pytest.mark.parametrize("form", [datetime.isoformat, datetime.timestamp], ids=["text", "number"])
+def test_match_times_are_read_in_both_forms(ratings_db, tmp_path, monkeypatch, form, hours, stale):
+    """EloService writes ISO text, the older EloDatabase wrote seconds."""
+    monkeypatch.setattr(elo_alerts, "STATE_FILE", tmp_path / "state.json")
+    now = datetime.now(timezone.utc)
+    add_matches(ratings_db, form(now - timedelta(hours=hours)), form(now - timedelta(days=3)))
+
+    alerts, _state = elo_alerts.run_checks(ratings_db)
+
+    stale_alerts = [alert for alert in alerts if "Stale Tournaments" in alert]
+    assert len(stale_alerts) == (1 if stale else 0)
+    assert all("No games recorded in 5.0 hours" in alert for alert in stale_alerts)
+    assert elo_dashboard.get_dashboard_data(ratings_db)["games_last_hour"] == (0 if stale else 1)

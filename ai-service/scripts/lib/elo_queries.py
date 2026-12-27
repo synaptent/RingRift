@@ -44,7 +44,7 @@ from app.config.thresholds import (
     PRODUCTION_ELO_THRESHOLD,
     PRODUCTION_MIN_GAMES,
 )
-from app.utils.rated_models import rated_models_condition
+from app.utils.rated_models import MATCH_SECONDS, rated_models_condition
 
 DEFAULT_DB = _AI_SERVICE_ROOT / "data" / "unified_elo.db"
 
@@ -371,10 +371,10 @@ def get_games_last_n_hours(
     cutoff = time.time() - (hours * 3600)
 
     cursor = conn.execute(
-        """
+        f"""
         SELECT COUNT(*)
         FROM match_history
-        WHERE timestamp > ?
+        WHERE {MATCH_SECONDS} > ?
     """,
         (cutoff,),
     )
@@ -397,7 +397,7 @@ def get_last_game_timestamp(db_path: Path | None = None) -> float | None:
     if not conn:
         return None
 
-    cursor = conn.execute("SELECT MAX(timestamp) FROM match_history")
+    cursor = conn.execute(f"SELECT MAX({MATCH_SECONDS}) FROM match_history")
     result = cursor.fetchone()
     conn.close()
 
