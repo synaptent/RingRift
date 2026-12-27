@@ -19,7 +19,6 @@ app/coordination/feedback/regression_handling_mixin.py app.coordination.feedback
 app/coordination/feedback/regression_handling_mixin.py app.coordination.selfplay_events
 app/coordination/integration_bridge.py app.training.registry_sync_manager:get_registry_sync_manager
 app/coordination/maintenance_daemon.py app.distributed.unified_manifest:get_unified_manifest
-app/coordination/node_allocator.py app.coordination.backpressure:QueueType
 app/coordination/online_merge_daemon.py app.training.game_gauntlet:run_gauntlet_evaluation
 app/coordination/pipeline_actions.py app.coordination.data_pipeline_orchestrator:get_data_pipeline_orchestrator
 app/coordination/pipeline_event_handler_mixin.py app.coordination.unified_replication_daemon:get_unified_replication_daemon
@@ -32,7 +31,6 @@ app/coordination/s3_sync_daemon.py app.coordination.event_router:emit
 app/coordination/selfplay/allocation_events.py app.config.coordination_defaults:DATA_STARVATION_ULTRA_MULTIPLIER
 app/coordination/selfplay/allocation_events.py app.config.coordination_defaults:DATA_STARVATION_ULTRA_THRESHOLD
 app/coordination/selfplay/freshness_fetcher.py app.coordination.training_freshness:get_training_freshness
-app/coordination/selfplay/node_targeting.py app.coordination.backpressure:QueueType
 app/coordination/selfplay_health_monitor.py app.coordination.safe_event_emit
 app/coordination/socket_leak_recovery_daemon.py app.distributed.http_client
 app/coordination/task_coordinator.py app.coordination.event_router:emit_task_completed
@@ -113,11 +111,6 @@ scripts/p2p/mixins/advertise_validation_mixin.py app.coordination.data_events
 scripts/p2p/mixins/leadership_transitions_mixin.py scripts.p2p.ulsm
 scripts/p2p/mixins/relay_command_execution_mixin.py app.distributed.circuit_breaker:reset_circuit_breaker
 scripts/p2p/mixins/training_pipeline_mixin.py app.coordination.data_events
-scripts/p2p/orchestrators/job_orchestrator.py app.coordination.backpressure:QueueType
-scripts/p2p/orchestrators/job_orchestrator.py app.coordination.backpressure:get_throttle_factor
-scripts/p2p/orchestrators/job_orchestrator.py app.coordination.backpressure:should_stop_production
-scripts/p2p/orchestrators/job_orchestrator.py app.coordination.backpressure:should_throttle_production
-scripts/p2p/orchestrators/job_orchestrator.py app.coordination.resource_guard
 scripts/p2p/orchestrators/job_orchestrator.py scripts.p2p.job_types
 scripts/p2p/orchestrators/leadership_orchestrator.py scripts.p2p.constants:TransitionReason
 scripts/p2p/orchestrators/peer_network_orchestrator.py scripts.p2p.config.p2p_constants

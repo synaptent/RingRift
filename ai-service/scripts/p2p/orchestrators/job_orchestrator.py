@@ -16,12 +16,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 import shutil
 import subprocess
 import time
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
+from app.coordination.queue_monitor import (
+    QueueType,
+    get_throttle_factor,
+    should_stop_production,
+    should_throttle_production,
+)
 from app.core.async_context import safe_create_task
+from app.utils.resource_guard import get_degradation_level
 from scripts.p2p.orchestrators.base_orchestrator import BaseOrchestrator, HealthCheckResult, get_job_attr
 
 if TYPE_CHECKING:
@@ -251,58 +259,28 @@ class JobOrchestrator(BaseOrchestrator):
             self._log_info(f"BLOCKED spawn ({reason}): {msg}")
             return False, msg
 
-        # Check 4: Backpressure (new coordination) - if training queue is saturated,
+        # Check 4: Backpressure - if training queue is saturated,
         # don't spawn more selfplay jobs that would produce more data
-        try:
-            from app.coordination.backpressure import (
-                QueueType,
-                should_stop_production,
-                should_throttle_production,
-                get_throttle_factor,
-            )
-            HAS_NEW_COORDINATION = True
-        except ImportError:
-            HAS_NEW_COORDINATION = False
-
-        if HAS_NEW_COORDINATION and "selfplay" in reason.lower():
+        if "selfplay" in reason.lower():
             if should_stop_production(QueueType.TRAINING_DATA):
                 msg = "Backpressure: training queue at STOP level"
                 self._log_info(f"BLOCKED spawn ({reason}): {msg}")
                 return False, msg
             if should_throttle_production(QueueType.TRAINING_DATA):
                 throttle = get_throttle_factor(QueueType.TRAINING_DATA)
-                import random
                 if random.random() > throttle:
                     msg = f"Backpressure: throttled (factor={throttle:.2f})"
                     self._log_info(f"BLOCKED spawn ({reason}): {msg}")
                     return False, msg
 
         # Check 5: Graceful degradation - don't spawn under heavy resource pressure
-        try:
-            from app.coordination.resource_guard import (
-                get_degradation_level,
-                should_proceed_with_priority,
-                OperationPriority,
-            )
-            HAS_RESOURCE_GUARD = True
-        except ImportError:
-            HAS_RESOURCE_GUARD = False
-            get_degradation_level = None
-            should_proceed_with_priority = None
-            OperationPriority = None
-
-        if HAS_RESOURCE_GUARD and get_degradation_level is not None:
-            degradation = get_degradation_level()
-            if degradation >= 4:  # CRITICAL - resources at/above limits
-                msg = f"Graceful degradation: critical resource pressure (level {degradation})"
-                self._log_info(f"BLOCKED spawn ({reason}): {msg}")
-                return False, msg
-            elif degradation >= 3:  # HEAVY - only critical ops proceed
-                # Selfplay is NORMAL priority, blocked under heavy pressure
-                if should_proceed_with_priority is not None and not should_proceed_with_priority(OperationPriority.NORMAL):
-                    msg = f"Graceful degradation: heavy resource pressure (level {degradation})"
-                    self._log_info(f"BLOCKED spawn ({reason}): {msg}")
-                    return False, msg
+        # (level 3: at 95% of a disk, memory or CPU limit, level 4: at the limit)
+        degradation = get_degradation_level()
+        if degradation >= 3:
+            pressure = "critical" if degradation >= 4 else "heavy"
+            msg = f"Graceful degradation: {pressure} resource pressure (level {degradation})"
+            self._log_info(f"BLOCKED spawn ({reason}): {msg}")
+            return False, msg
 
         return True, "All safeguards passed"
 
