@@ -577,17 +577,7 @@ class TestComputeTargetJobsForNode:
         def mock_stop(queue_type):
             return True
 
-        # Mock the QueueType import inside the function
-        mock_queue_type = MagicMock()
-        mock_queue_type.TRAINING_DATA = "training_data"
-
-        with patch.dict(
-            "sys.modules",
-            {"app.coordination.backpressure": MagicMock(QueueType=mock_queue_type)},
-        ):
-            result = compute_target_jobs_for_node(
-                metrics, should_stop_production_fn=mock_stop
-            )
+        result = compute_target_jobs_for_node(metrics, should_stop_production_fn=mock_stop)
         assert result.target_jobs == 0
         assert result.reason == "backpressure_stop"
 
@@ -688,19 +678,11 @@ class TestComputeTargetJobsForNode:
         def mock_factor(queue_type):
             return 0.5
 
-        # Mock the QueueType import inside the function
-        mock_queue_type = MagicMock()
-        mock_queue_type.TRAINING_DATA = "training_data"
-
-        with patch.dict(
-            "sys.modules",
-            {"app.coordination.backpressure": MagicMock(QueueType=mock_queue_type)},
-        ):
-            result = compute_target_jobs_for_node(
-                metrics,
-                should_throttle_production_fn=mock_throttle,
-                get_throttle_factor_fn=mock_factor,
-            )
+        result = compute_target_jobs_for_node(
+            metrics,
+            should_throttle_production_fn=mock_throttle,
+            get_throttle_factor_fn=mock_factor,
+        )
         assert result.backpressure_factor == 0.5
 
     def test_gpu_overload_reduces_target(self):
