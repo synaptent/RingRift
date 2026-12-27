@@ -31,6 +31,9 @@ export function shouldHandlePlaybackKey(
 
   const target = event.target;
   if (target instanceof Element) {
+    // Escape can remove an in-page opponent dialog before this reaches window.
+    // Its button is still inside the detached panel. Leave review controls active.
+    if (surface === 'sidebar' && target.closest('[role="dialog"]')) return false;
     if (target.closest(CONTROL_SELECTOR)) return false;
     // Preserve native Space activation, including when the target is an icon.
     if (event.key === ' ' && target.closest('button, summary, [role="button"]')) return false;
