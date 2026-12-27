@@ -5,7 +5,8 @@ old four-score framework with six project-facing categories that map directly to
 the repository's current risks: correctness, navigability, operational
 reliability, surface-area discipline, credibility, and playability.
 
-Status is current as of April 16, 2026.
+The scores below are human assessments from April 16, 2026. For measured
+source counts, see [Code health measurements](#code-health-measurements).
 
 ## Current Scores
 
@@ -91,6 +92,12 @@ test:coverage:training-contracts`, then wired the command into
   catches that class before GitHub Actions drops a jobless failed run.
 
 ## Code health measurements
+
+The [December 27, 2026 baseline](data/code_health_baseline.json) records 336
+static test markers in 126 files: 315 under `ai-service/tests/` and 21 under
+`tests/`. The import scan found 17 candidates and no Python syntax errors.
+Of 1,500 production modules measured, the largest was
+`src/client/sandbox/ClientSandboxEngine.ts` at 5,045 lines.
 
 Run `npm run quality:baseline` with Python 3.11 as `python3` (or run
 `python3.11 scripts/code_health_baseline.py` directly) to refresh

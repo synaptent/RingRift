@@ -119,20 +119,3 @@ jobs:
           name: reviewer-packet
           path: dist/reviewer_packet
           if-no-files-found: error
-
-      - name: Measure code health (informational)
-        id: code_health
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/rr-health-baseline-0f3ba597f'
-        continue-on-error: true
-        timeout-minutes: 3
-        run: python3 scripts/code_health_baseline.py --stdout > "$RUNNER_TEMP/code_health_baseline.json"
-
-      - name: Upload code health measurements
-        if: steps.code_health.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@v7
-        with:
-          name: code-health-baseline
-          path: ${{ runner.temp }}/code_health_baseline.json
-          if-no-files-found: error
-          retention-days: 7
