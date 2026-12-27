@@ -153,15 +153,10 @@ function App() {
                 path="/register"
                 element={!user ? <RegisterPage /> : <Navigate replace to={destination} />}
               />
-              <Route
-                path="/forgot-password"
-                element={!user ? <ForgotPasswordPage /> : <Navigate to="/" />}
-              />
-              <Route
-                path="/reset-password"
-                element={!user ? <ResetPasswordPage /> : <Navigate to="/" />}
-              />
-              {/* Opened from the confirmation email, signed in or not */}
+              {/* Also for signed-in people: a reset confirms the address when the
+                  confirmation email never arrived. Both links come from emails. */}
+              <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+              <Route path="/reset-password" element={<ResetPasswordPage />} />
               <Route path="/verify-email" element={<VerifyEmailPage />} />
               {/* Public sandbox route (no auth required) */}
               <Route path="/sandbox" element={<SandboxGameHost />} />

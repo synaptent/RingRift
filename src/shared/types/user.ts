@@ -5,6 +5,8 @@ export interface User {
   id: string;
   username: string;
   email: string;
+  /** Only sent with the signed-in user's own account. */
+  emailVerified?: boolean;
   role: UserRole;
   rating: number;
   gamesPlayed: number;

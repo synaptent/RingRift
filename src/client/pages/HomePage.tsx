@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { BOARD_CHOICES } from '../components/BoardPicker';
 import { HeroBoardIllustration } from '../components/landing/HeroBoardIllustration';
 import { ButtonLink } from '../components/ui/ButtonLink';
+import { ConfirmEmailReminder } from '../components/ConfirmEmailReminder';
 import { WelcomeBanner } from '../components/WelcomeBanner';
 import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
@@ -34,6 +35,7 @@ export default function HomePage() {
 
   return (
     <div className="space-y-12 pb-10">
+      <ConfirmEmailReminder />
       <div className="grid items-center gap-8 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="space-y-6">
           <h1 className="text-[clamp(2.25rem,4.4vw,3.75rem)] leading-none font-extrabold break-words">
