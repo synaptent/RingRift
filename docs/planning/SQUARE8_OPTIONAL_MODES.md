@@ -59,8 +59,8 @@ travels (`move_stack`, `overtaking_capture`, `continue_capture_segment`) also ha
 or 1. It is part of the move's identity, and without it the move is invalid. A recovery slide goes one square, so
 it needs none. Rays are followed on a flat plane around the moving stack, on which the board repeats itself.
 
-Limits: the text export of a finished game (`gameNotation.ts`) writes neither these rules nor the direction, so
-such a file cannot be read back. `heuristicEvaluation.ts` and the diagnostic capture search of the practice board
+Limits: a game with any of these rules is not written as text notation (`gameNotation.ts` has no words for
+them) and not offered for replay review. `heuristicEvaluation.ts` and the diagnostic capture search of the practice board
 (`sandboxCaptureSearch.ts`) do not know joined edges. The arrow keys stop at the edge of the board.
 
 ## Checked against the test engine

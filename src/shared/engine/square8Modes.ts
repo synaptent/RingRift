@@ -33,6 +33,20 @@ export const SQUARE8_MODES: readonly Square8Mode[] = [
   },
 ];
 
+/**
+ * Whether a game has rules that only the practice board knows. Saved games, the
+ * text notation and the AI service would treat it as a normal game.
+ */
+export function hasTrialRules(rules: RulesOptions | undefined): boolean {
+  return Boolean(
+    rules?.scoring ||
+    rules?.pointsTarget !== undefined ||
+    rules?.territoryClaim ||
+    rules?.boardEdges ||
+    rules?.territoryJoins
+  );
+}
+
 /** The rules of a chosen mode, or nothing for the normal rules and for every other board or player count. */
 export function square8ModeRules(
   mode: Square8ModeId | undefined,

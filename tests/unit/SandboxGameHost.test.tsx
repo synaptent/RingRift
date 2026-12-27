@@ -9,6 +9,8 @@ import * as scenarios from '../../src/client/hooks/useSandboxScenarios';
 import * as sidebar from '../../src/client/components/sandbox/SandboxGameTools';
 import * as picker from '../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
+import { square8ModeRules } from '../../src/shared/engine/square8Modes';
+import type { RulesOptions } from '../../src/shared/types/game';
 import * as telemetry from '../../src/client/sandbox/sandboxRulesUxTelemetry';
 import { toast, Toaster } from 'react-hot-toast';
 import { getReplayService } from '../../src/client/services/ReplayService';
@@ -183,14 +185,20 @@ describe('SandboxGameHost', () => {
       currentPlayer: number,
       winner?: number,
       reason = winner === undefined ? 'draw' : 'ring_elimination',
-      history?: 'retained' | 'missing'
+      history?: 'retained' | 'missing',
+      rulesOptions?: RulesOptions
     ) {
       const sound = jest.spyOn(sounds, 'useGameSoundEffects').mockImplementation(() => {});
       const announce = jest
         .spyOn(announcements, 'useGameStateAnnouncements')
         .mockImplementation(() => {});
       const players = kinds.map((type, index) => createTestPlayer(index + 1, { type }));
-      const active = createTestGameState({ players, currentPlayer, maxPlayers: players.length });
+      const active = createTestGameState({
+        players,
+        currentPlayer,
+        maxPlayers: players.length,
+        ...(rulesOptions && { rulesOptions }),
+      });
       if (history === 'retained') opening.current = active;
       const result = {
         reason,
@@ -955,6 +963,13 @@ describe('SandboxGameHost', () => {
         finishGame(['human', 'ai'], 1, 2, 'ring_elimination', 'retained');
         expect(share()).toBeNull();
         expect(screen.queryByText(/replay/i)).toBeNull();
+        expect(store).not.toHaveBeenCalled();
+      });
+      it('offers no share for a win with trial rules', () => {
+        const { store } = pendingShare();
+        const rules = square8ModeRules('points', 'square8', 2);
+        finishGame(['human', 'ai'], 1, 1, 'ring_elimination', 'retained', rules);
+        expect(share()).toBeNull();
         expect(store).not.toHaveBeenCalled();
       });
       it('retains the saved receipt after a version update', async () => {
