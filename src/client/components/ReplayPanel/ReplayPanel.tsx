@@ -219,6 +219,7 @@ export function ReplayPanel({
           else if (playback.playbackSpeed === 2) playback.setSpeed(4);
           break;
         case 'f':
+          if (e.ctrlKey || e.metaKey) return;
           e.preventDefault();
           handleFork();
           break;
