@@ -326,10 +326,7 @@ class SocketLeakRecoveryDaemon(HandlerBase):
         # 1. Request connection pool cleanup
         cleanup_actions.append(await self._cleanup_connection_pools())
 
-        # 2. Request HTTP session cleanup
-        cleanup_actions.append(await self._cleanup_http_sessions())
-
-        # 3. Request P2P connection cleanup (if critical)
+        # 2. Request P2P connection cleanup (if critical)
         if status.socket_critical and status.close_wait_count > 30:
             cleanup_actions.append(await self._request_p2p_connection_reset())
 
@@ -360,24 +357,6 @@ class SocketLeakRecoveryDaemon(HandlerBase):
             return ""
         except (AttributeError, RuntimeError) as e:
             logger.debug(f"Connection pool cleanup skipped: {e}")
-            return ""
-
-    async def _cleanup_http_sessions(self) -> str:
-        """Request cleanup of idle HTTP sessions."""
-        try:
-            # Try to clean up aiohttp sessions via known singletons
-            from app.distributed.http_client import get_http_client
-
-            client = get_http_client()
-            if hasattr(client, "cleanup_idle"):
-                await client.cleanup_idle()
-                return "http_session_cleanup"
-            return ""
-        except ImportError:
-            logger.debug("HTTP client not available for cleanup")
-            return ""
-        except (AttributeError, RuntimeError) as e:
-            logger.debug(f"HTTP session cleanup skipped: {e}")
             return ""
 
     async def _request_p2p_connection_reset(self) -> str:

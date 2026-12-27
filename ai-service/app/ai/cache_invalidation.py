@@ -7,7 +7,6 @@ the new model is loaded fresh.
 Caches managed:
 - model_cache: Neural network instances (app/ai/model_cache.py)
 - move_cache: Move prediction cache (app/ai/move_cache.py)
-- territory_cache: Territory scoring cache (app/ai/territory_cache.py)
 - eval_cache: Evaluation results cache (app/training/eval_cache.py)
 - export_cache: Model export cache (app/training/export_cache.py)
 
@@ -110,18 +109,6 @@ class ModelPromotionCacheInvalidator:
             except (ImportError, AttributeError):
                 return 0
 
-        # Territory cache
-        def invalidate_territory_cache() -> int:
-            try:
-                from app.ai.territory_cache import get_territory_cache
-                cache = get_territory_cache()
-                count = len(cache._cache) if hasattr(cache, '_cache') else 0
-                if hasattr(cache, 'clear'):
-                    cache.clear()
-                return count
-            except (ImportError, AttributeError):
-                return 0
-
         # Eval cache
         def invalidate_eval_cache() -> int:
             try:
@@ -151,7 +138,6 @@ class ModelPromotionCacheInvalidator:
         self._cache_invalidators = {
             "model_cache": invalidate_model_cache,
             "move_cache": invalidate_move_cache,
-            "territory_cache": invalidate_territory_cache,
             "eval_cache": invalidate_eval_cache,
             "export_cache": invalidate_export_cache,
         }

@@ -129,6 +129,7 @@ class TestEmitStarvationAlert:
 
     def test_emits_event_with_starvation_details(self):
         """Test emits event with starvation details."""
+        from app.config.coordination_defaults import SelfplayPriorityWeightDefaults
         from app.coordination.selfplay.allocation_events import emit_starvation_alert
 
         mock_publish = MagicMock()
@@ -147,8 +148,9 @@ class TestEmitStarvationAlert:
         assert payload["config_key"] == "square19_3p"
         assert payload["game_count"] == 10
         assert payload["tier"] == "EMERGENCY"
-        assert "threshold" in payload
-        assert "multiplier" in payload
+        # The limits that the scheduler really uses
+        assert payload["threshold"] == SelfplayPriorityWeightDefaults.DATA_STARVATION_ULTRA_THRESHOLD
+        assert payload["multiplier"] == SelfplayPriorityWeightDefaults.DATA_STARVATION_ULTRA_MULTIPLIER
         assert "timestamp" in payload
         assert mock_publish.call_args.kwargs["source"] == "allocation_events"
 

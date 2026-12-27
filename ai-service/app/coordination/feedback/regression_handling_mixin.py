@@ -22,22 +22,13 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.config.thresholds import EXPLORATION_BOOST_MAX, EXPLORATION_BOOST_RECOVERY
 from app.coordination.event_handler_utils import extract_config_key
 
 if TYPE_CHECKING:
     from app.coordination.feedback_loop_controller import FeedbackState
 
 logger = logging.getLogger(__name__)
-
-# Import exploration boost constants
-try:
-    from app.coordination.feedback.exploration_boost import (
-        EXPLORATION_BOOST_RECOVERY,
-        EXPLORATION_BOOST_MAX,
-    )
-except ImportError:
-    EXPLORATION_BOOST_RECOVERY = 1.5
-    EXPLORATION_BOOST_MAX = 2.0
 
 # Optional selfplay event emitter
 HAS_SELFPLAY_EVENTS = False

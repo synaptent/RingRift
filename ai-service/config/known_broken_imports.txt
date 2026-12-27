@@ -1,6 +1,5 @@
 # Imports of our own code that can never succeed (see scripts/check_import_integrity.py).
 # Repair or remove them; never add a line. Form: file module[:name]
-app/ai/cache_invalidation.py app.ai.territory_cache:get_territory_cache
 app/ai/gpu_minimax_ai.py app.ai.gpu_parallel_games:evaluate_positions_batch
 app/ai/neural_net/architecture_registry.py app.training.encoding:HexStateEncoderV3Lite
 app/ai/policy_only_ai.py app.ai.nnue_policy:encode_move_for_policy
@@ -15,7 +14,6 @@ app/coordination/daemon_lifecycle.py app.coordination.event_router:emit_sync
 app/coordination/evaluation_scheduler.py app.config.coordination_defaults:get_curriculum_weight
 app/coordination/facade.py app.coordination.task_coordinator:get_task_coordinator
 app/coordination/feedback/evaluation_feedback_mixin.py app.models.discovery:get_canonical_model_path
-app/coordination/feedback/regression_handling_mixin.py app.coordination.feedback.exploration_boost:EXPLORATION_BOOST_RECOVERY
 app/coordination/feedback/regression_handling_mixin.py app.coordination.selfplay_events
 app/coordination/integration_bridge.py app.training.registry_sync_manager:get_registry_sync_manager
 app/coordination/maintenance_daemon.py app.distributed.unified_manifest:get_unified_manifest
@@ -29,12 +27,9 @@ app/coordination/reanalysis_daemon.py app.ai.neural_net.model_loader
 app/coordination/resource_optimizer.py app.coordination.resource_targets:get_resource_target_manager
 app/coordination/s3_backup_daemon.py app.coordination.event_router:emit
 app/coordination/s3_sync_daemon.py app.coordination.event_router:emit
-app/coordination/selfplay/allocation_events.py app.config.coordination_defaults:DATA_STARVATION_ULTRA_MULTIPLIER
-app/coordination/selfplay/allocation_events.py app.config.coordination_defaults:DATA_STARVATION_ULTRA_THRESHOLD
 app/coordination/selfplay/freshness_fetcher.py app.coordination.training_freshness:get_training_freshness
 app/coordination/selfplay/node_targeting.py app.coordination.backpressure:QueueType
 app/coordination/selfplay_health_monitor.py app.coordination.safe_event_emit
-app/coordination/socket_leak_recovery_daemon.py app.distributed.http_client
 app/coordination/task_coordinator.py app.coordination.event_router:emit_task_completed
 app/coordination/task_coordinator.py app.coordination.event_router:emit_task_failed
 app/coordination/task_coordinator.py app.coordination.event_router:emit_task_spawned
@@ -88,7 +83,6 @@ scripts/p2p/gossip_protocol.py scripts.app.coordination.sync_planner
 scripts/p2p/handlers/cluster_nodes.py scripts.p2p.hybrid_transport
 scripts/p2p/handlers/configuration.py app.coordination.dynamic_registry
 scripts/p2p/handlers/configuration.py scripts.p2p.hybrid_transport
-scripts/p2p/handlers/dashboard.py scripts.p2p.defaults
 scripts/p2p/handlers/improvement.py scripts.p2p.managers.state_manager:ImprovementLoopState
 scripts/p2p/handlers/tournament.py app.rules.engine
 scripts/p2p/handlers/tournament.py app.rules.ring_rift_state

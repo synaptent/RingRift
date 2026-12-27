@@ -24,7 +24,7 @@ DASHBOARD_ASSETS = Path(__file__).resolve().parents[2] / "dashboard_assets"
 # Try to import resource optimizer dependencies
 try:
     from app.coordination.resource_optimizer import get_resource_optimizer
-    from scripts.p2p.defaults import TARGET_GPU_UTIL_MIN, TARGET_GPU_UTIL_MAX
+    from scripts.p2p.constants import TARGET_GPU_UTIL_MAX, TARGET_GPU_UTIL_MIN
     HAS_RESOURCE_OPTIMIZER = True
 except ImportError:
     HAS_RESOURCE_OPTIMIZER = False
