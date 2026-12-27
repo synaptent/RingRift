@@ -1,7 +1,7 @@
 # Optional Square8 modes
 
 **Status: optional, off by default, not RingRift's rules.** `RULES_CANONICAL_SPEC.md` is unchanged.
-The modes are for two players on `square8`, in local games (the practice board). Server games refuse
+The modes are for two players on `square8`, in local games (the practice board, under "More options"). Server games refuse
 them, games played with them are not saved, and the Python engine does not have them.
 
 | `rulesOptions`                   | Meaning                                                           | Without it                  |
