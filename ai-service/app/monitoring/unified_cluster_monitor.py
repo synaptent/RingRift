@@ -43,7 +43,7 @@ except ImportError:
 
 from app.config.cluster_config import INACTIVE_NODE_STATUSES
 from app.config.thresholds import DISK_CRITICAL_PERCENT, DISK_PRODUCTION_HALT_PERCENT
-from app.utils.rated_models import rated_models_condition
+from app.utils.rated_models import MATCH_SECONDS, rated_models_condition
 
 logger = logging.getLogger(__name__)
 
@@ -185,12 +185,6 @@ class ClusterStatus:
 # "healthy", on which they resume it. Changing that is a decision of its own; the real
 # Elo alerts are only shown.
 ELO_ALERT_PASSED_ON = "Elo gap to target: 500 pts"
-
-# Seconds since 1970 of match_history.timestamp, which is a number or ISO text
-MATCH_SECONDS = """
-    CASE WHEN CAST(timestamp AS REAL) > 1000000 THEN CAST(timestamp AS REAL)
-         ELSE CAST(strftime('%s', timestamp) AS INTEGER) END
-"""
 
 # Path to cluster config file
 CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "distributed_hosts.yaml"

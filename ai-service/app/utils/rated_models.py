@@ -1,8 +1,14 @@
-"""Which rows of the elo_ratings table count as rated models."""
+"""SQL to show figures from the ratings database, unified_elo.db."""
 
 from __future__ import annotations
 
 import sqlite3
+
+# Seconds since 1970 of match_history.timestamp, which is a number or ISO text
+MATCH_SECONDS = """
+    CASE WHEN CAST(timestamp AS REAL) > 1000000 THEN CAST(timestamp AS REAL)
+         ELSE CAST(strftime('%s', timestamp) AS INTEGER) END
+"""
 
 
 def rated_models_condition(conn: sqlite3.Connection) -> str:
