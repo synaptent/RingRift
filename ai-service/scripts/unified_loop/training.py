@@ -167,7 +167,7 @@ except ImportError:
 
 # Pre-spawn health checking
 try:
-    from app.distributed.pre_spawn_health import gate_on_cluster_health
+    from app.coordination.host_health_policy import gate_on_cluster_health
     HAS_PRE_SPAWN_HEALTH = True
 except ImportError:
     HAS_PRE_SPAWN_HEALTH = False
@@ -192,14 +192,6 @@ try:
 except ImportError:
     HAS_VALUE_CALIBRATION = False
     CalibrationTracker = None
-
-# Temperature scheduling
-try:
-    from app.ai.temperature_schedule import create_temp_scheduler
-    HAS_TEMPERATURE_SCHEDULING = True
-except ImportError:
-    HAS_TEMPERATURE_SCHEDULING = False
-    create_temp_scheduler = None
 
 # Simplified training triggers (2024-12)
 try:
@@ -396,10 +388,6 @@ class TrainingScheduler:
         if HAS_VALUE_CALIBRATION:
             for config_key in state.configs:
                 self._calibration_trackers[config_key] = CalibrationTracker(window_size=1000)
-        # Temperature scheduler for self-play exploration
-        self._temp_scheduler: Any | None = None
-        if HAS_TEMPERATURE_SCHEDULING:
-            self._temp_scheduler = create_temp_scheduler(state.current_temperature_preset or "default")
 
         # Simplified 3-signal trigger system (2024-12)
         self._simplified_triggers: Any | None = None
@@ -2476,17 +2464,6 @@ class TrainingScheduler:
             print(f"[Elo Selection] Error during evaluation: {e}")
             import traceback
             traceback.print_exc()
-
-    def get_temperature_for_move(self, move_number: int, game_state: Any | None = None) -> float:
-        """Get exploration temperature for a given move in self-play."""
-        if self._temp_scheduler is None:
-            return 1.0
-        return self._temp_scheduler.get_temperature(move_number, game_state)
-
-    def update_training_progress(self, progress: float):
-        """Update training progress for curriculum-based temperature scheduling."""
-        if self._temp_scheduler is not None:
-            self._temp_scheduler.set_training_progress(progress)
 
     async def request_urgent_training(self, configs: list[str], reason: str) -> bool:
         """Request urgent training for specified configs due to feedback signal."""
