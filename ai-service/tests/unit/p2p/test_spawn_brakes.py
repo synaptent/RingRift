@@ -19,6 +19,13 @@ FULL = 500_000  # hard limit of the training queue
 OVER_SOFT_LIMIT = 100_000  # one in four may start
 
 
+@pytest.fixture(autouse=True)
+def room_on_the_machine(monkeypatch):
+    """Not the disk and memory of the computer that runs the tests."""
+    monkeypatch.setattr(job_orchestrator, "get_disk_usage", lambda: (40.0, 1.0, 1.0))
+    monkeypatch.setattr(job_orchestrator, "get_memory_usage", lambda: (40.0, 1.0, 1.0))
+
+
 @pytest.fixture
 def queue(monkeypatch, tmp_path):
     monitor = QueueMonitor(tmp_path / "queue.db")

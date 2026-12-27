@@ -16,6 +16,13 @@ from scripts.p2p.orchestrators.job_orchestrator import JobOrchestrator
 BOTH = pytest.mark.parametrize("reason", ["training-hex8_2p", "gpu-selfplay-hex8-2p"])
 
 
+@pytest.fixture(autouse=True)
+def no_queue_length(monkeypatch):
+    """Not the queue database of the computer that runs the tests."""
+    queue = SimpleNamespace(get_status=lambda _: None)
+    monkeypatch.setattr(job_orchestrator, "get_queue_monitor", lambda: queue)
+
+
 @pytest.fixture
 def machine(monkeypatch):
     """A machine with little to do; the tests change its figures."""
