@@ -50,6 +50,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -137,6 +138,8 @@ def main(argv: list[str]) -> int:
 
     repo_root = Path(__file__).resolve().parents[2]
     scripts_dir = Path(__file__).resolve().parent
+    # Both children run from repo_root, which may differ from the caller's cwd.
+    db_path = Path(args.db).absolute()
 
     # Parity command: always thread through an explicit --mode, and when acting
     # as a canonical gate we also force --view post_move regardless of any view
@@ -145,10 +148,10 @@ def main(argv: list[str]) -> int:
         sys.executable,
         str(scripts_dir / "check_ts_python_replay_parity.py"),
         "--db",
-        args.db,
+        str(db_path),
     ]
     if args.emit_state_bundles_dir:
-        parity_cmd += ["--emit-state-bundles-dir", args.emit_state_bundles_dir]
+        parity_cmd += ["--emit-state-bundles-dir", str(Path(args.emit_state_bundles_dir).absolute())]
     # Forward caller-supplied extras first so our enforced flags take precedence.
     parity_cmd += list(args.extra_args or [])
     parity_cmd += ["--mode", args.parity_mode]
@@ -159,26 +162,32 @@ def main(argv: list[str]) -> int:
         sys.executable,
         str(scripts_dir / "check_canonical_phase_history.py"),
         "--db",
-        args.db,
+        str(db_path),
     ]
     history_cmd += list(args.extra_args or [])
 
-    board_type = infer_board_type(Path(args.db))
+    board_type = infer_board_type(db_path)
     env_overrides = canonical_gate_env(board_type)
     if env_overrides:
         print(f"Canonical gate env overrides: {env_overrides}")
 
-    print(f"Running parity gate: {' '.join(parity_cmd)}")
-    parity_proc = run_cmd(parity_cmd, cwd=repo_root, env_overrides=env_overrides)
-
-    try:
-        parity_summary = json.loads(parity_proc.stdout)
-    except (json.JSONDecodeError, ValueError, TypeError):
-        parity_summary = {
-            "error": "failed_to_parse_parity_summary",
-            "stdout": parity_proc.stdout,
-            "stderr": parity_proc.stderr,
-        }
+    # The CLI also prints human-readable status lines. Read its machine report
+    # from a fresh path so no stale result can qualify a subsequent run.
+    with tempfile.TemporaryDirectory() as temp_dir:
+        parity_path = Path(temp_dir) / "parity.json"
+        parity_cmd += ["--summary-json", str(parity_path)]
+        print(f"Running parity gate: {' '.join(parity_cmd)}")
+        parity_proc = run_cmd(parity_cmd, cwd=repo_root, env_overrides=env_overrides)
+        try:
+            parity_summary = json.loads(parity_path.read_text(encoding="utf-8"))
+            if not isinstance(parity_summary, dict):
+                raise ValueError("Expected a parity summary object")
+        except (OSError, ValueError):
+            parity_summary = {
+                "error": "failed_to_parse_parity_summary",
+                "stdout": parity_proc.stdout,
+                "stderr": parity_proc.stderr,
+            }
     parity_summary["returncode"] = parity_proc.returncode
 
     if parity_proc.returncode != 0:
@@ -198,9 +207,10 @@ def main(argv: list[str]) -> int:
 
     # Determine overall canonical_ok status. We only consider the canonical
     # parity gate when parity_mode == 'canonical'.
-    passed_canonical_parity_gate = bool(
+    passed_canonical_parity_gate = (
         args.parity_mode == "canonical"
-        and parity_summary.get("passed_canonical_parity_gate")
+        and parity_proc.returncode == 0
+        and parity_summary.get("passed_canonical_parity_gate") is True
     )
     canonical_ok = bool(passed_canonical_parity_gate and canonical_history_ok)
 
