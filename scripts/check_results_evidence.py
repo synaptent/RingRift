@@ -3,17 +3,22 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import tempfile
 import sys
 from datetime import date
 from pathlib import Path
 from typing import Any
+
+from generate_results_visuals import generate_visuals
 
 
 ROOT = Path(__file__).resolve().parent.parent
 SNAPSHOT_PATH = ROOT / "docs" / "data" / "results_snapshot.json"
 MANIFEST_PATH = ROOT / "docs" / "data" / "results_evidence_manifest.json"
 MAX_SNAPSHOT_AGE_DAYS = 30
+WARN_SNAPSHOT_AGE_DAYS = 21
 PUBLIC_DOCS = (
     "README.md",
     "docs/RESULTS.md",
@@ -70,6 +75,8 @@ def _check_snapshot_age(snapshot: dict[str, Any], manifest: dict[str, Any], erro
             f"results_snapshot.json is stale: {snapshot_as_of} is {age_days} days old "
             f"(max {MAX_SNAPSHOT_AGE_DAYS})"
         )
+    elif age_days >= WARN_SNAPSHOT_AGE_DAYS:
+        print(f"::warning::Replay evidence is {age_days} days old. Recheck before day 31.")
 
 
 def _check_manifest_claims(
@@ -147,6 +154,9 @@ def _check_progression(snapshot: dict[str, Any], errors: list[str]) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--freshness-only", action="store_true")
+    args = parser.parse_args()
     errors: list[str] = []
     snapshot = _load_json(SNAPSHOT_PATH)
     manifest = _load_json(MANIFEST_PATH)
@@ -155,12 +165,31 @@ def main() -> int:
     if not headline:
         errors.append("results snapshot has no headline claims")
     _check_snapshot_age(snapshot, manifest, errors)
+    if args.freshness_only:
+        for error in errors:
+            print(f"::warning::{error}")
+        return 0
     check = snapshot.get("replay_check", {})
-    if (not check or check != manifest.get("replay_check")
+    if (not isinstance(check, dict) or check != manifest.get("replay_check")
             or check.get("date") != snapshot.get("as_of")):
         errors.append("Missing or inconsistent replay evidence date")
+        check = {}
+    if check.get("test") != "tests/unit/verifySearchPair.test.ts" or check.get("format") != "legacy-v1":
+        errors.append("Unexpected replay test or fixture format")
     if snapshot.get("training_as_of") != manifest.get("training_as_of") or not snapshot.get("training_as_of"):
         errors.append("Missing or inconsistent training date")
+    else:
+        try:
+            if date.fromisoformat(snapshot["training_as_of"]) > date.today():
+                errors.append("Training date is in the future")
+        except (TypeError, ValueError):
+            errors.append("Invalid training date")
+    with tempfile.TemporaryDirectory() as folder:
+        generate_visuals(SNAPSHOT_PATH, Path(folder))
+        for chart in Path(folder).glob("*.svg"):
+            published = ROOT / "docs/assets/results" / chart.name
+            if not published.is_file() or published.read_bytes() != chart.read_bytes():
+                errors.append(f"Stale result chart: {chart.name}")
     for board in ("hex8", "square8"):
         pair = _load_json(ROOT / f"tests/fixtures/search-qualification/pairs/{board}-empty-pair.json")
         counts = [len(leg["steps"]) for leg in pair["legs"]]

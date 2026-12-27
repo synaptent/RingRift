@@ -48,6 +48,10 @@ on:
       - 'scripts/check_ai_surface.py'
       - 'scripts/check_python_training_contract_coverage.sh'
       - 'scripts/refresh_results_artifacts.py'
+      - 'scripts/generate_results_visuals.py'
+      - 'docs/assets/results/**'
+      - 'tests/unit/verifySearchPair.test.ts'
+      - 'tests/fixtures/search-qualification/pairs/**'
       - 'ai-service/scripts/minimal_alphazero_loop.py'
       - 'ai-service/scripts/check_python_dependency_audit.py'
       - 'ai-service/scripts/deploy_minimal_loops.sh'
@@ -102,6 +106,9 @@ jobs:
 
       - name: Run supported path checks
         run: npm run test:fast
+
+      - name: Verify recorded replay evidence
+        run: node_modules/.bin/jest tests/unit/verifySearchPair.test.ts --runInBand
 
       - name: Build reviewer packet
         run: npm run reviewer:packet

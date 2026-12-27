@@ -210,6 +210,7 @@
       "public_docs": ["docs/RESULTS.md"]
     }
   ],
+  "archive_status": "The former S3 archive is unavailable. Locations below describe historical provenance only.",
   "external_artifact_claims": [
     {
       "claim_id": "full_metrics_jsonl_history",

@@ -94,7 +94,7 @@ For Python training/runtime operations inside `ai-service`, also read [ai-servic
 
 - [`refresh_results_artifacts.py`](/scripts/refresh_results_artifacts.py)
   Refreshes `docs/data/results_snapshot.json` and generated result SVGs from
-  local minimal-loop metrics files.
+  verified local histories. See [Results](/docs/RESULTS.md) for the bundle format.
 
 - [`replay-db-healthcheck.ts`](/scripts/replay-db-healthcheck.ts)
   Replay database health probe.

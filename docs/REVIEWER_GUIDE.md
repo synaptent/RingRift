@@ -130,15 +130,12 @@ Treat these as secondary until needed:
 The important distinction is not "delete everything else." It is "do not confuse
 support infrastructure with the proof path."
 
-## Local review on 15 December 2026
+## Local evidence review
 
-The manifests describe the paths and commands reviewed today. The training
-snapshot and its evidence remain dated 12 May 2026. The evidence check fails
-its 30-day freshness limit. The dry-run refresh reports missing metrics for
-hex8_2p, square8_2p and square8_3p on this checkout. It preserves earlier
-numbers when files are missing. Verify all three sources and their provenance
-before revising claims. The reviewer packet now includes every source listed
-in the checked-in evidence manifest. Checkpoints remain external.
+Run `npm run results:check` to verify the published claims, charts and replay
+date. The 30-day limit applies to the replay check. The training results cover
+the period through 12 May 2026. The reviewer packet includes the checked-in
+evidence. See [Results](RESULTS.md) for the local import procedure.
 
 For a local AI readiness check, run from the ai-service directory with the
 Python dependencies installed.

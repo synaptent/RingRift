@@ -119,7 +119,7 @@ Expected artifacts:
 
 ```bash
 bash scripts/check_supported_path.sh
-npm run results:refresh
+npm run results:check
 ```
 
 ## Next reads

@@ -272,7 +272,7 @@ def test_checked_in_workflow_policy_passes_checker() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "required=4" in result.stdout
-    assert "scheduled=5" in result.stdout
+    assert "scheduled=6" in result.stdout
     assert "informational=1" in result.stdout
 
 

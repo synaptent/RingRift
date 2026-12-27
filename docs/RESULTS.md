@@ -17,18 +17,18 @@ The snapshot date covers this check. The training date remains separate.
 
 For claim provenance, see
 [`docs/data/results_evidence_manifest.json`](/docs/data/results_evidence_manifest.json).
-It separates checked-in claims from S3-backed artifacts and newer
+It separates checked-in claims from historical external artifacts and newer
 operator-reported results that are not yet published here.
 
 ## Headline Results
 
-| Config       | Start Elo | Best Reported Elo | Promotions | Status                                                                                                      |
-| ------------ | --------: | ----------------: | ---------: | ----------------------------------------------------------------------------------------------------------- |
+| Config       | Start Elo | Best Reported Elo | Promotions | Status                                                                                                  |
+| ------------ | --------: | ----------------: | ---------: | ------------------------------------------------------------------------------------------------------- |
 | `hex8_2p`    |    `1500` |          `2583.9` |       `19` | May frontier; v5-heavy + fv3 `gh200-14` reference lane promoted at `66.0%` over `50` games in iter `47` |
-| `square8_2p` |    `1500` |          `1782.0` |        `5` | Strongest recent mover; iterations `34` and `35` both promoted at `62%`                                     |
-| `square8_3p` |    `1500` |          `1534.9` |        `1` | Multiplayer still weak; iteration `21` rejected at `30%`                                                    |
-| `hex8_3p`    |    `1500` |          `1500.0` |        `0` | First completed hex multiplayer eval rejected at `35%`                                                      |
-| `square8_4p` |    `1500` |          `1500.0` |        `0` | No proven improvement above baseline                                                                        |
+| `square8_2p` |    `1500` |          `1782.0` |        `5` | Strongest recent mover; iterations `34` and `35` both promoted at `62%`                                 |
+| `square8_3p` |    `1500` |          `1534.9` |        `1` | Multiplayer still weak; iteration `21` rejected at `30%`                                                |
+| `hex8_3p`    |    `1500` |          `1500.0` |        `0` | First completed hex multiplayer eval rejected at `35%`                                                  |
+| `square8_4p` |    `1500` |          `1500.0` |        `0` | No proven improvement above baseline                                                                    |
 
 > Multiplayer Elo caveat: pre-`dfb3d20c1` `3p/4p` `estimated_elo` values were
 > logged with a `2p`-only promotion formula. The historical numbers below are
@@ -174,7 +174,7 @@ Important context:
 
 - iteration `29` onward came after the minimal loop gained true fixed-LR support end to end
 - iterations `34` and `35` are back-to-back `62%` promotions, moving the public square8_2p line from `1601.8` to `1782.0`
-- the evidence source for the latest square8_2p headline is the gh200-9 `data/minimal_loop_square8_2p/metrics.jsonl` node log plus the archived `s3://ringrift-models-20251214/archive/gh200-9/metrics.jsonl`
+- The square8_2p headline came from the gh200-9 `data/minimal_loop_square8_2p/metrics.jsonl` node log and its former archive copy.
 - `square8_2p` is now the clearest proof that the cleaned-up minimal-loop stack works on more than one supported 2-player configuration
 
 ### `hex8_3p`
@@ -337,18 +337,33 @@ That script launches the same minimal-loop configurations used for the reported 
 
 under `ai-service/data/proven_experiments/<config>/`.
 
-The checked-in snapshot and SVGs are refreshed from local metrics artifacts with:
+For a local refresh, supply one complete history per configuration under
+`proven_experiments/<config>/metrics.jsonl` or `minimal_loop_<config>/metrics.jsonl`.
+The bundle root needs a `sources.json` object keyed by `hex8_2p`, `square8_2p`
+and `square8_3p`. Each entry needs an `origin` run identifier and a `sha256`
+digest from the source. Verify the run identity and multiplayer rating formula
+against the original records before publication.
 
 ```bash
-npm run results:refresh
+npm run --silent results:import -- --source /path/to/bundle --json
+npm run results:refresh -- --metrics-root /path/to/bundle --dry-run
+npm run results:refresh -- --metrics-root /path/to/bundle
 ```
 
-That command updates [`docs/data/results_snapshot.json`](/docs/data/results_snapshot.json) and regenerates the SVGs under `docs/assets/results/`. By default it searches the standard metrics locations under `ai-service/data/` and leaves existing snapshot values in place for any config that is missing local metrics.
+The import receipt lists missing iterations as inclusive ranges in
+`missing_iteration_ranges`, including any gap before the first record.
+Only recorded iterations contribute to the results.
+Refresh writes the snapshot and charts after
+validating every history. Its training date is the earliest of the three
+final record dates. All figures use records through that date. The replay date
+requires a separate replay check.
 
 When a headline number changes, update
 [`docs/data/results_evidence_manifest.json`](/docs/data/results_evidence_manifest.json)
 in the same patch so readers can see whether the claim is repo-verifiable,
-S3-backed, or still operator-reported.
+backed by historical external records, or still operator-reported. Record
+the receipt and training date, reconcile the public summaries, then run
+`npm run results:check`.
 
 ## Bottom Line
 

@@ -43,6 +43,11 @@
       "rationale": "Nightly parity health monitoring with manual rerun support."
     },
     {
+      "path": ".github/workflows/results-freshness.yml",
+      "classification": "scheduled",
+      "rationale": "Daily warning when replay evidence approaches the 30-day review limit."
+    },
+    {
       "path": ".github/workflows/slo-gate.yml",
       "classification": "scheduled",
       "rationale": "Scheduled service-level objective evaluation that can also be called or run manually."
