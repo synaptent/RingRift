@@ -648,8 +648,8 @@ async def main():
     # Monitor health
     while True:
         for name, daemon in manager.get_status()["daemons"].items():
-            if daemon["state"] == "failed":
-                print(f"Warning: {name} failed: {daemon['last_error']}")
+            if daemon["state"] in ("failed", "import_failed", "degraded"):
+                print(f"Warning: {name} is {daemon['state']}: {daemon['last_error']}")
         await asyncio.sleep(30)
 ```
 

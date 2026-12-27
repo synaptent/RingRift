@@ -171,7 +171,7 @@ everything else needs the cluster token (`Authorization: Bearer <token>`, see
 # CLI status
 python scripts/launch_daemons.py --status
 
-# State, restarts and last error of each daemon as JSON
+# State and number of restarts of each daemon as JSON (errors are in the log of the master loop)
 curl -H "Authorization: Bearer $RINGRIFT_CLUSTER_AUTH_TOKEN" http://localhost:8790/status
 
 # Liveness probe (for K8s/Docker)
