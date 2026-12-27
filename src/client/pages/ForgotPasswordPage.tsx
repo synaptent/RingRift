@@ -1,13 +1,18 @@
 import { apiPath } from '../utils/apiBase';
 import { useState, useRef, FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
 import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
 import { InlineAlert } from '../components/ui/InlineAlert';
 import { AccountPage, accountLabelClasses, accountLinkClasses } from '../components/AccountPage';
 
 export default function ForgotPasswordPage() {
-  const [email, setEmail] = useState('');
+  const { user } = useAuth();
+  const locationState = useLocation().state as { email?: unknown } | null;
+  const [email, setEmail] = useState(
+    typeof locationState?.email === 'string' ? locationState.email : ''
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
@@ -83,8 +88,8 @@ export default function ForgotPasswordPage() {
             your email.
           </InlineAlert>
           <p>
-            <Link to="/login" className={accountLinkClasses}>
-              Back to sign in
+            <Link to={user ? '/' : '/login'} className={accountLinkClasses}>
+              {user ? 'Go to RingRift' : 'Back to sign in'}
             </Link>
           </p>
         </div>
@@ -110,14 +115,16 @@ export default function ForgotPasswordPage() {
             {isSubmitting ? 'Sending…' : 'Send reset link'}
           </Button>
 
-          <div className="pt-2">
-            <p>
-              Remember your password?{' '}
-              <Link to="/login" className={accountLinkClasses}>
-                Sign in
-              </Link>
-            </p>
-          </div>
+          {!user && (
+            <div className="pt-2">
+              <p>
+                Remember your password?{' '}
+                <Link to="/login" className={accountLinkClasses}>
+                  Sign in
+                </Link>
+              </p>
+            </div>
+          )}
         </form>
       )}
     </AccountPage>

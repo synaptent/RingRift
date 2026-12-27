@@ -14,6 +14,7 @@ import {
 } from '../services/api';
 import { User } from '../../shared/types/user';
 import type { GameResult } from '../../shared/types/game';
+import { ConfirmEmailReminder } from '../components/ConfirmEmailReminder';
 import { DeleteAccountDialog } from '../components/DeleteAccountDialog';
 import { ProfileSkeleton } from '../components/Skeleton';
 import { InlineAlert } from '../components/ui/InlineAlert';
@@ -63,15 +64,18 @@ export default function ProfilePage() {
   const { user, updateUser, logout } = useAuth();
   // Keep loaded data, edit drafts and pending saves within one account.
   return user ? (
-    <AccountProfile
-      key={user.id}
-      userId={user.id}
-      onUserUpdated={updateUser}
-      onAccountDeleted={() => {
-        logout();
-        toast.success('Your account has been deleted.', { duration: 10_000 });
-      }}
-    />
+    <>
+      <ConfirmEmailReminder />
+      <AccountProfile
+        key={user.id}
+        userId={user.id}
+        onUserUpdated={updateUser}
+        onAccountDeleted={() => {
+          logout();
+          toast.success('Your account has been deleted.', { duration: 10_000 });
+        }}
+      />
+    </>
   ) : (
     <ProfileSkeleton />
   );

@@ -1,4 +1,12 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { User } from '../../shared/types/user';
 import { authApi } from '../services/api';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
@@ -188,9 +196,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
     void authApi.logout();
   };
 
-  const updateUser = (userData: Partial<User>) => {
+  const updateUser = useCallback((userData: Partial<User>) => {
     setUser((prev) => (prev ? { ...prev, ...userData } : null));
-  };
+  }, []);
 
   const value = {
     user,

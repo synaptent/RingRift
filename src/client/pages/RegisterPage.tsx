@@ -112,7 +112,12 @@ export default function RegisterPage() {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
+            aria-describedby="email-hint"
           />
+          <p id="email-hint" className="mt-1 text-sm text-soft">
+            We’ll send you a link to confirm it. Accounts that stay unconfirmed are removed after 7
+            days.
+          </p>
         </div>
 
         <div className="space-y-1">

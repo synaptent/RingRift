@@ -1,6 +1,7 @@
 import { apiPath } from '../utils/apiBase';
 import { useState, useRef, useEffect, type FormEvent } from 'react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
 import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
 import { InlineAlert } from '../components/ui/InlineAlert';
@@ -9,6 +10,7 @@ import { AccountPage, accountLabelClasses, accountLinkClasses } from '../compone
 export default function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { user, logout } = useAuth();
   const rawToken = searchParams.get('token');
   const token = rawToken?.trim() || null;
 
@@ -103,6 +105,8 @@ export default function ResetPasswordPage() {
         return;
       }
 
+      // The server has ended every session of this account, this one included.
+      if (user) logout();
       setSuccess(true);
       // Redirect to login after 3 seconds
       if (redirectTimer.current !== null) clearTimeout(redirectTimer.current);
