@@ -41,6 +41,7 @@ import {
   getTeachingTopicForReason,
 } from './weirdStateReasons';
 import { checkScoreThreshold } from './aggregates/VictoryAggregate';
+import { winningRingCount } from './multiplierScoring';
 import type { VictoryResult as AggregateVictoryResult } from './aggregates/VictoryAggregate';
 import type { PlayerScore, VictoryState } from './orchestration/types';
 
@@ -462,7 +463,7 @@ export function buildGameEndExplanationForVictory(
   let telemetryTags: GameEndRulesContextTag[] | undefined;
   let teaching: GameEndTeachingLink | undefined;
 
-  const primaryRingWinner = players.find((p) => p.eliminatedRings >= state.victoryThreshold);
+  const primaryRingWinner = players.find((p) => p.eliminatedRings >= winningRingCount(state));
   const noStacksLeft = state.board.stacks.size === 0;
 
   const aggReason = aggregate.reason;

@@ -811,6 +811,10 @@ export function legacyFingerprintGameState(state: GameState): string {
     const left = state.moveHistory.filter((m) => isDeparture(m.type));
     if (left.length) meta += ':left:' + left.map((m) => m.player + '-' + m.type).join(',');
   }
+  if (state.rulesOptions?.scoring && state.turnPoints) {
+    const { points, ringsAtTurnStart } = state.turnPoints;
+    meta += `:${state.rulesOptions.scoring}:${points.join(',')}:${ringsAtTurnStart}`;
+  }
 
   return [
     meta,
