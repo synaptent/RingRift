@@ -27,7 +27,7 @@ import logging
 import sqlite3
 import time
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, dataclass, field
@@ -179,12 +179,6 @@ class ClusterStatus:
     alerts: list[str] = field(default_factory=list)
     shown_only_alerts: list[str] = field(default_factory=list)  # the part of alerts not passed on
 
-
-# start_monitoring() has always passed this on, because the Elo figures could never be
-# read. So it always says "unhealthy", on which other programs pause training, and never
-# "healthy", on which they resume it. Changing that is a decision of its own; the real
-# Elo alerts are only shown.
-ELO_ALERT_PASSED_ON = "Elo gap to target: 500 pts"
 
 # Path to cluster config file
 CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "distributed_hosts.yaml"
@@ -723,7 +717,7 @@ class UnifiedClusterMonitor:
                 status = await self.get_full_status()
 
                 # Emit events for status changes (Phase 10)
-                await self._emit_status_events(status, [ELO_ALERT_PASSED_ON])
+                await self._emit_status_events(status)
 
                 # Fire callbacks
                 for callback in self._callbacks:
@@ -772,53 +766,30 @@ class UnifiedClusterMonitor:
         except Exception as e:
             logger.debug(f"Router emit failed: {e}")
 
-    async def _emit_status_events(self, status: ClusterStatus, also: Sequence[str] = ()) -> None:
-        """Emit events based on cluster status changes.
+    async def _emit_status_events(self, status: ClusterStatus) -> None:
+        """Tell other programs about problems.
 
-        Uses unified router for event routing.
-
-        Args:
-            also: Alerts to pass on that are not in the status.
+        Only problems: on "healthy" they resume paused training, and this monitor doesn't
+        know why it was paused. So the end of a problem is not passed on.
         """
         if not HAS_EVENT_ROUTER:
             return
 
         # Alerts about machines, parity and Elo are shown, not passed on: listeners pause
-        # training or try to repair the machine. Without other alerts there is no
-        # all-clear either.
-        alerts = [a for a in status.alerts if a not in status.shown_only_alerts] + list(also)
-        healthy = not alerts
-        if healthy and status.shown_only_alerts:
-            return
+        # training or try to repair the machine.
+        alerts = [a for a in status.alerts if a not in status.shown_only_alerts]
 
-        # Detect overall health state change
-        if healthy != self._last_healthy:
-            self._last_healthy = healthy
-
-            await self._emit_event(
-                DataEventType.CLUSTER_STATUS_CHANGED,
-                {
-                    "healthy": healthy,
-                    "healthy_nodes": status.healthy_nodes,
-                    "node_count": status.node_count,
-                    "alerts": alerts,
-                },
-            )
-
-            cluster_event_type = (
-                DataEventType.P2P_CLUSTER_HEALTHY
-                if healthy
-                else DataEventType.P2P_CLUSTER_UNHEALTHY
-            )
-            await self._emit_event(
-                cluster_event_type,
-                {
-                    "healthy": healthy,
-                    "healthy_nodes": status.healthy_nodes,
-                    "node_count": status.node_count,
-                    "alerts": alerts,
-                },
-            )
+        # Once when the problems begin, not in every round
+        if alerts and self._last_healthy:
+            payload = {
+                "healthy": False,
+                "healthy_nodes": status.healthy_nodes,
+                "node_count": status.node_count,
+                "alerts": alerts,
+            }
+            await self._emit_event(DataEventType.CLUSTER_STATUS_CHANGED, payload)
+            await self._emit_event(DataEventType.P2P_CLUSTER_UNHEALTHY, payload)
+        self._last_healthy = not alerts
 
         # Emit alerts as individual events
         for alert in alerts:
