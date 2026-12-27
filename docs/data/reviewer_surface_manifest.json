@@ -84,9 +84,9 @@
       "purpose": "Run the supported rules and minimal-loop gates."
     },
     {
-      "id": "result_refresh_dry_run",
-      "command": "npm run results:refresh -- --dry-run",
-      "purpose": "Inspect which metrics files can be resolved. A missing source preserves the old snapshot value."
+      "id": "result_replay",
+      "command": "node_modules/.bin/jest tests/unit/verifySearchPair.test.ts --runInBand",
+      "purpose": "Replay the recorded games locally and verify their continuation states."
     },
     {
       "id": "result_evidence",

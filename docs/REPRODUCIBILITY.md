@@ -5,7 +5,7 @@ This document records the exact commands, hyperparameters, and hardware used to 
 The checked-in claim map is
 [`docs/data/results_evidence_manifest.json`](/docs/data/results_evidence_manifest.json).
 Use it to distinguish result numbers that are verifiable from repository files
-from claims that require the S3 archive or live operator logs.
+from claims that require retained operator logs or checkpoints.
 
 ## Headline Result
 
@@ -132,37 +132,14 @@ The training starts from a randomly initialized model (`canonical_hex8_2p.pth`).
 - **Value head**: 2-output softmax (player 1 win prob, player 2 win prob)
 - **Parameters**: ~10M
 
-## Archived Artifacts
+## Local evidence
 
-All training artifacts are archived to S3:
-
-```
-s3://ringrift-models-20251214/archive/
-├── gh200-8/          # hex8_2p v3-family (1979.8 Elo)
-│   ├── models/best.pth
-│   ├── metrics.jsonl
-│   └── training_data/iter_*.npz
-├── gh200-9/          # square8_2p (1782.0 Elo)
-│   ├── models/best.pth
-│   ├── metrics.jsonl
-│   └── training_data/iter_*.npz
-├── gh200-10/         # hex8_3p
-├── gh200-12/         # square8_3p (1534.9 Elo)
-└── gh200-14/         # hex8_2p fv3 reference frontier (2583.9 estimated ladder Elo) and other experiments
-```
-
-To download and resume training:
-
-```bash
-aws s3 cp s3://ringrift-models-20251214/archive/gh200-8/models/best.pth \
-  models/canonical_hex8_2p.pth
-
-python scripts/minimal_alphazero_loop.py \
-  --model models/canonical_hex8_2p.pth \
-  --board-type hex8 --num-players 2 \
-  --lr 5e-5 --lr-schedule fixed --train-lr-scheduler none \
-  --work-dir data/resume_hex8_2p
-```
+The former S3 archive is unavailable. The repository contains selected
+[training records](data/training_runs/) and [paired replay fixtures](../tests/fixtures/search-qualification/pairs/).
+From the repository root, run `npm run results:check` and
+`node_modules/.bin/jest tests/unit/verifySearchPair.test.ts --runInBand`.
+Exact training resumption requires a retained copy of the original checkpoint
+and training data. See [Results](RESULTS.md) for validating local histories.
 
 ## What Was Learned
 

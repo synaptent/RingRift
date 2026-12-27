@@ -193,7 +193,7 @@ python3 scripts/check_reviewer_surface.py
 python3 scripts/check_ai_surface.py
 python3 scripts/build_reviewer_packet.py --clean
 bash scripts/check_supported_path.sh
-npm run results:refresh
+npm run results:check
 ```
 
 The `Supported Path` GitHub workflow runs the same core gate and publishes the reviewer packet as a CI artifact.

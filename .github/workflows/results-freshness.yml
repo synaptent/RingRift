@@ -1,0 +1,16 @@
+name: Results freshness
+
+on:
+  schedule:
+    - cron: '13 9 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  warn:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/check_results_evidence.py --freshness-only
