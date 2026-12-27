@@ -47,6 +47,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -267,6 +268,16 @@ def collect_db_stats(db_path: Path) -> dict[str, Any]:
         conn.close()
 
 
+def _parity_gate_passed(summary: dict[str, Any], *, require_soak: bool = False) -> bool:
+    soak_rc = summary.get("soak_returncode", None if require_soak else 0)
+    return (
+        summary.get("passed_canonical_parity_gate") is True
+        and summary.get("returncode") == 0
+        and type(soak_rc) is int
+        and soak_rc == 0
+    )
+
+
 def run_selfplay_and_parity(
     board_type: str,
     num_games: int,
@@ -340,19 +351,9 @@ def run_selfplay_and_parity(
             "post_move",
             "--progress-every",
             "25",
-            "--summary-json",
-            str(summary_path),
         ]
         if parity_limit_games_per_db and parity_limit_games_per_db > 0:
             cmd += ["--limit-games-per-db", str(parity_limit_games_per_db)]
-        proc = _run_cmd(
-            cmd,
-            cwd=AI_SERVICE_ROOT,
-            env_overrides=gate_env,
-            capture_output=False,
-            stream_to_stderr=True,
-            timeout_seconds=parity_timeout_seconds,
-        )
     else:
         print(
             f"[generate_canonical_selfplay] Running canonical soak ({num_games} games) + parity gate...",
@@ -370,8 +371,6 @@ def run_selfplay_and_parity(
             str(num_players),
             "--db",
             str(db_path),
-            "--summary",
-            str(summary_path),
             "--difficulty-band",
             difficulty_band,
         ]
@@ -392,46 +391,43 @@ def run_selfplay_and_parity(
                     str(int(distributed_fetch_timeout_seconds)),
                 ]
 
+    # Never read a previous run's report, even if this child times out before
+    # writing anything. Keep the final rename on the same filesystem.
+    with tempfile.TemporaryDirectory(dir=summary_path.parent, prefix=".parity-") as tmp:
+        attempt_path = Path(tmp).resolve() / summary_path.name
+        cmd += ["--summary-json" if num_games <= 0 else "--summary", str(attempt_path)]
         proc = _run_cmd(
             cmd,
             cwd=AI_SERVICE_ROOT,
+            env_overrides=gate_env if num_games <= 0 else None,
             capture_output=False,
             stream_to_stderr=True,
             timeout_seconds=parity_timeout_seconds,
         )
-
-    parity_summary: dict[str, Any]
-    if summary_path.exists():
         try:
-            with summary_path.open("r", encoding="utf-8") as f:
-                parity_summary = json.load(f)
-        except (OSError, json.JSONDecodeError):
-            parity_summary = {
-                "error": "failed_to_load_parity_summary_file",
+            report = json.loads(attempt_path.read_text(encoding="utf-8"))
+            if not isinstance(report, dict):
+                raise ValueError("Expected a parity summary object")
+        except (OSError, ValueError) as exc:
+            return {
+                "error": (
+                    "parity_summary_file_missing"
+                    if isinstance(exc, FileNotFoundError)
+                    else "failed_to_load_parity_summary_file"
+                ),
                 "summary_path": str(summary_path),
                 "stdout": proc.stdout,
                 "stderr": proc.stderr,
+                "returncode": proc.returncode,
+                "passed_canonical_parity_gate": False,
             }
-    else:
-        # Fallback to parsing stdout if the summary file was not written.
-        # If stdout wasn't captured, surface an actionable error instead.
-        if not proc.stdout:
-            parity_summary = {
-                "error": "parity_summary_file_missing",
-                "summary_path": str(summary_path),
-            }
-        else:
-            try:
-                parity_summary = json.loads(proc.stdout)
-            except json.JSONDecodeError:
-                parity_summary = {
-                    "error": "failed_to_parse_parity_summary_stdout",
-                    "stdout": proc.stdout,
-                    "stderr": proc.stderr,
-                }
 
-    parity_summary["returncode"] = proc.returncode
-    return parity_summary
+        result = {**report, "returncode": proc.returncode}
+        if not _parity_gate_passed(result, require_soak=num_games > 0):
+            result["passed_canonical_parity_gate"] = False
+            attempt_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        attempt_path.replace(summary_path)
+        return result
 
 
 def merge_distributed_dbs(
@@ -1320,9 +1316,7 @@ def main(argv: list[str] | None = None) -> int:
             if parity_summary is None:
                 break
 
-            passed_gate = bool(parity_summary.get("passed_canonical_parity_gate"))
-            soak_rc = int(parity_summary.get("soak_returncode", 0) or 0)
-            if not passed_gate or soak_rc != 0:
+            if not _parity_gate_passed(parity_summary):
                 break
 
             if min_recorded_games <= 0:
@@ -1346,8 +1340,7 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError("No parity summary produced; soak did not run or failed to emit summary.")
 
     # Determine if the parity gate itself passed.
-    passed_gate = bool(parity_summary.get("passed_canonical_parity_gate"))
-    parity_rc = int(parity_summary.get("soak_returncode", 0) or 0)
+    passed_gate = _parity_gate_passed(parity_summary)
 
     merge_result: dict[str, Any] | None = None
     if hosts:
@@ -1371,7 +1364,7 @@ def main(argv: list[str] | None = None) -> int:
             and db_path.exists()
         )
 
-    base_ok = passed_gate and parity_rc == 0 and db_path.exists() and merge_ok
+    base_ok = passed_gate and db_path.exists() and merge_ok
 
     canonical_history: dict[str, Any] = {}
     canonical_config: dict[str, Any] = {}
