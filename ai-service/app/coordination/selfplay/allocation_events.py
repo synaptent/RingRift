@@ -25,20 +25,12 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
+from app.config.coordination_defaults import SelfplayPriorityWeightDefaults
+
 if TYPE_CHECKING:
     from app.coordination.selfplay_priority_types import ConfigPriority
 
 logger = logging.getLogger(__name__)
-
-# Import starvation thresholds
-try:
-    from app.config.coordination_defaults import (
-        DATA_STARVATION_ULTRA_THRESHOLD,
-        DATA_STARVATION_ULTRA_MULTIPLIER,
-    )
-except ImportError:
-    DATA_STARVATION_ULTRA_THRESHOLD = 20
-    DATA_STARVATION_ULTRA_MULTIPLIER = 10.0
 
 __all__ = [
     "emit_allocation_updated",
@@ -120,7 +112,7 @@ def emit_starvation_alert(
     """Emit DATA_STARVATION_CRITICAL event to trigger priority dispatch.
 
     Jan 5, 2026: Added for automatic starvation response. When ULTRA starvation
-    is detected (<20 games), this event enables QueuePopulatorLoop to auto-submit
+    is detected, this event enables QueuePopulatorLoop to auto-submit
     priority selfplay jobs without manual intervention.
 
     Args:
@@ -135,8 +127,8 @@ def emit_starvation_alert(
             "config_key": config_key,
             "game_count": game_count,
             "tier": tier,
-            "threshold": DATA_STARVATION_ULTRA_THRESHOLD,
-            "multiplier": DATA_STARVATION_ULTRA_MULTIPLIER,
+            "threshold": SelfplayPriorityWeightDefaults.DATA_STARVATION_ULTRA_THRESHOLD,
+            "multiplier": SelfplayPriorityWeightDefaults.DATA_STARVATION_ULTRA_MULTIPLIER,
             "timestamp": time.time(),
         }
 

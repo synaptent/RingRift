@@ -429,8 +429,7 @@ class TestSocketLeakCleanup:
         status = SocketStatus(socket_critical=True, close_wait_count=10)
 
         with patch.object(daemon, "_cleanup_connection_pools", new_callable=AsyncMock, return_value=""):
-            with patch.object(daemon, "_cleanup_http_sessions", new_callable=AsyncMock, return_value=""):
-                await daemon._trigger_cleanup(status)
+            await daemon._trigger_cleanup(status)
 
         assert daemon._cleanups_performed == 1
         assert daemon._consecutive_criticals == 0
@@ -471,24 +470,6 @@ class TestSocketLeakCleanup:
                 del sys.modules["scripts.p2p.connection_pool"]
 
         assert result == ""
-
-    @pytest.mark.asyncio
-    async def test_cleanup_http_sessions_success(self) -> None:
-        """Test HTTP session cleanup success."""
-        daemon = SocketLeakRecoveryDaemon()
-
-        mock_client = MagicMock()
-        mock_client.cleanup_idle = AsyncMock()
-
-        # Patch the import inside the method
-        with patch.dict(
-            "sys.modules",
-            {"app.distributed.http_client": MagicMock(get_http_client=MagicMock(return_value=mock_client))},
-        ):
-            result = await daemon._cleanup_http_sessions()
-
-        assert result == "http_session_cleanup"
-        mock_client.cleanup_idle.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_request_p2p_reset(self) -> None:
