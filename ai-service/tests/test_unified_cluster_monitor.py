@@ -28,6 +28,7 @@ from app.monitoring.unified_cluster_monitor import (
     UnifiedClusterMonitor,
     print_cluster_status,
 )
+from app.training.elo_service import EloService
 from scripts import cli, dashboard
 
 
@@ -541,6 +542,27 @@ def half_down(monitor, monkeypatch, tmp_path):
     return monitor
 
 
+@pytest.fixture
+def ratings(half_down, tmp_path):
+    """An empty ratings database, laid out by the service that keeps the ratings."""
+    half_down._elo_db = tmp_path / "elo.db"
+    EloService(db_path=half_down._elo_db, enforce_single_writer=False, use_raft=False)
+    with closing(sqlite3.connect(half_down._elo_db)) as conn:
+        yield conn
+
+
+def rate(conn, participant, board_type, rating, games, history=()):
+    conn.execute(
+        "INSERT INTO elo_ratings (participant_id, board_type, num_players, rating, games_played) VALUES (?, ?, 2, ?, ?)",
+        (participant, board_type, rating, games),
+    )
+    conn.executemany(
+        "INSERT INTO elo_history (participant_id, board_type, num_players, rating, timestamp) VALUES (?, ?, 2, ?, ?)",
+        [(participant, board_type, value, moment) for moment, value in enumerate(history)],
+    )
+    conn.commit()
+
+
 class TestDisplaysTellTheTruth:
     """The pages show the answers of the machines."""
 
@@ -647,6 +669,82 @@ class TestDisplaysTellTheTruth:
         assert "Parity: unknown" in page
         assert "Quality: unknown" in page
         assert not [alert for alert in status.alerts if "parity" in alert]
+
+    @pytest.mark.asyncio
+    async def test_ratings_are_read_where_the_service_keeps_them(self, half_down, ratings, capsys):
+        rate(ratings, "model_a", "hex8", 1930.0, 40, history=[1000.0, 1900.0, 1910.0, 1905.0, 1920.0, 1930.0])
+        rate(ratings, "model_b", "square8", 1700.0, 10)
+        rate(ratings, "model_that_never_played", "hex8", 1999.0, 0)
+        for participant in ("model_a:heuristic:d2", "none:random:d1", "heuristic", "baseline_mcts"):
+            rate(ratings, participant, "hex8", 2100.0, 40)
+        now = datetime.now(timezone.utc)
+        moments = [
+            (now - timedelta(hours=1)).isoformat(),
+            (now - timedelta(hours=2)).timestamp(),
+            (now - timedelta(hours=25)).replace(tzinfo=None).isoformat(),
+        ]
+        ratings.executemany(
+            "INSERT INTO match_history (id, participant_ids, board_type, num_players, timestamp) VALUES (?, '[]', 'hex8', 2, ?)",
+            enumerate(moments),
+        )
+        ratings.commit()
+
+        status = await half_down.get_full_status()
+
+        elo = status.elo
+        assert (elo.best_model, elo.best_config, elo.best_elo) == ("model_a", "hex8_2p", 1930.0)
+        assert (elo.gap_to_target, elo.elo_trend, elo.recent_matches) == (70.0, 30.0, 2)
+        assert elo.last_evaluation == pytest.approx((now - timedelta(hours=1)).timestamp(), abs=1.5)
+        assert not [alert for alert in status.alerts if "Elo" in alert]
+        print_cluster_status(status)
+        assert "Best: 1930.0 (model_a, hex8_2p)" in capsys.readouterr().out
+
+        ratings.execute("ALTER TABLE elo_ratings ADD COLUMN archived_at REAL")
+        ratings.execute("UPDATE elo_ratings SET archived_at = 1.0 WHERE participant_id = 'model_a'")
+        ratings.commit()
+        elo = (await half_down.get_full_status()).elo
+        assert (elo.best_model, elo.elo_trend) == ("model_b", None)
+
+    @pytest.mark.asyncio
+    async def test_a_low_or_falling_rating_is_shown_but_not_passed_on(self, half_down, ratings):
+        rate(ratings, "model_a", "hex8", 1550.0, 40, history=[1600.0, 1550.0])
+
+        status = await half_down.get_full_status()
+
+        for alert in ("Elo gap to target: 450 pts", "Elo declining: -50 pts"):
+            assert alert in status.alerts
+            assert alert in status.shown_only_alerts
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content", [None, b"", b"no database" * 100], ids=["no file", "empty", "damaged"])
+    async def test_ratings_nobody_knows_are_called_unknown(self, half_down, tmp_path, capsys, content):
+        if content is not None:
+            half_down._elo_db = tmp_path / "elo.db"
+            half_down._elo_db.write_bytes(content)
+
+        status = await half_down.get_full_status()
+        print_cluster_status(status)
+
+        page = capsys.readouterr().out
+        for line in ("Best: unknown", "Gap: unknown", "Trend: unknown", "Matches 24h: unknown"):
+            assert line in page
+        assert not [alert for alert in status.alerts if "Elo" in alert]
+
+    @pytest.mark.asyncio
+    async def test_watch_mode_tells_other_programs_the_same_as_before(self, half_down, ratings):
+        """They pause training on "unhealthy" and resume it on "healthy"."""
+        rate(ratings, "model_a", "hex8", 1930.0, 40)
+        half_down.register_callback(lambda _: half_down.stop_monitoring())
+
+        with patch.object(half_down, "_emit_event") as emit:
+            await half_down.start_monitoring(interval=0)
+
+        sent = [call.args for call in emit.call_args_list]
+        assert [str(getattr(kind, "value", kind)) for kind, _ in sent] == [
+            "cluster_status_changed", "p2p_cluster_unhealthy", "health_alert",
+        ]
+        assert sent[1][1]["alerts"] == ["Elo gap to target: 500 pts"]
+        assert sent[2][1]["alert"] == "Elo gap to target: 500 pts"
 
     def test_dashboard_page(self, half_down, capsys):
         dashboard.render_cluster(argparse.Namespace(json=False))

@@ -27,8 +27,9 @@ import logging
 import sqlite3
 import time
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -142,14 +143,15 @@ class TrainingStatus:
 
 @dataclass
 class EloStatus:
-    """Current Elo status."""
-    best_elo: float = 1500.0
+    """Figures from the ratings database. None: not known."""
+    best_elo: float | None = None
     best_model: str | None = None
-    recent_matches: int = 0
-    last_evaluation: float | None = None
-    elo_trend: float = 0.0  # Positive = improving
+    best_config: str | None = None  # the board and number of players of that rating
+    recent_matches: int | None = None  # in the last 24 hours
+    last_evaluation: float | None = None  # time of the latest match
+    elo_trend: float | None = None  # of the best model, positive = improving
     target_elo: float = 2000.0
-    gap_to_target: float = 500.0
+    gap_to_target: float | None = None
 
 
 @dataclass
@@ -176,6 +178,18 @@ class ClusterStatus:
     alerts: list[str] = field(default_factory=list)
     shown_only_alerts: list[str] = field(default_factory=list)  # the part of alerts not passed on
 
+
+# start_monitoring() has always passed this on, because the Elo figures could never be
+# read. So it always says "unhealthy", on which other programs pause training, and never
+# "healthy", on which they resume it. Changing that is a decision of its own; the real
+# Elo alerts are only shown.
+ELO_ALERT_PASSED_ON = "Elo gap to target: 500 pts"
+
+# Seconds since 1970 of match_history.timestamp, which is a number or ISO text
+MATCH_SECONDS = """
+    CASE WHEN CAST(timestamp AS REAL) > 1000000 THEN CAST(timestamp AS REAL)
+         ELSE CAST(strftime('%s', timestamp) AS INTEGER) END
+"""
 
 # Path to cluster config file
 CONFIG_PATH = Path(__file__).parent.parent.parent / "config" / "distributed_hosts.yaml"
@@ -521,8 +535,12 @@ class UnifiedClusterMonitor:
         data_quality = await self._get_data_quality()
 
         # Compile alerts
-        shown_only = self._compile_quality_alerts(data_quality) + self._compile_node_alerts(nodes)
-        alerts = self._compile_alerts(health_summary, elo) + shown_only
+        shown_only = (
+            self._compile_elo_alerts(elo)
+            + self._compile_quality_alerts(data_quality)
+            + self._compile_node_alerts(nodes)
+        )
+        alerts = self._compile_alerts(health_summary) + shown_only
 
         return ClusterStatus(
             timestamp=timestamp,
@@ -590,57 +608,64 @@ class UnifiedClusterMonitor:
         return status
 
     async def _get_elo_status(self) -> EloStatus:
-        """Get current Elo status."""
+        """Read the Elo figures; what can't be read stays None."""
         status = EloStatus()
 
         if not self._elo_db.exists():
             return status
 
         try:
-            conn = sqlite3.connect(str(self._elo_db), timeout=5)
-            cursor = conn.cursor()
-
-            # Get best model Elo
-            cursor.execute("""
-                SELECT model_id, elo_rating
-                FROM models
-                ORDER BY elo_rating DESC
-                LIMIT 1
-            """)
-            row = cursor.fetchone()
-            if row:
-                status.best_model = row[0]
-                status.best_elo = row[1]
-                status.gap_to_target = status.target_elo - status.best_elo
-
-            # Get recent match count
-            cursor.execute("""
-                SELECT COUNT(*) FROM match_history
-                WHERE timestamp > datetime('now', '-24 hours')
-            """)
-            status.recent_matches = cursor.fetchone()[0]
-
-            # Get last evaluation time
-            cursor.execute("SELECT MAX(timestamp) FROM match_history")
-            last = cursor.fetchone()[0]
-            if last:
-                status.last_evaluation = time.time()  # Simplified
-
-            # Calculate Elo trend (last 5 evaluations)
-            cursor.execute("""
-                SELECT elo_rating FROM models
-                ORDER BY rowid DESC
-                LIMIT 5
-            """)
-            elos = [r[0] for r in cursor.fetchall()]
-            if len(elos) >= 2:
-                status.elo_trend = elos[0] - elos[-1]
-
-            conn.close()
-        except Exception as e:
-            logger.debug(f"Failed to get Elo status: {e}")
+            uri = f"{self._elo_db.resolve().as_uri()}?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+                self._read_best_rating(conn, status)
+                status.recent_matches, status.last_evaluation = conn.execute(f"""
+                    SELECT COALESCE(SUM({MATCH_SECONDS} > ?), 0), MAX({MATCH_SECONDS})
+                    FROM match_history
+                """, (time.time() - 24 * 3600,)).fetchone()
+                self._read_elo_trend(conn, status)
+        except sqlite3.Error as e:
+            logger.warning(f"Failed to get Elo status: {e}")
 
         return status
+
+    def _read_best_rating(self, conn: sqlite3.Connection, status: EloStatus) -> None:
+        """Find the best rated model that has played.
+
+        Leaves out the same participants as the work queue (queue_strategies/
+        population_state.py): baselines, and models that play with the heuristic, whose
+        ratings are too high.
+        """
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(elo_ratings)")}
+        not_archived = "AND COALESCE(archived_at, 0) = 0" if "archived_at" in columns else ""
+        best = conn.execute(f"""
+            SELECT participant_id, board_type, num_players, rating
+            FROM elo_ratings
+            WHERE games_played > 0 AND rating IS NOT NULL {not_archived}
+              AND participant_id NOT LIKE '%:heuristic:%'
+              AND participant_id NOT IN ('random', 'heuristic')
+              AND participant_id NOT LIKE 'none:%'
+              AND participant_id NOT LIKE 'baseline_%'
+            ORDER BY rating DESC
+            LIMIT 1
+        """).fetchone()
+        if best:
+            status.best_model, board_type, num_players, status.best_elo = best
+            status.best_config = f"{board_type}_{num_players}p"
+            status.gap_to_target = status.target_elo - status.best_elo
+
+    def _read_elo_trend(self, conn: sqlite3.Connection, status: EloStatus) -> None:
+        """Compare the latest with the oldest of the best model's last 5 recorded ratings."""
+        if status.best_config is None:
+            return
+        board_type, players = status.best_config.rsplit("_", 1)
+        ratings = [row[0] for row in conn.execute("""
+            SELECT rating FROM elo_history
+            WHERE participant_id = ? AND board_type = ? AND num_players = ?
+            ORDER BY timestamp DESC
+            LIMIT 5
+        """, (status.best_model, board_type, int(players[:-1])))]
+        if len(ratings) >= 2:
+            status.elo_trend = ratings[0] - ratings[-1]
 
     async def _get_data_quality(self) -> DataQualityStatus:
         """Get data quality status."""
@@ -686,22 +711,18 @@ class UnifiedClusterMonitor:
         rate = data_quality.parity_pass_rate
         return [f"Low parity pass rate: {rate:.0%}"] if rate is not None and rate < 0.9 else []
 
-    def _compile_alerts(self, health_summary: dict | None, elo: EloStatus) -> list[str]:
-        """Compile the alerts that are also passed on to other programs."""
+    def _compile_elo_alerts(self, elo: EloStatus) -> list[str]:
+        """Say when the best model is far from the target or getting worse."""
         alerts = []
-
-        # Health alerts
-        if health_summary:
-            alerts.extend(health_summary.get("issues", []))
-
-        # Elo alerts
-        if elo.gap_to_target > 400:
+        if elo.gap_to_target is not None and elo.gap_to_target > 400:
             alerts.append(f"Elo gap to target: {elo.gap_to_target:.0f} pts")
-
-        if elo.elo_trend < -20:
+        if elo.elo_trend is not None and elo.elo_trend < -20:
             alerts.append(f"Elo declining: {elo.elo_trend:.0f} pts")
-
         return alerts
+
+    def _compile_alerts(self, health_summary: dict | None) -> list[str]:
+        """Compile the alerts that are also passed on to other programs."""
+        return list(health_summary.get("issues", [])) if health_summary else []
 
     def register_callback(self, callback: Callable[[ClusterStatus], None]) -> None:
         """Register callback for status updates."""
@@ -718,7 +739,7 @@ class UnifiedClusterMonitor:
                 status = await self.get_full_status()
 
                 # Emit events for status changes (Phase 10)
-                await self._emit_status_events(status)
+                await self._emit_status_events(status, [ELO_ALERT_PASSED_ON])
 
                 # Fire callbacks
                 for callback in self._callbacks:
@@ -737,7 +758,7 @@ class UnifiedClusterMonitor:
                     logger.info(
                         f"[UnifiedMonitor] Healthy | "
                         f"Nodes: {status.healthy_nodes}/{status.node_count} | "
-                        f"Elo: {status.elo.best_elo:.0f} | "
+                        f"Elo: {_known(status.elo.best_elo, '.0f')} | "
                         f"Games: {status.data_quality.total_games}"
                     )
 
@@ -767,18 +788,21 @@ class UnifiedClusterMonitor:
         except Exception as e:
             logger.debug(f"Router emit failed: {e}")
 
-    async def _emit_status_events(self, status: ClusterStatus) -> None:
+    async def _emit_status_events(self, status: ClusterStatus, also: Sequence[str] = ()) -> None:
         """Emit events based on cluster status changes.
 
         Uses unified router for event routing.
+
+        Args:
+            also: Alerts to pass on that are not in the status.
         """
         if not HAS_EVENT_ROUTER:
             return
 
-        # Machines that are down and a low parity rate are shown, not passed on: listeners
-        # pause training or try to repair the machine. Without other alerts there is no
+        # Alerts about machines, parity and Elo are shown, not passed on: listeners pause
+        # training or try to repair the machine. Without other alerts there is no
         # all-clear either.
-        alerts = [a for a in status.alerts if a not in status.shown_only_alerts]
+        alerts = [a for a in status.alerts if a not in status.shown_only_alerts] + list(also)
         healthy = not alerts
         if healthy and status.shown_only_alerts:
             return
@@ -858,6 +882,10 @@ async def get_cluster_status() -> ClusterStatus:
     return await monitor.get_full_status()
 
 
+def _known(value: float | None, form: str) -> str:
+    return "unknown" if value is None else format(value, form)
+
+
 def print_cluster_status(status: ClusterStatus) -> None:
     """Print cluster status to console."""
     print("=" * 60)
@@ -878,20 +906,19 @@ def print_cluster_status(status: ClusterStatus) -> None:
     print()
 
     print("ELO:")
-    print(f"  Best: {status.elo.best_elo:.1f} ({status.elo.best_model or 'N/A'})")
+    model = f" ({status.elo.best_model}, {status.elo.best_config})" if status.elo.best_model else ""
+    print(f"  Best: {_known(status.elo.best_elo, '.1f')}{model}")
     print(f"  Target: {status.elo.target_elo:.0f}")
-    print(f"  Gap: {status.elo.gap_to_target:.0f} pts")
-    print(f"  Trend: {status.elo.elo_trend:+.0f}")
+    print(f"  Gap: {_known(status.elo.gap_to_target, '.0f')}")
+    print(f"  Trend: {_known(status.elo.elo_trend, '+.0f')}")
+    print(f"  Matches 24h: {_known(status.elo.recent_matches, ',')}")
     print()
 
-    def known(value: float | None, form: str) -> str:
-        return "unknown" if value is None else format(value, form)
-
     print("DATA:")
-    print(f"  Total Games: {known(status.data_quality.total_games, ',')}")
-    print(f"  24h: {known(status.data_quality.games_24h, ',')}")
-    print(f"  Parity: {known(status.data_quality.parity_pass_rate, '.0%')}")
-    print(f"  Quality: {known(status.data_quality.quality_score, '.0%')}")
+    print(f"  Total Games: {_known(status.data_quality.total_games, ',')}")
+    print(f"  24h: {_known(status.data_quality.games_24h, ',')}")
+    print(f"  Parity: {_known(status.data_quality.parity_pass_rate, '.0%')}")
+    print(f"  Quality: {_known(status.data_quality.quality_score, '.0%')}")
     print()
 
     if status.alerts:
