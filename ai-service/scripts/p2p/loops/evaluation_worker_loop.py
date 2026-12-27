@@ -33,6 +33,7 @@ from typing import Any, Callable, Coroutine
 
 from scripts.p2p.loops.base import BaseLoop, BackoffConfig
 from app.config.cluster_auth import cluster_auth_headers
+from app.coordination.contracts import CoordinatorStatus, HealthCheckResult
 
 logger = logging.getLogger(__name__)
 
@@ -476,65 +477,33 @@ class EvaluationWorkerLoop(BaseLoop):
         Returns:
             Health check result dictionary
         """
-        try:
-            from app.coordination.health_check_protocol import (
-                HealthCheckResult,
-                HealthStatus,
-            )
-
-            if not self._running:
-                return HealthCheckResult(
-                    status=HealthStatus.STOPPED,
-                    message="EvaluationWorkerLoop is stopped",
-                    details={"enabled": self.enabled},
-                ).to_dict()
-
-            # Calculate success rate
-            total_jobs = self._jobs_completed + self._jobs_failed
-            success_rate = (
-                (self._jobs_completed / total_jobs * 100) if total_jobs > 0 else 100.0
-            )
-
-            # Determine status based on consecutive failures and success rate
-            if self._consecutive_failures >= self.config.max_consecutive_failures:
-                status = HealthStatus.ERROR
-                message = f"Too many consecutive failures ({self._consecutive_failures})"
-            elif success_rate < 50:
-                status = HealthStatus.DEGRADED
-                message = f"Low success rate: {success_rate:.1f}%"
-            else:
-                status = HealthStatus.RUNNING
-                message = "EvaluationWorkerLoop healthy"
-
+        if not self._running:
             return HealthCheckResult(
-                status=status,
-                message=message,
-                details={
-                    "node_id": self.node_id,
-                    "enabled": self.enabled,
-                    "jobs_claimed": self._jobs_claimed,
-                    "jobs_completed": self._jobs_completed,
-                    "jobs_failed": self._jobs_failed,
-                    "consecutive_failures": self._consecutive_failures,
-                    "success_rate": success_rate,
-                    "avg_evaluation_time": (
-                        self._total_evaluation_time / self._jobs_completed
-                        if self._jobs_completed > 0
-                        else 0
-                    ),
-                    "current_job": self._current_job.get("job_id") if self._current_job else None,
-                    "stats": self._stats.to_dict(),
-                },
+                healthy=True,
+                status=CoordinatorStatus.STOPPED,
+                message="EvaluationWorkerLoop is stopped",
+                details={"enabled": self.enabled},
             ).to_dict()
 
-        except ImportError:
-            # Fallback if protocol not available
-            return {
-                "status": "running" if self._running else "stopped",
-                "jobs_claimed": self._jobs_claimed,
-                "jobs_completed": self._jobs_completed,
-                "jobs_failed": self._jobs_failed,
-            }
+        total_jobs = self._jobs_completed + self._jobs_failed
+        success_rate = (self._jobs_completed / total_jobs * 100) if total_jobs > 0 else 100.0
+
+        if self._consecutive_failures >= self.config.max_consecutive_failures:
+            status = CoordinatorStatus.ERROR
+            message = f"Too many consecutive failures ({self._consecutive_failures})"
+        elif success_rate < 50:
+            status = CoordinatorStatus.DEGRADED
+            message = f"Low success rate: {success_rate:.1f}%"
+        else:
+            status = CoordinatorStatus.RUNNING
+            message = "EvaluationWorkerLoop healthy"
+
+        return HealthCheckResult(
+            healthy=status is CoordinatorStatus.RUNNING,
+            status=status,
+            message=message,
+            details={**self.get_stats(), "success_rate": success_rate},
+        ).to_dict()
 
     def get_stats(self) -> dict[str, Any]:
         """Get worker statistics.
