@@ -104,6 +104,17 @@ def test_invalid_histories_cannot_write(tmp_path, change):
     assert not (tmp_path / "charts").exists()
 
 
+def test_all_figures_use_the_common_cutoff(tmp_path):
+    bundle(tmp_path, lambda rows: rows.pop())
+    result = run(tmp_path, "--source", str(tmp_path))
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["sources"]["square8_2p"]["records"] == 2
+    snapshot = report["snapshot"]
+    assert [item["promotions"] for item in snapshot["headline"]] == [1, 1, 1]
+    assert snapshot["square8_2p_progression"]["points"][-1]["iteration"] == 1
+
+
 def test_missing_or_tampered_sources_and_redating_fail(tmp_path):
     bundle(tmp_path)
     args = ("--metrics-root", str(tmp_path), "--dry-run")

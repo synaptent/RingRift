@@ -352,7 +352,8 @@ npm run results:refresh -- --metrics-root /path/to/bundle
 
 The import prints a receipt. Refresh writes the snapshot and charts after
 validating every history. Its training date is the earliest of the three
-final record dates. The replay date requires a separate replay check.
+final record dates. All figures use records through that date. The replay date
+requires a separate replay check.
 
 When a headline number changes, update
 [`docs/data/results_evidence_manifest.json`](/docs/data/results_evidence_manifest.json)

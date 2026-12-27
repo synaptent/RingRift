@@ -81,6 +81,7 @@ def load_history(path, config, now):
 
 def prepare(snapshot, roots, window, now):
     sources = {}
+    histories = {}
     headlines = []
     dates = []
     existing = {item["config"]: item for item in snapshot["headline"]}
@@ -123,6 +124,16 @@ def prepare(snapshot, roots, window, now):
                 f"{config}: training evidence predates the published snapshot"
             )
         dates.append(latest.date())
+        histories[config] = records
+
+    # Every figure must describe the same period as the chart caption.
+    training_date = min(dates)
+    for config, history in histories.items():
+        records = [
+            row for row in history if timestamp(row["timestamp"]).date() <= training_date
+        ]
+        if not records:
+            raise ValueError(f"{config}: no records through {training_date}")
         headlines.append(
             {
                 "config": config,
@@ -140,8 +151,6 @@ def prepare(snapshot, roots, window, now):
                 }
                 for row in records[-window:]
             ]
-    # A shared date can only cover the period supported by every history.
-    training_date = min(dates)
     return {
         "verified_at": now.isoformat(),
         "sources": sources,
