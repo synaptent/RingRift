@@ -563,6 +563,28 @@ def rate(conn, participant, board_type, rating, games, history=()):
     conn.commit()
 
 
+async def watch(monitor, rounds):
+    """Run watch mode with these findings of the health check, and return what it sends."""
+    summaries = [Mock(healthy=not issues, issues=issues, warnings=[], components=[]) for issues in rounds]
+    monitor.health_checker = Mock(check_all=Mock(side_effect=summaries))
+    seen = []
+
+    def count(status):
+        seen.append(status)
+        if len(seen) == len(rounds):
+            monitor.stop_monitoring()
+
+    monitor.register_callback(count)
+    with patch.object(monitor, "_emit_event") as emit:
+        await monitor.start_monitoring(interval=0)
+    monitor.health_checker = None
+
+    assert len(seen) == len(rounds)
+    sent = [(call.args[0].value, call.args[1]) for call in emit.call_args_list]
+    assert not [payload for kind, payload in sent if payload.get("healthy") or kind == "p2p_cluster_healthy"]
+    return [(kind, payload.get("alert") or payload["alerts"]) for kind, payload in sent]
+
+
 class TestDisplaysTellTheTruth:
     """The pages show the answers of the machines."""
 
@@ -731,20 +753,40 @@ class TestDisplaysTellTheTruth:
         assert not [alert for alert in status.alerts if "Elo" in alert]
 
     @pytest.mark.asyncio
-    async def test_watch_mode_tells_other_programs_the_same_as_before(self, half_down, ratings):
-        """They pause training on "unhealthy" and resume it on "healthy"."""
-        rate(ratings, "model_a", "hex8", 1930.0, 40)
-        half_down.register_callback(lambda _: half_down.stop_monitoring())
+    @pytest.mark.parametrize("figures", ["no database", "damaged", "no models", "low and falling", "good"])
+    async def test_watch_mode_sends_nothing_because_of_elo(self, half_down, ratings, tmp_path, figures):
+        """Other programs pause training on "unhealthy" and resume it on "healthy"."""
+        if figures == "no database":
+            half_down._elo_db = tmp_path / "none.db"
+        elif figures == "damaged":
+            half_down._elo_db = tmp_path / "damaged.db"
+            half_down._elo_db.write_bytes(b"no database" * 100)
+        elif figures == "low and falling":
+            rate(ratings, "model_a", "hex8", 1400.0, 40, history=[1600.0, 1400.0])
+        elif figures == "good":
+            rate(ratings, "model_a", "hex8", 1930.0, 40)
 
-        with patch.object(half_down, "_emit_event") as emit:
-            await half_down.start_monitoring(interval=0)
+        assert await watch(half_down, [[]]) == []
 
-        sent = [call.args for call in emit.call_args_list]
-        assert [str(getattr(kind, "value", kind)) for kind, _ in sent] == [
-            "cluster_status_changed", "p2p_cluster_unhealthy", "health_alert",
+    @pytest.mark.asyncio
+    async def test_watch_mode_passes_on_real_problems_but_never_their_end(self, half_down):
+        sent = await watch(half_down, [["Disk full"], ["Disk full"], [], [], ["No training data"], []])
+
+        disk = ("resource_constraint", "Disk full")
+        begins = ["cluster_status_changed", "p2p_cluster_unhealthy"]
+        assert sent == [
+            *((kind, ["Disk full"]) for kind in begins), disk, disk,
+            *((kind, ["No training data"]) for kind in begins), ("health_alert", "No training data"),
         ]
-        assert sent[1][1]["alerts"] == ["Elo gap to target: 500 pts"]
-        assert sent[2][1]["alert"] == "Elo gap to target: 500 pts"
+
+    @pytest.mark.asyncio
+    async def test_watch_mode_sends_no_all_clear_when_nothing_is_wrong(self, half_down, monkeypatch):
+        monkeypatch.setattr(half_down, "_compile_node_alerts", lambda nodes: [])
+
+        sent = await watch(half_down, [["Disk full"], [], []])
+
+        assert (await half_down.get_full_status()).healthy
+        assert [kind for kind, _ in sent] == ["cluster_status_changed", "p2p_cluster_unhealthy", "resource_constraint"]
 
     def test_dashboard_page(self, half_down, capsys):
         dashboard.render_cluster(argparse.Namespace(json=False))
