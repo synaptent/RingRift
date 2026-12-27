@@ -86,6 +86,7 @@ import {
 } from '../../shared/types/game';
 import { collapsesWholeLine } from '../../shared/engine/lineDecisionChoices';
 import { formatPosition } from '../../shared/engine/notation';
+import { hasTrialRules } from '../../shared/engine/square8Modes';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
 import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { useAuth } from '../contexts/AuthContext';
@@ -590,9 +591,16 @@ export const SandboxGameHost: React.FC = () => {
         playback = false,
         keepSeats = false,
         fork,
-      }: { playback?: boolean; keepSeats?: boolean; fork?: GameState }
+        rules = fork?.rulesOptions,
+      }: {
+        playback?: boolean;
+        keepSeats?: boolean;
+        fork?: GameState;
+        rules?: GameState['rulesOptions'];
+      }
     ) =>
       launch.run(async (signal) => {
+        if (hasTrialRules(rules)) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
@@ -756,6 +764,7 @@ export const SandboxGameHost: React.FC = () => {
         const mode = await checkScenario(scenario.boardType, scenario.playerCount, {
           playback: Boolean(scenario.selfPlayMeta),
           keepSeats: scenario.keepSeats ?? false,
+          rules: scenario.state.rulesOptions,
         });
         if (!mode) return;
         const engine = hookHandleLoadScenario(scenario);
@@ -1316,6 +1325,7 @@ export const SandboxGameHost: React.FC = () => {
       !human ||
       sandboxVictoryResult.winner !== human.playerNumber ||
       !sandboxGameState.players.some((p) => p.type === 'ai') ||
+      hasTrialRules(sandboxGameState.rulesOptions) ||
       !sandboxGameState.moveHistory.length
     ) {
       setTrainingSubmissionState(noReview);
@@ -1360,6 +1370,7 @@ export const SandboxGameHost: React.FC = () => {
   // Share the completed game for replay review
   const handleSubmitForTraining = useCallback(async () => {
     if (!sandboxEngine || !sandboxGameState || !sandboxVictoryResult) return;
+    if (hasTrialRules(sandboxGameState.rulesOptions)) return;
     const request = reviewRequests.get(sandboxEngine);
     const initialState = initialGameStateRef.current;
     if (

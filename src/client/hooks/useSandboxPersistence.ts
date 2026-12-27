@@ -24,6 +24,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import type { GameState } from '../../shared/types/game';
+import { hasTrialRules } from '../../shared/engine/square8Modes';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { getReplayService } from '../services/ReplayService';
@@ -350,8 +351,8 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
       }
     }
     if (!autoSaveGames || !victoryResult || recording.status !== 'idle') return;
-    // Saved games do not keep the optional scoring rules, so a replay would be wrong.
-    if (engine.getGameState().rulesOptions?.scoring) return;
+    // Saved games do not keep the optional Square8 rules, so a replay would be wrong.
+    if (hasTrialRules(engine.getGameState().rulesOptions)) return;
 
     // An older game may still need its local fallback. Complete the write but
     // never publish that result into the next game's controls or refs.
