@@ -369,35 +369,27 @@ def cmd_daemon(args: argparse.Namespace) -> int:
 
 
 def cmd_cluster(args: argparse.Namespace) -> int:
-    """Cluster monitoring with unified_cluster_monitor."""
-    try:
-        from scripts.unified_cluster_monitor import ClusterConfig, UnifiedClusterMonitor
+    """Ask every configured machine how it is, once or again and again."""
+    import time
 
-        config = ClusterConfig()
-        if not config.nodes:
-            print("No cluster nodes found")
-            return 1
+    from app.monitoring.unified_cluster_monitor import UnifiedClusterMonitor
 
-        monitor = UnifiedClusterMonitor(
-            config=config,
-            webhook_url=getattr(args, 'webhook', None),
-            check_interval=getattr(args, 'interval', 60),
-            deep_checks=getattr(args, 'deep', False),
-        )
-
-        if getattr(args, 'continuous', False):
-            monitor.run_continuous(output_json=getattr(args, 'json', False))
-        else:
-            cluster = monitor.run_once(output_json=getattr(args, 'json', False))
-            if cluster.critical_alerts:
-                return 2
-            elif cluster.alerts:
-                return 1
-        return 0
-
-    except Exception as e:
-        print(f"Cluster monitor error: {e}")
+    monitor = UnifiedClusterMonitor(webhook_url=args.webhook)
+    if not monitor.config.nodes:
+        print("No cluster nodes found")
         return 1
+
+    try:
+        while True:
+            cluster = monitor.check_cluster()
+            print(monitor.format_json(cluster) if args.json else monitor.format_text(cluster), flush=True)
+            if cluster.critical_alerts and monitor._should_alert("critical"):
+                monitor.send_webhook_alert("\n".join(cluster.critical_alerts), level="critical")
+            if not args.continuous:
+                return 2 if cluster.critical_alerts else 1 if cluster.alerts else 0
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
 
 
 def cmd_coord_status(args: argparse.Namespace) -> int:
@@ -442,7 +434,7 @@ Commands:
   periodic  Run periodic automated tasks
   sync      Data synchronization (data, models, all, status)
   daemon    Daemon management (start, stop, status)
-  cluster   Unified cluster monitoring (--deep, --continuous)
+  cluster   Unified cluster monitoring (--continuous)
   status    Supported minimal-loop training status
   dashboard Terminal training dashboard
   fleet-health Fleet S3 heartbeat health check
@@ -622,10 +614,9 @@ Examples:
 
     # Cluster command (December 2025)
     cluster_parser = subparsers.add_parser("cluster", help="Cluster monitoring")
-    cluster_parser.add_argument("--deep", "-d", action="store_true", help="Deep SSH checks")
     cluster_parser.add_argument("--continuous", "-c", action="store_true", help="Continuous monitoring")
     cluster_parser.add_argument("--interval", "-i", type=int, default=60, help="Check interval")
-    cluster_parser.add_argument("--webhook", "-w", help="Alert webhook URL")
+    cluster_parser.add_argument("--webhook", "-w", help="Address that gets critical alerts, at most every 5 minutes")
     cluster_parser.add_argument("--json", action="store_true", help="JSON output")
 
     # Thin wrappers for supported operational scripts (April 2026)

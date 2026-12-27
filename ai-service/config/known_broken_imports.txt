@@ -43,7 +43,6 @@ app/distributed/sync_coordinator.py app.coordination.event_router:emit_sync_stal
 app/distributed/sync_orchestrator.py app.training.registry_sync_manager:get_registry_sync_manager
 app/models/loader.py app.ai.nnue_policy:PolicyNetwork
 app/models/owc_discovery.py app.training.evaluation_status:get_evaluation_status_tracker
-app/monitoring/unified_cluster_monitor.py app.config.cluster_config:get_cluster_config
 app/rules/legacy/replay_compatibility.py app.rules:replay_game_canonical
 app/tournament/orchestrator.py app.coordination.event_router:emit_elo_updated
 app/training/_deprecated_orchestrated_training.py app.training.data_coordinator:DataCoordinator
@@ -70,7 +69,6 @@ scripts/auto_promote.py scripts.p2p.constants:MIN_MEMORY_GB_FOR_GAUNTLET
 scripts/bootstrap_multiplayer_elo.py app.training.game_gauntlet:GameGauntlet
 scripts/bootstrap_multiplayer_elo.py app.training.game_gauntlet:GauntletConfig
 scripts/bootstrap_v5_heavy.py app.rules.board_config
-scripts/cli.py scripts.unified_cluster_monitor
 scripts/distributed_tournament.py scripts.run_massive_tournament:run_local_tournament
 scripts/dynamic_data_distribution.py app.coordination.event_router:emit
 scripts/evaluate_nn_models.py app.ai.ebmo_ai:create_ebmo_ai

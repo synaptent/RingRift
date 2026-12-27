@@ -22,14 +22,13 @@ Usage:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
-import socket
 import sqlite3
 import time
 import urllib.request
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +40,7 @@ try:
 except ImportError:
     yaml = None  # type: ignore
 
+from app.config.cluster_config import INACTIVE_NODE_STATUSES
 from app.config.thresholds import DISK_CRITICAL_PERCENT, DISK_PRODUCTION_HALT_PERCENT
 
 logger = logging.getLogger(__name__)
@@ -55,13 +55,6 @@ try:
 except ImportError:
     HAS_HEALTH_CHECKS = False
     HealthChecker = None
-
-try:
-    from app.config.cluster_config import get_cluster_config
-    HAS_CLUSTER_CONFIG = True
-except ImportError:
-    HAS_CLUSTER_CONFIG = False
-    get_cluster_config = None
 
 try:
     from app.config.ports import P2P_DEFAULT_PORT
@@ -105,7 +98,6 @@ class NodeHealth:
     memory_percent: float = 0.0
     disk_percent: float = 0.0
     selfplay_active: bool = False
-    games_played: int = 0
     gpu_util: float = 0.0
     error: str | None = None
 
@@ -129,7 +121,6 @@ class ClusterHealth:
     leader: LeaderHealth | None = None
     total_nodes: int = 0
     healthy_nodes: int = 0
-    total_games: int = 0
     avg_gpu_util: float = 0.0
     timestamp: datetime | None = None
     alerts: list[str] = field(default_factory=list)
@@ -184,6 +175,7 @@ class ClusterStatus:
     data_quality: DataQualityStatus
     health_summary: dict[str, Any] | None = None
     alerts: list[str] = field(default_factory=list)
+    node_alerts: list[str] = field(default_factory=list)  # the part of alerts about machines
 
 
 # Path to cluster config file
@@ -216,7 +208,7 @@ class ClusterConfig:
 
             hosts = data.get("hosts", {})
             for name, host_data in hosts.items():
-                if host_data and host_data.get("status") != "disabled":
+                if host_data and host_data.get("status") not in ("disabled", *INACTIVE_NODE_STATUSES):
                     self.nodes[name] = {
                         "name": name,
                         "ssh_host": host_data.get("ssh_host", ""),
@@ -261,7 +253,6 @@ class UnifiedClusterMonitor:
         config: ClusterConfig | None = None,
         webhook_url: str | None = None,
         check_interval: int = 60,
-        deep_checks: bool = False,
         recovery_manager=None,
         notifier=None,
         auto_recover: bool = False,
@@ -273,7 +264,6 @@ class UnifiedClusterMonitor:
             config: Cluster configuration (default: auto-load from file)
             webhook_url: Optional webhook URL for alerts
             check_interval: Seconds between health checks
-            deep_checks: Whether to perform SSH-based deep checks
             recovery_manager: Optional RecoveryManager for auto-recovery
             notifier: Optional notifier for alerts
             auto_recover: Whether to auto-recover on failures
@@ -285,7 +275,6 @@ class UnifiedClusterMonitor:
         self.config = config or ClusterConfig()
         self.webhook_url = webhook_url
         self.check_interval = check_interval
-        self.deep_checks = deep_checks
 
         # Thresholds - from app.config.thresholds (canonical source)
         self.disk_warning = float(DISK_PRODUCTION_HALT_PERCENT)
@@ -313,12 +302,6 @@ class UnifiedClusterMonitor:
         self._training_db = Path("data/coordination/training_coordination.db")
         self._games_db = Path("data/games/selfplay.db")
 
-        # Legacy cluster config
-        self._cluster_config = None
-        if HAS_CLUSTER_CONFIG:
-            with contextlib.suppress(Exception):
-                self._cluster_config = get_cluster_config()
-
     def _http_get_json(self, url: str, timeout: int = 5) -> dict[str, Any]:
         """Fetch JSON from HTTP endpoint."""
         try:
@@ -342,33 +325,18 @@ class UnifiedClusterMonitor:
         node_config = self.config.nodes.get(node_name, {})
         health = NodeHealth(name=node_name)
 
-        # Try primary URL first
-        primary_url = node_config.get("primary_url")
-        if primary_url:
-            result = self._http_get_json(primary_url)
+        # The names are those of handle_health in scripts/p2p/handlers/status.py
+        for key in ("primary_url", "tailscale_url"):
+            url = node_config.get(key)
+            result = self._http_get_json(url) if url else {"error": "no address"}
             if "error" not in result:
                 health.status = "healthy" if result.get("healthy") else "unhealthy"
+                health.via_tailscale = key == "tailscale_url"
                 health.cpu_percent = result.get("cpu_percent", 0.0)
                 health.memory_percent = result.get("memory_percent", 0.0)
                 health.disk_percent = result.get("disk_percent", 0.0)
-                health.selfplay_active = result.get("selfplay_active", False)
-                health.games_played = result.get("games_played", 0)
-                health.gpu_util = result.get("gpu_util", 0.0)
-                return health
-
-        # Fallback to Tailscale URL
-        tailscale_url = node_config.get("tailscale_url")
-        if tailscale_url:
-            result = self._http_get_json(tailscale_url)
-            if "error" not in result:
-                health.status = "healthy" if result.get("healthy") else "unhealthy"
-                health.via_tailscale = True
-                health.cpu_percent = result.get("cpu_percent", 0.0)
-                health.memory_percent = result.get("memory_percent", 0.0)
-                health.disk_percent = result.get("disk_percent", 0.0)
-                health.selfplay_active = result.get("selfplay_active", False)
-                health.games_played = result.get("games_played", 0)
-                health.gpu_util = result.get("gpu_util", 0.0)
+                health.selfplay_active = result.get("selfplay_jobs", 0) > 0
+                health.gpu_util = result.get("gpu_percent", 0.0)
                 return health
 
         health.status = "unreachable"
@@ -398,21 +366,21 @@ class UnifiedClusterMonitor:
         cluster = ClusterHealth(timestamp=datetime.now())
         node_names = self.config.get_node_names()
 
-        total_games = 0
         total_gpu_util = 0.0
         healthy_count = 0
 
-        for name in node_names:
-            health = self.check_node_http(name)
+        # At the same time, because a machine that is down takes up to 10 seconds
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            answers = list(pool.map(self.check_node_http, node_names))
+
+        for name, health in zip(node_names, answers):
             cluster.nodes[name] = health
             if health.status == "healthy":
                 healthy_count += 1
-            total_games += health.games_played
             total_gpu_util += health.gpu_util
 
         cluster.total_nodes = len(node_names)
         cluster.healthy_nodes = healthy_count
-        cluster.total_games = total_games
         cluster.avg_gpu_util = total_gpu_util / len(node_names) if node_names else 0.0
 
         # Check leader
@@ -441,6 +409,8 @@ class UnifiedClusterMonitor:
             # Unreachable alerts
             if health.status == "unreachable":
                 cluster.critical_alerts.append(f"CRITICAL: {name} is unreachable")
+            elif health.status == "unhealthy":
+                cluster.alerts.append(f"Warning: {name} says it is not healthy")
 
         # Cluster down alert - check both total_nodes field and nodes dict
         node_count = cluster.total_nodes if cluster.total_nodes > 0 else len(cluster.nodes)
@@ -454,7 +424,6 @@ class UnifiedClusterMonitor:
         lines.append("CLUSTER HEALTH STATUS")
         lines.append("=" * 60)
         lines.append(f"Nodes: {cluster.healthy_nodes}/{cluster.total_nodes} healthy")
-        lines.append(f"Total games: {cluster.total_games}")
         lines.append(f"Avg GPU util: {cluster.avg_gpu_util:.1f}%")
         lines.append("-" * 60)
 
@@ -478,7 +447,6 @@ class UnifiedClusterMonitor:
             "timestamp": cluster.timestamp.isoformat() if cluster.timestamp else None,
             "total_nodes": cluster.total_nodes,
             "healthy_nodes": cluster.healthy_nodes,
-            "total_games": cluster.total_games,
             "avg_gpu_util": cluster.avg_gpu_util,
             "nodes": {
                 name: asdict(health) for name, health in cluster.nodes.items()
@@ -541,7 +509,8 @@ class UnifiedClusterMonitor:
         data_quality = await self._get_data_quality()
 
         # Compile alerts
-        alerts = self._compile_alerts(health_summary, nodes, training, elo, data_quality)
+        node_alerts = self._compile_node_alerts(nodes)
+        alerts = self._compile_alerts(health_summary, elo, data_quality) + node_alerts
 
         return ClusterStatus(
             timestamp=timestamp,
@@ -553,36 +522,25 @@ class UnifiedClusterMonitor:
             elo=elo,
             data_quality=data_quality,
             health_summary=health_summary,
-            alerts=alerts
+            alerts=alerts,
+            node_alerts=node_alerts,
         )
 
     async def _get_node_statuses(self) -> list[ClusterNodeStatus]:
-        """Get status of all cluster nodes."""
-        nodes = []
-
-        if self._cluster_config:
-            try:
-                for node in self._cluster_config.get_lambda_nodes():
-                    status = ClusterNodeStatus(
-                        name=node.name,
-                        ip=node.tailscale_ip,
-                        is_healthy=True,  # Would ping/check in real implementation
-                        last_seen=time.time(),
-                    )
-                    nodes.append(status)
-            except Exception as e:
-                logger.error(f"Failed to get node statuses: {e}")
-
-        # Fallback: just return local node
-        if not nodes:
-            nodes.append(ClusterNodeStatus(
-                name=socket.gethostname(),
-                ip="127.0.0.1",
-                is_healthy=True,
-                last_seen=time.time(),
-            ))
-
-        return nodes
+        """Ask every configured machine how it is."""
+        cluster = await asyncio.to_thread(self.check_cluster)
+        return [
+            ClusterNodeStatus(
+                name=name,
+                ip=self.config.nodes[name].get("tailscale_ip") or self.config.nodes[name].get("ssh_host", ""),
+                is_healthy=health.status == "healthy",
+                last_seen=0.0 if health.status == "unreachable" else time.time(),
+                gpu_utilization=health.gpu_util,
+                disk_used_percent=health.disk_percent,
+                error=health.error,
+            )
+            for name, health in cluster.nodes.items()
+        ]
 
     async def _get_training_status(self) -> TrainingStatus:
         """Get current training status."""
@@ -700,25 +658,25 @@ class UnifiedClusterMonitor:
 
         return status
 
+    def _compile_node_alerts(self, nodes: list[ClusterNodeStatus]) -> list[str]:
+        """Say which machines are down, or that there are none to ask."""
+        if not nodes:
+            return ["No cluster nodes configured"]
+        unhealthy = [n.name for n in nodes if not n.is_healthy]
+        return [f"{len(unhealthy)} nodes unhealthy: {', '.join(unhealthy)}"] if unhealthy else []
+
     def _compile_alerts(
         self,
         health_summary: dict | None,
-        nodes: list[ClusterNodeStatus],
-        training: TrainingStatus,
         elo: EloStatus,
         data_quality: DataQualityStatus
     ) -> list[str]:
-        """Compile alerts from all status sources."""
+        """Compile alerts from all sources but the machines."""
         alerts = []
 
         # Health alerts
         if health_summary:
             alerts.extend(health_summary.get("issues", []))
-
-        # Node alerts
-        unhealthy_nodes = [n for n in nodes if not n.is_healthy]
-        if unhealthy_nodes:
-            alerts.append(f"{len(unhealthy_nodes)} nodes unhealthy")
 
         # Elo alerts
         if elo.gap_to_target > 400:
@@ -805,37 +763,44 @@ class UnifiedClusterMonitor:
         if not HAS_EVENT_ROUTER:
             return
 
+        # Machines that are down are shown, not passed on: listeners pause training or
+        # try to repair the machine. Without other alerts there is no all-clear either.
+        alerts = [a for a in status.alerts if a not in status.node_alerts]
+        healthy = not alerts
+        if healthy and status.node_alerts:
+            return
+
         # Detect overall health state change
-        if status.healthy != self._last_healthy:
-            self._last_healthy = status.healthy
+        if healthy != self._last_healthy:
+            self._last_healthy = healthy
 
             await self._emit_event(
                 DataEventType.CLUSTER_STATUS_CHANGED,
                 {
-                    "healthy": status.healthy,
+                    "healthy": healthy,
                     "healthy_nodes": status.healthy_nodes,
                     "node_count": status.node_count,
-                    "alerts": status.alerts,
+                    "alerts": alerts,
                 },
             )
 
             cluster_event_type = (
                 DataEventType.P2P_CLUSTER_HEALTHY
-                if status.healthy
+                if healthy
                 else DataEventType.P2P_CLUSTER_UNHEALTHY
             )
             await self._emit_event(
                 cluster_event_type,
                 {
-                    "healthy": status.healthy,
+                    "healthy": healthy,
                     "healthy_nodes": status.healthy_nodes,
                     "node_count": status.node_count,
-                    "alerts": status.alerts,
+                    "alerts": alerts,
                 },
             )
 
         # Emit alerts as individual events
-        for alert in status.alerts:
+        for alert in alerts:
             # Determine alert type based on content
             if "node" in alert.lower():
                 event_type = DataEventType.NODE_UNHEALTHY
@@ -848,20 +813,6 @@ class UnifiedClusterMonitor:
                 event_type,
                 {"alert": alert, "timestamp": status.timestamp},
             )
-
-        # Emit node-specific events for unhealthy nodes
-        for node in status.nodes:
-            if not node.is_healthy:
-                await self._emit_event(
-                    DataEventType.NODE_UNHEALTHY,
-                    {
-                        "node_name": node.name,
-                        "node_ip": node.ip,
-                        "error": node.error,
-                        "gpu_utilization": node.gpu_utilization,
-                        "disk_used_percent": node.disk_used_percent,
-                    },
-                )
 
     def stop_monitoring(self) -> None:
         """Stop continuous monitoring."""
