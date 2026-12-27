@@ -17,7 +17,7 @@ import logging
 import threading
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import TYPE_CHECKING, Any, Callable, Protocol
+from typing import Any, Callable, Protocol
 
 # Import thresholds from canonical locations
 from app.config.coordination_defaults import SelfplayAllocationDefaults
@@ -30,9 +30,7 @@ from app.config.thresholds import (
     get_gpu_weight,
     is_ephemeral_node,
 )
-
-if TYPE_CHECKING:
-    from app.coordination.backpressure import QueueType
+from app.coordination.queue_monitor import QueueType
 
 logger = logging.getLogger(__name__)
 
@@ -1097,8 +1095,6 @@ def compute_target_jobs_for_node(
     backpressure_factor = 1.0
     if should_stop_production_fn:
         try:
-            from app.coordination.backpressure import QueueType
-
             if should_stop_production_fn(QueueType.TRAINING_DATA):
                 if verbose:
                     logger.info(
@@ -1113,8 +1109,6 @@ def compute_target_jobs_for_node(
 
     if should_throttle_production_fn and get_throttle_factor_fn:
         try:
-            from app.coordination.backpressure import QueueType
-
             if should_throttle_production_fn(QueueType.TRAINING_DATA):
                 backpressure_factor = get_throttle_factor_fn(QueueType.TRAINING_DATA)
                 result.backpressure_factor = backpressure_factor
