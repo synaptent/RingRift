@@ -72,6 +72,9 @@ jobs:
         with:
           run-prisma-generate: 'true'
 
+      - name: Check developer prerequisites without contacting services
+        run: npm run doctor -- --strict
+
       - name: Run ESLint
         run: npm run lint -- --format stylish
 
