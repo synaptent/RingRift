@@ -471,6 +471,8 @@ export interface VictoryViewModel {
   ending?: {
     result: Pick<GameResult, 'reason' | 'finalScore'>;
     ringThreshold: number | undefined;
+    /** Points that win, under the optional scoring rules. */
+    pointsGoal?: number | undefined;
     territoryMinimum: number | undefined;
     lpsRoundsRequired: number;
   };
@@ -2029,6 +2031,7 @@ export function toVictoryViewModel(
     ending: {
       result: { reason: gameResult.reason, finalScore: gameResult.finalScore },
       ringThreshold: gameState?.victoryThreshold,
+      ...(gameState && usesMultiplierScoring(gameState) && { pointsGoal: pointsTarget(gameState) }),
       territoryMinimum: gameState?.territoryVictoryMinimum,
       lpsRoundsRequired: getLpsRoundsRequired(gameState),
     },

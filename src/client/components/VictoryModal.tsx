@@ -1,4 +1,3 @@
-import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import { CHALLENGE_PATH, useLinkCopy } from '../hooks/useLinkCopy';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { GameResult, Player, GameState } from '../../shared/types/game';
@@ -875,9 +874,7 @@ export function VictoryModal({
               stats={finalStats}
               decidedBy={decidedBy}
               ringTarget={gameState?.victoryThreshold ?? ending?.ringThreshold}
-              pointsGoal={
-                gameState && usesMultiplierScoring(gameState) ? pointsTarget(gameState) : undefined
-              }
+              pointsGoal={ending?.pointsGoal}
               territoryTarget={gameState?.territoryVictoryMinimum ?? ending?.territoryMinimum}
             />
 

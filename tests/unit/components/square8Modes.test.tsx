@@ -1,12 +1,14 @@
 import '@testing-library/jest-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { RulesModePicker } from '../../../src/client/components/RulesModePicker';
+import { VictoryModal } from '../../../src/client/components/VictoryModal';
 import { PlayerPanel } from '../../../src/client/components/game/PlayerPanel';
 import { WaysToWin } from '../../../src/client/components/game/WaysToWin';
 import { AccessibilityProvider } from '../../../src/client/contexts/AccessibilityContext';
 import {
   computeVictoryProgress,
   toHUDViewModel,
+  toVictoryViewModel,
 } from '../../../src/client/adapters/gameViewModels';
 import { describeGameResult } from '../../../src/client/utils/gameResultText';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
@@ -81,6 +83,29 @@ describe('practice games with optional Square8 rules', () => {
     });
     expect(text.reason).toBe('Player 1 scored 38 points. The first to 36 wins.');
     expect(text.decidedBy).toBe('points');
+  });
+
+  it('show points in the final table', () => {
+    const score = { 1: 8, 2: 3 };
+    const game: GameState = { ...withPoints([38, 9]), gameStatus: 'completed', winner: 1 };
+    const model = toVictoryViewModel(
+      {
+        reason: 'ring_elimination',
+        winner: 1,
+        finalScore: { ringsEliminated: score, territorySpaces: score, ringsRemaining: score },
+      },
+      game.players,
+      game
+    );
+    render(
+      <AccessibilityProvider>
+        <VictoryModal isOpen viewModel={model} onClose={jest.fn()} onReturnToLobby={jest.fn()} />
+      </AccessibilityProvider>
+    );
+    const table = screen.getByRole('table', { name: 'Final scores' });
+    expect(table).toHaveTextContent('Points36 wins');
+    expect(table).toHaveTextContent('Player 138');
+    expect(table).not.toHaveTextContent('Rings out');
   });
 
   it('can be picked and explain themselves', () => {
