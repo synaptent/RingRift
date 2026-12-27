@@ -292,10 +292,7 @@ def format_status(status: dict, use_json: bool = False) -> str:
 
     summary = status.get("summary", {})
     lines.append(f"Running: {status.get('running', False)}")
-    lines.append(f"Total: {summary.get('total', 0)} | "
-                 f"Running: {summary.get('running', 0)} | "
-                 f"Failed: {summary.get('failed', 0)} | "
-                 f"Stopped: {summary.get('stopped', 0)}")
+    lines.append(" | ".join(f"{name.replace('_', ' ').capitalize()}: {number}" for name, number in summary.items()))
     lines.append("")
 
     daemons = status.get("daemons", {})
@@ -311,6 +308,8 @@ def format_status(status: dict, use_json: bool = False) -> str:
                 "running": "✓",
                 "stopped": "○",
                 "failed": "✗",
+                "import_failed": "✗",
+                "degraded": "!",
                 "starting": "→",
                 "stopping": "←",
                 "restarting": "↻",
@@ -355,7 +354,7 @@ def ask_running_manager() -> dict:
         return {"error": f"State unknown: no usable answer from {url} ({e}). Does the master loop run on this computer?"}
 
     states = Counter(info.get("state") for info in status.get("daemons", {}).values())
-    status["summary"] = {"total": sum(states.values()), **{name: states[name] for name in ("running", "failed", "stopped")}}
+    status["summary"] = {"total": sum(states.values()), **dict.fromkeys(("running", "failed", "stopped"), 0), **states}
     return status
 
 
