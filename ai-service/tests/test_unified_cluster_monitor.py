@@ -2,11 +2,11 @@
 
 Tests the consolidated cluster monitoring system that provides:
 - HTTP health endpoint checks with Tailscale fallback
-- SSH-based deep checks for GPU/process status
 - Leader API integration for training job status
 - Unified alerting (console, webhook, metrics)
 """
 
+import argparse
 import json
 
 # Import from app.monitoring module
@@ -25,6 +25,7 @@ from app.monitoring.unified_cluster_monitor import (
     NodeHealth,
     UnifiedClusterMonitor,
 )
+from scripts import cli, dashboard
 
 
 @pytest.fixture
@@ -66,7 +67,6 @@ def monitor(mock_config):
     return UnifiedClusterMonitor(
         config=mock_config,
         check_interval=60,
-        deep_checks=False,
     )
 
 
@@ -84,7 +84,6 @@ class TestNodeHealth:
         assert health.memory_percent == 0.0
         assert health.disk_percent == 0.0
         assert health.selfplay_active is False
-        assert health.games_played == 0
         assert health.error is None
 
     def test_with_values(self):
@@ -96,7 +95,6 @@ class TestNodeHealth:
             memory_percent=60.0,
             disk_percent=30.0,
             selfplay_active=True,
-            games_played=1000,
             gpu_util=80.0,
         )
 
@@ -211,13 +209,11 @@ class TestUnifiedClusterMonitor:
             config=mock_config,
             webhook_url="https://webhook.test",
             check_interval=30,
-            deep_checks=True,
         )
 
         assert monitor.config is mock_config
         assert monitor.webhook_url == "https://webhook.test"
         assert monitor.check_interval == 30
-        assert monitor.deep_checks is True
 
     def test_thresholds_loaded(self, monitor):
         """Monitor should have threshold values."""
@@ -261,8 +257,8 @@ class TestHttpHealthChecks:
                 "cpu_percent": 50.0,
                 "memory_percent": 60.0,
                 "disk_percent": 40.0,
-                "selfplay_active": True,
-                "games_played": 500,
+                "selfplay_jobs": 3,
+                "gpu_percent": 35.0,
             }
 
             health = monitor.check_node_http("node1")
@@ -270,6 +266,7 @@ class TestHttpHealthChecks:
             assert health.status == "healthy"
             assert health.cpu_percent == 50.0
             assert health.selfplay_active is True
+            assert health.gpu_util == 35.0
 
     def test_check_node_http_fallback_to_tailscale(self, monitor, mock_config):
         """Should fallback to Tailscale URL on primary failure."""
@@ -387,7 +384,6 @@ class TestOutputFormatting:
             selfplay_active=True,
             disk_percent=30.0,
             memory_percent=50.0,
-            games_played=1000,
         )
         cluster.nodes["node2"] = NodeHealth(
             name="node2",
@@ -466,13 +462,11 @@ class TestClusterCheck:
                     name="node1",
                     status="healthy",
                     gpu_util=80.0,
-                    games_played=500,
                 ),
                 NodeHealth(
                     name="node2",
                     status="healthy",
                     gpu_util=60.0,
-                    games_played=300,
                 ),
             ]
             with patch.object(monitor, "check_leader") as mock_leader:
@@ -480,7 +474,6 @@ class TestClusterCheck:
 
                 cluster = monitor.check_cluster()
 
-                assert cluster.total_games == 800
                 assert cluster.avg_gpu_util == 70.0
 
 
@@ -528,3 +521,84 @@ class TestAlertCooldown:
         monitor._alert_cooldown = 0  # No cooldown
         monitor._should_alert("test_key")  # First alert
         assert monitor._should_alert("test_key") is True  # After cooldown
+
+
+ONE_IS_DOWN = {
+    "http://10.0.0.1:8770/health": {"healthy": True, "disk_percent": 20.0, "gpu_percent": 80.0},
+}
+
+
+@pytest.fixture
+def half_down(monitor, monkeypatch, tmp_path):
+    """A monitor whose node1 answers and whose node2 does not; no local database or check."""
+    monkeypatch.setattr(monitor, "_http_get_json", lambda url: ONE_IS_DOWN.get(url, {"error": "no answer"}))
+    monitor.health_checker = None
+    monitor._elo_db = monitor._training_db = monitor._games_db = tmp_path / "none.db"
+    monkeypatch.setattr("app.monitoring.unified_cluster_monitor.UnifiedClusterMonitor", lambda **_: monitor)
+    return monitor
+
+
+class TestDisplaysTellTheTruth:
+    """The pages show the answers of the machines."""
+
+    def test_retired_machines_are_not_asked(self, tmp_path):
+        path = tmp_path / "hosts.yaml"
+        path.write_text(
+            "hosts:\n"
+            "  a: {ssh_host: 10.0.0.1, status: ready}\n"
+            "  b: {ssh_host: 10.0.0.2, status: retired}\n"
+            "  c: {ssh_host: 10.0.0.3, status: disabled}\n"
+        )
+
+        assert ClusterConfig(path).get_node_names() == ["a"]
+
+    @pytest.mark.asyncio
+    async def test_status_names_the_machine_that_is_down(self, half_down):
+        status = await half_down.get_full_status()
+
+        assert (status.healthy_nodes, status.node_count, status.healthy) == (1, 2, False)
+        assert "1 nodes unhealthy: node2" in status.alerts
+
+    @pytest.mark.asyncio
+    async def test_no_machines_is_no_all_clear(self, half_down, mock_config):
+        mock_config.nodes = {}
+        mock_config.get_node_names.return_value = []
+
+        status = await half_down.get_full_status()
+
+        assert (status.node_count, status.healthy) == (0, False)
+        assert "No cluster nodes configured" in status.alerts
+
+    @pytest.mark.asyncio
+    async def test_a_machine_that_is_down_is_not_passed_on(self, half_down):
+        """Listeners would pause work or repair the machine."""
+        half_down._last_healthy = True
+        status = await half_down.get_full_status()
+        with patch.object(half_down, "_emit_event") as emit:
+            await half_down._emit_status_events(status)
+            sent = [str(call.args) for call in emit.call_args_list]
+
+            assert not [text for text in sent if "node2" in text or "NODE_UNHEALTHY" in text]
+
+            status.alerts = list(status.node_alerts)
+            half_down._last_healthy = False
+            emit.reset_mock()
+            await half_down._emit_status_events(status)
+
+            emit.assert_not_called()
+
+    def test_dashboard_page(self, half_down, capsys):
+        dashboard.render_cluster(argparse.Namespace(json=False))
+        assert "Nodes: 1/2 healthy" in capsys.readouterr().out
+
+        dashboard.render_cluster(argparse.Namespace(json=True))
+        assert json.loads(capsys.readouterr().out)["healthy_nodes"] == 1
+
+    def test_cluster_command(self, half_down, capsys):
+        half_down.webhook_url = "https://webhook.test"
+        with patch.object(half_down, "send_webhook_alert") as send:
+            code = cli.cmd_cluster(argparse.Namespace(webhook=None, json=False, continuous=False, interval=60))
+
+        assert code == 2
+        assert "node2: unreachable" in capsys.readouterr().out
+        assert "node2 is unreachable" in send.call_args.args[0]

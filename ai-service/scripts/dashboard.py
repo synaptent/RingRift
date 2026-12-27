@@ -26,14 +26,18 @@ import json
 import sqlite3
 import sys
 import time
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 # Setup paths
 SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+if TYPE_CHECKING:
+    from app.monitoring.unified_cluster_monitor import ClusterStatus
 
 
 def print_header(title: str, char: str = "=", width: int = 70) -> None:
@@ -143,7 +147,7 @@ def get_training_status() -> dict[str, Any]:
     return status
 
 
-def get_cluster_status() -> dict[str, Any]:
+def get_cluster_status() -> ClusterStatus | dict[str, Any]:
     """Get cluster status using UnifiedClusterMonitor."""
     try:
         from app.monitoring.unified_cluster_monitor import UnifiedClusterMonitor
@@ -334,7 +338,8 @@ def render_composite(args: argparse.Namespace) -> dict[str, Any]:
 
 def render_cluster(args: argparse.Namespace) -> dict[str, Any]:
     """Render cluster health dashboard."""
-    data = get_cluster_status()
+    status = get_cluster_status()
+    data = status if isinstance(status, dict) else asdict(status)
 
     if args.json:
         print(json.dumps(data, indent=2, default=str))
@@ -342,18 +347,13 @@ def render_cluster(args: argparse.Namespace) -> dict[str, Any]:
 
     print_header("Cluster Health")
 
-    if "error" in data:
-        print(f"  Error: {data['error']}")
+    if isinstance(status, dict):
+        print(f"  Error: {status['error']}")
         return data
 
-    # Use the unified cluster monitor's print function
-    try:
-        from app.monitoring.unified_cluster_monitor import print_cluster_status
-        print_cluster_status(data)
-    except Exception as e:
-        print(f"  Status data collected but display failed: {e}")
-        print(f"  Raw data: {json.dumps(data, indent=2, default=str)}")
+    from app.monitoring.unified_cluster_monitor import print_cluster_status
 
+    print_cluster_status(status)
     return data
 
 

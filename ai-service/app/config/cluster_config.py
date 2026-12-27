@@ -696,6 +696,10 @@ def is_host_sync_excluded(host_name: str, config_path: str | Path | None = None)
 # Consolidated from app/sync/cluster_hosts.py
 # =============================================================================
 
+# A machine with one of these statuses is not asked for work or for its health
+INACTIVE_NODE_STATUSES = ("terminated", "offline", "setup", "retired", "archived", "stopped")
+
+
 @dataclass
 class ClusterNode:
     """Represents a cluster node with connectivity info.
@@ -795,7 +799,7 @@ class ClusterNode:
         February 2026: Added 'archived' status for terminated/offline nodes
         preserved for configuration history.
         """
-        return self.status not in ("terminated", "offline", "setup", "retired", "archived", "stopped")
+        return self.status not in INACTIVE_NODE_STATUSES
 
     @property
     def is_gpu_node(self) -> bool:
