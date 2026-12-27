@@ -2966,6 +2966,7 @@ export const SandboxGameHost: React.FC = () => {
                   developerToolsEnabled={developerToolsEnabled}
                   boardName={boardDisplayLabel}
                   ringGoal={tableHud?.victoryProgress?.ringElimination.threshold}
+                  pointsGoal={tableHud?.victoryProgress?.points?.threshold}
                   territoryGoal={tableHud?.victoryProgress?.territory.threshold}
                   overlays={overlays}
                   isInReplayMode={isInReplayMode}

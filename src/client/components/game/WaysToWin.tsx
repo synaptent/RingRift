@@ -3,15 +3,22 @@ export interface WaysToWinProps {
   ringGoal?: number | undefined;
   /** Spaces a player must hold in this game. */
   territoryGoal?: number | undefined;
+  /** Set when points win instead of rings (optional rules). */
+  pointsGoal?: number | undefined;
 }
 
 /** The three ways to win, with this game's numbers. */
-export function WaysToWin({ ringGoal, territoryGoal }: WaysToWinProps) {
+export function WaysToWin({ ringGoal, territoryGoal, pointsGoal }: WaysToWinProps) {
   const ways = [
-    {
-      name: 'Rings out',
-      text: `Get ${ringGoal ? `${ringGoal} rings` : 'enough rings'} off the board. Every ring you remove counts, including rings you give up.`,
-    },
+    pointsGoal
+      ? {
+          name: 'Points',
+          text: `Score ${pointsGoal} points. A turn scores the rings you took out times the stacks you control when it ends.`,
+        }
+      : {
+          name: 'Rings out',
+          text: `Get ${ringGoal ? `${ringGoal} rings` : 'enough rings'} off the board. Every ring you remove counts, including rings you give up.`,
+        },
     {
       name: 'Territory',
       text: `Hold ${territoryGoal ? `${territoryGoal} spaces` : 'more than your share of the board'}, and more than everyone else together.`,

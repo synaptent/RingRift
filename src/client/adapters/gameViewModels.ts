@@ -49,6 +49,11 @@ import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
+import {
+  pointsOf,
+  pointsTarget,
+  usesMultiplierScoring,
+} from '../../shared/engine/multiplierScoring';
 import { departureOf } from '../../shared/engine/departures';
 import { rankingForResult } from '../../shared/engine/finalRanking';
 import type { FinalRanking } from '../../shared/engine/rankPlayers';
@@ -121,6 +126,8 @@ export interface PlayerViewModel {
   colorClass: string;
   ringStats: PlayerRingStatsViewModel;
   territorySpaces: number;
+  /** Points so far, under the optional scoring rules. */
+  points?: number;
   timeRemaining?: number;
   clockRunning?: boolean;
   /** How the player left a game that the others play on. */
@@ -282,6 +289,8 @@ export interface HUDViewModel {
           leader?: { playerNumber: number; percentage: number; spaces: number };
           threshold: number;
         };
+        /** Points that win, under the optional scoring rules. */
+        points?: { threshold: number };
       }
     | undefined;
 }
@@ -469,7 +478,7 @@ export interface VictoryViewModel {
   title: string;
   description: string;
   /** The score that decided the game, when one did. */
-  decidedBy?: 'rings' | 'territory' | null;
+  decidedBy?: 'rings' | 'points' | 'territory' | null;
   winner?: PlayerViewModel | undefined;
   finalStats: PlayerFinalStatsViewModel[];
   gameSummary: {
@@ -683,7 +692,7 @@ const BOARD_CONFIGS_LOCAL = {
 
 function calculateRingStats(player: Player, gameState: GameState): PlayerRingStatsViewModel {
   const boardConfig = BOARD_CONFIGS_LOCAL[gameState.boardType];
-  const total = boardConfig?.ringsPerPlayer ?? 18;
+  const total = gameState.rulesOptions?.ringsPerPlayer ?? boardConfig?.ringsPerPlayer ?? 18;
 
   let onBoard = 0;
   for (const stack of gameState.board.stacks.values()) {
@@ -723,6 +732,9 @@ function toPlayerViewModel(
     colorClass: colors.card,
     ringStats: calculateRingStats(player, gameState),
     territorySpaces,
+    ...(usesMultiplierScoring(gameState) && {
+      points: pointsOf(gameState)[gameState.players.indexOf(player)] ?? 0,
+    }),
     timeRemaining: player.timeRemaining,
     clockRunning: isCurrentPlayer && player.type !== 'ai',
     ...(departure && { departure }),
@@ -847,6 +859,7 @@ function victoryProgressFor(
       ...(territoryLeader ? { leader: territoryLeader } : {}),
       threshold: territoryThreshold,
     },
+    ...(usesMultiplierScoring(gameState) && { points: { threshold: pointsTarget(gameState) } }),
   };
 }
 

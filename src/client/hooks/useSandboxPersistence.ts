@@ -350,6 +350,8 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
       }
     }
     if (!autoSaveGames || !victoryResult || recording.status !== 'idle') return;
+    // Saved games do not keep the optional scoring rules, so a replay would be wrong.
+    if (engine.getGameState().rulesOptions?.scoring) return;
 
     // An older game may still need its local fallback. Complete the write but
     // never publish that result into the next game's controls or refs.

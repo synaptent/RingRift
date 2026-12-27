@@ -9,6 +9,8 @@ export interface PlayerPanelProps {
   player: PlayerViewModel;
   /** Rings a player must knock out to win. */
   ringGoal: number;
+  /** Points that win, when points are scored instead of rings (optional rules). */
+  pointsGoal?: number | undefined;
   /** Spaces a player must hold to win. */
   territoryGoal: number;
   /** Rounds in a row in which only this player could move, and how many win. */
@@ -96,6 +98,7 @@ function Progress({
 export function PlayerPanel({
   player,
   ringGoal,
+  pointsGoal,
   territoryGoal,
   aloneRounds,
   compact = false,
@@ -143,9 +146,9 @@ export function PlayerPanel({
         )}
       </div>
       <Progress
-        label="Rings out"
-        value={player.ringStats.eliminated}
-        goal={ringGoal}
+        label={pointsGoal ? 'Points' : 'Rings out'}
+        value={pointsGoal ? (player.points ?? 0) : player.ringStats.eliminated}
+        goal={pointsGoal ?? ringGoal}
         color={face}
         compact={compact}
         ringsOutOf={player.playerNumber}

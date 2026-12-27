@@ -1,15 +1,20 @@
 /**
- * EXPERIMENTAL, off by default: points for "rings eliminated this turn × stacks
- * controlled at the end of the turn", first to 36. Not a RingRift rule; see
- * docs/planning/MULTIPLIER_36_EXPERIMENT.md. Two players, square8.
+ * Optional, off by default: points for "rings eliminated this turn × stacks
+ * controlled at the end of the turn", first to a target. Not a standard RingRift
+ * rule; see docs/planning/SQUARE8_OPTIONAL_MODES.md. Two players, square8.
  */
 import type { GameState, Move, RulesOptions } from '../types/game';
 import { isDeparture } from './departures';
 
-export const MULTIPLIER_TARGET = 36;
+/** Points that win when `rulesOptions.pointsTarget` is not given. */
+export const DEFAULT_POINTS_TARGET = 36;
 
 export function usesMultiplierScoring(state: { rulesOptions?: RulesOptions | undefined }): boolean {
-  return state.rulesOptions?.scoring === 'multiplier-36';
+  return state.rulesOptions?.scoring === 'multiplier';
+}
+
+export function pointsTarget(state: { rulesOptions?: RulesOptions | undefined }): number {
+  return state.rulesOptions?.pointsTarget ?? DEFAULT_POINTS_TARGET;
 }
 
 /** Eliminated rings that win at once. With multiplier scoring no number does. */
@@ -36,7 +41,11 @@ export function scoreOfTurn(state: GameState, player = state.currentPlayer) {
   const rings = ringsOut(state, player) - start;
   let stacks = 0;
   for (const stack of state.board.stacks.values()) if (stack.controllingPlayer === player) stacks++;
-  return { rings, stacks, points: state.currentPhase === 'forced_elimination' ? 0 : rings * stacks };
+  return {
+    rings,
+    stacks,
+    points: state.currentPhase === 'forced_elimination' ? 0 : rings * stacks,
+  };
 }
 
 /**
@@ -71,6 +80,7 @@ export function withTurnPoints(
 
 /** The player whose points have reached the target. Only the mover can get there. */
 export function pointsWinner(state: GameState): number | undefined {
-  const seat = pointsOf(state).findIndex((points) => points >= MULTIPLIER_TARGET);
+  const target = pointsTarget(state);
+  const seat = pointsOf(state).findIndex((points) => points >= target);
   return seat < 0 ? undefined : state.players[seat].playerNumber;
 }

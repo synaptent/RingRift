@@ -1,0 +1,97 @@
+import '@testing-library/jest-dom';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { RulesModePicker } from '../../../src/client/components/RulesModePicker';
+import { PlayerPanel } from '../../../src/client/components/game/PlayerPanel';
+import { WaysToWin } from '../../../src/client/components/game/WaysToWin';
+import { AccessibilityProvider } from '../../../src/client/contexts/AccessibilityContext';
+import {
+  computeVictoryProgress,
+  toHUDViewModel,
+} from '../../../src/client/adapters/gameViewModels';
+import { describeGameResult } from '../../../src/client/utils/gameResultText';
+import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { square8ModeRules, type Square8ModeId } from '../../../src/shared/engine/square8Modes';
+import type { GameState } from '../../../src/shared/types/game';
+
+const newGame = (mode?: Square8ModeId) => {
+  const rules = square8ModeRules(mode, 'square8', 2);
+  return new ClientSandboxEngine({
+    config: {
+      boardType: 'square8',
+      numPlayers: 2,
+      playerKinds: ['human', 'human'],
+      ...(rules && { rulesOptions: rules }),
+    },
+    interactionHandler: { requestChoice: jest.fn() },
+  }).getGameState();
+};
+
+const withPoints = (points: number[]): GameState => ({
+  ...newGame('points'),
+  turnPoints: { points, ringsAtTurnStart: 0 },
+});
+
+describe('practice games with optional Square8 rules', () => {
+  it('start with the rings and options of the mode', () => {
+    const game = newGame('points');
+    expect(game.players.map((p) => p.ringsInHand)).toEqual([24, 24]);
+    expect(game.rulesOptions).toMatchObject({
+      scoring: 'multiplier',
+      pointsTarget: 36,
+      territoryClaim: 'keep-a-stack',
+    });
+  });
+
+  it('leave a game with the normal rules as it was', () => {
+    const game = newGame();
+    expect(game.players.map((p) => p.ringsInHand)).toEqual([18, 18]);
+    expect(game.rulesOptions).toEqual({ swapRuleEnabled: false });
+    expect(computeVictoryProgress(game)).not.toHaveProperty('points');
+  });
+
+  it('show points instead of rings out', () => {
+    const game = withPoints([12, 5]);
+    const hud = toHUDViewModel(game, {
+      connectionStatus: 'connected',
+      lastHeartbeatAt: null,
+      isSpectator: false,
+    });
+    expect(hud.victoryProgress?.points).toEqual({ threshold: 36 });
+    render(
+      <AccessibilityProvider>
+        <PlayerPanel player={hud.players[0]} ringGoal={24} pointsGoal={36} territoryGoal={33} />
+        <WaysToWin ringGoal={24} pointsGoal={36} territoryGoal={33} />
+      </AccessibilityProvider>
+    );
+    expect(screen.getByTestId('player-panel-1')).toHaveTextContent('Points12 of 36');
+    expect(screen.queryByText('Rings out')).toBeNull();
+    expect(screen.getByText(/^Score 36 points\./)).toBeInTheDocument();
+  });
+
+  it('name points as the reason for a win', () => {
+    const score = { 1: 0, 2: 0 };
+    const text = describeGameResult({
+      result: {
+        reason: 'ring_elimination',
+        winner: 1,
+        finalScore: { ringsEliminated: score, territorySpaces: score, ringsRemaining: score },
+      },
+      players: [1, 2].map((playerNumber) => ({ playerNumber, username: `Player ${playerNumber}` })),
+      gameState: withPoints([38, 9]),
+    });
+    expect(text.reason).toBe('Player 1 scored 38 points. The first to 36 wins.');
+    expect(text.decidedBy).toBe('points');
+  });
+
+  it('can be picked and explain themselves', () => {
+    const onChange = jest.fn();
+    const { rerender } = render(<RulesModePicker value={undefined} onChange={onChange} />);
+    expect(screen.queryByText(/36 points win/)).toBeNull();
+    fireEvent.click(screen.getByLabelText(/^Points/));
+    expect(onChange).toHaveBeenCalledWith('points');
+    rerender(<RulesModePicker value="points" onChange={onChange} />);
+    expect(screen.getByText(/36 points win/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(/^Normal rules/));
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+  });
+});

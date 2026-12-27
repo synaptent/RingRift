@@ -139,7 +139,7 @@ describe('Game lifecycle routes safety regressions', () => {
     it.each([
       ['outside production', false],
       ['in production', true],
-    ])('refuses experimental scoring %s', async (_where, isProduction) => {
+    ])('refuses the optional Square8 modes %s', async (_where, isProduction) => {
       const settings = config as { isProduction: boolean };
       const was = settings.isProduction;
       settings.isProduction = isProduction;
@@ -148,11 +148,17 @@ describe('Game lifecycle routes safety regressions', () => {
           request(buildApp(null, errorHandler))
             .post('/api/games')
             .send({ ...validCreatePayload, rulesOptions });
-        const scoring = await ask({ scoring: 'multiplier-36' });
-        expect(scoring.status).toBe(400);
-        expect(scoring.body.error.message).toBe(
-          'Experimental scoring is not available for server games.'
-        );
+        for (const option of [
+          { scoring: 'multiplier' },
+          { pointsTarget: 36 },
+          { territoryClaim: 'keep-a-stack' },
+        ]) {
+          const answer = await ask(option);
+          expect(answer.status).toBe(400);
+          expect(answer.body.error.message).toBe(
+            'The optional Square8 modes are not available for server games.'
+          );
+        }
         if (isProduction) expect((await ask({ ringsPerPlayer: 24 })).status).toBe(400);
         expect(mockGameCreate).not.toHaveBeenCalled();
       } finally {

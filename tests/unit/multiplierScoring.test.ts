@@ -1,8 +1,10 @@
 /**
- * Experimental, off by default: points for rings × stacks, first to 36.
- * See docs/planning/MULTIPLIER_36_EXPERIMENT.md.
+ * Optional, off by default: points for rings × stacks, and the limit on claims.
+ * See docs/planning/SQUARE8_OPTIONAL_MODES.md.
  */
-import { hashGameState, pointsOf, scoreOfTurn } from '../../src/shared/engine';
+import { hashGameState, pointsOf, pointsTarget, scoreOfTurn } from '../../src/shared/engine';
+import { claimLimits } from '../../src/shared/engine/claimLimits';
+import { square8ModeRules } from '../../src/shared/engine/square8Modes';
 import { createInitialGameState } from '../../src/shared/engine/initialState';
 import {
   deserializeGameState,
@@ -12,7 +14,7 @@ import { ZodSerializedGameStateSchema } from '../../src/shared/engine/contracts/
 import { getValidMoves, processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import type { GameState, Move, Player, RulesOptions } from '../../src/shared/types/game';
 
-const ON: RulesOptions = { swapRuleEnabled: false, ringsPerPlayer: 24, scoring: 'multiplier-36' };
+const ON: RulesOptions = { swapRuleEnabled: false, ringsPerPlayer: 24, scoring: 'multiplier' };
 const OFF: RulesOptions = { swapRuleEnabled: false, ringsPerPlayer: 24 };
 const cell = (at: string) => ({ x: at.charCodeAt(0) - 97, y: Number(at[1]) - 1 });
 const key = (at: string) => `${cell(at).x},${cell(at).y}`;
@@ -219,6 +221,25 @@ describe('multiplier scoring', () => {
     expect(pointsOf(nextState)).toEqual([10, 0]);
   });
 
+  it('plays to another target when one is given', () => {
+    const rules: RulesOptions = { ...ON, pointsTarget: 42 };
+    const setup: Setup = {
+      stacks: { a1: [1, 1, 1], h8: [1], e8: [2, 2] },
+      markers: { a4: 1 },
+      rules,
+    };
+    const short = play(position({ ...setup, points: [39, 0] }), 'move_stack', 'a1', 'a4').nextState;
+    expect(short.gameStatus).toBe('active');
+    const enough = play(
+      position({ ...setup, points: [40, 0] }),
+      'move_stack',
+      'a1',
+      'a4'
+    ).nextState;
+    expect(enough).toMatchObject({ gameStatus: 'completed', winner: 1 });
+    expect(pointsTarget(enough)).toBe(42);
+  });
+
   it('keeps the points when a game is saved and loaded, and in its hash', () => {
     const state = threeTurns(ON);
     const saved = JSON.parse(JSON.stringify(serializeGameState(state)));
@@ -226,5 +247,47 @@ describe('multiplier scoring', () => {
     expect(deserializeGameState(saved).turnPoints).toEqual(state.turnPoints);
     const other = { ...state, turnPoints: { points: [2, 0], ringsAtTurnStart: 0 } };
     expect(hashGameState(other)).not.toBe(hashGameState(state));
+  });
+});
+
+describe('the limit on claims', () => {
+  const KEEP: RulesOptions = { ...ON, territoryClaim: 'keep-a-stack' };
+  /** Seat one's markers cut off a1, where seat two has a stack; seat two has another stack elsewhere. */
+  const claims = (mine: Record<string, number[]>, rules: RulesOptions) => {
+    const state = position({
+      stacks: { a1: [2], h8: [2, 2], ...mine },
+      markers: { a2: 1, b1: 1 },
+      phase: 'territory_processing',
+      rules,
+    });
+    return getValidMoves(state).filter((m) => m.type === 'choose_territory_option').length;
+  };
+
+  it('needs a second stack outside the region', () => {
+    expect(claims({ e5: [1, 1] }, ON)).toBe(1);
+    expect(claims({ e5: [1, 1] }, KEEP)).toBe(0);
+    expect(claims({ e5: [1, 1], g3: [1] }, KEEP)).toBe(1);
+  });
+
+  it('counts only stacks the player controls', () => {
+    expect(claims({ e5: [1, 1], g3: [1, 2] }, KEEP)).toBe(0);
+  });
+
+  it('is set per game', () => {
+    expect(claimLimits(start(KEEP))).toEqual({ keepsStack: true });
+    expect(claimLimits(start(ON))).toEqual({});
+  });
+});
+
+describe('the optional modes', () => {
+  it('exist for two players on square8 only', () => {
+    expect(square8ModeRules('points', 'square8', 2)).toMatchObject({
+      scoring: 'multiplier',
+      territoryClaim: 'keep-a-stack',
+      ringsPerPlayer: 24,
+    });
+    expect(square8ModeRules('points', 'square8', 3)).toBeUndefined();
+    expect(square8ModeRules('points', 'hex8', 2)).toBeUndefined();
+    expect(square8ModeRules(undefined, 'square8', 2)).toBeUndefined();
   });
 });

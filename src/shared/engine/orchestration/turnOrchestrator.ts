@@ -110,6 +110,7 @@ import {
 } from '../aggregates/VictoryAggregate';
 import { pointsWinner, usesMultiplierScoring, withTurnPoints } from '../multiplierScoring';
 import { startsNextTurn } from '../turnStartLps';
+import { claimLimits } from '../claimLimits';
 
 import {
   enumerateRecoveryMoves,
@@ -790,6 +791,7 @@ function derivePendingDecisionFromFSM(
       const regions = getProcessableTerritoryRegions(state.board, {
         player,
         eliminationContext: territoryEliminationContext,
+        ...claimLimits(state),
       });
       if (regions.length === 0) {
         return undefined;
@@ -2637,6 +2639,7 @@ function processPostMovePhases(
     const regionsForPlayer = getProcessableTerritoryRegions(updatedStateForLines.board, {
       player,
       eliminationContext: territoryEliminationContext,
+      ...claimLimits(updatedStateForLines),
     });
     const hasTerritoryRegions = regionsForPlayer.length > 0;
     // Pass currentMove for parity with Python where move is in history during phase checks
@@ -2776,6 +2779,7 @@ function processPostMovePhases(
       const regions = getProcessableTerritoryRegions(updatedState.board, {
         player: updatedState.currentPlayer,
         eliminationContext: territoryEliminationContext,
+        ...claimLimits(updatedState),
       });
 
       if (regions.length > 1) {
@@ -3202,17 +3206,19 @@ export function getValidMoves(state: GameState): Move[] {
       // Expose a separate move for each valid count, in ascending order.
       const moves: Move[] = enumeratePlacementOptions(state, player).flatMap(
         ({ position: pos, counts }) =>
-          counts.map((placementCount): Move => ({
-            id: `place-${positionToString(pos)}-${placementCount}-${moveNumber}`,
-            type: 'place_ring',
-            player,
-            to: pos,
-            placementCount,
-            placedOnStack: state.board.stacks.has(positionToString(pos)),
-            timestamp: new Date(),
-            thinkTime: 0,
-            moveNumber,
-          }))
+          counts.map(
+            (placementCount): Move => ({
+              id: `place-${positionToString(pos)}-${placementCount}-${moveNumber}`,
+              type: 'place_ring',
+              player,
+              to: pos,
+              placementCount,
+              placedOnStack: state.board.stacks.has(positionToString(pos)),
+              timestamp: new Date(),
+              thinkTime: 0,
+              moveNumber,
+            })
+          )
       );
 
       // Add skip placement if eligible

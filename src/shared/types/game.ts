@@ -251,11 +251,18 @@ export interface RulesOptions {
   /** Override LPS victory rounds (default 3). */
   lpsRoundsRequired?: number;
   /**
-   * Experimental and off by default. 'multiplier-36': two players on square8 score
-   * rings eliminated in a turn × stacks controlled at its end, and 36 points win
-   * instead of the ring count. Not a RingRift rule (engine/multiplierScoring.ts).
+   * Optional Square8 modes, off by default (docs/planning/SQUARE8_OPTIONAL_MODES.md).
+   * 'multiplier': two players score rings eliminated in a turn × stacks controlled at
+   * its end, and `pointsTarget` points win instead of the ring count.
    */
-  scoring?: 'multiplier-36';
+  scoring?: 'multiplier';
+  /** Points that win with multiplier scoring (default 36). */
+  pointsTarget?: number;
+  /**
+   * 'keep-a-stack': you may claim territory only while you control two stacks outside
+   * it, so one is left after paying. A claim in a recovery turn is not limited.
+   */
+  territoryClaim?: 'keep-a-stack';
 }
 
 /**
@@ -1088,7 +1095,11 @@ export type BoardConfig = (typeof BOARD_CONFIGS)[keyof typeof BOARD_CONFIGS];
 // --- Player choice system types ---
 
 export type PlayerChoiceType =
-  'line_order' | 'line_reward_option' | 'ring_elimination' | 'region_order' | 'capture_direction';
+  | 'line_order'
+  | 'line_reward_option'
+  | 'ring_elimination'
+  | 'region_order'
+  | 'capture_direction';
 
 export interface PlayerChoiceBase {
   id: string;

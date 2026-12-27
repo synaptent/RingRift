@@ -5,6 +5,7 @@ import { QUICK_START_PRESETS, type QuickStartPreset } from '../config/quickStart
 import { DIFFICULTY_DESCRIPTORS, getDifficultyDescriptor } from '../utils/difficultyUx';
 import { AILevelAvailability } from './AILevelAvailability';
 import { BOARD_CHOICES, BoardPicker } from './BoardPicker';
+import { RulesModePicker } from './RulesModePicker';
 import { GuestReplays } from './GuestReplays';
 import { NotationImportButton } from './NotationImportDialog';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
@@ -238,6 +239,10 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
         value={config.boardType}
         onChange={(boardType) => onConfigChange({ boardType })}
       />
+
+      {config.boardType === 'square8' && config.numPlayers === 2 && (
+        <RulesModePicker value={config.mode} onChange={(mode) => onConfigChange({ mode })} />
+      )}
 
       {/* The computers are never timed. */}
       {!watching && (

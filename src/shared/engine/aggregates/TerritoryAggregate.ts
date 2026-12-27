@@ -63,6 +63,7 @@ import {
   matchesLegacyIslandLabel,
 } from '../territoryDetection';
 import { didCurrentTurnIncludeRecoverySlide } from '../turnHistory';
+import { claimLimits } from '../claimLimits';
 import { getBorderMarkerPositionsForRegion as getSharedBorderMarkerPositions } from '../territoryBorders';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -129,6 +130,11 @@ export interface TerritoryProcessingContext {
    * - 'recovery': buried-ring extraction from any stack outside the region that contains a buried ring of P.
    */
   eliminationContext?: 'territory' | 'recovery';
+  /**
+   * Optional rule: a normal claim needs two eligible stacks outside the region, so
+   * that one is left after paying. Take it from {@link claimLimits}.
+   */
+  keepsStack?: boolean;
 }
 
 /**
@@ -583,6 +589,7 @@ export function enumerateProcessTerritoryRegionMoves(
   const ctx: TerritoryProcessingContext = {
     player,
     eliminationContext: territoryEliminationContext,
+    ...claimLimits(state),
   };
   const overrideRegions = options?.testOverrideRegions;
 
@@ -740,6 +747,7 @@ export function canProcessTerritoryRegion(
   const isHex = board.type === 'hexagonal' || board.type === 'hex8';
   const regionKeySet = buildRegionKeySet(region.spaces, isHex);
   const eliminationContext = ctx.eliminationContext ?? 'territory';
+  let eligible = 0;
 
   for (const [key, stack] of board.stacks.entries()) {
     if (!regionKeySet.has(key)) {
@@ -760,7 +768,7 @@ export function canProcessTerritoryRegion(
         continue;
       }
       const eligibility = isStackEligibleForElimination(stack, 'territory', ctx.player);
-      if (eligibility.eligible) {
+      if (eligibility.eligible && ++eligible >= (ctx.keepsStack ? 2 : 1)) {
         return true;
       }
       // Stack not eligible (eligibility check failed)
@@ -998,6 +1006,7 @@ export function applyProcessTerritoryRegionDecision(
     const candidates = getProcessableTerritoryRegions(state.board, {
       player,
       eliminationContext: territoryEliminationContext,
+      ...claimLimits(state),
     });
     if (candidates.length === 1) {
       region = candidates[0];
@@ -1047,6 +1056,7 @@ export function applyProcessTerritoryRegionDecision(
     !canProcessTerritoryRegion(state.board, region, {
       player,
       eliminationContext: territoryEliminationContext,
+      ...claimLimits(state),
     })
   ) {
     const representative = region.spaces[0];

@@ -777,8 +777,10 @@ export {
 // Rule Reference: RR-CANON R172 (Last Player Standing Victory)
 
 // Experimental, off by default
+export { claimLimits } from './claimLimits';
 export {
-  MULTIPLIER_TARGET,
+  DEFAULT_POINTS_TARGET,
+  pointsTarget,
   usesMultiplierScoring,
   pointsOf,
   scoreOfTurn,
