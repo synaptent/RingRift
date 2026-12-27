@@ -12,7 +12,7 @@ from app.training.elo_service import EloService
 from scripts import dashboard
 
 
-def test_elo_list_shows_the_ratings(tmp_path, monkeypatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_elo_list_shows_the_rated_models(tmp_path, monkeypatch, capsys: pytest.CaptureFixture[str]) -> None:
     db_path = tmp_path / "data" / "unified_elo.db"
     db_path.parent.mkdir()
     EloService(db_path)
@@ -25,6 +25,11 @@ def test_elo_list_shows_the_ratings(tmp_path, monkeypatch, capsys: pytest.Captur
             ("alpha", "square8", 2, 1510.0, 9, 5, 4, 0, 100.0),
             ("alpha", "hex8", 3, 1620.5, 8, 6, 1, 1, 200.0),
             ("beta", "square8", 2, 1580.0, 7, 4, 3, 0, 300.0),
+            # Not ranked: these don't say how good a network is
+            ("alpha:heuristic:d2", "hex8", 3, 1900.0, 8, 8, 0, 0, 200.0),
+            ("none:heuristic:d4", "hex8", 3, 1800.0, 8, 7, 1, 0, 200.0),
+            ("baseline_mcts", "hex8", 3, 1700.0, 8, 7, 1, 0, 200.0),
+            ("never_played", "hex8", 3, 1650.0, 0, 0, 0, 0, 200.0),
         ],
     )
     conn.commit()

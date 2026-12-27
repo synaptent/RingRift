@@ -36,6 +36,8 @@ SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.utils.rated_models import rated_models_condition
+
 if TYPE_CHECKING:
     from app.monitoring.unified_cluster_monitor import ClusterStatus
 
@@ -90,16 +92,16 @@ def get_game_counts() -> dict[str, int]:
 
 
 def get_elo_top_models(limit: int = 10) -> list[dict[str, Any]]:
-    """Get the highest ratings. A model has one rating per board and player count."""
+    """Get the best rated models. A model has one rating per board and player count."""
     conn = get_db_connection("unified_elo")
     if not conn:
         return []
     try:
-        rows = conn.execute("""
+        rows = conn.execute(f"""
             SELECT participant_id, board_type, num_players, rating,
                    games_played, wins, losses, draws, last_update
             FROM elo_ratings
-            WHERE rating IS NOT NULL
+            WHERE {rated_models_condition(conn)}
             ORDER BY rating DESC
             LIMIT ?
         """, (limit,)).fetchall()
