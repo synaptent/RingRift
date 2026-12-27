@@ -350,7 +350,10 @@ npm run results:refresh -- --metrics-root /path/to/bundle --dry-run
 npm run results:refresh -- --metrics-root /path/to/bundle
 ```
 
-The import prints a receipt. Refresh writes the snapshot and charts after
+The import receipt lists missing iterations as inclusive ranges in
+`missing_iteration_ranges`, including any gap before the first record.
+Only recorded iterations contribute to the results.
+Refresh writes the snapshot and charts after
 validating every history. Its training date is the earliest of the three
 final record dates. All figures use records through that date. The replay date
 requires a separate replay check.

@@ -88,6 +88,10 @@ def test_import_is_read_only_and_refresh_preserves_replay_date(tmp_path):
     [
         lambda rows: rows.clear(),
         lambda rows: rows.reverse(),
+        lambda rows: rows[0].update(iteration=0),
+        lambda rows: rows[0].update(iteration=-1),
+        lambda rows: rows[0].update(iteration=True),
+        lambda rows: rows[0].update(iteration=3),
         lambda rows: rows[1].update(iteration=1),
         lambda rows: rows[1].update(timestamp="bad"),
         lambda rows: rows[1].update(timestamp="2099-01-01T00:00:00Z"),
@@ -102,6 +106,34 @@ def test_invalid_histories_cannot_write(tmp_path, change):
     assert run(tmp_path, "--metrics-root", str(tmp_path)).returncode != 0
     assert (tmp_path / "snapshot.json").read_bytes() == before
     assert not (tmp_path / "charts").exists()
+
+
+def test_square8_3p_reports_gaps_without_inventing_records(tmp_path):
+    def resumed_history(rows):
+        # Match the iteration pattern of the archived square8_3p run.
+        iterations = [i for i in range(5, 22) if i not in (15, 18)]
+        start = datetime.fromisoformat(rows[0]["timestamp"])
+        rows[:] = [
+            {
+                "config": "square8_3p",
+                "iteration": iteration,
+                "timestamp": (start + timedelta(minutes=index)).isoformat(),
+                "promoted": index < 6,
+                "total_promotions": min(index + 1, 6),
+                "estimated_elo": 1500 + min(index + 1, 6),
+            }
+            for index, iteration in enumerate(iterations)
+        ]
+
+    bundle(tmp_path, resumed_history)
+    result = run(tmp_path, "--source", str(tmp_path))
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    source = report["sources"]["square8_3p"]
+    assert source["records"] == 15
+    assert source["missing_iteration_ranges"] == [[1, 4], [15, 15], [18, 18]]
+    assert report["sources"]["hex8_2p"]["missing_iteration_ranges"] == []
+    assert report["snapshot"]["headline"][2]["promotions"] == 6
 
 
 def test_all_figures_use_the_common_cutoff(tmp_path):

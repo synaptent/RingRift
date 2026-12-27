@@ -33,6 +33,8 @@ def timestamp(value):
 def load_history(path, config, now):
     data = path.read_bytes()
     records = []
+    gaps = []
+    previous_iteration = 0
     previous_time = None
     promotions = 0
     board, players = config.split("_")
@@ -50,11 +52,12 @@ def load_history(path, config, now):
                 or row.get("num_players", player_count) != player_count
             ):
                 raise ValueError("wrong configuration")
-            if (
-                type(row["iteration"]) is not int
-                or row["iteration"] != len(records) + 1
-            ):
-                raise ValueError("expected consecutive iterations starting at 1")
+            iteration = row["iteration"]
+            if type(iteration) is not int or iteration <= previous_iteration:
+                raise ValueError("expected strictly increasing positive integer iterations")
+            if iteration > previous_iteration + 1:
+                gaps.append([previous_iteration + 1, iteration - 1])
+            previous_iteration = iteration
             observed = timestamp(row["timestamp"])
             if observed > now or (previous_time and observed <= previous_time):
                 raise ValueError("future or non-increasing timestamp")
@@ -76,7 +79,7 @@ def load_history(path, config, now):
             raise ValueError(f"{config} line {line_number}: {exc}") from exc
     if not records:
         raise ValueError(f"{config}: empty history")
-    return records, previous_time, hashlib.sha256(data).hexdigest()
+    return records, previous_time, hashlib.sha256(data).hexdigest(), gaps
 
 
 def prepare(snapshot, roots, window, now):
@@ -106,7 +109,7 @@ def prepare(snapshot, roots, window, now):
             r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}", origin
         ):
             raise ValueError(f"{config}: expected a local run identifier")
-        records, latest, digest = load_history(path, config, now)
+        records, latest, digest, gaps = load_history(path, config, now)
         if digest != metadata["sha256"]:
             raise ValueError(f"{config}: SHA-256 mismatch")
         if any(source["sha256"] == digest for source in sources.values()):
@@ -117,6 +120,7 @@ def prepare(snapshot, roots, window, now):
             "origin": origin,
             "sha256": digest,
             "records": len(records),
+            "missing_iteration_ranges": gaps,
             "latest_timestamp": latest.isoformat(),
         }
         if latest.date() < date.fromisoformat(snapshot["training_as_of"]):
