@@ -15,7 +15,7 @@ export const SQUARE8_MODES: readonly Square8Mode[] = [
       swapRuleEnabled: false,
       ringsPerPlayer: 24,
       scoring: 'multiplier',
-      pointsTarget: 36,
+      pointsTarget: 40,
       territoryClaim: 'keep-a-stack',
     },
   },

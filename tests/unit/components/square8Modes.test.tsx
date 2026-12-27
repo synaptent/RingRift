@@ -41,7 +41,7 @@ describe('practice games with optional Square8 rules', () => {
     expect(game.players.map((p) => p.ringsInHand)).toEqual([24, 24]);
     expect(game.rulesOptions).toMatchObject({
       scoring: 'multiplier',
-      pointsTarget: 36,
+      pointsTarget: 40,
       territoryClaim: 'keep-a-stack',
     });
   });
@@ -60,16 +60,16 @@ describe('practice games with optional Square8 rules', () => {
       lastHeartbeatAt: null,
       isSpectator: false,
     });
-    expect(hud.victoryProgress?.points).toEqual({ threshold: 36 });
+    expect(hud.victoryProgress?.points).toEqual({ threshold: 40 });
     render(
       <AccessibilityProvider>
-        <PlayerPanel player={hud.players[0]} ringGoal={24} pointsGoal={36} territoryGoal={33} />
-        <WaysToWin ringGoal={24} pointsGoal={36} territoryGoal={33} />
+        <PlayerPanel player={hud.players[0]} ringGoal={24} pointsGoal={40} territoryGoal={33} />
+        <WaysToWin ringGoal={24} pointsGoal={40} territoryGoal={33} />
       </AccessibilityProvider>
     );
-    expect(screen.getByTestId('player-panel-1')).toHaveTextContent('Points12 of 36');
+    expect(screen.getByTestId('player-panel-1')).toHaveTextContent('Points12 of 40');
     expect(screen.queryByText('Rings out')).toBeNull();
-    expect(screen.getByText(/^Score 36 points\./)).toBeInTheDocument();
+    expect(screen.getByText(/^Score 40 points\./)).toBeInTheDocument();
   });
 
   it('name points as the reason for a win', () => {
@@ -81,15 +81,15 @@ describe('practice games with optional Square8 rules', () => {
         finalScore: { ringsEliminated: score, territorySpaces: score, ringsRemaining: score },
       },
       players: [1, 2].map((playerNumber) => ({ playerNumber, username: `Player ${playerNumber}` })),
-      gameState: withPoints([38, 9]),
+      gameState: withPoints([42, 9]),
     });
-    expect(text.reason).toBe('Player 1 scored 38 points. The first to 36 wins.');
+    expect(text.reason).toBe('Player 1 scored 42 points. The first to 40 wins.');
     expect(text.decidedBy).toBe('points');
   });
 
   it('show points in the final table', () => {
     const score = { 1: 8, 2: 3 };
-    const game: GameState = { ...withPoints([38, 9]), gameStatus: 'completed', winner: 1 };
+    const game: GameState = { ...withPoints([42, 9]), gameStatus: 'completed', winner: 1 };
     const model = toVictoryViewModel(
       {
         reason: 'ring_elimination',
@@ -106,18 +106,18 @@ describe('practice games with optional Square8 rules', () => {
     );
     const table = screen.getByRole('table', { name: 'Final scores' });
     expect(table).toHaveTextContent('Points36 wins');
-    expect(table).toHaveTextContent('Player 1 (winner)388');
+    expect(table).toHaveTextContent('Player 1 (winner)428');
     expect(table).not.toHaveTextContent('Rings out');
   });
 
   it('can be picked and explain themselves', () => {
     const onChange = jest.fn();
     const { rerender } = render(<RulesModePicker value={undefined} onChange={onChange} />);
-    expect(screen.queryByText(/36 points win/)).toBeNull();
+    expect(screen.queryByText(/40 points win/)).toBeNull();
     fireEvent.click(screen.getByLabelText(/^Points/));
     expect(onChange).toHaveBeenCalledWith('points');
     rerender(<RulesModePicker value="points" onChange={onChange} />);
-    expect(screen.getByText(/36 points win/)).toBeInTheDocument();
+    expect(screen.getByText(/40 points win/)).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(/^Normal rules/));
     expect(onChange).toHaveBeenLastCalledWith(undefined);
   });
