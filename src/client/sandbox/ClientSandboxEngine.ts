@@ -1759,6 +1759,8 @@ export class ClientSandboxEngine {
     const state = this.gameState;
     const player = state.currentPlayer;
     if (!state.board.edges) return [];
+    // Without a chosen stack only a jump can be meant: any other click places a ring or picks a stack.
+    if (!from && !['capture', 'chain_capture'].includes(state.currentPhase)) return [];
     // A stack can be moved straight from the placement step, before its moves are listed.
     const moves =
       state.currentPhase === 'ring_placement'

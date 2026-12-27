@@ -181,6 +181,14 @@ describe('choosing the way', () => {
     expect(played(jumps, 'overtaking_capture')).toMatchObject({ captureTarget: { x: 7, y: 0 } });
   });
 
+  it('does not ask when a ring is placed where another stack could go', () => {
+    for (const phase of ['ring_placement', 'movement'] as const) {
+      const engine = withStacks([stack(0, 0, [1])], phase);
+      expect(engine.getWaysTo(A8, E8)).toHaveLength(2);
+      expect(engine.getWaysTo(undefined, E8)).toHaveLength(0);
+    }
+  });
+
   it('does not ask when there is one way', () => {
     const engine = withStacks([stack(0, 0, [1, 1, 1, 1, 1]), stack(3, 5, [2])]);
     expect(engine.getWaysTo(A8, { x: 7, y: 0 })).toHaveLength(0);
