@@ -104,7 +104,7 @@ describe('practice games with optional Square8 rules', () => {
     );
     const table = screen.getByRole('table', { name: 'Final scores' });
     expect(table).toHaveTextContent('Points36 wins');
-    expect(table).toHaveTextContent('Player 138');
+    expect(table).toHaveTextContent('Player 1 (winner)388');
     expect(table).not.toHaveTextContent('Rings out');
   });
 
