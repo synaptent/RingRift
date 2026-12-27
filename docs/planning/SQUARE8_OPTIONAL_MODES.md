@@ -81,6 +81,8 @@ From each position 12 random turns went each way.
 | Corners, limit on claims |       349 |          4,188 |         0 |            15 |                  11 |
 | Regular board            |       200 |          2,400 |         0 |             - |                   - |
 
+A second run with new seeds after the last changes: 152 positions, five rule sets, 0 different (control 21).
+
 Positions with more turns than the engine lists (150,000 search steps) were left out: 218 to 327 per row of joined
 edges. As a control, corners against an engine with sides gave 199 differences in 76 positions, and joined edges
 against an engine with the regular board 1,827 in 120. The turns of these rules include some that
