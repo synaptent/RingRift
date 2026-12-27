@@ -947,6 +947,58 @@ describe('persisted history', () => {
       .expect(409);
     expect(response.body.data).toBeUndefined();
   });
+  it.each([
+    { winner: 1, status: 409 },
+    { winner: 2, status: 409 },
+    { winner: 3, status: 200 },
+  ])('returns $status for winner $winner after two resignations', async ({ winner, status }) => {
+    mockAuthUser = { id: 'user-123' };
+    mockAuthError = null;
+    const gameId = '550e8400-e29b-41d4-a716-446655440000';
+    const seats = ['user-123', 'second', 'third'];
+    const timestamp = new Date('2025-01-01');
+    const rows = [1, 2].map((player, i) => ({
+      playerId: seats[player - 1],
+      moveNumber: i + 1,
+      moveType: 'resign',
+      timestamp,
+      moveData: { type: 'resign', player, moveNumber: i + 1, timestamp: timestamp.toISOString() },
+    }));
+    // All winner fields agree, but R185 makes both leavers ineligible.
+    const result = { reason: 'resignation', winner };
+    mockGameFindUnique.mockResolvedValue({
+      ...mockGame,
+      id: gameId,
+      maxPlayers: 3,
+      player2Id: seats[1],
+      player3Id: seats[2],
+      status: 'completed',
+      outcome: result.reason,
+      winnerId: seats[winner - 1],
+      finalState: { winner },
+      gameState: {
+        rulesOptions: { departureProtocol: 'play-on-v1' },
+        _checkpoint: rows.length,
+        _stateHash: 'saved',
+        moveHistory: rows.map((row) => row.moveData),
+        result,
+      },
+    });
+    mockMoveFindMany.mockResolvedValue(rows);
+    const { body } = await request(createTestApp())
+      .get('/api/games/' + gameId + '/history')
+      .expect(status);
+    if (status === 200) {
+      expect(body.data.result).toEqual(result);
+      expect(body.data.moves.map((move: { moveData: unknown }) => move.moveData)).toEqual(
+        rows.map((row) => row.moveData)
+      );
+    } else {
+      expect(body.error.code).toBe('HISTORY_CONFLICT');
+      expect(body.data).toBeUndefined();
+    }
+  });
+
   it('serves only public score counters on completed history', async () => {
     mockAuthUser = { id: 'user-123' };
     mockAuthError = null;

@@ -29,7 +29,7 @@ function verifyHostedResult(
   swapped: boolean,
   empty: boolean,
   recordedTimeoutPlayer?: number,
-  earlierDepartures?: ReadonlySet<number>
+  departedSeats?: ReadonlySet<number>
 ) {
   const { status } = game;
   if (!status || !['completed', 'abandoned', 'finished'].includes(status) || saved.result == null)
@@ -80,11 +80,11 @@ function verifyHostedResult(
     recordedTimeout &&
     recordedTimeoutPlayer !== undefined &&
     winner != null &&
-    earlierDepartures?.has(winner)
+    departedSeats?.has(winner)
   )
     throw new HostedHistoryConflict('Timeout winner had already departed');
   // When the others play on, nobody who left can win, however the game ends.
-  if (rules?.departureProtocol === 'play-on-v1' && winner != null && earlierDepartures?.has(winner))
+  if (rules?.departureProtocol === 'play-on-v1' && winner != null && departedSeats?.has(winner))
     throw new HostedHistoryConflict('Winner had already departed');
 }
 
@@ -97,7 +97,7 @@ export async function verifyHostedHistory(game: Header, rows: readonly SavedMove
   if (!tracked && rows.length) return;
   const rowCheck = tracked
     ? await checkHostedRows(game, rows, saved)
-    : { swapped: false, recordedTimeoutPlayer: undefined, earlierDepartures: undefined };
+    : { swapped: false, recordedTimeoutPlayer: undefined, departedSeats: undefined };
   try {
     verifyHostedResult(
       game,
@@ -105,7 +105,7 @@ export async function verifyHostedHistory(game: Header, rows: readonly SavedMove
       rowCheck.swapped,
       rows.length === 0,
       rowCheck.recordedTimeoutPlayer,
-      rowCheck.earlierDepartures
+      rowCheck.departedSeats
     );
   } catch (error) {
     if (error instanceof HostedHistoryConflict) throw error;
@@ -134,7 +134,7 @@ async function checkHostedRows(
   let system: string | undefined;
   let swapped = false;
   let recordedTimeoutPlayer: number | undefined;
-  const earlierDepartures = new Set<number>();
+  const departedSeats = new Set<number>();
   for (const [index, row] of rows.entries()) {
     const n = index + 1;
     const fail = () => new HostedHistoryConflict('Inconsistent hosted checkpoint at move ' + n);
@@ -201,12 +201,13 @@ async function checkHostedRows(
       if (swapped || game.maxPlayers !== 2 || movePlayer !== 2) throw fail();
       swapped = true;
     }
-    if (index < rows.length - 1 && (data.type === 'resign' || data.type === 'timeout')) {
-      earlierDepartures.add(movePlayer);
+    // The final move can itself be the departure that ends play (RR-CANON-R185).
+    if (data.type === 'resign' || data.type === 'timeout') {
+      departedSeats.add(movePlayer);
     }
     if (index === rows.length - 1 && data.type === 'timeout') {
       recordedTimeoutPlayer = movePlayer;
     }
   }
-  return { swapped, recordedTimeoutPlayer, earlierDepartures };
+  return { swapped, recordedTimeoutPlayer, departedSeats };
 }
