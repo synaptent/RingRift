@@ -349,6 +349,32 @@ describe('ReplayPanel', () => {
       expect(mockUnloadGame).toHaveBeenCalled();
     });
 
+    it.each([{ ctrlKey: true }, { metaKey: true }])(
+      'leaves browser Find available without forking or unloading (%o)',
+      (modifier) => {
+        const onFork = jest.fn();
+        render(<ReplayPanel defaultCollapsed={false} onForkFromPosition={onFork} />);
+
+        const allowed = fireEvent.keyDown(document.body, { key: 'f', ...modifier });
+
+        expect(onFork).not.toHaveBeenCalled();
+        expect(mockUnloadGame).not.toHaveBeenCalled();
+        expect(allowed).toBe(true);
+      }
+    );
+
+    it('forks the loaded position once on plain f', () => {
+      const onFork = jest.fn();
+      render(<ReplayPanel defaultCollapsed={false} onForkFromPosition={onFork} />);
+
+      const allowed = fireEvent.keyDown(document.body, { key: 'f' });
+
+      expect(onFork).toHaveBeenCalledTimes(1);
+      expect(onFork).toHaveBeenCalledWith(mockPlaybackState.currentState);
+      expect(mockUnloadGame).toHaveBeenCalledTimes(1);
+      expect(allowed).toBe(false);
+    });
+
     it('shows keyboard hints', () => {
       render(<ReplayPanel defaultCollapsed={false} />);
 
