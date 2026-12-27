@@ -711,6 +711,35 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       });
     });
 
+    it('replays a highlighted move without replacing the fork position', async () => {
+      // A real reconstruction produces a new object even at the same move.
+      mockReconstructStateAtMove.mockImplementation((_record, index) => ({
+        gameStatus: 'active',
+        currentPhase: 'movement',
+        index,
+      }));
+      await act(async () => select());
+      const current = screen.getByTestId('move-0');
+      fireEvent.click(current);
+      fireEvent.click(screen.getByText('Fork'));
+      const fork = mockOnForkFromPosition.mock.calls[0][0];
+      expect(fork.index).toBe(1);
+      expect(mockOnStateChange.mock.calls.at(-1)?.[0]).toBe(fork);
+      const animation = mockOnAnimationChange.mock.calls.at(-1)?.[0];
+
+      fireEvent.click(current);
+      const repeated = mockOnAnimationChange.mock.calls.at(-1)?.[0];
+      expect(repeated.to).toEqual({ x: 0, y: 0 });
+      expect(repeated.id).not.toBe(animation.id);
+      expect(mockOnStateChange.mock.calls.at(-1)?.[0]).toBe(fork);
+
+      fireEvent.click(screen.getByTestId('move-1'));
+      expect(mockOnStateChange.mock.calls.at(-1)?.[0].index).toBe(2);
+      fireEvent.click(screen.getByTestId('move-0'));
+      expect(mockOnStateChange.mock.calls.at(-1)?.[0].index).toBe(1);
+      expect(mockOnStateChange.mock.calls.at(-1)?.[0]).not.toBe(fork);
+    });
+
     it.each([
       ['current row', 1],
       ['step button', 1],

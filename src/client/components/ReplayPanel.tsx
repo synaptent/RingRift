@@ -516,9 +516,22 @@ function AccountReplayPanel({
     (target: number) => {
       clearPlaybackTimer();
       setIsPlaying(false);
+      // Clicking the highlighted row can replay its animation, but must not
+      // replace the snapshot that owns an outstanding fork check.
+      if (currentState && target === currentMoveIndex) {
+        triggerAnimationForIndex(movesForDisplay, target);
+        return;
+      }
       showMove(target);
     },
-    [clearPlaybackTimer, showMove]
+    [
+      clearPlaybackTimer,
+      currentMoveIndex,
+      currentState,
+      movesForDisplay,
+      showMove,
+      triggerAnimationForIndex,
+    ]
   );
 
   const stepBack = useCallback(() => {
