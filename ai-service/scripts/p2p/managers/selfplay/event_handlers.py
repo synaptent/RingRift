@@ -826,8 +826,9 @@ class EventHandlersMixin:
     async def _on_data_starvation_critical(self, event: dict) -> None:
         """Handle DATA_STARVATION_CRITICAL events - auto-dispatch priority selfplay.
 
-        Jan 5, 2026 - Session 17.27: When ULTRA starvation is detected (<20 games),
-        automatically dispatch priority selfplay jobs to address the starvation.
+        Jan 5, 2026 - Session 17.27: When ULTRA or EMERGENCY starvation is detected
+        (limits in SelfplayPriorityWeightDefaults), automatically dispatch priority
+        selfplay jobs to address the starvation.
         This enables the cluster to automatically respond to critically low game
         counts without manual intervention.
 
@@ -875,7 +876,7 @@ class EventHandlersMixin:
             return
 
         # Dispatch priority selfplay based on tier severity
-        # ULTRA (< 20 games): 200/100 games, EMERGENCY (< 100 games): 75 games
+        # ULTRA: 200 games below 10 existing games, otherwise 100. EMERGENCY: 75 games
         if tier == "ULTRA":
             games_to_dispatch = 200 if game_count < 10 else 100
         else:  # EMERGENCY

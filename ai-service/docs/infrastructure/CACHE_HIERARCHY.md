@@ -157,17 +157,17 @@ cache_id = f"{node_id}:{cache_type.value}:{model_id}"
 
 1. `model_cache` - NN weight instances
 2. `move_cache` - Legal move lists
-3. `territory_cache` - Region detection
-4. `eval_cache` - Training evaluation
-5. `export_cache` - Model export data
+3. `eval_cache` - Training evaluation
+4. `export_cache` - Model export data
 
 **Triggers:**
-| Event | Invalidation Scope |
-|-------|-------------------|
-| `MODEL_PROMOTED` | Full |
-| `TRAINING_COMPLETED` | Selective (eval, export) |
-| `REGRESSION_DETECTED` | Full |
-| `NAS_COMPLETED` | Selective (model, eval, export) |
+
+| Event                 | Invalidation Scope              |
+| --------------------- | ------------------------------- |
+| `MODEL_PROMOTED`      | Full                            |
+| `TRAINING_COMPLETED`  | Selective (eval, export)        |
+| `REGRESSION_DETECTED` | Full                            |
+| `NAS_COMPLETED`       | Selective (model, eval, export) |
 
 **Cooldown:** 5-second minimum between full invalidations
 
