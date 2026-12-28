@@ -8,6 +8,7 @@ import LoadingSpinner from '../components/LoadingSpinner';
 import { AccountPage } from '../components/AccountPage';
 import { BOARD_CHOICES } from '../components/BoardPicker';
 import { Button } from '../components/ui/Button';
+import { ButtonLink } from '../components/ui/ButtonLink';
 import { extractErrorMessage } from '../utils/errorReporting';
 
 const INVITE_READ_TIMEOUT_MS = 15_000;
@@ -43,15 +44,40 @@ type InviteInfo = z.infer<typeof inviteDetails>;
 
 export default function JoinByInvitePage() {
   const { inviteCode } = useParams<{ inviteCode: string }>();
+  return <Invitation key={inviteCode} inviteCode={inviteCode} />;
+}
+
+function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   const { user } = useAuth();
   const userId = user?.id;
   const [attempt, setAttempt] = useState(0);
+
+  // A storage event can briefly sign a tab out while the new profile loads.
+  // Don't send that tab through login and automatically seat a different account.
+  const [joinAs, setJoinAs] = useState<string | null | undefined>(userId);
+  const changed = joinAs !== userId;
+  useEffect(() => {
+    // Switching back must not silently retry an earlier seat request.
+    if (changed) setJoinAs(null);
+  }, [changed]);
+
+  if (changed && !userId && inviteCode && InviteCodeSchema.safeParse(inviteCode).success) {
+    return (
+      <AccountPage title="Your sign-in changed" intro="Sign in to continue with this invitation.">
+        <ButtonLink to="/login" state={{ from: '/join/' + inviteCode }}>
+          Sign in to join
+        </ButtonLink>
+      </AccountPage>
+    );
+  }
 
   // Replace the old error, room details and Spectate action on the first
   // render for a new invitation or viewer, before request effects run.
   return (
     <InviteAttempt
-      key={JSON.stringify([inviteCode, userId, attempt])}
+      key={JSON.stringify([userId, changed, attempt])}
+      confirmJoin={changed ? () => setJoinAs(userId) : undefined}
+      username={user?.username}
       onRetry={() => setAttempt(attempt + 1)}
       inviteCode={inviteCode}
       userId={userId}
@@ -60,15 +86,20 @@ export default function JoinByInvitePage() {
 }
 
 function InviteAttempt({
+  confirmJoin,
+  username,
   inviteCode,
   userId,
   onRetry,
 }: {
+  confirmJoin: (() => void) | undefined;
+  username: string | undefined;
   onRetry: () => void;
   inviteCode: string | undefined;
   userId: string | undefined;
 }) {
   const navigate = useNavigate();
+  const needsConfirmation = !!confirmJoin;
   const [error, setError] = useState<string | null>(null);
   const [gameInfo, setGameInfo] = useState<InviteInfo | null>(null);
   const [canRetry, setCanRetry] = useState(false);
@@ -112,7 +143,7 @@ function InviteAttempt({
 
     async function lookup(code: string) {
       const reply = await bounded(
-        (signal) => gameApi.getGameByInvite(code, signal),
+        (signal) => gameApi.getGameByInvite(code, signal, userId),
         INVITE_READ_TIMEOUT_MS,
         'The invitation took too long to load. Check your connection and reopen the link.'
       );
@@ -159,9 +190,13 @@ function InviteAttempt({
         setError('This game is full. Try again if a seat opens up.');
         return;
       }
+      if (needsConfirmation) {
+        setIsJoining(false);
+        return;
+      }
       try {
         const result = await bounded(
-          (signal) => gameApi.joinByInvite(code, signal),
+          (signal) => gameApi.joinByInvite(code, signal, userId),
           INVITE_JOIN_TIMEOUT_MS,
           'Could not confirm your seat. Check your games in the lobby.'
         );
@@ -189,11 +224,14 @@ function InviteAttempt({
       cancelled = true;
       cancelRequest?.();
     };
-  }, [inviteCode, userId, navigate]);
+  }, [inviteCode, userId, navigate, needsConfirmation]);
 
-  if (!error) {
+  const askToJoin = !isJoining && !error && gameInfo ? confirmJoin : undefined;
+  if (!error && !askToJoin) {
     return (
-      <AccountPage title={isJoining ? 'Joining the game…' : 'Opening the invitation…'}>
+      <AccountPage
+        title={isJoining && !needsConfirmation ? 'Joining the game…' : 'Opening the invitation…'}
+      >
         <LoadingSpinner size="lg" />
       </AccountPage>
     );
@@ -201,7 +239,16 @@ function InviteAttempt({
 
   const board = BOARD_CHOICES.find(({ value }) => value === gameInfo?.boardType);
   return (
-    <AccountPage title="You can’t join this game" intro={error}>
+    <AccountPage
+      title={askToJoin ? 'Your sign-in changed' : 'You can’t join this game'}
+      intro={
+        askToJoin ? (
+          <p className="break-words">Join this game as {username || 'the current player'}?</p>
+        ) : (
+          error
+        )
+      }
+    >
       {gameInfo && (
         <p className="text-soft">
           {board?.name ?? gameInfo.boardType} board, {gameInfo.playerCount} of {gameInfo.maxPlayers}{' '}
@@ -209,18 +256,14 @@ function InviteAttempt({
         </p>
       )}
       <div className="flex flex-wrap gap-3">
-        {canRetry && (
-          <Button type="button" onClick={onRetry}>
-            Try again
+        {(askToJoin || canRetry) && (
+          <Button type="button" onClick={askToJoin ?? onRetry}>
+            {askToJoin ? 'Join this game' : 'Try again'}
           </Button>
         )}
-        <Button
-          type="button"
-          variant={canRetry ? 'secondary' : 'primary'}
-          onClick={() => navigate('/lobby')}
-        >
+        <ButtonLink to="/lobby" variant={askToJoin || canRetry ? 'secondary' : 'primary'}>
           Go to the lobby
-        </Button>
+        </ButtonLink>
         {gameInfo?.allowSpectators && gameInfo.status === 'active' && (
           <Button
             type="button"
