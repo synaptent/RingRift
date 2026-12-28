@@ -829,36 +829,49 @@ describe('completed game browser', () => {
       expect(screen.getByText('1–10 of 10')).toBeVisible();
     });
 
-    it('keeps Cancel usable when another correction moves the pending row off this page', async () => {
-      const first = batch(0, 101);
-      for (const game of first.games.slice(0, 12)) game.boardType = 'square8';
-      const next = batch(100, 101);
-      next.games[0].id = 'g0';
-      list.mockResolvedValueOnce(first);
-      const finish = pending();
-      const history = jest.mocked(gameApi.getGameHistory);
-      history.mockReturnValueOnce(new Promise(() => {}));
-      jest.mocked(gameApi.getGameDetails).mockReturnValueOnce(new Promise(() => {}));
-      render(panel());
-      await screen.findByText('g0');
-      fireEvent.change(screen.getByLabelText('Filter by board type'), {
-        target: { value: 'square8' },
-      });
-      fireEvent.click(screen.getByLabelText('Next page'));
-      await loadMore();
-      fireEvent.click(screen.getByText('g10'));
-      await act(async () => finish(next));
-      expect(screen.queryByText('g10')).toBeNull();
-      expect(screen.getByText('g11')).toBeVisible();
-      expect(history.mock.calls[0][1]?.aborted).toBe(false);
-      const cancel = screen.getByRole('button', { name: 'Cancel loading replay' });
-      cancel.focus();
-      await act(async () => {
-        fireEvent.click(cancel);
-      });
-      expect(history.mock.calls[0][1]?.aborted).toBe(true);
-      expect(screen.getByRole('button', { name: /Game Replay/ })).toHaveFocus();
-    });
+    it.each([false, true])(
+      'restores focus when a pending row shifts off this page (Help open %s)',
+      async (withHelp) => {
+        const first = batch(0, 101);
+        for (const game of first.games.slice(0, 12)) game.boardType = 'square8';
+        const next = batch(100, 101);
+        next.games[0].id = 'g0';
+        list.mockResolvedValueOnce(first);
+        const finish = pending();
+        const history = jest.mocked(gameApi.getGameHistory);
+        history.mockReturnValueOnce(new Promise(() => {}));
+        jest.mocked(gameApi.getGameDetails).mockReturnValueOnce(new Promise(() => {}));
+        render(panel());
+        await screen.findByText('g0');
+        fireEvent.change(screen.getByLabelText('Filter by board type'), {
+          target: { value: 'square8' },
+        });
+        fireEvent.click(screen.getByLabelText('Next page'));
+        await loadMore();
+        const row = screen.getByRole('button', { name: /^g10 / });
+        row.focus();
+        fireEvent.click(row);
+        const help = withHelp
+          ? render(<BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />)
+          : null;
+        await act(async () => finish(next));
+        if (help) {
+          expect(screen.getByLabelText('Close board controls')).toHaveFocus();
+          help.unmount();
+        }
+        expect(screen.getByRole('button', { name: /Game Replay/ })).toHaveFocus();
+        expect(screen.queryByText('g10')).toBeNull();
+        expect(screen.getByText('g11')).toBeVisible();
+        expect(history.mock.calls[0][1]?.aborted).toBe(false);
+        const cancel = screen.getByRole('button', { name: 'Cancel loading replay' });
+        cancel.focus();
+        await act(async () => {
+          fireEvent.click(cancel);
+        });
+        expect(history.mock.calls[0][1]?.aborted).toBe(true);
+        expect(screen.getByRole('button', { name: /Game Replay/ })).toHaveFocus();
+      }
+    );
 
     it('deduplicates overlapping pages but advances by the raw page size', async () => {
       const overlap = batch(100, 201);

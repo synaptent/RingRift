@@ -430,7 +430,7 @@ function AccountReplayPanel({
       ? summaryRef.current
       : (selectedGameRef.current ?? headerRef.current);
     if (target) restore?.(target);
-  }, [inReplayMode, isLoadingReplay, currentMoveIndex]);
+  }, [inReplayMode, isLoadingReplay, currentMoveIndex, userGames]);
 
   // Keep the selected row through playback. A page can finish after the
   // recording opens, even before React commits the first board.
@@ -473,6 +473,8 @@ function AccountReplayPanel({
     // Replacing a value keeps its original position in the list.
     for (const game of games) byId.set(game.id, game);
     const merged = [...byId.values()];
+    // A different row changing filters can shift the focused button off this page.
+    restoreFocus.current = captureFocusReturn(contentRef.current);
     setUserGames(merged);
 
     const selected = activeReplay.current?.selected;
