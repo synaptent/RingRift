@@ -568,21 +568,6 @@ export const SandboxGameHost: React.FC = () => {
   }, []);
   const launch = useGameLaunch(updateLaunchStage);
 
-  // A profile can arrive after a visitor opens a link or starts typing.
-  // Resolving that initial lookup keeps the same drafts and local launch.
-  // A later account change retires both, leaving the running board intact.
-  const account = user?.id ?? (isLoading ? undefined : null);
-  const [session, setSession] = useState({ account, generation: 0 });
-  if (session.account !== account) {
-    setSession({
-      account,
-      generation: session.account === undefined ? session.generation : session.generation + 1,
-    });
-  }
-  React.useLayoutEffect(() => {
-    if (session.generation > 0) launch.cancel();
-  }, [launch, session.generation]);
-
   const pendingFork = useRef<{ position: GameState; signal: AbortSignal } | null>(null);
   const checkScenario = useCallback(
     (
@@ -697,6 +682,7 @@ export const SandboxGameHost: React.FC = () => {
     setReplayState,
     replayAnimation,
     setReplayAnimation,
+    clearReplay,
     isViewingHistory,
     setIsViewingHistory,
     historyViewIndex,
@@ -705,7 +691,6 @@ export const SandboxGameHost: React.FC = () => {
     setHasHistorySnapshots,
     handleLoadScenario: hookHandleLoadScenario,
     handleForkFromReplay: hookHandleForkFromReplay,
-    handleResetScenario: _hookHandleResetScenario,
     clearScenarioContext,
     originalScenarioRef,
   } = useSandboxScenarios<LoadableScenario>({
@@ -714,6 +699,21 @@ export const SandboxGameHost: React.FC = () => {
     onStateVersionChange: handleStateVersionChange,
     onUIStateReset: resetGameUIState,
   });
+
+  // Resolving the first profile lookup keeps drafts and the pending launch.
+  const account = user?.id ?? (isLoading ? undefined : null);
+  const [session, setSession] = useState({ account, generation: 0 });
+  if (session.account !== account) {
+    setSession({
+      account,
+      generation: session.account === undefined ? session.generation : session.generation + 1,
+    });
+    // Keep the live game, but never commit the old viewer's replay to the board or save dialog.
+    if (session.account != null) clearReplay();
+  }
+  React.useLayoutEffect(() => {
+    if (session.generation > 0) launch.cancel();
+  }, [launch, session.generation]);
 
   // A fork is tied to one snapshot, even when another move has the same game id.
   useEffect(() => {

@@ -61,7 +61,7 @@ export function createSandboxGameState(overrides: Partial<GameState> = {}): Game
   const board = createEmptySquareBoard(8);
   // Single stack at (0,0) for selection tests
   const key = '0,0';
-  (board.stacks as Map<string, any>).set(key, {
+  board.stacks.set(key, {
     rings: [1],
     stackHeight: 1,
     capHeight: 1,
@@ -116,7 +116,12 @@ export function setIsMobile(value: boolean) {
   mod.useIsMobile.mockReturnValue(value);
 }
 
-export function createMockSandboxContext(overrides: Partial<any> = {}): any {
+type SandboxOverrides = {
+  sandboxEngine?: Record<string, unknown> | null;
+  [field: string]: unknown;
+};
+
+export function createMockSandboxContext(overrides: SandboxOverrides = {}) {
   const config = createLocalConfig();
   const base = {
     config,
