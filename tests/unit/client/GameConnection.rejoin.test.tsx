@@ -18,6 +18,8 @@ jest.mock('react-hot-toast', () => ({
 const game = createTestGameState({ numPlayers: 3, currentPlayer: 1 });
 const gameId = game.id;
 const gameState = { ...game, board: serializeBoardState(game.board) };
+const hex = createTestGameState({ id: gameId, boardType: 'hex8', numPlayers: 3, currentPlayer: 1 });
+const hexState = { ...hex, board: serializeBoardState(hex.board) };
 const timestamp = new Date(0).toISOString();
 const snapshot = { type: 'game_update', data: { gameId, gameState }, timestamp };
 const tick = (ms: number) =>
@@ -37,7 +39,7 @@ function transport() {
   return { socket, join };
 }
 
-function session() {
+function session(initial = gameState) {
   const { socket, join } = transport();
   const { result, unmount } = renderHook(
     () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
@@ -45,7 +47,7 @@ function session() {
   );
   act(() => {
     socket.emit('connect');
-    socket.emit('game_state', snapshot);
+    socket.emit('game_state', { ...snapshot, data: { gameId, gameState: initial } });
     socket.emit('chat_message', { sender: 'two', text: 'hello', timestamp });
   });
   expect(result.current.shell.gameId).toBe(gameId);
@@ -170,12 +172,19 @@ it.each([
   ['absent board', { board: undefined }],
   ['empty board object', { board: {} }],
   ['wrong geometry', { board: { ...gameState.board, type: 'hex8' } }],
+  ['valid Hex8 snapshot for the same Square8 room', hexState],
+  [
+    'valid Hex8 terminal snapshot for the same Square8 room',
+    { ...hexState, gameStatus: 'completed' },
+  ],
   ['invalid size', { board: { ...gameState.board, size: 0 } }],
   ['absent stacks', { board: { ...gameState.board, stacks: null } }],
   ['absent markers', { board: { ...gameState.board, markers: undefined } }],
   ['broken territory map', { board: { ...gameState.board, collapsedSpaces: [] } }],
   ['absent players', { players: undefined }],
   ['missing waiting player', { gameStatus: 'waiting', players: [null] }],
+  ['delayed partial lobby', { gameStatus: 'waiting', players: game.players.slice(0, 1) }],
+  ['delayed full lobby', { gameStatus: 'waiting' }],
   [
     'too many seats',
     {
@@ -190,6 +199,19 @@ it.each([
   ['null player', { players: [game.players[0], null, game.players[2]] }],
   ['duplicate active seat', { players: [game.players[0], game.players[0]] }],
   ['missing paused seat', { gameStatus: 'paused', players: [game.players[0], game.players[2]] }],
+  ['missing last seat', { players: game.players.slice(0, 2) }],
+  [
+    'smaller paused game',
+    { gameStatus: 'paused', maxPlayers: 2, players: game.players.slice(0, 2) },
+  ],
+  [
+    'larger active game',
+    { maxPlayers: 4, players: createTestGameState({ numPlayers: 4 }).players },
+  ],
+  [
+    'smaller terminal snapshot',
+    { gameStatus: 'completed', maxPlayers: 2, players: game.players.slice(0, 2) },
+  ],
 ] as const)('keeps the old board and the original Retry deadline on %s', (_, change) => {
   const { socket, result, board, join } = session();
   tick(9999);
@@ -212,12 +234,11 @@ it.each([
   expect(result.current.room.gameState?.board.size).toBe(gameState.board.size);
 });
 
-it.each(['active', 'paused', 'waiting'] as const)(
-  'recovers with a valid %s roster without imposing player order or a full lobby',
+it.each(['active', 'paused'] as const)(
+  'recovers with a valid %s roster without imposing player order',
   (gameStatus) => {
     const { socket, result } = session();
-    const players =
-      gameStatus === 'waiting' ? game.players.slice(0, 1) : [...game.players].reverse();
+    const players = [...game.players].reverse();
     act(() => {
       socket.emit('game_state', {
         ...snapshot,
@@ -230,6 +251,125 @@ it.each(['active', 'paused', 'waiting'] as const)(
     expect(result.current.room.gameState?.players).toEqual(players);
   }
 );
+
+it('rejoins a lobby that is still filling before play starts', () => {
+  const lobby = { ...gameState, gameStatus: 'waiting' as const, players: game.players.slice(0, 1) };
+  const { socket, result, board } = session(lobby);
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...lobby, players: [null] } },
+    });
+  });
+  expect(result.current.shell.connectionStatus).toBe('reconnecting');
+  expect(result.current.room.gameState).toBe(board);
+  const players = game.players.slice(0, 2);
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...lobby, players } },
+    });
+  });
+  tick(10000);
+  expect(result.current.shell.connectionStatus).toBe('connected');
+  expect(result.current.room.gameState?.gameStatus).toBe('waiting');
+  expect(result.current.room.gameState?.players).toEqual(players);
+});
+
+it.each(['active', 'paused'] as const)(
+  'keeps the %s board when a lobby frame arrives after rejoining',
+  (gameStatus) => {
+    const { socket, result } = session({ ...gameState, gameStatus });
+    act(() => {
+      socket.emit('game_state', {
+        ...snapshot,
+        data: { gameId, gameState: { ...gameState, gameStatus } },
+      });
+    });
+    const resumed = result.current.room.gameState;
+    const actions = result.current.room.boardSession;
+    expect(resumed?.gameStatus).toBe(gameStatus);
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    act(() => {
+      socket.emit('game_state', {
+        ...snapshot,
+        data: { gameId, gameState: { ...gameState, gameStatus: 'waiting' } },
+      });
+    });
+    expect(result.current.room.gameState).toBe(resumed);
+    expect(result.current.room.boardSession).toBe(actions);
+  }
+);
+
+it('allows a waiting room to fill, then retains every seat in the four-player game', () => {
+  const { socket } = transport();
+  const { result } = renderHook(
+    () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
+    { wrapper: GameProvider }
+  );
+  const players = createTestGameState({ numPlayers: 4 }).players;
+  const send = (gameStatus: string, seats: number) =>
+    socket.emit('game_state', {
+      ...snapshot,
+      data: {
+        gameId,
+        gameState: {
+          ...gameState,
+          gameStatus,
+          maxPlayers: seats,
+          players: players.slice(0, seats),
+        },
+      },
+    });
+  act(() => {
+    socket.emit('connect');
+    send('waiting', 2);
+  });
+  expect(result.current.room.gameState?.players).toHaveLength(2);
+  act(() => {
+    send('active', 4);
+  });
+  const full = result.current.room.gameState;
+  expect(full?.players).toHaveLength(4);
+  act(() => {
+    socket.emit('disconnect', 'transport close');
+    socket.emit('connect');
+    send('active', 3);
+  });
+  expect(result.current.room.gameState).toBe(full);
+  expect(result.current.shell.connectionStatus).toBe('reconnecting');
+  act(() => {
+    send('paused', 4);
+  });
+  expect(result.current.shell.connectionStatus).toBe('connected');
+  expect(result.current.room.gameState?.gameStatus).toBe('paused');
+});
+
+it('allows the first full board after a lobby and a result without a board', () => {
+  const { socket } = transport();
+  const { result } = renderHook(() => useGame(), { wrapper: GameProvider });
+  act(() => {
+    void result.current.connectToGame(gameId);
+    socket.emit('connect');
+    socket.emit('game_state', {
+      ...snapshot,
+      data: {
+        gameId,
+        gameState: { ...gameState, gameStatus: 'waiting', players: game.players.slice(0, 1) },
+      },
+    });
+    socket.emit('game_over', { data: { gameId, gameResult: { reason: 'draw' } } });
+  });
+  expect(result.current.victoryState?.reason).toBe('draw');
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...gameState, gameStatus: 'completed' } },
+    });
+  });
+  expect(result.current.gameState?.players).toHaveLength(3);
+  expect(result.current.gameState?.gameStatus).toBe('completed');
+});
 
 it('gives a second network interruption its own full wait and cleans up on unmount', () => {
   const { result, loseAndReturn, unmount } = session();
@@ -251,9 +391,20 @@ it.each([
   ['invalid winner', { gameResult: { ...timeout, winner: '2' } }],
   ['absent winner seat on a result-only frame', { gameResult: { ...timeout, winner: 4 } }],
   ['unfinished board', { gameResult: timeout, gameState }],
+  [
+    'valid Hex8 result for the same Square8 room',
+    { gameResult: timeout, gameState: { ...hexState, gameStatus: 'completed' } },
+  ],
   ['missing seat', { gameResult: { ...timeout, winner: 4 }, gameState: ended }],
   ['empty board', { gameResult: timeout, gameState: {} }],
   ['empty roster', { gameResult: { reason: 'draw' }, gameState: { ...ended, players: [] } }],
+  [
+    'two-seat ending for a three-player room',
+    {
+      gameResult: timeout,
+      gameState: { ...ended, maxPlayers: 2, players: game.players.slice(0, 2) },
+    },
+  ],
   [
     'phantom seat',
     { gameResult: timeout, gameState: { ...ended, players: [game.players[0], null] } },
@@ -362,6 +513,59 @@ it.each(['result only', 'final board', 'terminal snapshot'])(
     expect(result.current.room.pendingRematchRequest?.id).toBe('next');
   }
 );
+
+it('keeps the board type through a result-only ending and accepts the matching final position', () => {
+  const { socket, result, board } = session();
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: timeout },
+      timestamp,
+    });
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...hexState, gameStatus: 'completed' } },
+    });
+  });
+  expect(result.current.room.gameState).toBe(board);
+  expect(result.current.room.victoryState).toEqual(timeout);
+  act(() => {
+    socket.emit('game_state', { ...snapshot, data: { gameId, gameState: ended } });
+  });
+  expect(result.current.room.gameState?.gameStatus).toBe('completed');
+  expect(result.current.room.gameState?.boardType).toBe('square8');
+});
+
+it.each([
+  ['a different board type', hexState],
+  ['a lobby', { ...gameState, gameStatus: 'waiting', players: game.players.slice(0, 1) }],
+] as const)('rejects %s on manual Retry but allows it in a new room', (_, incoming) => {
+  const { result, board } = session();
+  tick(10000);
+  const retry = transport();
+  act(() => {
+    result.current.shell.reconnect();
+    retry.socket.emit('connect');
+    retry.socket.emit('game_state', { ...snapshot, data: { gameId, gameState: incoming } });
+  });
+  expect(result.current.shell.connectionStatus).toBe('reconnecting');
+  expect(result.current.room.gameState).toBe(board);
+  const next = transport();
+  const nextId = 'next-room';
+  act(() => {
+    void result.current.room.connectToGame(nextId);
+    next.socket.emit('connect');
+    next.socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId: nextId, gameState: { ...incoming, id: nextId } },
+    });
+  });
+  expect(result.current.room.gameId).toBe(nextId);
+  expect(result.current.room.gameState?.gameStatus).toBe(incoming.gameStatus);
+  expect(result.current.room.gameState?.players).toEqual(incoming.players);
+  expect(result.current.room.gameState?.boardType).toBe(incoming.boardType);
+  expect(result.current.room.gameState?.board.size).toBe(incoming.board.size);
+});
 
 it('cannot close a live room with a terminal snapshot missing its seats', () => {
   const { socket, result, board } = session();

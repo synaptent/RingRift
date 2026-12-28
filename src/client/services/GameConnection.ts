@@ -25,15 +25,33 @@ import type {
   PlayerDisconnectedPayload,
   PlayerReconnectedPayload,
 } from '../../shared/types/websocket';
-import { BOARD_CONFIGS, type Move, type PlayerChoice } from '../../shared/types/game';
+import {
+  BOARD_CONFIGS,
+  type BoardType,
+  type Move,
+  type PlayerChoice,
+} from '../../shared/types/game';
 import type { GameConnection, GameEventHandlers, ConnectionStatus } from '../domain/GameAPI';
+
+interface BoardRoom {
+  id: string;
+  boardType: BoardType | undefined;
+  lobbySeats: number | undefined;
+  startedSeats: number | undefined;
+  ended: boolean;
+}
 
 // Hydration defaults missing maps to empty ones. A partial frame must
 // neither erase the retained board nor end the wait for a room snapshot.
-function hasBoardSnapshot(state: GameStateUpdateMessage['data']['gameState']): boolean {
+function hasBoardSnapshot(
+  state: GameStateUpdateMessage['data']['gameState'],
+  room: BoardRoom | null
+): boolean {
   const board = state?.board;
   if (!board || board.type !== state.boardType || !Array.isArray(state.players)) return false;
-  if (!hasBoardSeats(state)) return false;
+  // A well-formed board for a different geometry cannot replace this room's board.
+  if (room?.boardType !== undefined && state.boardType !== room.boardType) return false;
+  if (!hasBoardSeats(state, room?.startedSeats)) return false;
   if (!Number.isInteger(board.size) || board.size !== BOARD_CONFIGS[board.type]?.size) return false;
   return [board.stacks, board.markers, board.collapsedSpaces].every(
     (map) => map !== null && typeof map === 'object' && !Array.isArray(map)
@@ -44,13 +62,23 @@ function isFinalBoard(state: GameStateUpdateMessage['data']['gameState']): boole
   return ['completed', 'finished', 'abandoned'].includes(state.gameStatus);
 }
 
-function hasBoardSeats({
-  players,
-  gameStatus,
-}: GameStateUpdateMessage['data']['gameState']): boolean {
+function hasBoardSeats(
+  { players, gameStatus, maxPlayers }: GameStateUpdateMessage['data']['gameState'],
+  startedSeats?: number
+): boolean {
   // GameEngine numbers the roster from one, including eliminated seats.
   // Only a waiting room can still be short of players.
-  if ((gameStatus !== 'waiting' && players.length < 2) || players.length > 4) return false;
+  if (players.length > 4) return false;
+  if (gameStatus === 'waiting') {
+    // An active or paused game never returns to the lobby. Even a full
+    // lobby snapshot would hide the board and end the wait for a resync.
+    if (startedSeats !== undefined) return false;
+  } else {
+    if (players.length < 2 || players.length !== maxPlayers) return false;
+    // A contiguous prefix can still be a truncated roster. Departures remove
+    // rings, not seats. Only the lobby can change size before play starts.
+    if (startedSeats !== undefined && players.length !== startedSeats) return false;
+  }
   const seats = new Set(players.map((player) => player?.playerNumber));
   for (let seat = 1; seat <= players.length; seat++) {
     if (!seats.has(seat)) return false;
@@ -71,15 +99,15 @@ const endingReasons = new Set<GameOverMessage['data']['gameResult']['reason']>([
 
 // A result alone can close a retained board. When the server also sends a
 // final position it must be safe to hydrate before retiring live actions.
-function hasGameEnding(data: GameOverMessage['data'], knownSeats?: number): boolean {
+function hasGameEnding(data: GameOverMessage['data'], room: BoardRoom | null): boolean {
   const { gameResult, gameState } = data;
   if (!endingReasons.has(gameResult?.reason)) return false;
   if (gameState !== undefined) {
-    if (!hasBoardSnapshot(gameState)) return false;
+    if (!hasBoardSnapshot(gameState, room)) return false;
     if (!isFinalBoard(gameState)) return false;
   }
   const { winner } = gameResult;
-  const seatCount = gameState?.players.length ?? knownSeats ?? 4;
+  const seatCount = gameState?.players.length ?? room?.startedSeats ?? room?.lobbySeats ?? 4;
   return winner === undefined || (Number.isInteger(winner) && winner >= 1 && winner <= seatCount);
 }
 
@@ -138,7 +166,7 @@ export class SocketGameConnection implements GameConnection {
   private readonly onPing = () => this.handlers.onHeartbeat?.();
   // A result can arrive before the final board. Retain the ending across
   // transport retries for this room. An accepted rematch gets a new room.
-  private boardRoom: { id: string; seats: number | undefined; ended: boolean } | null = null;
+  private boardRoom: BoardRoom | null = null;
 
   async connect(targetGameId: string): Promise<void> {
     // If already connected to this game, do nothing.
@@ -219,22 +247,31 @@ export class SocketGameConnection implements GameConnection {
     socket.on('game_state', (payload: GameStateUpdateMessage) => {
       if (this.socket !== socket || !matchesRoom(payload?.data)) return;
       const { gameState } = payload.data;
-      if (!hasBoardSnapshot(gameState)) return;
+      if (!hasBoardSnapshot(gameState, this.boardRoom)) return;
       const ended = isFinalBoard(gameState);
       if (!ended && this.boardRoom?.ended) return;
       cancelWait();
       needsSnapshot = false;
-      this.boardRoom = { id: targetGameId, seats: gameState.players.length, ended };
+      const waiting = gameState.gameStatus === 'waiting';
+      this.boardRoom = {
+        id: targetGameId,
+        boardType: gameState.boardType,
+        lobbySeats: waiting ? gameState.players.length : undefined,
+        startedSeats: waiting ? undefined : gameState.players.length,
+        ended,
+      };
       this.handlers.onGameState(payload);
       this.setStatus('connected');
     });
 
     socket.on('game_over', (payload: GameOverMessage) => {
       if (this.socket !== socket || !matchesRoom(payload?.data)) return;
-      if (!hasGameEnding(payload.data, this.boardRoom?.seats)) return;
+      if (!hasGameEnding(payload.data, this.boardRoom)) return;
       this.boardRoom = {
         id: targetGameId,
-        seats: payload.data.gameState?.players.length ?? this.boardRoom?.seats,
+        boardType: payload.data.gameState?.boardType ?? this.boardRoom?.boardType,
+        lobbySeats: this.boardRoom?.lobbySeats,
+        startedSeats: payload.data.gameState?.players.length ?? this.boardRoom?.startedSeats,
         ended: true,
       };
       if (needsSnapshot) {
