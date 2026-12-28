@@ -47,6 +47,14 @@ export default function JoinByInvitePage() {
   return <Invitation key={inviteCode} inviteCode={inviteCode} />;
 }
 
+function signedOutOfStorage(): boolean {
+  try {
+    return !localStorage.getItem('token');
+  } catch {
+    return false;
+  }
+}
+
 function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   const { user } = useAuth();
   const userId = user?.id;
@@ -62,6 +70,22 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   }, [changed]);
 
   if (changed && !userId && inviteCode && InviteCodeSchema.safeParse(inviteCode).success) {
+    // A pending profile can complete a login redirect without a form submission.
+    // Keep the invitation mounted and omit the navigation bar's return link too.
+    if (!signedOutOfStorage()) {
+      return (
+        <main id="main-content" className="mx-auto max-w-md p-6 text-ink">
+          <h1 className="text-3xl font-extrabold">Your sign-in changed</h1>
+          <p role="status" className="my-4 text-soft">
+            You can choose whether to join once your account loads. If it doesn’t load, sign in
+            again and reopen the invitation.
+          </p>
+          <ButtonLink to="/login" variant="secondary">
+            Sign in separately
+          </ButtonLink>
+        </main>
+      );
+    }
     return (
       <AccountPage title="Your sign-in changed" intro="Sign in to continue with this invitation.">
         <ButtonLink to="/login" state={{ from: '/join/' + inviteCode }}>
