@@ -4,6 +4,8 @@ import {
   SaveMoveData,
 } from '../../src/server/services/GamePersistenceService';
 import { Move, GameState, GameResult, BoardType } from '../../src/shared/types/game';
+import { createInitialGameState } from '../../src/shared/engine/initialState';
+import { addCollapsedSpace, addMarker, addStack, createTestPlayer, pos } from '../utils/fixtures';
 
 // Mock the database connection module
 jest.mock('../../src/server/database/connection', () => ({
@@ -393,7 +395,6 @@ describe('GamePersistenceService', () => {
     it.each(['length', 'same-size'])(
       'refuses an external finish from a stale %s prefix before any rating write',
       async (variant) => {
-        const { createInitialGameState } = require('../../src/shared/engine/initialState');
         const state = createInitialGameState(
           'g',
           'square8',
@@ -720,6 +721,92 @@ describe('GamePersistenceService', () => {
   });
 
   describe('deserializeGameState', () => {
+    async function saveSnapshot(withInternal = false) {
+      const state = createInitialGameState(
+        'snapshot',
+        'square8',
+        [createTestPlayer(1), createTestPlayer(2)],
+        { type: 'rapid', initialTime: 600, increment: 0 },
+        false
+      );
+      state.gameStatus = 'active';
+      state.createdAt = new Date(1000);
+      state.lastMoveAt = new Date(2000);
+      const action: Move = {
+        id: 'm1',
+        type: 'place_ring',
+        player: 1,
+        to: pos(1, 1),
+        moveNumber: 1,
+        timestamp: state.lastMoveAt,
+        thinkTime: 1000,
+      };
+      const progress = { markers: 1, collapsed: 1, eliminated: 0, S: 2 };
+      state.moveHistory.push(action);
+      state.history.push({
+        moveNumber: 1,
+        action,
+        actor: 1,
+        phaseBefore: 'ring_placement',
+        phaseAfter: 'movement',
+        statusBefore: 'active',
+        statusAfter: 'active',
+        progressBefore: progress,
+        progressAfter: progress,
+      });
+      state.currentPhase = 'movement';
+      addStack(state.board, action.to, 1);
+      addMarker(state.board, pos(0, 0), 2);
+      addCollapsedSpace(state.board, pos(2, 2), 1);
+      state.board.territories.set('region', {
+        spaces: [pos(2, 2)],
+        controllingPlayer: 1,
+        isDisconnected: true,
+      });
+      const metadata = { rulesOptions: { swapRuleEnabled: true } };
+      mockPrisma.game.findUnique.mockResolvedValue({ gameState: JSON.stringify(metadata) });
+      if (withInternal) {
+        await GamePersistenceService.updateGameStateWithInternal(state.id, state, {
+          hasPlacedThisTurn: true,
+        });
+      } else {
+        await GamePersistenceService.updateGameState(state.id, state);
+      }
+      const json: string = mockPrisma.game.update.mock.calls[0][0].data.gameState;
+      return { state, metadata, json };
+    }
+
+    it.each([false, true])('reads the saved snapshot (internal state %s)', async (internal) => {
+      const { state, metadata, json } = await saveSnapshot(internal);
+      const restored = GamePersistenceService.deserializeGameState(json);
+      expect(restored).toEqual({
+        ...state,
+        ...metadata,
+        ...(internal && { _internalState: { hasPlacedThisTurn: true } }),
+      });
+      expect(restored.createdAt).toBeInstanceOf(Date);
+      expect(restored.lastMoveAt).toBeInstanceOf(Date);
+      expect(restored.moveHistory[0].timestamp).toBeInstanceOf(Date);
+      expect(restored.history[0].action.timestamp).toBeInstanceOf(Date);
+    });
+
+    it.each([
+      { maxPlayers: undefined },
+      { board: { type: 'square8' } },
+      { createdAt: '2026-02-30T00:00:00.000Z' },
+      { lastMoveAt: null },
+      { moveHistory: [{ timestamp: false }] },
+      { history: [{ action: { timestamp: 'yesterday' } }] },
+      { turnNumber: 1 },
+      { numPlayers: 2 },
+    ])('rejects a damaged snapshot with %j', async (corrupt) => {
+      const { json } = await saveSnapshot();
+      const damaged = JSON.stringify({ ...JSON.parse(json), ...corrupt });
+      expect(() => GamePersistenceService.deserializeGameState(damaged)).toThrow(
+        'Game state validation failed'
+      );
+    });
+
     it('should reconstruct Maps from serialized arrays', () => {
       const serialized = JSON.stringify({
         id: 'game-123',
@@ -1377,7 +1464,6 @@ describe('GamePersistenceService', () => {
 
 describe('atomic turn checkpoint', () => {
   it('commits the complete holdout record once and rejects changes to the result on retry', async () => {
-    const { createInitialGameState } = require('../../src/shared/engine/initialState');
     const state = createInitialGameState(
       'g',
       'square8',
@@ -1457,7 +1543,6 @@ describe('atomic turn checkpoint', () => {
   });
 
   it('queues a move-driven human win in the turn and applies it to the person after a swap', async () => {
-    const { createInitialGameState } = require('../../src/shared/engine/initialState');
     const state = createInitialGameState(
       'g',
       'hex8',
@@ -1528,7 +1613,6 @@ describe('atomic turn checkpoint', () => {
   });
 
   it('stores every action, preserves creation metadata and rejects conflicting retries', async () => {
-    const { createInitialGameState } = require('../../src/shared/engine/initialState');
     const state = createInitialGameState(
       'g',
       'hex8',
