@@ -42,8 +42,9 @@ from ..rules.mutable_state import MutableGameState
 from ..rules.recorded_departure import departed_seats
 from .search_state import RulesSearchState
 from .bounded_transposition_table import BoundedTranspositionTable
-from .heuristic_ai import HeuristicAI
+from .heuristic_ai import RACE_VALUE_SCALE, HeuristicAI
 from .tt_key import tt_key
+from .turn_race import scored_value
 
 if TYPE_CHECKING:
     import torch
@@ -56,6 +57,8 @@ MAX_FORCED_EXTENSIONS = 8
 # Most consecutive same-player moves searched without spending depth when
 # turn_based_depth=True; prevents RecursionError on cyclic multi-move chains.
 MAX_SAME_PLAYER_EXTENSIONS = 16
+# The score of a won game; no position in play comes near it.
+WON = 100000.0
 
 
 def _is_non_scalar_sequence(val: Any) -> bool:
@@ -491,6 +494,11 @@ class MaxNAI(_SeatValues, HeuristicAI):
 
         # Use heuristic evaluation for each player's perspective
         immutable = state.to_immutable()
+        if self.config.race_scoring and self._num_players == 2:
+            value = scored_value(self, immutable)
+            if value is not None:  # one side's gain is the other's loss
+                mine = RACE_VALUE_SCALE * value
+                return {self.player_number: mine, 3 - self.player_number: -mine}
         scores = {}
         original_player = self.player_number
 
@@ -771,6 +779,10 @@ class MaxNAI(_SeatValues, HeuristicAI):
         last_started_depth = 0
         last_started_searched = 0
 
+        if not completed_only:
+            prev_scores = self._first_look(mutable_state, valid_moves)
+            best_move = valid_moves[max(prev_scores, key=prev_scores.__getitem__)]
+
         # Iterative deepening
         for depth in range(1, max_depth + 1):
             if time.time() - self.start_time > self.time_limit:
@@ -780,14 +792,16 @@ class MaxNAI(_SeatValues, HeuristicAI):
             current_best_score = float('-inf')
 
             root_order = list(range(len(valid_moves)))
-            if completed_only and prev_scores is not None:
+            if prev_scores is not None:
                 # Stable sort: best previous score first, ties keep original order.
                 def _sort_key(i: int) -> float:
                     sc = prev_scores.get(i, float('-inf'))
                     return -sc if math.isfinite(sc) else float('inf')
 
                 root_order.sort(key=_sort_key)
-                if depth >= 3:
+                if not completed_only:
+                    pass  # every root move, best first
+                elif depth >= 3:
                     root_order = root_order[: max(1, self.ply_root_r)]
                 elif depth == 2 and self.ply_root_r2 > 0:
                     root_order = root_order[: self.ply_root_r2]
@@ -803,10 +817,20 @@ class MaxNAI(_SeatValues, HeuristicAI):
                 move = valid_moves[idx]
 
                 undo = mutable_state.make_move(move)
+                # As at the nodes below: a move that leaves the turn with us
+                # (a placement before its movement) does not use up the depth.
+                # It used to, so depth 1 judged positions in the middle of a turn.
+                same_turn = (
+                    not completed_only
+                    and self.turn_based_depth
+                    and mutable_state.current_player == game_state.current_player
+                )
                 try:
-                    score_vector = self._maxn_search(mutable_state, depth - 1)
+                    score_vector = self._maxn_search(mutable_state, depth if same_turn else depth - 1)
                 finally:
                     mutable_state.unmake_move(undo)
+                if self._time_aborted and searched and not completed_only:
+                    break  # cut off: its score cannot be compared with the finished ones
 
                 # Extract our score from the vector
                 my_score = score_vector.get(self.player_number, 0.0)
@@ -824,13 +848,16 @@ class MaxNAI(_SeatValues, HeuristicAI):
                         current_best_line = (
                             (getattr(move, 'player', self.player_number), False),
                         ) + self._ply_line
+                    elif my_score >= WON:
+                        break
             last_started_searched = searched
 
             # Flush any remaining GPU leaf buffer after each depth
             if self._gpu_available:
                 self._flush_leaf_buffer()
 
-            depth_complete = searched == n_candidates and not self._time_aborted
+            won = not completed_only and current_best_score >= WON
+            depth_complete = (searched == n_candidates or won) and not self._time_aborted
             if depth_complete:
                 deepest_complete = depth
                 have_complete = True
@@ -854,6 +881,8 @@ class MaxNAI(_SeatValues, HeuristicAI):
             if current_best_move:
                 if not completed_only or depth_complete or not have_complete:
                     best_move = current_best_move
+            if won or (self._time_aborted and not completed_only):
+                break
 
         self.last_search_stats = {
             'deepest_complete': deepest_complete,
@@ -874,6 +903,24 @@ class MaxNAI(_SeatValues, HeuristicAI):
             self._flush_leaf_buffer()
 
         return best_move
+
+    def _first_look(self, state: MutableGameState, moves: list[Move]) -> dict[int, float]:
+        """The position right after each root move, valued for this player: the order for depth 1.
+
+        A depth cut short by the clock then has seen the most promising moves,
+        not the first ones the rules list.
+        """
+        scores: dict[int, float] = {}
+        for i, move in enumerate(moves):
+            if scores and time.time() - self.start_time > self.time_limit / 4:
+                break
+            undo = state.make_move(move)
+            try:
+                score = self._evaluate_all_players(state).get(self.player_number, 0.0)
+            finally:
+                state.unmake_move(undo)
+            scores[i] = score if math.isfinite(score) else float('-inf')
+        return scores
 
     def _maxn_search(
         self,
@@ -926,8 +973,11 @@ class MaxNAI(_SeatValues, HeuristicAI):
         ):
             undo = state.make_move(valid_moves[0])
             self._forced_ext_chain = getattr(self, "_forced_ext_chain", 0) + 1
+            # The bookkeeping step that ends a turn is such a move. While it was
+            # free as well, every turn was, and depth 1 searched several turns.
+            ends_turn = self.turn_based_depth and state.current_player != current_player
             try:
-                result = self._maxn_search(state, depth)  # Don't decrement depth
+                result = self._maxn_search(state, depth - 1 if ends_turn else depth)
             finally:
                 self._forced_ext_chain -= 1
                 state.unmake_move(undo)
@@ -981,6 +1031,8 @@ class MaxNAI(_SeatValues, HeuristicAI):
             if math.isfinite(my_score) and my_score > best_my_score:
                 best_my_score = my_score
                 best_scores = child_scores
+                if my_score >= WON:
+                    break  # nothing is better than a won game
 
         if best_scores is None:
             best_scores = self._evaluate_all_players(state)
