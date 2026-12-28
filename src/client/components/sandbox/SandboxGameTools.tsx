@@ -10,6 +10,7 @@ import { WaysToWin } from '../game/WaysToWin';
 import { Button } from '../ui/Button';
 import { GameSyncService } from '../../services/GameSyncService';
 import { getReplayService } from '../../services/ReplayService';
+import { hasJoinedEdges } from '../../../shared/engine/standardRules';
 import type { MoveNotationOptions } from '../../../shared/engine/notation';
 import type { GameState } from '../../../shared/types/game';
 import type { EventLogViewModel } from '../../adapters/gameViewModels';
@@ -199,15 +200,15 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   onLoadScenario,
   onDeveloperMode,
 }) => {
-  // A failed first read can leave the count at its initial zero.
-  const syncConfigured =
+  const syncAvailable =
     (showAdvancedSidebarPanels || isInReplayMode) &&
     isLoggedIn &&
-    (pendingLocalGames > 0 || syncState?.status === 'error') &&
     getReplayService().isConfigured();
+  // A failed first read can leave the count at its initial zero.
+  const showSync = syncAvailable && (pendingLocalGames > 0 || syncState?.status === 'error');
   const retryHelpId = React.useId();
   const pausePlayback = React.useRef<(() => void) | null>(null);
-  const syncFailed = syncConfigured && syncState?.status === 'error';
+  const syncFailed = showSync && syncState?.status === 'error';
   const retryAt = syncFailed ? syncState.nextRetryAt : null;
   const [now, setNow] = React.useState(Date.now);
   const waiting = retryAt != null && now < retryAt;
@@ -225,6 +226,8 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
     gameState?.players.filter((p) => p.type === 'human').length ??
     config.playerTypes.slice(0, config.numPlayers).filter((t) => t === 'human').length;
   const aiSeatCount = (gameState?.players.length ?? config.numPlayers) - humanSeatCount;
+  // Match useSandboxPersistence without turning off saving for the next game.
+  const savingUnavailable = !isInReplayMode && hasJoinedEdges(gameState?.rulesOptions);
   const sandboxModeNotes = isInReplayMode
     ? ['This is a replay. Use the playback controls to step through it.']
     : [
@@ -251,10 +254,26 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         `The game sends positions to our server to choose moves for ${serviceSeats.join(', ')}.`
       );
     }
-    if (isLoggedIn && (autoSaveGames || pendingLocalGames > 0)) {
-      sandboxModeNotes.push('Finished games are saved to your account.');
-    } else if (!isLoggedIn && autoSaveGames) {
-      sandboxModeNotes.push('Finished games are saved in this browser only.');
+    if (savingUnavailable || !autoSaveGames) {
+      sandboxModeNotes.push(
+        savingUnavailable
+          ? 'Automatic saving is unavailable for this board setup.'
+          : 'Automatic saving is off.'
+      );
+      if (syncAvailable && pendingLocalGames > 0) {
+        sandboxModeNotes.push('Earlier recordings may still sync to the replay server.');
+      }
+    } else {
+      // Signing in during a guest game does not change where it is saved.
+      sandboxModeNotes.push('Automatic saving is on.');
+      if (isLoggedIn) {
+        sandboxModeNotes.push(
+          syncAvailable
+            ? 'Recordings can sync to the replay server when you’re signed in to the account you played with.'
+            : 'Replay sync is unavailable. Recordings stay in this browser.'
+        );
+      }
+      sandboxModeNotes.push('Guest recordings stay in this browser.');
     }
   }
 
@@ -302,7 +321,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   const saveNote: Record<SaveStatus, string | null> = {
     idle: null,
     saving: 'Saving…',
-    saved: 'Saved to your account.',
+    saved: 'Saved to the replay server.',
     'saved-local': 'Saved in this browser.',
     error: 'This game could not be saved.',
   };
@@ -367,7 +386,9 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         <OptionList
           options={[
             {
-              label: 'Save finished games',
+              label: savingUnavailable
+                ? 'Save finished games on supported boards'
+                : 'Save finished games',
               checked: autoSaveGames,
               onChange: onToggleAutoSave,
             },
@@ -377,10 +398,10 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         {!isInReplayMode && saveNote[gameSaveStatus] && (
           <p className="text-base">{saveNote[gameSaveStatus]}</p>
         )}
-        {isLoggedIn && pendingLocalGames > 0 && !syncConfigured && (
+        {isLoggedIn && pendingLocalGames > 0 && !syncAvailable && (
           <p className="text-base">{games} saved on this device</p>
         )}
-        {syncConfigured && (
+        {showSync && (
           <div className="flex items-center justify-between gap-3 text-base">
             <p>
               {pendingLocalGames > 0

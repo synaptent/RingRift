@@ -237,7 +237,20 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     }
   }, [autoSaveGames, engine]);
 
-  const [gameSaveStatus, setGameSaveStatus] = useState<GameSaveStatus>('idle');
+  const [save, setSave] = useState<{
+    engine: ClientSandboxEngine | null;
+    status: GameSaveStatus;
+    accountId: string | undefined;
+    localOnly: boolean;
+  } | null>(null);
+  // A board can outlive its viewer, and a new board renders before the old
+  // listener detaches. Keep the original result for the player's return.
+  const gameSaveStatus =
+    save &&
+    save.engine === engine &&
+    (save.localOnly || (serverPersistenceEnabled && save.accountId === accountId))
+      ? save.status
+      : 'idle';
   const [syncSnapshot, setSyncSnapshot] = useState<{
     accountId: string | undefined;
     state: SyncState;
@@ -289,7 +302,12 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     initialGameStateRef.current = recording?.opening ?? null;
     const reflect = (status: GameSaveStatus) => {
       gameSavedRef.current = status === 'saved' || status === 'saved-local';
-      setGameSaveStatus(status);
+      setSave({
+        engine,
+        status,
+        accountId: recording?.accountId,
+        localOnly: recording?.localOnly === true,
+      });
     };
     reflect(recording?.status ?? 'idle');
     recording?.listeners.add(reflect);
@@ -407,7 +425,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
           'success',
           localOnly
             ? 'Game saved on this device'
-            : 'Game saved on this device. It joins your account when the connection is back.',
+            : 'Game saved on this device. It may sync to the replay server later.',
           () => localOnly || ownerSessionActive()
         );
       };

@@ -1,8 +1,14 @@
 import { renderHook, act, waitFor } from '@testing-library/react';
 import toast from 'react-hot-toast';
 import { useSandboxPersistence } from '../../../src/client/hooks/useSandboxPersistence';
-import type { ClientSandboxEngine } from '../../../src/client/services/ClientSandboxEngine';
-import type { GameState } from '../../../src/shared/types/game';
+import type { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import {
+  addMarker,
+  createTestGameState,
+  createTestMove,
+  createTestPlayer,
+} from '../../utils/fixtures';
+import type { GameState, Move } from '../../../src/shared/types/game';
 
 // Mock toast
 jest.mock('react-hot-toast', () => ({
@@ -61,19 +67,11 @@ describe('useSandboxPersistence', () => {
       victoryResult?: { winner: number; reason: string } | null;
     } = {}
   ): ClientSandboxEngine => {
-    const defaultGameState: GameState = {
-      gameId: 'test-game-id',
-      board: { type: 'square8', cells: {} },
-      players: [
-        { number: 1, rings: [], markers: [], victoryCondition: null },
-        { number: 2, rings: [], markers: [], victoryCondition: null },
-      ],
+    const defaultGameState = createTestGameState({
+      id: 'test-game-id',
       currentPlayer: 1,
-      currentPhase: 'placement',
-      moveHistory: [],
-      placedRingCount: 0,
       ...overrides.gameState,
-    } as GameState;
+    });
 
     return {
       getGameState: jest.fn().mockReturnValue(defaultGameState),
@@ -81,12 +79,134 @@ describe('useSandboxPersistence', () => {
     } as unknown as ClientSandboxEngine;
   };
 
+  function finishMockGame(engine: ClientSandboxEngine, moveCount: 1 | 2 = 1) {
+    const placement: Move = { ...createTestMove(), type: 'place_ring', placementCount: 1 };
+    const moves = [placement];
+    if (moveCount === 2) {
+      moves.push({
+        ...createTestMove(1, { moveNumber: 2 }),
+        type: 'move_stack',
+        from: placement.to,
+        to: { x: 4, y: 3 },
+      });
+    }
+    engine.getGameState().moveHistory = moves;
+    (engine.getVictoryResult as jest.Mock).mockReturnValue({
+      winner: 1,
+      reason: 'ring_elimination',
+    });
+  }
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockSubscribers.length = 0;
     mockStoreGame.mockReset();
     mockStoreGameLocally.mockReset();
     mockGetPendingCount.mockReset();
+  });
+
+  describe('save status belongs to the player and board', () => {
+    it.each([{ boardEdges: 'joined' }, { territoryJoins: 'corners' }] as const)(
+      'skips local and server recording for a finished game with %j',
+      async (rulesOptions) => {
+        const engine = createMockEngine({ gameState: { rulesOptions } });
+        const { result, rerender } = renderHook(() =>
+          useSandboxPersistence({
+            engine,
+            accountId: 'owner',
+            playerTypes: ['human', 'human'],
+            numPlayers: 2,
+          })
+        );
+        (engine.getVictoryResult as jest.Mock).mockReturnValue({
+          winner: 1,
+          reason: 'territory_control',
+        });
+        rerender();
+        await act(flushMicrotasks);
+        expect(result.current.autoSaveGames).toBe(true);
+        expect(result.current.gameSaveStatus).toBe('idle');
+        expect(mockStoreGame).not.toHaveBeenCalled();
+        expect(mockStoreGameLocally).not.toHaveBeenCalled();
+      }
+    );
+
+    function setup() {
+      const engine = createMockEngine();
+      const renders: string[] = [];
+      const view = renderHook(
+        ({ accountId, board }: { accountId: string | null; board: ClientSandboxEngine }) => {
+          const state = useSandboxPersistence({
+            engine: board,
+            playerTypes: ['human', 'ai'],
+            numPlayers: 2,
+            serverPersistenceEnabled: accountId !== null,
+            ...(accountId !== null && { accountId }),
+          });
+          renders.push(state.gameSaveStatus);
+          return state;
+        },
+        { initialProps: { accountId: 'owner' as string | null, board: engine } }
+      );
+      (engine.getVictoryResult as jest.Mock).mockReturnValue({
+        winner: 1,
+        reason: 'territory_control',
+      });
+      const show = (accountId: string | null, board = engine) => {
+        renders.length = 0;
+        view.rerender({ accountId, board });
+        return new Set(renders);
+      };
+      return { show, view };
+    }
+
+    it.each(['another player', null])(
+      'hides a late account save from %s and restores it only for its owner',
+      async (viewer) => {
+        let finish!: (value: { success: boolean }) => void;
+        mockStoreGame.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          })
+        );
+        const { show, view } = setup();
+        show('owner');
+        expect(view.result.current.gameSaveStatus).toBe('saving');
+        expect(show(viewer)).toEqual(new Set(['idle']));
+        await act(async () => finish({ success: true }));
+        expect(view.result.current.gameSaveStatus).toBe('idle');
+        expect(toast.success).not.toHaveBeenCalled();
+        expect(show('owner')).toEqual(new Set(['saved']));
+        expect(mockStoreGame).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('keeps an account fallback with its owner even after the write finishes', async () => {
+      mockStoreGame.mockResolvedValue({ success: false });
+      mockStoreGameLocally.mockResolvedValue({ success: true });
+      mockGetPendingCount.mockResolvedValue(1);
+      const { show, view } = setup();
+      await act(async () => {
+        show('owner');
+      });
+      expect(view.result.current.gameSaveStatus).toBe('saved-local');
+      expect(show('another player')).toEqual(new Set(['idle']));
+      expect(show(null)).toEqual(new Set(['idle']));
+      expect(show('owner')).toEqual(new Set(['saved-local']));
+      expect(mockStoreGame).toHaveBeenCalledTimes(1);
+      expect(mockStoreGameLocally).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears the last receipt on the first render of a new board', async () => {
+      mockStoreGame.mockResolvedValue({ success: true });
+      const { show, view } = setup();
+      await act(async () => {
+        show('owner');
+      });
+      expect(view.result.current.gameSaveStatus).toBe('saved');
+      expect(show('owner', createMockEngine())).toEqual(new Set(['idle']));
+      expect(mockStoreGame).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('initial state', () => {
@@ -177,7 +297,7 @@ describe('useSandboxPersistence', () => {
       );
 
       expect(result.current.initialGameStateRef.current).not.toBeNull();
-      expect(result.current.initialGameStateRef.current?.gameId).toBe('test-game-id');
+      expect(result.current.initialGameStateRef.current?.id).toBe('test-game-id');
     });
 
     it('does not overwrite initial state if already captured', () => {
@@ -295,6 +415,7 @@ describe('useSandboxPersistence', () => {
       expect(GameSyncService.start).not.toHaveBeenCalled();
       expect(toast.success).toHaveBeenCalledWith('Game saved on this device');
       rerender(true);
+      expect(result.current.gameSaveStatus).toBe('saved-local');
       expect(mockStoreGameLocally).toHaveBeenCalledTimes(1);
       expect(mockStoreGame).not.toHaveBeenCalled();
     });
@@ -437,7 +558,7 @@ describe('useSandboxPersistence', () => {
       expect(result.current.gameSaveStatus).toBe('saved-local');
       expect(result.current.pendingLocalGames).toBe(3);
       expect(toast.success).toHaveBeenCalledWith(
-        'Game saved on this device. It joins your account when the connection is back.'
+        'Game saved on this device. It may sync to the replay server later.'
       );
       expect(toast.error).not.toHaveBeenCalled();
     });
@@ -466,7 +587,7 @@ describe('useSandboxPersistence', () => {
       );
 
       // Simulate victory
-      rerender({ victoryResult: { winner: 1, reason: 'five_in_row' } });
+      rerender({ victoryResult: { winner: 1, reason: 'ring_elimination' } });
 
       await act(async () => {
         await flushMicrotasks();
@@ -498,23 +619,9 @@ describe('useSandboxPersistence', () => {
 
     it('saves game to server when victory detected', async () => {
       // Create an engine that persists but whose game state changes
-      const gameStateMock = {
-        gameId: 'test-game-id',
-        board: { type: 'square8', cells: {} },
-        players: [
-          { number: 1, rings: [], markers: [], victoryCondition: null },
-          { number: 2, rings: [], markers: [], victoryCondition: null },
-        ],
-        currentPlayer: 1,
-        currentPhase: 'placement',
-        moveHistory: [] as unknown[],
-        placedRingCount: 0,
-      } as GameState;
-
-      const mockEngine = {
-        getGameState: jest.fn().mockReturnValue(gameStateMock),
-        getVictoryResult: jest.fn().mockReturnValue(null),
-      } as unknown as ClientSandboxEngine;
+      const mockEngine = createMockEngine({
+        gameState: { players: [createTestPlayer(1), createTestPlayer(2, { type: 'ai' })] },
+      });
 
       mockStoreGame.mockResolvedValue({ success: true, totalMoves: 2 });
 
@@ -533,11 +640,7 @@ describe('useSandboxPersistence', () => {
       expect(result.current.initialGameStateRef.current).not.toBeNull();
 
       // Simulate game progressing to victory
-      gameStateMock.moveHistory = [{ type: 'place_ring' }, { type: 'move' }];
-      (mockEngine.getVictoryResult as jest.Mock).mockReturnValue({
-        winner: 1,
-        reason: 'five_in_row',
-      });
+      finishMockGame(mockEngine, 2);
 
       rerender({ stateVersion: 1 });
 
@@ -547,23 +650,7 @@ describe('useSandboxPersistence', () => {
     });
 
     it('updates status to saved on successful server save', async () => {
-      const gameStateMock = {
-        gameId: 'test-game-id',
-        board: { type: 'square8', cells: {} },
-        players: [
-          { number: 1, rings: [], markers: [], victoryCondition: null },
-          { number: 2, rings: [], markers: [], victoryCondition: null },
-        ],
-        currentPlayer: 1,
-        currentPhase: 'placement',
-        moveHistory: [] as unknown[],
-        placedRingCount: 0,
-      } as GameState;
-
-      const mockEngine = {
-        getGameState: jest.fn().mockReturnValue(gameStateMock),
-        getVictoryResult: jest.fn().mockReturnValue(null),
-      } as unknown as ClientSandboxEngine;
+      const mockEngine = createMockEngine();
 
       mockStoreGame.mockResolvedValue({ success: true, totalMoves: 1 });
 
@@ -581,11 +668,7 @@ describe('useSandboxPersistence', () => {
       expect(result.current.gameSaveStatus).toBe('idle');
 
       // Simulate victory
-      gameStateMock.moveHistory = [{ type: 'place_ring' }];
-      (mockEngine.getVictoryResult as jest.Mock).mockReturnValue({
-        winner: 1,
-        reason: 'five_in_row',
-      });
+      finishMockGame(mockEngine);
 
       rerender({ stateVersion: 1 });
 
@@ -595,23 +678,7 @@ describe('useSandboxPersistence', () => {
     });
 
     it('falls back to local storage when server save fails', async () => {
-      const gameStateMock = {
-        gameId: 'test-game-id',
-        board: { type: 'square8', cells: {} },
-        players: [
-          { number: 1, rings: [], markers: [], victoryCondition: null },
-          { number: 2, rings: [], markers: [], victoryCondition: null },
-        ],
-        currentPlayer: 1,
-        currentPhase: 'placement',
-        moveHistory: [] as unknown[],
-        placedRingCount: 0,
-      } as GameState;
-
-      const mockEngine = {
-        getGameState: jest.fn().mockReturnValue(gameStateMock),
-        getVictoryResult: jest.fn().mockReturnValue(null),
-      } as unknown as ClientSandboxEngine;
+      const mockEngine = createMockEngine();
 
       mockStoreGame.mockRejectedValue(new Error('Server unavailable'));
       mockStoreGameLocally.mockResolvedValue({ success: true });
@@ -629,11 +696,7 @@ describe('useSandboxPersistence', () => {
       );
 
       // Simulate victory
-      gameStateMock.moveHistory = [{ type: 'place_ring' }];
-      (mockEngine.getVictoryResult as jest.Mock).mockReturnValue({
-        winner: 1,
-        reason: 'five_in_row',
-      });
+      finishMockGame(mockEngine);
 
       rerender({ stateVersion: 1 });
 
@@ -645,24 +708,13 @@ describe('useSandboxPersistence', () => {
     });
 
     it('saves anonymous sandbox autosaves locally without calling the replay service', async () => {
-      const gameStateMock = {
-        gameId: 'anonymous-game-id',
-        id: 'anonymous-game-id',
-        board: { type: 'square8', cells: {} },
-        players: [
-          { number: 1, rings: [], markers: [], victoryCondition: null },
-          { number: 2, rings: [], markers: [], victoryCondition: null },
-        ],
-        currentPlayer: 1,
-        currentPhase: 'placement',
-        moveHistory: [] as unknown[],
-        placedRingCount: 0,
-      } as GameState;
-
-      const mockEngine = {
-        getGameState: jest.fn().mockReturnValue(gameStateMock),
-        getVictoryResult: jest.fn().mockReturnValue(null),
-      } as unknown as ClientSandboxEngine;
+      const mockEngine = createMockEngine({
+        gameState: {
+          id: 'anonymous-game-id',
+          players: [createTestPlayer(1), createTestPlayer(2, { type: 'ai' })],
+        },
+      });
+      const gameStateMock = mockEngine.getGameState();
 
       mockStoreGameLocally.mockResolvedValue({ success: true });
       mockGetPendingCount.mockResolvedValue(0);
@@ -679,11 +731,7 @@ describe('useSandboxPersistence', () => {
         { initialProps: { stateVersion: 0 } }
       );
 
-      gameStateMock.moveHistory = [{ type: 'place_ring' }];
-      (mockEngine.getVictoryResult as jest.Mock).mockReturnValue({
-        winner: 1,
-        reason: 'ring_elimination',
-      });
+      finishMockGame(mockEngine);
 
       rerender({ stateVersion: 1 });
 
@@ -694,7 +742,8 @@ describe('useSandboxPersistence', () => {
       expect(mockStoreGame).not.toHaveBeenCalled();
       expect(mockStoreGameLocally).toHaveBeenCalledWith(
         expect.anything(),
-        gameStateMock,
+        // Compare the complete snapshot with Maps in the same realm as Node's clone.
+        structuredClone(gameStateMock),
         gameStateMock.moveHistory,
         expect.objectContaining({
           localOnly: true,
@@ -708,23 +757,7 @@ describe('useSandboxPersistence', () => {
     });
 
     it('sets error status when both server and local save fail', async () => {
-      const gameStateMock = {
-        gameId: 'test-game-id',
-        board: { type: 'square8', cells: {} },
-        players: [
-          { number: 1, rings: [], markers: [], victoryCondition: null },
-          { number: 2, rings: [], markers: [], victoryCondition: null },
-        ],
-        currentPlayer: 1,
-        currentPhase: 'placement',
-        moveHistory: [] as unknown[],
-        placedRingCount: 0,
-      } as GameState;
-
-      const mockEngine = {
-        getGameState: jest.fn().mockReturnValue(gameStateMock),
-        getVictoryResult: jest.fn().mockReturnValue(null),
-      } as unknown as ClientSandboxEngine;
+      const mockEngine = createMockEngine();
 
       mockStoreGame.mockRejectedValue(new Error('Server unavailable'));
       mockStoreGameLocally.mockRejectedValue(new Error('IndexedDB unavailable'));
@@ -741,11 +774,7 @@ describe('useSandboxPersistence', () => {
       );
 
       // Simulate victory
-      gameStateMock.moveHistory = [{ type: 'place_ring' }];
-      (mockEngine.getVictoryResult as jest.Mock).mockReturnValue({
-        winner: 1,
-        reason: 'five_in_row',
-      });
+      finishMockGame(mockEngine);
 
       rerender({ stateVersion: 1 });
 
@@ -755,23 +784,7 @@ describe('useSandboxPersistence', () => {
     });
 
     it('does not save twice for the same game (gameSavedRef prevents re-save)', async () => {
-      const gameStateMock = {
-        gameId: 'test-game-id',
-        board: { type: 'square8', cells: {} },
-        players: [
-          { number: 1, rings: [], markers: [], victoryCondition: null },
-          { number: 2, rings: [], markers: [], victoryCondition: null },
-        ],
-        currentPlayer: 1,
-        currentPhase: 'placement',
-        moveHistory: [] as unknown[],
-        placedRingCount: 0,
-      } as GameState;
-
-      const mockEngine = {
-        getGameState: jest.fn().mockReturnValue(gameStateMock),
-        getVictoryResult: jest.fn().mockReturnValue(null),
-      } as unknown as ClientSandboxEngine;
+      const mockEngine = createMockEngine();
 
       mockStoreGame.mockResolvedValue({ success: true, totalMoves: 1 });
 
@@ -787,11 +800,7 @@ describe('useSandboxPersistence', () => {
       );
 
       // Simulate victory
-      gameStateMock.moveHistory = [{ type: 'place_ring' }];
-      (mockEngine.getVictoryResult as jest.Mock).mockReturnValue({
-        winner: 1,
-        reason: 'five_in_row',
-      });
+      finishMockGame(mockEngine);
 
       rerender({ stateVersion: 1 });
 
@@ -934,26 +943,22 @@ describe('useSandboxPersistence', () => {
         })
       );
 
-      const original: GameState = {
-        gameId: 'test',
-        board: { type: 'square8', cells: { a1: { ring: 1 } } },
-        players: [{ number: 1, rings: [], markers: [], victoryCondition: null }],
-        currentPlayer: 1,
-        currentPhase: 'placement',
-        moveHistory: [],
-        placedRingCount: 0,
-      } as GameState;
+      const original = createTestGameState({ id: 'test' });
+      addMarker(original.board, { x: 1, y: 1 }, 1);
 
       const cloned = result.current.cloneInitialGameState(original);
 
       // Should be equal in value
-      expect(cloned.gameId).toBe(original.gameId);
-      expect(cloned.board.cells).toEqual(original.board.cells);
+      expect(cloned.id).toBe(original.id);
+      expect([...cloned.board.markers]).toEqual([...original.board.markers]);
+      expect(cloned.board.markers.get('1,1')).not.toBe(original.board.markers.get('1,1'));
 
       // But different references
       expect(cloned).not.toBe(original);
       expect(cloned.board).not.toBe(original.board);
-      expect(cloned.board.cells).not.toBe(original.board.cells);
+      expect(cloned.board.markers).not.toBe(original.board.markers);
+      cloned.board.markers.clear();
+      expect(original.board.markers.size).toBe(1);
     });
   });
 
