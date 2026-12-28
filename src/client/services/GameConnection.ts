@@ -306,16 +306,17 @@ export class SocketGameConnection implements GameConnection {
       this.handlers.onPlayerJoined?.(payload);
     });
 
+    // Chat and rematches stay open after a result, but reconnect windows are over.
     socket.on('player_disconnected', (payload: PlayerDisconnectedPayload) => {
-      if (this.handlers.onPlayerDisconnected) {
-        this.handlers.onPlayerDisconnected(payload);
-      }
+      if (this.socket !== socket || this.boardRoom?.ended || payload?.data?.gameId !== targetGameId)
+        return;
+      this.handlers.onPlayerDisconnected?.(payload);
     });
 
     socket.on('player_reconnected', (payload: PlayerReconnectedPayload) => {
-      if (this.handlers.onPlayerReconnected) {
-        this.handlers.onPlayerReconnected(payload);
-      }
+      if (this.socket !== socket || this.boardRoom?.ended || payload?.data?.gameId !== targetGameId)
+        return;
+      this.handlers.onPlayerReconnected?.(payload);
     });
 
     socket.on('error', (payload: WebSocketErrorPayload) => {
