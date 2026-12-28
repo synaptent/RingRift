@@ -24,6 +24,13 @@ def test_missing_database_is_rejected_without_creating_it(tmp_path: Path, capsys
     assert str(db) in capsys.readouterr().err
 
 
+def test_direct_check_cannot_create_a_replay(tmp_path: Path) -> None:
+    db = tmp_path / "missing" / "experimental_replay.db"
+    with pytest.raises(history.ReplayInputError, match="existing replay database"):
+        history.check_db(str(db))
+    assert not db.parent.exists()
+
+
 def test_directory_is_not_a_database(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         history.main(["--db", str(tmp_path)])
@@ -76,9 +83,9 @@ def test_legacy_inline_moves_in_wal_are_visible_to_the_input_check(tmp_path: Pat
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("CREATE TABLE games (game_id TEXT, board_type TEXT, num_players INTEGER, moves TEXT)")
         conn.commit()
-        with patch.object(history, "check_db", return_value=0) as check:
+        with patch.object(history, "GameReplayDB") as open_db:
             assert history.main(["--db", str(db)]) == 0
-        check.assert_called_once_with(str(db), None)
+        open_db.assert_called_once_with(str(db))
 
 
 @pytest.mark.parametrize(

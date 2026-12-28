@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
+import sys
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -100,6 +103,85 @@ def test_scan_databases_delete_bad_dbs_true_refuses_before_scanning(tmp_path: Pa
     assert bad_db.exists()
     assert bad_db.read_bytes() == bad_bytes
     assert _read_game_ids(bad_db) == {"b1", "b2"}
+
+
+def test_mixed_scan_leaves_unrelated_inputs_untouched(tmp_path: Path) -> None:
+    from app.db import GameReplayDB
+    from app.game_engine import GameEngine
+    from app.models import BoardType, MoveType
+    from app.training.initial_state import create_initial_state
+
+    empty = tmp_path / "empty.db"
+    empty.touch()
+    notes = tmp_path / "notes #1.db"
+    with closing(sqlite3.connect(notes)) as conn, conn:
+        conn.execute("CREATE TABLE notes (message TEXT)")
+        conn.execute("INSERT INTO notes VALUES ('keep this')")
+    before = notes.read_bytes()
+
+    good = tmp_path / "experimental_good.db"
+    bad = tmp_path / "experimental_violation.db"
+    initial = state = create_initial_state(BoardType.SQUARE8, num_players=2)
+    moves = []
+    for _ in range(5):
+        legal = GameEngine.get_valid_moves(state, state.current_player)
+        if legal:
+            move = legal[0]
+        else:
+            requirement = GameEngine.get_phase_requirement(state, state.current_player)
+            move = GameEngine.synthesize_bookkeeping_move(requirement, state)
+        moves.append(move)
+        state = GameEngine.apply_move(state, move)
+    for path in (good, bad):
+        with GameReplayDB(str(path)) as db:
+            db.store_game(game_id="game", initial_state=initial, final_state=state, moves=moves)
+    # A territory action cannot start a game.
+    wrong = moves[0].model_copy(update={"type": MoveType.NO_TERRITORY_ACTION})
+    with closing(sqlite3.connect(bad)) as conn, conn:
+        conn.execute(
+            "UPDATE game_moves SET move_json = ? WHERE move_number = 0",
+            (wrong.model_dump_json(by_alias=True),),
+        )
+
+    registry = tmp_path / "registry.json"
+    model = tmp_path / "synthetic.pth"
+    model.write_bytes(b"keep")
+    sources = [{"path": str(model), "training_sources": [str(p)]} for p in (good, bad, empty, notes)]
+    registry.write_text(json.dumps(sources), encoding="utf-8")
+    # Capture everything the real CLI emits, independently of setup imports and logs.
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "scripts.scan_canonical_phase_dbs",
+            "--root", str(tmp_path), "--model-registry", str(registry), "--delete-bad-models",
+        ],
+        cwd=Path(scan_canonical_phase_dbs.__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 2, result.stderr
+    output = json.loads(result.stdout)
+    report = output["databases"]
+    assert [m["training_sources"] for m in output["models"]["bad_models"]] == [[str(bad)]]
+    assert "Skipped model deletion" in result.stderr
+    assert model.read_bytes() == b"keep"
+    assert (empty.stat().st_size, notes.read_bytes() == before) == (0, True)
+    assert report["ok_databases"] == [str(good)]
+    assert report["bad_databases"] == [str(bad)]
+    assert report["input_errors"] == [str(empty), str(notes)]
+
+
+def test_unreadable_matches_do_not_pass_as_empty_replays(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    directory = tmp_path / "folder.db"
+    directory.mkdir()
+    text = tmp_path / "text.db"
+    text.write_bytes(b"not a database")
+    assert scan_canonical_phase_dbs.main(["--root", str(tmp_path)]) == 2
+    report = json.loads(capsys.readouterr().out)["databases"]
+    assert report["input_errors"] == [str(directory), str(text)]
+    assert report["bad_database_count"] == report["ok_database_count"] == 0
+    assert all(item["status"] == "error" and item["error"] for item in report["databases"])
+    assert text.read_bytes() == b"not a database"
 
 
 def test_report_mode_remains_intact(

@@ -31,7 +31,22 @@ from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
 
 
+class ReplayInputError(ValueError):
+    """The input could not be recognized as a replay database."""
+
+
 def check_db(db_path: str, game_ids: list[str] | None = None) -> int:
+    # The directory scanner calls this function directly. GameReplayDB would
+    # otherwise initialize missing files and unrelated databases as empty replays.
+    path = Path(db_path)
+    if not path.is_file():
+        raise ReplayInputError(f"expected an existing replay database file: {db_path}")
+    try:
+        if not _has_replay_schema(path):
+            raise ReplayInputError(f"not a recognized replay database: {db_path}")
+    except sqlite3.Error as exc:
+        raise ReplayInputError(f"cannot read replay database {db_path}: {exc}") from exc
+
     db = GameReplayDB(db_path)
 
     if game_ids is None:
@@ -98,17 +113,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    # GameReplayDB would create a missing database and leave no games to check.
-    path = Path(args.db)
-    if not path.is_file():
-        parser.error(f"--db must point to an existing replay database file: {args.db}")
     try:
-        if not _has_replay_schema(path):
-            parser.error(f"--db is not a recognized replay database: {args.db}")
-    except sqlite3.Error as exc:
-        parser.error(f"cannot read replay database {args.db}: {exc}")
-
-    return check_db(args.db, args.game_ids)
+        return check_db(args.db, args.game_ids)
+    except ReplayInputError as exc:
+        parser.error(f"--db: {exc}")
 
 
 if __name__ == "__main__":
