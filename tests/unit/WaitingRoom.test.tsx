@@ -601,6 +601,61 @@ describe('waiting room departure', () => {
 });
 
 describe('waiting room reconnect', () => {
+  it('withholds cancellation on the cached roster until the room is checked again', async () => {
+    const room = render(view([host]));
+    await screen.findByText(/join\/invite-a/);
+    expect(screen.getByRole('button', { name: 'Cancel game' })).toBeEnabled();
+    room.rerender(view([host], 'A', false));
+    expect(screen.queryByRole('button', { name: 'Cancel game' })).toBeNull();
+    expect(screen.getByText(/last known players/i)).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Back to lobby' })).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(1);
+
+    get.mockResolvedValueOnce({ ...details, player2Id: 'B' });
+    room.rerender(view([host]));
+    expect(await screen.findByRole('button', { name: 'Leave game' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Cancel game' })).toBeNull();
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('does not offer a guest departure while a missed start is being confirmed', async () => {
+    let finish!: (game: Game) => void;
+    get.mockReturnValueOnce(
+      new Promise<Game>((resolve) => {
+        finish = resolve;
+      })
+    );
+    const room = render(view([host, guest], 'B', false));
+    room.rerender(view([host, guest], 'B'));
+    expect(screen.queryByRole('button', { name: 'Leave game' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Checking game status…' })).toBeVisible();
+    await act(async () => finish({ ...details, status: 'active' }));
+    expect(screen.getByRole('heading', { name: 'Game in progress' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Reload game' })).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it('keeps stale room controls hidden after failed reconnection until Retry confirms waiting', async () => {
+    const room = render(view([host, guest]));
+    await screen.findByText(/join\/invite-a/);
+    room.rerender(view([host, guest], 'A', false));
+    get.mockRejectedValueOnce(new Error('offline'));
+    room.rerender(view([host, guest]));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(screen.queryByRole('button', { name: 'Leave game' })).toBeNull();
+    expect(screen.queryByText(/next player becomes host/)).toBeNull();
+    expect(screen.queryByText(/join\//)).toBeNull();
+    fireEvent.click(retry);
+    expect(screen.queryByRole('button', { name: 'Leave game' })).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Leave game' })).toBeEnabled();
+    expect(screen.getByText(/next player becomes host/)).toBeVisible();
+    expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(leave).not.toHaveBeenCalled();
+  });
+
   it('can still discover a missed start on tab return while the socket is down', async () => {
     const visible = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     try {
