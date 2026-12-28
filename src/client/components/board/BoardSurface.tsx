@@ -100,6 +100,7 @@ export interface BoardSurfaceProps {
 export const BoardSurface = React.memo(
   function BoardSurface({ layout, owners, mode, showLines, edgeLabels }: BoardSurfaceProps) {
     // Lattice has no spaces to see, only points, so it always shows the ways between them.
+    // Asking for the lines makes them stronger there.
     const lattice = useLook() === 'lattice';
     const lines = useMemo(
       () => (showLines || lattice ? neighbourLines(layout) : []),
@@ -131,8 +132,8 @@ export const BoardSurface = React.memo(
                   y1={from.y}
                   x2={to.x}
                   y2={to.y}
-                  strokeWidth={rim ? 4 : slanting ? 1.5 : 2}
-                  opacity={rim ? 0.75 : slanting ? 0.14 : 0.4}
+                  strokeWidth={rim ? 4 : slanting && !showLines ? 1.5 : 2}
+                  opacity={rim ? 0.75 : showLines ? 0.6 : slanting ? 0.14 : 0.4}
                 />
               );
             })}

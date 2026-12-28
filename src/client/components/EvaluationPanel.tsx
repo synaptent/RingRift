@@ -3,6 +3,7 @@ import type { PositionEvaluationPayload } from '../../shared/types/websocket';
 import type { Player } from '../../shared/types/game';
 import { getPlayerColors } from '../adapters/gameViewModels';
 import { useAccessibility } from '../contexts/AccessibilityContext';
+import { pieceColors } from './board/pieceShapes';
 
 function signedMargin(value: number) {
   const shown = Number(value.toFixed(1));
@@ -115,8 +116,6 @@ export function EvaluationPanel({
     const series = Array.from(playerNumbers)
       .sort((a, b) => a - b)
       .map((playerNumber) => {
-        const colors = getPlayerColors(playerNumber, colorVisionMode);
-
         // Do not imply a continuous estimate through a missing sample.
         type Point = { index: number; x: string; y: string };
         const segments: Point[][] = [];
@@ -145,7 +144,7 @@ export function EvaluationPanel({
         return {
           playerNumber,
           label,
-          stroke: colors.hex,
+          stroke: pieceColors(playerNumber, colorVisionMode).face,
           segments,
         };
       })
@@ -222,7 +221,7 @@ export function EvaluationPanel({
                   <div key={playerNumber} className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2">
                       <span
-                        className={`inline-block w-2 h-2 rounded-full ${colors.ring}`}
+                        className={`inline-block w-2 h-2 rounded-full shadow-[0_0_0_1px_var(--color-rim)] ${colors.ring}`}
                         aria-hidden="true"
                       />
                       <span className="font-medium text-slate-200">
@@ -292,6 +291,7 @@ export function EvaluationPanel({
                           fill="none"
                           stroke={s.stroke}
                           strokeWidth={1.5}
+                          style={{ filter: 'drop-shadow(0 0 1px var(--color-rim))' }}
                           points={segment.map((p) => `${p.x},${p.y}`).join(' ')}
                         />
                       );

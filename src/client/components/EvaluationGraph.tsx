@@ -4,6 +4,7 @@ import type { Player } from '../../shared/types/game';
 import { getPlayerColors } from '../adapters/gameViewModels';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { getPlayerIndicatorPatternClass } from '../utils/playerTheme';
+import { pieceColors } from './board/pieceShapes';
 
 export interface EvaluationGraphProps {
   evaluationHistory: PositionEvaluationPayload['data'][];
@@ -116,12 +117,10 @@ export function EvaluationGraph({
 
         if (pathPoints.length < 2) return null;
 
-        const colors = getPlayerColors(pn, colorVisionMode);
-
         return {
           playerNumber: pn,
           path: `M ${pathPoints.join(' L ')}`,
-          color: colors.hex,
+          color: pieceColors(pn, colorVisionMode).face,
         };
       })
       .filter(Boolean);
@@ -162,7 +161,7 @@ export function EvaluationGraph({
             return (
               <div key={pn} className="flex items-center gap-1 text-[10px] text-slate-400">
                 <span
-                  className={`w-2 h-2 rounded-full ${colors.ring} ${patternClasses}`}
+                  className={`w-2 h-2 rounded-full shadow-[0_0_0_1px_var(--color-rim)] ${colors.ring} ${patternClasses}`}
                   aria-hidden="true"
                 />
                 <span>{getPlayerName(pn)}</span>
@@ -196,6 +195,7 @@ export function EvaluationGraph({
                   fill="none"
                   stroke={pp.color}
                   strokeWidth="1.5"
+                  style={{ filter: 'drop-shadow(0 0 1px var(--color-rim))' }}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   vectorEffect="non-scaling-stroke"

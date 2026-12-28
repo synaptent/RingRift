@@ -21,8 +21,8 @@ export function ThemeButton({
         variant="ghost"
         size="sm"
         className={clsx('min-h-11! min-w-11!', compact && 'max-sm:px-0!')}
-        aria-label="Change the theme"
-        title="Theme and settings"
+        aria-label="Theme and settings"
+        title={onOpen ? 'Theme and settings (Ctrl+,)' : 'Theme and settings'}
         onClick={onOpen ?? (() => setOpen(true))}
       >
         <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" aria-hidden="true">

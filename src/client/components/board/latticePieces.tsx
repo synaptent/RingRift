@@ -109,31 +109,35 @@ export function LatticeStack({
   );
 }
 
-function Pixel({
-  x,
-  y,
-  size,
-  player,
+/** Square pixels round their centers, as one shape: a large board can hold thousands. */
+function Pixels({
+  at,
   mode,
+  player,
+  size,
   line,
-}: LatticeProps & { size: number; player: number; line: number }) {
-  const at = { x: x - size / 2, y: y - size / 2, width: size, height: size };
+}: {
+  at: ReadonlyArray<readonly [number, number]>;
+  mode?: ColorVisionMode | undefined;
+  player: number;
+  size: number;
+  line: number;
+}) {
+  const corners = at.map(([x, y]) => `M${x - size / 2} ${y - size / 2}`);
   return (
-    <>
-      <rect
-        {...at}
+    <g stroke={edge(player)} strokeWidth={line}>
+      <path
+        d={corners.map((corner) => `${corner}h${size}v${size}h${-size}z`).join('')}
         fill={pieceColors(player, mode).face}
-        stroke={edge(player)}
-        strokeWidth={line}
       />
       {player === 4 && (
         <path
-          d={`M${at.x} ${at.y}l${size} ${size}M${at.x + size} ${at.y}l${-size} ${size}`}
-          stroke={edge(player)}
-          strokeWidth={line}
+          d={corners
+            .map((corner) => `${corner}l${size} ${size}m0 ${-size}l${-size} ${size}`)
+            .join('')}
         />
       )}
-    </>
+    </g>
   );
 }
 
@@ -141,7 +145,7 @@ export function LatticeMarker({ x, y, mode, player }: LatticeProps & { player: n
   return (
     <g>
       <circle cx={x} cy={y} r={20} fill={PAGE} />
-      <Pixel x={x} y={y} mode={mode} player={player} size={22} line={3} />
+      <Pixels at={[[x, y]]} mode={mode} player={player} size={22} line={3} />
     </g>
   );
 }
@@ -166,19 +170,13 @@ export function LatticeSpace({
 }: LatticeProps & { owner?: number | undefined; hex: boolean }) {
   if (!owner) return <circle cx={x} cy={y} r={4.5} fill={INK} opacity={0.55} />;
   return (
-    <g>
-      {(hex ? HEX_FIELD : SQUARE_FIELD).map(([dx, dy]) => (
-        <Pixel
-          key={`${dx},${dy}`}
-          x={x + dx}
-          y={y + dy}
-          mode={mode}
-          player={owner}
-          size={hex ? 13 : 16}
-          line={1.5}
-        />
-      ))}
-    </g>
+    <Pixels
+      at={(hex ? HEX_FIELD : SQUARE_FIELD).map(([dx, dy]) => [x + dx, y + dy])}
+      mode={mode}
+      player={owner}
+      size={hex ? 13 : 16}
+      line={1.5}
+    />
   );
 }
 

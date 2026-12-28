@@ -554,7 +554,7 @@ describe('sandbox undo', () => {
   it('changes the look from inside a game', async () => {
     const game = await open('You and a friend');
     await game.press({ x: 3, y: 4 });
-    fireEvent.click(screen.getByRole('button', { name: 'Change the theme' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Theme and settings' }));
     fireEvent.click(screen.getByRole('radio', { name: 'Poster' }));
     expect(document.documentElement.dataset.look).toBe('poster');
     expect(game.moves()).toEqual(['place_ring']);

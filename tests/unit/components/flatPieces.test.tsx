@@ -46,11 +46,9 @@ describe('Lattice pieces', () => {
     expect(empty.querySelector('rect, path, polygon')).toBeNull();
 
     const claimed = draw(<FlatSpace x={0} y={0} look="lattice" owner={2} hex={false} />);
-    const pixels = [...claimed.querySelectorAll('rect')];
-    expect(pixels).toHaveLength(16);
-    expect(new Set(pixels.map((p) => p.getAttribute('fill')))).toEqual(
-      new Set(['var(--color-p2)'])
-    );
+    const field = claimed.querySelector('path');
+    expect(field?.getAttribute('d')?.match(/M/g)).toHaveLength(16);
+    expect(field).toHaveAttribute('fill', 'var(--color-p2)');
   });
 
   it('shows the rings of a stack from the top one outwards in, and its height', () => {

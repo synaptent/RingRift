@@ -263,7 +263,7 @@
   position: absolute;
   inset: 8%;
   border-radius: inherit;
-  border: 2px solid var(--color-on-wood);
+  border: 2px solid var(--color-grid, var(--color-on-wood));
   pointer-events: none;
 }
 

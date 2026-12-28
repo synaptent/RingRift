@@ -116,17 +116,17 @@ const SAMPLES: Record<Look, ReactNode> = {
   ),
   lattice: (
     <>
-      <rect width="96" height="56" fill="#f4f4f4" />
+      <rect width="96" height="56" fill="#cbcbcb" />
       <path
         d="M12 10h72M12 28h72M12 46h72M12 10v36M30 10v36M48 10v36M66 10v36M84 10v36"
-        stroke="#bdbdbd"
+        stroke="#8c8c8c"
       />
       {[12, 30, 48, 66, 84].map((x) =>
-        [10, 28, 46].map((y) => <circle key={`${x}${y}`} cx={x} cy={y} r="1.4" fill="#777" />)
+        [10, 28, 46].map((y) => <circle key={`${x}${y}`} cx={x} cy={y} r="1.4" fill="#444" />)
       )}
-      <circle cx="30" cy="28" r="7" fill="#f4f4f4" stroke="#111" strokeWidth="4.5" />
+      <circle cx="30" cy="28" r="7" fill="#cbcbcb" stroke="#111" strokeWidth="4.5" />
       <circle cx="66" cy="28" r="9" fill="#fff" stroke="#111" strokeWidth="1.2" />
-      <circle cx="66" cy="28" r="4.8" fill="#f4f4f4" stroke="#111" strokeWidth="1.2" />
+      <circle cx="66" cy="28" r="4.8" fill="#cbcbcb" stroke="#111" strokeWidth="1.2" />
       <path d="M46 8h4v4h-4zM82 44h4v4h-4z" fill="#111" />
       <path
         d="M41 39h4v4h-4zM47 39h4v4h-4zM53 39h4v4h-4zM41 45h4v4h-4zM47 45h4v4h-4zM53 45h4v4h-4z"
