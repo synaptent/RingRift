@@ -156,3 +156,35 @@ def test_minimax_finishes_its_first_root_move_when_ordering_used_the_time(openin
     assert selected == moves[1]  # and no second root move was started
     assert elapsed < 0.1 + minimax_ai.FIRST_MOVE_EXTRA_SECONDS
     assert ai.time_limit == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("incremental", [False, True])
+@pytest.mark.parametrize("seconds_a_leaf, failure", [(0.03, None), (5.0, "search_incomplete")])
+def test_minimax_first_root_move_too_wide_to_finish(opening, incremental, seconds_a_leaf, failure, monkeypatch):
+    """Three rings on one stack open more ways to end the turn than fit in the time.
+
+    The move is a searched one as soon as one of them was valued in time.
+    """
+    state, _ = opening
+    player = state.current_player
+    move = next(m for m in GameEngine.get_valid_moves(state, player) if m.placement_count == 3)
+    other = next(m for m in GameEngine.get_valid_moves(state, player) if m.placement_count == 1)
+    ai = MinimaxAI(player, config())
+    elapsed = 0.0
+    monkeypatch.setattr(minimax_ai, "time", SimpleNamespace(time=lambda: elapsed))
+    monkeypatch.setattr(minimax_ai, "FIRST_MOVE_EXTRA_SECONDS", 0.0)
+    ai._score_and_sort_moves = lambda *_: [(30.0, move), (5.0, other)]
+
+    def evaluate(*_):
+        nonlocal elapsed
+        elapsed += seconds_a_leaf
+        ai.nodes_visited = 99  # the clock is read every 100 nodes: the next one reads it
+        return 0.0
+
+    ai.evaluate_position = ai._evaluate_mutable = evaluate
+    choose = ai._select_move_incremental if incremental else ai._select_move_legacy
+    with observe_search() as evidence:
+        selected = choose(state, [move, other])
+    assert ai._search_aborted
+    assert selected == move
+    assert evidence.failure == failure
