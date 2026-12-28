@@ -1,5 +1,5 @@
 /** What happens to the game on the board while a replay is watched, and after playing on from it. */
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
@@ -10,6 +10,8 @@ import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
 import * as tools from '../../../src/client/components/sandbox/SandboxGameTools';
+import * as clock from '../../../src/client/hooks/useSandboxClock';
+import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { toBoardViewModel } from '../../../src/client/adapters/gameViewModels';
 import type { GameState } from '../../../src/shared/types/game';
 
@@ -60,6 +62,9 @@ async function open(choice: string) {
   return {
     engine,
     watch,
+    beginFork: async (recorded: GameState) => {
+      await panel.mock.calls.at(-1)![0].onForkFromReplay(recorded);
+    },
     lookBack: async (index: number) => {
       const controls = panel.mock.calls[panel.mock.calls.length - 1]?.[0];
       if (!controls) throw new Error('Expected sandbox history controls');
@@ -95,6 +100,91 @@ afterEach(() => {
 
 describe('playing on from a replay', () => {
   const turn = ['place_ring', 'move_stack', 'no_line_action', 'no_territory_action'];
+
+  it.each([5, 15])(
+    'preserves the live result if the clock expires before the fork reply (%i seconds left)',
+    async (seconds) => {
+      jest.useFakeTimers();
+      const readClock = jest.spyOn(clock, 'useSandboxClock');
+      const remaining = () => readClock.mock.results.at(-1)?.value.playerTimes[2];
+      const game = await open('You and a friend');
+      await game.press(3, 4);
+      await game.press(3, 2);
+      const live = game.engine();
+      expect(game.moves()).toEqual(turn);
+      expect(live.getGameState().currentPlayer).toBe(2);
+      const first = live.getStateAtMoveIndex(1);
+      if (!first) throw new Error('Missing placement');
+      const replay = { ...first, id: 'other-recording' };
+      expect(replay).toMatchObject({
+        gameStatus: 'active',
+        currentPlayer: 1,
+        currentPhase: 'movement',
+      });
+
+      // Move the fake wall clock before starting the opponent probe. Both
+      // arms then wait the same seven seconds, inside its twenty-second limit.
+      const full: number = remaining();
+      expect(full).toBeGreaterThan(15_000);
+      jest.setSystemTime(Date.now() + full - seconds * 1000);
+      await game.watch(replay);
+      expect(remaining()).toBe(seconds * 1000);
+      const check = jest.mocked(checkOpponents).mockClear();
+      let reply!: () => void;
+      check.mockImplementationOnce(
+        () =>
+          new Promise<'local_heuristic'>((resolve) => {
+            // A stale service may still answer after the signal is aborted.
+            reply = () => resolve('local_heuristic');
+          })
+      );
+      const init = jest.spyOn(ClientSandboxEngine.prototype, 'initFromSerializedState');
+      let pending!: Promise<void>;
+      await act(async () => {
+        pending = game.beginFork(replay);
+      });
+      expect(check).toHaveBeenCalledTimes(1);
+      const signal = check.mock.calls[0][4];
+      expect(signal?.aborted).toBe(false);
+      expect(screen.getByRole('button', { name: 'Cancel check' })).toBeEnabled();
+      expect(live.getVictoryResult()).toBeNull();
+      expect(init).not.toHaveBeenCalled();
+
+      await act(async () => jest.advanceTimersByTimeAsync(7000));
+      const aborted = signal?.aborted;
+      const dialog = screen.queryByTestId('victory-modal');
+      const offeredRematch =
+        !!dialog && !!within(dialog).queryByRole('button', { name: 'Play again' });
+      const result = live.getVictoryResult();
+      const status = live.getGameState().gameStatus;
+      await act(async () => {
+        reply();
+        await pending;
+      });
+      expect(check).toHaveBeenCalledTimes(1);
+      if (seconds === 5) {
+        expect(status).toBe('completed');
+        expect(result).toMatchObject({ winner: 1, reason: 'timeout' });
+        expect(dialog).not.toBeNull();
+        expect({
+          sameEngine: game.engine() === live,
+          forkInitializations: init.mock.calls.length,
+          aborted,
+          offeredRematch,
+        }).toEqual({ sameEngine: true, forkInitializations: 0, aborted: true, offeredRematch: true });
+        expect(game.engine().getVictoryResult()).toEqual(result);
+        expect(screen.getByTestId('victory-modal')).toBeVisible();
+      } else {
+        expect(status).toBe('active');
+        expect(result).toBeNull();
+        expect(dialog).toBeNull();
+        expect(aborted).toBe(false);
+        expect(game.engine() === live).toBe(false);
+        expect(init).toHaveBeenCalledTimes(1);
+        expect(game.moves()).toEqual(['place_ring']);
+      }
+    }
+  );
 
   it.each([
     [1, 'movement', 1],
