@@ -1798,18 +1798,9 @@ def main() -> None:
 
     for db_path in db_paths:
         db = GameReplayDB(str(db_path), enforce_canonical_history=enforce_canonical_history)
-        games = db.query_games(limit=100000)
-        if not games:
-            continue
-        if include_game_ids:
-            games = [g for g in games if g.get("game_id") in include_game_ids]
-            if not games:
-                continue
-        if args.limit_games_per_db and args.limit_games_per_db > 0:
-            games = games[: args.limit_games_per_db]
-
-        for game_meta in games:
-            game_id = game_meta["game_id"]
+        for game_id in db.query_replay_ids(
+            selected=include_game_ids or None, limit=args.limit_games_per_db
+        ):
             if include_game_ids:
                 filtered_found_game_ids.add(str(game_id))
             total_games += 1

@@ -53,6 +53,63 @@ def compare(monkeypatch):
     return checked
 
 
+@pytest.fixture
+def large_sample(tmp_path):
+    # Only exercise selection. All replays stop at the comparison double.
+    path = tmp_path / "experimental_large.db"
+    with GameReplayDB(str(path)) as db, db._get_conn() as conn:
+        conn.execute("""
+            WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<100000)
+            INSERT INTO games (game_id, board_type, num_players, created_at, game_status,
+                               total_moves, total_turns, schema_version)
+            SELECT printf('id-%06d', i), 'square8', 2, printf('%06d', i/3),
+                   'active', 0, 0, 18 FROM seq
+        """)
+        conn.commit()
+    return path
+
+
+def test_unlimited_reaches_every_eligible_game(monkeypatch, large_sample, compare):
+    code, summary = invoke(monkeypatch, large_sample)
+    assert code == 0
+    assert summary["total_games_checked"] == len(compare) == len(set(compare)) == 100001
+
+
+def test_older_selected_games_are_not_hidden_by_newer_games(monkeypatch, large_sample, compare):
+    args = [arg for i in range(3) for arg in ("--include-game-id", f"id-{i:06d}")]
+    code, summary = invoke(monkeypatch, large_sample, *args)
+    assert set(compare) == {"id-000000", "id-000001", "id-000002"}
+    assert code == 0 and summary["passed_canonical_parity_gate"]
+
+
+def test_limit_follows_exclusions_and_selection(tmp_path):
+    path = tmp_path / "experimental_filtered.db"
+    with GameReplayDB(str(path)) as db, db._get_conn() as conn:
+        assert db.query_replay_ids() == []
+        conn.execute("ALTER TABLE games ADD COLUMN excluded_from_training INTEGER")
+        conn.executemany(
+            """INSERT INTO games (game_id, board_type, num_players, created_at, game_status,
+                                 total_moves, total_turns, schema_version, excluded_from_training, parity_status)
+               VALUES (?, 'square8', 2, ?, 'active', 0, 0, 18, ?, ?)""",
+            [
+                ("excluded", "5", 1, None),
+                ("legacy", "4", 0, "non_canonical_history"),
+                ("unselected", "3", None, "passed"),
+                ("newer", "2", 0, None),
+                ("older", "1", None, None),
+            ],
+        )
+    with GameReplayDB(str(path)) as db:
+        assert db.query_replay_ids() == ["unselected", "newer", "older"]
+        assert db.query_replay_ids(limit=1) == ["unselected"]
+        selected = {"older", "excluded", "newer", "legacy"}
+        assert db.query_replay_ids(selected=selected, limit=1) == ["newer"]
+        assert db.query_replay_ids(selected=selected, limit=5) == ["newer", "older"]
+        assert db.query_replay_ids(selected=set()) == []
+        assert [row["game_id"] for row in db.query_games()] == db.query_replay_ids()
+        assert len(db.query_games(exclude_non_canonical=False, exclude_training_excluded=False)) == 5
+
+
 def invoke(monkeypatch, db, *extra):
     report = db.with_suffix(".json")
     argv = ["checker", "--db", str(db), "--compact", "--summary-json", str(report), *extra]

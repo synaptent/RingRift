@@ -2158,26 +2158,11 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 "EXISTS (SELECT 1 FROM game_moves m WHERE m.game_id = games.game_id)"
             )
 
-        where_clause = " AND ".join(conditions) if conditions else "1=1"
-
-        # Use cached schema columns instead of PRAGMA table_info() on every query
-        # This avoids SQLite table locks that cause 500 errors under concurrent load
-        schema_columns = self._schema_columns or set()
-
-        # Check if parity_status column exists and filter non-canonical games
-        if exclude_non_canonical and "parity_status" in schema_columns:
-            # Exclude games explicitly marked as non-canonical
-            if where_clause == "1=1":
-                where_clause = "COALESCE(parity_status, 'pending') != 'non_canonical_history'"
-            else:
-                where_clause += " AND COALESCE(parity_status, 'pending') != 'non_canonical_history'"
-
-        # Check if excluded_from_training column exists before using it
-        if exclude_training_excluded and "excluded_from_training" in schema_columns:
-            if where_clause == "1=1":
-                where_clause = "COALESCE(excluded_from_training, 0) = 0"
-            else:
-                where_clause += " AND COALESCE(excluded_from_training, 0) = 0"
+        conditions.extend(self._replay_exclusions(
+            exclude_non_canonical=exclude_non_canonical,
+            exclude_training_excluded=exclude_training_excluded,
+        ))
+        where_clause = " AND ".join(conditions) or "1=1"
 
         with self._get_conn() as conn:
             rows = conn.execute(
