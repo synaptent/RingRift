@@ -64,6 +64,9 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
   // Unlike a completed game or a refused departure, it can recover on rejoin.
   const [access, setAccess] = useState<'denied' | 'checking'>();
   const [seatMissing, setSeatMissing] = useState(false);
+  // Reconnecting restores the transport before it confirms the game is still waiting.
+  const [needsRoomCheck, setNeedsRoomCheck] = useState(!connected);
+  const recheckingRoom = !!userId && (!connected || needsRoomCheck);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [leaving, setLeaving] = useState(false);
@@ -90,6 +93,8 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
   useEffect(() => {
     const requested = lastRetry.current !== retry;
     lastRetry.current = retry;
+    // A disconnect can happen while another tab has changed the stored account.
+    if (!connected) setNeedsRoomCheck(true);
     if (!userId || changed) {
       setDetails(undefined);
       return;
@@ -157,6 +162,7 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
         if (unseated) setSeatMissing(true);
         else if (userId && roster.humanIds.includes(userId)) setSeatMissing(false);
         if (connected) {
+          setNeedsRoomCheck(false);
           setAccess(undefined);
           setDetails(unseated ? undefined : game);
         }
@@ -201,7 +207,7 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
   const full = current && filled >= current.maxPlayers;
   const invite = host && current && !full ? current.inviteCode : undefined;
   async function leave() {
-    if (!active.current || !member || seatMissing || !userId) return;
+    if (!active.current || !member || seatMissing || !userId || recheckingRoom) return;
     if (leaving || leaveNotice.current !== undefined) return;
     setLeaving(true);
     setError('');
@@ -272,6 +278,8 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
     );
   }
 
+  const roomTitle = full ? 'Waiting for the game to start' : 'Waiting for players';
+  const reconnectTitle = connected && !failed ? 'Checking game status…' : 'Game status unknown';
   return (
     <section
       data-testid="waiting-room"
@@ -280,7 +288,7 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
     >
       <div className="rounded-2xl bg-raised p-5 sm:p-7">
         <h1 id="waiting-heading" className="text-3xl">
-          {full ? 'Waiting for the game to start' : 'Waiting for players'}
+          {recheckingRoom ? reconnectTitle : roomTitle}
         </h1>
         <p role="status" className="mt-2 text-soft">
           {current && (
@@ -288,7 +296,8 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
               {filled} of {current.maxPlayers} seats filled.{' '}
             </>
           )}
-          {!full && 'Play starts when all seats are filled.'}
+          {recheckingRoom && 'Showing the last known players.'}
+          {!recheckingRoom && !full && 'Play starts when all seats are filled.'}
         </p>
         <p className="mt-2 text-soft">
           Board: {boardLabel.toLowerCase()}.
@@ -322,7 +331,7 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
             <CopyInviteLinkButton inviteCode={invite} hostId={hostId} />
           </div>
         )}
-        {host && !alone && (
+        {host && !alone && !recheckingRoom && (
           <p className="mt-4 text-soft">If you leave, the next player becomes host.</p>
         )}
         {error && (
@@ -334,7 +343,7 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
           <Link to="/lobby" className="inline-flex min-h-11 items-center underline">
             Back to lobby
           </Link>
-          {member && (
+          {member && (leaving || !recheckingRoom) && (
             <Button type="button" variant="outline" disabled={leaving} onClick={leave}>
               {leaving ? 'Leaving…' : alone ? 'Cancel game' : 'Leave game'}
             </Button>
