@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { countIdPrefixes, isReplayPage, recordedReason } from '../utils/completedGames';
 import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
-import { scoreEndingLabel } from '../utils/scoreEnding';
+import { replayScoreLabel } from '../utils/scoreEnding';
 import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
@@ -140,7 +140,11 @@ function winnerConflict(
   return record.players.some((p) => p.playerType === 'human' && p.id === selected.winnerId);
 }
 
-function replayResultLabel(record: GameRecord, result: GameHistoryResponse['result']): string {
+function replayResultLabel(
+  record: GameRecord,
+  result: GameHistoryResponse['result'],
+  final: GameState
+): string {
   if (record.metadata?.tags?.includes('result_unavailable')) return 'Result unavailable';
 
   const winner = record.winner ? `P${record.winner} won` : '';
@@ -150,7 +154,8 @@ function replayResultLabel(record: GameRecord, result: GameHistoryResponse['resu
   return (
     [
       winner,
-      scoreEndingLabel(record.outcome, record.rulesOptions) ?? record.outcome?.replace(/_/g, ' '),
+      replayScoreLabel(record.outcome, record.rulesOptions, final) ??
+        record.outcome?.replace(/_/g, ' '),
     ]
       .filter(Boolean)
       .join(' · ') || 'Result unavailable'
@@ -570,7 +575,7 @@ function AccountReplayPanel({
         if (finalTimeout) reviewClock(nextState, nextRecord.winner);
         setCurrentState(nextState);
         setReplayError(null);
-        return true;
+        return nextState;
       } catch (err) {
         // A missing board cannot be played or forked. Release replay mode and
         // keep the error visible alongside the list so the player can retry.
@@ -583,7 +588,7 @@ function AccountReplayPanel({
               ? 'Could not verify the timeout against the last position. Select the game to retry.'
               : 'Failed to reconstruct game state for this replay.'
         );
-        return false;
+        return null;
       }
     },
     [returnToGames]
@@ -887,11 +892,12 @@ function AccountReplayPanel({
         const replayMoveRecords = buildReplayMoveRecords(nextRecord, history);
 
         const initialIndex = nextRecord.moves.length;
-        if (!updateStateForIndex(nextRecord, initialIndex)) return;
+        const final = updateStateForIndex(nextRecord, initialIndex);
+        if (!final) return;
 
         setReplay({
           record: nextRecord,
-          resultLabel: replayResultLabel(nextRecord, history.result),
+          resultLabel: replayResultLabel(nextRecord, history.result, final),
         });
         setMovesForDisplay(nextMoves);
         setReplayMoves(replayMoveRecords);

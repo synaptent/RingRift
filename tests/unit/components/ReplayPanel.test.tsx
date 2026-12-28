@@ -896,6 +896,8 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       ['last_player_standing', 1, 'P1 won · last player standing', 'lps'],
       ['territory_control', 1, 'P1 won · territory control', 'territory'],
       ['ring_elimination', 1, 'P1 won · ring elimination', 'ring_elimination'],
+      ['ring_elimination', 1, 'P1 won · Points (target 48)', 'ring_elimination', 48, 50],
+      ['ring_elimination', 1, 'P1 won · Ring elimination tiebreak', 'ring_elimination', 48, 32],
       [
         'ring_elimination',
         1,
@@ -909,7 +911,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       [undefined, null, 'Result unavailable', 'ring_elimination', 48],
     ] as const)(
       'displays %s with winner %s using the hosted adapter',
-      async (...[reason, winner, label, outcome, target]) => {
+      async (...[reason, winner, label, outcome, target, points]) => {
         const { adaptHistoryToGameRecord } = jest.requireActual<
           typeof import('../../../src/client/services/ReplayService')
         >('../../../src/client/services/ReplayService');
@@ -919,6 +921,16 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
             typeof import('../../../src/shared/engine/replayHelpers')
           >('../../../src/shared/engine/replayHelpers');
           mockReconstructStateAtMove.mockImplementationOnce(reconstructStateAtMove);
+        }
+        if (points !== undefined) {
+          mockReconstructStateAtMove.mockReturnValueOnce({
+            gameStatus: 'completed',
+            winner,
+            players: [{ playerNumber: 1 }, { playerNumber: 2 }],
+            board: { stacks: new Map() },
+            rulesOptions: { scoring: 'multiplier', pointsTarget: target },
+            turnPoints: { points: [points, 47], ringsAtTurnStart: 0 },
+          });
         }
         // Use the two actions advertised by the selected game.
         const timestamp = '2025-01-01T00:00:00Z';
@@ -982,6 +994,11 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
         });
         expect(screen.getByText(label)).toBeVisible();
         expect(screen.queryByText(/won.*draw/i)).toBeNull();
+        if (points !== undefined) {
+          fireEvent.keyDown(window, { key: 'Home' });
+          expect(mockReconstructStateAtMove).toHaveBeenLastCalledWith(expect.any(Object), 0);
+          expect(screen.getByText(label)).toBeVisible();
+        }
       }
     );
   });
