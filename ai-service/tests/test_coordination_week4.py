@@ -153,6 +153,22 @@ class TestCircuitBreaker:
         import os
         return os.path.join(self._tmp_dir, f"cb_{id(self)}.db")
 
+    @pytest.fixture
+    def advance_breaker_time(self, monkeypatch):
+        """Keep SQLite and scheduling delays out of the recovery window."""
+        from app.coordination import circuit_breaker_base, data_pipeline_orchestrator
+
+        # The wrapper and breaker share a clock. Pytest and logging keep real time.
+        clock = MagicMock(wraps=time)
+        clock.time.return_value = time.time()
+        monkeypatch.setattr(circuit_breaker_base, "time", clock)
+        monkeypatch.setattr(data_pipeline_orchestrator, "time", clock)
+
+        def advance(seconds: float) -> None:
+            clock.time.return_value += seconds
+
+        return advance
+
     def test_circuit_breaker_initial_state(self):
         """Test circuit breaker starts closed."""
         from app.coordination.data_pipeline_orchestrator import (
@@ -188,15 +204,13 @@ class TestCircuitBreaker:
         assert cb.is_open is True
         assert cb.can_execute() is False
 
-    def test_circuit_breaker_success_resets_failure_count(self):
+    def test_circuit_breaker_success_resets_failure_count(self, advance_breaker_time):
         """Test success in half-open resets to closed."""
         from app.coordination.data_pipeline_orchestrator import (
             CircuitBreaker,
             CircuitBreakerState,
         )
 
-        # recovery_timeout=0.1 but with consecutive_opens=1 and backoff_multiplier=2.0,
-        # actual timeout is 0.1 * 2^1 = 0.2s (+ jitter up to 0.22s)
         cb = CircuitBreaker(failure_threshold=2, recovery_timeout=0.1, db_path=self._tmp_db())
 
         # Open the circuit
@@ -204,8 +218,10 @@ class TestCircuitBreaker:
         cb.record_failure("stage2", "error2")
         assert cb.state == CircuitBreakerState.OPEN
 
-        # Wait for backoff timeout (0.2s base + jitter margin)
-        time.sleep(0.3)
+        # The first backoff doubles 0.1s to 0.2s, with up to 10% jitter.
+        advance_breaker_time(0.15)
+        assert cb.can_execute() is False
+        advance_breaker_time(0.15)
 
         # Should transition to half-open
         assert cb.state == CircuitBreakerState.HALF_OPEN
@@ -216,7 +232,7 @@ class TestCircuitBreaker:
         assert cb.state == CircuitBreakerState.CLOSED
         assert cb.is_closed is True
 
-    def test_circuit_breaker_failure_in_half_open_reopens(self):
+    def test_circuit_breaker_failure_in_half_open_reopens(self, advance_breaker_time):
         """Test failure in half-open immediately reopens circuit."""
         from app.coordination.data_pipeline_orchestrator import (
             CircuitBreaker,
@@ -229,8 +245,8 @@ class TestCircuitBreaker:
         cb.record_failure("stage1", "error1")
         cb.record_failure("stage2", "error2")
 
-        # Wait for backoff timeout (0.2s base + jitter margin)
-        time.sleep(0.3)
+        assert cb.state == CircuitBreakerState.OPEN
+        advance_breaker_time(0.3)
         assert cb.state == CircuitBreakerState.HALF_OPEN
 
         # Record failure - should reopen
@@ -250,7 +266,7 @@ class TestCircuitBreaker:
         assert cb._failures_by_stage["training"] == 2
         assert cb._failures_by_stage["evaluation"] == 1
 
-    def test_circuit_breaker_half_open_max_requests(self):
+    def test_circuit_breaker_half_open_max_requests(self, advance_breaker_time):
         """Test half-open state limits concurrent requests."""
         from app.coordination.data_pipeline_orchestrator import (
             CircuitBreaker,
@@ -266,8 +282,8 @@ class TestCircuitBreaker:
 
         # Open the circuit
         cb.record_failure("stage1", "error1")
-        # With consecutive_opens=1 and backoff=2.0: timeout = 0.1 * 2 = 0.2s
-        time.sleep(0.3)
+        assert cb.state == CircuitBreakerState.OPEN
+        advance_breaker_time(0.3)
 
         # Should be half-open
         assert cb.state == CircuitBreakerState.HALF_OPEN
