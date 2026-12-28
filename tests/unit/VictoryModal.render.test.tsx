@@ -251,6 +251,18 @@ describe('VictoryModal final points', () => {
     expect(show([0, 18], { reason: 'territory_control' }).totals).toEqual(['0', '18']);
   });
 
+  it('keeps the totals when the same player reaches the territory and points targets', () => {
+    expect(show([48, 7], { reason: 'territory_control' }).totals).toEqual(['48', '7']);
+    expect(screen.queryByText(/scored 48 points/i)).toBeNull();
+  });
+
+  it('withholds totals that put a different player at the target in a territory win', () => {
+    expect(show([10, 48], { reason: 'territory_control' }).totals).toEqual([
+      'Unavailable',
+      'Unavailable',
+    ]);
+  });
+
   it('keeps three copied seats with their names and points in the view-model-only path', () => {
     const players = buildPlayers();
     players.push({ ...players[1], id: 'p3', playerNumber: 3, username: 'Cara' });
@@ -307,6 +319,13 @@ describe('VictoryModal final points', () => {
 
   it('does not pass off a retained earlier board as final scores', () => {
     expect(show([12, 5], { status: 'active' }).totals).toEqual(['Unavailable', 'Unavailable']);
+  });
+
+  it('retains the last recorded totals for an abandoned game', () => {
+    expect(show([12, 5], { status: 'abandoned', reason: 'abandonment' }).totals).toEqual([
+      '12',
+      '5',
+    ]);
   });
 
   it('does not invent a missing target from modern defaults or the ring threshold', () => {

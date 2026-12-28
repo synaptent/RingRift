@@ -48,16 +48,37 @@ export function finalPointTable(result: GameResult, state: GameState | undefined
   const target = recordedTarget(state.rulesOptions);
   const ending = scoreEnding(result, state);
   const totals = new Map<number, number>();
-  const scores = recordedPoints(state);
+  const scores = consistentPoints(state, result.winner, target);
   // A missing target prevents explaining the win, but a completed board
   // can still report its totals. A contradiction with a known target cannot.
-  const consistent =
-    (state.winner === undefined || state.winner === result.winner) &&
-    (target === undefined || ending !== 'unconfirmed');
-  if (scores && consistent && (hasFinalScore(state) || ending === 'points')) {
+  const final =
+    hasFinalScore(state) || (state.gameStatus === 'abandoned' && result.reason === 'abandonment');
+  if (
+    scores &&
+    (target === undefined || ending !== 'unconfirmed') &&
+    (final || ending === 'points')
+  ) {
     state.players.forEach((player, seat) => totals.set(player.playerNumber, scores[seat]));
   }
   return { target, totals };
+}
+
+function consistentPoints(
+  state: ScoreState,
+  winner: number | undefined,
+  target: number | undefined
+) {
+  if (state.winner !== undefined && state.winner !== winner) return undefined;
+  const scores = recordedPoints(state);
+  if (!scores || target === undefined) return scores;
+  // Territory can win in the turn that reaches the points target, but
+  // another seat cannot already have reached it without ending the game.
+  if (
+    scores.some((total, seat) => total >= target && state.players[seat].playerNumber !== winner)
+  ) {
+    return undefined;
+  }
+  return scores;
 }
 
 // Both a points win and an R173 tiebreak on eliminated rings are stored
@@ -68,16 +89,11 @@ export function scoreEnding(
 ): ScoreEnding | undefined {
   if (result?.reason !== 'ring_elimination' || !state) return undefined;
   if (!usesMultiplierScoring(state)) return undefined;
-  if (state.winner !== undefined && state.winner !== result.winner) return 'unconfirmed';
   const target = recordedTarget(state.rulesOptions);
-  const scores = recordedPoints(state);
+  const scores = consistentPoints(state, result.winner, target);
   if (!scores) return 'unconfirmed';
   const seat = state.players.findIndex((player) => player.playerNumber === result.winner);
   if (target === undefined || seat < 0) return 'unconfirmed';
-  for (const [index, total] of scores.entries()) {
-    // Another seat reaching the target contradicts this recorded winner.
-    if (index !== seat && total >= target) return 'unconfirmed';
-  }
   if (scores[seat] >= target) return 'points';
   // A retained board may still precede the last action.
   if ('gameStatus' in state && !hasFinalScore(state)) return 'unconfirmed';
