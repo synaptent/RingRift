@@ -3,7 +3,7 @@ import { isFlatLook, useLook, type StandingLook } from '../../contexts/ThemeCont
 import type { ColorVisionMode } from '../../utils/playerTheme';
 import { FlatMarker, FlatSelected, FlatSpace, FlatStack, FlatTarget } from './flatPieces';
 import { hexPoints, hexTone, pieceColors } from './pieceShapes';
-import { ToyMarker, ToyRing, ToySpace, ToyStack } from './toyPieces';
+import { ToyMarker, ToySpace, ToyStack } from './toyPieces';
 
 export { hexPoints, pieceColors } from './pieceShapes';
 
@@ -24,6 +24,7 @@ const STACKS: Record<StandingLook, { step: number; tallest: number; base: number
   approachable: { step: 17, tallest: 76, base: 4 },
 };
 
+/** One of Tabletop's rings. */
 export function RingArt({
   x = 0,
   y = 0,
@@ -36,9 +37,6 @@ export function RingArt({
   mode?: ColorVisionMode | undefined;
 }) {
   const c = pieceColors(player, mode);
-  if (useLook() === 'approachable') {
-    return <ToyRing x={x} y={y} player={player} mode={mode} face={false} />;
-  }
   const w = RING_W;
   const h = w * 0.5;
   const t = 14;

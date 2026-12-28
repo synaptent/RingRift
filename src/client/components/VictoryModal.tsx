@@ -143,9 +143,10 @@ function WinnersStack({
   mode: ColorVisionMode;
 }) {
   const look = useLook();
-  if (isFlatLook(look)) {
+  if (look !== 'tabletop') {
+    const box = isFlatLook(look) ? '-50 -50 100 100' : '-53 -58 106 106';
     return (
-      <svg viewBox="-50 -50 100 100" className="w-24 shrink-0 sm:w-28" aria-hidden="true">
+      <svg viewBox={box} className="w-24 shrink-0 sm:w-28" aria-hidden="true">
         <g className={drop ? 'result-ring-drop' : undefined}>
           <StackArt rings={rings} mode={mode} showHeight={false} />
         </g>

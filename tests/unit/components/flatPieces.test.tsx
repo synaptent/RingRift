@@ -1,6 +1,6 @@
 import { render } from '@testing-library/react';
 import { FlatSpace, FlatStack } from '../../../src/client/components/board/flatPieces';
-import { signPath, ToyStack } from '../../../src/client/components/board/toyPieces';
+import { signPath, ToySpace, ToyStack } from '../../../src/client/components/board/toyPieces';
 
 const draw = (piece: React.ReactElement) => render(<svg>{piece}</svg>).container;
 
@@ -65,13 +65,33 @@ describe('Lattice pieces', () => {
 });
 
 describe('Approachable pieces', () => {
-  it('gives a face to the top ring only, whatever the height of the stack', () => {
-    const eyes = (rings: number[]) =>
-      draw(<ToyStack x={0} y={0} rings={rings} base={4} step={17} />).querySelectorAll(
-        'circle[fill="#1d2440"]'
-      );
-    expect(eyes([1])).toHaveLength(2);
-    expect(eyes([1, 2, 2, 1])).toHaveLength(2);
+  it('stacks the rings in order, with a face on the top one only', () => {
+    const svg = draw(<ToyStack x={0} y={0} rings={[1, 2, 2]} base={4} step={17} />);
+    // Later drawings cover earlier ones, so the lowest ring comes first.
+    const sides = [...svg.querySelectorAll('path[fill$="-side)"]')];
+    expect(sides.map((side) => side.getAttribute('fill'))).toEqual([
+      'var(--color-p2-side)',
+      'var(--color-p2-side)',
+      'var(--color-p1-side)',
+    ]);
+    const heights = sides.map((side) =>
+      Number(side.getAttribute('d')?.match(/^M\S+ (\S+?)a/)?.[1])
+    );
+    expect(heights).toEqual([4, -13, -30]);
+
+    const eyes = [...svg.querySelectorAll('circle[fill="#1d2440"]')];
+    expect(eyes).toHaveLength(2);
+    for (const eye of eyes) expect(sides[2].parentElement).toContainElement(eye as SVGElement);
+  });
+
+  it('marks claimed ground without relying on its colour', () => {
+    const field = (owner: number, mode?: 'tritanopia') =>
+      draw(<ToySpace x={0} y={0} owner={owner} mode={mode} hex={false} tone={100} />);
+    expect(field(1).querySelector('path')).toHaveAttribute('fill', 'var(--color-sticker)');
+    expect(field(3).querySelector('path')).toHaveAttribute('fill', 'var(--color-p3-hole)');
+    // The lime of this palette looks like grass, so an edge goes round it.
+    expect(field(3).querySelectorAll('rect')).toHaveLength(1);
+    expect(field(3, 'tritanopia').querySelectorAll('rect')).toHaveLength(2);
   });
 
   it('gives every player a sign of their own', () => {

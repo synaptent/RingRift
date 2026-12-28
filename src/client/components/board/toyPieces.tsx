@@ -62,13 +62,7 @@ export function signPath(player: number, x: number, y: number, r: number): strin
 const ringPath = (x: number, y: number) =>
   `M${x - W} ${y}a${W} ${H} 0 0 1 ${2 * W} 0v${THICK}a${W} ${H} 0 0 1 ${-2 * W} 0z`;
 
-export function ToyRing({
-  x,
-  y,
-  mode,
-  player,
-  face,
-}: ToyProps & { player: number; face: boolean }) {
+function ToyRing({ x, y, mode, player, face }: ToyProps & { player: number; face: boolean }) {
   const c = pieceColors(player, mode);
   const eyes = y + H + THICK / 2 - 1;
   return (
@@ -181,26 +175,40 @@ export function ToySpace({
   const fill = c
     ? `color-mix(in oklab, ${c.face} 72%, ${c.side})`
     : `color-mix(in oklab, var(--color-cell) ${tone}%, var(--color-wood-light))`;
+  const tile = (color: string, inset: number) =>
+    hex ? (
+      <polygon
+        points={hexPoints(x, y, 46 - inset)}
+        fill={color}
+        stroke={color}
+        strokeWidth={14}
+        strokeLinejoin="round"
+      />
+    ) : (
+      <rect
+        x={x - 46.5 + inset}
+        y={y - 46.5 + inset}
+        width={93 - 2 * inset}
+        height={93 - 2 * inset}
+        rx={17 - inset}
+        fill={color}
+      />
+    );
+  // The colour-vision palettes have a lime and an orange that look much like grass.
+  const edged = c && mode !== undefined && mode !== 'normal';
+  // Signs are cream, or dark on the colours that are too pale for that.
+  const pale = mode === undefined || mode === 'normal' ? owner === 3 : c?.on !== '#fff';
   return (
     <g>
-      {hex ? (
-        <polygon
-          points={hexPoints(x, y, 46)}
-          fill={fill}
-          stroke={fill}
-          strokeWidth={14}
-          strokeLinejoin="round"
-        />
-      ) : (
-        <rect x={x - 46.5} y={y - 46.5} width={93} height={93} rx={17} fill={fill} />
-      )}
+      {edged && tile(c.hole, 0)}
+      {tile(fill, edged ? 5 : 0)}
       {owner && c && (
         <path
           d={(hex ? HEX_FIELD : SQUARE_FIELD)
             .map(([dx, dy]) => signPath(owner, x + dx, y + dy, hex ? 10 : 11))
             .join('')}
-          fill={c.shine}
-          opacity={0.9}
+          fill={pale ? c.hole : RIM}
+          opacity={0.8}
         />
       )}
     </g>

@@ -15,11 +15,19 @@ import type {
 } from '../adapters/gameViewModels';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { isInTopDialog } from './ui/Dialog';
+import { useLook } from '../contexts/ThemeContext';
 import { BoardSurface } from './board/BoardSurface';
 import { ChainPath, LastMoveTrace, MovingStack } from './board/BoardPaths';
 import { ClaimFill, LeavingRings, fillDelay } from './board/BoardEffects';
 import { createBoardLayout, isHexBoardType } from './board/geometry';
-import { MarkerArt, SelectedArt, SpaceNote, StackArt, TargetArt } from './board/pieces';
+import {
+  MarkerArt,
+  SelectedArt,
+  SpaceNote,
+  StackArt,
+  TargetArt,
+  pieceColors,
+} from './board/pieces';
 import { useStackDrag, type StackDrag } from './board/useStackDrag';
 import type { BoardClaim, BoardDeparture } from '../utils/boardPlayback';
 
@@ -501,6 +509,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
         : isHexBoardType(effectiveBoardType)
           ? (viewModel?.size ?? board.size)
           : 0;
+  const look = useLook();
   const layout = useMemo(
     () => createBoardLayout(effectiveBoardType, boardSize || 0, showCoordinateLabels),
     [effectiveBoardType, boardSize, showCoordinateLabels]
@@ -1162,9 +1171,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
                 fontWeight={600}
                 fontSize={25}
                 fill={
-                  owner && colorVisionMode === 'normal'
-                    ? `var(--color-on-ground-${owner}, var(--color-on-space, var(--color-on-wood)))`
-                    : 'var(--color-on-space, var(--color-on-wood))'
+                  owner && look === 'approachable'
+                    ? pieceColors(owner, colorVisionMode).on
+                    : owner && colorVisionMode === 'normal'
+                      ? `var(--color-on-ground-${owner}, var(--color-on-space, var(--color-on-wood)))`
+                      : 'var(--color-on-space, var(--color-on-wood))'
                 }
                 data-coordinate="space"
               >
