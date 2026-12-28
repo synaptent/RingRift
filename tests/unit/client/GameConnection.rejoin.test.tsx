@@ -190,6 +190,19 @@ it.each([
   ['null player', { players: [game.players[0], null, game.players[2]] }],
   ['duplicate active seat', { players: [game.players[0], game.players[0]] }],
   ['missing paused seat', { gameStatus: 'paused', players: [game.players[0], game.players[2]] }],
+  ['missing last seat', { players: game.players.slice(0, 2) }],
+  [
+    'smaller paused game',
+    { gameStatus: 'paused', maxPlayers: 2, players: game.players.slice(0, 2) },
+  ],
+  [
+    'larger active game',
+    { maxPlayers: 4, players: createTestGameState({ numPlayers: 4 }).players },
+  ],
+  [
+    'smaller terminal snapshot',
+    { gameStatus: 'completed', maxPlayers: 2, players: game.players.slice(0, 2) },
+  ],
 ] as const)('keeps the old board and the original Retry deadline on %s', (_, change) => {
   const { socket, result, board, join } = session();
   tick(9999);
@@ -231,6 +244,76 @@ it.each(['active', 'paused', 'waiting'] as const)(
   }
 );
 
+it('allows a waiting room to fill, then retains every seat in the four-player game', () => {
+  const { socket } = transport();
+  const { result } = renderHook(
+    () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
+    { wrapper: GameProvider }
+  );
+  const players = createTestGameState({ numPlayers: 4 }).players;
+  const send = (gameStatus: string, seats: number) =>
+    socket.emit('game_state', {
+      ...snapshot,
+      data: {
+        gameId,
+        gameState: {
+          ...gameState,
+          gameStatus,
+          maxPlayers: seats,
+          players: players.slice(0, seats),
+        },
+      },
+    });
+  act(() => {
+    socket.emit('connect');
+    send('waiting', 2);
+  });
+  expect(result.current.room.gameState?.players).toHaveLength(2);
+  act(() => {
+    send('active', 4);
+  });
+  const full = result.current.room.gameState;
+  expect(full?.players).toHaveLength(4);
+  act(() => {
+    socket.emit('disconnect', 'transport close');
+    socket.emit('connect');
+    send('active', 3);
+  });
+  expect(result.current.room.gameState).toBe(full);
+  expect(result.current.shell.connectionStatus).toBe('reconnecting');
+  act(() => {
+    send('paused', 4);
+  });
+  expect(result.current.shell.connectionStatus).toBe('connected');
+  expect(result.current.room.gameState?.gameStatus).toBe('paused');
+});
+
+it('allows the first full board after a lobby and a result without a board', () => {
+  const { socket } = transport();
+  const { result } = renderHook(() => useGame(), { wrapper: GameProvider });
+  act(() => {
+    void result.current.connectToGame(gameId);
+    socket.emit('connect');
+    socket.emit('game_state', {
+      ...snapshot,
+      data: {
+        gameId,
+        gameState: { ...gameState, gameStatus: 'waiting', players: game.players.slice(0, 1) },
+      },
+    });
+    socket.emit('game_over', { data: { gameId, gameResult: { reason: 'draw' } } });
+  });
+  expect(result.current.victoryState?.reason).toBe('draw');
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...gameState, gameStatus: 'completed' } },
+    });
+  });
+  expect(result.current.gameState?.players).toHaveLength(3);
+  expect(result.current.gameState?.gameStatus).toBe('completed');
+});
+
 it('gives a second network interruption its own full wait and cleans up on unmount', () => {
   const { result, loseAndReturn, unmount } = session();
   tick(9000);
@@ -254,6 +337,13 @@ it.each([
   ['missing seat', { gameResult: { ...timeout, winner: 4 }, gameState: ended }],
   ['empty board', { gameResult: timeout, gameState: {} }],
   ['empty roster', { gameResult: { reason: 'draw' }, gameState: { ...ended, players: [] } }],
+  [
+    'two-seat ending for a three-player room',
+    {
+      gameResult: timeout,
+      gameState: { ...ended, maxPlayers: 2, players: game.players.slice(0, 2) },
+    },
+  ],
   [
     'phantom seat',
     { gameResult: timeout, gameState: { ...ended, players: [game.players[0], null] } },
