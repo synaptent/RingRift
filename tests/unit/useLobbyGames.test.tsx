@@ -384,6 +384,9 @@ describe('useLobbyGames list deadline', () => {
     const expectedErrors = [...errorCalls];
     errorCalls.length = 0;
     expect(result.current.isLoadingGames).toBe(false);
+    expect(result.current.isRefreshingGames).toBe(false);
+    expect(result.current.activeIncomplete).toBe(stalled === 'active');
+    expect(result.current.roomsIncomplete).toBe(stalled !== 'active');
     const rooms = [
       'live',
       ...(stalled === 'public' ? [] : ['P']),
@@ -411,8 +414,9 @@ describe('useLobbyGames list deadline', () => {
     const { result, rerender, unmount } = renderHook(useLobbyGames, { initialProps: 'u1' });
     const first = mockAvailable.mock.calls[0]?.[0]?.signal;
     const finished = jest.fn();
-    const second = result.current.fetchAvailableGames();
-    second?.then(finished);
+    act(() => {
+      result.current.fetchAvailableGames()?.then(finished);
+    });
     expect(first?.aborted).toBe(true);
     const current = mockAvailable.mock.calls[1]?.[0]?.signal;
     rerender(signInAs('u2'));
@@ -884,6 +888,7 @@ describe('optional lobby updates', () => {
         }
         await act(async () => {});
         expectWarning();
+        expect(result.current.updatesPaused).toBe(true);
         expect(result.current.isLoadingGames).toBe(false);
         expect(ids(result.current.availableGames)).toEqual(['public', 'own']);
         expect(ids(result.current.activeGames)).toEqual(['playing']);
@@ -910,8 +915,13 @@ describe('optional lobby updates', () => {
           await result.current.fetchAvailableGames();
         });
         expect(ids(result.current.availableGames)).toEqual(['fresh', 'own']);
+        expect(result.current.updatesPaused).toBe(true);
         mockAvailable.mockReturnValueOnce(new Promise(() => {}));
-        const pending = result.current.fetchAvailableGames();
+        let pending: Promise<void> | undefined;
+        act(() => {
+          pending = result.current.fetchAvailableGames();
+        });
+        expect(result.current.isRefreshingGames).toBe(true);
         const signal = mockAvailable.mock.lastCall?.[0]?.signal;
         expect(signal?.aborted).toBe(false);
         unmount();
@@ -937,7 +947,7 @@ describe('optional lobby updates', () => {
       if (phase === 'disconnect') old.disconnect.mockImplementationOnce(unavailable);
       expect(unmount).not.toThrow();
       expectWarning();
-      expect(old.off).toHaveBeenCalledTimes(6);
+      expect(old.off).toHaveBeenCalledTimes(7);
       expect(stopSession).toHaveBeenCalledTimes(1);
       expect(old.disconnect).toHaveBeenCalledTimes(1);
     }
@@ -947,8 +957,9 @@ describe('optional lobby updates', () => {
 describe('useLobbyGames socket connection', () => {
   it('creates no socket without a token', async () => {
     localStorage.removeItem('token');
-    await mount();
+    const { result } = await mount();
 
+    expect(result.current.updatesPaused).toBe(true);
     expect(mockIo.mock.calls).toEqual([]);
     expect(mockBind.mock.calls).toEqual([]);
   });
@@ -966,14 +977,41 @@ describe('useLobbyGames socket connection', () => {
     expect(mockBind.mock.calls[0]?.[0]).toBe(socket());
   });
 
-  it('logs socket session errors with the lobby prefix', async () => {
-    await mount();
+  it('logs a startup failure and refreshes only after the first successful subscription', async () => {
+    const { result } = await mount();
     const fail = mockBind.mock.calls[0]?.[1];
     const reason = new Error('session lost');
-    fail?.(reason);
+    act(() => fail?.(reason));
 
     expect(errorCalls).toEqual([['Lobby socket error:', reason]]);
     errorCalls.length = 0;
+    expect(result.current.updatesPaused).toBe(true);
+    expect(mockAvailable).toHaveBeenCalledTimes(1);
+    mockAvailable.mockResolvedValueOnce(listOf([makeGame('new')]));
+    await act(async () => socket().fire('connect'));
+    expect(result.current.updatesPaused).toBe(false);
+    expect(ids(result.current.availableGames)).toEqual(['new']);
+    expect(mockAvailable).toHaveBeenCalledTimes(2);
+  });
+
+  it('retires a slow initial list when several startup attempts precede subscription', async () => {
+    const older = deferred<UserGamesResponse>();
+    mockActive.mockReturnValueOnce(older.promise);
+    const { result } = await mount();
+    const retry = mockBind.mock.calls[0]?.[2];
+    act(() => {
+      retry?.();
+      retry?.();
+    });
+    expect(mockActive).toHaveBeenCalledTimes(1);
+    mockActive.mockResolvedValueOnce(summariesOf([makeSummary('new', 'active')]));
+    await act(async () => socket().fire('connect'));
+    expect(mockActive).toHaveBeenCalledTimes(2);
+    expect(mockActive.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    await settle(older, summariesOf([makeSummary('stale', 'active')]));
+    expect(ids(result.current.activeGames)).toEqual(['new']);
+    expect(result.current.activeIncomplete).toBe(false);
+    expect(result.current.updatesPaused).toBe(false);
   });
 
   it('subscribes on connect without an extra refresh the first time', async () => {
@@ -1319,6 +1357,7 @@ describe('useLobbyGames races', () => {
       await result.current.fetchAvailableGames();
     });
     await fail(older, new Error('stale failure'));
+    expect(result.current.roomsIncomplete).toBe(false);
 
     expect(errorCalls).toEqual([]);
     expect(ids(result.current.availableGames)).toEqual(['B']);
@@ -1425,12 +1464,13 @@ describe('useLobbyGames races', () => {
 });
 
 describe('useLobbyGames retired socket', () => {
-  it('detaches exactly its own six listeners', async () => {
+  it('detaches exactly its own seven listeners', async () => {
     const { unmount } = await mount();
     const old = socket();
     const registrations = [...old.on.mock.calls];
     unmount();
-    expect(registrations).toHaveLength(6);
+    expect(registrations).toHaveLength(7);
+    expect(old.off).toHaveBeenCalledWith('disconnect', old.handlers.get('disconnect'));
     expect(old.off.mock.calls).toHaveLength(registrations.length);
     for (const [event, handler] of registrations) {
       expect(old.off).toHaveBeenCalledWith(event, handler);
@@ -1440,12 +1480,15 @@ describe('useLobbyGames retired socket', () => {
   it.each(['account switch', 'unmount'])(
     'ignores queued seat and connect events after %s',
     async (reason) => {
-      const { rerender, unmount } = await mount();
+      const { result, rerender, unmount } = await mount();
       const old = socket();
       act(() => old.fire('connect'));
       if (reason === 'unmount') unmount();
       else rerender({ id: signInAs('u2') });
       await act(async () => {
+        old.fire('disconnect');
+        mockBind.mock.calls[0]?.[1]?.(new Error('retired session error'));
+        mockBind.mock.calls[0]?.[2]?.();
         old.fire('connect');
         old.fire('lobby:game_joined', { gameId: 'other-room', playerCount: 2 });
         old.fire('lobby:my_games_changed');
@@ -1460,6 +1503,7 @@ describe('useLobbyGames retired socket', () => {
         refreshes: reason === 'unmount' ? 1 : 2,
       });
       if (reason === 'account switch') {
+        expect(result.current.updatesPaused).toBe(false);
         mockGetGame.mockResolvedValueOnce(makeGame('current-room'));
         await act(async () => {
           socket(1).fire('connect');
@@ -1547,6 +1591,31 @@ describe('useLobbyGames unmount', () => {
 });
 
 describe('lobby account boundary', () => {
+  it.each(['list', 'socket'])(
+    'after sign-out during a %s check, reports a pause only if the socket retired',
+    async (source) => {
+      const { result } = await mount();
+      act(() => socket().fire('connect'));
+      signInAs('');
+      jest.mocked(gameViewerSession).mockReturnValueOnce(null);
+      await act(async () => {
+        if (source === 'socket') socket().fire('lobby:my_games_changed');
+        else await result.current.fetchAvailableGames();
+      });
+      expect(result.current.roomsIncomplete).toBe(true);
+      expect(result.current.activeIncomplete).toBe(true);
+      expect(result.current.isRefreshingGames).toBe(false);
+      signInAs('u1');
+      await act(async () => {
+        await result.current.fetchAvailableGames();
+      });
+      expect(result.current.roomsIncomplete).toBe(false);
+      expect(result.current.activeIncomplete).toBe(false);
+      expect(socket().disconnect).toHaveBeenCalledTimes(source === 'socket' ? 1 : 0);
+      expect(result.current.updatesPaused).toBe(source === 'socket');
+    }
+  );
+
   it.each(['u2', ''])(
     'hides private and active rooms in the first frame after switching to "%s"',
     async (nextId) => {
@@ -1636,6 +1705,31 @@ describe('lobby account boundary', () => {
 });
 
 describe('useLobbyGames user change', () => {
+  it('does not carry partial results or warnings into the next account', async () => {
+    mockOwn.mockRejectedValueOnce(new Error('unavailable'));
+    mockActive.mockResolvedValueOnce(
+      summariesOf([makeSummary('old', 'active'), makeSummary('../bad', 'active')])
+    );
+    const { result, rerender } = await mount('u1');
+    expect(
+      errorCalls
+        .splice(0)
+        .map(([message]) => message)
+        .sort()
+    ).toEqual(['Failed to fetch games:', 'Invalid rows in active lobby list']);
+    expect(result.current.activeIncomplete).toBe(true);
+    expect(result.current.roomsIncomplete).toBe(true);
+    expect(ids(result.current.activeGames)).toEqual(['old']);
+    const pending = deferred<ReturnType<typeof listOf>>();
+    mockAvailable.mockReturnValueOnce(pending.promise);
+    rerender({ id: signInAs('u2') });
+    expect(result.current.activeIncomplete).toBe(false);
+    expect(result.current.roomsIncomplete).toBe(false);
+    expect(result.current.activeGames).toEqual([]);
+    await settle(pending, listOf([]));
+    expect(result.current.isRefreshingGames).toBe(false);
+  });
+
   it('clears the lists, shows loading and starts a new load and socket for the new user', async () => {
     mockAvailable.mockResolvedValue(listOf([makeGame('A')]));
     mockActive.mockResolvedValue(summariesOf([makeSummary('S1', 'active')]));
@@ -1789,12 +1883,14 @@ describe('public cancellations and personal Resume cards', () => {
     act(() => cancel('playing'));
     await flush();
     expect(errorCalls.splice(0)).toEqual([['Failed to fetch active games:', reason]]);
+    expect(result.current.activeIncomplete).toBe(true);
     expect(ids(result.current.activeGames)).toEqual(['playing']);
     expect(mockActive).toHaveBeenCalledTimes(2);
     act(() => cancel('playing'));
     await flush();
     expect(result.current.activeGames).toEqual([]);
     expect(mockActive).toHaveBeenCalledTimes(3);
+    expect(result.current.activeIncomplete).toBe(false);
   });
 
   it('checks a stale first active response once, even while discovery stalls', async () => {

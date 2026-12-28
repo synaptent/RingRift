@@ -78,6 +78,102 @@ describe('LobbyPage', () => {
     localStorage.clear();
   });
 
+  describe('recovering incomplete game lists', () => {
+    const live = createMockGame({ id: 'live', status: 'active', moveCount: 5, playerCount: 2 });
+    const renderLobby = () =>
+      act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+    const retry = () => screen.getByRole('button', { name: 'Refresh games' });
+    let errors: jest.SpyInstance;
+    const messages: unknown[] = [];
+
+    beforeEach(() => {
+      errors = jest.spyOn(console, 'error').mockImplementation((message) => {
+        messages.push(message);
+      });
+      (gameApi.getAvailableGames as jest.Mock).mockReset().mockResolvedValue({ games: [] });
+    });
+
+    afterEach(() => {
+      errors.mockRestore();
+      (gameApi.getAvailableGames as jest.Mock).mockReset();
+      expect(messages.splice(0)).toEqual([
+        expect.stringMatching(
+          /^(Failed to fetch (active )?games:|Invalid rows in public lobby list)$/
+        ),
+      ]);
+    });
+
+    it.each(['public', 'own'])(
+      'does not advertise an empty lobby when %s rooms fail',
+      async (source) => {
+        const request = (
+          source === 'own' ? gameApi.getGames : gameApi.getAvailableGames
+        ) as jest.Mock;
+        request.mockRejectedValueOnce(new Error('private server detail'));
+        (gameApi.getUserGames as jest.Mock).mockResolvedValue({ games: [live] });
+        await renderLobby();
+        expect(screen.queryByText(/No games available|0 games available|Be the first/i)).toBeNull();
+        expect(screen.getByText(/waiting rooms may be missing/i)).toBeVisible();
+        expect(screen.queryByText(/private server detail/)).toBeNull();
+        expect(screen.getByRole('button', { name: 'Resume game' })).toBeEnabled();
+        expect(request).toHaveBeenCalledTimes(1);
+
+        let finish!: () => void;
+        request.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = () => resolve({ games: [createMockGame({ id: 'found' })] });
+          })
+        );
+        fireEvent.click(retry());
+        expect(retry()).toBeDisabled();
+        fireEvent.click(retry());
+        expect(request).toHaveBeenCalledTimes(2);
+        await act(async () => finish());
+        expect(screen.getByTestId('lobby-game-found')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
+        expect(gameApi.joinGame).not.toHaveBeenCalled();
+        expect(gameApi.createGame).not.toHaveBeenCalled();
+      }
+    );
+
+    it('keeps usable rooms beside bad rows and distinguishes a successful empty retry', async () => {
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({
+        games: [null, createMockGame({ id: 'good' })],
+      });
+      await renderLobby();
+      expect(screen.getByText(/waiting rooms may be missing/i)).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Join Game' })).toBeEnabled();
+      await act(async () => {
+        fireEvent.click(retry());
+      });
+      expect(screen.getByText('No games available')).toBeVisible();
+      expect(screen.queryByText(/waiting rooms may be missing/i)).toBeNull();
+    });
+
+    it('warns about stale Resume links without hiding them and recovers on a personal update', async () => {
+      (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({ games: [live] });
+      await renderLobby();
+      const refresh = mockSocket.on.mock.calls.find(
+        ([name]) => name === 'lobby:my_games_changed'
+      )?.[1];
+      expect(refresh).toBeDefined();
+      (gameApi.getUserGames as jest.Mock).mockRejectedValueOnce(new Error('offline'));
+      await act(async () => refresh());
+      expect(screen.getByRole('button', { name: 'Resume game' })).toBeEnabled();
+      expect(screen.getByText(/games in progress may be out of date/i)).toBeVisible();
+      expect(screen.queryByText(/waiting rooms may be missing/i)).toBeNull();
+      await act(async () => refresh());
+      expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Resume game' })).toBeNull();
+    });
+  });
+
   it.each(['public', 'own'])(
     'lets a player resume a live three-seat game before the %s waiting list responds',
     async (slow) => {
@@ -1437,6 +1533,93 @@ describe('LobbyPage', () => {
   });
 
   describe('WebSocket Real-time Updates', () => {
+    const emitSocketEvent = (event: string) => {
+      for (const [name, callback] of mockSocket.on.mock.calls) {
+        if (name === event) callback();
+      }
+    };
+
+    afterEach(() => {
+      mockSocket.auth = {};
+    });
+
+    it.each(['token renewal', 'transport retry'])(
+      'recovers a missed private start on the first subscription after %s',
+      async (cause) => {
+        const room = createMockGame({
+          id: 'private',
+          allowSpectators: false,
+          player2Id: 'test-user',
+        });
+        (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+        (gameApi.getGames as jest.Mock).mockResolvedValueOnce({ games: [room] });
+        await act(async () => {
+          render(
+            <BrowserRouter>
+              <LobbyPage />
+            </BrowserRouter>
+          );
+        });
+        expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
+        // The initial lists succeeded before the socket authenticated.
+        // Another tab renewed the token while the room started.
+        const token = localStorage.getItem('token');
+        if (!token) throw new Error('Expected a signed-in lobby viewer');
+        mockSocket.auth = { token };
+        const renewed =
+          'test.' + btoa(JSON.stringify({ userId: 'test-user', rotation: 2 })) + '.signature';
+        localStorage.setItem('token', renewed);
+        if (cause === 'token renewal') {
+          const rejected = mockSocket.on.mock.calls.find(([name]) => name === 'connect_error')?.[1];
+          await act(async () => rejected(new Error('authentication required')));
+          expect(mockSocket.connect).toHaveBeenCalledTimes(1);
+        } else {
+          const attempt = mockSocket.io.on.mock.calls.find(
+            ([name]) => name === 'reconnect_attempt'
+          )?.[1];
+          act(() => attempt());
+        }
+        expect(mockSocket.auth.token).toBe(renewed);
+        expect(gameApi.getUserGames).toHaveBeenCalledTimes(1);
+        (gameApi.getUserGames as jest.Mock).mockResolvedValueOnce({
+          games: [{ ...room, status: 'active', moveCount: 2, playerCount: 2 }],
+        });
+        await act(async () => emitSocketEvent('connect'));
+        expect(mockSocket.emit).toHaveBeenCalledWith('lobby:subscribe');
+        expect(screen.queryByRole('button', { name: 'Leave game' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Resume game' }));
+        expect(mockNavigate).toHaveBeenCalledWith('/game/private');
+        expect(gameApi.getUserGames).toHaveBeenCalledTimes(2);
+        expect(gameApi.leaveGame).not.toHaveBeenCalled();
+      }
+    );
+
+    it('lets a player refresh during a lost connection without claiming live updates resumed', async () => {
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+      act(() => emitSocketEvent('connect'));
+      act(() => emitSocketEvent('disconnect'));
+      expect(screen.getByText(/live updates are paused/i)).toBeVisible();
+      expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(1);
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [createMockGame()] });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh games' }));
+      });
+      expect(screen.getByRole('button', { name: 'Join Game' })).toBeEnabled();
+      expect(screen.getByText(/live updates are paused/i)).toBeVisible();
+      expect(mockSocket.connect).not.toHaveBeenCalled();
+      await act(async () => emitSocketEvent('connect'));
+      expect(screen.queryByText(/live updates are paused/i)).toBeNull();
+      expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(3);
+      expect(gameApi.joinGame).not.toHaveBeenCalled();
+    });
+
     it('updates the manager credentials and detaches its listener on unmount', async () => {
       (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
       const view = render(

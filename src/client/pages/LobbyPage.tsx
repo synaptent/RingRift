@@ -545,6 +545,10 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     checkingSeatIds,
     activeGames,
     isLoadingGames,
+    isRefreshingGames,
+    roomsIncomplete,
+    activeIncomplete,
+    updatesPaused,
     fetchAvailableGames,
     removeGame,
   } = useLobbyGames(currentUserId);
@@ -1337,6 +1341,26 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
         </section>
       ) : (
         <div className="space-y-6">
+          {(updatesPaused || activeIncomplete || roomsIncomplete) && (
+            <InlineAlert variant="warning">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  {updatesPaused && <p>Live updates are paused. Refresh to check for changes.</p>}
+                  {activeIncomplete && <p>Your games in progress may be out of date.</p>}
+                  {roomsIncomplete && <p>Some waiting rooms may be missing.</p>}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isRefreshingGames}
+                  onClick={() => void fetchAvailableGames()}
+                >
+                  Refresh games
+                </Button>
+              </div>
+            </InlineAlert>
+          )}
           {activeGames.length > 0 && (
             <section aria-labelledby="active-heading" className="rounded-xl bg-ground p-4">
               <h2 id="active-heading" className="text-lg font-semibold text-ink">
@@ -1397,8 +1421,9 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
               <h2 className="text-2xl font-bold text-ink mb-4">Open Games (Multiplayer)</h2>
               <div className="flex justify-between items-center mb-4">
                 <div className="text-soft text-base">
-                  {filteredGames.length} game
-                  {filteredGames.length !== 1 ? 's' : ''} available
+                  {isLoadingGames
+                    ? 'Loading games…'
+                    : `${filteredGames.length} game${filteredGames.length === 1 ? '' : 's'} ${roomsIncomplete ? 'shown' : 'available'}`}
                 </div>
                 <SortControls sortBy={sortBy} onSortChange={setSortBy} />
               </div>
@@ -1414,11 +1439,13 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                   <LoadingSpinner size="lg" />
                 </div>
               ) : sortedGames.length === 0 ? (
-                <EmptyLobby
-                  hasFilters={hasFilters}
-                  onClearFilters={() => setFilters({})}
-                  onCreate={() => setShowCreateForm(true)}
-                />
+                !roomsIncomplete && (
+                  <EmptyLobby
+                    hasFilters={hasFilters}
+                    onClearFilters={() => setFilters({})}
+                    onCreate={() => setShowCreateForm(true)}
+                  />
+                )
               ) : (
                 <div className="space-y-3">
                   {sortedGames.map((game) => (

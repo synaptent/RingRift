@@ -136,7 +136,7 @@ function lobbyRows<T, Row>(
   list: { games: T[] } | undefined,
   source: 'public' | 'own' | 'active',
   read: (game: T) => Row | undefined
-): Row[] | undefined {
+): { games: Row[]; incomplete: boolean } | undefined {
   const rows = list?.games;
   if (!Array.isArray(rows)) {
     console.error(`Invalid ${source} lobby list`);
@@ -147,7 +147,7 @@ function lobbyRows<T, Row>(
     console.error(`Invalid rows in ${source} lobby list`);
     if (!valid.length) return;
   }
-  return valid;
+  return { games: valid, incomplete: valid.length !== rows.length };
 }
 
 type LobbyActions = {
@@ -163,6 +163,10 @@ export function useLobbyGames(userId: string) {
   const [activeGames, setActiveGames] = useState<ResumeCard[]>([]);
   const [{ availableGames, checkingSeatIds }, setWaitingRooms] = useState(emptyWaitingRooms);
   const [isLoadingGames, setLoading] = useState(true);
+  const [isRefreshingGames, setRefreshing] = useState(false);
+  const [roomsIncomplete, setRoomsIncomplete] = useState(false);
+  const [activeIncomplete, setActiveIncomplete] = useState(false);
+  const [updatesPaused, setUpdatesPaused] = useState(false);
   // Retired callers must not pick up a new account's action handlers,
   // including after signing back into the original account.
   const session = useMemo(() => ({ userId, actions: createRef<LobbyActions>() }), [userId]);
@@ -193,6 +197,10 @@ export function useLobbyGames(userId: string) {
     setWaitingRooms(emptyWaitingRooms());
     setActiveGames([]);
     setLoading(true);
+    setRefreshing(false);
+    setRoomsIncomplete(false);
+    setActiveIncomplete(false);
+    setUpdatesPaused(false);
 
     // A seat lookup or the first completed list can observe a sign-out while
     // other reads are still pending. Retire the entire batch, including any
@@ -210,6 +218,9 @@ export function useLobbyGames(userId: string) {
         setWaitingRooms(emptyWaitingRooms());
         setActiveGames([]);
         setLoading(false);
+        setRefreshing(false);
+        setRoomsIncomplete(true);
+        setActiveIncomplete(true);
         viewerSession = null;
       }
       // Only a fresh list request may adopt a new session.
@@ -253,13 +264,18 @@ export function useLobbyGames(userId: string) {
           gameApi.getUserGames(userId, { status: 'active', limit: 20, signal }, userId)
         );
         if (closed || notices !== cancellationsDuringRead || !checkViewer('read')) return;
-        const games = lobbyRows(result, 'active', readResumeCard);
-        if (!games) return;
-        const live = games.filter((game) => game.status === 'active');
+        const list = lobbyRows(result, 'active', readResumeCard);
+        setActiveIncomplete(list?.incomplete ?? true);
+        if (!list) return;
+        const live = list.games.filter((game) => game.status === 'active');
         // Show Resume and retire waiting controls even if discovery stalls.
         activeIds = new Set(live.map((game) => game.id));
         for (const game of live) replace(game.id);
         setActiveGames(live);
+      } catch (error) {
+        if (!closed && notices === cancellationsDuringRead && checkViewer('read'))
+          setActiveIncomplete(true);
+        throw error;
       } finally {
         if (!closed && notices === cancellationsDuringRead && checkViewer('read')) {
           cancellationsDuringRead = undefined;
@@ -287,6 +303,7 @@ export function useLobbyGames(userId: string) {
 
     async function refresh(uncertainRoomId?: string) {
       if (closed || !checkViewer('refresh')) return;
+      setRefreshing(true);
       stopActiveRead();
       // A join or departure can commit after its response is lost.
       // Pause that seat until the list or a live update wins.
@@ -317,16 +334,20 @@ export function useLobbyGames(userId: string) {
       if (active.status === 'rejected')
         console.error('Failed to fetch active games:', active.reason);
       const byId = new Map<string, Game>();
+      let incomplete = false;
       for (const [source, result] of [
         ['public', available],
         ['own', own],
       ] as const) {
         if (source === 'own' && !userId) continue;
         if (result.status === 'rejected') {
+          incomplete = true;
           console.error('Failed to fetch games:', result.reason);
           continue;
         }
-        for (const game of lobbyRows(result.value, source, readRoomCard) ?? []) {
+        const rooms = lobbyRows(result.value, source, readRoomCard);
+        if (!rooms || rooms.incomplete) incomplete = true;
+        for (const game of rooms?.games ?? []) {
           if (!changed.has(game.id) && !activeIds.has(game.id)) byId.set(game.id, game);
         }
       }
@@ -338,6 +359,8 @@ export function useLobbyGames(userId: string) {
           ...byId.values(),
         ],
       }));
+      setRoomsIncomplete(incomplete);
+      setRefreshing(false);
       setLoading(false);
     }
 
@@ -382,28 +405,39 @@ export function useLobbyGames(userId: string) {
     // setup must not strand the list requests or prevent manual refresh.
     let stopSocket: (() => void) | undefined;
     function unavailable() {
+      if (!closed) setUpdatesPaused(true);
       console.error('Lobby socket error:', 'Live updates unavailable');
     }
     function startSocket() {
       const token = localStorage.getItem('token');
-      if (!userId || !token || tokenAccount(token) !== userId) return;
+      if (!userId) return;
+      if (!token || tokenAccount(token) !== userId) {
+        setUpdatesPaused(true);
+        return;
+      }
       const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(getSocketBaseUrl(), {
         transports: ['websocket', 'polling'],
         auth: { token },
       });
-      let subscribed = false;
+      let refreshOnConnect = false;
       let retired = false;
       // A storage event can trail a connection or a queued notification.
       // Retire the old listeners permanently, even if this user signs back in.
       const keepViewer = (account: string | undefined) => {
         if (retired || closed) return false;
         if (checkViewer('read') && account === userId) return true;
+        setUpdatesPaused(true);
         socket.auth = {};
         stopSocket?.();
         return false;
       };
       const current = () => keepViewer(storedAccount());
       const allowRetry = (next: string | null) => keepViewer(next ? tokenAccount(next) : undefined);
+      const interrupted = () => {
+        if (!current()) return;
+        refreshOnConnect = true;
+        setUpdatesPaused(true);
+      };
       const connected = () => {
         if (!current()) return;
         try {
@@ -413,9 +447,11 @@ export function useLobbyGames(userId: string) {
           stopSocket?.();
           return;
         }
-        // Resubscribing does not replay starts or departures missed offline.
-        if (subscribed) void recheckSeats('all');
-        subscribed = true;
+        setUpdatesPaused(false);
+        // Subscribing does not replay starts or departures missed offline,
+        // including during a retry before the first successful subscription.
+        if (refreshOnConnect) void recheckSeats('all');
+        refreshOnConnect = true;
       };
       const changed = () => (current() ? recheckSeats('private') : undefined);
       const joined = (event: { gameId: string }) => (current() ? refreshSeats(event) : undefined);
@@ -438,6 +474,7 @@ export function useLobbyGames(userId: string) {
       // runs even when a preceding transport operation fails.
       const detach: Array<() => void> = [
         () => socket.off?.('connect', connected),
+        () => socket.off?.('disconnect', interrupted),
         () => socket.off?.('lobby:my_games_changed', changed),
         () => socket.off?.('lobby:game_created', created),
         () => socket.off?.('lobby:game_joined', joined),
@@ -463,13 +500,15 @@ export function useLobbyGames(userId: string) {
       };
 
       socket.on('connect', connected);
+      socket.on('disconnect', interrupted);
       detach.push(
         bindSocketSession(
           socket,
           (err) => {
-            if (!retired) console.error('Lobby socket error:', err);
+            interrupted();
+            if (!closed && !retired) console.error('Lobby socket error:', err);
           },
-          undefined,
+          interrupted,
           allowRetry
         )
       );
@@ -502,6 +541,10 @@ export function useLobbyGames(userId: string) {
     checkingSeatIds: current ? checkingSeatIds : new Set<string>(),
     activeGames: current ? activeGames : [],
     isLoadingGames: !current || isLoadingGames,
+    isRefreshingGames: current && isRefreshingGames,
+    roomsIncomplete: current && roomsIncomplete,
+    activeIncomplete: current && activeIncomplete,
+    updatesPaused: current && updatesPaused,
     fetchAvailableGames: (uncertainRoomId?: string) =>
       session.actions.current?.refresh(uncertainRoomId),
     removeGame: (id: string) => session.actions.current?.remove(id),
