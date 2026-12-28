@@ -9,6 +9,7 @@ import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useLobbyGames } from '../hooks/useLobbyGames';
 import { gameApi } from '../services/api';
 import { storedAccount } from '../utils/tokenAccount';
+import { roomSeats } from '../utils/roomSeats';
 import { BoardType, CreateGameRequest, Game } from '../../shared/types/game';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { Button } from '../components/ui/Button';
@@ -82,17 +83,6 @@ const boardNames: Record<BoardType, string> = {
   hexagonal: 'Hexagonal',
 };
 
-function reservedSeats(game: Game) {
-  // Waiting rows store configuration. Older rows encode it as a JSON string.
-  try {
-    const config = typeof game.gameState === 'string' ? JSON.parse(game.gameState) : game.gameState;
-    const count = config?.aiOpponents?.count;
-    return Number.isInteger(count) && count > 0 && count < game.maxPlayers ? count : 0;
-  } catch {
-    return 0;
-  }
-}
-
 const SEAT_CONFIRMATION_MS = 30_000;
 
 function GameCard({
@@ -102,6 +92,7 @@ function GameCard({
   onSpectate,
   onReturn,
   onCancel,
+  onRefresh,
   leaving,
   currentUserId,
 }: {
@@ -111,19 +102,29 @@ function GameCard({
   onSpectate: (gameId: string) => void;
   onReturn: (gameId: string) => void;
   onCancel: (gameId: string) => void;
+  onRefresh: () => void;
   leaving: boolean;
   currentUserId: string;
 }) {
-  const isCreator =
-    Boolean(currentUserId) && (game.player1?.id ?? game.player1Id) === currentUserId;
-  const humanIds = [
-    game.player1Id ?? game.player1?.id,
-    game.player2Id ?? game.player2?.id,
-    game.player3Id ?? game.player3?.id,
-    game.player4Id ?? game.player4?.id,
-  ].filter(Boolean);
-  const seated = Boolean(currentUserId) && (isCreator || humanIds.includes(currentUserId));
-  const playerCount = humanIds.length + reservedSeats(game);
+  const roster = roomSeats(game);
+  if (!roster) {
+    return (
+      <div
+        data-testid={`lobby-game-${game.id}`}
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-4"
+      >
+        <p role="status">
+          {boardNames[game.boardType]} · Could not confirm the players in this game.
+        </p>
+        <Button type="button" variant="outline" size="sm" onClick={onRefresh} disabled={leaving}>
+          Refresh games
+        </Button>
+      </div>
+    );
+  }
+  const { hostId, humanIds, filled: playerCount } = roster;
+  const isCreator = Boolean(currentUserId) && hostId === currentUserId;
+  const seated = humanIds.includes(currentUserId);
   const isFull = playerCount >= game.maxPlayers;
   const canJoin = !seated && !isFull && game.status === 'waiting';
 
@@ -205,8 +206,8 @@ function GameCard({
           </Button>
         )}
 
-        {isCreator && !leaving && game.status === 'waiting' && game.inviteCode && (
-          <CopyInviteLinkButton inviteCode={game.inviteCode} />
+        {isCreator && !isFull && !leaving && game.status === 'waiting' && game.inviteCode && (
+          <CopyInviteLinkButton inviteCode={game.inviteCode} hostId={currentUserId} />
         )}
 
         {!seated && game.allowSpectators && (
@@ -477,13 +478,7 @@ function sortGames(games: Game[], sortBy: SortOption): Game[] {
     case 'created':
       return sorted.sort((a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt));
     case 'players': {
-      const getPlayerCount = (g: Game) =>
-        [
-          g.player1Id ?? g.player1?.id,
-          g.player2Id ?? g.player2?.id,
-          g.player3Id ?? g.player3?.id,
-          g.player4Id ?? g.player4?.id,
-        ].filter(Boolean).length + reservedSeats(g);
+      const getPlayerCount = (game: Game) => roomSeats(game)?.filled ?? 0;
       return sorted.sort((a, b) => getPlayerCount(b) - getPlayerCount(a));
     }
     case 'board_type':
@@ -1418,6 +1413,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                       onSpectate={handleSpectate}
                       onReturn={(id) => navigate('/game/' + id)}
                       onCancel={handleCancelGame}
+                      onRefresh={refreshSeats}
                       leaving={leavingRooms.has(game.id)}
                       currentUserId={currentUserId}
                     />

@@ -1,24 +1,13 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type SyntheticEvent,
-} from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { Game, Player } from '../../../shared/types/game';
 import { InviteCodeSchema } from '../../../shared/validation/schemas';
 import { gameApi } from '../../services/api';
 import { roomSeats } from '../../utils/roomSeats';
-import {
-  recheckStoredAccount,
-  storedAccount,
-  subscribeToStoredAccount,
-} from '../../utils/tokenAccount';
+import { storedAccount, subscribeToStoredAccount } from '../../utils/tokenAccount';
 import { extractErrorMessage } from '../../utils/errorReporting';
 import { Button } from '../ui/Button';
-import { CopyInviteLinkButton } from '../CopyInviteLinkButton';
+import { checkInviteOwner, CopyInviteLinkButton } from '../CopyInviteLinkButton';
 
 const ROOM_WAIT_MS = 15_000;
 
@@ -199,14 +188,6 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
     );
   }
 
-  function checkInvite(event: SyntheticEvent) {
-    // A click or keyboard copy can beat another tab's storage event.
-    if (storedAccount() === userId) return;
-    event.preventDefault();
-    event.stopPropagation();
-    recheckStoredAccount();
-  }
-
   const seats = details && roomSeats(details, players);
   const current =
     details?.id === gameId &&
@@ -328,17 +309,17 @@ function RoomSession({ gameId, players, userId, boardLabel, connected = true }: 
           ))}
         </ul>
         {retryDetails}
-        {connected && invite && !leaving && (
+        {connected && invite && hostId && !leaving && (
           <div
-            onClickCapture={checkInvite}
-            onCopyCapture={checkInvite}
+            onClickCapture={(event) => checkInviteOwner(hostId, event)}
+            onCopyCapture={(event) => checkInviteOwner(hostId, event)}
             className="space-y-2 rounded-xl bg-ground p-3"
           >
             <h2 className="text-lg">Invite a player</h2>
             <p className="select-all break-all text-soft">
               {window.location.origin}/join/{encodeURIComponent(invite)}
             </p>
-            <CopyInviteLinkButton inviteCode={invite} />
+            <CopyInviteLinkButton inviteCode={invite} hostId={hostId} />
           </div>
         )}
         {host && !alone && (

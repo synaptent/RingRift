@@ -5,7 +5,7 @@ import { CopyInviteLinkButton } from '../../../src/client/components/CopyInviteL
 describe('invite copy feedback', () => {
   const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   const writeText = jest.fn<Promise<void>, [string]>();
-  const invite = (code = 'a') => <CopyInviteLinkButton inviteCode={code} />;
+  const invite = (code = 'a') => <CopyInviteLinkButton inviteCode={code} hostId="host" />;
   const button = () => screen.getByRole('button');
   async function copy() {
     await act(async () => {
@@ -25,12 +25,17 @@ describe('invite copy feedback', () => {
 
   beforeEach(() => {
     jest.useFakeTimers();
+    localStorage.setItem(
+      'token',
+      'test.' + btoa(JSON.stringify({ userId: 'host' })) + '.signature'
+    );
     writeText.mockReset().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
   });
   afterEach(() => {
     if (original) Object.defineProperty(navigator, 'clipboard', original);
     else Reflect.deleteProperty(navigator, 'clipboard');
+    localStorage.removeItem('token');
     jest.useRealTimers();
   });
 
@@ -159,6 +164,19 @@ describe('invite copy feedback', () => {
     });
     expect(button()).toHaveTextContent('Link copied');
     expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('drops a previous host’s manual fallback when the same room changes hands', async () => {
+    const { rerender } = render(invite());
+    writeText.mockRejectedValueOnce(new Error('denied'));
+    await copy();
+    expect(screen.getByRole('textbox')).toBeVisible();
+    localStorage.setItem('token', 'test.' + btoa(JSON.stringify({ userId: 'next' })) + '.sig');
+    rerender(<CopyInviteLinkButton inviteCode="a" hostId="next" />);
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(button()).toHaveTextContent('Copy the invite link');
+    await copy();
+    expect(button()).toHaveTextContent('Link copied');
   });
 
   it('ignores old results after switching rooms and returning', async () => {
