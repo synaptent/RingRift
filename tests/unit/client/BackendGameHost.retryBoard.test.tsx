@@ -331,14 +331,26 @@ function reviewRoom() {
   const timestamp = new Date().toISOString();
   const position = (
     gameStatus: 'active' | 'paused' | 'completed' | 'abandoned' | 'finished',
-    winner?: number
+    winner?: number,
+    correction?: 'original' | 'metadata' | 'landing' | 'count' | 'points'
   ) =>
     act(() => {
       const gameState = {
         ...game,
         gameStatus,
         winner,
-        moveHistory: [move],
+        moveHistory: [
+          {
+            ...move,
+            ...(correction === 'metadata' && { id: 'refreshed', thinkTime: 45 }),
+            ...(correction === 'landing' && { to: { x: 4, y: 3 } }),
+            ...(correction === 'count' && { placementCount: 2 }),
+          },
+        ],
+        ...(correction && {
+          rulesOptions: { scoring: 'multiplier', pointsTarget: 36 },
+          turnPoints: { points: [0, correction === 'points' ? 9 : 3, 0], ringsAtTurnStart: 0 },
+        }),
         board: serializeBoardState(game.board),
       };
       socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
@@ -392,6 +404,76 @@ it.each([
     expect(read.mock.calls[0]?.[2]).toBe(reason);
   }
 );
+
+it.each(['landing', 'count', 'points'] as const)(
+  'retires a correction to %s at the same move and winner but keeps a metadata refresh',
+  async (change) => {
+    const { position, outcome, read } = reviewRoom();
+    position('completed', 2, 'original');
+    outcome(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Step forward' }));
+    position('completed', 2, 'metadata');
+    expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+    position('completed', 2, change);
+    expect(screen.queryByTestId('review-step')).toBeNull();
+    expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(read.mock.calls[1]?.[0].moveHistory[0]).toMatchObject({
+      to: { x: change === 'landing' ? 4 : 3, y: 3 },
+      placementCount: change === 'count' ? 2 : 1,
+    });
+    await screen.findByRole('button', { name: 'Step forward' });
+  }
+);
+
+it('retires an open review on a new winner but preserves the step on duplicate results', async () => {
+  const { position, outcome, read } = reviewRoom();
+  position('completed');
+  outcome(2);
+  fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Step forward' }));
+  outcome(2);
+  expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+  expect(read.mock.calls[0]?.[1]?.aborted).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Export notation' }));
+  expect(screen.getByTestId('review-notation-text')).toBeVisible();
+  outcome(3);
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  expect(screen.queryByTestId('review-notation-text')).toBeNull();
+  expect(screen.getByText(/game result changed/i)).toBeVisible();
+  expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+  expect(read).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(read.mock.calls[1]?.[0].winner).toBe(3);
+  await screen.findByRole('button', { name: 'Step forward' });
+});
+
+it('ignores a late recording after the winner is cleared and waits for a new request', async () => {
+  const { position, outcome, read } = reviewRoom();
+  position('completed');
+  outcome(2);
+  let finish!: (recording: gameReview.GameReview) => void;
+  read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+  outcome(undefined, 'draw');
+  expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+  await act(async () => {
+    finish({ moves: [], boardAt: () => createTestGameState().board, resignationWinner: 2 });
+  });
+  expect(screen.queryByTestId('review-step')).toBeNull();
+  outcome(2);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(/game result changed/i)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Back to result' }));
+  expect(screen.getByRole('button', { name: 'Review game' })).toBeVisible();
+});
 
 it('uses the corrected outcome only on explicit review retry without resetting a running review', async () => {
   const { position, outcome, read } = reviewRoom();

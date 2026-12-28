@@ -12,6 +12,7 @@ import {
   fingerprintGameState,
   summarizeBoard,
 } from '../../shared/engine/core';
+import { sameBoardPoints, samePlaybackOwners } from '../utils/boardScores';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
 import { LPS_DEFAULT_REQUIRED_ROUNDS } from '../../shared/engine/lpsTracking';
@@ -210,6 +211,40 @@ function sameBoard(a: BoardState, b: BoardState): boolean {
   return true;
 }
 
+function sameAction(a: Move, b: Move): boolean {
+  return (
+    !!a &&
+    !!b &&
+    a.moveNumber === b.moveNumber &&
+    a.type === b.type &&
+    moveMatchKey(a) === moveMatchKey(b)
+  );
+}
+
+// A room refresh replaces objects even when only timestamps or server IDs
+// change. Preserve the scrubber unless the recording itself needs rechecking.
+export function sameReviewPosition(a?: GameState, b?: GameState): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.id !== b.id || a.currentPlayer !== b.currentPlayer) return false;
+  try {
+    if (
+      a.moveHistory.length !== b.moveHistory.length ||
+      !sameReplayRules(a, b) ||
+      !sameBoard(a.board, b.board) ||
+      !samePlaybackOwners(a, b) ||
+      !sameBoardPoints(a, b)
+    )
+      return false;
+    for (let i = a.moveHistory.length - 1; i >= 0; i--) {
+      if (!sameAction(a.moveHistory[i], b.moveHistory[i])) return false;
+    }
+    return true;
+  } catch {
+    // An incomplete correction cannot confirm an older recording.
+    return false;
+  }
+}
+
 function checkRecordedAction(game: GameState, move: Move, index: number, prefix = 0): void {
   const entry = game.history[index - prefix];
   if (
@@ -300,12 +335,7 @@ export async function loadOnlineReview(
     throw new Error('The recorded history length differs from this game.');
   for (const [index, live] of game.moveHistory.entries()) {
     const saved = movesForDisplay[index];
-    if (
-      !live ||
-      live.moveNumber !== saved.moveNumber ||
-      live.type !== saved.type ||
-      moveMatchKey(live) !== moveMatchKey(saved)
-    ) {
+    if (!sameAction(live, saved)) {
       throw new Error(`Cannot replay move ${index + 1}. The recorded actions disagree.`);
     }
   }
@@ -327,6 +357,18 @@ export async function loadOnlineReview(
   if (!sameBoard(game.board, final.board)) {
     throw new Error('The recorded moves do not reproduce the final board.');
   }
+  // Apply the same seat and marker checks on retry as on a room update.
+  // An unchanged stack layout alone cannot confirm the recorded score.
+  if (!samePlaybackOwners(final, game)) {
+    throw new Error('The recorded ring credits or markers differ from the game.');
+  }
+  if (
+    usesMultiplierScoring(game) !== usesMultiplierScoring(final) ||
+    (usesMultiplierScoring(game) && pointsTarget(game) !== pointsTarget(final))
+  ) {
+    throw new Error('The recorded scoring rules differ from the game.');
+  }
+  if (!sameBoardPoints(final, game)) throw new Error('The recorded points differ from the game.');
   let clockEnding: GameReview['clockEnding'];
   let resignationWinner: number | undefined;
   if (
