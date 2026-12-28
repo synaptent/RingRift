@@ -1,4 +1,5 @@
 import type { FinalRanking } from '../engine/rankPlayers';
+import type { RulesChoice } from '../engine/standardRules';
 
 export type BoardType = 'square8' | 'square19' | 'hex8' | 'hexagonal';
 /**
@@ -251,7 +252,7 @@ export interface RulesOptions {
   /** Override LPS victory rounds (default 3). */
   lpsRoundsRequired?: number;
   /**
-   * Optional Square8 modes, off by default (docs/planning/SQUARE8_OPTIONAL_MODES.md).
+   * Optional Square8 modes, off by default (docs/rules/STANDARD_RULES.md).
    * 'multiplier': two players score rings eliminated in a turn × stacks controlled at
    * its end, and `pointsTarget` points win instead of the ring count.
    */
@@ -288,6 +289,8 @@ export interface CreateGameRequest {
    * 2-player games).
    */
   rulesOptions?: RulesOptions | undefined;
+  /** Which of the offered rules, when not the board's standard rules. */
+  rulesChoice?: Pick<RulesChoice, 'classic' | 'claim'> | undefined;
   /** Optional RNG seed for deterministic games; auto-generated if not provided */
   seed?: number | undefined;
   /**
@@ -864,7 +867,7 @@ export type TurnEvidence = [
 export interface GameState {
   /** Bounded R172 turn evidence for explicit-v2. Omitted on v1 records. */
   turnEvidence?: TurnEvidence[];
-  /** Points under the experimental multiplier scoring only. Seat one first. */
+  /** Points, under multiplier scoring only. Seat one first. */
   turnPoints?: { points: number[]; ringsAtTurnStart: number };
   id: string;
   boardType: BoardType;

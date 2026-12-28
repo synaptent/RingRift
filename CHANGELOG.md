@@ -5,6 +5,22 @@ All notable changes to RingRift will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **New games score points.** A turn scores the rings you eliminated times the stacks you control when it ends, on every
+  board. Two players on 8×8 start with 24 rings and play to 48.
+- **On square boards a territory claim must leave you a stack.** The earlier rule is the option "Sudden death". Hex
+  boards keep the earlier rule for now.
+- "Classic" games with the earlier rules can still be chosen. Existing games and replays keep the rules they were
+  started with.
+- See `docs/rules/STANDARD_RULES.md` for the numbers and for what is still provisional.
+
+### Fixed
+
+- With points, the player after one who left on their own turn no longer starts from the leaver's ring count.
+
 ## [0.1.0-beta] - 2025-12-17
 
 ### Added

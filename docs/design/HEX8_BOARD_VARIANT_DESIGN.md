@@ -5,6 +5,8 @@
 > **Date:** 2025-12-16, Updated 2025-12-22
 > **Related:** RULES_CANONICAL_SPEC.md, AI_ARCHITECTURE.md
 
+> **Update, 28 December 2026:** the numbers below are those of classic games. New games on hex8 score points and give two players 24 rings; see [STANDARD_RULES.md](../rules/STANDARD_RULES.md).
+
 ## 1. Overview
 
 This document specifies the **hex8** board variant, a smaller hexagonal board designed to parallel `square8` the same way `hexagonal` (radius-12) parallels `square19`.
@@ -255,7 +257,7 @@ ringrift_v5_hex8_4p.pth
      guarantees termination regardless of line formation rate per RR-CANON-R191.
 
 2. **Victory thresholds:** Should hex8 use same victory thresholds as square8?
-   - **RESOLVED:** Ring elimination is 18/24/30 for 2/3/4 players, as on square8. The territory minimum comes from the 61 cells: 31/21/16, plus more than all opponents combined.
+   - **RESOLVED for classic games:** Ring elimination is 18/24/30 for 2/3/4 players, as on square8. The territory minimum comes from the 61 cells: 31/21/16, plus more than all opponents combined.
 
 3. **Tournament priority:** Should hex8 be included in standard tournament rotations?
    - **Recommendation:** Yes, after initial validation

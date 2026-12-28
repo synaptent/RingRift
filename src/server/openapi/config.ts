@@ -592,6 +592,23 @@ Rate limit headers are included in responses:
             rulesOptions: {
               $ref: '#/components/schemas/RulesOptions',
             },
+            rulesChoice: {
+              type: 'object',
+              description:
+                "Which of the offered rules, when not the board's standard rules. Calibration games are always classic.",
+              properties: {
+                classic: {
+                  type: 'boolean',
+                  description: 'The rules from before 28 December 2026, without points',
+                },
+                claim: {
+                  type: 'string',
+                  enum: ['keep-a-stack', 'last-stack'],
+                  description:
+                    'What a territory claim may cost. last-stack is "sudden death" on square boards.',
+                },
+              },
+            },
             seed: {
               type: 'integer',
               minimum: 0,

@@ -10,6 +10,7 @@ import type {
   CaptureBoardAdapters,
   PlacementAggregateContext,
 } from '../../shared/engine';
+import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
 import {
   BOARD_CONFIGS,
   positionToString,
@@ -213,14 +214,13 @@ export class RuleEngine {
     }
 
     const boardType = gameState.board.type;
-    const boardConfig = BOARD_CONFIGS[boardType];
     const requestedCount = move.placementCount ?? 1;
 
     const ctx: PlacementAggregateContext = {
       boardType,
       player: move.player,
       ringsInHand: playerState.ringsInHand,
-      ringsPerPlayerCap: boardConfig.ringsPerPlayer,
+      ringsPerPlayerCap: getEffectiveRingsPerPlayer(boardType, gameState.rulesOptions),
     };
 
     const result = validatePlacementOnBoardAggregate(gameState.board, move.to, requestedCount, ctx);
@@ -700,7 +700,7 @@ export class RuleEngine {
 
     const board = gameState.board;
     const boardType = board.type;
-    const boardConfig = BOARD_CONFIGS[boardType];
+    const ringsPerPlayerCap = getEffectiveRingsPerPlayer(boardType, gameState.rulesOptions);
 
     // Canonical enumeration of all cells where at least one ring placement
     // is legal for this player under the current state (including
@@ -727,7 +727,7 @@ export class RuleEngine {
           boardType,
           player,
           ringsInHand: playerState.ringsInHand,
-          ringsPerPlayerCap: boardConfig.ringsPerPlayer,
+          ringsPerPlayerCap,
         };
 
         const validation = validatePlacementOnBoardAggregate(board, pos, count, ctx);

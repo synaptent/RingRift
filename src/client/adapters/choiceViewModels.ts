@@ -103,7 +103,7 @@ const CHOICE_VIEW_MODEL_MAP: Record<PlayerChoiceType, ChoiceViewModelConfig> = {
     kind: 'ring_elimination',
     copy: {
       title: 'Give up rings',
-      description: 'Pick the stack to take them from. They count towards your rings out.',
+      description: 'Pick the stack to take them from. They count as rings you took out.',
       shortLabel: 'Rings given up',
       spectatorLabel: ({ actingPlayerName }) =>
         `${formatActorName(actingPlayerName)} is choosing which ring to remove`,

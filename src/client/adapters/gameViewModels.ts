@@ -1241,8 +1241,8 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
           type: weird.type,
           title: isUser ? 'You have to give up rings' : `${label} has to give up rings`,
           body: isUser
-            ? 'You have stacks but no moves available. Choose one of your stacks: all your rings on top of it leave the game. They count towards your rings out.'
-            : `${label} has stacks but no moves available. They must choose one of their stacks: all their rings on top of it leave the game and count towards their rings out.`,
+            ? 'You have stacks but no moves available. Choose one of your stacks: all your rings on top of it leave the game.'
+            : `${label} has stacks but no moves available. They must choose one of their stacks: all their rings on top of it leave the game.`,
           tone: 'warning',
         };
         break;

@@ -1472,6 +1472,8 @@ describe('sandbox choice lifetime across game boundaries', () => {
       const game = setup(2, true);
       const position = game.engine().getGameState();
       position.currentPhase = 'territory_processing';
+      // One stack pays here, so this is a game of sudden death.
+      delete position.rulesOptions?.territoryClaim;
       position.players[0].ringsInHand -= 2;
       addStack(position.board, stack, 1, 2);
       addMarker(position.board, { x: 6, y: 0 }, 1);

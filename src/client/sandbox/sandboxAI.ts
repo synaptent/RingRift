@@ -30,9 +30,9 @@ import type {
   BoardState,
   LocalAIRng,
 } from '../../shared/engine';
+import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
 import {
   positionToString,
-  BOARD_CONFIGS,
   countRingsOnBoardForPlayer,
   hashGameState,
   chooseLocalMoveFromCandidates,
@@ -1054,12 +1054,11 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       }
 
       const board = gameState.board;
-      const boardConfig = BOARD_CONFIGS[gameState.boardType];
       const stacksForPlayer = hooks.getPlayerStacks(current.playerNumber, board);
       // Count this player's own rings, including buried ones, not captured rings.
       const ringsOnBoard = countRingsOnBoardForPlayer(board, current.playerNumber);
 
-      const perPlayerCap = boardConfig.ringsPerPlayer;
+      const perPlayerCap = getEffectiveRingsPerPlayer(gameState.boardType, gameState.rulesOptions);
       const remainingByCap = perPlayerCap - ringsOnBoard;
       const remainingBySupply = ringsInHand;
       const maxAvailableGlobal = Math.min(remainingByCap, remainingBySupply);

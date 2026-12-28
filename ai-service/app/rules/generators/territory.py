@@ -23,6 +23,7 @@ from app.board_manager import BoardManager
 from app.models import GameState, Move, MoveType, Position, Territory
 from app.rules.elimination import EliminationContext, get_rings_to_eliminate, is_stack_eligible_for_elimination
 from app.rules.interfaces import Generator
+from app.rules.multiplier_scoring import keeps_stack
 from app.rules.turn_history import did_current_turn_include_recovery_slide
 
 _DEFAULT_FIND_DISCONNECTED_REGIONS = BoardManager.find_disconnected_regions
@@ -282,6 +283,7 @@ class TerritoryGenerator(Generator):
         if player_stacks is None:
             player_stacks = BoardManager.get_player_stacks(board, player)
 
+        needed = 2 if keeps_stack(state) else 1
         for stack in player_stacks:
             if stack.position.to_key() in region_keys:
                 continue
@@ -291,7 +293,8 @@ class TerritoryGenerator(Generator):
                 context=EliminationContext.TERRITORY,
                 player=player,
             )
-            if eligibility.eligible:
+            needed -= eligibility.eligible
+            if needed == 0:
                 return True
 
         return False

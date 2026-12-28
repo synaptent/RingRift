@@ -243,6 +243,23 @@ describe('lobby navigation after a delayed reply', () => {
     expect(screen.getByRole('button', { name: 'Join Game' })).toBeEnabled();
   });
 
+  it.each([
+    [/^Sudden death/, { claim: 'last-stack' }],
+    [/^Classic/, { classic: true }],
+    [/^Standard/, undefined],
+  ])('creates the game with the rules picked as %s', async (label, choice) => {
+    (gameApi.createGame as jest.Mock).mockResolvedValue({ id: 'new' });
+    const { container } = render(app());
+    fireEvent.click(screen.getAllByRole('button', { name: /create game/i })[0]);
+    expect(screen.queryByText('Board edges')).toBeNull();
+    fireEvent.click(screen.getByLabelText(label));
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form') as HTMLFormElement);
+    });
+    const [payload] = (gameApi.createGame as jest.Mock).mock.calls[0];
+    expect(payload.rulesChoice).toEqual(choice);
+  });
+
   it('does not enroll a replacement account in an earlier calibration launch', async () => {
     let finish!: () => void;
     (gameApi.createGame as jest.Mock).mockReturnValueOnce(

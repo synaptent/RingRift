@@ -5,6 +5,8 @@ This document summarizes the current research evidence from the RingRift self-pl
 The training table is historical. Its last source update was May 12, 2026
 (fv3 reference frontier evidence mirrored after iteration 47). These ratings
 cannot establish the strength of a current playable level.
+All of them were measured with the [classic rules](rules/STANDARD_RULES.md), not with the points of new games since
+December 2026.
 
 ## Replay check on December 17, 2026
 

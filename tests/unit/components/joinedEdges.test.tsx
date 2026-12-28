@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { BoardView, type MoveAnimationData } from '../../../src/client/components/BoardView';
-import { RulesModePicker } from '../../../src/client/components/RulesModePicker';
+import { RulesPicker } from '../../../src/client/components/RulesPicker';
 import { WayChoiceDialog } from '../../../src/client/components/WayChoiceDialog';
 import { createBoardLayout, legLines } from '../../../src/client/components/board/geometry';
 import { AccessibilityProvider } from '../../../src/client/contexts/AccessibilityContext';
@@ -14,7 +14,7 @@ import { resetSandboxAIStallCounters } from '../../../src/client/sandbox/sandbox
 import { moveCostsLastStack } from '../../../src/client/utils/lastStack';
 import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
 import { formatMove } from '../../../src/shared/engine/notation';
-import { square8ModeRules } from '../../../src/shared/engine/square8Modes';
+import { rulesForNewGame } from '../../../src/shared/engine/standardRules';
 import type { Move, Position, RingStack } from '../../../src/shared/types/game';
 
 const handler: SandboxInteractionHandler = {
@@ -29,7 +29,7 @@ const handler: SandboxInteractionHandler = {
 };
 
 function newGame(kind: 'human' | 'ai' = 'human', seed?: number) {
-  const rulesOptions = square8ModeRules('wrap', 'square8', 2);
+  const rulesOptions = rulesForNewGame('square8', 2, { edges: 'corners' });
   return new ClientSandboxEngine({
     config: {
       boardType: 'square8',
@@ -105,18 +105,19 @@ const goingLeft = (moves: Move[]) => moves.find((m) => m.direction?.x === -1) ??
 const played = (engine: ClientSandboxEngine, type: Move['type']) =>
   engine.getGameState().moveHistory.find((m) => m.type === type);
 
-describe('the mode with joined edges', () => {
+describe('the board with joined edges', () => {
   it('can be picked and explains itself', () => {
     const onChange = jest.fn();
-    const { rerender } = render(<RulesModePicker value={undefined} onChange={onChange} />);
-    fireEvent.click(screen.getByLabelText(/^Points, joined edges/));
-    expect(onChange).toHaveBeenCalledWith('wrap');
-    rerender(<RulesModePicker value="wrap" onChange={onChange} />);
-    expect(screen.getByText(/^Left joins right and top joins bottom/)).toHaveTextContent(
-      'at most 7 spaces'
+    const picker = (edges?: 'sides' | 'corners') => (
+      <RulesPicker boardType="square8" numPlayers={2} value={{ edges }} onChange={onChange} />
     );
-    rerender(<RulesModePicker value="points" onChange={onChange} />);
-    expect(screen.queryByText(/^Left joins right/)).toBeNull();
+    const { rerender } = render(picker());
+    fireEvent.click(screen.getByLabelText(/^Joined sides and corners/));
+    expect(onChange).toHaveBeenCalledWith({ edges: 'corners' });
+    rerender(picker('corners'));
+    expect(screen.getByText(/go over the edges/)).toHaveTextContent('at most 7 spaces');
+    rerender(picker());
+    expect(screen.queryByText(/go over the edges/)).toBeNull();
   });
 
   it('gives the practice board joined edges', () => {

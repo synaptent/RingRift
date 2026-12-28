@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from ..models import AIConfig, GameState
+from ..rules.multiplier_scoring import ring_progress
 
 
 @runtime_checkable
@@ -396,7 +397,7 @@ class HeuristicEvaluator:
                 frac = min(1.0, max(0.0, float(lps_rounds) / denom))
                 return self.WEIGHT_VICTORY_THRESHOLD_BONUS * (0.90 + 0.09 * frac)
 
-        rings_needed = game_state.victory_threshold - player.eliminated_rings
+        rings_needed = game_state.victory_threshold - ring_progress(game_state, player)
 
         # Territory victory: dual-condition rule (RR-CANON-R062-v2)
         # Get minimum threshold (use new field, fall back to computation for old states)
@@ -570,7 +571,7 @@ class HeuristicEvaluator:
         my_player = self._get_player_info(game_state)
         if not my_player:
             return 0.0
-        return my_player.eliminated_rings * self.WEIGHT_ELIMINATED_RINGS
+        return ring_progress(game_state, my_player) * self.WEIGHT_ELIMINATED_RINGS
 
     def _evaluate_victory_proximity(self, game_state: GameState) -> float:
         """Evaluate proximity to victory."""

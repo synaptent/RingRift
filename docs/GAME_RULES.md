@@ -6,7 +6,7 @@ territory, and sometimes sacrifice your own rings to keep the board moving.
 
 You can win in three different ways:
 
-- eliminate enough rings
+- score enough points for the rings you eliminate
 - dominate the board with territory
 - become the last player who still has real actions
 
@@ -14,12 +14,12 @@ You can win in three different ways:
 
 Choose a board and give each player the matching ring supply:
 
-| Board       | Spaces | Rings Per Player | Line Length                        |
-| ----------- | -----: | ---------------: | ---------------------------------- |
-| `square8`   |   `64` |             `18` | `4` in 2-player, `3` in 3-4 player |
-| `hex8`      |   `61` |             `18` | `4` in 2-player, `3` in 3-4 player |
-| `square19`  |  `361` |             `72` | `4`                                |
-| `hexagonal` |  `469` |             `96` | `4`                                |
+| Board       | Spaces |             Rings Per Player | Line Length                        |
+| ----------- | -----: | ---------------------------: | ---------------------------------- |
+| `square8`   |   `64` | `24` (`18` with 3-4 players) | `4` in 2-player, `3` in 3-4 player |
+| `hex8`      |   `61` | `24` (`18` with 3-4 players) | `4` in 2-player, `3` in 3-4 player |
+| `square19`  |  `361` |                         `72` | `4`                                |
+| `hexagonal` |  `469` |                         `96` | `4`                                |
 
 Everyone starts with an empty board and their own rings in hand.
 
@@ -131,7 +131,8 @@ markers of one single color (any player's), collapsed spaces and board edges.
 Stacks are never walls.
 
 A region is eligible if at least one player with rings on the board controls no
-stack inside it, and you control a stack outside it to pay with. For each
+stack inside it, and you control a stack outside it to pay with. On square boards
+you need two, so that one is left after paying. For each
 eligible region, the acting player may:
 
 - eliminate every stack inside that region
@@ -141,6 +142,9 @@ eligible region, the acting player may:
 
 This is one of the game's signature ideas: the biggest territorial gain often
 requires sacrificing some of your own material too.
+
+**Sudden death** is an option for square boards: your last stack may pay for a
+claim. On hex boards that is the standard for now.
 
 ## 5. Special Rules That Matter
 
@@ -175,30 +179,36 @@ collapsed for free.
 Victory is checked at the end of each turn. The first player to satisfy any one
 of these conditions wins.
 
-### Ring elimination victory
+### Points victory
 
-Eliminate enough rings to hit the board's threshold.
-
-Common thresholds:
+At the end of your turn you score **the rings you eliminated in it times the
+stacks you control**. Eliminate 3 rings and end with 4 stacks, and you score 12.
+Without a stack you score nothing. The first to the target wins:
 
 | Board       | 2-Player | 3-Player | 4-Player |
 | ----------- | -------: | -------: | -------: |
-| `square8`   |     `18` |     `24` |     `30` |
-| `hex8`      |     `18` |     `24` |     `30` |
-| `square19`  |     `72` |     `96` |    `120` |
-| `hexagonal` |     `96` |    `128` |    `160` |
+| `square8`   |     `48` |     `30` |     `30` |
+| `hex8`      |     `56` |     `30` |     `30` |
+| `square19`  |    `144` |     `96` |     `96` |
+| `hexagonal` |    `384` |    `240` |    `240` |
 
-Your total includes every ring you eliminated, your own or an opponent's:
+Only the target for two players on `square8` is final. [STANDARD_RULES.md](rules/STANDARD_RULES.md)
+says what is still being tested, and lists the options, such as joined edges.
+
+Every ring counts you eliminated in the turn, your own or an opponent's:
 
 - line costs
 - territory costs
 - clearing disconnected regions
 - landing on markers
-- forced elimination
 - recovery
 
-So rings you pay as a cost also bring you closer to this win. That is deliberate:
-a sacrifice weakens you on the board, but it scores.
+Rings given up in a forced elimination score nothing. Rings you pay as a cost do
+score, and that is deliberate: a sacrifice weakens you on the board, but it scores.
+
+**Classic games** have no points. The number of rings you eliminated wins: 18, 24
+or 30 on the small boards, 72, 96 or 120 on `square19`, 96, 128 or 160 on
+`hexagonal`, for 2, 3 or 4 players, with 18 rings each on the small boards.
 
 ### Territory victory
 

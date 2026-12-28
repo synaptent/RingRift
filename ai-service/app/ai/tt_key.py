@@ -82,6 +82,7 @@ def tt_key(state: Any, zobrist_hash: int) -> int:
     )
     raw_turn_evidence = getattr(state, "turn_evidence", None)
     turn_evidence = tuple(raw_turn_evidence) if raw_turn_evidence else ()
+    points = getattr(state, "turn_points", None)
     actor_mask = state.lps_current_round_actor_mask
     return hash((
         zobrist_hash, state.board_type, board_contents(board), state.current_player,
@@ -93,6 +94,7 @@ def tt_key(state: Any, zobrist_hash: int) -> int:
         state.lps_consecutive_exclusive_player, state.lps_rounds_required,
         frozenset(state.lps_counts.items()),
         turn_evidence,
+        points and (points.points, points.rings_at_turn_start),
         departed,
         _rules_key(rules),
     ))

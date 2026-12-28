@@ -40,6 +40,7 @@ from .mcts_work import current_work
 from .turn_budget import active_deadline, decision_expired
 from ..models import AIConfig, BoardType, GameState, Move, MoveType
 from ..rules.legacy.move_type_aliases import convert_legacy_move_type
+from ..rules.multiplier_scoring import uses_multiplier_scoring
 from ..rules.mutable_state import MoveUndo, MutableGameState
 from ..utils.memory_config import MemoryConfig
 from ..utils.torch_utils import ModelCorruptionError
@@ -1116,14 +1117,13 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         if MCTSAI._session_key(a) != MCTSAI._session_key(b):
             return False
         if (
-            a.rules_options != b.rules_options
+            (a.rules_options, a.turn_points) != (b.rules_options, b.turn_points)
             or a.pending_line_reward_elimination != b.pending_line_reward_elimination
             or a.lps_rounds_required != b.lps_rounds_required
             or a.victory_threshold != b.victory_threshold
             or a.territory_victory_threshold != b.territory_victory_threshold
             or a.territory_victory_minimum != b.territory_victory_minimum
-            or a.total_rings_eliminated != b.total_rings_eliminated
-            or a.total_rings_in_play != b.total_rings_in_play
+            or (a.total_rings_eliminated, a.total_rings_in_play) != (b.total_rings_eliminated, b.total_rings_in_play)
             or a.winner != b.winner
             or len(a.move_history) != len(b.move_history)
         ):
@@ -2823,7 +2823,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         immutable = state.to_immutable()
 
         # GPU evaluation path
-        if self._gpu_available and self._gpu_evaluator is not None:
+        if self._gpu_available and self._gpu_evaluator is not None and not uses_multiplier_scoring(state):
             try:
                 from .hybrid_gpu import batch_game_states_to_gpu
 

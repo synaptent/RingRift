@@ -84,6 +84,8 @@ struct RtState {
   int32_t swap_enabled, p1_moved, p2_moved, swapped;
   int32_t lps_round, lps_first, lps_present, lps_real, lps_completed, lps_count, lps_player;
   int32_t victory_threshold, territory_minimum, ring_cap, lps_required, explicit_v2, stack_strike;
+  int32_t points_target, keep_stack;  // points_target 0: rings win, not points
+  int32_t points[2], ring_start;       // eliminated rings of the player to move when the turn began
   int32_t n_rows;
   int32_t rows[MAX_ROWS][6];
   int32_t n_lps;
@@ -192,6 +194,8 @@ struct Config {
   const Geometry* g;
   int threshold, territory_minimum, ring_cap, lps_required;
   bool explicit_v2, stack_strike, swap_enabled;
+  int points_target;  // rulesOptions.scoring 'multiplier'; 0 without it
+  bool keep_stack;    // rulesOptions.territoryClaim 'keep-a-stack'
 };
 
 // Insertion-ordered set of cells: the key order of a Python dict.
@@ -208,6 +212,8 @@ struct State {
   Order sorder, morder;
   u64 ctrl[2], mark[2], coll[2], pending_region;
   int16_t hand[2], elim[2], terr[2];
+  int16_t ring_start;
+  int32_t points[2];
   u8 phase, cur, completed, winner;
   u8 must, chain, pending_line;
   u8 last_type, last_player, last_to;
@@ -635,7 +641,8 @@ u64 payers(const State& s, int p, bool recovery) {
 inline bool turn_had_recovery(const State& s, int p) { return s.streak_player == p + 1 && s.streak_recovery; }
 
 // TerritoryGenerator.generate. With out == nullptr only reports existence.
-bool territory_moves(const Geometry& G, const State& s, int p, Moves* out) {
+bool territory_moves(const Config& C, const State& s, int p, Moves* out) {
+  const Geometry& G = *C.g;
   bool recovery = turn_had_recovery(s, p);
   u64 pay = payers(s, p, recovery);
   if (s.last_type == CHOOSE_TERRITORY && s.last_player == p + 1 && s.pending_region) {
@@ -655,7 +662,8 @@ bool territory_moves(const Geometry& G, const State& s, int p, Moves* out) {
   int n = find_regions(G, s, regions);
   bool any = false;
   for (int i = 0; i < n; i++) {
-    if (!(pay & ~regions[i].cells)) continue;
+    u64 outside = pay & ~regions[i].cells;
+    if (!outside || (C.keep_stack && !recovery && popc(outside) < 2)) continue;
     any = true;
     if (!out) return true;
     RtMove m = make(CHOOSE_TERRITORY, p);
@@ -704,11 +712,18 @@ void finish(State& s, int winner) {
   s.phase = GAME_OVER;
 }
 
+// rules/core.territory_winner: the player, or 0.
+int territory_winner(const Config& C, const State& s) {
+  int land[2] = {popc(s.coll[0]), popc(s.coll[1])};
+  for (int p = 0; p < 2; p++) if (land[p] >= C.territory_minimum && land[p] > land[p ^ 1]) return p + 1;
+  return 0;
+}
+
 // GameEngine._check_victory; false when the Python engine would raise.
 bool check_victory(const Config& C, State& s) {
-  for (int p = 0; p < 2; p++) if (s.elim[p] >= C.threshold) { finish(s, p + 1); return true; }
+  if (!C.points_target) for (int p = 0; p < 2; p++) if (s.elim[p] >= C.threshold) { finish(s, p + 1); return true; }
+  if (int winner = territory_winner(C, s)) { finish(s, winner); return true; }
   int land[2] = {popc(s.coll[0]), popc(s.coll[1])};
-  for (int p = 0; p < 2; p++) if (land[p] >= C.territory_minimum && land[p] > land[p ^ 1]) { finish(s, p + 1); return true; }
   if (s.stacks()) {
     if (s.ctrl[0] && s.ctrl[1]) return true;
     // Otherwise the last player with rings still needs three rounds (RR-CANON-R172).
@@ -828,7 +843,7 @@ inline void enter_line_phase(State& s) { s.chain = NONE; s.must = NONE; s.phase 
 void lines_done(const Config& C, State& s) {
   if (s.pending_line) return;
   bool stuck = !changed_board(s) && !C.explicit_v2 && s.ctrl[s.cur];
-  s.phase = stuck && !territory_moves(*C.g, s, s.cur, nullptr) ? FORCED : TERRITORY;
+  s.phase = stuck && !territory_moves(C, s, s.cur, nullptr) ? FORCED : TERRITORY;
 }
 
 // phase_machine._on_territory_processing_complete
@@ -974,7 +989,7 @@ bool generate(const Config& C, const State& s, Moves& out) {
       if (out.empty()) { if (s.pending_line) return false; out.push_back(make(NO_LINE, p)); }
       return true;
     case TERRITORY:
-      territory_moves(G, s, p, &out);
+      territory_moves(C, s, p, &out);
       if (out.empty()) {
         if (s.last_type == CHOOSE_TERRITORY && s.last_player == p + 1 && s.pending_region) return false;
         out.push_back(make(NO_TERRITORY, p));
@@ -1026,6 +1041,19 @@ bool changes_board(int t) {  // phase_machine._NO_BOARD_STATE_CHANGE_MOVES, nega
       return false;
   }
   return true;
+}
+
+// rules/multiplier_scoring.score_move, for player p's move of this type.
+void score(const Config& C, State& s, int p, int type) {
+  if (!s.completed && s.cur == p && s.phase != PLACEMENT) return;
+  if (type != FORCED_ELIMINATION) s.points[p] += (s.elim[p] - s.ring_start) * popc(s.ctrl[p]);
+  bool by_land = territory_winner(C, s) != 0;
+  int next = s.cur;
+  if (s.completed && (by_land || !s.stacks()))  // _next_to_move
+    next = type != FORCED_ELIMINATION || (!has_any_rings(s, p ^ 1) && has_any_rings(s, p)) ? p : p ^ 1;
+  s.ring_start = s.elim[next];
+  if (by_land) return;
+  for (int q = 0; q < 2; q++) if (s.points[q] >= C.points_target) { finish(s, q + 1); return; }
 }
 
 // GameEngine.apply_move for a move that generate() returned. False when not modelled.
@@ -1132,11 +1160,11 @@ bool apply(const Config& C, const State& before, const RtMove& m, State& s) {
     case NO_LINE: lines_done(C, s); break;
     case ELIMINATE:
       if (m.mode == CTX_LINE) { s.phase = LINE; break; }
-      if (territory_moves(G, s, p, nullptr)) s.phase = TERRITORY;
+      if (territory_moves(C, s, p, nullptr)) s.phase = TERRITORY;
       else if (!territory_done(C, s)) return false;
       break;
     case CHOOSE_TERRITORY:
-      if (territory_moves(G, s, p, nullptr)) s.phase = TERRITORY;
+      if (territory_moves(C, s, p, nullptr)) s.phase = TERRITORY;
       else if (!territory_done(C, s)) return false;
       break;
     case SKIP_TERRITORY: case NO_TERRITORY: if (!territory_done(C, s)) return false; break;
@@ -1152,7 +1180,8 @@ bool apply(const Config& C, const State& before, const RtMove& m, State& s) {
   // start it repeats the check above, and in the other phases it does nothing.
   // Entering that phase with another action available is not modelled.
   if (!s.completed && s.phase == FORCED && has_valid_action(C, s, s.cur)) return false;
-  if (C.explicit_v2 && !s.completed) return record_turn(C, before, m, s);
+  if (C.explicit_v2 && !s.completed && !record_turn(C, before, m, s)) return false;
+  if (C.points_target) score(C, s, p, m.type);
   return true;
 }
 
@@ -1358,6 +1387,8 @@ u64 position_key(const State& s) {
   add((u64)(uint16_t)s.hand[0] | (u64)(uint16_t)s.hand[1] << 16 | (u64)(uint16_t)s.elim[0] << 32 | (u64)(uint16_t)s.elim[1] << 48);
   add((u64)s.phase | (u64)s.cur << 8 | (u64)s.completed << 16 | (u64)s.winner << 24 | (u64)s.must << 32 | (u64)s.chain << 40 |
       (u64)s.pending_line << 48 | (u64)s.last_actor << 56);
+  add((u64)(uint32_t)s.points[0] | (u64)(uint32_t)s.points[1] << 32);
+  add((u64)(uint16_t)s.ring_start);
   bool mine = s.streak_player == s.cur + 1;
   add((u64)(s.phase == CAPTURE ? s.last_to : 0) | (u64)(mine && s.streak_recovery) << 8 | (u64)(mine && s.streak_change) << 16 |
       (u64)s.p1_moved << 24 | (u64)s.p2_moved << 32);
@@ -1380,8 +1411,9 @@ void terms(const Config& C, const State& s, float* f) {
   float v[2][RT_TERMS];
   for (int p = 0; p < 2; p++) {
     float* x = v[p];
-    float e = s.elim[p];
-    x[1] = e;                        // rings removed: the ring race
+    // Rings removed: the ring race. With points, these on the scale of the rings that would win.
+    float e = C.points_target ? (float)s.points[p] * C.threshold / C.points_target : s.elim[p];
+    x[1] = e;
     x[2] = e * e / C.threshold;      // the last ones count for more
     x[3] = s.hand[p];                // rings still to place
     x[4] = (float)popc(s.ctrl[p]);   // stacks: pay for claims, targets for the opponent
@@ -1899,6 +1931,8 @@ bool load(const RtState& in, Config& C, State& s) {
   C.explicit_v2 = in.explicit_v2 != 0;
   C.stack_strike = in.stack_strike != 0;
   C.swap_enabled = in.swap_enabled != 0;
+  C.points_target = in.points_target;
+  C.keep_stack = in.keep_stack != 0;
   if (C.explicit_v2 && (C.lps_required < 1 || 2 * C.lps_required + 1 > MAX_ROWS - 1)) return false;
   std::memset(&s, 0, sizeof s);
   s.sorder.clear();
@@ -1923,7 +1957,9 @@ bool load(const RtState& in, Config& C, State& s) {
     s.hand[p] = (int16_t)in.hand[p];
     s.elim[p] = (int16_t)in.eliminated[p];
     s.terr[p] = (int16_t)in.territory[p];
+    s.points[p] = in.points[p];
   }
+  s.ring_start = (int16_t)in.ring_start;
   auto cell = [&](int c) { return c >= 0 && c < cells ? (u8)c : NONE; };
   if (in.phase < PLACEMENT || in.phase > GAME_OVER || in.player < 1 || in.player > 2) return false;
   s.phase = (u8)in.phase;
@@ -1978,7 +2014,9 @@ void save(const RtState& like, const State& s, RtState& out) {
   }
   for (int p = 0; p < 2; p++) {
     r.collapsed[p] = s.coll[p]; r.hand[p] = s.hand[p]; r.eliminated[p] = s.elim[p]; r.territory[p] = s.terr[p];
+    r.points[p] = s.points[p];
   }
+  r.ring_start = s.ring_start;
   auto cell = [](u8 c) { return c == NONE ? -1 : (int)c; };
   r.pending_region = s.pending_region;
   r.phase = s.phase; r.player = s.cur + 1; r.completed = s.completed; r.winner = s.winner;

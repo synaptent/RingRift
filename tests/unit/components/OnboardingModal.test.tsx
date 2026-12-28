@@ -36,7 +36,7 @@ describe('OnboardingModal – canonical copy & rules‑UX telemetry', () => {
     mockLogHelpOpenEvent.mockReset();
   });
 
-  it('renders canonical Ring Elimination victory copy from UX_RULES_COPY_SPEC', () => {
+  it('renders canonical points victory copy from UX_RULES_COPY_SPEC', () => {
     render(<OnboardingModal {...defaultProps} />);
 
     // Advance to the Victory step (Welcome → Phases → Victory).
@@ -48,8 +48,8 @@ describe('OnboardingModal – canonical copy & rules‑UX telemetry', () => {
     const dialog = screen.getByRole('dialog');
     const text = dialog.textContent || '';
 
-    expect(text).toMatch(/Ring Elimination/i);
-    expect(text).toMatch(/two players on a small board, that is 18/i);
+    expect(text).toMatch(/Points/);
+    expect(text).toMatch(/scores those rings times your stacks/i);
     expect(text).toMatch(/Territory Control/i);
     expect(text).toMatch(/Last Player Standing/i);
   });
@@ -141,7 +141,7 @@ describe('OnboardingModal – canonical copy & rules‑UX telemetry', () => {
     });
     mockSendRulesUxEvent.mockClear();
 
-    const eliminationCard = screen.getByText('Ring Elimination');
+    const eliminationCard = screen.getByText('Points');
     fireEvent.click(eliminationCard);
 
     await waitFor(() => {

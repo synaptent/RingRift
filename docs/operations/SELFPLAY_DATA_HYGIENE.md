@@ -28,7 +28,11 @@ Treat a stream as non-canonical if the initial state indicates:
 - `ringsInHand` does not match canonical `ringsPerPlayer` for the board type, or
 - `victoryThreshold` does not match RR‑CANON‑R061 for that board type + player count.
 
-This usually indicates:
+Standard games since 28 December 2026 (`rulesOptions.scoring` is set, see [STANDARD_RULES.md](../rules/STANDARD_RULES.md))
+have other ring numbers on purpose. They are valid games, but not training data for models of the classic rules:
+keep them apart.
+
+Otherwise this usually indicates:
 
 - stale processes still running older code,
 - mismatched `board_size` ↔ `board_type` mapping (notably GPU hex embeddings),

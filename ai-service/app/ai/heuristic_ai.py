@@ -120,6 +120,7 @@ from ..models import (
     RingStack,
 )
 from ..rules.geometry import BoardGeometry
+from ..rules.multiplier_scoring import ring_progress, uses_multiplier_scoring
 from .base import BaseAI
 from .batch_eval import (
     BoardArrays,
@@ -596,7 +597,7 @@ class HeuristicAI(BaseAI):
                 frac = min(1.0, max(0.0, float(lps_rounds) / denom))
                 return self.WEIGHT_VICTORY_THRESHOLD_BONUS * (0.90 + 0.09 * frac)
 
-        rings_needed = game_state.victory_threshold - player.eliminated_rings
+        rings_needed = game_state.victory_threshold - ring_progress(game_state, player)
         territory_needed = (
             game_state.territory_victory_threshold - player.territory_spaces
         )
@@ -638,9 +639,11 @@ class HeuristicAI(BaseAI):
 
             # Choose evaluation strategy based on number of moves and flags
             num_moves = len(moves_to_evaluate)
+            # The lightweight states know only the eliminated rings.
+            lightweight = USE_MAKE_UNMAKE and not uses_multiplier_scoring(game_state)
             use_batch = (
                 USE_BATCH_EVAL and
-                USE_MAKE_UNMAKE and
+                lightweight and
                 num_moves >= BATCH_EVAL_THRESHOLD
             )
 
@@ -650,7 +653,7 @@ class HeuristicAI(BaseAI):
             if use_batch:
                 # Batch path: NumPy vectorized evaluation (fastest for many moves)
                 all_move_scores = self._evaluate_moves_batch(game_state, moves_to_evaluate)
-            elif USE_MAKE_UNMAKE:
+            elif lightweight:
                 # Make/unmake path: lightweight state with sequential evaluation
                 all_move_scores = self._evaluate_moves_fast(game_state, moves_to_evaluate)
             elif self._should_use_parallel(game_state, len(moves_to_evaluate)):

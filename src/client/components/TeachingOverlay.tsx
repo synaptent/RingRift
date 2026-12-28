@@ -97,7 +97,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'You cannot pass through other stacks or territory. You can pass over markers.',
       'Passing over a rival’s marker turns it into yours. Passing over your own marker turns its space into your territory.',
-      'Landing on any marker costs the stack its top ring. That ring counts towards your rings out.',
+      'Landing on any marker costs the stack its top ring. That ring counts as one you took out.',
     ],
   },
   capturing: {
@@ -125,7 +125,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
       describeLineLengthRequirement(),
       'On a square board a line runs up, across or diagonally. On a hex board it runs in any of the three straight directions.',
       describeOverlengthLineOptions(),
-      'The ring you give up counts towards your rings out. If you have no stacks, the line is free.',
+      'The ring you give up counts as one you took out. If you have no stacks, the line is free.',
     ],
   },
   line_territory_order: {
@@ -144,8 +144,8 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     alsoKnownAs: 'region disconnected',
     tips: [
       'An area is sealed off when the edge of the board, territory and markers of one colour close it in, and at least one player with rings on the board has no stack inside.',
-      'When you claim it, all its spaces become yours and every ring inside leaves the game. Those rings count towards your rings out.',
-      'You pay with one of your stacks outside the area: all the rings of your colour on top of it leave the game too. Without such a stack you cannot claim it.',
+      'When you claim it, all its spaces become yours and every ring inside leaves the game. Those rings count as rings you took out.',
+      'You pay with one of your stacks outside the area: all the rings of your colour on top of it leave the game too. On a square board you need a second stack out there too, so that one is left after paying. In a sudden death or classic game, and on a hex board, one is enough.',
       'The markers can be any one player’s. Those that touch the area side-on become your territory too. You may also leave an area unclaimed.',
     ],
   },
@@ -162,7 +162,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     ...card('forced_elimination'),
     alsoKnownAs: 'forced elimination',
     tips: [
-      'The rings you give up count towards your rings out.',
+      'The rings you give up here score no points. In a classic game they count towards your rings out.',
       'Giving up rings does not count as playing when the game checks who is the last one moving.',
     ],
   },
@@ -180,10 +180,12 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   },
   victory_elimination: {
     ...card('victory_elimination'),
-    alsoKnownAs: 'ring elimination victory',
+    alsoKnownAs: 'ring elimination victory rings out multiplier',
     tips: [
-      'Each player’s panel shows the target. With two players on a small board it is 18.',
-      'Rings go out when you land on a marker, take a line, claim an area, come back with a marker or are stuck. Your own rings count too.',
+      'Each player’s panel shows the target. With two players on the small square board it is 48.',
+      'Take 3 rings out and end the turn with 4 stacks, and you score 12. End it without a stack and you score nothing.',
+      'Rings go out when you land on a marker, take a line, claim an area or come back with a marker. Your own rings count too.',
+      'In a classic game there are no points. The number of rings you took out wins.',
       'A ring you take by jumping stays in the game inside your stack, so it does not count.',
     ],
   },
@@ -202,7 +204,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'What counts is whether you can place, move or jump, not whether you do.',
       'Giving up rings because you are stuck does not count, and neither does sliding a marker with no stacks left.',
-      'If nobody can do anything at all, the game ends. The most territory wins, then the most rings out, then the most markers, then the tied player who last completed a turn action. Rings nobody has placed yet count as rings out for their owner.',
+      'If nobody can do anything at all, the game ends. The most territory wins, then the most rings out, not points, then the most markers, then the tied player who last completed a turn action. Rings nobody has placed yet count as rings out for their owner.',
     ],
   },
 };

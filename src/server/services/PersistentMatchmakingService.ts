@@ -7,6 +7,7 @@ import { logger } from '../utils/logger';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import os from 'os';
+import { rulesForNewGame } from '../../shared/engine/standardRules';
 import { generateGameSeed } from '../../shared/utils/rng';
 
 type Cancellation = 'cancelled_user' | 'cancelled_disconnect' | 'expired';
@@ -410,7 +411,9 @@ export class PersistentMatchmakingService {
             player2Id: player2.userId,
             status: GameStatus.active,
             startedAt: now,
-            gameState: {},
+            gameState: {
+              rulesOptions: { ...rulesForNewGame(player1.preferences.boardType, 2) },
+            },
             rngSeed: generateGameSeed(),
             inviteCode: crypto.randomBytes(6).toString('base64url').slice(0, 8),
           },

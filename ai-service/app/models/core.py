@@ -274,6 +274,14 @@ class Player(BaseModel):
     territory_spaces: int = Field(alias="territorySpaces")
 
 
+class TurnPoints(BaseModel):
+    """Points with ``rulesOptions.scoring``, and what the current turn is measured from."""
+    model_config = ConfigDict(populate_by_name=True, frozen=True)
+
+    points: tuple[Annotated[int, Field(ge=0)], ...]
+    rings_at_turn_start: int = Field(ge=0, alias="ringsAtTurnStart")
+
+
 class TimeControl(BaseModel):
     """Time control settings"""
     model_config = ConfigDict(populate_by_name=True)
@@ -408,6 +416,13 @@ class BoardState(BaseModel):
         default_factory=dict, alias="territories"
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_joined_edges(cls, data: Any) -> Any:
+        if isinstance(data, dict) and (data.get("edges") or data.get("territoryJoins")):
+            raise ValueError("A board with joined edges is not supported by the Python engine")
+        return data
+
 
 class ChainCaptureSegment(BaseModel):
     """Segment of a chain capture"""
@@ -468,6 +483,23 @@ class GameState(BaseModel):
                 "visitedPositions": [],
             }
         return data
+
+    @model_validator(mode="after")
+    def _check_optional_rules(self):
+        """Refuse options that this engine does not know instead of playing the normal rules."""
+        options = self.rules_options or {}
+        for name in ("boardEdges", "territoryJoins"):
+            if options.get(name) is not None:
+                raise ValueError(f"rulesOptions.{name} (joined edges) is not supported by the Python engine")
+        for name, known in (("scoring", "multiplier"), ("territoryClaim", "keep-a-stack")):
+            if options.get(name) not in (None, known):
+                raise ValueError(f"Unknown rulesOptions.{name}: {options[name]!r}")
+        target = options.get("pointsTarget")
+        if target is not None and (type(target) is not int or not 1 <= target <= 1000):
+            raise ValueError(f"rulesOptions.pointsTarget must be a whole number from 1 to 1000, got {target!r}")
+        if self.turn_points and len(self.turn_points.points) != len(self.players):
+            raise ValueError("turnPoints needs one number for each player")
+        return self
 
     @model_validator(mode="after")
     def _check_turn_evidence(self):
@@ -595,6 +627,8 @@ class GameState(BaseModel):
         default=None,
         alias="rulesOptions",
     )
+    # Only with rulesOptions.scoring, from the first move on.
+    turn_points: Optional[TurnPoints] = Field(None, alias="turnPoints")
     # Per RR-CANON-R123: When True, player must choose a stack for line
     # elimination via an explicit eliminate_rings_from_stack move.
     # Set after process_line or choose_line_option (Option 1) applies.

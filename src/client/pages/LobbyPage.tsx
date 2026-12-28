@@ -1,3 +1,5 @@
+import { RulesPicker } from '../components/RulesPicker';
+import type { RulesChoice } from '../../shared/engine/standardRules';
 import { AILevelAvailability } from '../components/AILevelAvailability';
 import { CopyInviteLinkButton } from '../components/CopyInviteLinkButton';
 import { useAuth } from '../contexts/AuthContext';
@@ -44,6 +46,8 @@ interface FormState {
   isCalibrationGame: boolean;
   /** Enable pie rule (swap sides) for 2-player games. Off by default. */
   pieRuleEnabled: boolean;
+  /** Which rules, when not the board's standard rules. */
+  rules?: Pick<RulesChoice, 'classic' | 'claim'>;
 }
 
 interface LobbyFilters {
@@ -616,6 +620,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       ...(effectiveMaxPlayers === 2 && formState.pieRuleEnabled
         ? { rulesOptions: { swapRuleEnabled: true } }
         : {}),
+      ...(!isCalibration && formState.rules && { rulesChoice: formState.rules }),
       ...(isCalibration
         ? {
             isCalibrationGame: true,
@@ -1138,6 +1143,23 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                   )}
                 </div>
               </div>
+
+              {!form.isCalibrationGame && (
+                <div className="mt-4 border-t border-slate-700 pt-4">
+                  <RulesPicker
+                    online
+                    boardType={form.boardType}
+                    numPlayers={form.maxPlayers}
+                    value={form.rules}
+                    onChange={({ classic, claim }) =>
+                      handleChange('rules', {
+                        ...(classic && { classic }),
+                        ...(claim && { claim }),
+                      })
+                    }
+                  />
+                </div>
+              )}
 
               <div className="mt-4 border-t border-slate-700 pt-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">

@@ -26,6 +26,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
+from ...rules.multiplier_scoring import ring_progress
+
 if TYPE_CHECKING:
     from ...models import GameState, Player
     from ..fast_geometry import FastGeometry
@@ -389,7 +391,7 @@ class StrategicEvaluator:
                 frac = min(1.0, max(0.0, float(lps_rounds) / denom))
                 return self.weights.victory_threshold_bonus * (0.90 + 0.09 * frac)
 
-        rings_needed = state.victory_threshold - player.eliminated_rings
+        rings_needed = state.victory_threshold - ring_progress(state, player)
         territory_needed = (
             state.territory_victory_threshold - player.territory_spaces
         )

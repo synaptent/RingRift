@@ -91,7 +91,8 @@ from .rules.validators.placement import PlacementValidator
 from .rules.generators.placement import short_landing_height
 from .rules.validators.line import matches_line_decision
 from .rules.validators.territory import TerritoryValidator
-from .rules.core import count_rings_in_play_for_player, get_effective_line_length
+from .rules.core import count_rings_in_play_for_player, get_effective_line_length, territory_winner
+from .rules.multiplier_scoring import points_winner, score_move, winning_ring_count
 from .rules.completed_turns import explicit_turns, record_explicit_action
 from .rules.lps_counts import LpsCount, advance_counts, reported_seat
 from .rules.turn_history import did_current_turn_include_recovery_slide
@@ -942,6 +943,7 @@ class GameEngine:
         if move.type == MoveType.RECOVERY_SLIDE:
             new_state.zobrist_hash = ZobristHash().compute_initial_hash(new_state)
 
+        score_move(game_state, move, new_state)
         return new_state
 
     @staticmethod
@@ -1434,7 +1436,7 @@ class GameEngine:
         departures = departed_seats(game_state)
         eligible = [p for p in game_state.players if p.player_number not in departures] if departures else game_state.players
         for p in eligible:
-            if p.eliminated_rings >= game_state.victory_threshold:
+            if p.eliminated_rings >= winning_ring_count(game_state):
                 game_state.game_status = GameStatus.COMPLETED
                 game_state.winner = p.player_number
                 game_state.current_player = p.player_number  # TS parity: winner stays current
@@ -1445,37 +1447,13 @@ class GameEngine:
         # Victory requires BOTH:
         #   a) Territory >= floor(totalSpaces / numPlayers) + 1 (territory_victory_minimum)
         #   b) Territory > sum of all opponent territories
-        territory_counts = {}
-        for p_id in game_state.board.collapsed_spaces.values():
-            if p_id not in territory_counts:
-                territory_counts[p_id] = 0
-            territory_counts[p_id] += 1
-
-        # Minimum threshold: the state's field, else derived from board and player count
-        from app.rules.core import get_state_territory_victory_minimum
-
-        territory_minimum = get_state_territory_victory_minimum(game_state)
-
-        for player in eligible:
-            player_territory = territory_counts.get(player.player_number, 0)
-
-            # Check condition 1: meets minimum threshold
-            if player_territory < territory_minimum:
-                continue
-
-            # Check condition 2: more territory than all opponents combined
-            opponent_territory = sum(
-                territory_counts.get(p.player_number, 0)
-                for p in game_state.players
-                if p.player_number != player.player_number
-            )
-
-            if player_territory > opponent_territory:
-                game_state.game_status = GameStatus.COMPLETED
-                game_state.winner = player.player_number
-                game_state.current_player = player.player_number  # TS parity: winner stays current
-                game_state.current_phase = GamePhase.GAME_OVER
-                return
+        leader = territory_winner(game_state)
+        if leader is not None:
+            game_state.game_status = GameStatus.COMPLETED
+            game_state.winner = leader
+            game_state.current_player = leader  # TS parity: winner stays current
+            game_state.current_phase = GamePhase.GAME_OVER
+            return
 
         # 3. The last player with rings still needs three rounds (R172). Only the
         # optional explicit-v2 recording rules end the game at once.
@@ -3202,6 +3180,7 @@ class GameEngine:
             game_state.game_status != GameStatus.COMPLETED
             or winner is None
             or explicit_turns(game_state)
+            or points_winner(game_state) is not None
             or game_state.lps_consecutive_exclusive_player != winner
             or game_state.lps_consecutive_exclusive_rounds < getattr(game_state, 'lps_rounds_required', 3)
         ):

@@ -349,7 +349,7 @@ export const ZodSerializedGameStateSchema = z
         lpsRoundsRequired: z.number().int().positive().optional(),
         turnProtocol: z.enum(['explicit-v2']).optional(),
         scoring: z.enum(['multiplier']).optional(),
-        pointsTarget: z.number().int().min(1).max(200).optional(),
+        pointsTarget: z.number().int().min(1).max(1000).optional(),
         territoryClaim: z.enum(['keep-a-stack']).optional(),
         boardEdges: z.enum(['joined']).optional(),
         territoryJoins: z.enum(['corners']).optional(),
