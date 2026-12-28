@@ -45,9 +45,11 @@ import {
   type MoveNotationOptions,
 } from '../../shared/engine/notation';
 import type { ConnectionStatus } from '../domain/GameAPI';
+import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
+import { scoreEndingLabel, type ScoreEnding } from '../utils/scoreEnding';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
 import {
   pointsOf,
@@ -1580,6 +1582,10 @@ function describeHistoryEntry(
   }
 }
 
+export function formatSummaryVictoryReason(reason: GameResult['reason']): string {
+  return reason === 'ring_elimination' ? SCORE_ENDING_LABEL : formatVictoryReason(reason);
+}
+
 export function formatVictoryReason(reason: GameResult['reason']): string {
   switch (reason) {
     case 'ring_elimination':
@@ -1608,8 +1614,23 @@ export function formatVictoryReason(reason: GameResult['reason']): string {
   }
 }
 
-function describeVictory(victory?: GameResult | null): string | null {
+function describeVictory(
+  victory: GameResult | null | undefined,
+  { rulesOptions, scoreEnding }: ToEventLogViewModelOptions
+): string | null {
   if (!victory) return null;
+
+  if (victory.reason === 'ring_elimination' && victory.winner !== undefined) {
+    if (scoreEnding === 'ring_tiebreak')
+      return `Player P${victory.winner} wins on a tiebreak for rings eliminated`;
+    if (scoreEnding === 'unconfirmed') return `Player P${victory.winner} wins`;
+  }
+  const points = scoreEndingLabel(victory.reason, rulesOptions, scoreEnding);
+  if (points) {
+    return victory.winner === undefined
+      ? `Result: ${points}`
+      : `Player P${victory.winner} wins · ${points}`;
+  }
 
   const reasonLabel = formatVictoryReason(victory.reason);
 
@@ -1624,6 +1645,9 @@ function describeVictory(victory?: GameResult | null): string | null {
 }
 
 export interface ToEventLogViewModelOptions {
+  scoreEnding?: ScoreEnding | undefined;
+  /** Use the game's scoring mode to distinguish points from classic ring wins. */
+  rulesOptions?: GameState['rulesOptions'];
   maxEntries?: number;
   /** Board type for position formatting (defaults to square8) */
   boardType?: BoardType;
@@ -1651,7 +1675,7 @@ export function toEventLogViewModel(
   const entries: EventLogItemViewModel[] = [];
 
   // Victory entry first (if any)
-  const victoryMessage = describeVictory(victoryState);
+  const victoryMessage = describeVictory(victoryState, options);
   if (victoryMessage) {
     entries.push({
       key: 'victory',

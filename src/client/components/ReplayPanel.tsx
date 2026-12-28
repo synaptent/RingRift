@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { countIdPrefixes, isReplayPage, recordedReason } from '../utils/completedGames';
 import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
+import { scoreEndingLabel } from '../utils/scoreEnding';
 import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
@@ -147,7 +148,12 @@ function replayResultLabel(record: GameRecord, result: GameHistoryResponse['resu
   if (result?.reason === 'game_completed') return winner ? `${winner} · Stalemate` : 'Stalemate';
   if (winner && record.outcome === 'draw') return winner;
   return (
-    [winner, record.outcome?.replace(/_/g, ' ')].filter(Boolean).join(' · ') || 'Result unavailable'
+    [
+      winner,
+      scoreEndingLabel(record.outcome, record.rulesOptions) ?? record.outcome?.replace(/_/g, ' '),
+    ]
+      .filter(Boolean)
+      .join(' · ') || 'Result unavailable'
   );
 }
 

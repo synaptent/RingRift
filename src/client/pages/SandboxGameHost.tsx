@@ -21,6 +21,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
+import { scoreEnding } from '../utils/scoreEnding';
 import { scenarioPositionError } from '../sandbox/scenarioValidation';
 import { prepareRecordedPlayback } from '../sandbox/recordedPlayback';
 import { RecordingError } from '../../shared/replay/recordedActions';
@@ -1181,14 +1182,12 @@ export const SandboxGameHost: React.FC = () => {
       .filter(([, stats]) => stats.moveCount > 0)
       .map(([playerNumber, stats]) => [Number(playerNumber), stats.totalMs / stats.moveCount])
   );
-  // Derive current player info for announcements
   const currentPlayerForAnnouncements =
     shownComputer ??
     sandboxGameState?.players.find((p) => p.playerNumber === sandboxGameState.currentPlayer);
   const currentPlayerName =
     currentPlayerForAnnouncements?.username || `Player ${sandboxGameState?.currentPlayer ?? 1}`;
-  // Only one human seat gives personal feedback an unambiguous recipient.
-  // Use the current roster, including after a swap, rather than the initial setup.
+  // Personal feedback requires exactly one human seat in the current roster, including after swaps.
   const humanSeats = sandboxGameState?.players.filter((player) => player.type === 'human');
   const humanSeat = humanSeats?.length === 1 ? humanSeats[0].playerNumber : undefined;
   const isLocalPlayerTurn =
@@ -1200,7 +1199,7 @@ export const SandboxGameHost: React.FC = () => {
     ...(humanSeat !== undefined && { myPlayerNumber: humanSeat }),
   });
 
-  // Use the automatic game state announcements hook
+  const finalScoring = scoreEnding(sandboxVictoryResult, sandboxGameState);
   useGameStateAnnouncements({
     ...(isConfigured &&
       sandboxGameState?.gameStatus === 'active' &&
@@ -1211,6 +1210,7 @@ export const SandboxGameHost: React.FC = () => {
       }),
     timeRemaining: null,
     isGameOver: !!sandboxVictoryResult,
+    scoreEnding: finalScoring,
     ...(sandboxVictoryResult && { victoryCondition: sandboxVictoryResult.reason }),
     ...(sandboxVictoryResult?.winner !== undefined && {
       winnerName:
@@ -2164,13 +2164,13 @@ export const SandboxGameHost: React.FC = () => {
     !!restoredTerritorySkip ||
     (!!sandboxHudVM?.decisionPhase?.canSkip && sandboxPendingChoice?.type === 'region_order');
 
-  const sandboxSquareRankFromBottom = boardTypeValue === 'square8' || boardTypeValue === 'square19';
-  const sandboxEventLogViewModel = toEventLogViewModel(
-    sandboxGameState?.history ?? [],
-    [],
-    sandboxVictoryResult,
-    { maxEntries: 40, boardType: boardTypeValue, squareRankFromBottom: sandboxSquareRankFromBottom }
-  );
+  const { history: logHistory, rulesOptions } = sandboxGameState ?? {};
+  const sandboxEventLogViewModel = toEventLogViewModel(logHistory ?? [], [], sandboxVictoryResult, {
+    boardType: boardTypeValue,
+    rulesOptions,
+    scoreEnding: finalScoring,
+    squareRankFromBottom: boardTypeValue === 'square8' || boardTypeValue === 'square19',
+  });
 
   // The optional step the player at the board may turn down right now. Never
   // offered during the computer's turn or while looking back at earlier moves.

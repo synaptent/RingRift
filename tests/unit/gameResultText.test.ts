@@ -14,6 +14,7 @@ function describeEnd(
     you?: number | undefined;
     names?: string[];
     rings?: number[];
+    points?: number[] | undefined;
     land?: number[];
     stacks?: ReturnType<typeof stack>[];
     hands?: number[];
@@ -28,6 +29,7 @@ function describeEnd(
     victoryThreshold: 18,
     territoryVictoryMinimum: 33,
     rulesOptions: options.rulesOptions,
+    turnPoints: options.points && { points: options.points, ringsAtTurnStart: 0 },
     players: seats.map((_, i) => player(i + 1, options.hands?.[i])),
     board: {
       stacks: new Map((options.stacks ?? [stack(1, 2), stack(2, 1)]).map((s, i) => [`${i},0`, s])),
@@ -58,6 +60,34 @@ describe('describeGameResult', () => {
     expect(describeEnd('timeout', { names: ['Alice', 'Bob'], you: undefined }).title).toBe(
       'Alice won'
     );
+  });
+
+  it('distinguishes points from an elimination tiebreak under the same scoring rules', () => {
+    const rulesOptions = { scoring: 'multiplier', pointsTarget: 48 } as const;
+    const end = { rulesOptions, winner: 2, land: [8, 8], rings: [17, 31] };
+    expect(describeEnd('ring_elimination', { ...end, points: [7, 50] })).toMatchObject({
+      reason: 'The computer scored 50 points. The first to 48 wins.',
+      decidedBy: 'points',
+    });
+    expect(describeEnd('ring_elimination', { ...end, points: [38, 36], stacks: [] })).toMatchObject(
+      {
+        reason: expect.stringMatching(/^Nobody could play on and territory was level/),
+        decidedBy: null,
+      }
+    );
+    expect(
+      describeEnd('ring_elimination', {
+        ...end,
+        rulesOptions: { scoring: 'multiplier' },
+        points: [7, 50],
+      })
+    ).toMatchObject({ decidedBy: null, reason: 'The deciding score could not be confirmed.' });
+    for (const points of [undefined, [5], [5, 0], [5, NaN]]) {
+      expect(describeEnd('ring_elimination', { ...end, points })).toMatchObject({
+        reason: 'The deciding score could not be confirmed.',
+        decidedBy: null,
+      });
+    }
   });
 
   it('gives the score and the target for a win on rings', () => {

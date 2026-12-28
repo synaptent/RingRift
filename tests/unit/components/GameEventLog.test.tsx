@@ -1,7 +1,7 @@
-import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, renderHook, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { GameEventLog, GameEventLogLegacyProps } from '../../../src/client/components/GameEventLog';
+import { useEventLogViewModel } from '../../../src/client/hooks/useGameState';
+import { GameEventLog } from '../../../src/client/components/GameEventLog';
 import {
   GameHistoryEntry,
   GameResult,
@@ -10,10 +10,10 @@ import {
   GameStatus,
   ProgressSnapshot,
 } from '../../../src/shared/types/game';
-import type {
-  EventLogViewModel,
-  EventLogItemViewModel,
-} from '../../../src/client/adapters/gameViewModels';
+import type { EventLogViewModel } from '../../../src/client/adapters/gameViewModels';
+
+const mockUseGame = jest.fn();
+jest.mock('../../../src/client/contexts/GameContext', () => ({ useGame: () => mockUseGame() }));
 
 // Helper to create a minimal Move
 function createMove(overrides: Partial<Move> = {}): Move {
@@ -46,9 +46,8 @@ function createHistoryEntry(overrides: Partial<GameHistoryEntry> = {}): GameHist
 }
 
 // Helper to create a victory result
-function createVictoryResult(overrides: Partial<GameResult> = {}): GameResult {
+function createVictoryResult(overrides: Partial<GameResult>): GameResult {
   return {
-    winner: 1,
     reason: 'ring_elimination',
     finalScore: {
       ringsEliminated: { 1: 0, 2: 18 },
@@ -132,6 +131,98 @@ describe('GameEventLog', () => {
   });
 
   describe('victory display', () => {
+    it('distinguishes a bare-board tiebreak from points even when just the totals change', () => {
+      const victoryState = createVictoryResult({ winner: 2 });
+      const gameState = {
+        boardType: 'square8',
+        history: [createHistoryEntry()],
+        rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
+        board: { stacks: new Map() },
+        players: [{ playerNumber: 2 }, { playerNumber: 1 }],
+      };
+      const setPoints = (points: number[], gameStatus = 'completed') =>
+        mockUseGame.mockReturnValue({
+          gameState: { ...gameState, gameStatus, turnPoints: { points, ringsAtTurnStart: 0 } },
+          victoryState,
+        });
+      const systemEvents: string[] = [];
+      setPoints([48, 1]);
+      const { result, rerender } = renderHook(() => useEventLogViewModel({ systemEvents }));
+      expect(result.current.victoryMessage).toBe('Player P2 wins · Points (target 48)');
+      setPoints([32, 47]);
+      rerender();
+      expect(result.current.victoryMessage).toBe(
+        'Player P2 wins on a tiebreak for rings eliminated'
+      );
+      setPoints([32, 47], 'active');
+      rerender();
+      expect(result.current.victoryMessage).toBe('Player P2 wins');
+      setPoints([32, 48]);
+      rerender();
+      expect(result.current.victoryMessage).toBe('Player P2 wins');
+      setPoints([]);
+      rerender();
+      expect(result.current.victoryMessage).toBe('Player P2 wins');
+    });
+
+    it('updates a points win when only the recorded scoring rules change', () => {
+      const victoryState = createVictoryResult({ winner: 2 });
+      const history = [createHistoryEntry()];
+      const gameState = {
+        boardType: 'square8',
+        history,
+        players: [{ playerNumber: 1 }, { playerNumber: 2 }],
+        turnPoints: { points: [0, 144], ringsAtTurnStart: 0 },
+      };
+      mockUseGame.mockReturnValue({ gameState, victoryState });
+      const systemEvents: string[] = [];
+      const { result, rerender } = renderHook(() => useEventLogViewModel({ systemEvents }));
+      expect(result.current.victoryMessage).toBe('Player P2 wins by Ring Elimination');
+
+      for (const pointsTarget of [144, 48]) {
+        const rulesOptions = { scoring: 'multiplier', pointsTarget };
+        mockUseGame.mockReturnValue({ gameState: { ...gameState, rulesOptions }, victoryState });
+        rerender();
+        const text = `Player P2 wins · Points (target ${pointsTarget})`;
+        expect(result.current.victoryMessage).toBe(text);
+        expect(result.current.entries[0]).toMatchObject({ type: 'victory', text });
+      }
+      expect(victoryState.reason).toBe('ring_elimination');
+    });
+
+    it('shows points from the saved rules and preserves a territory win under those rules', () => {
+      const rulesOptions = {
+        swapRuleEnabled: false,
+        scoring: 'multiplier' as const,
+        pointsTarget: 24,
+      };
+      const victory = createVictoryResult({ winner: 1 });
+      const { rerender } = render(
+        <GameEventLog history={[]} victoryState={victory} rulesOptions={rulesOptions} />
+      );
+      expect(
+        screen.getByText('Player P1 wins · Points or ring tiebreak (target 24)')
+      ).toBeVisible();
+
+      const territory = createVictoryResult({ winner: 1, reason: 'territory_control' });
+      rerender(<GameEventLog history={[]} victoryState={territory} rulesOptions={rulesOptions} />);
+      expect(screen.getByText('Player P1 wins by Territory Control')).toBeVisible();
+      expect(screen.queryByText(/Points/)).toBeNull();
+    });
+
+    it('does not invent a seat or target for incomplete points results', () => {
+      const rulesOptions = { swapRuleEnabled: false, scoring: 'multiplier' as const };
+      render(
+        <GameEventLog
+          history={[]}
+          victoryState={createVictoryResult({})}
+          rulesOptions={rulesOptions}
+        />
+      );
+      expect(screen.getByText('Result: Points or ring tiebreak')).toBeVisible();
+      expect(screen.queryByText(/wins|target/i)).toBeNull();
+    });
+
     it('displays victory message when victoryState is provided', () => {
       const victory = createVictoryResult({ winner: 1, reason: 'ring_elimination' });
       render(<GameEventLog history={[]} victoryState={victory} />);
@@ -139,7 +230,7 @@ describe('GameEventLog', () => {
     });
 
     it('displays draw message when victory reason is draw', () => {
-      const victory = createVictoryResult({ winner: undefined, reason: 'draw' });
+      const victory = createVictoryResult({ reason: 'draw' });
       render(<GameEventLog history={[]} victoryState={victory} />);
       expect(screen.getByText('Game ended in a draw.')).toBeInTheDocument();
     });
@@ -169,13 +260,13 @@ describe('GameEventLog', () => {
     });
 
     it('displays abandonment result', () => {
-      const victory = createVictoryResult({ winner: undefined, reason: 'abandonment' });
+      const victory = createVictoryResult({ reason: 'abandonment' });
       render(<GameEventLog history={[]} victoryState={victory} />);
       expect(screen.getByText(/Abandonment/)).toBeInTheDocument();
     });
 
     it('makes the result stand out from the other lines', () => {
-      render(<GameEventLog history={[]} victoryState={createVictoryResult()} />);
+      render(<GameEventLog history={[]} victoryState={createVictoryResult({ winner: 1 })} />);
       expect(screen.getByText(/Player P1 wins/)).toHaveClass('font-bold');
     });
   });

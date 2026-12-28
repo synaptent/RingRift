@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import type { GameSummary, UserGamesResponse } from '../services/api';
 
+// A summary has no saved rules. Both scoring modes use ring_elimination,
+// so only a full recording can tell us which target the winner reached.
+export const SCORE_ENDING_LABEL = 'Points or ring elimination';
+
 // Reject the whole page before showing or exporting a misleading partial result.
 // Older games can lack dates, player counts or a human winner (AI victories).
 const profileGame = z

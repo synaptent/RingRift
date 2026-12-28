@@ -1,3 +1,4 @@
+import { scoreEnding } from '../utils/scoreEnding';
 import { WaitingRoom } from '../components/backend/WaitingRoom';
 import { canOfferReview, loadOnlineReview } from '../services/gameReview';
 import { isFinalBoard } from '../services/GameConnection';
@@ -267,15 +268,15 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     currentPlayerForAnnouncements?.username || `Player ${gameState?.currentPlayer ?? 1}`;
   const playing = gameState?.gameStatus === 'active' && !victoryState;
 
+  const finalScoring = scoreEnding(victoryState, gameState);
   const announcements: Omit<GameStateAnnouncementOptions, 'announce' | 'timeRemaining'> = {
     ...(playing && {
       currentPlayerName,
       isYourTurn: currentPlayerForAnnouncements?.id === user?.id,
       phase: gameState.currentPhase,
     }),
-    previousPhase: undefined, // Let the hook track this internally
-    phaseDescription: undefined,
     isGameOver: !!victoryState,
+    scoreEnding: finalScoring,
     winnerName:
       victoryState?.winner !== undefined
         ? gameState?.players.find((p) => p.playerNumber === victoryState.winner)?.username ||
@@ -1303,7 +1304,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                   gameState.history,
                   showSystemEventsInLog ? eventLog : [],
                   victoryState,
-                  { maxEntries: 40, boardType, squareRankFromBottom: isSquare }
+                  {
+                    boardType,
+                    rulesOptions: gameState.rulesOptions,
+                    scoreEnding: finalScoring,
+                    squareRankFromBottom: isSquare,
+                  }
                 )}
                 showTechnicalNotes={showSystemEventsInLog}
                 onToggleTechnicalNotes={setShowSystemEventsInLog}

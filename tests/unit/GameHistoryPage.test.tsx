@@ -618,6 +618,27 @@ describe('GameHistoryPage', () => {
         }
       );
 
+      it('groups points and ring elimination without changing the saved result in downloads', async () => {
+        const reason = 'ring_elimination';
+        getUserGames.mockResolvedValueOnce(
+          reply([
+            makeGame('current', { outcome: reason, resultReason: reason }),
+            makeGame('older', { resultReason: reason, boardType: 'hex8' }),
+          ])
+        );
+        renderPage();
+        await screen.findByText('JSON');
+
+        expect(screen.getAllByText('Points or ring elimination')).toHaveLength(2);
+        const [json, csv] = await downloadBoth();
+        for (const gameId of ['current', 'older']) {
+          expect(JSON.parse(json)).toContainEqual(
+            expect.objectContaining({ gameId, outcome: reason, resultReason: reason })
+          );
+          expect(csv).toContain(`"${reason}","42","No","${gameId}","${reason}"`);
+        }
+      });
+
       it('keeps the original columns and distinguishes an absent reason from a recorded one', async () => {
         getUserGames.mockResolvedValueOnce(
           reply([

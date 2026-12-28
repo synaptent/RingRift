@@ -1,6 +1,7 @@
 import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react';
 import { z } from 'zod';
 import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
+import { scoreEndingLabel } from '../utils/scoreEnding';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { formatVictoryReason } from '../adapters/gameViewModels';
@@ -646,7 +647,11 @@ export function GameHistoryPanel({
               {/* Older saves can group a decided game under draw without the tiebreak reason. */}
               {(result.reason !== 'draw' || winner == null) && (
                 <span className="font-bold">
-                  Result: {unconfirmed ? 'Unconfirmed' : formatVictoryReason(result.reason)}
+                  Result:{' '}
+                  {unconfirmed
+                    ? 'Unconfirmed'
+                    : (scoreEndingLabel(result.reason, history?.rulesOptions) ??
+                      formatVictoryReason(result.reason))}
                 </span>
               )}
               {winner != null && <span className="text-soft">Won by player {winner}</span>}
