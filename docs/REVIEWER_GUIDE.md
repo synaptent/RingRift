@@ -45,7 +45,8 @@ Read these in order:
    training-debugging addendum; useful for process review, not a headline
    results source.
 8. [docs/research/SILENT_ALPHAZERO_FAILURES.md](/docs/research/SILENT_ALPHAZERO_FAILURES.md) -
-   reusable AlphaZero failure catalog with tests and evidence pointers.
+   reusable AlphaZero failure catalog with tests and evidence pointers. For a
+   standalone account, read [the article and its detection checklist](/docs/research/SILENT_ALPHAZERO_FAILURES_ARTICLE.md).
 9. [docs/research/FV3_QUALITY_GATE_RESUME_NOTE_2026-04-29.md](/docs/research/FV3_QUALITY_GATE_RESUME_NOTE_2026-04-29.md) -
    live-run evidence where staged eval said promote but a resume-limited
    quality-gate sample blocked iter 12 before iter 13 clean-promoted.
@@ -57,6 +58,15 @@ Then inspect these code surfaces:
 3. [src/server](/src/server) - backend host and WebSocket surface.
 4. [ai-service/app/rules](/ai-service/app/rules) - Python rules contracts.
 5. [ai-service/scripts/minimal_alphazero_loop.py](/ai-service/scripts/minimal_alphazero_loop.py) - supported training loop.
+6. [ringrift-env](/packages/ringrift-env/README.md) - run a seeded game and inspect
+   its legal actions without installing the training stack. The package uses
+   the Python rules in this checkout; it does not bundle a second engine.
+
+To check a playable example, start from the [chain puzzle page](/src/client/pages/ChainPuzzlePage.tsx).
+The [puzzle miner](/ai-service/scripts/mine_chain_capture_puzzles.py) produces the source
+positions. The [public projection](/src/shared/puzzles/compactChainBank.ts) leaves out
+source metadata and replay history. The [client](/src/client/utils/chainPuzzle.ts)
+checks the solution against legal moves from the shared engine.
 
 For AI and training code, use [docs/data/ai_surface_manifest.json](/docs/data/ai_surface_manifest.json)
 as the explicit supported-vs-experimental boundary.
