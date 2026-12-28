@@ -59,25 +59,26 @@ sudden death → keep a stack.
 **Strong players**: three strengths, each with a judgement tuned under one claim rule and one tuned under the other.
 Every cell averages the six groups; 760 games a rule and column.
 
-| Measure                                   | `square8` to 48 | Joined sides to 36 | `hex8` to 56 | `hex8` to 60 |
-| ----------------------------------------- | --------------: | -----------------: | -----------: | -----------: |
-| Turns that end without a stack            |        28 → 19% |           52 → 50% |     26 → 22% |     28 → 24% |
-| The player with more stacks wins          |        37 → 50% |           48 → 48% |     51 → 55% |     51 → 54% |
-| Games with one claim of 24 or more spaces |        49 → 23% |            38 → 9% |     21 → 10% |     27 → 11% |
-| Endings by territory                      |        75 → 56% |           52 → 25% |     75 → 70% |     82 → 70% |
-| Endings by points                         |        16 → 26% |           15 → 26% |     10 → 11% |       5 → 8% |
-| Other endings                             |         9 → 18% |           33 → 50% |     15 → 19% |     13 → 22% |
-| Games of more than 40 turns               |          7 → 8% |           43 → 47% |     48 → 46% |     44 → 51% |
+| Measure                                  | `square8` to 48 | Joined sides to 36 | `hex8` to 56 | `hex8` to 60 |
+| ---------------------------------------- | --------------: | -----------------: | -----------: | -----------: |
+| Turns that end without a stack           |        18 → 10% |           45 → 40% |     18 → 12% |     19 → 13% |
+| The player with more stacks wins         |        47 → 61% |           59 → 72% |     53 → 63% |     51 → 62% |
+| Games with 24 or more spaces in one turn |        49 → 23% |            38 → 9% |     21 → 10% |     27 → 11% |
+| Endings by territory                     |        75 → 56% |           52 → 25% |     75 → 70% |     82 → 70% |
+| Endings by points                        |        16 → 26% |           15 → 26% |     10 → 11% |       5 → 8% |
+| Other endings                            |         9 → 18% |           33 → 50% |     15 → 19% |     13 → 22% |
+| Games of more than 40 turns              |          7 → 8% |           43 → 47% |     48 → 46% |     44 → 51% |
 
-**Medium players** alone show a stronger effect: on `hex8` one claim of 24 or more spaces fell from 65 to 29% of games, the
-player with more stacks won 60 instead of 46%, and games of more than 40 turns rose from 14 to 30%.
+**Medium players** alone show a stronger effect: on `hex8` turns that gain 24 or more spaces fell from
+61 to 23% of games, the player with more stacks won 67 instead of 44%, and games of more than 40 turns rose from 17 to 31%.
 
 What this says:
 
-- Keeping a stack halves the giant claims on every board, or better. That is its clearest benefit.
-- On `square8` it also makes keeping stacks pay, and moves endings from territory to points.
+- Keeping a stack halves the giant territory gains on every board, or better.
+- It makes keeping stacks pay on every board: the player with more of them wins 10 to 14 points more often.
+- On `square8` it also moves endings from territory to points.
 - It has a price everywhere: more games end with the last player standing or a stuck board.
-- On `hex8` the benefit is smaller, because strong players make fewer giant claims there under either rule.
+- On `hex8` strong players make fewer giant gains under either rule, and territory still ends most games.
 - On joined sides the answer depends on the players. Those tuned with keep a stack ended 8% of games in other ways,
   those tuned with sudden death 91%, by running out of rings.
 
