@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from ..errors import NetworkRequiredError
 from ..models import AIConfig, BoardType, GameState, Move
 from ..core.zobrist import ZobristHash
+from ..rules.multiplier_scoring import uses_multiplier_scoring
 from ..rules.mutable_state import MutableGameState
 from ..rules.recorded_departure import departed_seats
 from .search_state import RulesSearchState
@@ -1228,7 +1229,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
             # Fall through to heuristic if NN unavailable
 
         # GPU path: buffer for batch evaluation
-        if self._gpu_available:
+        if self._gpu_available and not uses_multiplier_scoring(state):
             # Convert to immutable BEFORE adding to buffer (avoid mutation during search)
             immutable_state = state.to_immutable()
             self._leaf_buffer.append((immutable_state, state_hash))
