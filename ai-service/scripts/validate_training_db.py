@@ -5,7 +5,8 @@ This is a lightweight operational check. It reports parity-status distribution,
 quarantined/excluded games, and whether each game can replay its first N moves
 through the current canonical Python engine. The optional --fix mode only marks
 games that pass this prefix replay and canonical phase-history check.
-Unreadable recordings count as failures. They do not stop the remaining checks.
+Unreadable recordings or exclusion metadata count as failures outside quarantine.
+They do not stop the remaining checks or qualify for --fix.
 An input that cannot be opened or recognized fails the report before any fixes.
 """
 
@@ -35,14 +36,16 @@ QUARANTINE_PARITY_STATUSES = {
 }
 
 
-def _parse_metadata(raw: Any) -> dict[str, Any]:
-    if not raw:
+def _parse_metadata(raw: bytes | None) -> dict[str, Any] | None:
+    # A missing legacy column or SQL NULL means no metadata was recorded.
+    # A damaged value could hide an exclusion. Keep that game out of --fix.
+    if raw is None:
         return {}
     try:
-        parsed = json.loads(raw) if isinstance(raw, str) else raw
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+        parsed = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _truthy(value: Any) -> bool:
@@ -70,8 +73,11 @@ def _fetch_game_rows(db_path: str) -> tuple[list[dict[str, Any]], set[str]]:
         columns = _table_columns(conn, "games")
         # Read payloads only inside the per-game checks. A legacy inline moves
         # column can contain invalid text even when normalized rows exist.
-        fields = ("game_id", "metadata_json", "parity_status", "source", "excluded_from_training")
+        fields = ("game_id", "parity_status", "source", "excluded_from_training")
         projection = ", ".join(name for name in fields if name in columns)
+        if "metadata_json" in columns:
+            # Defer text decoding until each game can fail independently.
+            projection += ", CAST(metadata_json AS BLOB) AS metadata_json"
         rows = conn.execute(f"SELECT {projection} FROM games ORDER BY created_at ASC").fetchall()
         return [dict(row) for row in rows], columns
     finally:
@@ -184,14 +190,17 @@ def validate_training_db(
         for row in rows:
             game_id = str(row.get("game_id") or "")
             metadata = _parse_metadata(row.get("metadata_json"))
-            parity_status = str(row.get("parity_status") or metadata.get("parity_status") or "pending")
+            parity_status = str(row.get("parity_status") or (metadata or {}).get("parity_status") or "pending")
             parity_counts[parity_status] += 1
 
-            if _is_quarantined(row, metadata):
+            if _is_quarantined(row, metadata or {}):
                 quarantine_count += 1
                 continue
 
-            ok, reason = _validate_game_prefix(db, game_id, replay_moves=replay_moves)
+            if metadata is None:
+                ok, reason = False, "unreadable_metadata"
+            else:
+                ok, reason = _validate_game_prefix(db, game_id, replay_moves=replay_moves)
             if ok:
                 pass_count += 1
                 if fix and "parity_status" in columns and parity_status != "passed":

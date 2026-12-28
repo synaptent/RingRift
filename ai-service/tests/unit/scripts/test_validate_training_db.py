@@ -123,6 +123,55 @@ def test_fix_only_marks_an_eligible_game_and_preserves_prior_parity(tmp_path, ki
         }
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        '{"excluded_from_training": true, "private_sentinel":',
+        b"\xff",
+        "[]",
+        "null",
+        "",
+        pytest.param("[" * (sys.getrecursionlimit() + 1), id="deep"),
+        pytest.param(None, id="invalid-text"),
+    ],
+)
+def test_fix_skips_unreadable_exclusion_metadata_and_continues(tmp_path, value):
+    path = seed(tmp_path / "experimental_metadata.db")
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            "UPDATE games SET metadata_json=COALESCE(?, CAST(x'FF' AS TEXT)) WHERE game_id IN ('damaged', 'ignored')",
+            (value,),
+        )
+        conn.execute("UPDATE games SET metadata_json=NULL WHERE game_id='first'")
+
+    report = checker.validate_training_db(str(path), fix=True)
+
+    assert not report["ok"]
+    assert report["failure_reasons"] == {"unreadable_metadata": 1}
+    assert report["failures_sample"][0]["game_id"] == "damaged"
+    assert report["quarantine_count"] == 1
+    assert report["pass_count"] == report["fixed_count"] == 2
+    assert "private_sentinel" not in json.dumps(report)
+    with closing(sqlite3.connect(path)) as conn:
+        assert dict(conn.execute("SELECT game_id, parity_status FROM games")) == {
+            "first": "canonical_history_ok",
+            "damaged": "pending",
+            "ignored": "quarantined",
+            "last": "canonical_history_ok",
+        }
+
+
+@pytest.mark.parametrize("metadata", ['{"excluded_from_training": true}', b'{"excluded_from_training": "yes"}'])
+def test_fix_respects_valid_exclusion_metadata(tmp_path, metadata):
+    path = seed(tmp_path / "experimental_excluded.db")
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE games SET metadata_json=? WHERE game_id='damaged'", (metadata,))
+    report = checker.validate_training_db(str(path), fix=True)
+    assert report["ok"]
+    assert report["quarantine_count"] == 2
+    assert report["pass_count"] == report["fixed_count"] == 2
+
+
 def test_cli_json_reports_all_failures_even_when_the_sample_is_limited(tmp_path):
     path = seed(tmp_path / "experimental_limits.db")
     damage(path, "move", "{")
