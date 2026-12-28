@@ -846,23 +846,66 @@ describe('completed game browser', () => {
   });
 
   it.each([
-    ['hex8', 2, 1],
-    ['square8', 1, 0],
-    ['hex8', 0, 1],
+    ['another history', 'different', 'listed', 'completed'],
+    ['another room', 'listed', 'different', 'completed'],
+    ['a live room', 'listed', 'listed', 'active'],
   ] as const)(
-    'rejects a %s list with %i moves when both recording reads agree on %i, then reloads the list',
-    async (boardType, listed, actual) => {
+    'does not flag the list as changed based on %s',
+    async (_, historyId, detailsId, status) => {
+      const page = rows('listed');
+      const game = page.games[0];
+      game.moveCount = 0;
+      list.mockResolvedValueOnce(page);
+      jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+        gameId: historyId,
+        moves: [],
+        totalMoves: 0,
+      });
+      jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+        ...game,
+        id: detailsId,
+        status,
+        boardType: 'square8',
+        maxPlayers: 4,
+        isRated: false,
+        allowSpectators: false,
+        updatedAt: game.createdAt,
+        players: [{ id: 'player', username: 'First', rating: 1200 }],
+      });
+      render(panel());
+      const row = await screen.findByText(game.id);
+      await act(async () => {
+        fireEvent.click(row);
+      });
+      expect(screen.getByRole('alert')).toHaveTextContent(/does not match the selected game/i);
+      expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
+      expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
+      expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+    }
+  );
+
+  it.each([
+    ['hex8', { moveCount: 2 }, 1, 2, /move count/i],
+    ['square8', { moveCount: 1 }, 0, 2, /move count/i],
+    ['hex8', { moveCount: 0 }, 1, 2, /move count/i],
+    ['square8', { boardType: 'square19' }, 1, 2, /board/i],
+    ['hexagonal', { boardType: 'hex8' }, 1, 2, /board/i],
+    ['square8', { maxPlayers: 3 }, 1, 2, /seat/i],
+    ['hex8', { maxPlayers: 2 }, 1, 4, /seat/i],
+  ] as const)(
+    'refreshes a stale %s replay row %j for %i moves and %i seats',
+    async (boardType, listed, actual, maxPlayers, message) => {
       const stale = rows('changed');
-      // Refresh must read the first page even if an older batch is available.
-      if (listed === 2) {
+      const current = rows('changed');
+      const game = current.games[0];
+      Object.assign(game, { boardType, moveCount: actual, maxPlayers });
+      Object.assign(stale.games[0], game, listed);
+      // Refresh goes to page one even when the player can load older games.
+      if (boardType === 'hex8' && actual === 1) {
         stale.games.push(...rows(...Array.from({ length: 99 }, (_, i) => 'g' + i)).games);
         stale.pagination.total = 101;
         stale.pagination.hasMore = true;
       }
-      const current = rows('changed');
-      const game = current.games[0];
-      Object.assign(stale.games[0], { boardType, moveCount: listed });
-      Object.assign(game, { boardType, moveCount: actual });
       list.mockResolvedValueOnce(stale).mockResolvedValueOnce(current);
       const details = {
         ...game,
@@ -886,7 +929,7 @@ describe('completed game browser', () => {
                   moveData: {
                     type: 'place_ring',
                     player: 1,
-                    to: { x: 0, y: 0, z: 0 },
+                    to: boardType === 'square8' ? { x: 0, y: 0 } : { x: 0, y: 0, z: 0 },
                     placementCount: 1,
                   },
                   timestamp: game.createdAt,
@@ -905,7 +948,8 @@ describe('completed game browser', () => {
       expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
       expect(animate).not.toHaveBeenCalledWith(expect.anything());
       expect(screen.queryByText('Fork')).toBeNull();
-      expect(screen.getByRole('alert')).toHaveTextContent(/move count/i);
+      expect(screen.getByRole('button', { name: 'Refresh games' })).toBeEnabled();
+      expect(screen.getByRole('alert')).toHaveTextContent(message);
       expect(list).toHaveBeenCalledTimes(1);
 
       await act(async () => {
@@ -915,6 +959,11 @@ describe('completed game browser', () => {
       expect(screen.queryByRole('alert')).toBeNull();
       expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
       expect(list.mock.calls[1][1]?.offset).toBe(0);
+      // Refresh updates the list only. It must take a new selection and a
+      // fresh pair of reads to publish the corrected board.
+      expect(detailRead).toHaveBeenCalledTimes(1);
+      expect(historyRead).toHaveBeenCalledTimes(1);
+      expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
       detailRead.mockResolvedValueOnce(details);
       historyRead.mockResolvedValueOnce(history);
       await act(async () => {
@@ -922,8 +971,244 @@ describe('completed game browser', () => {
       });
       expect(screen.getByRole('group', { name: 'Replay details' })).toBeVisible();
       expect(props.onReplayModeChange).toHaveBeenCalledWith(true);
+      expect(detailRead).toHaveBeenCalledTimes(2);
+      expect(historyRead).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByText('Fork'));
+      const position = props.onForkFromPosition.mock.calls[0][0];
+      expect(position.boardType).toBe(boardType);
+      expect(position.players).toHaveLength(maxPlayers);
+      expect(position.board.stacks.size).toBe(actual);
     }
   );
+
+  describe('matching the listed winner to the recording', () => {
+    const first = { id: 'player', username: 'First', rating: 1200 };
+    const second = { id: 'other', username: 'Second', rating: 1200 };
+    const detailsFor = (game: UserGamesResponse['games'][number]) => ({
+      ...game,
+      isRated: false,
+      allowSpectators: false,
+      updatedAt: game.createdAt,
+      players: [first, second],
+    });
+
+    it.each([
+      ['another bot seat', { winnerSeat: 3 }, 4, 3, false],
+      ['no winner instead of a bot', { winnerSeat: 3 }, null, 3, false],
+      ['a different account', { winnerId: first.id }, 2, 1, false],
+      ['no winner instead of a person', { winnerId: first.id }, null, 1, false],
+      ['a different seated account without a winner profile', { winnerId: first.id }, 2, 1, true],
+      ['a bot instead of a seated person', { winnerId: first.id }, 3, 1, true],
+    ] as const)(
+      'keeps %s off the board until a matching retry',
+      async (_, listed, wrong, right, omitProfile) => {
+        const page = rows('contest');
+        const game = page.games[0];
+        Object.assign(game, { ...listed, moveCount: 0, maxPlayers: 4, playerCount: 4 });
+        list.mockResolvedValueOnce(page);
+        const queue = (winner: number | null) => {
+          const details = detailsFor(game);
+          jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+            ...details,
+            winner: winner && !omitProfile ? (details.players[winner - 1] ?? null) : null,
+          });
+          jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+            gameId: game.id,
+            moves: [],
+            totalMoves: 0,
+            result: { reason: winner ? 'timeout' : 'abandonment', winner },
+          });
+        };
+        queue(wrong);
+        const animate = jest.fn();
+        render(<ReplayPanel {...props} onAnimationChange={animate} />);
+        const row = await screen.findByText(game.id);
+        await act(async () => {
+          fireEvent.click(row);
+        });
+        expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+        expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
+        expect(animate).not.toHaveBeenCalledWith(expect.anything());
+        expect(screen.queryByRole('group', { name: 'Replay details' })).toBeNull();
+        expect(screen.getByRole('alert')).toHaveTextContent(/winner/i);
+        expect(props.onForkFromPosition).not.toHaveBeenCalled();
+        expect(screen.queryByRole('button', { name: /fork/i })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Refresh games' })).toBeEnabled();
+        queue(right);
+        await act(async () => {
+          fireEvent.click(screen.getByText(game.id));
+        });
+        expect(screen.getByText('P' + right + ' won · timeout')).toBeVisible();
+        expect(screen.queryByRole('alert')).toBeNull();
+        fireEvent.click(screen.getByText('Exit Replay'));
+        expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
+        expect(list).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each([
+      ['a timeout', { outcome: 'timeout' }, 'resignation'],
+      ['a resignation', { resultReason: 'resignation' }, 'timeout'],
+      [
+        'a contradictory second reason',
+        { outcome: 'timeout', resultReason: 'resignation' },
+        'timeout',
+      ],
+      ['a legacy LPS win', { outcome: 'lps' }, 'timeout'],
+      ['a tiebreak win', { outcome: 'draw', resultReason: 'game_completed' }, 'resignation'],
+    ] as const)(
+      'keeps the previous board when the list shows %s for the same winner and moves',
+      async (_, listed, reason) => {
+        const stale = rows('mismatch');
+        const fresh = rows('mismatch');
+        for (const page of [stale, fresh]) {
+          Object.assign(page.games[0], { winnerId: second.id, winnerSeat: 2, moveCount: 1 });
+        }
+        Object.assign(stale.games[0], listed);
+        fresh.games[0].resultReason = reason;
+        list.mockResolvedValueOnce(stale).mockResolvedValueOnce(fresh);
+        const game = fresh.games[0];
+        const queue = () => {
+          jest
+            .mocked(gameApi.getGameDetails)
+            .mockResolvedValueOnce({ ...detailsFor(game), winner: second });
+          jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+            gameId: game.id,
+            moves: [
+              {
+                moveNumber: 1,
+                playerId: first.id,
+                playerName: first.username,
+                moveType: 'place_ring',
+                moveData: {
+                  type: 'place_ring',
+                  player: 1,
+                  to: { x: 0, y: 0, z: 0 },
+                  placementCount: 1,
+                },
+                timestamp: game.createdAt,
+              },
+            ],
+            totalMoves: 1,
+            result: { reason, winner: 2 },
+          });
+        };
+        const animate = jest.fn();
+        queue();
+        render(<ReplayPanel {...props} onAnimationChange={animate} />);
+        const row = await screen.findByText(game.id);
+        await act(async () => {
+          fireEvent.click(row);
+        });
+        expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
+        expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+        expect(animate).not.toHaveBeenCalledWith(expect.anything());
+        expect(screen.queryByRole('group', { name: 'Replay details' })).toBeNull();
+        expect(screen.getByRole('alert')).toHaveTextContent(/ending/i);
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Refresh games' }));
+        });
+        queue();
+        await act(async () => {
+          fireEvent.click(screen.getByText(game.id));
+        });
+        expect(screen.getByText('P2 won · ' + reason)).toBeVisible();
+        expect(props.onStateChange).toHaveBeenLastCalledWith(
+          expect.objectContaining({ winner: 2 })
+        );
+        expect(screen.queryByRole('alert')).toBeNull();
+      }
+    );
+
+    it('does not fill in a missing history result from the list', async () => {
+      const page = rows('legacy');
+      const game = page.games[0];
+      Object.assign(game, { moveCount: 0, winnerId: first.id, winnerSeat: 1 });
+      list.mockResolvedValueOnce(page);
+      jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+        ...detailsFor(game),
+        winner: first,
+      });
+      jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+        gameId: game.id,
+        moves: [],
+        totalMoves: 0,
+      });
+      render(panel());
+      const row = await screen.findByText(game.id);
+      await act(async () => {
+        fireEvent.click(row);
+      });
+      const summary = screen.getByRole('group', { name: 'Replay details' });
+      expect(summary).toHaveTextContent('Result unavailable');
+      expect(summary).not.toHaveTextContent(/won|draw/i);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it.each(['seat', 'profile'])(
+      'compares the final seat after a swap with an omitted winner %s',
+      async (missing) => {
+        const moves = [
+          { type: 'place_ring', player: 1, to: { x: 4, y: 6 }, placementCount: 1 },
+          { type: 'move_stack', player: 1, from: { x: 4, y: 6 }, to: { x: 2, y: 4 } },
+          { type: 'no_line_action', player: 1 },
+          { type: 'no_territory_action', player: 1 },
+          { type: 'swap_sides', player: 2 },
+        ].map((moveData, i) => ({
+          moveNumber: i + 1,
+          playerId: moveData.player === 1 ? first.id : second.id,
+          playerName: moveData.player === 1 ? first.username : second.username,
+          moveType: moveData.type,
+          moveData,
+          timestamp: '2026-01-01T00:00:00Z',
+        }));
+        const stale = rows('swapped');
+        const fresh = rows('swapped');
+        for (const page of [stale, fresh]) {
+          Object.assign(page.games[0], {
+            boardType: 'square8',
+            moveCount: moves.length,
+            winnerId: first.id,
+            winnerSeat: page === stale ? 1 : 2,
+          });
+        }
+        list.mockResolvedValueOnce(stale).mockResolvedValueOnce(fresh);
+        const game = fresh.games[0];
+        const queue = () => {
+          jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+            ...detailsFor(game),
+            winner: missing === 'profile' ? null : first,
+          });
+          jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+            gameId: game.id,
+            moves,
+            totalMoves: moves.length,
+            rulesOptions: { swapRuleEnabled: true },
+            result: { reason: 'timeout', ...(missing === 'profile' ? { winner: 2 } : {}) },
+          });
+        };
+        queue();
+        render(panel());
+        const row = await screen.findByText(game.id);
+        await act(async () => {
+          fireEvent.click(row);
+        });
+        expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
+        expect(screen.getByRole('alert')).toHaveTextContent(/winner/i);
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Refresh games' }));
+        });
+        queue();
+        await act(async () => {
+          fireEvent.click(screen.getByText(game.id));
+        });
+        expect(screen.getByText('P2 won · timeout')).toBeVisible();
+        expect(props.onStateChange).toHaveBeenLastCalledWith(
+          expect.objectContaining({ winner: 2 })
+        );
+      }
+    );
+  });
 
   it('never opens a replay on a conflicting winner and accepts corrected history on retry', async () => {
     const page = rows('contest');

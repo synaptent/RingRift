@@ -93,6 +93,32 @@ function mapSummaryToReplayMetadata(summary: GameSummary): ReplayGameMetadata {
   };
 }
 
+function winnerConflict(
+  selected: GameSummary,
+  details: GameDetailsResponse,
+  history: GameHistoryResponse,
+  record: GameRecord
+): boolean {
+  if (selected.winnerId && details.winner && selected.winnerId !== details.winner.id) return true;
+  // A missing result is still playable as unavailable. Compare only final
+  // seats resolved by the adapter, since a swap changes their owners.
+  if (!history.result) return false;
+  if (selected.winnerSeat != null && selected.winnerSeat !== record.winner) return true;
+  if (selected.winnerId == null) return false;
+  if (record.winner == null) return true;
+  if (details.winner) return false; // The adapter already verified this account against the seat.
+
+  // Older replies can omit the profile. The roster uses starting seats,
+  // while history names the winner after swap_sides.
+  const originalSeat = record.moves.some((move) => move.type === 'swap_sides')
+    ? 3 - record.winner
+    : record.winner;
+  const owner = record.players[originalSeat - 1];
+  if (owner?.playerType === 'human') return owner.id !== selected.winnerId;
+  // A missing profile alone cannot establish that a seat was a bot.
+  return record.players.some((p) => p.playerType === 'human' && p.id === selected.winnerId);
+}
+
 function replayResultLabel(record: GameRecord, result: GameHistoryResponse['result']): string {
   if (record.metadata?.tags?.includes('result_unavailable')) return 'Result unavailable';
 
@@ -111,6 +137,31 @@ function outcomeFilter(reason: string | null) {
   if (reason === 'game_completed') return 'stalemate';
   if (reason === 'lps') return 'last_player_standing';
   return reason;
+}
+
+// The list can include both the stored category and a detailed reason.
+// Compare each known value with the adapter's outcome. A structural
+// stalemate is stored as a draw even when its tiebreak has a winner.
+function endingConflict(selected: GameSummary, record: GameRecord): boolean {
+  const outcome = outcomeFilter(record.outcome);
+  return [selected.outcome, selected.resultReason].some((reason) => {
+    const listed = outcomeFilter(reason ?? null);
+    switch (listed) {
+      case 'stalemate':
+        return outcome !== 'draw';
+      case 'draw':
+      case 'ring_elimination':
+      case 'territory':
+      case 'last_player_standing':
+      case 'timeout':
+      case 'resignation':
+      case 'abandonment':
+        return listed !== outcome;
+      default:
+        // Absent or unfamiliar labels cannot establish a contradiction.
+        return false;
+    }
+  });
 }
 
 /**
@@ -764,16 +815,23 @@ function AccountReplayPanel({
           );
 
         if (!stillSelected()) return;
-        // A legal prefix can belong to a live game or even a different board.
-        // Require a terminal read and all configured seats, including AI seats.
+        // A live or unrelated read tells us nothing about the selected row.
         if (
           history.gameId !== gameId ||
           details.id !== gameId ||
-          !isTerminalReplayStatus(details.status) ||
-          details.boardType !== selected.boardType ||
-          details.maxPlayers !== selected.maxPlayers
+          !isTerminalReplayStatus(details.status)
         ) {
           throw new Error('The recording does not match the selected game. Please try again.');
+        }
+        // The same moves may be legal on several boards. Compare configured
+        // seats, including AI, even when the list only knows one account.
+        const boardChanged = details.boardType !== selected.boardType;
+        if (boardChanged || details.maxPlayers !== selected.maxPlayers) {
+          setStaleRecording(gameId);
+          const field = boardChanged ? 'board' : 'number of seats';
+          throw new Error(
+            `The ${field} does not match the selected game. Retry or refresh the list.`
+          );
         }
         const { record: nextRecord, movesForDisplay: nextMoves } = adaptHistoryToGameRecord(
           history,
@@ -784,6 +842,14 @@ function AccountReplayPanel({
         if (details.moveCount !== selected.moveCount) {
           setStaleRecording(gameId);
           throw new Error('The move count differs from the game list. Retry or refresh the list.');
+        }
+        if (winnerConflict(selected, details, history, nextRecord)) {
+          setStaleRecording(gameId);
+          throw new Error('The winner differs from the game list. Retry or refresh the list.');
+        }
+        if (history.result && endingConflict(selected, nextRecord)) {
+          setStaleRecording(gameId);
+          throw new Error('The ending differs from the game list. Retry or refresh the list.');
         }
         setStaleRecording((id) => (id === gameId ? null : id));
         const replayMoveRecords = buildReplayMoveRecords(nextRecord, history);
@@ -1010,7 +1076,7 @@ function AccountReplayPanel({
                     selectedGameRef={selectedGameRef}
                     onSelectGame={handleSelectGame}
                     isLoading={refreshing || (!hasGames && isLoadingGames)}
-                    error={hasGames ? null : gamesError?.message}
+                    error={hasGames || !gamesError ? null : gamesError.message}
                     total={totalFiltered}
                     offset={pageOffset}
                     limit={pageLimit}

@@ -142,8 +142,9 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           status: 'completed',
           playerCount: 2,
           maxPlayers: 2,
-          winnerId: 'user-1',
-          winnerName: 'TestUser',
+          // This row is shared by wins, draws and missing-result tests.
+          winnerId: null,
+          winnerName: null,
           createdAt: '2025-01-01T00:00:00Z',
           endedAt: '2025-01-01T00:30:00Z',
           moveCount: 2,
@@ -813,6 +814,89 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     );
   });
 
+  describe('recorded result label', () => {
+    it.each([
+      ['game_completed', 2, 'P2 won · Stalemate', 'draw'],
+      ['game_completed', null, 'Stalemate', 'stalemate'],
+      ['draw', null, 'draw', 'game_completed'],
+      ['draw', 2, 'P2 won', 'draw'],
+      ['timeout', 2, 'P2 won · timeout', 'timeout'],
+      ['last_player_standing', 1, 'P1 won · last player standing', 'lps'],
+      ['territory_control', 1, 'P1 won · territory control', 'territory'],
+      ['resignation', 2, 'P2 won · resignation', 'old_import'],
+      [undefined, null, 'Result unavailable', 'timeout'],
+    ] as const)(
+      'displays %s with winner %s using the hosted adapter',
+      async (reason, winner, label, outcome) => {
+        const { adaptHistoryToGameRecord } = jest.requireActual<
+          typeof import('../../../src/client/services/ReplayService')
+        >('../../../src/client/services/ReplayService');
+        mockAdaptHistoryToGameRecord.mockImplementationOnce(adaptHistoryToGameRecord);
+        // Use the two actions advertised by the selected game.
+        const timestamp = '2025-01-01T00:00:00Z';
+        const at = { x: 0, y: 0 };
+        const moves = [
+          { type: 'place_ring', player: 1, to: at, placementCount: 1 },
+          { type: 'move_stack', player: 1, from: at, to: { x: 1, y: 0 } },
+        ].map((moveData, index) => ({
+          moveNumber: index + 1,
+          playerId: 'p1',
+          playerName: 'P1',
+          moveType: moveData.type,
+          moveData,
+          timestamp,
+        }));
+        mockGetGameHistory.mockResolvedValueOnce({
+          gameId: 'game-1',
+          moves,
+          totalMoves: moves.length,
+          result: reason ? { reason, winner } : undefined,
+        });
+        mockGetGameDetails.mockResolvedValueOnce({
+          id: 'game-1',
+          status: 'completed',
+          boardType: 'square8',
+          maxPlayers: 2,
+          isRated: false,
+          allowSpectators: true,
+          players: [
+            { id: 'p1', username: 'P1', rating: 1200 },
+            { id: 'p2', username: 'P2', rating: 1200 },
+          ],
+          winner: null,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          startedAt: timestamp,
+          endedAt: timestamp,
+          moveCount: moves.length,
+        });
+        mockGetUserGames.mockResolvedValueOnce({
+          games: [
+            {
+              id: 'game-1',
+              status: 'completed',
+              boardType: 'square8',
+              maxPlayers: 2,
+              playerCount: 2,
+              moveCount: moves.length,
+              createdAt: timestamp,
+              outcome,
+              resultReason: reason,
+            },
+          ],
+          pagination: { total: 1, limit: 100, offset: 0, hasMore: false },
+        });
+        render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
+        await waitForFirstGame();
+        await act(async () => {
+          mockGameListProps.mock.calls.at(-1)?.[0].onSelectGame('game-1');
+        });
+        expect(screen.getByText(label)).toBeVisible();
+        expect(screen.queryByText(/won.*draw/i)).toBeNull();
+      }
+    );
+  });
+
   describe('pending replay selection', () => {
     function select(id = 'game-1') {
       const list = mockGameListProps.mock.calls.at(-1)?.[0] as {
@@ -928,68 +1012,6 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
         }
       }
     );
-
-    describe('recorded result label', () => {
-      it.each([
-        ['game_completed', 2, 'P2 won · Stalemate'],
-        ['game_completed', null, 'Stalemate'],
-        ['draw', null, 'draw'],
-        ['draw', 2, 'P2 won'],
-        ['timeout', 2, 'P2 won · timeout'],
-        [undefined, null, 'Result unavailable'],
-      ] as const)(
-        'displays %s with winner %s using the hosted adapter',
-        async (reason, winner, label) => {
-          const { adaptHistoryToGameRecord } = jest.requireActual<
-            typeof import('../../../src/client/services/ReplayService')
-          >('../../../src/client/services/ReplayService');
-          mockAdaptHistoryToGameRecord.mockImplementationOnce(adaptHistoryToGameRecord);
-          // Use the two actions advertised by the selected game.
-          const timestamp = '2025-01-01T00:00:00Z';
-          const at = { x: 0, y: 0 };
-          const moves = [
-            { type: 'place_ring', player: 1, to: at, placementCount: 1 },
-            { type: 'move_stack', player: 1, from: at, to: { x: 1, y: 0 } },
-          ].map((moveData, index) => ({
-            moveNumber: index + 1,
-            playerId: 'p1',
-            playerName: 'P1',
-            moveType: moveData.type,
-            moveData,
-            timestamp,
-          }));
-          mockGetGameHistory.mockResolvedValueOnce({
-            gameId: 'game-1',
-            moves,
-            totalMoves: moves.length,
-            result: reason ? { reason, winner } : undefined,
-          });
-          mockGetGameDetails.mockResolvedValueOnce({
-            id: 'game-1',
-            status: 'completed',
-            boardType: 'square8',
-            maxPlayers: 2,
-            isRated: false,
-            allowSpectators: true,
-            players: [
-              { id: 'p1', username: 'P1', rating: 1200 },
-              { id: 'p2', username: 'P2', rating: 1200 },
-            ],
-            winner: null,
-            createdAt: timestamp,
-            updatedAt: timestamp,
-            startedAt: timestamp,
-            endedAt: timestamp,
-            moveCount: moves.length,
-          });
-          await act(async () => {
-            select();
-          });
-          expect(screen.getByText(label)).toBeVisible();
-          expect(screen.queryByText(/won.*draw/i)).toBeNull();
-        }
-      );
-    });
 
     describe('replay read lifetime', () => {
       beforeEach(() => {
@@ -1533,7 +1555,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
 
     it('does not start playback for an empty recording', async () => {
       mockAdaptHistoryToGameRecord.mockReturnValueOnce({
-        record: { id: 'game-1', boardType: 'square8', numPlayers: 2, moves: [] },
+        record: { ...mockAdaptHistoryToGameRecord().record, moves: [], totalMoves: 0 },
         movesForDisplay: [],
       });
       await openRecording();
