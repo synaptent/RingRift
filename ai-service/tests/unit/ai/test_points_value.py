@@ -14,7 +14,7 @@ from app.ai.mcts_ai import MCTSAI
 from app.ai.minimax_ai import MinimaxAI
 from app.ai.native import build
 from app.ai.points_value import points_value
-from app.ai.turn_race import scored_value
+from app.ai.turn_race import scored_value, static_value
 from app.ai.turn_tactics import _moves_for
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GameState, GameStatus
@@ -52,6 +52,24 @@ def test_one_players_gain_is_the_others_loss(board):
     values = [points_value(s, 1) for s in positions(60, board)]
     assert values == [pytest.approx(-points_value(s, 2)) for s in positions(60, board)]
     assert len(set(values)) > 30
+
+
+@pytest.mark.parametrize("board", TARGETS)
+def test_the_compiled_whole_turn_search_judges_the_same(board, tmp_path, monkeypatch):
+    """Also in the middle of a turn, whose points are not counted yet."""
+    if build.find_compiler() is None:
+        pytest.skip("no C++ compiler")
+    monkeypatch.setattr(fast_turn_search, "_core", fast_turn_search.Core(build.build(tmp_path / "_turn_search.so")))
+    monkeypatch.setattr(fast_turn_search, "_tried", True)
+    seen = set()
+    for state in positions(400, board):
+        compiled = static_value(state, 1)
+        if compiled is None:
+            continue
+        seen.add(state.current_phase)
+        assert compiled == pytest.approx(points_value(state, 1), abs=1e-4)
+        assert static_value(state, 2) == pytest.approx(-compiled)
+    assert len(seen) >= 4
 
 
 def test_it_matches_the_offline_program_it_was_fitted_in():

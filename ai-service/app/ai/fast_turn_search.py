@@ -98,7 +98,7 @@ class RtThink(ctypes.Structure):
                 ("nodes", ctypes.c_int64), ("bytes", ctypes.c_int64)]
 
 
-TERMS = 8
+TERMS = 24  # 8 for the ring race, then the 16 of points_value.py; weights left out are 0
 _Weights = ctypes.c_float * TERMS
 
 

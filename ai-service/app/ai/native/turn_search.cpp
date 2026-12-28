@@ -99,7 +99,7 @@ struct RtTurn {
   float value;  // static, for the player whose turn it was
 };
 
-const int RT_TERMS = 8;
+const int RT_TERMS = 24;  // 8 for the ring race, 16 more for games with points
 struct RtThink {
   float value;  // for the player to move, in log-odds; +-1000 is exact
   int32_t exact, expansions, plan_turns, deepest, root_turns, root_complete, judged, safe;
@@ -1405,6 +1405,35 @@ u64 position_key(const State& s) {
   return h;
 }
 
+// The terms of points_value.py, in its order. That file says what they mean and
+// holds the weights; test_turn_race.py keeps both the same.
+void points_terms(const Config& C, const State& s, float* f) {
+  float v[2][16];
+  int h[2] = {0, 0}, caps[2] = {0, 0}, tall[2] = {0, 0}, own[2] = {0, 0}, under[2] = {0, 0};
+  for (u64 m = s.stacks(); m; m &= m - 1) {
+    int c = low(m), top = s.ctrl[0] >> c & 1 ? 0 : 1, all = s.height[c];
+    int mine = own_rings(s.rings[c], all, top);
+    h[top]++;
+    caps[top] += cap_of(s.rings[c], all);
+    tall[top] = std::max(tall[top], all);
+    own[top] += mine;
+    own[top ^ 1] += all - mine;
+    under[top ^ 1] += all - mine;
+  }
+  float half = (float)C.territory_minimum;
+  for (int p = 0; p < 2; p++) {
+    int pts = s.points[p];
+    if (p == s.cur && !s.completed && s.phase != PLACEMENT && s.phase != FORCED) pts += (s.elim[p] - s.ring_start) * h[p];
+    float won = std::min(1.0f, (float)pts / C.points_target), held = popc(s.coll[p]) / half;
+    float x[16] = {won, won * won, held, held * held, popc(s.mark[p]) / half, (float)s.hand[p] / C.ring_cap,
+                   (float)own[p] / C.ring_cap, s.hand[p] == 0 ? 1.0f : 0.0f, h[p] >= 1 ? 1.0f : 0.0f,
+                   h[p] >= 2 ? 1.0f : 0.0f, h[p] >= 3 ? 1.0f : 0.0f, std::max(0, h[p] - 3) / 4.0f, caps[p] / 10.0f,
+                   tall[p] / 10.0f, under[p] / 10.0f, h[p] == 0 && s.hand[p] == 0 ? 1.0f : 0.0f};
+    std::copy(x, x + 16, v[p]);
+  }
+  for (int i = 0; i < 16; i++) f[i] = v[s.cur][i] - v[s.cur ^ 1][i];
+}
+
 // Static value of a position at the start of a turn, for the player to move:
 // weights times these terms, each the mover's number minus the opponent's.
 void terms(const Config& C, const State& s, float* f) {
@@ -1425,7 +1454,9 @@ void terms(const Config& C, const State& s, float* f) {
   }
   int me = s.cur;
   f[0] = 1.0f;                       // having the move
-  for (int i = 1; i < RT_TERMS; i++) f[i] = v[me][i] - v[me ^ 1][i];
+  for (int i = 1; i < 8; i++) f[i] = v[me][i] - v[me ^ 1][i];
+  for (int i = 8; i < RT_TERMS; i++) f[i] = 0;
+  if (C.points_target) points_terms(C, s, f + 8);
 }
 
 float static_value(const Config& C, const State& s, const float* w) {

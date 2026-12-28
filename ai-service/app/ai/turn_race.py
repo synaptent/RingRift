@@ -19,9 +19,13 @@ import logging
 import time
 
 from ..models import AIConfig, BoardType, GameState, GameStatus, Move
+from ..rules.multiplier_scoring import uses_multiplier_scoring
 from . import fast_turn_search as fts
 from .base import BaseAI
-from .points_value import points_value
+from .points_value import (
+    WEIGHTS as POINTS_WEIGHTS,
+    points_value,
+)
 from .turn_budget import active_deadline, cancel_flag, check_search_cancelled
 from .turn_tactics import _moves_for
 
@@ -29,7 +33,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_THINK_MS = 1000
 
-# Weights of the terms of ``terms`` in turn_search.cpp, in log-odds of winning.
+# Weights of the first terms of ``terms`` in turn_search.cpp, in log-odds of winning.
+# For the ring race only: games with points use the weights of points_value.py.
 # Fitted by logistic regression to who won about 560 games of this player
 # against itself on each board (openings 1000 to 1149 of the match script).
 # Territory, landings on markers and possible captures were tried as terms too:
@@ -38,6 +43,15 @@ WEIGHTS = {
     BoardType.SQUARE8: (0.317, 0.078, 0.217, 0.111, -0.154, 0.105, 0.060, 0.386),
     BoardType.HEX8: (0.310, 0.143, 0.230, 0.143, 0.161, 0.066, -0.015, 0.926),
 }
+
+
+def _weights_for(state: GameState, weights: dict) -> tuple:
+    """``weights`` of this board; with points, ``WEIGHTS`` gives way to the judgement of points_value.py."""
+    board = state.board.type
+    if weights is WEIGHTS and uses_multiplier_scoring(state):
+        *terms, waiting = POINTS_WEIGHTS[board]
+        return (-waiting, *(0.0,) * 7, *terms)
+    return weights[board]
 
 
 def static_value(state: GameState, player: int, weights: dict | None = None) -> float | None:
@@ -51,7 +65,7 @@ def static_value(state: GameState, player: int, weights: dict | None = None) -> 
         terms = core.terms(_encode(state))
     except fts.Unsupported:
         return None
-    value = sum(w * t for w, t in zip((weights or WEIGHTS)[state.board.type], terms, strict=True))
+    value = sum(w * t for w, t in zip(_weights_for(state, weights or WEIGHTS), terms, strict=False))
     return value if state.current_player == player else -value
 
 
@@ -138,7 +152,7 @@ class TurnRaceAI(BaseAI):
         if deadline is not None:
             seconds = min(seconds, max(0.001, deadline - time.monotonic()))
         try:
-            line, found, after = core.think(encoded, seconds, self.weights[state.board.type],
+            line, found, after = core.think(encoded, seconds, _weights_for(state, self.weights),
                                             seed=self.rng.getrandbits(32), cancelled=cancel_flag(),
                                             **self.search_options)
         finally:
