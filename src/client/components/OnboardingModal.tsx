@@ -120,10 +120,11 @@ const PHASE_SHORT_DESCRIPTIONS: Record<string, string> = {
 
 const VICTORY_SHORT_DESCRIPTIONS: Record<string, string> = {
   'onboarding.victory.elimination':
-    'Knock rings out of the game while you control many stacks. A turn scores those rings times your stacks, and the first to the target wins.',
+    'Knock rings out of the game. A turn scores those rings times your stacks at the end of the turn. Reach the target to win.',
   'onboarding.victory.territory':
-    'Own enough of the board. With two players, that is more than half. Four of your markers in a row become your ground, and so does any area you seal off.',
-  'onboarding.victory.lps': 'Be the only player who can still move for three rounds in a row.',
+    'Turn lines of markers into territory and claim areas you seal off. With two players, own more than half the board to win.',
+  'onboarding.victory.lps':
+    'Be the only player who can place, move or capture for three rounds in a row.',
 };
 
 function VictoryStep({ onVictoryConceptClick }: StepProps) {

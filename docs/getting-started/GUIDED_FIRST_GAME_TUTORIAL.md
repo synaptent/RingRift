@@ -4,9 +4,13 @@ This tutorial walks you through five basic steps in RingRift, teaching core mech
 
 ## Prerequisites
 
-- Open the sandbox at [ringrift.ai](https://ringrift.ai) or run locally
-- Select **8×8 board** with **2 players**
-- Start with an empty board
+[Open the sandbox](https://ringrift.ai/sandbox) and choose an empty **8×8 square
+board** with **2 players**. Use the standard rules with ordinary edges. You
+can play both sides to set up the examples below.
+
+Each player starts with **24 rings**. Reach **48 points** to win. You can
+also win by territory or by being the last player able to play. See the
+[targets for other boards and rules](../rules/STANDARD_RULES.md).
 
 ---
 
@@ -21,7 +25,7 @@ This tutorial walks you through five basic steps in RingRift, teaching core mech
 
 ### What You Learn
 
-- Rings start in your "hand" (18 total on 8×8)
+- The rings you haven't placed yet are in your "hand"
 - Place 1-3 rings on an empty cell, or 1 ring on top of any existing stack
 - **Rule:** The stack you place on must be able to move or capture, because you must move it **in the same turn**
 
@@ -118,7 +122,7 @@ Line your stack up with another stack, with a clear path and a valid landing spa
 - Jump in a straight line over exactly one stack, yours or an opponent's. It need not be next to you
 - Your cap (your rings in a row from the top) must be at least as tall as its cap
 - You must land at least your stack's height from where you started
-- Captured ring goes to **bottom** of your stack
+- The captured ring goes to the **bottom** of your stack. It stays in play, so taking it does **not** score a point
 - Your stack is now taller, so it must move farther (at least 3 cells here)
 - If your stack can capture again from where it landed, it must
 
@@ -153,15 +157,21 @@ Maneuver to complete a row/column/diagonal of 4+ markers
 
 1. Move your stack to leave the 4th marker in a row
 2. **Line processing triggers (forced)**
-3. Choose which stack pays (any stack you control)
-4. Watch markers collapse to territory
+3. Watch the markers turn into territory
+4. Choose which of your stacks pays a ring, if you have one
 
 ### What You Learn
 
 - 4+ markers in a row = line (on 8×8 2-player)
 - Lines collapse to permanent territory
-- **Cost:** You must eliminate 1 ring from the top of any stack you control. Here another stack pays, because the single ring would be used up
+- **Cost:** Remove the top ring from one of your stacks. In the diagram another stack pays, so the ring on row 8 stays. If you control no stacks, the line still collapses for free
 - If the line is longer than 4, you may instead collapse any 4 in a row and pay nothing
+
+**How many points did you earn?** Multiply the rings you took out of play
+this turn by the stacks you control at the end of the turn. Your own payments
+count. If you paid 1 ring for this line, removed no other rings and finished
+with 3 stacks, you earned **1 × 3 = 3 points**. Finish without a stack and
+you earn no points.
 
 ```
 Move from row 7 to row 8 and leave the 4th marker:
@@ -195,13 +205,11 @@ BEFORE (3 markers)              AFTER (line collapses!)
 
 ### What's Next?
 
-| Concept                | When It Happens                                                                                                                                                                                                        |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Chain Captures**     | After any capture, if your stack can capture again, it must. You choose which jump                                                                                                                                     |
-| **Territory Regions**  | When markers of one color, territory and board edges enclose an area, and at least one player with rings on the board has no stack in it. You may claim it at the cost of the entire cap of one of your stacks outside |
-| **Forced Elimination** | When you control stacks but cannot place, move or capture, you eliminate the entire cap of one of them                                                                                                                 |
-| **Recovery**           | When you control no stacks but have a marker and a buried ring, you may slide a marker to fight back                                                                                                                   |
-| **Victory**            | Reach the ring elimination or territory target, or be the only player able to play for three rounds in a row                                                                                                           |
+- **Chain captures:** After a jump, keep jumping with the same stack if you can. You choose the route.
+- **Territory claims:** Unlike a line, a normal region claim costs the entire cap of one stack outside the region. You need a second stack outside to keep after paying.
+- **Forced elimination:** If you're stuck with stacks and have to give up a cap, those rings score no points.
+- **Recovery:** With no stacks, a marker and a buried ring, you may be able to slide a marker to return.
+- **Other ways to win:** Own **33 spaces** on this board, or be the only player who can place, move or capture for **3 consecutive rounds**.
 
 ---
 
