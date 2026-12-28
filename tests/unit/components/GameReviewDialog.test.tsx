@@ -1,6 +1,8 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { GameReviewDialog } from '../../../src/client/components/GameReviewDialog';
+import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { loadSandboxReview } from '../../../src/client/services/gameReview';
 import type { GameReview } from '../../../src/client/services/gameReview';
 import { createTestBoard, createTestMove } from '../../utils/fixtures';
 
@@ -32,6 +34,54 @@ describe('recording review recovery', () => {
   });
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it.each(['square8', 'hex8'] as const)(
+    'shows the %s clock ending only on the last board without adding an action',
+    async (boardType) => {
+      const engine = new ClientSandboxEngine({
+        config: { boardType, numPlayers: 2, playerKinds: ['human', 'human'] },
+        interactionHandler: { requestChoice: jest.fn() },
+      });
+      const at = boardType === 'square8' ? { x: 3, y: 3 } : { x: 0, y: 0, z: 0 };
+      expect(await engine.tryPlaceRings(at, 1)).toBe(true);
+      expect(engine.forfeitOnTime(1)).toBe(true);
+      const review = await loadSandboxReview(
+        engine.getGameState(),
+        (step) => engine.getStateAtMoveIndex(step),
+        engine.getVictoryResult()
+      );
+      expect(review.moves.map((m) => m.type)).toEqual(['place_ring']);
+      await act(async () => {
+        render(<GameReviewDialog load={async () => review} onBack={back} />);
+      });
+      const step = screen.getByTestId('review-step');
+      expect(step).not.toHaveTextContent(/ran out of time/);
+      fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+      expect(step).toHaveTextContent('Player 1 ran out of time. Player 2 won.');
+      fireEvent.click(screen.getByRole('button', { name: 'Step back' }));
+      expect(step).not.toHaveTextContent(/ran out of time/);
+    }
+  );
+
+  it('explains an opening clock ending on the only board', async () => {
+    const engine = new ClientSandboxEngine({
+      config: { boardType: 'square8', numPlayers: 2, playerKinds: ['human', 'ai'] },
+      interactionHandler: { requestChoice: jest.fn() },
+    });
+    expect(engine.forfeitOnTime(1)).toBe(true);
+    const review = await loadSandboxReview(
+      engine.getGameState(),
+      (step) => engine.getStateAtMoveIndex(step),
+      engine.getVictoryResult()
+    );
+    expect(review.moves).toEqual([]);
+    await act(async () => {
+      render(<GameReviewDialog load={async () => review} onBack={back} />);
+    });
+    expect(screen.getByTestId('review-step')).toHaveTextContent(
+      'Player 1 ran out of time before the first move. Player 2 won.'
+    );
   });
 
   async function retry() {

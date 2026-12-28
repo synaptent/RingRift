@@ -2814,7 +2814,8 @@ export const SandboxGameHost: React.FC = () => {
           key={sandboxGameState.id}
           viewModel={sandboxVictoryViewModel}
           onReview={
-            sandboxEngine && sandboxGameState.moveHistory.length
+            sandboxEngine &&
+            (sandboxGameState.moveHistory.length > 0 || sandboxVictoryResult?.reason === 'timeout')
               ? () =>
                   loadSandboxReview(
                     sandboxGameState,

@@ -20,10 +20,26 @@ export interface GameReview {
   boardAt: (step: number) => BoardState | null;
   /** Optional full GameState snapshot at step N (0..moves.length) for rich review tools. */
   stateAt?: (step: number) => GameState | null;
-  /** Verified guest timeout with no departure move. Applies only at the last frame. */
+  /** Timeout without a departure move. Applies only at the last frame. */
   clockEnding?: { expiredSeat: number; winner: number };
   /** The file this review was imported from, so exporting it keeps what the file said. */
   source?: NotationSource;
+}
+
+// With recorded departures the last action already describes the clock and
+// the turn may have advanced. Otherwise the human to move ran out of time.
+function reviewClock(game: GameState, winner: number | undefined): GameReview['clockEnding'] {
+  if (recordsDepartures(game)) return undefined;
+  const expiredSeat = game.currentPlayer;
+  if (
+    game.players.find((p) => p.playerNumber === expiredSeat)?.type !== 'human' ||
+    winner === undefined ||
+    winner !== game.winner ||
+    winner !== winnerAfterDeparture(game, expiredSeat)
+  ) {
+    throw new Error('The recorded clock differs from the game result.');
+  }
+  return { expiredSeat, winner };
 }
 
 export async function loadSandboxReview(
@@ -34,10 +50,18 @@ export async function loadSandboxReview(
   // Scenarios may start partway through a game. Never invent their opening.
   const moves = game.moveHistory.slice();
   const incomplete = 'No complete set of snapshots is available for this game.';
+  let clockEnding: GameReview['clockEnding'];
+  if (result?.reason === 'timeout') {
+    if (game.gameStatus !== 'completed' || game.currentPhase !== 'game_over')
+      throw new Error(incomplete);
+    clockEnding = reviewClock(game, result.winner);
+  }
+
   // Scenario saves retain every move. The structured entries restart on
   // reload, so entry zero describes the first move *after* the saved prefix.
   const prefix = moves.length - game.history.length;
-  if (!moves.length || prefix < 0 || (prefix > 0 && !result)) throw new Error(incomplete);
+  if ((!moves.length && !clockEnding) || prefix < 0 || (prefix > 0 && !result))
+    throw new Error(incomplete);
 
   // The review labels and sidebar read moveHistory. Verify each choice against
   // the recorded action without relying on regenerated IDs or timings.
@@ -54,7 +78,10 @@ export async function loadSandboxReview(
       !state ||
       state.id !== game.id ||
       state.board.type !== game.boardType ||
-      state.board.size !== game.board.size
+      state.board.size !== game.board.size ||
+      (clockEnding &&
+        step === moves.length &&
+        (state.currentPlayer !== clockEnding.expiredSeat || state.winner !== clockEnding.winner))
     )
       throw new Error(incomplete);
     // Board summaries stop at the cap. Check either neighboring action
@@ -105,6 +132,7 @@ export async function loadSandboxReview(
   }
   return {
     moves,
+    ...(clockEnding && { clockEnding }),
     boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
     stateAt: (step) => (Number.isInteger(step) ? (states[step] ?? null) : null),
   };
@@ -203,8 +231,17 @@ export async function loadOnlineReview(
     history.gameId !== game.id ||
     !history.result ||
     !Array.isArray(history.moves) ||
-    !history.moves.length ||
+    (!history.moves.length && history.result.reason !== 'timeout') ||
     !Array.isArray(details?.players)
+  ) {
+    throw new Error('No completed move record is available for this game.');
+  }
+  // The first clock may expire before move one. The adapter checks the
+  // saved move count, including an explicit zero, for completed games.
+  if (
+    history.result.reason === 'timeout' &&
+    (!['completed', 'finished'].includes(game.gameStatus) ||
+      !['completed', 'finished'].includes(details.status))
   ) {
     throw new Error('No completed move record is available for this game.');
   }
@@ -252,10 +289,21 @@ export async function loadOnlineReview(
   if (!sameBoard(game.board, final.board)) {
     throw new Error('The recorded moves do not reproduce the final board.');
   }
+  let clockEnding: GameReview['clockEnding'];
+  if (record.outcome === 'timeout') {
+    if (recordsDepartures(final) !== recordsDepartures(game)) {
+      throw new Error('The recorded clock rules differ from the game.');
+    }
+    clockEnding = reviewClock(game, final.winner);
+    if (clockEnding && clockEnding.expiredSeat !== final.currentPlayer) {
+      throw new Error('The recorded clock belongs to a different player.');
+    }
+  }
   boards.push(final.board);
   states.push(final);
   return {
     moves: movesForDisplay,
+    ...(clockEnding && { clockEnding }),
     boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
     stateAt: (step) => (Number.isInteger(step) ? (states[step] ?? null) : null),
   };
