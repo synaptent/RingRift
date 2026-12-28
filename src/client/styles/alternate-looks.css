@@ -526,6 +526,13 @@ html[data-look='poster']:not(.light) {
   --color-purple-400: #dccbff;
 }
 
+/* The same for dark Lattice, whose page is a mid gray. */
+html[data-look='lattice']:not(.light) {
+  --color-slate-700: color-mix(in oklab, var(--color-line) 30%, var(--color-raised));
+  --color-red-300: #ffccd4;
+  --color-red-400: #ffbdc7;
+}
+
 @layer base {
   html[data-look]:not([data-look='tabletop'], [data-look='approachable']) :focus-visible {
     outline-color: var(--color-ink);

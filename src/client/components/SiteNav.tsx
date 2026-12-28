@@ -69,10 +69,12 @@ export function SiteNav() {
       </a>
 
       <nav aria-label="Main" className="relative z-20 px-[max(1rem,4vw)] text-ink">
-        <div className="flex min-h-16 items-center gap-x-8">
+        <div className="flex min-h-16 items-center gap-x-3 lg:gap-x-8">
           <Link to="/" className="flex min-h-11 items-center gap-2.5">
             <BrandMark className="h-8 w-8 shrink-0" />
-            <span className="font-display text-2xl font-extrabold">RingRift</span>
+            <span className="font-display text-2xl font-extrabold max-[374px]:text-xl max-[359px]:sr-only">
+              RingRift
+            </span>
           </Link>
 
           <div className="hidden gap-x-6 lg:flex">
@@ -114,7 +116,13 @@ export function SiteNav() {
               </>
             ) : (
               location.pathname !== '/login' && (
-                <ButtonLink to="/login" state={signInState} variant="secondary" size="sm">
+                <ButtonLink
+                  to="/login"
+                  state={signInState}
+                  variant="secondary"
+                  size="sm"
+                  className="whitespace-nowrap"
+                >
                   Sign in
                 </ButtonLink>
               )
