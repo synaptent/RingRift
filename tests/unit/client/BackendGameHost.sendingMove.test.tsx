@@ -1,0 +1,213 @@
+/** @jest-environment jsdom */
+
+import { EventEmitter } from 'events';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import { MemoryRouter } from 'react-router-dom';
+import { io } from 'socket.io-client';
+import { useAuth } from '../../../src/client/contexts/AuthContext';
+import { GameProvider } from '../../../src/client/contexts/GameContext';
+import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
+import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
+import type { GameState, Move, Position } from '../../../src/shared/types/game';
+import { addStack, createTestGameState } from '../../utils/fixtures';
+
+jest.mock('socket.io-client', () => ({ io: jest.fn() }));
+jest.mock('../../../src/client/contexts/AuthContext', () => ({ useAuth: jest.fn() }));
+jest.mock('../../../src/client/utils/errorReporting', () => ({
+  isErrorReportingEnabled: () => false,
+}));
+
+const from = { x: 2, y: 2 };
+const landing = { x: 2, y: 5 };
+const slide = (start: Position, to: Position) =>
+  ({
+    id: `${start.x},${start.y}-${to.x},${to.y}`,
+    type: 'move_stack',
+    player: 1,
+    from: start,
+    to,
+  }) as Move;
+const place = { id: 'place', type: 'place_ring', player: 1, to: from, placementCount: 1 } as Move;
+
+function open(overrides: Partial<GameState>, validMoves: Move[]) {
+  const game = createTestGameState({ currentPlayer: 1, currentPhase: 'movement', ...overrides });
+  if (game.currentPhase === 'movement') addStack(game.board, from, 1, 2);
+  jest
+    .mocked(useAuth)
+    .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
+  const socket = Object.assign(new EventEmitter(), {
+    io: new EventEmitter(),
+    connected: true,
+    disconnect: jest.fn(),
+  });
+  // Node's emitter throws on an 'error' event that nobody listens to.
+  socket.on('error', () => undefined);
+  const sent = jest.fn();
+  socket.on('player_move', sent);
+  jest.mocked(io).mockReturnValueOnce(socket as unknown as ReturnType<typeof io>);
+  const snapshot = (state: Partial<GameState> = {}, moves = validMoves) =>
+    act(() => {
+      const next = { ...game, ...state };
+      socket.emit('game_state', {
+        type: 'game_update',
+        data: {
+          gameId: game.id,
+          gameState: { ...next, board: serializeBoardState(next.board) },
+          validMoves: moves,
+        },
+        timestamp: new Date().toISOString(),
+      });
+    });
+  render(
+    <MemoryRouter>
+      <GameProvider>
+        <BackendGameHost gameId={game.id} />
+      </GameProvider>
+    </MemoryRouter>
+  );
+  act(() => {
+    socket.emit('connect');
+  });
+  snapshot();
+  return { game, socket, sent, snapshot };
+}
+
+const guide = () => screen.getByTestId('turn-guide');
+const press = ({ x, y }: Position) => {
+  const space = screen
+    .getByTestId('board-view')
+    .querySelector(`button[data-x="${x}"][data-y="${y}"]`);
+  if (!space) throw new Error(`No space at ${x},${y}`);
+  fireEvent.click(space);
+};
+const refuse = (socket: EventEmitter, event?: string) =>
+  act(() => {
+    socket.emit('error', { type: 'error', code: 'MOVE_REJECTED', message: 'No', event });
+  });
+
+/** A ring has just been placed, so this one stack has to move. */
+const mustMove = () => open({ mustMoveFromStackKey: '2,2' }, [slide(from, landing)]);
+
+beforeEach(() => {
+  jest.mocked(io).mockReset();
+  jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+});
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+describe('the turn guide while a move is on its way to the server', () => {
+  it('says the move is being sent, not that the stack cannot move', () => {
+    const { game, sent, snapshot } = mustMove();
+    expect(guide()).toHaveTextContent('Now move 2 or more spaces');
+
+    press(landing);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(guide()).not.toHaveTextContent('cannot move');
+    expect(guide()).toHaveTextContent('Sending your move');
+
+    snapshot({ currentPlayer: 2, moveHistory: [...game.moveHistory, slide(from, landing)] }, []);
+    expect(guide()).toHaveTextContent('Waiting for');
+  });
+
+  it('says so too for a stack the player picked', () => {
+    const other = { x: 6, y: 6 };
+    open({}, [slide(from, landing), slide(other, { x: 6, y: 4 })]);
+    press(from);
+    press(landing);
+    expect(guide()).toHaveTextContent('Sending your move');
+  });
+
+  it('says so for a ring, and for the move that follows it by itself', () => {
+    const { game, sent, snapshot } = open({ currentPhase: 'ring_placement' }, [
+      place,
+      { ...place, id: 'place-2', placementCount: 2 } as Move,
+    ]);
+    press(from);
+    press({ x: 2, y: 3 });
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(guide()).toHaveTextContent('Sending your move');
+
+    addStack(game.board, from, 1, 1);
+    snapshot({ currentPhase: 'movement', mustMoveFromStackKey: '2,2', moveHistory: [place] }, [
+      slide(from, { x: 2, y: 3 }),
+    ]);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(guide()).toHaveTextContent('Sending your move');
+  });
+
+  it.each(['player_move', undefined])(
+    'offers the same stack again after a refusal (%s)',
+    (event) => {
+      const { socket, sent } = mustMove();
+      press(landing);
+      refuse(socket, event);
+      expect(guide()).toHaveTextContent('Now move 2 or more spaces');
+      press(landing);
+      expect(sent).toHaveBeenCalledTimes(2);
+      expect(guide()).toHaveTextContent('Sending your move');
+    }
+  );
+
+  it('keeps waiting when only a chat message was refused', () => {
+    const { socket } = mustMove();
+    press(landing);
+    refuse(socket, 'chat_message');
+    expect(guide()).toHaveTextContent('Sending your move');
+  });
+
+  it('gives way to a lost connection, and does not come back with the board', () => {
+    const { socket, snapshot } = mustMove();
+    press(landing);
+    act(() => {
+      socket.connected = false;
+      socket.emit('disconnect', 'transport close');
+    });
+    expect(guide()).toHaveTextContent('Moves are paused');
+    act(() => {
+      socket.connected = true;
+      socket.emit('connect');
+    });
+    snapshot();
+    expect(guide()).toHaveTextContent('Now move 2 or more spaces');
+  });
+
+  it('does not claim to send a move that never left', () => {
+    const { socket, sent } = mustMove();
+    socket.connected = false;
+    press(landing);
+    expect(sent).not.toHaveBeenCalled();
+    expect(guide()).not.toHaveTextContent('Sending your move');
+  });
+
+  it('stays quiet about a step the rules pass over', () => {
+    jest.useFakeTimers();
+    try {
+      const { sent } = open({ currentPhase: 'ring_placement' }, [
+        { id: 'pass', type: 'no_placement_action', player: 1, to: { x: 0, y: 0 } } as Move,
+      ]);
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(guide()).not.toHaveTextContent('Sending your move');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('still says when a stack really cannot move', () => {
+    const pass = { id: 'pass', type: 'no_placement_action', player: 1, to: from } as Move;
+    const { game, snapshot } = open({ currentPhase: 'ring_placement' }, [
+      pass,
+      { ...pass, id: 'b' },
+    ]);
+    // Ten rings high, so every landing is off the board.
+    addStack(game.board, from, 1, 10);
+    snapshot();
+    press(from);
+    expect(guide()).toHaveTextContent('That stack cannot move');
+    expect(guide()).toHaveTextContent('Pick another one.');
+  });
+});

@@ -113,6 +113,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const { user } = useAuth();
   const {
     boardSession,
+    isSendingMove,
     respondToAIFallback,
     pendingRematchRequest,
     requestRematch,
@@ -177,7 +178,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const { isConnecting, error, lastHeartbeatAt } = connection;
 
   // ================== Extracted Hook: Board Selection ==================
-  const boardSelection = useBackendBoardSelection(gameState, validMoves);
+  const boardSelection = useBackendBoardSelection(gameState, validMoves, isSendingMove);
   const {
     selected,
     validTargets,
@@ -1189,6 +1190,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               mySeat={myPlayer?.playerNumber}
               isMyTurn={isMyTurn}
               isConnected={isConnectionActive}
+              isSendingMove={isSendingMove}
               result={
                 playback.ending
                   ? endedByMove(victoryState?.reason)
