@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { isMoveValidInPhase } from '../../../shared/engine/phaseValidation';
 import {
   positionToString,
   type GameState,
@@ -9,6 +10,7 @@ import {
 } from '../../../shared/types/game';
 import type { DecisionAutoResolvedMeta } from '../../../shared/types/websocket';
 import type { HUDViewModel } from '../../adapters/gameViewModels';
+import type { NO_ACTION_MOVE_TYPES } from '../../hooks/useAutoAdvancePhases';
 import type { PendingRingPlacement } from '../../hooks/useBackendBoardHandlers';
 import { useChoiceRevision } from '../../hooks/useChoiceRevision';
 import { useTurnHelp, type RulesUxHelpContext } from '../../hooks/useTurnHelp';
@@ -90,6 +92,14 @@ const PAYMENT_REASON: Partial<
   Record<GameState['currentPhase'], RingEliminationChoice['eliminationContext']>
 > = { territory_processing: 'territory', forced_elimination: 'forced' };
 
+// Only forced records. A voluntary skip is still a decision.
+const PASS_TITLES: Partial<Record<Move['type'], string>> = {
+  no_placement_action: 'No ring can be placed',
+  no_movement_action: 'No stack can move',
+  no_line_action: 'No line to settle',
+  no_territory_action: 'No area to claim',
+} satisfies Partial<Record<(typeof NO_ACTION_MOVE_TYPES)[number], string>>;
+
 /** Decisions the player makes in the guide or on the board, not in a dialog. */
 export function isAnsweredOnPage(choice: PlayerChoice): boolean {
   return (
@@ -135,6 +145,20 @@ export function BackendTurnGuide({
   const revision = useChoiceRevision(choice);
   const canAct = isPlaying && isConnected && !result && (isMyTurn || !!choice);
 
+  const only = validMoves.length === 1 ? validMoves[0] : undefined;
+  const passTitle =
+    canAct &&
+    !choice &&
+    !mustPay &&
+    !placement &&
+    !optionalStep &&
+    !onSwapColours &&
+    gameState.gameStatus === 'active' &&
+    only?.player === currentPlayer &&
+    isMoveValidInPhase(only.type, phase)
+      ? PASS_TITLES[only.type]
+      : undefined;
+
   const guide = ((): TurnGuide => {
     if (result) return { title: result.title, text: result.text, topic: null };
     if (!isConnected) {
@@ -143,6 +167,9 @@ export function BackendTurnGuide({
         text: 'The game carries on when the connection is back.',
         topic: null,
       };
+    }
+    if (passTitle) {
+      return { title: passTitle, text: 'Play continues automatically.', topic: null };
     }
     const isComputer = gameState.players.some(
       (p) => p.playerNumber === currentPlayer && p.type === 'ai'
@@ -189,7 +216,7 @@ export function BackendTurnGuide({
       <TimedTurnGuide
         phase={phase}
         guide={guide}
-        warning={canAct ? warning : null}
+        warning={canAct && !passTitle ? warning : null}
         lastTurn={
           !result && isConnected && !selected && !placement
             ? describeLastTurn(moveHistory, currentPlayer, nameOf)
@@ -240,7 +267,7 @@ export function BackendTurnGuide({
             onSelect={(id) => onChoose(choice, id as LineRewardOption)}
           />
         )}
-        {canAct && !choice && isTimeNearlyUp && (
+        {canAct && !choice && !passTitle && isTimeNearlyUp && (
           <p className="font-medium text-red-300">
             Time is nearly up. If you don't choose, the game chooses for you.
           </p>
