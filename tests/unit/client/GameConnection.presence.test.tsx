@@ -271,6 +271,8 @@ it('clears only the late return on player_joined and reserves the reconnect toas
 it('ignores events delivered to a disposed socket after rejoining the same room', async () => {
   const { result, join, absent } = setup();
   const previous = await join();
+  // Keep callbacks callable to simulate delivery already in flight during teardown.
+  jest.spyOn(previous, 'removeAllListeners').mockReturnThis();
   act(() => result.current.disconnect());
   const current = await join();
   act(() => {
@@ -324,6 +326,12 @@ it.each(['result only', 'final board', 'terminal snapshot'])(
       }
     });
     expect(absent()).toEqual([]);
+    if (ending === 'terminal snapshot') {
+      act(() => {
+        socket.emit('disconnect', 'transport close');
+        socket.emit('connect');
+      });
+    }
     jest.mocked(toast).mockClear();
     jest.mocked(toast.success).mockClear();
     act(() => {
