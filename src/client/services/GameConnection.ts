@@ -1,5 +1,6 @@
 import { io, Socket } from 'socket.io-client';
 import { bindSocketSession, ServerUnreachableError } from './socketSession';
+import { storedAccount, tokenAccount } from '../utils/tokenAccount';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 import type {
   ClientToServerEvents,
@@ -162,13 +163,35 @@ export class SocketGameConnection implements GameConnection {
     }
   }
 
+  // null until a room is opened. Anonymous connections have no account ID.
+  private viewerId: string | undefined | null = null;
+
+  // A second tab can change the stored account before React sees the storage
+  // event. Only rotate credentials for the viewer that opened this socket.
+  private keepViewer(account: string | undefined): boolean {
+    if (account === this.viewerId) return true;
+    if (this.socket) this.socket.auth = {};
+    // Keep the previous identity until the host explicitly leaves. Repeated
+    // Retry clicks must not turn a retired room into a new viewer's session.
+    this.releaseSocket();
+    return false;
+  }
+
   private stopSession: (() => void) | undefined;
-  private readonly onPing = () => this.handlers.onHeartbeat?.();
   // A result can arrive before the final board. Retain the ending across
   // transport retries for this room. An accepted rematch gets a new room.
   private boardRoom: BoardRoom | null = null;
 
   async connect(targetGameId: string): Promise<void> {
+    let token: string | null;
+    try {
+      token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    } catch (error) {
+      this.releaseSocket();
+      throw error;
+    }
+    const viewerId = tokenAccount(token ?? '');
+    if (this.viewerId !== null && !this.keepViewer(viewerId)) return;
     // If already connected to this game, do nothing.
     if (this._gameId === targetGameId && this.socket && this.status !== 'disconnected') {
       return;
@@ -182,7 +205,6 @@ export class SocketGameConnection implements GameConnection {
     this.boardRoom = retained;
     this.setStatus('connecting');
 
-    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     const baseUrl = getSocketBaseUrl();
 
     const socketOptions: Parameters<typeof io>[1] = {
@@ -195,6 +217,7 @@ export class SocketGameConnection implements GameConnection {
     const socket = io(baseUrl, socketOptions);
 
     this.socket = socket;
+    this.viewerId = viewerId;
 
     const emitJoinGame = () => {
       const payload: JoinGamePayload = { gameId: targetGameId };
@@ -206,25 +229,41 @@ export class SocketGameConnection implements GameConnection {
       clearTimeout(rejoinTimer);
       rejoinTimer = undefined;
     };
+    // A queued listener can still run after unsubscribe, even after a
+    // switch back to the original account. Bind it to this connection.
+    let retired = false;
+    const current = () => !retired && this.socket === socket && this.keepViewer(storedAccount());
     const unbind = bindSocketSession(
       socket,
       (err) => {
+        if (!current()) return;
         // An active socket failed in transport and will try again by itself.
         // Otherwise the server refused it, and its message says why.
         this.handlers.onError(socket.active ? new ServerUnreachableError(err) : err);
         this.setStatus(socket.active && this._gameId ? 'reconnecting' : 'disconnected');
       },
-      () => this.setStatus('reconnecting')
+      () => this.setStatus('reconnecting'),
+      (next) => this.socket === socket && this.keepViewer(tokenAccount(next ?? ''))
     );
 
-    // Another socket may share the Manager, so disconnect() removes this again.
-    socket.io.on('ping', this.onPing);
+    const onPing = () => {
+      if (current()) this.handlers.onHeartbeat?.();
+    };
+    socket.io.on('ping', onPing);
     this.stopSession = () => {
+      retired = true;
+      socket.io.off('ping', onPing);
       cancelWait();
       unbind();
     };
 
-    socket.on('connect', () => {
+    const on = <T>(event: string, deliver: (payload: T) => void) => {
+      socket.on(event, (payload: T) => {
+        if (current()) deliver(payload);
+      });
+    };
+
+    on('connect', () => {
       this._gameId = targetGameId;
       cancelWait();
       if (needsSnapshot) {
@@ -244,8 +283,8 @@ export class SocketGameConnection implements GameConnection {
       data?.gameId === targetGameId &&
       (data.gameState?.id === undefined || data.gameState.id === targetGameId);
 
-    socket.on('game_state', (payload: GameStateUpdateMessage) => {
-      if (this.socket !== socket || !matchesRoom(payload?.data)) return;
+    on('game_state', (payload: GameStateUpdateMessage) => {
+      if (!matchesRoom(payload?.data)) return;
       const { gameState } = payload.data;
       if (!hasBoardSnapshot(gameState, this.boardRoom)) return;
       const ended = isFinalBoard(gameState);
@@ -264,8 +303,8 @@ export class SocketGameConnection implements GameConnection {
       this.setStatus('connected');
     });
 
-    socket.on('game_over', (payload: GameOverMessage) => {
-      if (this.socket !== socket || !matchesRoom(payload?.data)) return;
+    on('game_over', (payload: GameOverMessage) => {
+      if (!matchesRoom(payload?.data)) return;
       if (!hasGameEnding(payload.data, this.boardRoom)) return;
       this.boardRoom = {
         id: targetGameId,
@@ -282,81 +321,79 @@ export class SocketGameConnection implements GameConnection {
       this.handlers.onGameOver(payload);
     });
 
-    socket.on('player_choice_required', (choice: PlayerChoice) => {
-      if (this.socket !== socket || this.boardRoom?.ended) return;
+    on('player_choice_required', (choice: PlayerChoice) => {
+      if (this.boardRoom?.ended) return;
       this.handlers.onChoiceRequired(choice);
     });
 
-    socket.on('player_choice_canceled', (choiceId: string) => {
+    on('player_choice_canceled', (choiceId: string) => {
       this.handlers.onChoiceCanceled(choiceId);
     });
 
-    socket.on('chat_message', (payload: ChatMessageServerPayload) => {
+    on('chat_message', (payload: ChatMessageServerPayload) => {
       this.handlers.onChatMessage(payload);
     });
 
-    socket.on('chat_message_persisted', (payload: ChatMessagePersisted) => {
+    on('chat_message_persisted', (payload: ChatMessagePersisted) => {
       if (this.handlers.onChatMessagePersisted) {
         this.handlers.onChatMessagePersisted(payload);
       }
     });
 
-    socket.on('chat_history', (payload: ChatHistoryPayload) => {
+    on('chat_history', (payload: ChatHistoryPayload) => {
       if (this.handlers.onChatHistory) {
         this.handlers.onChatHistory(payload);
       }
     });
 
-    socket.on('decision_phase_timeout_warning', (payload: DecisionPhaseTimeoutWarningPayload) => {
-      if (this.socket !== socket || this.boardRoom?.ended) return;
+    on('decision_phase_timeout_warning', (payload: DecisionPhaseTimeoutWarningPayload) => {
+      if (this.boardRoom?.ended) return;
       if (this.handlers.onDecisionPhaseTimeoutWarning) {
         this.handlers.onDecisionPhaseTimeoutWarning(payload);
       }
     });
 
-    socket.on('decision_phase_timed_out', (payload: DecisionPhaseTimedOutPayload) => {
+    on('decision_phase_timed_out', (payload: DecisionPhaseTimedOutPayload) => {
       if (this.handlers.onDecisionPhaseTimedOut) {
         this.handlers.onDecisionPhaseTimedOut(payload);
       }
     });
 
-    socket.on('rematch_requested', (payload: RematchRequestPayload) => {
+    on('rematch_requested', (payload: RematchRequestPayload) => {
       if (this.handlers.onRematchRequested) {
         this.handlers.onRematchRequested(payload);
       }
     });
 
-    socket.on('rematch_response', (payload: RematchResponsePayload) => {
+    on('rematch_response', (payload: RematchResponsePayload) => {
       if (this.handlers.onRematchResponse) {
         this.handlers.onRematchResponse(payload);
       }
     });
 
-    socket.on('position_evaluation', (payload: PositionEvaluationPayload) => {
+    on('position_evaluation', (payload: PositionEvaluationPayload) => {
       if (this.handlers.onPositionEvaluation) {
         this.handlers.onPositionEvaluation(payload);
       }
     });
 
-    socket.on('player_joined', (payload: PlayerJoinedPayload) => {
-      if (this.socket !== socket || payload?.data?.gameId !== targetGameId) return;
+    on('player_joined', (payload: PlayerJoinedPayload) => {
+      if (payload?.data?.gameId !== targetGameId) return;
       this.handlers.onPlayerJoined?.(payload);
     });
 
     // Chat and rematches stay open after a result, but reconnect windows are over.
-    socket.on('player_disconnected', (payload: PlayerDisconnectedPayload) => {
-      if (this.socket !== socket || this.boardRoom?.ended || payload?.data?.gameId !== targetGameId)
-        return;
+    on('player_disconnected', (payload: PlayerDisconnectedPayload) => {
+      if (this.boardRoom?.ended || payload?.data?.gameId !== targetGameId) return;
       this.handlers.onPlayerDisconnected?.(payload);
     });
 
-    socket.on('player_reconnected', (payload: PlayerReconnectedPayload) => {
-      if (this.socket !== socket || this.boardRoom?.ended || payload?.data?.gameId !== targetGameId)
-        return;
+    on('player_reconnected', (payload: PlayerReconnectedPayload) => {
+      if (this.boardRoom?.ended || payload?.data?.gameId !== targetGameId) return;
       this.handlers.onPlayerReconnected?.(payload);
     });
 
-    socket.on('error', (payload: WebSocketErrorPayload) => {
+    on('error', (payload: WebSocketErrorPayload) => {
       if (needsSnapshot && payload?.event === 'join_game') {
         cancelWait();
         this.setStatus('disconnected');
@@ -365,6 +402,7 @@ export class SocketGameConnection implements GameConnection {
     });
 
     socket.on('disconnect', (reason) => {
+      if (this.socket !== socket) return;
       cancelWait();
       needsSnapshot = this.boardRoom?.id === targetGameId;
       this.handlers.onDisconnect(reason);
@@ -377,17 +415,21 @@ export class SocketGameConnection implements GameConnection {
     });
 
     // Optional explicit reconnect / resync request from the server.
-    socket.on('request_reconnect', () => {
+    on('request_reconnect', () => {
       emitJoinGame();
     });
   }
 
   disconnect(): void {
+    this.viewerId = null;
+    this.releaseSocket();
+  }
+
+  private releaseSocket(): void {
     this.stopSession?.();
     this.stopSession = undefined;
     if (this.socket) {
       const socket = this.socket;
-      socket.io.off('ping', this.onPing);
       socket.disconnect();
       socket.removeAllListeners?.();
       this.socket = null;
@@ -399,8 +441,13 @@ export class SocketGameConnection implements GameConnection {
 
   // Socket.IO retains the socket and can queue emits during reconnection.
   // Moves and decisions belong to the current board and must not be queued.
+  private socketForSend(): Socket | null {
+    return this.socket?.connected && this.keepViewer(storedAccount()) ? this.socket : null;
+  }
+
   submitMove(move: Move): void {
-    if (!this.socket?.connected || !this._gameId) {
+    const socket = this.socketForSend();
+    if (!socket || !this._gameId) {
       console.warn('submitMove called without active socket/game');
       return;
     }
@@ -409,7 +456,7 @@ export class SocketGameConnection implements GameConnection {
     // The same endpoints can identify several different payments or windows.
     // Let the host re-enumerate the selected recovery in the current position.
     if (move.type === 'recovery_slide' && move.id) {
-      emitNow(this.socket, 'player_move_by_id', { gameId: this._gameId, moveId: move.id });
+      emitNow(socket, 'player_move_by_id', { gameId: this._gameId, moveId: move.id });
       return;
     }
 
@@ -434,11 +481,12 @@ export class SocketGameConnection implements GameConnection {
       },
     };
 
-    emitNow(this.socket, 'player_move', payload);
+    emitNow(socket, 'player_move', payload);
   }
 
   submitMoveById(moveId: string): void {
-    if (!this.socket?.connected || !this._gameId) {
+    const socket = this.socketForSend();
+    if (!socket || !this._gameId) {
       console.warn('submitMoveById called without active socket/game');
       return;
     }
@@ -448,11 +496,12 @@ export class SocketGameConnection implements GameConnection {
       moveId,
     };
 
-    emitNow(this.socket, 'player_move_by_id', payload);
+    emitNow(socket, 'player_move_by_id', payload);
   }
 
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): boolean {
-    if (!this.socket?.connected || !this._gameId) {
+    const socket = this.socketForSend();
+    if (!socket || !this._gameId) {
       console.warn('respondToChoice called without active socket/game');
       return false;
     }
@@ -469,17 +518,19 @@ export class SocketGameConnection implements GameConnection {
       selectedOption,
     };
 
-    return emitNow(this.socket, 'player_choice_response', response);
+    return emitNow(socket, 'player_choice_response', response);
   }
 
   respondToAIFallback(offerId: string, action: 'local' | 'retry'): void {
-    if (this.socket?.connected && this._gameId) {
-      emitNow(this.socket, 'ai_fallback_response', { gameId: this._gameId, offerId, action });
+    const socket = this.socketForSend();
+    if (socket && this._gameId) {
+      emitNow(socket, 'ai_fallback_response', { gameId: this._gameId, offerId, action });
     }
   }
 
   sendChatMessage(text: string): boolean {
-    if (!this.socket?.connected || !this._gameId) {
+    const socket = this.socketForSend();
+    if (!socket || !this._gameId) {
       console.warn('sendChatMessage called without active socket/game');
       return false;
     }
@@ -489,11 +540,12 @@ export class SocketGameConnection implements GameConnection {
       text,
     } as ChatMessagePayload;
 
-    return emitNow(this.socket, 'chat_message', payload);
+    return emitNow(socket, 'chat_message', payload);
   }
 
   requestRematch(): void {
-    if (!this.socket?.connected || !this._gameId) {
+    const socket = this.socketForSend();
+    if (!socket || !this._gameId) {
       console.warn('requestRematch called without active socket/game');
       return;
     }
@@ -502,11 +554,12 @@ export class SocketGameConnection implements GameConnection {
       gameId: this._gameId,
     };
 
-    emitNow(this.socket, 'rematch_request', payload);
+    emitNow(socket, 'rematch_request', payload);
   }
 
   respondToRematch(requestId: string, accept: boolean): void {
-    if (!this.socket?.connected) {
+    const socket = this.socketForSend();
+    if (!socket) {
       console.warn('respondToRematch called without active socket');
       return;
     }
@@ -516,6 +569,6 @@ export class SocketGameConnection implements GameConnection {
       accept,
     };
 
-    emitNow(this.socket, 'rematch_respond', payload);
+    emitNow(socket, 'rematch_respond', payload);
   }
 }
