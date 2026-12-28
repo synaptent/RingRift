@@ -9,6 +9,8 @@ import type { PlaybackSpeed } from '../../types/replay';
 
 export interface PlaybackControlsProps {
   currentMove: number;
+  /** A service-backed seek can be redirected while its frame loads. */
+  pendingMove?: number | null;
   totalMoves: number;
   isPlaying: boolean;
   playbackSpeed: PlaybackSpeed;
@@ -31,6 +33,7 @@ const SPEED_OPTIONS: PlaybackSpeed[] = [0.5, 1, 2, 4];
 
 export function PlaybackControls({
   currentMove,
+  pendingMove = null,
   totalMoves,
   isPlaying,
   playbackSpeed,
@@ -48,11 +51,14 @@ export function PlaybackControls({
   className = '',
 }: PlaybackControlsProps) {
   const safeTotal = Number.isFinite(totalMoves) && totalMoves > 0 ? Math.floor(totalMoves) : 0;
-  const safeCurrent = Number.isFinite(currentMove)
-    ? Math.max(0, Math.min(safeTotal, Math.floor(currentMove)))
+  const seeking = isLoading && pendingMove !== null;
+  const position = seeking ? pendingMove : currentMove;
+  const safeCurrent = Number.isFinite(position)
+    ? Math.max(0, Math.min(safeTotal, Math.floor(position)))
     : 0;
+  const positionLabel = `${seeking ? 'Loading move' : 'Move'} ${safeCurrent}`;
   const canPlay = !isLoading && (canStepForward || canRestart);
-  const canSeek = !isLoading && safeTotal > 0;
+  const canSeek = (!isLoading || seeking) && safeTotal > 0;
 
   const handleScrubberChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -164,12 +170,12 @@ export function PlaybackControls({
           onChange={handleScrubberChange}
           className="block h-8 w-full cursor-pointer accent-emerald-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 disabled:cursor-not-allowed"
           aria-label="Playback position"
-          aria-valuetext={`Move ${safeCurrent} of ${safeTotal}`}
+          aria-valuetext={`${positionLabel} of ${safeTotal}`}
         />
 
         {/* Move counter */}
         <div className="flex items-center justify-between text-[10px] text-slate-400">
-          <span>Move {safeCurrent}</span>
+          <span>{positionLabel}</span>
           <span>of {safeTotal}</span>
         </div>
       </div>

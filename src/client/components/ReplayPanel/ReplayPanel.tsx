@@ -164,7 +164,7 @@ export function ReplayPanel({
 
   // Handle fork from position
   const handleFork = useCallback(() => {
-    if (playback.currentState && onForkFromPosition) {
+    if (!playback.isLoading && playback.currentState && onForkFromPosition) {
       onForkFromPosition(playback.currentState);
       playback.unloadGame();
     }
@@ -351,6 +351,7 @@ export function ReplayPanel({
         {/* Playback controls */}
         <PlaybackControls
           currentMove={playback.currentMoveNumber}
+          pendingMove={playback.pendingMoveNumber}
           totalMoves={playback.totalMoves}
           isPlaying={playback.isPlaying}
           playbackSpeed={playback.playbackSpeed}
@@ -380,6 +381,7 @@ export function ReplayPanel({
             size="sm"
             fullWidth
             onClick={handleFork}
+            disabled={playback.isLoading}
             title="Fork from here (f)"
           >
             Fork from this position

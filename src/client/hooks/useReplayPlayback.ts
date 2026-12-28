@@ -21,7 +21,14 @@ import { fetchAllReplayMoves } from './replayMovesPaging';
 import type { ReplayMoveRecord, ReplayPlaybackState, PlaybackSpeed } from '../types/replay';
 import type { GameState } from '../../shared/types/game';
 
-const INITIAL_STATE: ReplayPlaybackState = {
+// A seek can be superseded by another drag update. Keep its requested
+// position separate from the last confirmed move and board.
+interface PlaybackState extends ReplayPlaybackState {
+  pendingMoveNumber: number | null;
+}
+
+const INITIAL_STATE: PlaybackState = {
+  pendingMoveNumber: null,
   gameId: null,
   metadata: null,
   currentMoveNumber: 0,
@@ -48,7 +55,7 @@ function getDelayMs(speed: PlaybackSpeed): number {
  */
 const MIN_DELAY_MS = 200;
 
-export interface UseReplayPlaybackReturn extends ReplayPlaybackState {
+export interface UseReplayPlaybackReturn extends PlaybackState {
   /** Load a game for replay */
   loadGame: (gameId: string) => Promise<void>;
   /** Unload current game */
@@ -80,7 +87,7 @@ export interface UseReplayPlaybackReturn extends ReplayPlaybackState {
 }
 
 export function useReplayPlayback(): UseReplayPlaybackReturn {
-  const [state, setState] = useState<ReplayPlaybackState>(INITIAL_STATE);
+  const [state, setState] = useState<PlaybackState>(INITIAL_STATE);
   const queryClient = useQueryClient();
   const service = getReplayService();
   const mountedRef = useRef(true);
@@ -199,6 +206,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
       setState((s) => ({
         ...s,
         isLoading: true,
+        pendingMoveNumber: null,
         error: null,
         isPlaying: false,
       }));
@@ -218,6 +226,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
 
         setState({
           gameId,
+          pendingMoveNumber: null,
           metadata,
           currentMoveNumber: 0,
           totalMoves: metadata.totalMoves,
@@ -277,6 +286,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
         setState((s) => ({
           ...s,
           currentMoveNumber: targetMove,
+          pendingMoveNumber: null,
           currentState: cachedState,
           error: null,
           isLoading: false,
@@ -291,7 +301,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
       }
 
       // No cache - need to fetch
-      setState((s) => ({ ...s, isLoading: true }));
+      setState((s) => ({ ...s, isLoading: true, pendingMoveNumber: targetMove }));
 
       try {
         const newState = await fetchState(gameId, targetMove);
@@ -299,6 +309,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
         setState((s) => ({
           ...s,
           currentMoveNumber: targetMove,
+          pendingMoveNumber: null,
           currentState: newState,
           error: null,
           isLoading: false,
@@ -314,6 +325,7 @@ export function useReplayPlayback(): UseReplayPlaybackReturn {
         setState((s) => ({
           ...s,
           isLoading: false,
+          pendingMoveNumber: null,
           isPlaying: false,
           error: err instanceof Error ? err.message : 'Failed to load state',
         }));

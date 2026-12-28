@@ -5,10 +5,11 @@
  * stepping through moves, and auto-play functionality.
  */
 
-import { render, renderHook, screen, act, waitFor } from '@testing-library/react';
+import { render, renderHook, screen, act, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useReplayPlayback } from '../../../src/client/hooks/useReplayPlayback';
+import { ReplayPanel } from '../../../src/client/components/ReplayPanel/ReplayPanel';
 import * as ReplayServiceModule from '../../../src/client/services/ReplayService';
 import type {
   ReplayGameMetadata,
@@ -16,6 +17,14 @@ import type {
   ReplayStateResponse,
 } from '../../../src/client/types/replay';
 import { createTestGameState } from '../../utils/fixtures';
+
+jest.mock('../../../src/client/hooks/useReplayService', () => ({
+  useReplayServiceAvailable: () => ({ data: true }),
+  useGameList: () => ({ isLoading: true }),
+}));
+jest.mock('../../../src/client/contexts/AccessibilityContext', () => ({
+  useAccessibility: () => ({ effectiveReducedMotion: true }),
+}));
 
 // Mock the ReplayService
 jest.mock('../../../src/client/services/ReplayService', () => ({
@@ -368,6 +377,63 @@ describe('useReplayPlayback', () => {
       expect(mockService.getMoves).not.toHaveBeenCalled();
       await act(async () => second.resolve({ ...createMockMetadata(), gameId: 'B' }));
       expect(result.current).toMatchObject({ gameId: 'B', isLoading: false });
+    });
+
+    it('keeps the service slider responsive through a slow seek but locks it for a new game', async () => {
+      const client = new QueryClient();
+      jest.spyOn(client, 'prefetchQuery').mockResolvedValue(undefined);
+      const fork = jest.fn();
+      const panel = (id: string) => (
+        <QueryClientProvider client={client}>
+          <ReplayPanel requestedGameId={id} onForkFromPosition={fork} />
+        </QueryClientProvider>
+      );
+      const { rerender } = render(panel('A'));
+      const slider = await screen.findByRole('slider', { name: 'Playback position' });
+      const first = deferred<ReplayStateResponse>();
+      const last = deferred<ReplayStateResponse>();
+      mockService.getStateAtMove
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(last.promise);
+      slider.focus();
+      fireEvent.input(slider, { target: { value: '4' } });
+      expect(slider).toBeEnabled();
+      expect(slider).toHaveValue('4');
+      fireEvent.input(slider, { target: { value: '8' } });
+      expect(slider).toHaveFocus();
+      expect(slider).toHaveValue('8');
+      expect(slider).toHaveAttribute('aria-valuetext', 'Loading move 8 of 10');
+      expect(mockService.getStateAtMove).toHaveBeenLastCalledWith('A', 8);
+      expect(screen.getByText('Fork from this position')).toBeDisabled();
+      fireEvent.keyDown(document.body, { key: 'f' });
+      expect(fork).not.toHaveBeenCalled();
+
+      await act(async () => last.resolve(createMockStateResponse(8)));
+      await act(async () => first.resolve(createMockStateResponse(4)));
+      expect(slider).toHaveAttribute('aria-valuetext', 'Move 8 of 10');
+      expect(screen.getByText('Fork from this position')).toBeEnabled();
+
+      const failed = deferred<ReplayStateResponse>();
+      mockService.getStateAtMove.mockReturnValueOnce(failed.promise);
+      fireEvent.input(slider, { target: { value: '9' } });
+      await act(async () => failed.reject(new Error('Frame unavailable')));
+      expect(slider).toHaveAttribute('aria-valuetext', 'Move 8 of 10');
+      expect(slider).toHaveFocus();
+
+      const old = deferred<ReplayStateResponse>();
+      mockService.getStateAtMove.mockReturnValueOnce(old.promise);
+      fireEvent.input(slider, { target: { value: '0' } });
+      expect(slider).toBeEnabled();
+      expect(slider).toHaveValue('0');
+      const replacement = deferred<ReplayGameMetadata>();
+      mockService.getGame.mockReturnValueOnce(replacement.promise);
+      rerender(panel('B'));
+      expect(slider).toBeDisabled();
+      await act(async () => old.resolve(createMockStateResponse(0)));
+      expect(slider).toBeDisabled();
+      await act(async () => replacement.resolve({ ...createMockMetadata(), gameId: 'B' }));
+      expect(slider).toBeEnabled();
+      expect(slider).toHaveAttribute('aria-valuetext', 'Move 0 of 10');
     });
 
     it('ignores seeks from the previous game while its replacement loads', async () => {
