@@ -1,6 +1,6 @@
 import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react';
 import { z } from 'zod';
-import { readWithDeadline } from '../utils/replayRead';
+import { isTerminalReplayStatus, readWithDeadline } from '../utils/replayRead';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { formatVictoryReason } from '../adapters/gameViewModels';
@@ -513,6 +513,10 @@ export function GameHistoryPanel({
       if (request !== replayRequest.current) return;
       if (history.moves.length === 0 && !['completed', 'finished'].includes(details.status)) {
         throw new Error('The recorded game does not confirm an ending before the first move.');
+      }
+      // A live read can have a valid but incomplete sequence of moves.
+      if (!isTerminalReplayStatus(details.status)) {
+        throw new Error('Game details do not confirm that the game ended. Please retry.');
       }
       const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
       setReplayRecord(record);
