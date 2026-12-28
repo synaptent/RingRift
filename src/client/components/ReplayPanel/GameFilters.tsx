@@ -5,6 +5,7 @@
  */
 
 import type { RecordSource } from '../../../shared/types/gameRecord';
+import { SCORE_ENDING_LABEL } from '../../utils/completedGames';
 import type { ReplayGameQueryParams } from '../../types/replay';
 
 export interface GameFiltersProps {
@@ -32,7 +33,7 @@ const PLAYER_COUNT_OPTIONS = [
 
 const TERMINATION_OPTIONS = [
   { value: '', label: 'Any Outcome' },
-  { value: 'ring_elimination', label: 'Ring Elim.' },
+  { value: 'ring_elimination', label: SCORE_ENDING_LABEL },
   { value: 'territory', label: 'Territory' },
   { value: 'last_player_standing', label: 'Last Standing' },
   { value: 'timeout', label: 'Timeout' },

@@ -45,6 +45,7 @@ import {
   type MoveNotationOptions,
 } from '../../shared/engine/notation';
 import type { ConnectionStatus } from '../domain/GameAPI';
+import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
@@ -1578,6 +1579,10 @@ function describeHistoryEntry(
       return `${moveLabel} — ${playerLabel} performed ${action.type}`;
     }
   }
+}
+
+export function formatSummaryVictoryReason(reason: GameResult['reason']): string {
+  return reason === 'ring_elimination' ? SCORE_ENDING_LABEL : formatVictoryReason(reason);
 }
 
 export function formatVictoryReason(reason: GameResult['reason']): string {

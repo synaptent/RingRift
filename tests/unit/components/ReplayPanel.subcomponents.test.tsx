@@ -129,7 +129,7 @@ describe('ReplayPanel subcomponents', () => {
       expect(screen.getByText('42 moves')).toBeInTheDocument();
 
       // Termination reason mapping
-      expect(screen.getByText('Ring Elim.')).toBeInTheDocument();
+      expect(screen.getByText('Points or ring elimination')).toBeInTheDocument();
 
       // Pagination summary
       expect(screen.getByText('1–2 of 25')).toBeInTheDocument();

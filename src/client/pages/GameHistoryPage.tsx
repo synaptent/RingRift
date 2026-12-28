@@ -11,7 +11,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { gameApi, type GameSummary } from '../services/api';
 import { GameHistorySkeleton } from '../components/Skeleton';
-import { formatVictoryReason } from '../adapters/gameViewModels';
+import { formatSummaryVictoryReason } from '../adapters/gameViewModels';
 import type { BoardType, GameResult } from '../../shared/types/game';
 
 function downloadFile(content: string, filename: string, mimeType: string) {
@@ -388,7 +388,7 @@ function AccountHistory({ userId }: { userId: string }) {
               const reasonLabel =
                 reason && reason !== 'draw' && result !== 'Abandoned'
                   ? isVictoryReason(reason)
-                    ? formatVictoryReason(reason)
+                    ? formatSummaryVictoryReason(reason)
                     : reason
                   : null;
 

@@ -4,7 +4,7 @@
 
 import type { Ref } from 'react';
 import type { ReplayGameMetadata } from '../../types/replay';
-import { countIdPrefixes, historyDate } from '../../utils/completedGames';
+import { countIdPrefixes, historyDate, SCORE_ENDING_LABEL } from '../../utils/completedGames';
 
 export interface GameListProps {
   games: ReplayGameMetadata[];
@@ -50,7 +50,7 @@ function formatBoardType(boardType: string): string {
 }
 
 const ENDING_LABELS = new Map([
-  ['ring_elimination', 'Ring Elim.'],
+  ['ring_elimination', SCORE_ENDING_LABEL],
   ['territory', 'Territory'],
   ['territory_control', 'Territory'],
   ['lps', 'LPS'],

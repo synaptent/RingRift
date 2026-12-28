@@ -349,7 +349,7 @@ describe('ProfilePage recent games reason labels', () => {
   });
 
   it.each([
-    { reason: 'ring_elimination', expected: 'Ring Elimination' },
+    { reason: 'ring_elimination', expected: 'Points or ring elimination' },
     { reason: 'territory_control', expected: 'Territory Control' },
     { reason: 'timeout', expected: 'Timeout' },
     { reason: 'resignation', expected: 'Resignation' },

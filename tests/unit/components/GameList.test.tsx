@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
@@ -12,6 +11,9 @@ describe('GameList', () => {
     numPlayers: 2,
     winner: 0,
     totalMoves: 42,
+    totalTurns: 10,
+    completedAt: null,
+    durationMs: null,
     terminationReason: 'ring_elimination',
     createdAt: '2024-12-13T10:30:00Z',
     source: 'self_play',
@@ -67,7 +69,7 @@ describe('GameList', () => {
     it('renders termination reason', () => {
       render(<GameList {...defaultProps} />);
 
-      expect(screen.getByText('Ring Elim.')).toBeInTheDocument();
+      expect(screen.getByText('Points or ring elimination')).toBeInTheDocument();
     });
 
     it('renders formatted date', () => {
@@ -125,7 +127,7 @@ describe('GameList', () => {
   });
 
   describe('termination reason formatting', () => {
-    it('formats ring_elimination', () => {
+    it('groups points and ring elimination when the scoring mode is missing', () => {
       render(
         <GameList
           {...defaultProps}
@@ -133,7 +135,7 @@ describe('GameList', () => {
         />
       );
 
-      expect(screen.getByText('Ring Elim.')).toBeInTheDocument();
+      expect(screen.getByText('Points or ring elimination')).toBeInTheDocument();
     });
 
     it('formats territory', () => {

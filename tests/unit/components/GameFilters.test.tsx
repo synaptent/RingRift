@@ -108,11 +108,13 @@ describe('GameFilters', () => {
       expect(select).toContainHTML('<option value="">Any Outcome</option>');
     });
 
-    it('has Ring Elim. option', () => {
+    it('groups points and ring elimination under the recorded outcome', () => {
       render(<GameFilters {...defaultProps} />);
 
       const select = screen.getByLabelText(/Filter by outcome/i);
-      expect(select).toContainHTML('<option value="ring_elimination">Ring Elim.</option>');
+      const option = screen.getByRole('option', { name: 'Points or ring elimination' });
+      expect(select).toContainElement(option);
+      expect(option).toHaveValue('ring_elimination');
     });
 
     it('has Territory option', () => {
