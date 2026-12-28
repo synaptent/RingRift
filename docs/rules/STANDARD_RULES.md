@@ -74,7 +74,7 @@ and 28% on joined sides differ between the rules, because openings that lose at 
 61 to 23% of games, the player with more stacks won 67 instead of 44%, and games of more than 40 turns rose from 17 to 31%.
 
 **Language models** played the computer and gave marks from 1 to 5 for wanting to play again. On `square8` to 48 they gave 1.3
-with sudden death (6 games, all lost to a claim, half of them within 7 turns) and 3.0 with keep a stack (17 games). On
+with sudden death (6 games, all lost to a claim, four of them within 7 turns) and 3.0 with keep a stack (17 games). On
 `hex8` to 60 they gave 2.5 (4 games) and 3.7 (12 games). These are few games.
 
 What this says:
