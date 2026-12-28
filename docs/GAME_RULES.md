@@ -131,9 +131,8 @@ markers of one single color (any player's), collapsed spaces and board edges.
 Stacks are never walls.
 
 A region is eligible if at least one player with rings on the board controls no
-stack inside it, and you control a stack outside it to pay with. On square boards
-you need two, so that one is left after paying. For each
-eligible region, the acting player may:
+stack inside it, and you control a stack outside it to pay with. You need two,
+so that one is left after paying. For each eligible region, the acting player may:
 
 - eliminate every stack inside that region
 - claim every space in that region as permanent territory, together with the

@@ -10,9 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **New games score points.** A turn scores the rings you eliminated times the stacks you control when it ends, on every
-  board. Two players on 8×8 start with 24 rings and play to 48.
-- **On square boards a territory claim must leave you a stack.** The earlier rule is the option "Sudden death". Hex
-  boards keep the earlier rule for now.
+  board. On 8×8 everyone starts with 24 rings; two players play to 48, three or four to 24.
+- **A territory claim must leave you a stack**, on every board. The earlier rule is the option "Sudden death".
 - "Classic" games with the earlier rules can still be chosen. Existing games and replays keep the rules they were
   started with.
 - See `docs/rules/STANDARD_RULES.md` for the numbers and for what is still provisional.
