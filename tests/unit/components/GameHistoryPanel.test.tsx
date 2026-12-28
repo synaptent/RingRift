@@ -755,6 +755,29 @@ describe('GameHistoryPanel', () => {
       }
     );
 
+    it('does not treat a failed details read as evidence for or against the winner', async () => {
+      mockGetGameHistory.mockResolvedValueOnce(legacyHistory({ reason: 'timeout', winner: 1 }));
+      mockGetGameDetails
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce(won(2))
+        .mockRejectedValueOnce(new Error('Offline again'))
+        .mockResolvedValueOnce(won(1));
+      render(<GameHistoryPanel gameId="game-1" />);
+      fireEvent.click(await screen.findByTestId('open-replay-button'));
+      expect(await screen.findByText(/Replay unavailable: Offline/)).toBeVisible();
+      expect(screen.getByText('Won by player 1')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry replay' }));
+      expect(await screen.findByText(/Inconsistent replay winner/)).toBeVisible();
+      expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry replay' }));
+      expect(await screen.findByText(/Offline again/)).toBeVisible();
+      expect(screen.queryByText(/Won by player /)).toBeNull();
+      expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry replay' }));
+      expect(await screen.findByTestId('board-view')).toBeVisible();
+      expect(screen.getByText('Won by player 1')).toBeVisible();
+    });
+
     it('withdraws a reported territory winner if the final board is still active', async () => {
       mockGetGameHistory.mockResolvedValueOnce(
         legacyHistory({ reason: 'territory_control', winner: 2 })

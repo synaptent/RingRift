@@ -349,7 +349,10 @@ export function GameHistoryPanel({
     cachedRecord && boardType !== undefined && cachedRecord.boardType !== boardType;
   const replayRecord = wrongBoard ? null : cachedRecord;
   const [replayMoves, setReplayMoves] = useState<Move[]>([]);
-  const [metadataError, setMetadataError] = useState<string | null>(null);
+  const [metadataError, setMetadataError] = useState<{
+    message: string;
+    disputed: boolean;
+  } | null>(null);
   const [currentMoveIndex, setCurrentMoveIndex] = useState(0);
   const pausePlayback = useRef<(() => void) | null>(null);
   const [isViewingHistory, setIsViewingHistory] = useState(false);
@@ -475,14 +478,16 @@ export function GameHistoryPanel({
   }, [position]);
 
   const replayGameState = position?.state;
-  const replayError = wrongBoard
-    ? 'The replay board does not match this game.'
-    : (metadataError ?? position?.message);
+  const failure = wrongBoard
+    ? { message: 'The replay board does not match this game.', disputed: true }
+    : (metadataError ?? (position?.message ? { message: position.message, disputed: true } : null));
+  const replayError = failure?.message;
   // Older histories can omit the seat. Only a replay that opens successfully
   // can recover it from the winning account, including after a swap.
   const result = history?.result;
   const unconfirmed =
-    !!replayError || (result?.reason === 'draw' && result.winner === undefined && !replayGameState);
+    failure?.disputed ||
+    (result?.reason === 'draw' && result.winner === undefined && !replayGameState);
   const winner = unconfirmed
     ? undefined
     : result?.winner === undefined && replayGameState
@@ -496,7 +501,7 @@ export function GameHistoryPanel({
     setLoading(true);
     setReplayOpen(false);
     setReplayRecord(null);
-    setMetadataError(replayError ?? null);
+    setMetadataError(failure);
     setReloadVersion((v) => v + 1);
   };
 
@@ -531,13 +536,17 @@ export function GameHistoryPanel({
     setReplayLoading(true);
     setReplayRecord(null);
     // Keep the disputed result unconfirmed until the retry succeeds.
-    setMetadataError(replayError ?? null);
+    setMetadataError(failure);
 
+    // An unavailable server neither challenges the reported result nor
+    // settles an earlier mismatch. Only inspect replies for this request.
+    let receivedDetails = false;
     try {
       const details = await readWithDeadline(request, 'The replay request timed out.', (signal) =>
         gameApi.getGameDetails(gameId, signal)
       );
       if (request !== replayRequest.current) return;
+      receivedDetails = true;
       if (history.moves.length === 0 && !['completed', 'finished'].includes(details.status)) {
         throw new Error('The recorded game does not confirm an ending before the first move.');
       }
@@ -556,7 +565,7 @@ export function GameHistoryPanel({
       if (request !== replayRequest.current) return;
       setReplayOpen(true);
       const message = replayReadMessage(err, 'Failed to load replay metadata for this game');
-      setMetadataError(message);
+      setMetadataError({ message, disputed: receivedDetails || !!failure?.disputed });
       latestOnError.current?.(err instanceof Error ? err : new Error(message));
     } finally {
       if (request === replayRequest.current) {

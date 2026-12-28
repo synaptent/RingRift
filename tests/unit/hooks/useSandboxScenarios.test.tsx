@@ -2,7 +2,6 @@ import { renderHook, act } from '@testing-library/react';
 import {
   useSandboxScenarios,
   type ScenarioData,
-  type LoadedScenario,
   extractChainCapturePath,
 } from '../../../src/client/hooks/useSandboxScenarios';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
