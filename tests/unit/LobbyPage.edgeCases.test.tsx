@@ -74,6 +74,7 @@ describe('LobbyPage edge cases', () => {
       leaveQueue: jest.fn(),
     } as unknown as ReturnType<typeof useMatchmaking>);
     mockedUseLobbyGames.mockReturnValue({
+      checkingSeatIds: new Set<string>(),
       availableGames: [],
       activeGames: [],
       isLoadingGames: false,
@@ -84,6 +85,7 @@ describe('LobbyPage edge cases', () => {
 
   it('does not treat unchecked showInProgress or whitespace-only search as active filters, and trims search queries', () => {
     mockedUseLobbyGames.mockReturnValue({
+      checkingSeatIds: new Set<string>(),
       availableGames: [],
       activeGames: [],
       isLoadingGames: false,
@@ -127,6 +129,7 @@ describe('LobbyPage edge cases', () => {
     });
 
     mockedUseLobbyGames.mockReturnValue({
+      checkingSeatIds: new Set<string>(),
       availableGames: [oneHuman, humanPlusTwoAi],
       activeGames: [
         {
@@ -180,6 +183,7 @@ describe('LobbyPage edge cases', () => {
     );
 
     mockedUseLobbyGames.mockReturnValue({
+      checkingSeatIds: new Set<string>(),
       availableGames: [makeGame({ id: 'g-join' })],
       activeGames: [],
       isLoadingGames: false,

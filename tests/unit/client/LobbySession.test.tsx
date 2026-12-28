@@ -25,6 +25,7 @@ const mockRefresh = jest.fn();
 jest.mock('../../../src/client/hooks/useLobbyGames', () => ({
   useLobbyGames: () => ({
     activeGames: [],
+    checkingSeatIds: new Set<string>(),
     availableGames: ['open', 'mine'].map((id) => ({
       id,
       status: 'waiting',

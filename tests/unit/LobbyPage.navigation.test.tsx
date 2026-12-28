@@ -30,6 +30,7 @@ const mockRemove = jest.fn();
 jest.mock('../../src/client/hooks/useLobbyGames', () => ({
   useLobbyGames: () => ({
     activeGames: [],
+    checkingSeatIds: new Set<string>(),
     availableGames: [
       {
         id: 'room',

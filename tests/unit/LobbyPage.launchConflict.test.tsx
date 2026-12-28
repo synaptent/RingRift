@@ -24,6 +24,7 @@ jest.mock('../../src/client/hooks/useLobbyGames', () => ({
     isLoadingGames: false,
     fetchAvailableGames: mockRefresh,
     activeGames: [],
+    checkingSeatIds: new Set<string>(),
     availableGames: ['alpha', 'beta', 'mine'].map((id) => ({
       id,
       boardType: 'hex8',

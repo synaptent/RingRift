@@ -150,11 +150,18 @@ function lobbyRows<T, Row>(
   return valid;
 }
 
-type LobbyActions = { refresh: () => Promise<void>; remove: (id: string) => void };
+type LobbyActions = {
+  refresh: (uncertainRoomId?: string) => Promise<void>;
+  remove: (id: string) => void;
+};
+type WaitingRooms = { availableGames: Game[]; checkingSeatIds: ReadonlySet<string> };
+function emptyWaitingRooms(): WaitingRooms {
+  return { availableGames: [], checkingSeatIds: new Set() };
+}
 
 export function useLobbyGames(userId: string) {
   const [activeGames, setActiveGames] = useState<ResumeCard[]>([]);
-  const [availableGames, setAvailableGames] = useState<Game[]>([]);
+  const [{ availableGames, checkingSeatIds }, setWaitingRooms] = useState(emptyWaitingRooms);
   const [isLoadingGames, setLoading] = useState(true);
   // Retired callers must not pick up a new account's action handlers,
   // including after signing back into the original account.
@@ -176,7 +183,7 @@ export function useLobbyGames(userId: string) {
       for (const read of pending.values()) read.abort();
       pending.clear();
     }
-    setAvailableGames([]);
+    setWaitingRooms(emptyWaitingRooms());
     setActiveGames([]);
     setLoading(true);
 
@@ -192,7 +199,7 @@ export function useLobbyGames(userId: string) {
         loading = undefined;
         stopSeatReads();
         activeIds.clear();
-        setAvailableGames([]);
+        setWaitingRooms(emptyWaitingRooms());
         setActiveGames([]);
         setLoading(false);
         viewerSession = null;
@@ -210,14 +217,26 @@ export function useLobbyGames(userId: string) {
       pending.get(id)?.abort();
       pending.delete(id);
       const waiting = game?.status === 'waiting' && !activeIds.has(id) ? game : undefined;
-      setAvailableGames((previous) => {
-        const rest = previous.filter((g) => g.id !== id);
-        return waiting ? [waiting, ...rest] : rest;
+      setWaitingRooms((previous) => {
+        const rest = previous.availableGames.filter((g) => g.id !== id);
+        const checking = new Set(previous.checkingSeatIds);
+        checking.delete(id);
+        return { availableGames: waiting ? [waiting, ...rest] : rest, checkingSeatIds: checking };
       });
     }
 
-    async function refresh() {
+    function pauseSeatActions(gameId: string) {
+      setWaitingRooms((previous) => ({
+        ...previous,
+        checkingSeatIds: new Set(previous.checkingSeatIds).add(gameId),
+      }));
+    }
+
+    async function refresh(uncertainRoomId?: string) {
       if (closed || !checkViewer('refresh')) return;
+      // A join or departure can commit after its response is lost.
+      // Pause that seat until the list or a live update wins.
+      if (uncertainRoomId) pauseSeatActions(uncertainRoomId);
       lists?.abort();
       const controller = new AbortController();
       lists = controller;
@@ -273,11 +292,28 @@ export function useLobbyGames(userId: string) {
           if (!changed.has(game.id) && !activeIds.has(game.id)) byId.set(game.id, game);
         }
       }
-      setAvailableGames((previous) => [
-        ...previous.filter((g) => changed.has(g.id)),
-        ...byId.values(),
-      ]);
+      const checking = new Set(pending.keys());
+      setWaitingRooms((previous) => ({
+        checkingSeatIds: checking,
+        availableGames: [
+          ...previous.availableGames.filter((g) => changed.has(g.id)),
+          ...byId.values(),
+        ],
+      }));
       setLoading(false);
+    }
+
+    // Pause only cards already on screen. A newer socket update can
+    // confirm an individual room before the replacement lists arrive.
+    function recheckSeats(scope: 'all' | 'private') {
+      setWaitingRooms((previous) => {
+        const checking = new Set(previous.checkingSeatIds);
+        for (const game of previous.availableGames) {
+          if (scope === 'all' || !game.allowSpectators) checking.add(game.id);
+        }
+        return { ...previous, checkingSeatIds: checking };
+      });
+      return refresh();
     }
 
     async function refreshSeats(event: { gameId: string }) {
@@ -287,6 +323,7 @@ export function useLobbyGames(userId: string) {
       pending.get(gameId)?.abort();
       const request = new AbortController();
       pending.set(gameId, request);
+      pauseSeatActions(gameId);
       const { bounded, clear } = lobbyDeadline(request);
       let game: Game | undefined;
       try {
@@ -338,10 +375,11 @@ export function useLobbyGames(userId: string) {
           stopSocket?.();
           return;
         }
-        if (subscribed) void refresh();
+        // Resubscribing does not replay starts or departures missed offline.
+        if (subscribed) void recheckSeats('all');
         subscribed = true;
       };
-      const changed = () => (current() ? refresh() : undefined);
+      const changed = () => (current() ? recheckSeats('private') : undefined);
       const joined = (event: { gameId: string }) => (current() ? refreshSeats(event) : undefined);
       const created = (game: Game) => {
         if (!current()) return;
@@ -416,9 +454,11 @@ export function useLobbyGames(userId: string) {
   const current = listOwner === session;
   return {
     availableGames: current ? availableGames : [],
+    checkingSeatIds: current ? checkingSeatIds : new Set<string>(),
     activeGames: current ? activeGames : [],
     isLoadingGames: !current || isLoadingGames,
-    fetchAvailableGames: () => session.actions.current?.refresh(),
+    fetchAvailableGames: (uncertainRoomId?: string) =>
+      session.actions.current?.refresh(uncertainRoomId),
     removeGame: (id: string) => session.actions.current?.remove(id),
   };
 }
