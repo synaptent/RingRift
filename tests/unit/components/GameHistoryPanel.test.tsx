@@ -1182,7 +1182,7 @@ describe('GameHistoryPanel', () => {
     });
   });
 
-  async function openTwoMoveReplay(onRender?: React.ProfilerOnRenderCallback) {
+  function twoMoveRecording() {
     const move1 = createMove({
       moveNumber: 1,
       moveData: {
@@ -1228,6 +1228,11 @@ describe('GameHistoryPanel', () => {
       },
     });
 
+    return { history, details };
+  }
+
+  async function openTwoMoveReplay(onRender?: React.ProfilerOnRenderCallback) {
+    const { history, details } = twoMoveRecording();
     mockGetGameHistory.mockResolvedValueOnce(history);
     mockGetGameDetails.mockResolvedValueOnce(details);
 
@@ -1392,6 +1397,35 @@ describe('GameHistoryPanel', () => {
       expect(screen.getByText('Move 1 of 2')).toBeInTheDocument();
     });
   });
+
+  it.each([0, 2])(
+    'refuses a one-move history when the completed game details report %i moves',
+    async (moveCount) => {
+      const { history, details } = twoMoveRecording();
+      mockGetGameHistory.mockResolvedValueOnce({
+        ...history,
+        moves: history.moves.slice(0, 1),
+        totalMoves: 1,
+      });
+      mockGetGameDetails.mockResolvedValueOnce({ ...details, moveCount });
+      render(<GameHistoryPanel gameId={history.gameId} />);
+      const open = await screen.findByTestId('open-replay-button');
+      await act(async () => {
+        fireEvent.click(open);
+      });
+      expect(screen.queryByTestId('board-view')).toBeNull();
+      expect(screen.getByText(/move counts disagree/i)).toBeVisible();
+
+      mockGetGameHistory.mockResolvedValueOnce(history);
+      mockGetGameDetails.mockResolvedValueOnce(details);
+      fireEvent.click(screen.getByRole('button', { name: 'Reload history' }));
+      fireEvent.click(await screen.findByTestId('open-replay-button'));
+      expect(await screen.findByTestId('board-view')).toBeVisible();
+      expect(screen.getByLabelText('Move scrubber')).toHaveValue('2');
+      expect(mockGetGameHistory).toHaveBeenCalledTimes(2);
+      expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+    }
+  );
 
   it.each([
     ['a gap in action numbers', createMove({ moveNumber: 2 })],

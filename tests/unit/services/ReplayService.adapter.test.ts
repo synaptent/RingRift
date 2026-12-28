@@ -34,6 +34,21 @@ describe('ReplayService adaptHistoryToGameRecord – outcome mapping', () => {
     };
   }
 
+  it('accepts an earlier history when the game is still active', () => {
+    const details = createDetails({ status: 'active', moveCount: 1 });
+    expect(adaptHistoryToGameRecord(createHistory(), details).record.moves).toEqual([]);
+  });
+
+  it.each(['completed', 'abandoned', 'finished'])(
+    'rejects an empty history when a game marked %s has recorded moves',
+    (status) => {
+      const details = createDetails({ status, moveCount: 1 });
+      expect(() => adaptHistoryToGameRecord(createHistory(), details)).toThrow(
+        /move counts disagree/i
+      );
+    }
+  );
+
   it('retains local identity and rejects a substitution attributed to a human seat', () => {
     const ai = {
       playerNumber: 2,
