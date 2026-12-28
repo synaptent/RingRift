@@ -5,7 +5,8 @@ old four-score framework with six project-facing categories that map directly to
 the repository's current risks: correctness, navigability, operational
 reliability, surface-area discipline, credibility, and playability.
 
-Status is current as of April 16, 2026.
+The scores below are human assessments from April 16, 2026. For measured
+source counts, see [Code health measurements](#code-health-measurements).
 
 ## Current Scores
 
@@ -90,7 +91,72 @@ test:coverage:training-contracts`, then wired the command into
   `secrets.*` directly in a step `if` expression. The supported-path gate now
   catches that class before GitHub Actions drops a jobless failed run.
 
-## Recent Quality Baseline
+## Code health measurements
+
+The [December 27, 2026 baseline](data/code_health_baseline.json) records 336
+static test markers in 126 files: 315 under `ai-service/tests/` and 21 under
+`tests/`. The import scan found 17 candidates and no Python syntax errors.
+Of 1,500 production modules measured, the largest was
+`src/client/sandbox/ClientSandboxEngine.ts` at 5,045 lines.
+
+**Hosted browser evidence, separate from the static snapshot.** In
+[run 52185438968, attempt 1](https://github.com/synaptent/RingRift/actions/runs/52185438968/attempts/1)
+at `e00f6df5f`, the three functional shards reported 86, 95 and 72 passes
+and no flaky results. Both latency tests passed with one worker and zero
+retries. This is one observation, not a historical flake rate.
+
+Run `npm run quality:baseline` with Python 3.11 as `python3` (or run
+`python3.11 scripts/code_health_baseline.py` directly) to refresh
+`docs/data/code_health_baseline.json`. The generator reads the working copies
+of Git-tracked files. Stage new source files before refreshing. Review the
+snapshot diff alongside the source change. To print the same JSON without
+writing a file, run `python3.11 scripts/code_health_baseline.py --stdout`.
+This report does not set budgets or change the human assessments above.
+
+- **Static test markers** are source locations, not runtime skips. The scanner
+  recognizes common line-leading Jest, Playwright, pytest and unittest forms
+  under `tests/` and `ai-service/tests/`. A module-wide
+  `pytestmark = pytest.mark.skip(...)` counts as one site, regardless of the
+  number of tests it affects. The scanner does not evaluate conditions,
+  expand parameterized cases, detect inline `marks=` arguments or resolve aliases.
+- **Direct-import candidates** have no detected reference from another
+  tracked Python module in `ai-service/`. Package initializers, main modules,
+  CLI entry points and main guards are excluded. Inspect the unparsed list,
+  dynamic imports and external entry points before drawing conclusions.
+  This list is not evidence that a file can be deleted.
+- **Largest noncanonical modules** lists the top 25 production files under `src/`
+  and `ai-service/app/` by physical lines, breaking ties by path. The
+  generator excludes shared engine and type definitions, Python engine,
+  models and rules, and recognized generated files and tests.
+- **Browser first-attempt flakes** require evidence from hosted runs. A
+  passing retry can hide an initial failure. An unavailable measurement is
+  not a count of zero.
+
+### Check a change
+
+With dependencies installed, run `npm run quality:check` against `origin/main`
+or `npm run quality:check -- --base <revision>`. Stage new files first. The
+supported-path job uses the first parent of the tested merge, so unrelated
+changes already on main do not count against the PR. Refreshing the snapshot
+in the same change cannot raise its own limits.
+
+- Each listed hotspot may shrink but may not grow relative to its base source.
+  Other production files, including new ones, may not grow past the smallest
+  entry in the base top 25 (2,492 lines in the December report). The exclusions
+  above apply. A rename is a new path.
+- For changed tests, compare syntax rather than line numbers. A new, replaced
+  or duplicated skip, expected failure or TODO fails, even if another marker
+  disappears. Removing one is fine. The check follows direct calls and Python
+  decorators, including multiline arguments, not dynamic aliases. This is
+  a comparison with existing source, not an approval of old skips.
+- Each hosted Playwright shard prints first-attempt counts, skips, unexpected
+  passes and retry-assisted passes. A recovered failure emits a flake warning;
+  it does not erase the original Playwright outcome. Missing, incomplete or
+  entirely skipped reports fail. The JSON input stays in runner temporary
+  storage; use the HTML report for individual failures. The latency shard
+  still has one worker and zero retries.
+
+## Historical quality baseline (April 2026)
 
 - Python gate: `cd ai-service && PYTHONPATH=. python3 -m pytest tests/unit/ tests/contracts/ -x -q --timeout=120` passed with `33508 passed`, `8 skipped`, and `3 warnings`.
 - TypeScript gate: `npm test` passed with `11742 passed`, `200 skipped`, `1 todo`, `582` suites passed, `50` suites skipped, and `1` snapshot passed.

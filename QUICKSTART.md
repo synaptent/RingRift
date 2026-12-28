@@ -16,6 +16,10 @@ For the current research evidence, see [docs/RESULTS.md](/docs/RESULTS.md).
 - Python `3.11` or newer
 - Docker and Docker Compose for local Postgres and Redis
 
+After installing dependencies, run `npm run doctor` to check your setup.
+Use `npm run doctor -- --strict` for an offline check of the toolchain,
+dependencies and generated Prisma client. Add `--json` for machine-readable output.
+
 ## Two-minute product demo
 
 This is the fastest way to see RingRift as a reviewer: it opens the anonymous

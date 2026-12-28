@@ -34,7 +34,6 @@ import {
   playsOnAfterDeparture,
 } from '../../shared/engine/departures';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
-import { edgesForRules } from '../../shared/engine/joinedEdges';
 import type { RulesOptions } from '../../shared/types/game';
 import type {
   BoardState,
@@ -76,8 +75,6 @@ import {
   applyEliminateRingsFromStackDecision,
   enumerateTerritoryEliminationMoves,
   applyCaptureSegment as applyCaptureSegmentAggregate,
-  enumerateAllCaptureMoves as enumerateAllCaptureMovesAggregate,
-  enumerateSimpleMovesForPlayer,
   computeRingEliminationVictoryThreshold,
   computeTerritoryVictoryMinimum,
   // Canonical placement aggregate API (TS SSOT)
@@ -169,10 +166,9 @@ import {
   type DecisionMappingContext,
 } from './sandboxDecisionMapping';
 import { chooseLineDecisionMove } from '../../shared/engine/lineDecisionChoices';
-
-/** Whether a move takes this way, when one is asked for. */
-const goesBy = (move: Move, way: Position | undefined) =>
-  !way || (!!move.direction && positionsEqual(move.direction, way));
+import { goesBy, waysTo } from './joinedEdgeWays';
+import { captureSegmentsFrom } from './sandboxCaptures';
+import { createEmptyBoard } from './localSandboxController';
 
 const SANDBOX_AI_STALL_DIAGNOSTICS = isSandboxAiStallDiagnosticsEnabled();
 const normalizeMoveType = (moveType: Move['type']): Move['type'] =>
@@ -490,7 +486,7 @@ export class ClientSandboxEngine {
     // Initialize with temporary seed; will be set from gameState if provided
     this.rng = new SeededRNG(generateGameSeed());
 
-    const board = this.createEmptyBoard(config.boardType, config.rulesOptions);
+    const board = createEmptyBoard(config.boardType, config.rulesOptions);
     const clampDifficulty = (value: number) => Math.max(1, Math.min(10, Math.round(value)));
 
     // Store AI difficulties for use by sandbox AI hooks (default to D4 if not provided)
@@ -1753,29 +1749,9 @@ export class ClientSandboxEngine {
     return allLandings;
   }
 
-  /**
-   * With joined edges, two ways can lead to the same space. When they do, these
-   * are the moves to choose from; otherwise there is nothing to ask.
-   */
+  /** The moves to choose from when several ways lead to a space (joined edges). */
   public getWaysTo(from: Position | undefined, to: Position): Move[] {
-    const state = this.gameState;
-    const player = state.currentPlayer;
-    if (!state.board.edges) return [];
-    // Without a chosen stack only a jump can be meant: any other click places a ring or picks a stack.
-    if (!from && !['capture', 'chain_capture'].includes(state.currentPhase)) return [];
-    // A stack can be moved straight from the placement step, before its moves are listed.
-    const moves =
-      state.currentPhase === 'ring_placement'
-        ? [
-            ...enumerateSimpleMovesForPlayer(state, player),
-            ...enumerateAllCaptureMovesAggregate(state, player),
-          ]
-        : this.getValidMoves(player);
-    const ways = moves.filter(
-      (m) =>
-        m.direction && m.from && (!from || positionsEqual(m.from, from)) && positionsEqual(m.to, to)
-    );
-    return ways.length > 1 ? ways : [];
+    return waysTo(this.gameState, from, to, (player) => this.getValidMoves(player));
   }
 
   /**
@@ -2186,20 +2162,6 @@ export class ClientSandboxEngine {
 
   // === Internal helpers ===
 
-  private createEmptyBoard(boardType: BoardType, rules: RulesOptions | undefined): BoardState {
-    const config = BOARD_CONFIGS[boardType];
-    return {
-      stacks: new Map<string, RingStack>(),
-      markers: new Map(),
-      collapsedSpaces: new Map(),
-      territories: new Map(),
-      formedLines: [],
-      eliminatedRings: {},
-      size: config.size,
-      type: boardType,
-      ...edgesForRules(boardType, rules),
-    };
-  }
   private createHypotheticalBoardWithPlacement(
     board: BoardState,
     position: Position,
@@ -2239,30 +2201,8 @@ export class ClientSandboxEngine {
   private enumerateCaptureSegmentsFrom(
     from: Position,
     playerNumber: number
-  ): Array<{ from: Position; target: Position; landing: Position; direction?: Position }> {
-    const board = this.gameState.board;
-    // Use the shared enumerateAllCaptureMovesAggregate helper but scoped to a single position.
-    // This ensures we use the exact same logic as the backend and shared engine.
-    // We construct a temporary GameState that wraps the current board so the aggregate
-    // can inspect it.
-    const tempState: GameState = {
-      ...this.gameState,
-      board,
-      currentPlayer: playerNumber,
-    };
-
-    // The aggregate enumerates ALL captures for the player. We filter for the specific 'from' position.
-    const allCaptures = enumerateAllCaptureMovesAggregate(tempState, playerNumber);
-    const fromKey = positionToString(from);
-
-    return allCaptures
-      .filter((m) => m.from && positionToString(m.from) === fromKey)
-      .map((m) => ({
-        from: m.from as Position,
-        target: m.captureTarget as Position,
-        landing: m.to as Position,
-        ...(m.direction && { direction: m.direction }),
-      }));
+  ): ReturnType<typeof captureSegmentsFrom> {
+    return captureSegmentsFrom(this.gameState, from, playerNumber);
   }
 
   /**

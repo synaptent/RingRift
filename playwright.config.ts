@@ -1,4 +1,4 @@
-import { defineConfig, devices } from '@playwright/test';
+import { defineConfig, devices, type ReporterDescription } from '@playwright/test';
 
 /**
  * Playwright Configuration for RingRift E2E Tests
@@ -29,6 +29,10 @@ import { defineConfig, devices } from '@playwright/test';
 
 // CI detection
 const CI = process.env.CI === 'true';
+const attemptsFile = process.env.RR_ATTEMPTS_FILE;
+const attemptReporters: ReporterDescription[] = attemptsFile
+  ? [['json', { outputFile: attemptsFile }]]
+  : [];
 
 // Configuration constants
 const BASE_URL = process.env.E2E_BASE_URL || 'http://localhost:5173';
@@ -89,6 +93,7 @@ export default defineConfig({
     ? [
         ['github'], // GitHub Actions annotations
         ['html', { open: 'never' }], // HTML report (don't auto-open in CI)
+        ...attemptReporters,
       ]
     : 'list',
 

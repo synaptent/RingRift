@@ -72,6 +72,9 @@ jobs:
         with:
           run-prisma-generate: 'true'
 
+      - name: Check developer prerequisites without contacting services
+        run: npm run doctor -- --strict
+
       - name: Run ESLint
         run: npm run lint -- --format stylish
 
@@ -1111,6 +1114,7 @@ jobs:
         # breach. The limits are in tests/e2e/helpers/moveLatency.ts.
         env:
           SUITE: ${{ matrix.slug }}
+          RR_ATTEMPTS_FILE: ${{ runner.temp }}/playwright-attempts.json
           AI_SERVICE_URL: http://127.0.0.1:8001
           RINGRIFT_INFERENCE_ONLY: '1'
           RINGRIFT_ORCHESTRATION: '0'
@@ -1133,6 +1137,10 @@ jobs:
           # Collect the full visual suite on layout changes. A single failing
           # assertion still fails this job. Keep the cap for systemic outages.
           npm run test:e2e:chromium -- ${{ matrix.args }}
+
+      - name: Show first attempts and retry-assisted passes
+        if: always()
+        run: python3 scripts/check_browser_attempts.py "$RUNNER_TEMP/playwright-attempts.json"
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@v7

@@ -38,9 +38,7 @@ import { SelfPlayBrowser } from '../components/SelfPlayBrowser';
 import { SaveStateDialog } from '../components/SaveStateDialog';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { LastStackDialog } from '../components/LastStackDialog';
-import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
-import { WayChoiceDialog } from '../components/WayChoiceDialog';
-import type { PathStep } from '../components/board/geometry';
+import { MoveChoiceDialog } from '../components/MoveChoiceDialog';
 import { TerritoryRegionChoiceDialog } from '../components/TerritoryRegionChoiceDialog';
 import { LineRewardChoices } from '../components/game/LineRewardChoices';
 import { GameTable } from '../components/game/GameTable';
@@ -123,6 +121,7 @@ import { useSandboxDiagnostics } from '../hooks/useSandboxDiagnostics';
 import { useBoardOverlays } from '../hooks/useBoardViewProps';
 import { useGameLaunch, type LaunchStage } from '../hooks/useGameLaunch';
 import { checkOpponents } from '../utils/aiOpponent';
+import { chainPathOf } from '../utils/chainPath';
 import { sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
@@ -877,6 +876,12 @@ export const SandboxGameHost: React.FC = () => {
     if (sandboxEngine.forfeitOnTime(sandboxFlaggedPlayer)) {
       resetGameUIState();
       const { gameStatus, players } = sandboxEngine.getGameState();
+      // A delayed opponent reply must not replace a newly finished game.
+      // A cancelled fork can still be settling behind a newer launch.
+      const fork = pendingFork.current;
+      if (gameStatus === 'completed' && fork && !fork.signal.aborted) {
+        launch.cancel();
+      }
       if (gameStatus === 'active') {
         const player = players.find((p) => p.playerNumber === sandboxFlaggedPlayer);
         const name = player?.username ?? `Player ${sandboxFlaggedPlayer}`;
@@ -884,7 +889,7 @@ export const SandboxGameHost: React.FC = () => {
       }
       setSandboxStateVersion((v) => v + 1);
     }
-  }, [sandboxFlaggedPlayer, sandboxEngine, resetGameUIState, setSandboxStateVersion]);
+  }, [sandboxFlaggedPlayer, sandboxEngine, launch, resetGameUIState, setSandboxStateVersion]);
 
   // Game storage state - using extracted persistence hook
   const {
@@ -1531,47 +1536,10 @@ export const SandboxGameHost: React.FC = () => {
   );
 
   // Extract chain capture path for visualization during chain_capture phase.
-  // The path includes the starting position and all landing positions visited.
-  const chainCapturePath = React.useMemo(() => {
-    if (!sandboxGameState || sandboxGameState.currentPhase !== 'chain_capture') {
-      return undefined;
-    }
-
-    const moveHistory = sandboxGameState.moveHistory;
-    if (!moveHistory || moveHistory.length === 0) {
-      return undefined;
-    }
-
-    // Walk backwards from the end to find all chain capture moves by the current player
-    const currentPlayer = sandboxGameState.currentPlayer;
-    const path: PathStep[] = [];
-
-    for (let i = moveHistory.length - 1; i >= 0; i--) {
-      const move = moveHistory[i];
-      if (!move) continue;
-
-      // Stop if we hit a move by a different player or a non-capture move
-      if (
-        move.player !== currentPlayer ||
-        (move.type !== 'overtaking_capture' && move.type !== 'continue_capture_segment')
-      ) {
-        break;
-      }
-
-      // Add the landing position to the front of the path
-      if (move.to) {
-        path.unshift({ ...move.to, by: move.direction });
-      }
-
-      // If this is the first capture in the chain, add the starting position
-      if (move.type === 'overtaking_capture' && move.from) {
-        path.unshift(move.from);
-      }
-    }
-
-    // Need at least 2 positions to show a path
-    return path.length >= 2 ? path : undefined;
-  }, [sandboxGameState]);
+  const chainCapturePath = React.useMemo(
+    () => (sandboxGameState ? chainPathOf(sandboxGameState) : undefined),
+    [sandboxGameState]
+  );
 
   const sandboxPlayersList =
     sandboxGameState?.players ??
@@ -2437,14 +2405,28 @@ export const SandboxGameHost: React.FC = () => {
     const phase = sandboxGameState.currentPhase;
 
     if (isInReplayMode || isViewingHistory) {
+      // The current human can still run out of time on the live board.
+      const seat = sandboxGameState.currentPlayer;
+      const running =
+        sandboxClockEnabled &&
+        sandboxGameState.gameStatus === 'active' &&
+        !sandboxVictoryResult &&
+        !shownComputer &&
+        isPersonsTurn &&
+        (sandboxPlayerTimes[seat] ?? 0) > 0;
+      const description = isInReplayMode
+        ? 'Use the playback controls to step through the game.'
+        : `This is the board after move ${historyViewIndex} of ${sandboxGameState.moveHistory.length}.`;
+      const reminder =
+        seat === humanSeat
+          ? 'Your live game clock is running.'
+          : `The live game clock is running for ${nameOf(seat)}.`;
       return (
         <TurnGuidePanel
           phase={phase}
           guide={{
             title: isInReplayMode ? 'Watching a replay' : 'Looking back',
-            text: isInReplayMode
-              ? 'Use the playback controls to step through the game.'
-              : `This is the board after move ${historyViewIndex} of ${sandboxGameState.moveHistory.length}.`,
+            text: running ? `${description} ${reminder}` : description,
             topic: null,
           }}
           actions={
@@ -3062,19 +3044,11 @@ export const SandboxGameHost: React.FC = () => {
         onConfirm={lastStack.confirm}
       />
 
-      {sandboxRecoveryChoices[0]?.direction ? (
-        <WayChoiceDialog
-          boardType={boardTypeValue}
-          choices={sandboxRecoveryChoices}
-          onChoose={resolveSandboxRecoveryChoice}
-        />
-      ) : (
-        <RecoveryLineChoiceDialog
-          boardType={boardTypeValue}
-          choices={sandboxRecoveryChoices}
-          onChoose={resolveSandboxRecoveryChoice}
-        />
-      )}
+      <MoveChoiceDialog
+        boardType={boardTypeValue}
+        choices={sandboxRecoveryChoices}
+        onChoose={resolveSandboxRecoveryChoice}
+      />
 
       <TerritoryRegionChoiceDialog
         isOpen={!!sandboxTerritoryRegionPrompt}

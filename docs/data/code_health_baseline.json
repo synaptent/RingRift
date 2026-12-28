@@ -1,0 +1,1818 @@
+{
+  "browser_first_attempt_flakes": {
+    "status": "unavailable"
+  },
+  "direct_import_surface": {
+    "candidates": [
+      "ai-service/app/ai/neural_net/v6_large.py",
+      "ai-service/app/ai/unified_factory.py",
+      "ai-service/app/ai/zobrist.py",
+      "ai-service/app/config/constants.py",
+      "ai-service/app/config/training_targets.py",
+      "ai-service/app/coordination/canonical_model_watchdog.py",
+      "ai-service/app/coordination/error_handling.py",
+      "ai-service/app/coordination/pipeline_health_watchdog.py",
+      "ai-service/app/core/registry_base.py",
+      "ai-service/app/p2p/config_profiles.py",
+      "ai-service/app/training/board_hyperparams.py",
+      "ai-service/app/training/npz_atomic_writer.py",
+      "ai-service/app/training/npz_model_validation.py",
+      "ai-service/app/training/train_data_validation.py",
+      "ai-service/app/utils/board_type_utils.py",
+      "ai-service/app/utils/exceptions.py",
+      "ai-service/app/utils/load_throttle.py"
+    ],
+    "unparsed": []
+  },
+  "largest_noncanonical_modules": [
+    {
+      "lines": 5045,
+      "path": "src/client/sandbox/ClientSandboxEngine.ts"
+    },
+    {
+      "lines": 4100,
+      "path": "ai-service/app/config/coordination_defaults.py"
+    },
+    {
+      "lines": 3714,
+      "path": "ai-service/app/main.py"
+    },
+    {
+      "lines": 3445,
+      "path": "ai-service/app/db/game_replay.py"
+    },
+    {
+      "lines": 3279,
+      "path": "ai-service/app/ai/gpu_parallel_games.py"
+    },
+    {
+      "lines": 3262,
+      "path": "ai-service/app/distributed/cluster_manifest.py"
+    },
+    {
+      "lines": 3257,
+      "path": "ai-service/app/training/promotion_controller.py"
+    },
+    {
+      "lines": 3168,
+      "path": "ai-service/app/training/game_gauntlet.py"
+    },
+    {
+      "lines": 3095,
+      "path": "src/client/pages/SandboxGameHost.tsx"
+    },
+    {
+      "lines": 3084,
+      "path": "ai-service/app/training/curriculum_feedback.py"
+    },
+    {
+      "lines": 3080,
+      "path": "ai-service/app/distributed/data_events/emit.py"
+    },
+    {
+      "lines": 3013,
+      "path": "ai-service/app/ai/nnue_policy.py"
+    },
+    {
+      "lines": 2995,
+      "path": "ai-service/app/training/train.py"
+    },
+    {
+      "lines": 2959,
+      "path": "src/server/game/GameEngine.ts"
+    },
+    {
+      "lines": 2938,
+      "path": "ai-service/app/ai/mcts_ai.py"
+    },
+    {
+      "lines": 2870,
+      "path": "src/server/game/GameSession.ts"
+    },
+    {
+      "lines": 2866,
+      "path": "ai-service/app/training/generate_data.py"
+    },
+    {
+      "lines": 2681,
+      "path": "ai-service/app/config/thresholds.py"
+    },
+    {
+      "lines": 2677,
+      "path": "ai-service/app/training/advanced_training.py"
+    },
+    {
+      "lines": 2607,
+      "path": "ai-service/app/distributed/sync_coordinator.py"
+    },
+    {
+      "lines": 2576,
+      "path": "ai-service/app/ai/gpu_move_generation.py"
+    },
+    {
+      "lines": 2571,
+      "path": "src/server/websocket/server.ts"
+    },
+    {
+      "lines": 2516,
+      "path": "ai-service/app/ai/gumbel_mcts_ai.py"
+    },
+    {
+      "lines": 2500,
+      "path": "ai-service/app/coordination/daemon_manager_lifecycle.py"
+    },
+    {
+      "lines": 2492,
+      "path": "ai-service/app/coordination/event_router.py"
+    }
+  ],
+  "schema_version": 1,
+  "static_test_markers": [
+    {
+      "kind": "skipif",
+      "line": 29,
+      "path": "ai-service/tests/benchmarks/test_performance_regression.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 83,
+      "path": "ai-service/tests/benchmarks/test_promotion_elo_benchmarks.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 227,
+      "path": "ai-service/tests/benchmarks/test_promotion_elo_benchmarks.py"
+    },
+    {
+      "kind": "skip",
+      "line": 242,
+      "path": "ai-service/tests/benchmarks/test_training_benchmarks.py"
+    },
+    {
+      "kind": "skip",
+      "line": 350,
+      "path": "ai-service/tests/benchmarks/test_training_benchmarks.py"
+    },
+    {
+      "kind": "skip",
+      "line": 353,
+      "path": "ai-service/tests/benchmarks/test_training_benchmarks.py"
+    },
+    {
+      "kind": "skip",
+      "line": 378,
+      "path": "ai-service/tests/benchmarks/test_training_benchmarks.py"
+    },
+    {
+      "kind": "skip",
+      "line": 409,
+      "path": "ai-service/tests/benchmarks/test_training_benchmarks.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 302,
+      "path": "ai-service/tests/golden/test_golden_replay.py"
+    },
+    {
+      "kind": "skip",
+      "line": 309,
+      "path": "ai-service/tests/golden/test_golden_replay.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 65,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 69,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 213,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 245,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 67,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 71,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 228,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 239,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 248,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 263,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 271,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 308,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 316,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 358,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 388,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 402,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 410,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 421,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 454,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 473,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 492,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 533,
+      "path": "ai-service/tests/gpu/test_gpu_cpu_replay_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 18,
+      "path": "ai-service/tests/gpu/test_gpu_lps_victory.py"
+    },
+    {
+      "kind": "skip",
+      "line": 186,
+      "path": "ai-service/tests/gpu/test_gpu_memory_profiler.py"
+    },
+    {
+      "kind": "skip",
+      "line": 211,
+      "path": "ai-service/tests/gpu/test_gpu_memory_profiler.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 51,
+      "path": "ai-service/tests/gpu/test_gpu_move_generation_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 55,
+      "path": "ai-service/tests/gpu/test_gpu_move_generation_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 18,
+      "path": "ai-service/tests/gpu/test_gpu_placement_phase_semantics.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 16,
+      "path": "ai-service/tests/gpu/test_gpu_recovery_fallback_gating.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 13,
+      "path": "ai-service/tests/gpu/test_gpu_runner_move_limits.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 31,
+      "path": "ai-service/tests/gpu/test_gpu_state_transition_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 18,
+      "path": "ai-service/tests/gpu/test_gpu_swap_sides_noop.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 22,
+      "path": "ai-service/tests/gpu/test_gpu_victory_conditions.py"
+    },
+    {
+      "kind": "skip",
+      "line": 112,
+      "path": "ai-service/tests/gpu/test_training_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 595,
+      "path": "ai-service/tests/gpu/test_training_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 635,
+      "path": "ai-service/tests/gpu/test_training_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 730,
+      "path": "ai-service/tests/integration/coordination/test_event_flow_integration.py"
+    },
+    {
+      "kind": "skip",
+      "line": 195,
+      "path": "ai-service/tests/integration/coordination/test_event_wiring_integrity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 250,
+      "path": "ai-service/tests/integration/coordination/test_event_wiring_integrity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 348,
+      "path": "ai-service/tests/integration/coordination/test_event_wiring_integrity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 363,
+      "path": "ai-service/tests/integration/coordination/test_event_wiring_integrity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 479,
+      "path": "ai-service/tests/integration/coordination/test_five_feedback_loops.py"
+    },
+    {
+      "kind": "skip",
+      "line": 488,
+      "path": "ai-service/tests/integration/coordination/test_five_feedback_loops.py"
+    },
+    {
+      "kind": "skip",
+      "line": 499,
+      "path": "ai-service/tests/integration/coordination/test_five_feedback_loops.py"
+    },
+    {
+      "kind": "skip",
+      "line": 510,
+      "path": "ai-service/tests/integration/coordination/test_five_feedback_loops.py"
+    },
+    {
+      "kind": "skip",
+      "line": 286,
+      "path": "ai-service/tests/integration/coordination/test_training_loop_events.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 25,
+      "path": "ai-service/tests/integration/test_dqs_real_npz.py"
+    },
+    {
+      "kind": "skip",
+      "line": 100,
+      "path": "ai-service/tests/integration/test_feedback_loop_integration.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 46,
+      "path": "ai-service/tests/integration/test_games_to_network.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 23,
+      "path": "ai-service/tests/integration/test_gpu_full_game_simulation.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 38,
+      "path": "ai-service/tests/integration/test_small_trial.py"
+    },
+    {
+      "kind": "skip",
+      "line": 1670,
+      "path": "ai-service/tests/integration/test_training_pipeline_e2e.py"
+    },
+    {
+      "kind": "skip",
+      "line": 1733,
+      "path": "ai-service/tests/integration/test_training_pipeline_e2e.py"
+    },
+    {
+      "kind": "skip",
+      "line": 229,
+      "path": "ai-service/tests/integration/test_training_workflow.py"
+    },
+    {
+      "kind": "skip",
+      "line": 385,
+      "path": "ai-service/tests/integration/test_training_workflow.py"
+    },
+    {
+      "kind": "skip",
+      "line": 33,
+      "path": "ai-service/tests/integration/test_whole_turn_games.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 61,
+      "path": "ai-service/tests/invariants/test_active_no_moves_territory_processing_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 105,
+      "path": "ai-service/tests/invariants/test_forced_elimination_first_class_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 117,
+      "path": "ai-service/tests/invariants/test_forced_elimination_first_class_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 124,
+      "path": "ai-service/tests/invariants/test_forced_elimination_first_class_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 148,
+      "path": "ai-service/tests/invariants/test_forced_elimination_first_class_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 161,
+      "path": "ai-service/tests/invariants/test_forced_elimination_first_class_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 169,
+      "path": "ai-service/tests/invariants/test_forced_elimination_first_class_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 173,
+      "path": "ai-service/tests/invariants/test_forced_elimination_first_class_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 201,
+      "path": "ai-service/tests/invariants/test_forced_elimination_first_class_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 216,
+      "path": "ai-service/tests/invariants/test_forced_elimination_first_class_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 224,
+      "path": "ai-service/tests/invariants/test_forced_elimination_first_class_regression.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 89,
+      "path": "ai-service/tests/invariants/test_turn_skip_eliminated_player_regression.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 49,
+      "path": "ai-service/tests/parity/test_active_no_moves_line_processing_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 74,
+      "path": "ai-service/tests/parity/test_ai_plateau_progress.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 12,
+      "path": "ai-service/tests/parity/test_allowed_moves_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 67,
+      "path": "ai-service/tests/parity/test_canonical_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 93,
+      "path": "ai-service/tests/parity/test_canonical_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 192,
+      "path": "ai-service/tests/parity/test_differential_replay.py"
+    },
+    {
+      "kind": "skip",
+      "line": 218,
+      "path": "ai-service/tests/parity/test_differential_replay.py"
+    },
+    {
+      "kind": "skip",
+      "line": 229,
+      "path": "ai-service/tests/parity/test_differential_replay.py"
+    },
+    {
+      "kind": "skip",
+      "line": 263,
+      "path": "ai-service/tests/parity/test_differential_replay.py"
+    },
+    {
+      "kind": "skip",
+      "line": 270,
+      "path": "ai-service/tests/parity/test_differential_replay.py"
+    },
+    {
+      "kind": "skip",
+      "line": 280,
+      "path": "ai-service/tests/parity/test_differential_replay.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 305,
+      "path": "ai-service/tests/parity/test_differential_replay.py"
+    },
+    {
+      "kind": "skip",
+      "line": 70,
+      "path": "ai-service/tests/parity/test_golden_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 84,
+      "path": "ai-service/tests/parity/test_golden_replay_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 99,
+      "path": "ai-service/tests/parity/test_gpu_tree_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 115,
+      "path": "ai-service/tests/parity/test_gpu_tree_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 133,
+      "path": "ai-service/tests/parity/test_gpu_tree_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 147,
+      "path": "ai-service/tests/parity/test_gpu_tree_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 315,
+      "path": "ai-service/tests/parity/test_gpu_tree_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 331,
+      "path": "ai-service/tests/parity/test_gpu_tree_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 345,
+      "path": "ai-service/tests/parity/test_gpu_tree_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 214,
+      "path": "ai-service/tests/parity/test_gumbel_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 243,
+      "path": "ai-service/tests/parity/test_gumbel_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 277,
+      "path": "ai-service/tests/parity/test_gumbel_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 561,
+      "path": "ai-service/tests/parity/test_line_and_territory_scenario_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 651,
+      "path": "ai-service/tests/parity/test_line_and_territory_scenario_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 674,
+      "path": "ai-service/tests/parity/test_line_and_territory_scenario_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 77,
+      "path": "ai-service/tests/parity/test_phase_transition_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 90,
+      "path": "ai-service/tests/parity/test_phase_transition_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 127,
+      "path": "ai-service/tests/parity/test_phase_transition_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 138,
+      "path": "ai-service/tests/parity/test_phase_transition_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 188,
+      "path": "ai-service/tests/parity/test_phase_transition_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 201,
+      "path": "ai-service/tests/parity/test_phase_transition_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 78,
+      "path": "ai-service/tests/parity/test_recovery_contract_vectors.py"
+    },
+    {
+      "kind": "skip",
+      "line": 68,
+      "path": "ai-service/tests/parity/test_replay_parity_fixtures_regression.py"
+    },
+    {
+      "kind": "xfail",
+      "line": 77,
+      "path": "ai-service/tests/parity/test_replay_parity_fixtures_regression.py"
+    },
+    {
+      "kind": "skip",
+      "line": 108,
+      "path": "ai-service/tests/parity/test_replay_parity_fixtures_regression.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 156,
+      "path": "ai-service/tests/parity/test_rules_parity_fixtures.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 324,
+      "path": "ai-service/tests/parity/test_rules_parity_fixtures.py"
+    },
+    {
+      "kind": "skip",
+      "line": 369,
+      "path": "ai-service/tests/parity/test_rules_parity_fixtures.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 415,
+      "path": "ai-service/tests/parity/test_rules_parity_fixtures.py"
+    },
+    {
+      "kind": "skip",
+      "line": 436,
+      "path": "ai-service/tests/parity/test_rules_parity_fixtures.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 541,
+      "path": "ai-service/tests/parity/test_rules_parity_fixtures.py"
+    },
+    {
+      "kind": "skip",
+      "line": 563,
+      "path": "ai-service/tests/parity/test_rules_parity_fixtures.py"
+    },
+    {
+      "kind": "skip",
+      "line": 118,
+      "path": "ai-service/tests/parity/test_swap_rule_full_game_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 292,
+      "path": "ai-service/tests/parity/test_ts_seed_plateau_snapshot_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 12,
+      "path": "ai-service/tests/rules/test_default_engine_equivalence.py"
+    },
+    {
+      "kind": "skip",
+      "line": 107,
+      "path": "ai-service/tests/rules/test_default_engine_mutator_first_scenarios.py"
+    },
+    {
+      "kind": "skip",
+      "line": 318,
+      "path": "ai-service/tests/rules/test_fsm_fixtures.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 93,
+      "path": "ai-service/tests/test_benchmark_make_unmake.py"
+    },
+    {
+      "kind": "skip",
+      "line": 108,
+      "path": "ai-service/tests/test_cluster_monitor.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 324,
+      "path": "ai-service/tests/test_distributed_training.py"
+    },
+    {
+      "kind": "skip",
+      "line": 48,
+      "path": "ai-service/tests/test_eval_tournaments_demo.py"
+    },
+    {
+      "kind": "skip",
+      "line": 444,
+      "path": "ai-service/tests/test_event_router.py"
+    },
+    {
+      "kind": "skip",
+      "line": 474,
+      "path": "ai-service/tests/test_event_router.py"
+    },
+    {
+      "kind": "skip",
+      "line": 13,
+      "path": "ai-service/tests/test_generate_territory_dataset_smoke.py"
+    },
+    {
+      "kind": "skip",
+      "line": 21,
+      "path": "ai-service/tests/test_gmo_v2_ai.py"
+    },
+    {
+      "kind": "skip",
+      "line": 51,
+      "path": "ai-service/tests/test_heuristic_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 83,
+      "path": "ai-service/tests/test_mcts_ai.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 95,
+      "path": "ai-service/tests/test_mps_architecture.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 121,
+      "path": "ai-service/tests/test_mps_architecture.py"
+    },
+    {
+      "kind": "skip",
+      "line": 56,
+      "path": "ai-service/tests/test_search_board_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 64,
+      "path": "ai-service/tests/test_search_board_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 67,
+      "path": "ai-service/tests/test_search_board_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 75,
+      "path": "ai-service/tests/test_search_board_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 261,
+      "path": "ai-service/tests/test_search_board_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 326,
+      "path": "ai-service/tests/test_search_board_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 170,
+      "path": "ai-service/tests/test_storage.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 258,
+      "path": "ai-service/tests/test_storage.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 66,
+      "path": "ai-service/tests/test_territory_fe_edge_fixture.py"
+    },
+    {
+      "kind": "skip",
+      "line": 181,
+      "path": "ai-service/tests/test_thresholds_usage.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 112,
+      "path": "ai-service/tests/test_tier_perf_budgets.py"
+    },
+    {
+      "kind": "skip",
+      "line": 148,
+      "path": "ai-service/tests/test_tier_perf_budgets.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 53,
+      "path": "ai-service/tests/test_tracing.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 137,
+      "path": "ai-service/tests/test_tracing.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 246,
+      "path": "ai-service/tests/test_tracing.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 106,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 110,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 124,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 128,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 140,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 144,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 152,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 156,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 164,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 168,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 198,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 202,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 215,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 219,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 236,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 240,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 261,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 265,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 310,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 314,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 319,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 323,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 331,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 335,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipUnless",
+      "line": 342,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 346,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 408,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 423,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 438,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 453,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 468,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 481,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 493,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 507,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 534,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 546,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 558,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 577,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 847,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 857,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 866,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 875,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 888,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 901,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 948,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 957,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 966,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 989,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1010,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1043,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1081,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1097,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1112,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1142,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1169,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1188,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1225,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1245,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1265,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1305,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1313,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1323,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 1363,
+      "path": "ai-service/tests/test_training_integrations.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 10,
+      "path": "ai-service/tests/test_turn_invariant_wrong_player.py"
+    },
+    {
+      "kind": "skip",
+      "line": 235,
+      "path": "ai-service/tests/test_unified_loop_enhancements.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 236,
+      "path": "ai-service/tests/test_v3_spatial_policy.py"
+    },
+    {
+      "kind": "skip",
+      "line": 36,
+      "path": "ai-service/tests/unit/ai/test_fast_turn_search.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 327,
+      "path": "ai-service/tests/unit/ai/test_gnn_ai.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 342,
+      "path": "ai-service/tests/unit/ai/test_gnn_ai.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 457,
+      "path": "ai-service/tests/unit/ai/test_gpu_canonical_export.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 503,
+      "path": "ai-service/tests/unit/ai/test_gpu_canonical_export.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 107,
+      "path": "ai-service/tests/unit/ai/test_gpu_cpu_mps_aliasing_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 337,
+      "path": "ai-service/tests/unit/ai/test_gpu_cpu_mps_aliasing_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 40,
+      "path": "ai-service/tests/unit/ai/test_gpu_game_types.py"
+    },
+    {
+      "kind": "skip",
+      "line": 102,
+      "path": "ai-service/tests/unit/ai/test_gpu_hex_geometry.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 451,
+      "path": "ai-service/tests/unit/ai/test_gpu_minimax_ai.py"
+    },
+    {
+      "kind": "skipTest",
+      "line": 579,
+      "path": "ai-service/tests/unit/ai/test_gpu_minimax_ai.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 177,
+      "path": "ai-service/tests/unit/ai/test_gpu_move_application_aliasing_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 216,
+      "path": "ai-service/tests/unit/ai/test_gpu_move_application_aliasing_parity.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 256,
+      "path": "ai-service/tests/unit/ai/test_gpu_move_application_aliasing_parity.py"
+    },
+    {
+      "kind": "skip",
+      "line": 52,
+      "path": "ai-service/tests/unit/ai/test_gpu_parallel_games.py"
+    },
+    {
+      "kind": "skip",
+      "line": 60,
+      "path": "ai-service/tests/unit/ai/test_gpu_parallel_games.py"
+    },
+    {
+      "kind": "skip",
+      "line": 882,
+      "path": "ai-service/tests/unit/ai/test_gpu_selection.py"
+    },
+    {
+      "kind": "skip",
+      "line": 577,
+      "path": "ai-service/tests/unit/ai/test_gpu_territory.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 26,
+      "path": "ai-service/tests/unit/ai/test_hybrid_gpu.py"
+    },
+    {
+      "kind": "skip",
+      "line": 63,
+      "path": "ai-service/tests/unit/ai/test_legacy_ai_deprecation.py"
+    },
+    {
+      "kind": "skip",
+      "line": 87,
+      "path": "ai-service/tests/unit/ai/test_legacy_ai_deprecation.py"
+    },
+    {
+      "kind": "skip",
+      "line": 109,
+      "path": "ai-service/tests/unit/ai/test_legacy_ai_deprecation.py"
+    },
+    {
+      "kind": "skip",
+      "line": 131,
+      "path": "ai-service/tests/unit/ai/test_legacy_ai_deprecation.py"
+    },
+    {
+      "kind": "skip",
+      "line": 153,
+      "path": "ai-service/tests/unit/ai/test_legacy_ai_deprecation.py"
+    },
+    {
+      "kind": "skip",
+      "line": 180,
+      "path": "ai-service/tests/unit/ai/test_legacy_ai_deprecation.py"
+    },
+    {
+      "kind": "skip",
+      "line": 206,
+      "path": "ai-service/tests/unit/ai/test_legacy_ai_deprecation.py"
+    },
+    {
+      "kind": "skip",
+      "line": 227,
+      "path": "ai-service/tests/unit/ai/test_legacy_ai_deprecation.py"
+    },
+    {
+      "kind": "skip",
+      "line": 259,
+      "path": "ai-service/tests/unit/ai/test_legacy_ai_deprecation.py"
+    },
+    {
+      "kind": "skip",
+      "line": 265,
+      "path": "ai-service/tests/unit/ai/test_legacy_ai_deprecation.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 277,
+      "path": "ai-service/tests/unit/ai/test_multiplayer_value_conversion.py"
+    },
+    {
+      "kind": "skip",
+      "line": 295,
+      "path": "ai-service/tests/unit/ai/test_multiplayer_value_conversion.py"
+    },
+    {
+      "kind": "skip",
+      "line": 39,
+      "path": "ai-service/tests/unit/ai/test_nn_v5_detect_resolved_path.py"
+    },
+    {
+      "kind": "skip",
+      "line": 556,
+      "path": "ai-service/tests/unit/ai/test_nnue.py"
+    },
+    {
+      "kind": "skip",
+      "line": 571,
+      "path": "ai-service/tests/unit/ai/test_nnue.py"
+    },
+    {
+      "kind": "skip",
+      "line": 70,
+      "path": "ai-service/tests/unit/ai/test_nnue_multiplayer_load.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 251,
+      "path": "ai-service/tests/unit/ai/test_nnue_search_ai.py"
+    },
+    {
+      "kind": "skip",
+      "line": 27,
+      "path": "ai-service/tests/unit/ai/test_race_scoring.py"
+    },
+    {
+      "kind": "skip",
+      "line": 87,
+      "path": "ai-service/tests/unit/ai/test_search_move_lists.py"
+    },
+    {
+      "kind": "skip",
+      "line": 31,
+      "path": "ai-service/tests/unit/ai/test_turn_race.py"
+    },
+    {
+      "kind": "skip",
+      "line": 25,
+      "path": "ai-service/tests/unit/ai/test_whole_turn_level.py"
+    },
+    {
+      "kind": "skip",
+      "line": 337,
+      "path": "ai-service/tests/unit/coordination/mixins/test_import_mixin.py"
+    },
+    {
+      "kind": "skip",
+      "line": 371,
+      "path": "ai-service/tests/unit/coordination/mixins/test_import_mixin.py"
+    },
+    {
+      "kind": "skip",
+      "line": 257,
+      "path": "ai-service/tests/unit/coordination/test_feature_flags.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 217,
+      "path": "ai-service/tests/unit/distributed/test_aria2_downloads_switch.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 238,
+      "path": "ai-service/tests/unit/distributed/test_aria2_downloads_switch.py"
+    },
+    {
+      "kind": "skip",
+      "line": 281,
+      "path": "ai-service/tests/unit/distributed/test_cmaes_workers.py"
+    },
+    {
+      "kind": "skip",
+      "line": 284,
+      "path": "ai-service/tests/unit/distributed/test_cmaes_workers.py"
+    },
+    {
+      "kind": "skip",
+      "line": 350,
+      "path": "ai-service/tests/unit/distributed/test_data_server.py"
+    },
+    {
+      "kind": "skip",
+      "line": 353,
+      "path": "ai-service/tests/unit/distributed/test_data_server.py"
+    },
+    {
+      "kind": "skip",
+      "line": 279,
+      "path": "ai-service/tests/unit/distributed/test_database_downloads.py"
+    },
+    {
+      "kind": "skip",
+      "line": 250,
+      "path": "ai-service/tests/unit/distributed/test_script_listeners.py"
+    },
+    {
+      "kind": "skip",
+      "line": 253,
+      "path": "ai-service/tests/unit/distributed/test_script_listeners.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 144,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 247,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 301,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 335,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 507,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 604,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 686,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 766,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 827,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 915,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 983,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 984,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 1045,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 1131,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 1214,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 1253,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 1320,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 1368,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 1429,
+      "path": "ai-service/tests/unit/distributed/test_unified_data_sync.py"
+    },
+    {
+      "kind": "skip",
+      "line": 554,
+      "path": "ai-service/tests/unit/p2p/test_access_policy.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 385,
+      "path": "ai-service/tests/unit/p2p/test_raft_state.py"
+    },
+    {
+      "kind": "skip",
+      "line": 106,
+      "path": "ai-service/tests/unit/rules/test_mutable_state_exact_rules.py"
+    },
+    {
+      "kind": "skip",
+      "line": 33,
+      "path": "ai-service/tests/unit/scripts/test_measure_game_quality.py"
+    },
+    {
+      "kind": "skip",
+      "line": 24,
+      "path": "ai-service/tests/unit/scripts/test_nnue_multi_gpu.py"
+    },
+    {
+      "kind": "skip",
+      "line": 330,
+      "path": "ai-service/tests/unit/scripts/test_old_scripts_keep_games.py"
+    },
+    {
+      "kind": "skip",
+      "line": 67,
+      "path": "ai-service/tests/unit/scripts/test_required_python.py"
+    },
+    {
+      "kind": "skip",
+      "line": 43,
+      "path": "ai-service/tests/unit/test_service_start_memory.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 365,
+      "path": "ai-service/tests/unit/training/test_fault_tolerance.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 397,
+      "path": "ai-service/tests/unit/training/test_fault_tolerance.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 417,
+      "path": "ai-service/tests/unit/training/test_fault_tolerance.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 442,
+      "path": "ai-service/tests/unit/training/test_fault_tolerance.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 591,
+      "path": "ai-service/tests/unit/training/test_fault_tolerance.py"
+    },
+    {
+      "kind": "skip",
+      "line": 47,
+      "path": "ai-service/tests/unit/training/test_gauntlet_baselines_construct.py"
+    },
+    {
+      "kind": "xfail",
+      "line": 56,
+      "path": "ai-service/tests/unit/training/test_gauntlet_baselines_construct.py"
+    },
+    {
+      "kind": "skip",
+      "line": 62,
+      "path": "ai-service/tests/unit/training/test_gauntlet_baselines_construct.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 88,
+      "path": "ai-service/tests/unit/training/test_loss_guard.py"
+    },
+    {
+      "kind": "skip",
+      "line": 190,
+      "path": "ai-service/tests/unit/training/test_quality_weighted_loss.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 254,
+      "path": "ai-service/tests/unit/training/test_reanalysis.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 271,
+      "path": "ai-service/tests/unit/training/test_reanalysis.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 111,
+      "path": "ai-service/tests/unit/training/test_train_step_distributed.py"
+    },
+    {
+      "kind": "skip",
+      "line": 47,
+      "path": "ai-service/tests/unit/training/test_unified_data_validator.py"
+    },
+    {
+      "kind": "skip",
+      "line": 59,
+      "path": "ai-service/tests/unit/training/test_unified_data_validator.py"
+    },
+    {
+      "kind": "skipif",
+      "line": 16,
+      "path": "ai-service/tests/unit/utils/test_torch_utils.py"
+    },
+    {
+      "kind": "skip",
+      "line": 111,
+      "path": "tests/e2e/hosted-queue.e2e.spec.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 172,
+      "path": "tests/e2e/hosted-queue.e2e.spec.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 254,
+      "path": "tests/e2e/hosted-queue.e2e.spec.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 282,
+      "path": "tests/e2e/visual-regression.e2e.spec.ts"
+    },
+    {
+      "kind": "todo",
+      "line": 273,
+      "path": "tests/integration/AIGameCreation.test.ts"
+    },
+    {
+      "kind": "todo",
+      "line": 282,
+      "path": "tests/integration/AIGameCreation.test.ts"
+    },
+    {
+      "kind": "todo",
+      "line": 490,
+      "path": "tests/integration/AIGameCreation.test.ts"
+    },
+    {
+      "kind": "todo",
+      "line": 551,
+      "path": "tests/integration/AIGameCreation.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 44,
+      "path": "tests/integration/FullGameFlow.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 94,
+      "path": "tests/parity/Python_vs_TS.selfplayReplayFixtureParity.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 106,
+      "path": "tests/parity/Python_vs_TS.selfplayReplayFixtureParity.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 271,
+      "path": "tests/parity/Python_vs_TS.selfplayReplayFixtureParity.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 33,
+      "path": "tests/scenarios/RulesMatrix.GameEngine.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 76,
+      "path": "tests/scenarios/RulesMatrix.Territory.GameEngine.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 308,
+      "path": "tests/unit/BackendGameHost.difficultyCalibration.test.tsx"
+    },
+    {
+      "kind": "todo",
+      "line": 30,
+      "path": "tests/unit/BoardManager.territoryDisconnection.hex.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 84,
+      "path": "tests/unit/Python_vs_TS.traceParity.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 50,
+      "path": "tests/unit/Sandbox_vs_Backend.aiHeuristicCoverage.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 849,
+      "path": "tests/unit/Sandbox_vs_Backend.aiHeuristicCoverage.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 997,
+      "path": "tests/unit/Sandbox_vs_Backend.aiHeuristicCoverage.test.ts"
+    },
+    {
+      "kind": "skip",
+      "line": 1105,
+      "path": "tests/unit/Sandbox_vs_Backend.aiHeuristicCoverage.test.ts"
+    }
+  ],
+  "summary": {
+    "direct_import_candidates": 17,
+    "marker_sites": 336,
+    "production_modules": 1500,
+    "unparsed_python_files": 0
+  }
+}

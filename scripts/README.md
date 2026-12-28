@@ -16,7 +16,13 @@ For Python training/runtime operations inside `ai-service`, also read [ai-servic
   Bootstraps the local AI-service environment and common prerequisites.
 
 - [`dev_doctor.ts`](/scripts/dev_doctor.ts)
-  Checks local repository and environment health before deeper debugging.
+  Run `npm run doctor` or `npm run dev:doctor` after installing dependencies.
+  A missing database URL or unavailable Redis produces a warning. A configured
+  database that fails its read-only query produces an error. Set
+  `DEV_DOCTOR_CHECK_AI_SERVICE=true` to include the AI health endpoint.
+  `--strict` requires Python and skips all service probes. `--json` emits a
+  single report with check names, statuses and remedies. Failures exit with 1.
+  Use `npm run --silent doctor -- --json --strict` for JSON without the npm banner.
 
 - [`dev-db.sh`](/scripts/dev-db.sh)
   Starts or manages the local development database workflow.

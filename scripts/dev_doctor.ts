@@ -1,296 +1,199 @@
-#!/usr/bin/env ts-node
-/**
- * dev_doctor.ts
- * =============
- *
- * Developer environment doctor for the Node/TS backend.
- *
- * Runs a small set of checks to help new or returning developers get to a
- * "green tests" baseline quickly:
- *
- * - Environment & config sanity (NODE_ENV, loaded .env, AI service URL)
- * - Database connectivity (Prisma + PostgreSQL)
- * - Redis connectivity (optional but recommended)
- * - AI service model presence (basic file existence check)
- *
- * Usage (from repo root):
- *
- *   TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/dev_doctor.ts
- *
- * Exit code:
- *   0  – all hard checks passed
- *   1  – one or more hard checks failed (see output)
- *
- * Notes:
- * - Redis and AI model checks are treated as soft warnings in development;
- *   they become effectively mandatory in production deployments.
- */
+/** Local developer diagnostics. Never print configuration values or driver errors. */
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseArgs } from 'node:util';
+import { engines, dependencies, devDependencies } from '../package.json';
 
-/* eslint-disable no-console */
+const root = join(__dirname, '..');
+const timeoutMs = 2000;
 
-import fs from 'fs';
-import path from 'path';
-import axios from 'axios';
-
-import { config } from '../src/server/config';
-import {
-  connectDatabase,
-  disconnectDatabase,
-  checkDatabaseHealth,
-} from '../src/server/database/connection';
-import { connectRedis, disconnectRedis } from '../src/server/cache/redis';
-
-interface CheckResult {
+type Status = 'ok' | 'warning' | 'error' | 'skipped';
+interface Check {
   name: string;
-  ok: boolean;
+  status: Status;
   message: string;
-  fatal: boolean;
 }
 
-async function checkNodeEnvironment(): Promise<CheckResult> {
-  const nodeVersion = process.versions.node;
-  const major = parseInt(nodeVersion.split('.')[0] ?? '0', 10);
+function commandVersion(command: string): string {
+  const result = spawnSync(command, ['--version'], { encoding: 'utf8', timeout: timeoutMs });
+  return result.status === 0 ? result.stdout.trim() : '';
+}
 
-  const recommendedMajor = 22;
-  const ok = major >= recommendedMajor;
+function pythonRequirement(): string {
+  const project = readFileSync(join(root, 'ai-service/pyproject.toml'), 'utf8');
+  const minimum = project.match(/^requires-python\s*=\s*">=(\d+\.\d+)"$/m)?.[1];
+  if (!minimum) throw new Error('Unsupported Python requirement');
+  return `>=${minimum}.0`;
+}
 
-  const message = ok
-    ? `Node.js ${nodeVersion} (>=${recommendedMajor}.x) – OK`
-    : `Node.js ${nodeVersion} detected, but >=${recommendedMajor}.x is recommended.`;
-
+export function versionCheck(name: string, version: string, range: string, required: boolean): Check {
+  const semver: { satisfies(version: string, range: string): boolean } = require('semver');
+  const ok = semver.satisfies(version, range);
   return {
-    name: 'Node / env',
-    ok,
-    message:
-      `${message}\n` +
-      `  NODE_ENV: ${process.env.NODE_ENV ?? 'undefined'}\n` +
-      `  Effective env: ${config.nodeEnv}\n` +
-      `  App version: ${config.app.version}`,
-    fatal: false,
+    name,
+    status: ok ? 'ok' : required ? 'error' : 'warning',
+    message: ok ? version : `Install ${name} ${range}.`,
   };
 }
 
-async function checkDatabase(): Promise<CheckResult> {
-  if (!config.database.url) {
-    // Optional in non-production; warn but do not fail hard.
-    return {
-      name: 'Database',
-      ok: false,
-      message:
-        'DATABASE_URL is not set; Prisma/Postgres-backed features will be unavailable. ' +
-        'For full backend tests, configure a Postgres instance and set DATABASE_URL.',
-      fatal: false,
-    };
-  }
-
-  try {
-    await connectDatabase();
-    const healthy = await checkDatabaseHealth();
-
-    return {
-      name: 'Database',
-      ok: healthy,
-      message: healthy
-        ? `Connected to PostgreSQL (${config.database.url}) and health check passed.`
-        : 'Connected to PostgreSQL but health check failed (SELECT 1). See logs for details.',
-      // Treat DB connectivity as fatal for dev_doctor: most backend tests require it.
-      fatal: true,
-    };
-  } catch (err) {
-    return {
-      name: 'Database',
-      ok: false,
-      message: `Failed to connect to PostgreSQL via Prisma. Error: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-      fatal: true,
-    };
-  } finally {
-    await disconnectDatabase().catch(() => undefined);
-  }
-}
-
-async function checkRedis(): Promise<CheckResult> {
-  // In non-production we can treat missing/failed Redis as a soft warning.
-  if (!config.redis.url) {
-    return {
-      name: 'Redis',
-      ok: false,
-      message:
-        'Redis URL is empty; caching, rate-limiting, and WebSocket session features may be disabled.',
-      fatal: false,
-    };
-  }
-
-  try {
-    const client = await connectRedis();
-    // Use a simple PING to verify basic connectivity.
-    const pong = await client.ping();
-    const ok = pong === 'PONG';
-
-    return {
-      name: 'Redis',
-      ok,
-      message: ok
-        ? `Connected to Redis at ${config.redis.url} (PING => PONG).`
-        : `Connected to Redis at ${config.redis.url}, but PING did not return PONG (got ${pong}).`,
-      fatal: false,
-    };
-  } catch (err) {
-    return {
-      name: 'Redis',
-      ok: false,
-      message: `Failed to connect to Redis at ${config.redis.url}. Error: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-      fatal: false,
-    };
-  } finally {
-    await disconnectRedis().catch(() => undefined);
-  }
-}
-
-async function checkAiModels(): Promise<CheckResult> {
-  // Basic existence check for the primary AI model file used by the Python service.
-  const repoRoot = path.resolve(__dirname, '..');
-  const aiServiceModelsDir = path.join(repoRoot, 'ai-service', 'models');
-  const primaryModel = path.join(aiServiceModelsDir, 'ringrift_v1.pth');
-
-  const hasDir = fs.existsSync(aiServiceModelsDir);
-  const hasModel = fs.existsSync(primaryModel);
-
-  if (!hasDir) {
-    return {
-      name: 'AI models',
-      ok: false,
-      message:
-        'ai-service/models directory not found. If you plan to run the Python AI service, ' +
-        'ensure that repository is checked out and any required model files are present.',
-      fatal: false,
-    };
-  }
-
-  if (!hasModel) {
-    return {
-      name: 'AI models',
-      ok: false,
-      message:
-        'Primary model file ai-service/models/ringrift_v1.pth is missing. ' +
-        'Self-play soaks and neural-network-backed AIs may fall back to random/heuristic behaviour.',
-      fatal: false,
-    };
-  }
-
-  return {
-    name: 'AI models',
-    ok: true,
-    message: 'Found ai-service/models/ringrift_v1.pth (primary v1 model present).',
-    fatal: false,
-  };
-}
-
-async function checkAiServiceHttp(): Promise<CheckResult> {
-  // Opt-in health check so dev_doctor does not hang or fail when the
-  // Python AI service is not running. Enable via:
-  //
-  //   DEV_DOCTOR_CHECK_AI_SERVICE=true npm run dev:doctor
-  //
-  const enabled =
-    process.env.DEV_DOCTOR_CHECK_AI_SERVICE === 'true' ||
-    process.env.DEV_DOCTOR_CHECK_AI_SERVICE === '1';
-
-  const baseUrl = (config as any).aiService?.url as string | undefined;
-
-  if (!enabled || !baseUrl) {
-    return {
-      name: 'AI service (HTTP)',
-      ok: false,
-      message: enabled
-        ? 'AI service URL is not configured; skipping HTTP health check.'
-        : 'AI service HTTP health check skipped (set DEV_DOCTOR_CHECK_AI_SERVICE=true to enable).',
-      fatal: false,
-    };
-  }
-
-  const healthUrl = `${baseUrl.replace(/\/+$/, '')}/health`;
-
-  try {
-    const response = await axios.get(healthUrl, {
-      timeout: (config as any).aiService?.requestTimeoutMs ?? 2000,
-    });
-
-    const status = (response.data as { status?: string } | undefined)?.status ?? 'unknown';
-    const ok = response.status === 200;
-
-    return {
-      name: 'AI service (HTTP)',
-      ok,
-      message: ok
-        ? `AI service responded at ${healthUrl} with status=${status}.`
-        : `AI service at ${healthUrl} returned HTTP ${response.status} (status=${status}).`,
-      fatal: false,
-    };
-  } catch (err) {
-    return {
-      name: 'AI service (HTTP)',
-      ok: false,
-      message: `Failed to reach AI service at ${healthUrl}. Error: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-      fatal: false,
-    };
-  }
-}
-
-async function main(): Promise<void> {
-  console.log('=== RingRift dev_doctor ===\n');
-
-  const checks: Array<() => Promise<CheckResult>> = [
-    checkNodeEnvironment,
-    checkDatabase,
-    checkRedis,
-    checkAiModels,
-    checkAiServiceHttp,
+function localChecks(strict: boolean): Check[] {
+  const npm = process.env.npm_config_user_agent?.match(/^npm\/([^ ]+)/)?.[1] ?? commandVersion('npm');
+  const python = commandVersion('python3').replace(/^Python /, '');
+  const missing = Object.keys({ ...dependencies, ...devDependencies }).filter(
+    (name) => !existsSync(join(root, 'node_modules', name, 'package.json'))
+  );
+  const generated = existsSync(join(root, 'node_modules/.prisma/client/index.js'));
+  const checks: Check[] = [
+    {
+      name: 'Dependencies',
+      status: missing.length ? 'error' : 'ok',
+      message: missing.length ? `Missing ${missing.join(', ')}. Run npm ci.` : 'Installed',
+    },
+    {
+      name: 'Prisma',
+      status: generated ? 'ok' : 'error',
+      message: generated ? 'Client generated' : 'Run npm run db:generate.',
+    },
   ];
-
-  const results: CheckResult[] = [];
-  for (const check of checks) {
-    const result = await check();
-    results.push(result);
-  }
-
-  let fatalFailures = 0;
-  let warnings = 0;
-
-  for (const result of results) {
-    const status = result.ok ? 'OK' : result.fatal ? 'FAIL' : 'WARN';
-    console.log(`[${status}] ${result.name}`);
-    console.log(`  ${result.message}\n`);
-
-    if (!result.ok) {
-      if (result.fatal) {
-        fatalFailures += 1;
-      } else {
-        warnings += 1;
-      }
-    }
-  }
-
-  console.log('Summary:');
-  console.log(`  Fatal failures: ${fatalFailures}`);
-  console.log(`  Warnings:       ${warnings}`);
-
-  if (fatalFailures > 0) {
-    console.log(
-      '\nOne or more fatal checks failed. Fix the issues above before running full backend tests.'
+  if (!missing.includes('semver')) {
+    checks.unshift(
+      versionCheck('Node.js', process.versions.node, engines.node, true),
+      versionCheck('npm', npm, engines.npm, true),
+      versionCheck('Python', python, pythonRequirement(), strict)
     );
-    process.exitCode = 1;
-  } else {
-    console.log('\nAll hard checks passed. You should be close to a green backend test run.');
+  }
+  return checks;
+}
+
+function localEnvironment(): NodeJS.ProcessEnv {
+  const { parse } = require('dotenv') as typeof import('dotenv');
+  const file = join(root, '.env');
+  const defaults = process.env.NODE_ENV !== 'test' && existsSync(file)
+    ? parse(readFileSync(file))
+    : {};
+  return { ...defaults, ...process.env };
+}
+
+async function databaseHealthy(url: string): Promise<boolean> {
+  const { Client } = await import('pg');
+  const client = new Client({
+    connectionString: url,
+    connectionTimeoutMillis: timeoutMs,
+    query_timeout: timeoutMs,
+  });
+  client.on('error', () => {
+    // Avoid logging driver details during teardown.
+  });
+  try {
+    await client.connect();
+    await client.query('SELECT 1');
+    return true;
+  } finally {
+    await client.end();
   }
 }
 
-main().catch((err) => {
-  console.error('dev_doctor encountered an unexpected error:', err);
-  process.exitCode = 1;
-});
+async function redisHealthy(url: string, password?: string): Promise<boolean> {
+  const { createClient } = await import('redis');
+  const client = createClient({
+    url,
+    ...(password && { password }),
+    socket: { connectTimeout: timeoutMs, reconnectStrategy: false },
+    disableOfflineQueue: true,
+  });
+  client.on('error', () => {
+    // The probe reports a fixed diagnostic below.
+  });
+  const timer = setTimeout(() => {
+    if (client.isOpen) client.destroy();
+  }, timeoutMs);
+  try {
+    await client.connect();
+    return (await client.ping()) === 'PONG';
+  } finally {
+    clearTimeout(timer);
+    if (client.isOpen) client.destroy();
+  }
+}
+
+async function aiHealthy(url: string): Promise<boolean> {
+  const response = await fetch(`${url.replace(/\/+$/, '')}/health`, {
+    signal: AbortSignal.timeout(timeoutMs),
+    redirect: 'error',
+  });
+  await response.body?.cancel();
+  return response.ok;
+}
+
+const probes = { databaseHealthy, redisHealthy, aiHealthy };
+
+async function probe(
+  name: string,
+  check: () => Promise<boolean>,
+  failure: 'error' | 'warning',
+  message: string
+): Promise<Check> {
+  try {
+    if (await check()) return { name, status: 'ok', message: 'Reachable' };
+  } catch {
+    // Connection errors may contain credentials, headers, or full URLs.
+  }
+  return { name, status: failure, message };
+}
+
+export async function serviceChecks(env: NodeJS.ProcessEnv, services = probes): Promise<Check[]> {
+  const database = env.DATABASE_URL?.trim();
+  const redis = env.REDIS_URL?.trim() || 'redis://localhost:6379';
+  const ai = env.AI_SERVICE_URL?.trim() || 'http://localhost:8001';
+  const checkAi = ['true', '1'].includes(env.DEV_DOCTOR_CHECK_AI_SERVICE ?? '');
+  return Promise.all([
+    database
+      ? probe('PostgreSQL', () => services.databaseHealthy(database), 'error',
+          'Check DATABASE_URL and start PostgreSQL.')
+      : { name: 'PostgreSQL', status: 'warning', message: 'Set DATABASE_URL for backend development.' },
+    probe('Redis', () => services.redisHealthy(redis, env.REDIS_PASSWORD?.trim()), 'warning',
+      'Check REDIS_URL and start Redis.'),
+    checkAi
+      ? probe('AI service', () => services.aiHealthy(ai), 'warning',
+          'Check AI_SERVICE_URL and start the Python service.')
+      : { name: 'AI service', status: 'skipped', message: 'Set DEV_DOCTOR_CHECK_AI_SERVICE=true to probe.' },
+  ]);
+}
+
+export function report(checks: Check[], json: boolean) {
+  const ok = checks.every((check) => check.status !== 'error');
+  const output = json
+    ? JSON.stringify({ ok, checks })
+    : checks.map(({ name, status, message }) => `[${status.toUpperCase()}] ${name} — ${message}`).join('\n');
+  return { ok, output };
+}
+
+export async function runDoctor(args: string[], checkServices = serviceChecks) {
+  const { values } = parseArgs({
+    args,
+    options: { json: { type: 'boolean' }, strict: { type: 'boolean' } },
+  });
+  const checks = localChecks(Boolean(values.strict));
+  if (values.strict) {
+    checks.push({ name: 'Services', status: 'skipped', message: 'Offline strict mode' });
+  } else if (!checks.some((check) => check.status === 'error')) {
+    checks.push(...(await checkServices(localEnvironment())));
+  }
+  return report(checks, Boolean(values.json));
+}
+
+if (require.main === module) {
+  const args = process.argv.slice(2);
+  runDoctor(args)
+    .catch(() =>
+      report(
+        [{ name: 'Doctor', status: 'error', message: 'Check the arguments and local configuration.' }],
+        args.includes('--json')
+      )
+    )
+    .then(({ ok, output }) => {
+      process.stdout.write(output + '\n');
+      process.exitCode = ok ? 0 : 1;
+    });
+}

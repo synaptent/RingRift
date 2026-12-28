@@ -135,6 +135,7 @@ async function checkHostedRows(
   let swapped = false;
   let recordedTimeoutPlayer: number | undefined;
   const departedSeats = new Set<number>();
+  let playsOn: boolean | undefined;
   for (const [index, row] of rows.entries()) {
     const n = index + 1;
     const fail = () => new HostedHistoryConflict('Inconsistent hosted checkpoint at move ' + n);
@@ -203,6 +204,18 @@ async function checkHostedRows(
     }
     // The final move can itself be the departure that ends play (RR-CANON-R185).
     if (data.type === 'resign' || data.type === 'timeout') {
+      if (departedSeats.has(movePlayer)) {
+        // Leaving is final in play-on games. Resolve the public rules only on
+        // a repeat, using the active projection to avoid reading a result here.
+        try {
+          playsOn ??=
+            replayMetadata({ ...game, gameState: saved, status: 'active' }).rulesOptions
+              ?.departureProtocol === 'play-on-v1';
+        } catch {
+          throw fail();
+        }
+        if (playsOn) throw fail();
+      }
       departedSeats.add(movePlayer);
     }
     if (index === rows.length - 1 && data.type === 'timeout') {

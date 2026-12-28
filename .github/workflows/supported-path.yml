@@ -8,6 +8,7 @@ on:
       - 'QUICKSTART.md'
       - 'CONTRIBUTING.md'
       - 'docs/REVIEWER_GUIDE.md'
+      - 'docs/CODEBASE_QUALITY_PROGRAM.md'
       - 'docs/RESULTS.md'
       - 'docs/REPRODUCIBILITY.md'
       - 'docs/PROJECT_BRIEF.md'
@@ -19,6 +20,7 @@ on:
       - 'docs/data/results_evidence_manifest.json'
       - 'docs/data/reviewer_surface_manifest.json'
       - 'docs/data/ai_surface_manifest.json'
+      - 'docs/data/code_health_baseline.json'
       - 'docs/data/workflow_policy_registry.json'
       - 'docs/security/python_audit_exceptions.json'
       - 'docs/security/PYTHON_AUDIT_EXCEPTIONS.md'
@@ -41,6 +43,11 @@ on:
       - 'scripts/run_proven_experiment.sh'
       - 'scripts/check-bundle-secrets.ts'
       - 'scripts/check_supported_path.sh'
+      - 'scripts/code_health_baseline.py'
+      - 'scripts/check_code_health.py'
+      - 'scripts/check_test_markers.cjs'
+      - 'scripts/check_browser_attempts.py'
+      - 'tests/scripts/test_code_health.py'
       - 'scripts/check_reviewer_surface.py'
       - 'scripts/build_reviewer_packet.py'
       - 'scripts/check_github_workflows.py'
@@ -92,6 +99,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
 
       - name: Setup Node toolchain
         uses: ./.github/actions/setup-node
@@ -103,6 +112,11 @@ jobs:
         with:
           python-version: '3.11'
           extra-index-url: ''
+
+      - name: Check code health against the first parent
+        run: |
+          python -m pytest -q tests/scripts/test_code_health.py
+          npm run quality:check -- --base HEAD^1
 
       - name: Run supported path checks
         run: npm run test:fast

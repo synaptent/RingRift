@@ -22,6 +22,7 @@
 import type {
   BoardState,
   BoardType,
+  GameState,
   Position,
   RingStack,
   CaptureBoardAdapters as SharedCaptureBoardAdapters,
@@ -29,6 +30,7 @@ import type {
 import {
   positionToString,
   calculateCapHeight,
+  enumerateAllCaptureMoves,
   enumerateCaptureMoves as enumerateCaptureMovesShared,
 } from '../../shared/engine';
 
@@ -42,6 +44,26 @@ export interface CaptureBoardAdapters {
   isValidPosition(pos: Position): boolean;
   isCollapsedSpace(pos: Position, board: BoardState): boolean;
   getMarkerOwner(pos: Position, board: BoardState): number | undefined;
+}
+
+/**
+ * The jumps a player has from one position. The shared enumerator lists all of
+ * the player's captures, exactly as the backend does; this keeps those from here.
+ */
+export function captureSegmentsFrom(
+  state: GameState,
+  from: Position,
+  playerNumber: number
+): Array<CaptureSegment & { direction?: Position }> {
+  const fromKey = positionToString(from);
+  return enumerateAllCaptureMoves({ ...state, currentPlayer: playerNumber }, playerNumber)
+    .filter((m) => m.from && positionToString(m.from) === fromKey)
+    .map((m) => ({
+      from: m.from as Position,
+      target: m.captureTarget as Position,
+      landing: m.to as Position,
+      ...(m.direction && { direction: m.direction }),
+    }));
 }
 
 /**

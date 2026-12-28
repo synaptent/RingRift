@@ -755,42 +755,34 @@ class TestFactoryFunction:
 class TestMonitorLoop:
     """Tests for the main monitor loop."""
 
-    @pytest.mark.asyncio
-    async def test_monitor_loop_runs(self, daemon: QualityMonitorDaemon) -> None:
-        """Test that monitor loop runs and checks quality."""
-        check_count = 0
-
-        async def mock_check():
-            nonlocal check_count
-            check_count += 1
-
-        with patch.object(daemon, "_check_quality", mock_check):
-            await daemon.start()
-            await asyncio.sleep(0.25)  # Allow ~2 cycles
-            await daemon.stop()
-
-            assert check_count >= 2
-
-    @pytest.mark.asyncio
-    async def test_monitor_loop_handles_errors(
-        self, daemon: QualityMonitorDaemon
-    ) -> None:
-        """Test that monitor loop handles errors gracefully."""
+    @staticmethod
+    async def _assert_monitor_repeats(daemon: QualityMonitorDaemon, *, fail_first: bool) -> None:
+        second_check = asyncio.Event()
         call_count = 0
 
-        async def mock_check():
+        async def mock_check() -> None:
             nonlocal call_count
             call_count += 1
-            if call_count == 1:
+            if fail_first and call_count == 1:
                 raise RuntimeError("Test error")
+            if call_count == 2:
+                second_check.set()
 
         with patch.object(daemon, "_check_quality", mock_check):
             await daemon.start()
-            await asyncio.sleep(0.25)
-            await daemon.stop()
+            try:
+                # Wait for the work itself. The timeout only bounds a stalled loop.
+                await asyncio.wait_for(second_check.wait(), timeout=5)
+            finally:
+                await daemon.stop()
 
-            # Should have continued after error
-            assert call_count >= 2
+    @pytest.mark.asyncio
+    async def test_monitor_loop_runs(self, daemon: QualityMonitorDaemon) -> None:
+        await self._assert_monitor_repeats(daemon, fail_first=False)
+
+    @pytest.mark.asyncio
+    async def test_monitor_loop_handles_errors(self, daemon: QualityMonitorDaemon) -> None:
+        await self._assert_monitor_repeats(daemon, fail_first=True)
 
 
 # =============================================================================

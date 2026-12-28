@@ -24,6 +24,7 @@
 import {
   BoardState,
   BoardType,
+  RulesOptions,
   BOARD_CONFIGS,
   GamePhase,
   GameState,
@@ -33,6 +34,7 @@ import {
   positionToString,
 } from '../../shared/types/game';
 import { calculateCapHeight, getPathPositions } from '../../shared/engine/core';
+import { edgesForRules } from '../../shared/engine/joinedEdges';
 
 export interface LocalSandboxConfig {
   boardType: BoardType;
@@ -60,7 +62,7 @@ export interface LocalSandboxState {
  * server-side BoardManager.createBoard shape but without importing the
  * server module into the client bundle.
  */
-export function createEmptyBoard(boardType: BoardType): BoardState {
+export function createEmptyBoard(boardType: BoardType, rules?: RulesOptions): BoardState {
   const config = BOARD_CONFIGS[boardType];
   return {
     stacks: new Map<string, RingStack>(),
@@ -71,6 +73,7 @@ export function createEmptyBoard(boardType: BoardType): BoardState {
     eliminatedRings: {},
     size: config.size,
     type: boardType,
+    ...edgesForRules(boardType, rules),
   };
 }
 
