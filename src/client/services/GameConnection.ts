@@ -548,7 +548,8 @@ export class SocketGameConnection implements GameConnection {
 
   sendChatMessage(text: string): boolean {
     const socket = this.socketForSend();
-    if (!socket || !this._gameId) {
+    // A restored transport can send before the server has accepted the rejoin.
+    if (!socket || !this._gameId || this.status !== 'connected') {
       console.warn('sendChatMessage called without active socket/game');
       return false;
     }

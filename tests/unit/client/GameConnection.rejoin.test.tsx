@@ -764,3 +764,94 @@ it('keeps the reconnect banner until a full snapshot after a transient transport
   expect(result.current.room.boardSession?.aborted).toBe(false);
   expect(result.current.shell.connectionStatus).toBe('connected');
 });
+
+describe('explicit denial of room access', () => {
+  const denied = {
+    type: 'error',
+    event: 'join_game',
+    code: 'ACCESS_DENIED',
+    message: 'You are not allowed to join this game',
+  };
+
+  it.each(['active', 'finished'])(
+    'clears a cached %s game and chat until a new join succeeds',
+    (stage) => {
+      const { socket, result, loseAndReturn } = session();
+      if (stage === 'finished') {
+        act(() => {
+          socket.emit('game_over', {
+            type: 'game_over',
+            data: { gameId, gameResult: { reason: 'timeout', winner: 2 } },
+            timestamp,
+          });
+        });
+        expect(result.current.room.victoryState?.winner).toBe(2);
+        loseAndReturn();
+      }
+      expect(result.current.room.chatMessages).toHaveLength(1);
+      const lateSnapshot = socket.listeners('game_state')[0];
+      const lateChat = socket.listeners('chat_message')[0];
+      act(() => {
+        socket.emit('error', denied);
+      });
+      expect(result.current.room.gameState).toBeNull();
+      expect(result.current.room.gameId).toBeNull();
+      expect(result.current.room.chatMessages).toEqual([]);
+      expect(result.current.room.victoryState).toBeNull();
+      expect(result.current.shell.error).toBe(denied.message);
+      expect(socket.disconnect).toHaveBeenCalledTimes(1);
+      tick(20_000);
+      expect(mockOpen).toHaveBeenCalledTimes(1);
+      const retry = transport();
+      act(() => {
+        result.current.shell.reconnect();
+        retry.socket.emit('connect');
+        lateSnapshot(snapshot);
+        lateChat({ sender: 'two', text: 'late', timestamp });
+      });
+      expect(result.current.room.gameState).toBeNull();
+      expect(result.current.room.chatMessages).toEqual([]);
+      expect(result.current.shell.isConnecting).toBe(true);
+      act(() => {
+        retry.socket.emit('game_state', snapshot);
+      });
+      expect(result.current.room.gameState?.id).toBe(gameId);
+      expect(result.current.room.chatMessages).toEqual([]);
+      expect(result.current.shell.error).toBeNull();
+      expect(retry.join).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('retires a denied first join before any buffered room data can appear', () => {
+    const { socket } = transport();
+    const { result } = renderHook(
+      () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
+      { wrapper: GameProvider }
+    );
+    const late = socket.listeners('game_state')[0];
+    act(() => {
+      socket.emit('connect');
+      socket.emit('error', denied);
+      late(snapshot);
+    });
+    expect(result.current.room.gameState).toBeNull();
+    expect(result.current.shell.error).toBe(denied.message);
+    expect(result.current.shell.connectionStatus).toBe('disconnected');
+  });
+
+  it('keeps an unrelated chat refusal and late join error from discarding a confirmed board', () => {
+    const { socket, result, board } = session();
+    act(() => {
+      socket.emit('error', { ...denied, event: 'chat_message' });
+    });
+    expect(result.current.room.gameState).toBe(board);
+    act(() => {
+      socket.emit('game_state', snapshot);
+      socket.emit('error', denied);
+    });
+    expect(result.current.room.gameState?.id).toBe(gameId);
+    expect(result.current.room.chatMessages).toHaveLength(1);
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    expect(socket.disconnect).not.toHaveBeenCalled();
+  });
+});
