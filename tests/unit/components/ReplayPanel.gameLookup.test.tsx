@@ -483,6 +483,34 @@ describe('completed game browser', () => {
       expect(screen.getByText('1–10 of 200')).toBeVisible();
     });
 
+    it('reports the page that actually failed if a stale selection changes the next action', async () => {
+      const page = batch(0, 101);
+      const game = page.games[0];
+      list.mockResolvedValueOnce(page).mockRejectedValueOnce(new Error('Offline'));
+      jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+        ...game,
+        moveCount: 0,
+        isRated: false,
+        allowSpectators: false,
+        updatedAt: game.createdAt,
+        players: [{ id: 'player', username: 'First', rating: 1200 }],
+      });
+      jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+        gameId: game.id,
+        moves: [],
+        totalMoves: 0,
+      });
+      render(panel());
+      const row = await screen.findByText(game.id);
+      await loadMore();
+      await act(async () => {
+        fireEvent.click(row);
+      });
+      expect(screen.getByRole('button', { name: 'Refresh games' })).toBeEnabled();
+      expect(screen.queryByText(/Could not refresh games/)).toBeNull();
+      expect(screen.getByText(/Could not load older games/)).toBeVisible();
+    });
+
     describe('a changing list across valid pages', () => {
       const refresh = () => screen.getByRole('button', { name: 'Refresh games' });
       const reload = async () => {

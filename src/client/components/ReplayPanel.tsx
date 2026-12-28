@@ -271,7 +271,7 @@ function AccountReplayPanel({
   });
   const [userGames, setUserGames] = useState<GameSummary[]>([]);
   const [isLoadingGames, setIsLoadingGames] = useState(true);
-  const [gamesError, setGamesError] = useState<string | null>(null);
+  const [gamesError, setGamesError] = useState<{ offset: number; message: string } | null>(null);
   const [staleRecording, setStaleRecording] = useState<string | null>(null);
   const [listRetry, setListRetry] = useState(0);
 
@@ -398,7 +398,11 @@ function AccountReplayPanel({
         });
       } catch (err) {
         if (!cancelled) {
-          setGamesError(replayReadMessage(err, 'Failed to load your completed games'));
+          // A replay selection can change the next action after this read fails.
+          setGamesError({
+            offset,
+            message: replayReadMessage(err, 'Failed to load your completed games'),
+          });
         }
       } finally {
         if (!cancelled) {
@@ -1006,7 +1010,7 @@ function AccountReplayPanel({
                     selectedGameRef={selectedGameRef}
                     onSelectGame={handleSelectGame}
                     isLoading={refreshing || (!hasGames && isLoadingGames)}
-                    error={hasGames ? null : gamesError}
+                    error={hasGames ? null : gamesError?.message}
                     total={totalFiltered}
                     offset={pageOffset}
                     limit={pageLimit}
@@ -1036,7 +1040,7 @@ function AccountReplayPanel({
                       )}
                       {gamesError && (
                         <p role="alert" className="text-red-400">
-                          {listChanged
+                          {gamesError.offset === 0
                             ? 'Could not refresh games. Please try again.'
                             : 'Could not load older games. Please try again.'}
                         </p>
