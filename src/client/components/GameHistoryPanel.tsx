@@ -1,6 +1,6 @@
 import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react';
 import { z } from 'zod';
-import { isTerminalReplayStatus, readWithDeadline } from '../utils/replayRead';
+import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { formatVictoryReason } from '../adapters/gameViewModels';
@@ -413,7 +413,7 @@ export function GameHistoryPanel({
         setResponse({ gameId, revision: historyRevision, history: data, error: null });
       } catch (err) {
         if (!cancelled) {
-          const errorMessage = err instanceof Error ? err.message : 'Failed to load history';
+          const errorMessage = replayReadMessage(err, 'Failed to load history');
           setResponse({ gameId, revision: historyRevision, history: null, error: errorMessage });
           latestOnError.current?.(err instanceof Error ? err : new Error(errorMessage));
         }
@@ -527,8 +527,7 @@ export function GameHistoryPanel({
     } catch (err) {
       if (request !== replayRequest.current) return;
       setReplayOpen(true);
-      const message =
-        err instanceof Error ? err.message : 'Failed to load replay metadata for this game';
+      const message = replayReadMessage(err, 'Failed to load replay metadata for this game');
       setMetadataError(message);
       latestOnError.current?.(err instanceof Error ? err : new Error(message));
     } finally {

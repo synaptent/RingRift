@@ -1,5 +1,11 @@
 const REPLAY_READ_TIMEOUT_MS = 15_000;
 
+// The replay panels use the message to decide whether to show recovery controls.
+export function replayReadMessage(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : null;
+  return typeof message === 'string' && message.trim() ? message : fallback;
+}
+
 // Match the statuses for which the host can return a final result in replayMetadata.
 export function isTerminalReplayStatus(status: string): boolean {
   return ['completed', 'abandoned', 'finished'].includes(status);
