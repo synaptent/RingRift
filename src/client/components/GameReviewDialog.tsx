@@ -15,6 +15,7 @@ import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import { formatMoveTypeLabel, positionlessMoveLabel } from '../utils/moveTypeLabels';
 import { Dialog } from './ui/Dialog';
 import { Button } from './ui/Button';
+import { ReviewAnalysis } from './ReviewAnalysis';
 import { BoardView } from './BoardView';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 
@@ -424,6 +425,7 @@ export function GameReviewDialog({
                   : 'This game started from a set-up position, so it cannot be written as notation.'}
               </p>
             )}
+            <ReviewAnalysis review={review} step={step} onSeek={setStep} />
             {showExport && exportedNotation && (
               <section
                 aria-label="Export game notation"
