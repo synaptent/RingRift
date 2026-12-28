@@ -196,6 +196,32 @@ describe('another tab changes the account during a profile read', () => {
     }
   );
 
+  it.each(['success', 'refusal'])(
+    'rechecks a switch back before either storage event after a late %s',
+    async (outcome) => {
+      const { finish, refuse } = delayProfile();
+      renderProvider();
+      localStorage.setItem('token', token('second'));
+      await act(async () => {
+        if (outcome === 'success') finish(USER);
+        else refuse(httpError(401));
+      });
+      expect(latest.user).toBeNull();
+      expect(localStorage.getItem('token')).toBe(token('second'));
+      getProfile.mockResolvedValueOnce(USER);
+      localStorage.setItem('token', token(USER.id));
+      await act(async () => {
+        for (const id of ['second', USER.id]) {
+          window.dispatchEvent(new StorageEvent('storage', { key: 'token', newValue: token(id) }));
+        }
+      });
+      expect(latest.user).toEqual(USER);
+      expect(latest.isLoading).toBe(false);
+      expect(localStorage.getItem('token')).toBe(token(USER.id));
+      expect(getProfile).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it('ignores an obsolete success before the storage event is delivered', async () => {
     const { finish } = delayProfile();
     renderProvider();
