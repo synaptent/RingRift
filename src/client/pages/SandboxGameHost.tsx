@@ -866,6 +866,12 @@ export const SandboxGameHost: React.FC = () => {
     if (sandboxEngine.forfeitOnTime(sandboxFlaggedPlayer)) {
       resetGameUIState();
       const { gameStatus, players } = sandboxEngine.getGameState();
+      // A delayed opponent reply must not replace a newly finished game.
+      // A cancelled fork can still be settling behind a newer launch.
+      const fork = pendingFork.current;
+      if (gameStatus === 'completed' && fork && !fork.signal.aborted) {
+        launch.cancel();
+      }
       if (gameStatus === 'active') {
         const player = players.find((p) => p.playerNumber === sandboxFlaggedPlayer);
         const name = player?.username ?? `Player ${sandboxFlaggedPlayer}`;
@@ -873,7 +879,7 @@ export const SandboxGameHost: React.FC = () => {
       }
       setSandboxStateVersion((v) => v + 1);
     }
-  }, [sandboxFlaggedPlayer, sandboxEngine, resetGameUIState, setSandboxStateVersion]);
+  }, [sandboxFlaggedPlayer, sandboxEngine, launch, resetGameUIState, setSandboxStateVersion]);
 
   // Game storage state - using extracted persistence hook
   const {
