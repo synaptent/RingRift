@@ -237,10 +237,10 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
   expect(screen.queryByRole('option')).not.toBeInTheDocument();
 });
 
-it('reviews a hosted opening timeout only after the final board and an explicit click', async () => {
+async function reviewOpening(reason: 'timeout' | 'resignation', winner: number) {
   const { game, socket, gameId } = openReturningGame();
   const timestamp = new Date().toISOString();
-  const result = { winner: 2, reason: 'timeout' as const };
+  const result = { winner, reason };
   const history = jest.spyOn(gameApi, 'getGameHistory').mockResolvedValue({
     gameId,
     moves: [],
@@ -276,7 +276,7 @@ it('reviews a hosted opening timeout only after the final board and an explicit 
     const gameState = {
       ...game,
       currentPlayer: 1,
-      winner: 2,
+      winner,
       gameStatus: 'completed',
       currentPhase: 'game_over',
       board: serializeBoardState(game.board),
@@ -285,10 +285,34 @@ it('reviews a hosted opening timeout only after the final board and an explicit 
   });
   expect(history).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Review game' }));
-  expect(await screen.findByTestId('review-step')).toHaveTextContent(
-    'Player 1 ran out of time before the first move. Player 2 won.'
-  );
+  const step = await screen.findByTestId('review-step');
   expect(history).toHaveBeenCalledTimes(1);
+  return step;
+}
+
+it('reviews a hosted opening timeout only after the final board and an explicit click', async () => {
+  const step = await reviewOpening('timeout', 2);
+  expect(step).toHaveTextContent('Player 1 ran out of time before the first move. Player 2 won.');
+});
+
+it('reviews a hosted opening resignation without guessing who left', async () => {
+  const step = await reviewOpening('resignation', 1);
+  expect(step).toHaveTextContent('Player 1 won by resignation before the first move.');
+  expect(step).not.toHaveTextContent(/ran out of time|player [123] resigned/i);
+});
+
+it.each([
+  ['timeout', 2],
+  ['resignation', 1],
+] as const)('exports a hosted opening %s without inventing a placement', async (reason, winner) => {
+  const { replayGameNotation } = await import('../../../src/shared/engine/gameNotation');
+  await reviewOpening(reason, winner);
+  fireEvent.click(screen.getByRole('button', { name: 'Export notation' }));
+  const text = screen.getByTestId('review-notation-text') as HTMLTextAreaElement;
+  const imported = replayGameNotation(text.value);
+  expect(imported.moves).toHaveLength(0);
+  expect(imported.declaredOutcome).toBe(winner);
+  expect(imported.finalState.winner).toBeUndefined();
 });
 
 function reviewRoom() {

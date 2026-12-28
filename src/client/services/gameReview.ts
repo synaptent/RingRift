@@ -39,21 +39,30 @@ export interface GameReview {
   stateAt?: (step: number) => GameState | null;
   /** Timeout without a departure move. Applies only at the last frame. */
   clockEnding?: { expiredSeat: number; winner: number };
+  /** An external resignation identifies the winner, not necessarily who left. */
+  resignationWinner?: number;
   /** The file this review was imported from, so exporting it keeps what the file said. */
   source?: NotationSource;
 }
 
-/** An opening timeout can leave a finished game with no actions to step through. */
+/** Only hosted games can verify a resignation before the first move. */
 export function canOfferReview(
   game: GameState,
-  result?: Pick<GameResult, 'reason'> | null
+  result?: Pick<GameResult, 'reason'> | null,
+  source: 'sandbox' | 'hosted' = 'sandbox'
 ): boolean {
-  return game.moveHistory.length > 0 || (result?.reason === 'timeout' && !recordsDepartures(game));
+  if (game.moveHistory.length) return true;
+  const external =
+    result?.reason === 'timeout' || (source === 'hosted' && result?.reason === 'resignation');
+  return external && !recordsDepartures(game);
 }
 
 // With recorded departures the last action already describes the clock and
 // the turn may have advanced. Otherwise the human to move ran out of time.
-function reviewClock(game: GameState, winner: number | undefined): GameReview['clockEnding'] {
+export function reviewClock(
+  game: GameState,
+  winner: number | undefined
+): GameReview['clockEnding'] {
   if (recordsDepartures(game)) return undefined;
   const expiredSeat = game.currentPlayer;
   if (
@@ -256,17 +265,19 @@ export async function loadOnlineReview(
     history.gameId !== game.id ||
     !history.result ||
     !Array.isArray(history.moves) ||
-    (!history.moves.length && history.result.reason !== 'timeout') ||
     !Array.isArray(details?.players)
   ) {
     throw new Error('No completed move record is available for this game.');
   }
-  // The first clock may expire before move one. The adapter checks the
-  // saved move count, including an explicit zero, for completed games.
+  // Without actions the room must confirm a resignation. The adapter
+  // verifies the saved move count, including zero, for completed games.
+  const opening = history.moves.length === 0;
+  const resignation = history.result.reason === 'resignation' && announcedReason === 'resignation';
   if (
-    history.result.reason === 'timeout' &&
-    (!['completed', 'finished'].includes(game.gameStatus) ||
-      !['completed', 'finished'].includes(details.status))
+    (opening && history.result.reason !== 'timeout' && !resignation) ||
+    ((opening || history.result.reason === 'timeout') &&
+      (!['completed', 'finished'].includes(game.gameStatus) ||
+        !['completed', 'finished'].includes(details.status)))
   ) {
     throw new Error('No completed move record is available for this game.');
   }
@@ -315,20 +326,27 @@ export async function loadOnlineReview(
     throw new Error('The recorded moves do not reproduce the final board.');
   }
   let clockEnding: GameReview['clockEnding'];
+  let resignationWinner: number | undefined;
+  if (
+    (record.outcome === 'timeout' || record.outcome === 'resignation') &&
+    recordsDepartures(final) !== recordsDepartures(game)
+  ) {
+    throw new Error('The recorded clock or resignation rules differ from the game.');
+  }
   if (record.outcome === 'timeout') {
-    if (recordsDepartures(final) !== recordsDepartures(game)) {
-      throw new Error('The recorded clock rules differ from the game.');
-    }
     clockEnding = reviewClock(game, final.winner);
     if (clockEnding && clockEnding.expiredSeat !== final.currentPlayer) {
       throw new Error('The recorded clock belongs to a different player.');
     }
+  } else if (record.outcome === 'resignation' && !recordsDepartures(final)) {
+    resignationWinner = final.winner;
   }
   boards.push(final.board);
   states.push(final);
   return {
     moves: movesForDisplay,
     ...(clockEnding && { clockEnding }),
+    ...(resignationWinner !== undefined && { resignationWinner }),
     boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
     stateAt: (step) => (Number.isInteger(step) ? (states[step] ?? null) : null),
   };

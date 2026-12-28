@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { GameHistoryPanel } from '../../../src/client/components/GameHistoryPanel';
 import type {
@@ -138,6 +138,66 @@ describe('GameHistoryPanel', () => {
       }
     );
 
+    it.each(['square8', 'hex8'] as const)(
+      'reviews a confirmed %s resignation before placement only when the ending agrees',
+      async (boardType) => {
+        const { canOfferReview, loadOnlineReview } =
+          await import('../../../src/client/services/gameReview');
+        const { createTestGameState } = await import('../../utils/fixtures');
+        const game = createTestGameState({
+          id: 'game-1',
+          boardType,
+          currentPlayer: 1,
+          gameStatus: 'completed',
+          winner: 1,
+        });
+        mockGetGameHistory.mockResolvedValue({
+          gameId: game.id,
+          moves: [],
+          totalMoves: 0,
+          result: { winner: 1, reason: 'resignation' },
+        });
+        const details = createGameDetails({ boardType, moveCount: 0 });
+        mockGetGameDetails.mockResolvedValue(details);
+        const load = () => loadOnlineReview(game, undefined, 'resignation');
+        expect(canOfferReview(game, { reason: 'resignation' })).toBe(false);
+        expect(canOfferReview(game, { reason: 'resignation' }, 'hosted')).toBe(true);
+        expect(
+          canOfferReview(
+            { ...game, rulesOptions: { departureProtocol: 'r185-v1' } },
+            { reason: 'resignation' },
+            'hosted'
+          )
+        ).toBe(false);
+        const review = await load();
+        expect(review.moves).toHaveLength(0);
+        expect(review.boardAt(0)?.type).toBe(boardType);
+        expect(review.boardAt(1)).toBeNull();
+        expect(review.resignationWinner).toBe(1);
+        expect(review.clockEnding).toBeUndefined();
+        await expect(loadOnlineReview(game)).rejects.toThrow();
+        await expect(
+          loadOnlineReview({ ...game, gameStatus: 'active' }, undefined, 'resignation')
+        ).rejects.toThrow();
+        await expect(
+          loadOnlineReview(
+            { ...game, rulesOptions: { departureProtocol: 'r185-v1' } },
+            undefined,
+            'resignation'
+          )
+        ).rejects.toThrow(/rules differ/);
+
+        await expect(loadOnlineReview(game, undefined, 'timeout')).rejects.toThrow();
+        await expect(
+          loadOnlineReview({ ...game, winner: 2 }, undefined, 'resignation')
+        ).rejects.toThrow();
+        mockGetGameDetails.mockResolvedValueOnce({ ...details, status: 'active' });
+        await expect(load()).rejects.toThrow();
+        mockGetGameDetails.mockResolvedValueOnce({ ...details, moveCount: 1 });
+        await expect(load()).rejects.toThrow();
+      }
+    );
+
     it('identifies the hosted clock after a placement and rejects a win by the expired seat', async () => {
       const { state, load } = await fixture();
       state.currentPlayer = 1;
@@ -252,6 +312,7 @@ describe('GameHistoryPanel', () => {
       const { loadOnlineReview } = await import('../../../src/client/services/gameReview');
       await expect(loadOnlineReview(state, undefined, 'timeout')).rejects.toThrow(/ending/i);
       await expect(loadOnlineReview(state, undefined, 'resignation')).resolves.toMatchObject({
+        resignationWinner: 1,
         moves: [expect.objectContaining({ type: 'place_ring' })],
       });
     });
@@ -1189,6 +1250,126 @@ describe('GameHistoryPanel', () => {
     await waitFor(() => {
       expect(screen.getByText('Player One')).toBeInTheDocument();
     });
+  });
+
+  describe('replay before the first move', () => {
+    async function show(
+      result: GameHistoryResponse['result'],
+      details: Partial<GameDetailsResponse> = {},
+      rulesOptions?: GameHistoryResponse['rulesOptions']
+    ) {
+      mockGetGameHistory.mockResolvedValue({
+        gameId: 'game-1',
+        totalMoves: 0,
+        moves: [],
+        ...(rulesOptions && { rulesOptions }),
+        ...(result && { result }),
+      });
+      mockGetGameDetails.mockResolvedValue(createGameDetails({ moveCount: 0, ...details }));
+      await act(async () => {
+        render(<GameHistoryPanel gameId="game-1" />);
+      });
+    }
+
+    it.each([
+      ['square8', 'timeout', 2, 64],
+      ['hex8', 'resignation', 1, 61],
+    ] as const)(
+      'reopens the %s final board for a %s without a fictional move',
+      async (boardType, reason, winner, cells) => {
+        await show({ reason, winner }, { boardType });
+        expect(mockGetGameDetails).not.toHaveBeenCalled();
+        expect(screen.queryByRole('grid')).toBeNull();
+        const toggle = screen.getByTestId('open-replay-button');
+        fireEvent.click(toggle);
+        const board = await screen.findByRole('grid');
+        expect(within(board).getAllByRole('button')).toHaveLength(cells);
+        expect(screen.getByText('The game ended before the first move.')).toBeVisible();
+        expect(screen.queryByText(/no moves.*yet/i)).toBeNull();
+        expect(screen.queryByTestId('move-history')).toBeNull();
+        expect(screen.queryByRole('slider')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Step forward' })).toBeNull();
+        fireEvent.click(toggle);
+        expect(screen.queryByRole('grid')).toBeNull();
+        fireEvent.click(toggle);
+        expect(screen.getByRole('grid')).toBeVisible();
+        expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each([
+      'active metadata',
+      'wrong count',
+      'wrong winner',
+      'computer clock',
+      'missing departure',
+    ])('keeps the board hidden on %s', async (problem) => {
+      const details = createGameDetails({ moveCount: 0 });
+      if (problem === 'active metadata') details.status = 'active';
+      if (problem === 'wrong count') details.moveCount = 1;
+      if (problem === 'computer clock') details.players = [];
+      await show(
+        { reason: 'timeout', winner: problem === 'wrong winner' ? 1 : 2 },
+        details,
+        problem === 'missing departure' ? { departureProtocol: 'r185-v1' } : undefined
+      );
+      fireEvent.click(screen.getByTestId('open-replay-button'));
+      expect(await screen.findByText(/Replay unavailable/i)).toBeVisible();
+      expect(screen.queryByRole('grid')).toBeNull();
+      expect(screen.queryByText('The game ended before the first move.')).toBeNull();
+    });
+
+    it.each([
+      [2, true],
+      [3, false],
+    ] as const)(
+      'checks legacy three-player timeout winner %i against the opening',
+      async (winner, valid) => {
+        await show({ reason: 'timeout', winner }, { maxPlayers: 3 });
+        fireEvent.click(screen.getByTestId('open-replay-button'));
+        if (valid) {
+          expect(await screen.findByRole('grid')).toBeVisible();
+        } else {
+          expect(await screen.findByText(/Replay unavailable/i)).toBeVisible();
+          expect(screen.queryByRole('grid')).toBeNull();
+        }
+      }
+    );
+
+    it('rejects a resignation whose score requires an unrecorded action', async () => {
+      await show({
+        reason: 'resignation',
+        winner: 1,
+        finalScore: {
+          ringsEliminated: { 1: 0, 2: 0 },
+          territorySpaces: { 1: 1, 2: 0 },
+          ringsRemaining: { 1: 18, 2: 18 },
+        },
+      });
+      fireEvent.click(screen.getByTestId('open-replay-button'));
+      expect(await screen.findByText(/Replay unavailable/i)).toBeVisible();
+      expect(screen.queryByRole('grid')).toBeNull();
+    });
+
+    it('does not close a three-player play-on game without a departure move', async () => {
+      await show(
+        { reason: 'timeout', winner: 2 },
+        { maxPlayers: 3 },
+        { departureProtocol: 'play-on-v1' }
+      );
+      fireEvent.click(screen.getByTestId('open-replay-button'));
+      expect(await screen.findByText(/Replay unavailable/i)).toBeVisible();
+      expect(screen.queryByRole('grid')).toBeNull();
+    });
+
+    it.each([undefined, 'draw', 'territory_control', 'abandonment'] as const)(
+      'does not infer an opening ending from %s',
+      async (reason) => {
+        await show(reason && { reason });
+        expect(screen.queryByTestId('open-replay-button')).toBeNull();
+        expect(mockGetGameDetails).not.toHaveBeenCalled();
+      }
+    );
   });
 
   it('renders an empty state message when there are no moves', async () => {

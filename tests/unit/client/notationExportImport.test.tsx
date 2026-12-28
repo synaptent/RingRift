@@ -436,6 +436,26 @@ describe('A game played here, exported and imported again', () => {
     expect(screen.queryByTestId('notation-import-ignored')).toBeNull();
   });
 
+  it('refuses a zero-action clock ending if the board already has a placement', async () => {
+    const position = replayGameNotation(SAMPLE_HEX8_RGN).states[1];
+    const final = {
+      ...position,
+      gameStatus: 'completed' as const,
+      currentPhase: 'game_over' as const,
+      winner: 2,
+    };
+    const review: GameReview = {
+      moves: [],
+      clockEnding: { expiredSeat: 1, winner: 2 },
+      boardAt: () => final.board,
+      stateAt: () => final,
+    };
+    render(<GameReviewDialog load={async () => review} onBack={jest.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Export notation' }));
+    expect(screen.getByText(/started from a set-up position/)).toBeVisible();
+    expect(screen.queryByTestId('review-notation-text')).toBeNull();
+  });
+
   it('does not write a game that started from a set-up position', async () => {
     const { moves, states } = replayGameNotation(SAMPLE_HEX8_RGN);
     // The same game with its first turn cut off, as when a lesson starts midway.
