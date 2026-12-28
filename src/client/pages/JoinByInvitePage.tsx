@@ -1,13 +1,14 @@
 import { z } from 'zod';
 import { InviteCodeSchema } from '../../shared/validation/schemas';
-import { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { gameApi } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { AccountPage } from '../components/AccountPage';
 import { BOARD_CHOICES } from '../components/BoardPicker';
 import { Button } from '../components/ui/Button';
+import { ButtonLink } from '../components/ui/ButtonLink';
 import { extractErrorMessage } from '../utils/errorReporting';
 
 const INVITE_READ_TIMEOUT_MS = 15_000;
@@ -43,15 +44,67 @@ type InviteInfo = z.infer<typeof inviteDetails>;
 
 export default function JoinByInvitePage() {
   const { inviteCode } = useParams<{ inviteCode: string }>();
+  return <Invitation key={inviteCode} inviteCode={inviteCode} />;
+}
+
+function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   const { user } = useAuth();
   const userId = user?.id;
   const [attempt, setAttempt] = useState(0);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const marked = location.state?.confirmInvitation === true;
+
+  // A storage event can briefly sign a tab out while the new profile loads.
+  // Don't send that tab through login and automatically seat a different account.
+  const [joinAs, setJoinAs] = useState<string | null | undefined>(marked ? null : userId);
+  const needsConfirmation = joinAs !== userId;
+  useLayoutEffect(() => {
+    if (needsConfirmation) setJoinAs(null);
+    // The account can change while this page is unmounted. Mark the first
+    // signed-in visit so Back and reload ask before taking a new seat.
+    // Store only the flag, never an account or credential.
+    if (userId && !marked) {
+      const { pathname, search, hash } = location;
+      navigate(
+        { pathname, search, hash },
+        {
+          replace: true,
+          state: { ...location.state, confirmInvitation: true },
+        }
+      );
+    }
+  }, [needsConfirmation, location, marked, navigate, userId]);
+
+  if (
+    needsConfirmation &&
+    !userId &&
+    inviteCode &&
+    InviteCodeSchema.safeParse(inviteCode).success
+  ) {
+    // A delayed profile or a login reload can redirect without a form submission.
+    // Keep the invitation mounted and omit the navigation bar’s return link too.
+    return (
+      <main id="main-content" className="mx-auto max-w-md p-6 text-ink">
+        <h1 className="text-3xl font-extrabold">Check your account</h1>
+        <p role="status" className="my-4 text-soft">
+          You can choose whether to join once your account loads. If you’re signed out, sign in and
+          return to this invitation.
+        </p>
+        <ButtonLink to="/login" variant="secondary">
+          Sign in separately
+        </ButtonLink>
+      </main>
+    );
+  }
 
   // Replace the old error, room details and Spectate action on the first
   // render for a new invitation or viewer, before request effects run.
   return (
     <InviteAttempt
-      key={JSON.stringify([inviteCode, userId, attempt])}
+      key={JSON.stringify([userId, needsConfirmation, attempt])}
+      confirmJoin={needsConfirmation ? () => setJoinAs(userId) : undefined}
+      username={user?.username}
       onRetry={() => setAttempt(attempt + 1)}
       inviteCode={inviteCode}
       userId={userId}
@@ -60,15 +113,20 @@ export default function JoinByInvitePage() {
 }
 
 function InviteAttempt({
+  confirmJoin,
+  username,
   inviteCode,
   userId,
   onRetry,
 }: {
+  confirmJoin: (() => void) | undefined;
+  username: string | undefined;
   onRetry: () => void;
   inviteCode: string | undefined;
   userId: string | undefined;
 }) {
   const navigate = useNavigate();
+  const needsConfirmation = !!confirmJoin;
   const [error, setError] = useState<string | null>(null);
   const [gameInfo, setGameInfo] = useState<InviteInfo | null>(null);
   const [canRetry, setCanRetry] = useState(false);
@@ -112,7 +170,7 @@ function InviteAttempt({
 
     async function lookup(code: string) {
       const reply = await bounded(
-        (signal) => gameApi.getGameByInvite(code, signal),
+        (signal) => gameApi.getGameByInvite(code, signal, userId),
         INVITE_READ_TIMEOUT_MS,
         'The invitation took too long to load. Check your connection and reopen the link.'
       );
@@ -159,9 +217,13 @@ function InviteAttempt({
         setError('This game is full. Try again if a seat opens up.');
         return;
       }
+      if (needsConfirmation) {
+        setIsJoining(false);
+        return;
+      }
       try {
         const result = await bounded(
-          (signal) => gameApi.joinByInvite(code, signal),
+          (signal) => gameApi.joinByInvite(code, signal, userId),
           INVITE_JOIN_TIMEOUT_MS,
           'Could not confirm your seat. Check your games in the lobby.'
         );
@@ -189,11 +251,14 @@ function InviteAttempt({
       cancelled = true;
       cancelRequest?.();
     };
-  }, [inviteCode, userId, navigate]);
+  }, [inviteCode, userId, navigate, needsConfirmation]);
 
-  if (!error) {
+  const askToJoin = !isJoining && !error && gameInfo ? confirmJoin : undefined;
+  if (!error && !askToJoin) {
     return (
-      <AccountPage title={isJoining ? 'Joining the game…' : 'Opening the invitation…'}>
+      <AccountPage
+        title={isJoining && !needsConfirmation ? 'Joining the game…' : 'Opening the invitation…'}
+      >
         <LoadingSpinner size="lg" />
       </AccountPage>
     );
@@ -201,7 +266,16 @@ function InviteAttempt({
 
   const board = BOARD_CHOICES.find(({ value }) => value === gameInfo?.boardType);
   return (
-    <AccountPage title="You can’t join this game" intro={error}>
+    <AccountPage
+      title={askToJoin ? 'Confirm your seat' : 'You can’t join this game'}
+      intro={
+        askToJoin ? (
+          <p className="break-words">Join this game as {username || 'the current player'}?</p>
+        ) : (
+          error
+        )
+      }
+    >
       {gameInfo && (
         <p className="text-soft">
           {board?.name ?? gameInfo.boardType} board, {gameInfo.playerCount} of {gameInfo.maxPlayers}{' '}
@@ -209,18 +283,14 @@ function InviteAttempt({
         </p>
       )}
       <div className="flex flex-wrap gap-3">
-        {canRetry && (
-          <Button type="button" onClick={onRetry}>
-            Try again
+        {(askToJoin || canRetry) && (
+          <Button type="button" onClick={askToJoin ?? onRetry}>
+            {askToJoin ? 'Join this game' : 'Try again'}
           </Button>
         )}
-        <Button
-          type="button"
-          variant={canRetry ? 'secondary' : 'primary'}
-          onClick={() => navigate('/lobby')}
-        >
+        <ButtonLink to="/lobby" variant={askToJoin || canRetry ? 'secondary' : 'primary'}>
           Go to the lobby
-        </Button>
+        </ButtonLink>
         {gameInfo?.allowSpectators && gameInfo.status === 'active' && (
           <Button
             type="button"

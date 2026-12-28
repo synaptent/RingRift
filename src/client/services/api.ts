@@ -637,6 +637,40 @@ function confirmedGame<T extends { id: string }>(
   return game;
 }
 
+// Another tab can change the stored sign-in before React sees its storage
+// event. Tie each invite step to the displayed viewer, including the gap
+// between queuing the request and Axios attaching the authorization header.
+async function inviteRequest(
+  method: 'get' | 'post',
+  url: string,
+  signal: AbortSignal | undefined,
+  viewerId: string | undefined
+) {
+  function viewerSession() {
+    if (viewerId === undefined) return undefined;
+    const { token, id } = readSession();
+    if (!token || tokenAccount(token) !== viewerId) {
+      throw new Error(
+        'Your sign-in changed. Reopen the invitation with the account you want to use.'
+      );
+    }
+    return id;
+  }
+
+  const config = { ...(signal && { signal }), _sessionId: viewerSession() };
+  const scoped = signal !== undefined || viewerId !== undefined;
+  let response;
+  try {
+    if (method === 'get') response = scoped ? await api.get(url, config) : await api.get(url);
+    else response = scoped ? await api.post(url, undefined, config) : await api.post(url);
+  } catch (error) {
+    viewerSession();
+    throw error;
+  }
+  viewerSession();
+  return response;
+}
+
 // Game API
 export const gameApi = {
   /**
@@ -718,18 +752,26 @@ export const gameApi = {
     return game;
   },
 
-  async getGameByInvite(inviteCode: string, signal?: AbortSignal): Promise<InvitedGame> {
+  async getGameByInvite(
+    inviteCode: string,
+    signal?: AbortSignal,
+    viewerId?: string
+  ): Promise<InvitedGame> {
     const url = `/games/invite/${encodeURIComponent(inviteCode)}`;
-    const response = signal ? await api.get(url, { signal }) : await api.get(url);
+    const response = await inviteRequest('get', url, signal, viewerId);
     return confirmedGame<InvitedGame>(
       response.data,
       'Could not verify the invitation. Please reopen the link.'
     );
   },
 
-  async joinByInvite(inviteCode: string, signal?: AbortSignal): Promise<{ id: string }> {
+  async joinByInvite(
+    inviteCode: string,
+    signal?: AbortSignal,
+    viewerId?: string
+  ): Promise<{ id: string }> {
     const url = `/games/invite/${encodeURIComponent(inviteCode)}/join`;
-    const response = signal ? await api.post(url, undefined, { signal }) : await api.post(url);
+    const response = await inviteRequest('post', url, signal, viewerId);
     return confirmedGame(
       response.data,
       'Could not confirm your seat. Check your games in the lobby.'
