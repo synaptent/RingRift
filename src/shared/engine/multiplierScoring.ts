@@ -1,7 +1,7 @@
 /**
- * Optional, off by default: points for "rings eliminated this turn × stacks
- * controlled at the end of the turn", first to a target. Not a standard RingRift
- * rule; see docs/planning/SQUARE8_OPTIONAL_MODES.md. Two players, square8.
+ * Points for "rings eliminated this turn × stacks
+ * controlled at the end of the turn", first to a target (RR-CANON-R063). Games
+ * from before 28 December 2026 do not have it; see docs/rules/STANDARD_RULES.md.
  */
 import type { GameState, Move, RulesOptions } from '../types/game';
 import { isDeparture } from './departures';

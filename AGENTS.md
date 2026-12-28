@@ -458,7 +458,11 @@ docker-compose up -d           # Full stack in Docker
 | hex8       | 9    | 61           | 18           | 4                | 3                  |
 | hexagonal  | 25   | 469          | 96           | 4                | 4                  |
 
-### Victory Thresholds (Ring Elimination per RR-CANON-R061)
+### Rules of a New Game (RR-CANON-R063)
+
+New games score points: rings eliminated in the turn × stacks controlled when it ends. Rings, targets and the claim rule per board come from `src/shared/engine/standardRules.ts` and are explained in `docs/rules/STANDARD_RULES.md`. The rules are stored in `rulesOptions`: a game without `rulesOptions.scoring` is a **classic** game with the ring supply above and the thresholds below. Old games, fixtures, training and self-play are classic. Never change what a missing option means.
+
+### Victory Thresholds of Classic Games (Ring Elimination per RR-CANON-R061)
 
 Formula: `round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))`
 

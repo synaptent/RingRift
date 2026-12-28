@@ -1,10 +1,12 @@
 /**
- * Optional, off by default: points for rings × stacks, and the limit on claims.
- * See docs/planning/SQUARE8_OPTIONAL_MODES.md.
+ * Points for rings × stacks, the limit on claims, and the rules of a new game.
+ * See docs/rules/STANDARD_RULES.md.
  */
 import { hashGameState, pointsOf, pointsTarget, scoreOfTurn } from '../../src/shared/engine';
 import { claimLimits } from '../../src/shared/engine/claimLimits';
-import { square8ModeRules } from '../../src/shared/engine/square8Modes';
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
+import { replayGameNotation, serializeGameNotation } from '../../src/shared/engine/gameNotation';
+import { applyRecordedDeparture } from '../../src/shared/engine/recordedDeparture';
 import { createInitialGameState } from '../../src/shared/engine/initialState';
 import {
   deserializeGameState,
@@ -279,15 +281,107 @@ describe('the limit on claims', () => {
   });
 });
 
-describe('the optional modes', () => {
-  it('exist for two players on square8 only', () => {
-    expect(square8ModeRules('points', 'square8', 2)).toMatchObject({
-      scoring: 'multiplier',
-      territoryClaim: 'keep-a-stack',
-      ringsPerPlayer: 24,
+describe('a player who leaves on their own turn', () => {
+  it("does not count towards the next player's points", () => {
+    const players = [1, 2, 3].map(
+      (playerNumber) =>
+        ({
+          id: `p${playerNumber}`,
+          username: `Player ${playerNumber}`,
+          playerNumber,
+          type: 'human',
+          isReady: true,
+          timeRemaining: 0,
+          ringsInHand: 18,
+          eliminatedRings: 0,
+          territorySpaces: 0,
+        }) as Player
+    );
+    const state = createInitialGameState(
+      'three',
+      'square8',
+      players,
+      { type: 'rapid', initialTime: 600, increment: 0 },
+      false,
+      1,
+      rulesForNewGame('square8', 3)
+    );
+    state.gameStatus = 'active';
+    state.players[0].eliminatedRings = 5;
+    state.players[1].eliminatedRings = 2;
+    state.turnPoints = { points: [10, 4, 0], ringsAtTurnStart: 5 };
+    const next = applyRecordedDeparture(state, {
+      id: 'leave',
+      type: 'resign',
+      player: 1,
+      to: { x: 0, y: 0 },
+      timestamp: new Date(0),
+      thinkTime: 0,
+      moveNumber: 1,
     });
-    expect(square8ModeRules('points', 'square8', 3)).toBeUndefined();
-    expect(square8ModeRules('points', 'hex8', 2)).toBeUndefined();
-    expect(square8ModeRules(undefined, 'square8', 2)).toBeUndefined();
+    expect(next.currentPlayer).toBe(2);
+    expect(next.turnPoints).toEqual({ points: [10, 4, 0], ringsAtTurnStart: 2 });
+  });
+});
+
+describe('the rules of a new game', () => {
+  const boards = ['square8', 'square19', 'hex8', 'hexagonal'] as const;
+
+  it('score points on every board, with a target that grows with the players', () => {
+    for (const board of boards) {
+      const targets = [2, 3, 4].map((players) => {
+        const rules = rulesForNewGame(board, players);
+        expect(rules.scoring).toBe('multiplier');
+        return (rules.pointsTarget ?? 0) / (rules.ringsPerPlayer ?? NaN);
+      });
+      expect(targets[1]).toBeGreaterThan(targets[0]);
+      expect(targets[2]).toBeGreaterThan(targets[1]);
+    }
+    expect(rulesForNewGame('square8', 2)).toEqual({
+      swapRuleEnabled: false,
+      ringsPerPlayer: 24,
+      scoring: 'multiplier',
+      pointsTarget: 48,
+      territoryClaim: 'keep-a-stack',
+    });
+    expect(rulesForNewGame('square8', 4)).toMatchObject({
+      departureProtocol: 'play-on-v1',
+      ringsPerPlayer: 18,
+      pointsTarget: 60,
+    });
+  });
+
+  it('keep a stack on square boards, with sudden death as the other choice', () => {
+    for (const board of boards) {
+      const square = board.startsWith('square');
+      const keeps = (claim?: 'keep-a-stack' | 'last-stack') =>
+        rulesForNewGame(board, 2, { claim }).territoryClaim === 'keep-a-stack';
+      expect(keeps()).toBe(square);
+      expect(keeps('last-stack')).toBe(false);
+      expect(keeps('keep-a-stack')).toBe(true);
+    }
+  });
+
+  it('are the earlier rules when a classic game is asked for', () => {
+    expect(rulesForNewGame('square8', 2, { classic: true })).toEqual({ swapRuleEnabled: false });
+    expect(rulesForNewGame('hex8', 3, { classic: true, claim: 'keep-a-stack' })).toEqual({
+      departureProtocol: 'play-on-v1',
+    });
+  });
+
+  it('are written into the notation and read back', () => {
+    for (const choice of [{}, { claim: 'last-stack' as const }, { classic: true }]) {
+      const rulesOptions = rulesForNewGame('square8', 2, choice);
+      const text = serializeGameNotation({
+        boardType: 'square8',
+        numPlayers: 2,
+        moves: [],
+        rulesOptions,
+      });
+      expect(replayGameNotation(text).finalState.rulesOptions).toEqual(rulesOptions);
+    }
+    expect(() =>
+      replayGameNotation('[Board "square8"]\n[Players "2"]\n[Scoring "multiplier"]\n\n*')
+    ).toThrow(/belong together/);
   });
 });

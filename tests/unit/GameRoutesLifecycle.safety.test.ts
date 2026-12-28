@@ -139,7 +139,7 @@ describe('Game lifecycle routes safety regressions', () => {
     it.each([
       ['outside production', false],
       ['in production', true],
-    ])('refuses the optional Square8 modes %s', async (_where, isProduction) => {
+    ])('refuses single rule options %s', async (_where, isProduction) => {
       const settings = config as { isProduction: boolean };
       const was = settings.isProduction;
       settings.isProduction = isProduction;
@@ -158,7 +158,7 @@ describe('Game lifecycle routes safety regressions', () => {
           const answer = await ask(option);
           expect(answer.status).toBe(400);
           expect(answer.body.error.message).toBe(
-            'The optional Square8 modes are not available for server games.'
+            'Name the rules in rulesChoice. The single options are not accepted.'
           );
         }
         if (isProduction) expect((await ask({ ringsPerPlayer: 24 })).status).toBe(400);
@@ -166,6 +166,22 @@ describe('Game lifecycle routes safety regressions', () => {
       } finally {
         settings.isProduction = was;
       }
+    });
+
+    it.each([
+      [undefined, { scoring: 'multiplier', pointsTarget: 48, territoryClaim: 'keep-a-stack' }],
+      [{ claim: 'last-stack' }, { scoring: 'multiplier', pointsTarget: 48 }],
+      [{ classic: true }, {}],
+    ])('stores the full rules of a new game for the choice %j', async (rulesChoice, rules) => {
+      mockGameCreate.mockResolvedValue({ id: 'g', gameState: {} });
+      await request(buildApp(null, errorHandler))
+        .post('/api/games')
+        .send({ ...validCreatePayload, rulesChoice });
+      expect(mockGameCreate.mock.calls[0][0].data.gameState.rulesOptions).toEqual({
+        swapRuleEnabled: false,
+        ...('scoring' in rules && { ringsPerPlayer: 24 }),
+        ...rules,
+      });
     });
 
     it('retries prisma.game.create on P2002 inviteCode race collision instead of failing 500', async () => {

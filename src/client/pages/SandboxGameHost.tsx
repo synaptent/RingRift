@@ -86,7 +86,7 @@ import {
 } from '../../shared/types/game';
 import { collapsesWholeLine } from '../../shared/engine/lineDecisionChoices';
 import { formatPosition } from '../../shared/engine/notation';
-import { hasTrialRules } from '../../shared/engine/square8Modes';
+import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
 import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { useAuth } from '../contexts/AuthContext';
@@ -601,7 +601,7 @@ export const SandboxGameHost: React.FC = () => {
       }
     ) =>
       launch.run(async (signal) => {
-        if (hasTrialRules(rules)) return 'local_heuristic' as const;
+        if (hasJoinedEdges(rules)) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
@@ -1332,7 +1332,7 @@ export const SandboxGameHost: React.FC = () => {
       !human ||
       sandboxVictoryResult.winner !== human.playerNumber ||
       !sandboxGameState.players.some((p) => p.type === 'ai') ||
-      hasTrialRules(sandboxGameState.rulesOptions) ||
+      hasJoinedEdges(sandboxGameState.rulesOptions) ||
       !sandboxGameState.moveHistory.length
     ) {
       setTrainingSubmissionState(noReview);
@@ -1377,7 +1377,7 @@ export const SandboxGameHost: React.FC = () => {
   // Share the completed game for replay review
   const handleSubmitForTraining = useCallback(async () => {
     if (!sandboxEngine || !sandboxGameState || !sandboxVictoryResult) return;
-    if (hasTrialRules(sandboxGameState.rulesOptions)) return;
+    if (hasJoinedEdges(sandboxGameState.rulesOptions)) return;
     const request = reviewRequests.get(sandboxEngine);
     const initialState = initialGameStateRef.current;
     if (

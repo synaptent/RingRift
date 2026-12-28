@@ -33,7 +33,7 @@ During the game you:
 
 You win by achieving **any one** of three victory conditions:
 
-1. Eliminating enough rings to reach the Ring Elimination victory threshold (depends on player count).
+1. Scoring enough points for eliminated rings: in each turn, the rings you eliminated times the stacks you control when it ends.
 2. Controlling enough territory to dominate the board (at least floor(totalSpaces/numPlayers)+1 AND more than all opponents combined).
 3. Becoming the **Last Player Standing** in terms of "real actions".
 
@@ -50,13 +50,13 @@ There are four standard boards:
 
 - **8×8 square** (simplified version)
   - 64 spaces.
-  - Each player has **18 rings**.
+  - Each player has **24 rings** with two players, 18 with three or four.
   - Territory victory: minimum **33** (2p), **22** (3p), **17** (4p) AND more than opponents combined.
   - Lines: **4+** markers (2-player) or **3+** markers (3–4 player).
 
 - **Hex8** (small hex, radius 4; 5 cells per side, 9 across the middle)
   - 61 spaces.
-  - Each player has **18 rings**.
+  - Each player has **24 rings** with two players, 18 with three or four.
   - Territory victory: minimum **31** (2p), **21** (3p), **16** (4p) AND more than opponents combined.
   - Lines: **4+** markers (2-player) or **3+** markers (3–4 player).
 
@@ -334,7 +334,7 @@ When you process a disconnected region:
    - The border markers that touch the region side-on (orthogonally on square boards, any of the 6 neighbours on hex boards) also become your territory. Markers that touch the region only diagonally (such as the corners of a square ring of markers), markers further along a marker chain, and markers of other colours stay as they are.
 
 3. **Mandatory self‑elimination**:
-   - You must still have at least one stack cap **outside** the processed region under your control, and you must eliminate the **entire cap** (all consecutive top rings of your colour) from one of your controlled stacks outside the processed region.
+   - You must still have at least one stack cap **outside** the processed region under your control. On square boards you need **two**, so that one stack is left after paying (**keep a stack**). The option **sudden death** lets your last stack pay; on hex boards that is the standard for now. Then you must eliminate the **entire cap** (all consecutive top rings of your colour) from one of your controlled stacks outside the processed region.
    - **All controlled stacks outside the region are eligible** for cap elimination, including:
      - **(a) Mixed-colour stacks** with rings of other colours buried beneath your cap,
      - **(b) Single-colour stacks of height > 1** consisting entirely of your rings, AND
@@ -357,40 +357,47 @@ and territory counts come from.
 RingRift has three main victory conditions plus a stalemate resolution. In
 normal play, exactly one of these will apply first.
 
-### 5.1 Ring Elimination Victory
+### 5.1 Points Victory
 
-You win by eliminating a number of rings equal to two thirds of your starting
-rings in hand plus one third of your opponents' combined starting rings in
-hand. In multi-player games, the threshold increases with player count.
+When your turn ends you score **the rings you eliminated in it times the stacks
+you control**. Three rings and four stacks score 12. Without a stack you score
+nothing. You win when your points reach the target:
 
-Thresholds:
+- 8×8: **48** (2p), **48** (3p), **60** (4p).
+- Hex8: **56** (2p), **56** (3p), **70** (4p).
+- 19×19: **144** (2p), **192** (3p), **240** (4p).
+- Hexagonal: **384** (2p), **512** (3p), **640** (4p).
 
-- 8×8 and Hex8 (18 rings/player): **18** (2p), **24** (3p), **30** (4p) rings eliminated.
-- 19×19 (72 rings/player): **72** (2p), **96** (3p), **120** (4p) rings eliminated.
-- Hexagonal (96 rings/player): **96** (2p), **128** (3p), **160** (4p) rings eliminated.
+Only 8×8 with two players is final; [STANDARD_RULES.md](STANDARD_RULES.md) says
+what is still being tested.
 
-Your eliminated‑rings total includes:
+**Classic games** have no points. You win by eliminating a number of rings equal to
+two thirds of your starting rings plus one third of your opponents' combined
+starting rings: 18 / 24 / 30 on 8×8 and Hex8 (with 18 rings each), 72 / 96 / 120
+on 19×19 and 96 / 128 / 160 on Hexagonal, for 2 / 3 / 4 players.
+
+In both, the rings that count are:
 
 - Rings you eliminate from:
   - Line costs,
   - Collapsing disconnected regions (all rings inside are credited to you),
   - Territory self‑elimination,
   - Landing on a marker (the top ring of your stack),
-  - Forced elimination when blocked,
+  - Forced elimination when blocked (in a classic game; it scores no points),
   - Recovery (the buried ring you pay, and the ring a stack-strike removes).
 
 Your own rings count for you when you eliminate them, including every ring you
 pay as a cost. That is a deliberate trade-off: paying weakens you on the board
-but brings you closer to this win. If an opponent eliminates your rings, they
+but scores. If an opponent eliminates your rings, they
 count for that opponent.
 
-It does **not** include:
+These do **not** count:
 
 - Rings still on the board (even if buried in your stacks),
 - Rings captured by overtaking but not eliminated.
 
-Because only the acting player's eliminated total can increase on their turn
-and the game ends at the end of the turn on which the threshold is reached,
+Because only the acting player's score can increase on their turn and the game
+ends at the end of the turn on which the target is reached,
 **no two players can meet this condition simultaneously**.
 
 ### 5.2 Territory Victory

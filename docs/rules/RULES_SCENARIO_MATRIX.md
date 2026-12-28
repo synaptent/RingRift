@@ -503,10 +503,11 @@ npm test -- FAQ_Q22_Q23    # Graduated rewards & territory prerequisites
 #### [`tests/scenarios/FAQ_Q19_Q21_Q24.test.ts`](../../tests/scenarios/FAQ_Q19_Q21_Q24.test.ts) - Player Counts & Forced Elimination
 
 - **FAQ Q19**: 2, 3, and 4 player configurations
-- **FAQ Q21**: Victory thresholds scale with player count (8×8: 18/24/30; 19×19: 72/96/120; hex: 96/128/160)
+- **FAQ Q21**: Victory thresholds of classic games scale with player count (8×8: 18/24/30; 19×19: 72/96/120; hex: 96/128/160)
 - **FAQ Q24**: Forced elimination when blocked with stacks
 - **FAQ Q11**: Rings in hand count as eliminated in stalemate
 - **Coverage**: Player count variations, threshold calculations, forced elimination, stalemate
+- **Rules**: these scenarios have no `rulesOptions.scoring`, so they are classic games. Points and the claim limit of standard games (R063, R143) are in `tests/unit/multiplierScoring.test.ts` and `tests/unit/standardRules.serverGames.test.ts`
 - **Engines**: Backend GameEngine
 
 #### [`tests/scenarios/FAQ_Q22_Q23.test.ts`](../../tests/scenarios/FAQ_Q22_Q23.test.ts) - Graduated Rewards & Territory

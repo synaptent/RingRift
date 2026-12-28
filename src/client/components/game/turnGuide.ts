@@ -119,25 +119,25 @@ function forPayment(reason: RingEliminationChoice['eliminationContext']): TurnGu
     case 'territory':
       return {
         title: 'Pay for your territory',
-        text: 'Press a marked stack. All your rings on top of it leave the board and count towards your rings out.',
+        text: 'Press a marked stack. All your rings on top of it leave the board and count as rings you took out.',
         topic: 'territory',
       };
     case 'forced':
       return {
         title: 'You are stuck',
-        text: 'None of your stacks can move. Press a marked stack. All your rings on top of it leave the board and count towards your rings out.',
+        text: 'None of your stacks can move. Press a marked stack. All your rings on top of it leave the board.',
         topic: 'forced_elimination',
       };
     case 'recovery':
       return {
         title: 'Pay with a buried ring',
-        text: 'Press a marked stack. One of your rings inside it leaves the board and counts towards your rings out.',
+        text: 'Press a marked stack. One of your rings inside it leaves the board and counts as one you took out.',
         topic: 'recovery_action',
       };
     default:
       return {
         title: 'Pay for your line',
-        text: 'Press a marked stack. Its top ring leaves the board and counts towards your rings out.',
+        text: 'Press a marked stack. Its top ring leaves the board and counts as one you took out.',
         topic: 'line_bonus',
       };
   }

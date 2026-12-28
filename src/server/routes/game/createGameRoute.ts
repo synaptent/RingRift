@@ -14,7 +14,7 @@ import { p2002Target } from '../../utils/prismaErrors';
 import { CreateGameSchema, CreateGameInput } from '../../../shared/validation/schemas';
 import { AiOpponentsConfig, GameState } from '../../../shared/types/game';
 import { generateGameSeed } from '../../../shared/utils/rng';
-import { departureRulesForNewGame } from '../../../shared/engine/departures';
+import { rulesForNewGame } from '../../../shared/engine/standardRules';
 import { config } from '../../config';
 import type { GameRouteContext } from './routeContext';
 
@@ -247,7 +247,7 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         requestedRulesOptions?.territoryJoins !== undefined
       ) {
         throw createError(
-          'The optional Square8 modes are not available for server games.',
+          'Name the rules in rulesChoice. The single options are not accepted.',
           400,
           'INVALID_RULES_OPTIONS'
         );
@@ -265,10 +265,15 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         typeof requestedLpsRoundsRequired === 'number' ? requestedLpsRoundsRequired : undefined;
 
       const effectiveRulesOptions: NonNullable<GameState['rulesOptions']> = {
+        // The computer's levels were measured with the classic rules.
+        ...rulesForNewGame(
+          gameData.boardType,
+          gameData.maxPlayers,
+          gameData.isCalibrationGame ? { classic: true } : gameData.rulesChoice
+        ),
         ...(swapRuleEnabled !== undefined ? { swapRuleEnabled } : {}),
         ...(ringsPerPlayer !== undefined ? { ringsPerPlayer } : {}),
         ...(lpsRoundsRequired !== undefined ? { lpsRoundsRequired } : {}),
-        ...departureRulesForNewGame(gameData.maxPlayers),
       };
       if (Object.keys(effectiveRulesOptions).length > 0) {
         initialGameState.rulesOptions = effectiveRulesOptions;

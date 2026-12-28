@@ -1,6 +1,6 @@
 /**
  * Optional, off by default: a square8 board on which left joins right and top
- * joins bottom. See docs/planning/SQUARE8_OPTIONAL_MODES.md.
+ * joins bottom. See docs/rules/STANDARD_RULES.md.
  *
  * States and moves always name the squares 0..7. A move on such a board also
  * carries its `direction`, because two rays can lead to the same square. Rays

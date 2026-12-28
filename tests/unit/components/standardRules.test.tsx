@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { GameReviewDialog } from '../../../src/client/components/GameReviewDialog';
-import { RulesModePicker } from '../../../src/client/components/RulesModePicker';
+import { RulesPicker, rulesName } from '../../../src/client/components/RulesPicker';
 import { VictoryModal } from '../../../src/client/components/VictoryModal';
 import { PlayerPanel } from '../../../src/client/components/game/PlayerPanel';
 import { WaysToWin } from '../../../src/client/components/game/WaysToWin';
@@ -14,30 +14,30 @@ import {
 import type { SandboxOpponents } from '../../../src/client/utils/aiOpponent';
 import { describeGameResult } from '../../../src/client/utils/gameResultText';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
-import { square8ModeRules, type Square8ModeId } from '../../../src/shared/engine/square8Modes';
+import { rulesForNewGame, type RulesChoice } from '../../../src/shared/engine/standardRules';
 import type { GameState } from '../../../src/shared/types/game';
 
-const newGame = (mode?: Square8ModeId) => {
-  const rules = square8ModeRules(mode, 'square8', 2);
+const newGame = (choice?: RulesChoice) => {
+  const rules = rulesForNewGame('square8', 2, choice);
   return new ClientSandboxEngine({
     config: {
       boardType: 'square8',
       numPlayers: 2,
       playerKinds: ['human', 'human'],
-      ...(rules && { rulesOptions: rules }),
+      rulesOptions: rules,
     },
     interactionHandler: { requestChoice: jest.fn() },
   }).getGameState();
 };
 
 const withPoints = (points: number[]): GameState => ({
-  ...newGame('points'),
+  ...newGame(),
   turnPoints: { points, ringsAtTurnStart: 0 },
 });
 
-describe('practice games with optional Square8 rules', () => {
-  it('start with the rings and options of the mode', () => {
-    const game = newGame('points');
+describe('practice games with the standard rules', () => {
+  it('start with the rings and options of the board', () => {
+    const game = newGame();
     expect(game.players.map((p) => p.ringsInHand)).toEqual([24, 24]);
     expect(game.rulesOptions).toMatchObject({
       scoring: 'multiplier',
@@ -46,8 +46,8 @@ describe('practice games with optional Square8 rules', () => {
     });
   });
 
-  it('leave a game with the normal rules as it was', () => {
-    const game = newGame();
+  it('leave a classic game as it was', () => {
+    const game = newGame({ classic: true });
     expect(game.players.map((p) => p.ringsInHand)).toEqual([18, 18]);
     expect(game.rulesOptions).toEqual({ swapRuleEnabled: false });
     expect(computeVictoryProgress(game)).not.toHaveProperty('points');
@@ -110,21 +110,45 @@ describe('practice games with optional Square8 rules', () => {
     expect(table).not.toHaveTextContent('Rings out');
   });
 
-  it('can be picked and explain themselves', () => {
+  it('can be changed and explain themselves', () => {
     const onChange = jest.fn();
-    const { rerender } = render(<RulesModePicker value={undefined} onChange={onChange} />);
-    expect(screen.queryByText(/48 points win/)).toBeNull();
-    fireEvent.click(screen.getByRole('radio', { name: /^Points Trial/ }));
-    expect(onChange).toHaveBeenCalledWith('points');
-    rerender(<RulesModePicker value="points" onChange={onChange} />);
+    const picker = (value?: RulesChoice, boardType: GameState['boardType'] = 'square8') => (
+      <RulesPicker boardType={boardType} numPlayers={2} value={value} onChange={onChange} />
+    );
+    const { rerender } = render(picker());
     expect(screen.getByText(/48 points win/)).toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText(/^Normal rules/));
-    expect(onChange).toHaveBeenLastCalledWith(undefined);
+    fireEvent.click(screen.getByLabelText(/^Sudden death/));
+    expect(onChange).toHaveBeenLastCalledWith({ claim: 'last-stack' });
+    fireEvent.click(screen.getByLabelText(/^Joined sidesLeft/));
+    expect(onChange).toHaveBeenLastCalledWith({ edges: 'sides' });
+    fireEvent.click(screen.getByLabelText(/^Classic/));
+    expect(onChange).toHaveBeenLastCalledWith({ classic: true });
+    rerender(picker({ edges: 'sides' }));
+    expect(screen.getByText(/36 points win/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(/^Sudden death/));
+    expect(onChange).toHaveBeenLastCalledWith({ edges: 'sides', claim: 'last-stack' });
+    rerender(picker({ classic: true }));
+    expect(screen.queryByText(/points win/)).toBeNull();
+    expect(screen.queryByText('Board edges')).toBeNull();
+    rerender(picker(undefined, 'hex8'));
+    expect(screen.getByLabelText(/^Keep a stack/)).toBeInTheDocument();
+    expect(screen.queryByText('Board edges')).toBeNull();
+  });
+
+  it('are named in the summary only when they are not the standard ones', () => {
+    expect(rulesName('square8', 2)).toBeNull();
+    expect(rulesName('square8', 2, { claim: 'keep-a-stack' })).toBeNull();
+    expect(rulesName('square8', 2, { claim: 'last-stack', edges: 'corners' })).toBe(
+      'sudden death, joined edges'
+    );
+    expect(rulesName('square8', 3, { edges: 'sides' })).toBeNull();
+    expect(rulesName('hex8', 2, { claim: 'keep-a-stack' })).toBe('keep a stack');
+    expect(rulesName('hex8', 2, { classic: true })).toBe('classic rules');
   });
 });
 
-describe('trial rules stay on the practice board', () => {
-  it('never lets the AI service play a loaded trial position', () => {
+describe('joined edges stay on the practice board', () => {
+  it('never lets the AI service play a loaded position with joined edges', () => {
     const localOnly = (rules: GameState['rulesOptions']) => {
       const engine = new ClientSandboxEngine({
         config: {
@@ -139,15 +163,16 @@ describe('trial rules stay on the practice board', () => {
       const { opponents } = engine as unknown as { opponents: SandboxOpponents };
       return opponents.localAfterMove('any') === 0;
     };
-    expect(localOnly(square8ModeRules('points', 'square8', 2))).toBe(true);
+    expect(localOnly(rulesForNewGame('square8', 2))).toBe(false);
+    expect(localOnly(rulesForNewGame('square8', 2, { edges: 'corners' }))).toBe(true);
     expect(localOnly({ boardEdges: 'joined' })).toBe(true);
     expect(localOnly(undefined)).toBe(false);
   });
 
   it.each([
-    ['points', /trial rules, so it cannot be written/],
+    [{ edges: 'sides' }, /joined edges, so it cannot be written/],
     [undefined, null],
-  ] as const)('writes no notation for mode %s only if it is a trial', async (mode, message) => {
+  ] as const)('writes notation for rules %j unless edges are joined', async (mode, message) => {
     const game = newGame(mode);
     const load = async () => ({ moves: [], stateAt: () => game, boardAt: () => game.board });
     render(

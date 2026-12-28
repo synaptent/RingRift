@@ -24,6 +24,7 @@ import { createLpsTrackingState, LPS_DEFAULT_REQUIRED_ROUNDS } from './lpsTracki
 import { formatPosition } from './notation';
 import { getValidMoves, processTurn } from './orchestration/turnOrchestrator';
 import { normalizeLegacyMoveType } from './legacy/legacyMoveTypes';
+import { pointsTarget } from './multiplierScoring';
 import { getEffectiveRingsPerPlayer } from './rulesConfig';
 import { startsNextTurn, trackTurnStartLps } from './turnStartLps';
 
@@ -44,6 +45,11 @@ export interface NotationHeaders {
   playOnAfterDeparture?: boolean;
   /** Set only when the game did not use the board's standard number of rings. */
   ringsPerPlayer?: number;
+  /** Points for rings times stacks win at `pointsTarget`. */
+  multiplierScoring?: boolean;
+  pointsTarget?: number;
+  /** A claim must leave a stack. */
+  claimKeepsStack?: boolean;
   /** Set only when last player standing did not take the standard number of rounds. */
   lpsRoundsRequired?: number;
   /** The game was given up without a result. */
@@ -432,6 +438,13 @@ export function serializeGameNotation(input: SerializeGameNotationInput): string
   if (rings !== BOARD_CONFIGS[input.boardType].ringsPerPlayer) {
     lines.push(`[RingsPerPlayer "${rings}"]`);
   }
+  if (rules?.scoring === 'multiplier') {
+    lines.push(
+      '[Scoring "multiplier"]',
+      `[PointsTarget "${pointsTarget({ rulesOptions: rules })}"]`
+    );
+  }
+  if (rules?.territoryClaim === 'keep-a-stack') lines.push('[TerritoryClaim "keep-a-stack"]');
   const rounds = rules?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
   if (rounds !== LPS_DEFAULT_REQUIRED_ROUNDS) {
     lines.push(`[LastPlayerRounds "${rounds}"]`);
@@ -725,6 +738,9 @@ const KNOWN_HEADERS = new Set([
   'SwapRule',
   'Departures',
   'RingsPerPlayer',
+  'Scoring',
+  'PointsTarget',
+  'TerritoryClaim',
   'LastPlayerRounds',
   'Result',
   'Winner',
@@ -910,6 +926,15 @@ export function parseGameNotation(text: string): ParsedGameNotation {
   }
   // The same limits as for creating an online game. Larger games could exhaust a phone.
   const rings = strict('RingsPerPlayer', /^(?:[1-9]\d?|1\d\d|200)$/, '1 to 200');
+  const scoring = strict('Scoring', /^multiplier$/, 'multiplier');
+  const target = strict('PointsTarget', /^(?:[1-9]\d{0,2}|1000)$/, '1 to 1000');
+  if (Boolean(scoring) !== Boolean(target)) {
+    throw new NotationParseError(
+      'Scoring and PointsTarget belong together',
+      headerMap.get(scoring ? 'Scoring' : 'PointsTarget')?.line ?? 1
+    );
+  }
+  const claim = strict('TerritoryClaim', /^keep-a-stack$/, 'keep-a-stack');
   const rounds = strict('LastPlayerRounds', /^(?:[1-9]|10)$/, '1 to 10');
   const winner = headerMap.get('Winner');
   if (winner && !/^[1-4]$/.test(winner.value)) {
@@ -923,6 +948,8 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     ...(swapRaw !== undefined ? { swapRuleEnabled: swapRaw === 'true' } : {}),
     ...(departures ? { playOnAfterDeparture: true } : {}),
     ...(rings ? { ringsPerPlayer: Number(rings) } : {}),
+    ...(scoring ? { multiplierScoring: true, pointsTarget: Number(target) } : {}),
+    ...(claim ? { claimKeepsStack: true } : {}),
     ...(rounds ? { lpsRoundsRequired: Number(rounds) } : {}),
     ...(headerMap.get('Termination')?.value === 'abandoned' ? { abandoned: true } : {}),
     ...(headerMap.get('Result') ? { result: headerMap.get('Result')!.value } : {}),
@@ -1061,6 +1088,11 @@ function rulesFromHeaders(headers: NotationHeaders): RulesOptions | undefined {
     ...(headers.swapRuleEnabled !== undefined && { swapRuleEnabled: headers.swapRuleEnabled }),
     ...(headers.playOnAfterDeparture && { departureProtocol: 'play-on-v1' as const }),
     ...(headers.ringsPerPlayer !== undefined && { ringsPerPlayer: headers.ringsPerPlayer }),
+    ...(headers.multiplierScoring && {
+      scoring: 'multiplier' as const,
+      ...(headers.pointsTarget !== undefined && { pointsTarget: headers.pointsTarget }),
+    }),
+    ...(headers.claimKeepsStack && { territoryClaim: 'keep-a-stack' as const }),
     ...(headers.lpsRoundsRequired !== undefined && {
       lpsRoundsRequired: headers.lpsRoundsRequired,
     }),

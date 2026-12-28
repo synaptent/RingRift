@@ -6,6 +6,8 @@ import { addMarker, addStack, createTestMove } from '../utils/fixtures';
 export function addCornerClaim(state: GameState, actionTaken = true): Move {
   const { board, currentPlayer } = state;
   const x = board.size - 1;
+  // One stack pays, so the claim must be allowed to cost the last one.
+  delete state.rulesOptions?.territoryClaim;
   addMarker(board, { x, y: 1 }, currentPlayer);
   addMarker(board, { x: x - 1, y: 0 }, currentPlayer);
   let payer = [...board.stacks.values()].find((s) => s.controllingPlayer === currentPlayer);

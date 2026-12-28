@@ -92,11 +92,12 @@ The canonical rules here are binding whenever the two source documents diverge. 
 ### 1.3 Rings, stacks, and control
 
 - **[RR-CANON-R020] Rings per player (own-colour supply cap).**
-  - For each board type, each player P has a fixed personal supply of rings of P's **own colour**:
-    - `square8`: 18 rings.
+  - Each player P has a fixed personal supply of rings of P's **own colour**. Standard games (RR-CANON-R063) use:
+    - `square8`: 24 rings with two players, 18 with three or four.
     - `square19`: 72 rings.
-    - `hex8`: 18 rings (parallel to square8).
+    - `hex8`: 24 rings with two players, 18 with three or four.
     - `hexagonal`: 96 rings.
+  - Classic games use 18 rings on `square8` and `hex8` with any number of players. The table in the Compact Spec (§1.1) lists these classic values. A game that differs from them stores its number in `rulesOptions.ringsPerPlayer`.
   - At all times, the total number of rings of P's colour that are **in play** (on the board in any stack, regardless of which player currently controls those stacks, plus in P's hand) must be ≤ this `ringsPerPlayer` value for the chosen board type.
   - Rings of other colours that P has captured and that are buried in stacks P controls **do not** count against P's `ringsPerPlayer` cap; they continue to belong, by colour, to their original owners for conservation, elimination, and victory accounting.
   - Eliminated rings of P's colour are permanently out of play and do not refresh or expand P's supply beyond `ringsPerPlayer`; they only change how much of that fixed supply is currently eliminated versus still in play.
@@ -210,10 +211,11 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Removed from the board or from `ringsInHand`.
     - Credited to a **causing player** `P` as part of `P.eliminatedRingsTotal`.
   - Eliminated rings from any color (including self-elimination) contribute to the causing player's elimination total. The causing player is always the player whose turn it is; stalemate conversion credits each player with their own hand.
-  - **Rings you pay count for you.** Every ring P pays as a cost (line, region, marker landing, forced elimination or recovery) moves P closer to P's own elimination victory. This is deliberate: a sacrifice also scores (Section 12.8).
+  - **Rings you pay count for you.** Every ring P pays as a cost (line, region, marker landing, forced elimination or recovery) is credited to P. In a standard game it also scores (RR-CANON-R063), except in a forced elimination; in a classic game it moves P closer to an elimination victory. This is deliberate (Section 12.8).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §§1.3, 5–7, 9; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§9.2, 11–13, 15.4 Q6, Q11–Q12.
 
-- **[RR-CANON-R061] Ring-elimination victory threshold.**
+- **[RR-CANON-R061] Ring-elimination victory threshold (classic games).**
+  - This threshold decides classic games only: those without `rulesOptions.scoring`, which includes every game started before the standard rules of 28 December 2026. In standard games no number of eliminated rings wins by itself; points do (RR-CANON-R063).
   - `victoryThreshold = round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings)`
   - Where:
     - `ringsPerPlayer` = starting rings in hand for this player (from board config)
@@ -246,6 +248,26 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - This dual-condition rule makes territory victory achievable in multiplayer games (where >50% is impossible) while requiring clear dominance.
   - Legacy: The old `territoryVictoryThreshold = floor(totalSpaces / 2) + 1` is maintained for backward compatibility with 2-player serialized states but is not used for victory checks.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.3, §7.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.2, 16.2.
+
+- **[RR-CANON-R063] Points: rings times stacks (standard games).**
+  - Every new game is a standard game unless the players choose otherwise. It stores `rulesOptions.scoring = 'multiplier'` and `rulesOptions.pointsTarget`.
+  - **Points for a turn = rings credited to P during the turn (RR-CANON-R060) × stacks P controls when the turn ends.** The turn ends after movement, captures, lines, claims and every ring paid for them. Stacks are counted once, at that moment.
+  - A turn that ends without a stack scores 0. A forced elimination (RR-CANON-R100) scores 0. A payment in a recovery counts like any other ring.
+  - Points and eliminated rings are kept apart: `turnPoints` holds the points, `eliminatedRings` stays the true number of rings.
+  - Points that win, with two players:
+
+    | Board                                                                    | Rings | Points | Claims (RR-CANON-R143) | State         |
+    | ------------------------------------------------------------------------ | ----: | -----: | ---------------------- | ------------- |
+    | `square8`                                                                |    24 |     48 | keep a stack           | claim decided |
+    | `square8`, joined sides ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) |    24 |     36 | keep a stack           | claim decided |
+    | `square8`, joined sides and corners                                      |    24 |     60 | keep a stack           | claim decided |
+    | `square19`                                                               |    72 |    144 | keep a stack           | provisional   |
+    | `hex8`                                                                   |    24 |     56 | last stack may pay     | provisional   |
+    | `hexagonal`                                                              |    96 |    384 | last stack may pay     | provisional   |
+
+  - With more players the target grows in the proportion of RR-CANON-R061: `round(base × (2/3 + 1/3 × (numPlayers - 1)))`, from a base of 36 on `square8`, 42 on `hex8`, 144 on `square19` and 384 on `hexagonal`. That gives 48/60, 56/70, 192/240 and 512/640 for three/four players. These are provisional.
+  - The table's source is `src/shared/engine/standardRules.ts`. A game keeps the numbers it was started with.
+  - References: [`docs/rules/STANDARD_RULES.md`](docs/rules/STANDARD_RULES.md); [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.1.
 
 ---
 
@@ -935,6 +957,9 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Consider the hypothetical state where all rings in R are eliminated.
     - If P would still control at least one stack **outside R** in that hypothetical state, then P may process R (subject to paying a self-elimination cost by eliminating an entire stack cap).
     - Otherwise, P is **not allowed** to process R at this time; R remains unchanged.
+  - **Keep a stack (standard on square boards).** With `rulesOptions.territoryClaim = 'keep-a-stack'`, P must control at least **two** stacks outside R in that hypothetical state, so that one is left after paying. The test is made for each region, so a turn with several claims stops when one stack is left.
+  - Without that option P's last stack may pay for a claim. On square boards this is the optional **sudden death** rule. On hex boards it is the standard for now, and keeping a stack is the option.
+  - A claim in a recovery action is not limited by keep a stack: it is paid with a buried ring, by a player who controls no stack.
   - Each stack cap outside R can be used to pay for **one** region only. After processing a region, recompute the prerequisite for remaining regions.
   - **Exception for recovery actions:** When territory processing is triggered by a recovery action (RR-CANON-R114), the self-elimination cost is one buried ring extraction per region, not an entire stack cap.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.2, 12.3, 15.4 Q15, Q23.
@@ -975,8 +1000,11 @@ The canonical rules here are binding whenever the two source documents diverge. 
 
 ## 8. Victory and Game End
 
-- **[RR-CANON-R170] Ring-elimination victory.**
-  - After completing all phases of a player's turn (including line and Territory processing), if any player P has `P.eliminatedRingsTotal ≥ victoryThreshold`, that player wins immediately by elimination.
+- **[RR-CANON-R170] Points victory, or ring-elimination victory in a classic game.**
+  - **Standard game:** when a turn is over and its points are added (RR-CANON-R063), a player with `points ≥ pointsTarget` wins immediately. Only the player whose turn it is gains points, so two players cannot get there together.
+  - If one turn reaches both the territory victory and the points target, territory ends the game first. The winner is the same player.
+  - Results still name this ending `ring_elimination`.
+  - **Classic game:** After completing all phases of a player's turn (including line and Territory processing), if any player P has `P.eliminatedRingsTotal ≥ victoryThreshold`, that player wins immediately by elimination.
   - Two players cannot reach the threshold together: only the player whose turn it is gains eliminated rings, and the game ends at the end of the turn on which a player first reaches it.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.1, 16.9.4.5.
 
@@ -1191,7 +1219,7 @@ Key version-dependent parameters:
 - Adjacency:
   - Movement and lines use Moore for square boards, hex adjacency for hex.
   - Territory uses Von Neumann for square boards, hex adjacency for hex.
-- Rings per player, total rings, and derived victory thresholds follow RR-CANON-R001, R061–R062.
+- Rings per player, total rings, points targets and derived victory thresholds follow RR-CANON-R020 and R061–R063.
 
 Any localized prose that diverges from these parameterized values in the Complete Rules (e.g., examples that use "4 or 5" markers as the required line length) is treated as **non-canonical** in favor of the table in the Compact Spec and RR-CANON-R001.
 
@@ -1314,7 +1342,7 @@ Sections 12.1–12.5 record questions the prose once left open and the canonical
 
 These can look like oversights. They are intended, and engines must not "correct" them.
 
-- **Rings you pay score for you (RR-CANON-R060, R061).** Every cost paid in rings also counts towards the payer's elimination victory. Paying weakens you on the board and brings you closer to winning by elimination.
+- **Rings you pay score for you (RR-CANON-R060, R061, R063).** Every cost paid in rings also counts for the payer: as rings in the turn's points, or towards the elimination victory of a classic game. Paying weakens you on the board, and in a standard game it can also cost the stack that multiplies your rings. A forced elimination scores no points.
 - **A longer line can be taken for free (RR-CANON-R122).** The reward for building past the required length is a choice: all the territory for one ring, or the required length for nothing.
 - **Rings in hand count at a stalemate (RR-CANON-R173).** Rings held back give up board presence during play. In return they count as eliminated rings if the game ends in a stalemate, ahead of markers in the tiebreak order.
 

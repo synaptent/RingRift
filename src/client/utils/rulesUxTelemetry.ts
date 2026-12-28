@@ -409,9 +409,9 @@ export const ONBOARDING_COPY: OnboardingCopy = {
   victoryConcepts: [
     {
       id: 'onboarding.victory.elimination',
-      title: 'Ring Elimination',
+      title: 'Points',
       // UX_RULES_COPY_SPEC.md §3.1 – TeachingOverlay victory topic – elimination
-      body: 'Win by reaching the Ring Elimination victory threshold. In 2-player games it equals your starting ring supply; in 3–4 player games it is higher (two thirds of your starting rings plus one third of your opponents’ combined starting rings). Eliminated rings are permanently removed; captured rings you carry in stacks do not count toward this threshold.',
+      body: 'Win by reaching the points target. A turn scores the rings you eliminated in it times the stacks you control when it ends. With more players the target is higher. Eliminated rings are permanently removed; captured rings you carry in stacks do not count.',
     },
     {
       id: 'onboarding.victory.territory',
@@ -476,8 +476,8 @@ export const TEACHING_TOPICS_COPY: Record<string, TeachingTopicCopy> = {
   },
   victory_elimination: {
     topicId: 'victory_elimination',
-    heading: 'Winning by rings out',
-    body: 'Every ring you knock out of the game counts for you, whatever its colour. Reach the target and you win.',
+    heading: 'Winning by points',
+    body: 'Every turn scores the rings you knocked out of the game, whatever their colour, times the stacks you control when the turn ends. Reach the target and you win.',
   },
   victory_territory: {
     topicId: 'victory_territory',

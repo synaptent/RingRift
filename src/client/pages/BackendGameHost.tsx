@@ -1242,6 +1242,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 gameState={gameState}
                 isOver={!!victoryState}
                 ringGoal={hudViewModel.victoryProgress?.ringElimination.threshold}
+                pointsGoal={hudViewModel.victoryProgress?.points?.threshold}
                 territoryGoal={hudViewModel.victoryProgress?.territory.threshold}
                 boardOptions={[
                   {

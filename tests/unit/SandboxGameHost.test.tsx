@@ -9,7 +9,7 @@ import * as scenarios from '../../src/client/hooks/useSandboxScenarios';
 import * as sidebar from '../../src/client/components/sandbox/SandboxGameTools';
 import * as picker from '../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
-import { square8ModeRules } from '../../src/shared/engine/square8Modes';
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
 import type { RulesOptions } from '../../src/shared/types/game';
 import * as telemetry from '../../src/client/sandbox/sandboxRulesUxTelemetry';
 import { toast, Toaster } from 'react-hot-toast';
@@ -967,7 +967,7 @@ describe('SandboxGameHost', () => {
       });
       it('offers no share for a win with trial rules', () => {
         const { store } = pendingShare();
-        const rules = square8ModeRules('points', 'square8', 2);
+        const rules = rulesForNewGame('square8', 2, { edges: 'sides' });
         finishGame(['human', 'ai'], 1, 1, 'ring_elimination', 'retained', rules);
         expect(share()).toBeNull();
         expect(store).not.toHaveBeenCalled();

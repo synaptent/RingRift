@@ -134,7 +134,8 @@ Notes:
 - `aiOpponents.mode` is `local_heuristic` or `service`. `aiTypes` (per opponent, same ordering as `difficulty`) overrides `aiType` (single value).
 - Allowed AI types (public create-game schema): `random`, `heuristic`, `minimax`, `mcts`, `descent`, `gumbel_mcts`.
 - `policy_only` and `ig_gmo` are answered with `400 VALIDATION_FAILED`, because the AI service cannot play them. A game saved with one of them still opens: at the AI's turn the service refuses (`422 ai_type_unavailable`), and the game's host can continue with the local AI.
-- `rulesOptions` overrides per-game rules (swap rule for 2‑player, ring supply, LPS rounds).
+- A new game gets the board's standard rules ([STANDARD_RULES.md](../rules/STANDARD_RULES.md)). `rulesChoice` names others: `{ "claim": "last-stack" }` ("sudden death" on square boards), `{ "claim": "keep-a-stack" }`, or `{ "classic": true }` for the rules from before 28 December 2026. Calibration games are always classic.
+- `rulesOptions` overrides the swap rule for 2 players and, outside production, ring supply and LPS rounds. Its scoring, claim and edge options are refused with `400 INVALID_RULES_OPTIONS`.
 - `seed` pins the RNG for deterministic replays and parity debugging.
 - Calibration fields are optional metadata for AI difficulty studies (typically paired with AI opponents and unrated games).
 

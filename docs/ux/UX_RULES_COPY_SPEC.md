@@ -33,7 +33,14 @@ Semantics must always match:
 - _Captured ring_ – taken by overtaking capture and moved to the **bottom** of your stack. It **stays in play** and does **not** directly count toward elimination victory.
 - _Eliminated ring_ – permanently removed from play and credited to the player who caused it (via movement onto markers, line rewards, territory processing, forced elimination, etc).
 
-**Global elimination threshold (R060–R061)**
+**Points (R063), the standard on every board**
+
+- Points for a turn = rings eliminated in the turn × stacks controlled when it ends. Say "rings you took out" and "points", never "multiplier".
+- Targets and the claim rule of each board: [STANDARD_RULES.md](../rules/STANDARD_RULES.md). Take the number from the game, never from the copy.
+- The option where the last stack may pay for a claim is called **"Sudden death"**, the one where a stack must be left **"Keep a stack"**, and the earlier rules **"Classic"**.
+- `"Rings out"` is the label of classic games only.
+
+**Elimination threshold of classic games (R060–R061)**
 
 - Per RR-CANON-R061, the victory threshold is calculated as: `round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))`.
 - For 2-player games, threshold = `ringsPerPlayer`: 18 (8×8 and hex8), 72 (19×19), 96 (hexagonal).
@@ -77,13 +84,18 @@ This section defines the canonical labels and one‑liners used by:
 - Score rows in [`PlayerPanel`](../../src/client/components/game/PlayerPanel.tsx)
 - Victory messaging in [`VictoryModal`](../../src/client/components/VictoryModal.tsx) and [`describeGameResult()`](../../src/client/utils/gameResultText.ts)
 
-### 3.1 Ring Elimination
+### 3.1 Points, or Ring Elimination in a classic game
 
-**HUD label**
+**Standard game**
+
+- Label: `"Points"`
+- Text: `"Score 48 points. A turn scores the rings you took out times the stacks you control when it ends."` with the game's own target.
+
+**HUD label (classic)**
 
 - `"Ring Elimination"`
 
-**HUD one‑liner**
+**HUD one‑liner (classic)**
 
 - `"Win by eliminating enough rings to reach the victory threshold."`
 
@@ -97,7 +109,7 @@ This section defines the canonical labels and one‑liners used by:
 **TeachingOverlay victory topic – elimination**
 Short description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_elimination`](../../src/client/components/TeachingOverlay.tsx)):
 
-- `"Every ring you knock out of the game counts for you, whatever its colour. Reach the target and you win."`
+- `"Every turn scores the rings you knocked out of the game, whatever their colour, times the stacks you control when the turn ends. Reach the target and you win."`
 
 ### 3.2 Territory Control
 

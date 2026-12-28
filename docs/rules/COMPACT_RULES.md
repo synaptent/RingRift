@@ -25,6 +25,8 @@ For each board type, define a static configuration:
 | hex8      | 9    | 61          | 18             | 4 (2p), 3 (3–4p) | Hex (6-dir)       | Hex           | Hex                 | hex coordinates |
 | hexagonal | 25   | 469         | 96             | 4                | Hex (6-dir)       | Hex           | Hex                 | hex coordinates |
 
+`ringsPerPlayer` here is the number of a classic game. A standard game with two players on square8 or hex8 uses 24 (RR-CANON-R020) and stores that in `rulesOptions.ringsPerPlayer`.
+
 - **Ring supply semantics:** For each player P, `ringsPerPlayer` is the maximum number of rings of P's own colour that may ever be in play: all of P's rings currently on the board in any stack (regardless of which player controls those stacks) plus all of P's rings in hand must never exceed this value. Rings of other colours that P has captured and that are buried in stacks P controls do **not** count against P's `ringsPerPlayer` cap; they remain, by colour, part of the original owner's supply for conservation and victory accounting.
   - Quick supply check: `ringsInHand[P] + ringsOfColorOnBoard[P] + eliminatedRingsOfColor[P] = ringsPerPlayer`. Here `eliminatedRingsOfColor[P]` counts rings **of P's colour** that anyone has eliminated. It is not `eliminatedRings[P]`, the score, which counts rings of any colour that **P** eliminated.
 
@@ -88,7 +90,8 @@ At minimum, your engine must maintain:
   - Victory metadata:
     - `totalRingsInPlay` (initial total over all players, board type)
     - `totalRingsEliminated`
-    - `victoryThreshold` = round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))
+    - `rulesOptions.scoring`, `rulesOptions.pointsTarget` and `turnPoints` in standard games (RR-CANON-R063)
+    - `victoryThreshold`, which decides classic games = round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))
     - `territoryVictoryMinimum` = floor(totalSpaces / numPlayers) + 1
     - `territoryVictoryThreshold` = floor(totalSpaces/2) + 1 _(legacy, kept for backward compat)_
 
@@ -418,6 +421,7 @@ For each candidate region `R` and moving player `P`:
 - Consider a hypothetical state in which all rings in `R` have been eliminated.
 - If in that hypothetical state `P` would still control at least one stack **outside R**, then `P` is allowed to process `R` and pay the mandatory self-elimination (eliminating the entire cap of that stack).
 - Otherwise, `R` **cannot** be processed by `P` at this time.
+- **Keep a stack** (`rulesOptions.territoryClaim = 'keep-a-stack'`, standard on square boards): `P` needs **two** such stacks, so that one is left after paying. Without it the last stack may pay; that is the option "sudden death" on square boards and the standard on hex boards for now. Claims in a recovery are not limited.
 
 Each stack cap outside the region can pay for **one** processed region only; after actually eliminating it, re-evaluate for remaining regions.
 
@@ -456,7 +460,7 @@ After all line processing is complete:
 
 6. After each region is processed, recompute regions again; new regions may have become disconnected.
 
-All eliminated rings (from inside regions and self-eliminations) count toward `P`’s ring-elimination victory total.
+All eliminated rings (from inside regions and self-eliminations) are credited to `P`: for the points of the turn, or in a classic game for the ring-elimination total.
 
 **Optionality and recording (RR-CANON replay):** If one or more regions are processable but `P` chooses not to process any further regions this turn, record an explicit `skip_territory_processing` move (distinct from `no_territory_action`, which is used only when no region decisions are available).
 
@@ -466,9 +470,13 @@ All eliminated rings (from inside regions and self-eliminations) count toward `P
 
 The game ends immediately if **any** of these is true after a full turn (including post-movement processing):
 
-### 7.1 Ring-elimination victory
+### 7.1 Points victory (standard games) and ring-elimination victory (classic games)
 
-For player `P`:
+**Standard games (RR-CANON-R063, R170).** When `P`'s turn is over, `P` scores the rings credited to `P` in that turn × the stacks `P` controls then. No stack and forced elimination score 0. If `P`'s points ≥ `pointsTarget`, `P` wins.
+
+- Targets for 2 / 3 / 4 players: square8 48 / 48 / 60, square19 144 / 192 / 240, hex8 56 / 56 / 70, hexagonal 384 / 512 / 640. All but the first are provisional.
+
+**Classic games** (without `rulesOptions.scoring`). For player `P`:
 
 - Let `P.eliminatedRingsTotal` be the total number of rings credited to `P` as eliminated (through line costs, regions and their cost, landing on a marker, forced elimination, recovery costs, stack-strikes, and stalemate conversion of rings in hand).
 - Rings `P` pays as a cost count too. This is deliberate: a sacrifice also moves `P` closer to this victory.
@@ -620,7 +628,7 @@ The **elimination turn** `eliminationTurn[P]` is defined as:
 
 The winner (rank 1) is determined by whichever victory condition triggered:
 
-1. **Ring-elimination victory (Section 7.1):** The player who reached `eliminatedRingsTotal ≥ victoryThreshold` is 1st.
+1. **Points or ring-elimination victory (Section 7.1):** The player who reached the points target, or in a classic game `eliminatedRingsTotal ≥ victoryThreshold`, is 1st.
 2. **Territory-control victory (Section 7.2):** The player who satisfied both territory conditions (minimum threshold AND dominance) is 1st.
 3. **Last-player-standing victory (Section 7.3):** The sole player with real actions for 3 consecutive rounds is 1st.
 4. **Stalemate (Section 7.4):** The winner under the Section 7.4 tie-breakers is 1st.
@@ -720,7 +728,7 @@ function computeFinalRanks(winner: PlayerId, players: PlayerRankingData[]): Map<
 
 #### Example 1: 2-player ring-elimination victory
 
-- Player 1 reaches the elimination threshold (18 on square8) on turn 45.
+- Player 1 reaches the target (48 points on square8, or 18 rings in a classic game) on turn 45.
 - Result: Player 1 is 1st (winner), Player 2 is 2nd (sole loser).
 
 #### Example 2: 3-player territory victory with tiebreaker

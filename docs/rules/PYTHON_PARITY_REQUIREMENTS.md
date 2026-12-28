@@ -370,7 +370,8 @@ AI‑only concern.
 
 **Verification Points:**
 
-- Ring elimination threshold (victory_threshold)
+- Ring elimination threshold (victory_threshold) in classic games
+- Points (rings × stacks) and their target in standard games (R063), and the claim limit (R143)
 - Territory control threshold (`territoryVictoryMinimum`) and more territory than all opponents combined (R171)
 - Last-player-standing (R172) tracking
 - Global stalemate tie-breaker ladder

@@ -35,7 +35,11 @@ import type {
 import type { LoadedScenario } from './useSandboxScenarios';
 import type { QuickStartPreset } from '../config/quickStartPresets';
 import { gameApi } from '../services/api';
-import { square8ModeRules, type Square8ModeId } from '../../shared/engine/square8Modes';
+import {
+  hasJoinedEdges,
+  rulesForNewGame,
+  type RulesChoice,
+} from '../../shared/engine/standardRules';
 
 /**
  * Dependencies required by the useSandboxGameLifecycle hook.
@@ -58,7 +62,7 @@ export interface GameLifecycleDeps {
     numPlayers: number;
     playerTypes: LocalPlayerType[];
     aiDifficulties: number[];
-    mode?: Square8ModeId | undefined;
+    rules?: RulesChoice | undefined;
     interactionHandler: SandboxInteractionHandler;
   }) => ClientSandboxEngine;
   /** Reset the sandbox engine to unconfigured state */
@@ -211,7 +215,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         numPlayers: snapshot.numPlayers,
         playerTypes: snapshot.playerTypes.slice(0, snapshot.numPlayers) as LocalPlayerType[],
         aiDifficulties: snapshot.aiDifficulties.slice(0, snapshot.numPlayers),
-        mode: snapshot.mode,
+        rules: snapshot.rules,
         interactionHandler,
       });
 
@@ -249,9 +253,11 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         const levels = seats.flatMap((type, i) =>
           type === 'ai' ? [snapshot.aiDifficulties[i] ?? 4] : []
         );
-        // The computer players on the server know only the normal rules.
-        const rules = square8ModeRules(snapshot.mode, snapshot.boardType, snapshot.numPlayers);
-        const mode = rules
+        // Online games and the computer players there do not know joined edges.
+        const joined = hasJoinedEdges(
+          rulesForNewGame(snapshot.boardType, snapshot.numPlayers, snapshot.rules)
+        );
+        const mode = joined
           ? 'local_heuristic'
           : await checkOpponents(snapshot.boardType, snapshot.numPlayers, levels, false, signal);
         if (!mode || signal.aborted) return;
@@ -264,7 +270,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         };
         // Hosted games place a single human first. Keep other sandbox layouts intact.
         if (
-          rules ||
+          joined ||
           !clockEnabled ||
           !user ||
           seats[0] !== 'human' ||
@@ -292,6 +298,10 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
             // Data shows P2 wins >55% with pie rule enabled by default.
             // The server adds what three and four player games need.
             rulesOptions: snapshot.numPlayers === 2 ? { swapRuleEnabled: false } : undefined,
+            rulesChoice: snapshot.rules && {
+              classic: snapshot.rules.classic,
+              claim: snapshot.rules.claim,
+            },
           };
 
           launch.submitting(signal);
@@ -401,7 +411,9 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       const levels = config.playerTypes
         .slice(0, config.numPlayers)
         .flatMap((type, i) => (type === 'ai' ? [config.aiDifficulties[i] ?? 4] : []));
-      const mode = square8ModeRules(config.mode, config.boardType, config.numPlayers)
+      const mode = hasJoinedEdges(
+        rulesForNewGame(config.boardType, config.numPlayers, config.rules)
+      )
         ? 'local_heuristic'
         : await checkOpponents(config.boardType, config.numPlayers, levels, false, signal);
       if (!mode || signal.aborted) return;
@@ -426,7 +438,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
         numPlayers: config.numPlayers,
         playerTypes: config.playerTypes.slice(0, config.numPlayers) as LocalPlayerType[],
         aiDifficulties: config.aiDifficulties.slice(0, config.numPlayers),
-        mode: config.mode,
+        rules: config.rules,
         interactionHandler,
       });
 
