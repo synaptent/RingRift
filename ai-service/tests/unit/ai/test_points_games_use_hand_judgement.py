@@ -83,7 +83,7 @@ def test_the_easy_levels_are_unchanged(ask, level):
 def test_everything_else_is_unchanged(state):
     for level in range(2, 11):
         tier = get_effective_ladder_config(level, state.board.type, len(state.players))
-        assert points_level(tier, state) is None
+        assert points_level(tier, state) is tier
     for ai_type in AIType:
         assert not hand_judgement_is_better(state, ai_type)
 

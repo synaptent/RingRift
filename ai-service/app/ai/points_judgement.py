@@ -20,8 +20,8 @@ def hand_judgement_is_better(state: GameState, ai_type: AIType) -> bool:
     return _points_on_square8(state) and ai_type in (AIType.MINIMAX, AIType.DESCENT, AIType.MCTS)
 
 
-def points_level(tier: LadderTierConfig, state: GameState) -> LadderTierConfig | None:
-    """The tier as it plays two-player games with points on square8, or None where it stays as it is.
+def points_level(tier: LadderTierConfig, state: GameState) -> LadderTierConfig:
+    """The tier as it plays this game: another one only in two-player games with points on square8.
 
     Levels 4 to 10 search with minimax for the time they have and judge by points_value
     (AIConfig.race_scoring). Played offline, 24 rings each to 48 points, 28 Dec 2026:
@@ -30,8 +30,8 @@ def points_level(tier: LadderTierConfig, state: GameState) -> LadderTierConfig |
     the new level 6 won 28 of 120, the old one 2.
     """
     if tier.difficulty < 4 or not _points_on_square8(state):
-        return None
-    return replace(tier, ai_type=AIType.MINIMAX, use_neural_net=False, turn_tactics=False)
+        return tier
+    return replace(tier, ai_type=AIType.MINIMAX, use_neural_net=False, turn_tactics=False, race_scoring=True)
 
 
 def _points_on_square8(state: GameState) -> bool:

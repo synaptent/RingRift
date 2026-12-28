@@ -1741,20 +1741,12 @@ async def _get_ai_move(
         players = getattr(request.game_state, "players", None)
         num_players = len(players) if players is not None else None
         if board_type is not None and num_players:
-            ladder_config = get_ladder_tier_config(
-                request.difficulty,
-                board_type,
-                num_players,
-            )
+            ladder_config = get_ladder_tier_config(request.difficulty, board_type, num_players)
     except (ValueError, KeyError, AttributeError, TypeError):
         ladder_config = None
-
     # A named search or persona keeps the judgement it asks for.
-    race_scoring = False
     if ladder_config is not None and request.ai_type is None and _resolve_persona_profile_id(request.persona_id) is None:
-        tuned = points_level(ladder_config, request.game_state)
-        if tuned is not None:
-            ladder_config, race_scoring = tuned, True
+        ladder_config = points_level(ladder_config, request.game_state)
 
     base_ai_type = (
         ladder_config.ai_type
@@ -1904,7 +1896,7 @@ async def _get_ai_move(
             gpu_tree_eval_mode=eval_mode,
             gumbel_network_tree=gumbel_network_tree,
             num_players=len(request.game_state.players),
-            race_scoring=race_scoring,
+            race_scoring=ladder_config is not None and ladder_config.race_scoring,
             turn_tactics=(
                 True
                 if ladder_config is not None and ladder_config.turn_tactics
