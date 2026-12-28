@@ -502,6 +502,7 @@ class MinimaxAI(HeuristicAI):
         self.time_limit += FIRST_MOVE_EXTRA_SECONDS
 
         self._search_aborted = False
+        self._own_turn_searched = False
         for depth in range(1, max_depth + 1):
             if time.time() - self.start_time > self.time_limit:
                 break
@@ -557,9 +558,13 @@ class MinimaxAI(HeuristicAI):
 
         self.time_limit = time_limit
         if best_move is None:
-            # No root reply finished. Preserve the best ordering score for
-            # offline callers and let the host reject a degraded move.
-            record_fallback("search_incomplete")
+            # No root reply finished. The first one can have more ways to end
+            # the turn than fit in the time (three rings on one stack). If at
+            # least one was searched, play that move, as when it finishes last
+            # in time. Otherwise preserve the best ordering score for offline
+            # callers and let the host reject a degraded move.
+            if not self._own_turn_searched:
+                record_fallback("search_incomplete")
             return scored_moves[0][1] if scored_moves else valid_moves[0]
         return best_move
 
@@ -602,6 +607,7 @@ class MinimaxAI(HeuristicAI):
         mutable_state = ExactMutableGameState.from_immutable(game_state)
 
         self._search_aborted = False
+        self._own_turn_searched = False
         for depth in range(1, max_depth + 1):
             if time.time() - self.start_time > self.time_limit:
                 break
@@ -659,9 +665,13 @@ class MinimaxAI(HeuristicAI):
 
         self.time_limit = time_limit
         if best_move is None:
-            # No root reply finished. Preserve the best ordering score for
-            # offline callers and let the host reject a degraded move.
-            record_fallback("search_incomplete")
+            # No root reply finished. The first one can have more ways to end
+            # the turn than fit in the time (three rings on one stack). If at
+            # least one was searched, play that move, as when it finishes last
+            # in time. Otherwise preserve the best ordering score for offline
+            # callers and let the host reject a degraded move.
+            if not self._own_turn_searched:
+                record_fallback("search_incomplete")
             return scored_moves[0][1] if scored_moves else valid_moves[0]
         return best_move
 
@@ -723,6 +733,11 @@ class MinimaxAI(HeuristicAI):
         if game_state.zobrist_hash is not None:
             return game_state.zobrist_hash
         return self.zobrist.compute_initial_hash(game_state)
+
+    def _note_searched_turn(self) -> None:
+        """Remember that a line from the root move to the end of a turn was valued in time."""
+        if not getattr(self, "_own_turn_searched", False):
+            self._own_turn_searched = time.time() - self.start_time <= self.time_limit
 
     def _legacy_next_depth(
         self,
@@ -804,6 +819,7 @@ class MinimaxAI(HeuristicAI):
                 )
             else:
                 score = self.evaluate_position(game_state)
+            self._note_searched_turn()
             self.transposition_table.put(state_hash, {
                 'score': score,
                 'depth': depth,
@@ -1059,6 +1075,7 @@ class MinimaxAI(HeuristicAI):
                 )
             else:
                 score = self._evaluate_mutable(state)
+            self._note_searched_turn()
             self.transposition_table.put(state_hash, {
                 'score': score,
                 'depth': depth,
