@@ -1,4 +1,5 @@
 import { usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
+import { isDeparture } from '../../shared/engine/departures';
 import type { GameState } from '../../shared/types/game';
 
 type ScoreState = Pick<GameState, 'players' | 'turnPoints'>;
@@ -12,15 +13,15 @@ export function recordedPoints(state: ScoreState) {
   return scores;
 }
 
-// Points start at zero. After the first move a missing total is unknown.
+// Departures before the first turn neither score nor initialize turnPoints.
 // On an animation frame the roster can be newer than the score, so look
 // up every total in the seat order of the board that recorded it.
 export function boardPoints(state: GameState, players = state.players) {
   if (!usesMultiplierScoring(state)) return undefined;
   if (
     state.turnPoints === undefined &&
-    state.moveHistory?.length === 0 &&
-    !state.history?.length &&
+    state.moveHistory?.every((move) => isDeparture(move.type)) &&
+    (!state.history?.length || state.history.every((entry) => isDeparture(entry.action.type))) &&
     !state.totalRingsEliminated &&
     state.players.every((p) => !p.eliminatedRings)
   ) {
