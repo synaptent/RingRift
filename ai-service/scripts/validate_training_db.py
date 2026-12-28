@@ -85,13 +85,13 @@ def _fetch_game_rows(db_path: str) -> tuple[list[dict[str, Any]], set[str]]:
 
 
 def _is_quarantined(row: dict[str, Any], metadata: dict[str, Any]) -> bool:
-    source = str(row.get("source") or metadata.get("source") or "").lower()
-    parity_status = str(row.get("parity_status") or metadata.get("parity_status") or "pending").lower()
-    return (
-        "quarantine" in source
-        or parity_status in QUARANTINE_PARITY_STATUSES
-        or _truthy(row.get("excluded_from_training", 0))
-        or _truthy(metadata.get("excluded_from_training", False))
+    # Column defaults such as "pending" and "unknown" can mask older
+    # exclusion marks. Honor a veto in either location before offering a fix.
+    return any(
+        "quarantine" in str(record.get("source") or "").lower()
+        or str(record.get("parity_status") or "").lower() in QUARANTINE_PARITY_STATUSES
+        or _truthy(record.get("excluded_from_training"))
+        for record in (row, metadata)
     )
 
 
@@ -105,7 +105,7 @@ def _validate_game_prefix(
     # the typed prefix read. Report the error without echoing the payload.
     try:
         history_report = validate_canonical_history_for_game(db, game_id)
-    except (ValueError, TypeError, RecursionError, sqlite3.Error) as exc:
+    except (ValueError, TypeError, RecursionError, OverflowError, sqlite3.Error) as exc:
         return False, f"unreadable_moves: history ({type(exc).__name__})"
     if not history_report.is_canonical:
         first_issue = history_report.issues[0] if history_report.issues else None

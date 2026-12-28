@@ -90,7 +90,7 @@ def test_unused_legacy_column_cannot_abort_normalized_checks(tmp_path):
     assert report["failure_reasons"] == {"unreadable_moves": 1}
 
 
-@pytest.mark.parametrize("kind", ["gzip", "bad_text", "noncanonical"])
+@pytest.mark.parametrize("kind", ["gzip", "bad_text", "noncanonical", "overflow"])
 def test_fix_only_marks_an_eligible_game_and_preserves_prior_parity(tmp_path, kind):
     path = seed(tmp_path / "experimental_mixed.db")
     with closing(sqlite3.connect(path)) as conn, conn:
@@ -101,6 +101,8 @@ def test_fix_only_marks_an_eligible_game_and_preserves_prior_parity(tmp_path, ki
             )
         elif kind == "bad_text":
             conn.execute("UPDATE game_moves SET move_json=CAST(x'FF' AS TEXT) WHERE game_id='damaged'")
+        elif kind == "overflow":
+            conn.execute("UPDATE game_moves SET move_number=1e999 WHERE game_id='damaged' AND move_number=2")
         else:
             conn.execute("UPDATE game_moves SET phase='territory_processing' WHERE game_id='damaged' AND move_number=0")
 
@@ -161,7 +163,15 @@ def test_fix_skips_unreadable_exclusion_metadata_and_continues(tmp_path, value):
         }
 
 
-@pytest.mark.parametrize("metadata", ['{"excluded_from_training": true}', b'{"excluded_from_training": "yes"}'])
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        '{"excluded_from_training": true}',
+        b'{"excluded_from_training": "yes"}',
+        '{"parity_status": "quarantined"}',
+        '{"source": "legacy_quarantine"}',
+    ],
+)
 def test_fix_respects_valid_exclusion_metadata(tmp_path, metadata):
     path = seed(tmp_path / "experimental_excluded.db")
     with closing(sqlite3.connect(path)) as conn, conn:
@@ -170,6 +180,8 @@ def test_fix_respects_valid_exclusion_metadata(tmp_path, metadata):
     assert report["ok"]
     assert report["quarantine_count"] == 2
     assert report["pass_count"] == report["fixed_count"] == 2
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT parity_status FROM games WHERE game_id='damaged'").fetchone() == ("pending",)
 
 
 def test_cli_json_reports_all_failures_even_when_the_sample_is_limited(tmp_path):
