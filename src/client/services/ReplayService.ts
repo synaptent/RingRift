@@ -25,6 +25,7 @@ import type {
   StoreGameResponse,
 } from '../types/replay';
 import type { GameHistoryResponse, GameDetailsResponse } from './api';
+import { isTerminalReplayStatus } from '../utils/replayRead';
 import type {
   GameRecord,
   MoveRecord,
@@ -575,10 +576,7 @@ export function adaptHistoryToGameRecord(
     throw new Error(`Missing move ${historyMoves.length + 1}.`);
   // A live game can advance between reads. For a completed game, a legal
   // prefix alone cannot establish the final position.
-  if (
-    ['completed', 'abandoned', 'finished'].includes(details.status) &&
-    details.moveCount !== history.totalMoves
-  ) {
+  if (isTerminalReplayStatus(details.status) && details.moveCount !== history.totalMoves) {
     throw new Error('The recorded move counts disagree. Reload the game to try again.');
   }
   const outcome = toGameOutcome(history.result);

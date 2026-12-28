@@ -723,7 +723,7 @@ describe('API Client', () => {
 
       it('should handle game with no history', async () => {
         const mockHistory = {
-          gameId: 'game-123',
+          gameId: 'new-game',
           moves: [],
           totalMoves: 0,
         };

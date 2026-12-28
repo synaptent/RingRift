@@ -14,6 +14,7 @@ import { isUnconfirmed } from '../utils/errorReporting';
 import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
 import { tokenAccount } from '../utils/tokenAccount';
+import { isTerminalReplayStatus } from '../utils/replayRead';
 
 /**
  * Response format for game history endpoint
@@ -612,6 +613,13 @@ interface InvitedGame {
   createdAt: string;
 }
 
+// A failed read can include usable-looking moves. Older hosts omit success.
+function replayReadSucceeded(body: { success?: unknown; error?: unknown } | null | undefined) {
+  return (
+    body != null && (body.success === undefined || body.success === true) && body.error == null
+  );
+}
+
 // Launch and invitation callers use the returned id as a route segment.
 // An invalid response to a POST cannot tell us whether it committed.
 function confirmedGame<T extends { id: string }>(
@@ -753,7 +761,17 @@ export const gameApi = {
   async getGameHistory(gameId: string, signal?: AbortSignal): Promise<GameHistoryResponse> {
     const url = `/games/${encodeURIComponent(gameId)}/history`;
     const response = signal ? await api.get(url, { signal }) : await api.get(url);
-    return response.data.data as GameHistoryResponse;
+    const history = response.data?.data as GameHistoryResponse | undefined;
+    if (
+      !replayReadSucceeded(response.data) ||
+      !history ||
+      history.gameId !== gameId ||
+      !Array.isArray(history.moves) ||
+      history.totalMoves !== history.moves.length
+    ) {
+      throw new Error('Could not load the move history. Please try again.');
+    }
+    return history;
   },
 
   /**
@@ -764,7 +782,17 @@ export const gameApi = {
   async getGameDetails(gameId: string, signal?: AbortSignal): Promise<GameDetailsResponse> {
     const url = `/games/${encodeURIComponent(gameId)}`;
     const response = signal ? await api.get(url, { signal }) : await api.get(url);
-    const game = response.data.data.game;
+    const game = response.data?.data?.game;
+    // Waiting rooms may have no moves field. A completed game needs an
+    // explicit list, including [] for a genuine zero-move recording.
+    if (
+      !replayReadSucceeded(response.data) ||
+      !game ||
+      game.id !== gameId ||
+      ((isTerminalReplayStatus(game.status) || game.moves != null) && !Array.isArray(game.moves))
+    ) {
+      throw new Error('Could not load the replay details. Please try again.');
+    }
 
     // Transform the response to match our typed format
     const players = [game.player1, game.player2, game.player3, game.player4].flatMap((user, i) =>
