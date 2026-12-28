@@ -245,6 +245,10 @@ it.each([
     'larger active game',
     { maxPlayers: 4, players: createTestGameState({ numPlayers: 4 }).players },
   ],
+  ['winner on a live board', { winner: 2 }],
+  ['unknown winner seat', { gameStatus: 'completed', winner: 4 }],
+  ['text winner seat', { gameStatus: 'finished', winner: '2' }],
+  ['zero winner seat', { gameStatus: 'abandoned', winner: 0 }],
   [
     'smaller terminal snapshot',
     { gameStatus: 'completed', maxPlayers: 2, players: game.players.slice(0, 2) },
@@ -427,6 +431,17 @@ it.each([
   ['unknown ending', { gameResult: { reason: 'pending' } }],
   ['invalid winner', { gameResult: { ...timeout, winner: '2' } }],
   ['absent winner seat on a result-only frame', { gameResult: { ...timeout, winner: 4 } }],
+  ['contradictory winners', { gameResult: timeout, gameState: { ...ended, winner: 1 } }],
+  ['text board winner', { gameResult: timeout, gameState: { ...ended, winner: '2' } }],
+  ['draw with a winning seat', { gameResult: { reason: 'draw', winner: 2 } }],
+  [
+    'draw with an unconfirmed seat',
+    { gameState: ended, gameResult: { reason: 'draw', winner: 2 } },
+  ],
+  [
+    'draw with a board winner',
+    { gameResult: { reason: 'draw' }, gameState: { ...ended, winner: 2 } },
+  ],
   ['unfinished board', { gameResult: timeout, gameState }],
   [
     'valid Hex8 result for the same Square8 room',
@@ -478,6 +493,52 @@ it.each([
   expect(result.current.room.gameState?.gameStatus).toBe('completed');
   expect(result.current.room.victoryState).toEqual(timeout);
   expect(result.current.shell.connectionStatus).toBe('connected');
+});
+
+it('accepts a stalemate tiebreak when the terminal board confirms the winning seat', () => {
+  const { socket, result } = session();
+  // TurnEngineAdapter maps stalemate_resolution to draw and retains the winning seat.
+  const gameResult = { reason: 'draw', winner: 2 };
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameState: { ...ended, currentPhase: 'game_over', winner: 2 }, gameResult },
+      timestamp,
+    });
+  });
+  expect(result.current.shell.connectionStatus).toBe('connected');
+  expect(result.current.room.gameState?.winner).toBe(2);
+  expect(result.current.room.victoryState).toEqual(gameResult);
+});
+
+it('accepts a live resync after a conflicting ending and later result corrections', () => {
+  const { socket, result } = session();
+  const send = (data: object) =>
+    act(() => {
+      socket.emit('game_over', { type: 'game_over', data: { gameId, ...data }, timestamp });
+    });
+
+  send({ gameState: { ...ended, winner: 1 }, gameResult: timeout });
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...gameState, currentPlayer: 3 } },
+    });
+  });
+  expect(result.current.room.gameState?.currentPlayer).toBe(3);
+  expect(result.current.room.victoryState).toBeNull();
+
+  send({ gameState: { ...ended, winner: 2 }, gameResult: timeout });
+  expect(result.current.room.gameState?.winner).toBe(2);
+  expect(result.current.room.victoryState).toEqual(timeout);
+  // A later result can correct an earlier board without repeating it.
+  send({ gameResult: { reason: 'draw' } });
+  expect(result.current.room.victoryState).toEqual({ reason: 'draw' });
+
+  const award = { reason: 'abandonment', winner: 3 };
+  send({ gameState: { ...ended, gameStatus: 'abandoned', winner: 3 }, gameResult: award });
+  expect(result.current.room.gameState?.winner).toBe(3);
+  expect(result.current.room.victoryState).toEqual(award);
 });
 
 it.each([
