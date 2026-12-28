@@ -1506,6 +1506,23 @@ describe('account recording recovery', () => {
       expect(send).not.toHaveBeenCalled();
     });
 
+    it('cancels an outstanding guest write when switching off and leaving together', async () => {
+      const board = game('leaving');
+      const view = guest(board.engine);
+      const finish = await delayWrite(view, board);
+      act(() => {
+        view.result.current.setAutoSaveGames(false);
+        view.unmount();
+      });
+      await act(async () => {
+        finish();
+        await getPendingCount();
+      });
+      expect(storeData.size).toBe(0);
+      expect(deleteAttempts).toBe(0);
+      expect(send).not.toHaveBeenCalled();
+    });
+
     it('does not abort a separate account write when a guest opts out', async () => {
       let finish!: () => void;
       holdNextAdd = (complete) => {
