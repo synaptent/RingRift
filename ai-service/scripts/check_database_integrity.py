@@ -100,7 +100,8 @@ def check_database_integrity(db_path: str) -> IntegrityReport:
     Returns:
         IntegrityReport with all issues found
     """
-    if not Path(db_path).exists():
+    path = Path(db_path)
+    if not path.exists():
         return IntegrityReport(
             db_path=db_path,
             total_games=0,
@@ -120,7 +121,18 @@ def check_database_integrity(db_path: str) -> IntegrityReport:
         # A check that didn't run has found nothing out, so the database isn't clean
         issues.append(IntegrityIssue("N/A", 0, "check_failed", f"{what}: {error}"))
 
-    with closing(sqlite3.connect(db_path)) as conn:
+    # The file can disappear between discovery and opening. Never create a
+    # replacement, and report an open failure just like a failed query.
+    if not path.is_file():
+        issues.append(IntegrityIssue("N/A", 0, "check_failed", f"Not a regular file: {db_path}"))
+        return IntegrityReport(db_path, 0, 0, issues)
+    try:
+        connection = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
+    except sqlite3.Error as error:
+        could_not_check("Couldn't open database", error)
+        return IntegrityReport(db_path, 0, 0, issues)
+
+    with closing(connection) as conn:
         for table in counts:
             try:
                 counts[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
@@ -184,7 +196,7 @@ def main():
     parser.add_argument(
         "databases",
         nargs="*",
-        help="Database files to check (glob patterns supported)",
+        help="Database files or patterns containing '*'. Each pattern must match at least one file.",
     )
     parser.add_argument(
         "--all",
@@ -211,10 +223,15 @@ def main():
         db_paths = find_all_databases()
     elif args.databases:
         for pattern in args.databases:
-            if "*" in pattern:
-                db_paths.extend(str(p) for p in Path().glob(pattern))
-            else:
+            path = Path(pattern)
+            if "*" not in pattern or path.exists():
                 db_paths.append(pattern)
+                continue
+            # Path.glob requires a relative pattern. Keep an unmatched request
+            # in the report even when other inputs were found and passed.
+            base = Path(path.anchor)
+            matches = sorted(str(p) for p in base.glob(str(path.relative_to(base))))
+            db_paths.extend(matches or [pattern])
     else:
         parser.print_help()
         sys.exit(1)
