@@ -86,6 +86,7 @@ from .board_manager import BoardManager
 from .errors import NetworkRequiredError
 from .game_engine import GameEngine
 from .ai.line_reward import line_reward_prefers_elimination
+from .ai.points_judgement import hand_judgement_is_better
 from .models import (
     AIConfig,
     AIType,
@@ -1783,11 +1784,10 @@ async def _get_ai_move(
             if reply is not None:
                 return reply
 
-        use_neural_net = (
-            ladder_config.use_neural_net
-            if ladder_config is not None
-            else _generic_profile_use_neural_net(profile, ai_type, num_players)
+        wants_network = ladder_config.use_neural_net if ladder_config is not None else (
+            _generic_profile_use_neural_net(profile, ai_type, num_players)
         )
+        use_neural_net = wants_network and not hand_judgement_is_better(request.game_state, ai_type)
 
         heuristic_profile_id: str | None = None
         nn_model_id: str | None = None
