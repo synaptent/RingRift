@@ -1,5 +1,7 @@
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
-import { summarizeBoard } from '../../../src/shared/engine/core';
+import { fingerprintGameState } from '../../../src/shared/engine/core';
+import { getEffectiveRingsPerPlayer } from '../../../src/shared/engine/rulesConfig';
+import { rulesForNewGame } from '../../../src/shared/engine/standardRules';
 import {
   MAX_RGN_IMPORT_BYTES,
   NotationParseError,
@@ -29,6 +31,7 @@ import {
   type Move,
   type Player,
   type Position,
+  type RulesOptions,
 } from '../../../src/shared/types/game';
 
 function allValidPositions(boardType: BoardType): Position[] {
@@ -61,9 +64,8 @@ function assertStateParity(actual: GameState, expected: GameState): void {
   expect(actual.gameStatus).toBe(expected.gameStatus);
   expect(actual.winner ?? undefined).toBe(expected.winner ?? undefined);
 
-  const sumActual = summarizeBoard(actual.board);
-  const sumExpected = summarizeBoard(expected.board);
-  expect(sumActual).toEqual(sumExpected);
+  // The board summary alone misses buried rings, the forced stack and turn points.
+  expect(fingerprintGameState(actual)).toEqual(fingerprintGameState(expected));
 
   expect(actual.players.length).toBe(expected.players.length);
   for (let i = 0; i < expected.players.length; i++) {
@@ -90,13 +92,20 @@ const firstOption = {
     }) as never,
 };
 
-async function playRealGame(boardType: BoardType, numPlayers: number, maxMoves: number, seed = 7) {
+async function playRealGame(
+  boardType: BoardType,
+  numPlayers: number,
+  maxMoves: number,
+  seed = 7,
+  rulesOptions?: RulesOptions
+) {
   const playerKinds = Array.from({ length: numPlayers }, () => 'human' as const);
   const engine = new ClientSandboxEngine({
     config: {
       boardType,
       numPlayers,
       playerKinds,
+      ...(rulesOptions && { rulesOptions }),
     },
     interactionHandler: firstOption,
     traceMode: false,
@@ -268,28 +277,28 @@ describe('Issue #107: RingRift Game Notation (RGN v1)', () => {
     }
   );
 
-  it.each<[BoardType, number, number]>([
-    ['hex8', 2, 24],
-    ['hex8', 4, 16],
-    ['square8', 2, 20],
-    ['square8', 3, 18],
-    ['square19', 2, 12],
-    ['hexagonal', 2, 12],
-  ])(
-    'round-trips full GameState sequence identically on %s %dp (%d plies)',
-    async (boardType, numPlayers, maxMoves) => {
-      const { finalState, states, moves } = await playRealGame(boardType, numPlayers, maxMoves);
-      expect(moves.length).toBeGreaterThanOrEqual(4);
+  const boards: BoardType[] = ['hex8', 'square8', 'square19', 'hexagonal'];
+  const games = boards.flatMap((boardType) =>
+    [2, 3, 4].map((numPlayers) => ({ boardType, numPlayers }))
+  );
 
-      const rgn = serializeGameNotation({
+  describe.each(['standard', 'classic'])('%s games', (mode) => {
+    it.each(games)('round-trips every step on $boardType with $numPlayers players', async ({
+      boardType,
+      numPlayers,
+    }) => {
+      const rules = rulesForNewGame(boardType, numPlayers, { classic: mode === 'classic' });
+      const maxMoves = boardType === 'square19' || boardType === 'hexagonal' ? 12 : 24;
+      const { finalState, states, moves } = await playRealGame(
         boardType,
         numPlayers,
-        moves,
-        ...(finalState.winner !== undefined && { winner: finalState.winner }),
-        gameStatus: finalState.gameStatus,
-        event: `RoundTrip ${boardType} ${numPlayers}p`,
-      });
+        maxMoves,
+        7,
+        rules
+      );
+      expect(moves.length).toBeGreaterThanOrEqual(4);
 
+      const rgn = exported(finalState);
       const parsed = parseGameNotation(rgn);
       expect(parsed.headers.boardType).toBe(boardType);
       expect(parsed.headers.numPlayers).toBe(numPlayers);
@@ -297,11 +306,18 @@ describe('Issue #107: RingRift Game Notation (RGN v1)', () => {
 
       const replayed = replayGameNotation(rgn);
       expect(replayed.states).toHaveLength(states.length);
-      for (let step = 0; step < states.length; step++) {
-        assertStateParity(replayed.states[step], states[step]);
+      // RGN omits the ring supply when it equals the board default.
+      const effectiveRules = (options?: RulesOptions) => ({
+        ...options,
+        ringsPerPlayer: getEffectiveRingsPerPlayer(boardType, options),
+      });
+      for (const [step, state] of states.entries()) {
+        const actual = replayed.states[step];
+        expect(effectiveRules(actual.rulesOptions)).toEqual(effectiveRules(rules));
+        assertStateParity(actual, state);
       }
-    }
-  );
+    });
+  });
 
   it('round-trips 25 complete finished Hex8 2p games (including recovery slides & captures) with zero failures', async () => {
     let completedCount = 0;

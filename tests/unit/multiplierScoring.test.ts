@@ -153,6 +153,22 @@ describe('multiplier scoring', () => {
     expect(scoreOfTurn(state)).toEqual({ rings: 0, stacks: 1, points: 0 });
   });
 
+  it('replays earned points, not just the scoring headers, after a notation export', () => {
+    const rulesOptions = rulesForNewGame('square8', 2);
+    const state = threeTurns(rulesOptions);
+    const text = serializeGameNotation({
+      boardType: state.boardType,
+      numPlayers: state.players.length,
+      moves: state.moveHistory,
+      rulesOptions,
+    });
+    const replayed = replayGameNotation(text);
+    expect(pointsOf(replayed.initialState)).toEqual([0, 0]);
+    expect(pointsOf(replayed.finalState)).toEqual([1, 0]);
+    expect(replayed.finalState.turnPoints).toEqual(state.turnPoints);
+    expect(replayed.finalState.currentPlayer).toBe(2);
+  });
+
   it('leaves states without the option as they are', () => {
     const state = threeTurns(OFF);
     expect(state).not.toHaveProperty('turnPoints');
