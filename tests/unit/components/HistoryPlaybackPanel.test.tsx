@@ -513,8 +513,56 @@ describe('HistoryPlaybackPanel', () => {
       expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6], [7]]);
     });
 
+    it('pauses on grabbing the scrubber before a final tick can return to live play', () => {
+      startPlayback(9);
+      tick(99);
+      const slider = screen.getByLabelText('Move scrubber');
+      // The thumb is still on move 9. There is no change event until the drag moves.
+      const press = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+      expect(fireEvent(slider, press)).toBe(true);
+      tick(400);
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      expect(slider).toHaveValue('9');
+
+      fireEvent.change(slider, { target: { value: '3' } });
+      tick(400);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[3]]);
+      play();
+      tick(200);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[3], [4]]);
+    });
+
+    it.each(['touch', 'pen'])('stays paused after a %s press without dragging', (pointerType) => {
+      startPlayback(9);
+      const slider = screen.getByLabelText('Move scrubber');
+      for (const type of ['pointerdown', 'pointerup']) {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 });
+        expect(fireEvent(slider, Object.assign(event, { pointerType }))).toBe(true);
+      }
+      tick(500);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      play();
+      tick(199);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      tick(1);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[10]]);
+      expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves playback running when the scrubber receives a secondary click', () => {
+      startPlayback(5);
+      fireEvent(
+        screen.getByLabelText('Move scrubber'),
+        new MouseEvent('pointerdown', { bubbles: true, button: 2 })
+      );
+      tick(100);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+    });
+
     it.each(['visible', 'isViewingHistory', 'hasSnapshots'] as const)(
-      'cancels on %s loss',
+      'stays paused after %s returns until Play is pressed',
       (key) => {
         const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
         play();
@@ -522,6 +570,29 @@ describe('HistoryPlaybackPanel', () => {
         rerender(<HistoryPlaybackPanel {...defaultProps} {...{ [key]: false }} />);
         tick(1100);
         expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+
+        rerender(<HistoryPlaybackPanel {...defaultProps} />);
+        tick(1100);
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+        play();
+        tick(1000);
+        expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+      }
+    );
+
+    it.each([0, NaN, Infinity])(
+      'ignores shortcuts while the timeline has %s moves',
+      (totalMoves) => {
+        const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
+        play();
+        tick(900);
+        rerender(<HistoryPlaybackPanel {...defaultProps} totalMoves={totalMoves} />);
+        expect(screen.queryByLabelText('Move scrubber')).toBeNull();
+        expect(fireEvent.keyDown(window, { key: 'Home' })).toBe(true);
+        rerender(<HistoryPlaybackPanel {...defaultProps} />);
+        tick(1200);
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+        expect(screen.getByLabelText('Play')).toBeEnabled();
       }
     );
 
