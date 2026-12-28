@@ -476,7 +476,7 @@ export const TEACHING_TOPICS_COPY: Record<string, TeachingTopicCopy> = {
   forced_elimination: {
     topicId: 'forced_elimination',
     heading: 'Giving up rings when stuck',
-    body: 'You still have a stack but cannot place, move or jump. Unless you claim an area this turn, you must give up all the rings of your colour on top of one stack you control. Your turn then ends.',
+    body: 'You still have a stack but cannot place, move or jump. Unless you settle a line or claim an area this turn, you must give up all the rings of your colour on top of one stack you control. Your turn then ends.',
   },
   victory_elimination: {
     topicId: 'victory_elimination',

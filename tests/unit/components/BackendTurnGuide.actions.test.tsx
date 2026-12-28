@@ -79,7 +79,7 @@ function guide(
 describe('explaining a forced step', () => {
   it.each([
     ['chain_capture', 'Jumping again', 'Keep using the stack that just landed'],
-    ['forced_elimination', 'Giving up rings when stuck', 'Unless you claim an area'],
+    ['forced_elimination', 'Giving up rings when stuck', 'settle a line or claim an area'],
   ] as const)('opens the explanation for %s without answering', async (phase, title, reason) => {
     const user = userEvent.setup();
     const onDecline = jest.fn();
