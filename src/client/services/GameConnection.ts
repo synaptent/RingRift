@@ -182,7 +182,7 @@ export class SocketGameConnection implements GameConnection {
   // transport retries for this room. An accepted rematch gets a new room.
   private boardRoom: BoardRoom | null = null;
 
-  async connect(targetGameId: string): Promise<void> {
+  async connect(targetGameId: string, expectedViewer?: string | null): Promise<void> {
     let token: string | null;
     try {
       token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
@@ -191,6 +191,16 @@ export class SocketGameConnection implements GameConnection {
       throw error;
     }
     const viewerId = tokenAccount(token ?? '');
+    // Another tab can update storage before its event reaches the page.
+    // Check the same token that will be passed to Socket.IO.
+    if (expectedViewer !== undefined && (!expectedViewer || viewerId !== expectedViewer)) {
+      this.releaseSocket();
+      throw new Error(
+        expectedViewer
+          ? 'Your sign-in changed. Check your account and try again.'
+          : 'Sign in to open this game.'
+      );
+    }
     if (this.viewerId !== null && !this.keepViewer(viewerId)) return;
     // If already connected to this game, do nothing.
     if (this._gameId === targetGameId && this.socket && this.status !== 'disconnected') {

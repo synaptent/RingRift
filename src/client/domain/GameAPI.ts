@@ -74,8 +74,9 @@ export interface GameConnection {
   /** Current connection status. */
   readonly status: ConnectionStatus;
 
-  /** Establish a connection to the given game id. */
-  connect(gameId: string): Promise<void>;
+  /** The app passes its displayed account, or null for a signed-out viewer.
+   * Standalone adapters may omit the account when no profile is mounted. */
+  connect(gameId: string, viewerId?: string | null): Promise<void>;
 
   /** Disconnect from the current game and release resources. */
   disconnect(): void;
