@@ -1,13 +1,12 @@
 # RingRift Documentation Index
 
-> Last updated: 2026-04-26
-> Scope: living documentation only
-
-This index is the curated front door for the project docs. It points to the
-documents that are meant to be read now. Historical plans, drafts, and
-completed remediation notes live under [archive/INDEX.md](archive/INDEX.md).
-
 ## Start Here
+
+- [Player](start-here/PLAYER.md) — start a game and learn the rules.
+- [Researcher](start-here/RESEARCHER.md) — examine the evidence and try the environment API.
+- [Contributor](start-here/CONTRIBUTOR.md) — set up the project, understand the architecture and run the right tests.
+
+## Project And Research
 
 | Document                                                 | Why it matters                                                   |
 | -------------------------------------------------------- | ---------------------------------------------------------------- |
