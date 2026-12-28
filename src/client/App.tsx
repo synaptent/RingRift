@@ -162,6 +162,7 @@ function App() {
               <Route path="/sandbox" element={<SandboxGameHost />} />
               <Route path="/friend" element={<FriendPage />} />
               <Route path="/puzzles" element={<ChainPuzzlePage />} />
+              <Route path="/puzzles/:puzzleId" element={<ChainPuzzlePage />} />
               <Route path="/help" element={<HelpPage />} />
               <Route path="/help/:topic" element={<HelpPage />} />
               {/* Public invite link - resolves code and joins game */}

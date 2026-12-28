@@ -52,7 +52,7 @@ async function main() {
     await expect(page.getByText('Weaker local AI', { exact: true }).first()).toBeVisible();
     assert.deepEqual(errors, []);
     process.stdout.write('Offline sandbox and explicit local opponent consent passed\n');
-    await page.goto(origin + '/puzzles');
+    await page.goto(origin + '/puzzles/hex8_2p_9aad35fe-868_56');
     const hint = page.getByRole('button', { name: 'Hint', exact: true });
     await hint.click({ timeout: 8000 });
     await expect(page.locator('section [role="status"]').first()).toContainText('h4 to h9');
@@ -78,6 +78,8 @@ async function main() {
     ['/ready', 200],
     ['/sandbox', 200],
     ['/puzzles', 200],
+    ['/puzzles/hex8_2p_9aad35fe-868_56', 200],
+    ['/puzzles/missing.json', 404],
     ['/puzzles/hex8_2p_chain_capture.json', 200],
     ['/lobby', 200],
     ['/game/offline', 200],

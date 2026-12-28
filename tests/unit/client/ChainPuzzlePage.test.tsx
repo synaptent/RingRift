@@ -2,7 +2,7 @@ import '@testing-library/jest-dom';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import {
   loadSolvedPuzzleIds,
   SOLVED_PUZZLES_STORAGE_KEY,
@@ -21,7 +21,15 @@ jest.mock('../../../src/client/contexts/AuthContext', () => ({
   useAuth: () => ({ user: null, logout: jest.fn() }),
 }));
 
-jest.mock('../../../src/client/components/BoardView', () => ({ BoardView: () => null }));
+jest.mock('../../../src/client/components/BoardView', () => {
+  const { createElement } = jest.requireActual<typeof import('react')>('react');
+  return {
+    BoardView: ({ chainCapturePath }: { chainCapturePath?: unknown[] }) =>
+      chainCapturePath
+        ? createElement('div', { 'data-testid': 'path' }, JSON.stringify(chainCapturePath))
+        : null,
+  };
+});
 
 const source = readFileSync(
   resolve(__dirname, '../../../src/shared/puzzles/hex8_2p_chain_capture.json'),
@@ -54,6 +62,48 @@ describe('puzzle loading', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
     jest.useRealTimers();
+  });
+
+  it('keeps direct links on the selected path through recovery, navigation and sharing', async () => {
+    request.mockResolvedValueOnce(good);
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(
+      <MemoryRouter initialEntries={['/puzzles/unknown?id=' + bank.puzzles[2].id]}>
+        <Routes>
+          <Route path="/puzzles/:puzzleId" element={<ChainPuzzlePage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    await advance(0);
+    expect(screen.getByRole('alert')).toHaveTextContent('does not match');
+    fireEvent.click(screen.getByRole('button', { name: 'Open first puzzle' }));
+    expect(screen.getByRole('heading', { name: /puzzle 1 of/i })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /Next puzzle/ }));
+    expect(screen.getByRole('heading', { name: /puzzle 2 of/i })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
+    await advance(0);
+    expect(writeText).toHaveBeenCalledWith(
+      window.location.origin + '/puzzles/' + bank.puzzles[1].id
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Prev/ }));
+    expect(screen.getByRole('heading', { name: /puzzle 1 of/i })).toBeVisible();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('reveals the starting cell and every landing, then clears the overlay on reset', async () => {
+    request.mockResolvedValueOnce(good);
+    show();
+    await advance(0);
+    expect(screen.queryByTestId('path')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show solution' }));
+    const { moves } = (bank.puzzles[0] as ChainPuzzle).solution;
+    expect(JSON.parse(screen.getByTestId('path').textContent!)).toEqual([
+      moves[0].from,
+      ...moves.map((move) => move.to),
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
+    expect(screen.queryByTestId('path')).toBeNull();
   });
 
   it.each([null, { score: { rings: 6 } }])(
@@ -213,10 +263,21 @@ describe('puzzle loading', () => {
       expect(screen.getByText('Land from h4')).toHaveFocus();
       await choose(new RegExp('^Land on ' + to + ','));
       expect(screen.getByRole('status')).toHaveTextContent('That chain ended early');
+      expect(screen.getByRole('status')).toHaveTextContent('Try a different first jump');
       expect(button('Restart')).toHaveFocus();
       fireEvent.click(button('Restart'));
       expect(screen.getByText('0 of 3 captured')).toBeVisible();
       expect(button('Hint')).toBeEnabled();
+    });
+
+    it('restarts the shown line after a different opening jump', async () => {
+      await choose('Choose stack h4');
+      await choose(/^Land on h7,/);
+      fireEvent.click(button('Show solution'));
+      fireEvent.click(button('Step solution on board'));
+      expect(screen.getByRole('status')).toHaveTextContent('Solution step 1 of 3: h4 → h9');
+      fireEvent.click(screen.getByText('Play by coordinate'));
+      expect(screen.getByText('Land from h9')).toBeVisible();
     });
 
     it('keeps the next landing in reach and focuses Next puzzle only after solving', async () => {
@@ -228,6 +289,7 @@ describe('puzzle loading', () => {
         fireEvent.click(button('Hint'));
         expect(screen.getByRole('status')).toHaveTextContent('Jump from ' + from + ' to ' + to);
         await choose(new RegExp('^Land on ' + to + ','));
+        if (from === 'h4') expect(screen.getByRole('status')).toHaveTextContent('Correct first jump');
         if (to !== 'f7') {
           expect(screen.getByText('Land from ' + to)).toHaveFocus();
           expect(screen.getByRole('status')).toHaveTextContent('Keep capturing');
