@@ -12,3 +12,14 @@ tutorial, choose an empty 8×8 board with two players.
 
 For a question during play, look up [the rules in plain language](../rules/HUMAN_RULES.md).
 The [full rulebook](../rules/COMPLETE_RULES.md) has more examples.
+
+## Replay a game or carry on playing
+
+In sandbox setup, choose **Import notation (.rgn)**. Try **Load sample Hex8 game**
+or **Upload .rgn file**. If you paste moves, choose **Validate & Preview**.
+Open **Review game** to step through the moves. To continue an unfinished game,
+choose **Back to import** and **Load into Sandbox**. Finished games are review-only.
+
+In **Game review**, choose **Export notation** and **Download .rgn** or **Copy RGN**.
+Check the player names before sharing. [RingRift Game Notation](../rules/RINGRIFT_NOTATION_SPEC.md)
+records moves from an empty board and cannot export set-up positions or joined edges.
