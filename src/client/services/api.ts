@@ -613,11 +613,21 @@ interface InvitedGame {
   createdAt: string;
 }
 
-// A failed read can include usable-looking moves. Older hosts omit success.
-function replayReadSucceeded(body: { success?: unknown; error?: unknown } | null | undefined) {
+// Failed reads can include plausible games or moves. Older hosts omit success.
+type GameReadEnvelope = { success?: unknown; error?: unknown } | null | undefined;
+
+function gameReadSucceeded(body: GameReadEnvelope) {
   return (
     body != null && (body.success === undefined || body.success === true) && body.error == null
   );
+}
+
+// The individual views validate cards. Let them distinguish a failed
+// refresh from a confirmed empty list.
+function requireGameList(body: GameReadEnvelope, games: unknown) {
+  if (!gameReadSucceeded(body) || !Array.isArray(games)) {
+    throw new Error('Could not load the game list. Please try again.');
+  }
 }
 
 // Launch and invitation callers use the returned id as a route segment.
@@ -728,7 +738,12 @@ export const gameApi = {
   async getGame(gameId: string, signal?: AbortSignal, viewerId?: string): Promise<Game> {
     const url = `/games/${encodeURIComponent(gameId)}`;
     const response = await getForViewer(url, viewerId, signal ? { signal } : undefined);
-    return response.data.data?.game ?? response.data;
+    const body = response.data;
+    const game = body?.success === undefined && body?.data === undefined ? body : body?.data?.game;
+    if (!gameReadSucceeded(body) || typeof game?.id !== 'string' || !game.id) {
+      throw new Error('Could not load the game. Please try again.');
+    }
+    return game;
   },
 
   async getGames(
@@ -750,8 +765,10 @@ export const gameApi = {
       params: query,
       ...(signal && { signal }),
     });
-    const list = response.data.data;
-    if (!list?.pagination) return response.data;
+    const body = response.data;
+    const list = body?.success === undefined && body?.data === undefined ? body : body?.data;
+    requireGameList(body, list?.games);
+    if (!list.pagination) return list;
     const { offset, total, limit } = list.pagination;
     const safeTotal = Number.isFinite(total) && total > 0 ? total : 0;
     const safeOffset = Number.isFinite(offset) && offset > 0 ? offset : 0;
@@ -777,10 +794,16 @@ export const gameApi = {
       params: params && filters,
       ...(signal && { signal }),
     });
-    const { data } = response.data;
-    return {
-      games: (data?.games || []) as Game[],
-    };
+    const body = response.data;
+    // Keep the two supported empty forms for unflagged discovery responses.
+    // A modern success envelope must actually contain an array.
+    const legacyEmpty =
+      body?.success === undefined &&
+      (body?.data?.games === null ||
+        (body?.data === undefined && Object.prototype.hasOwnProperty.call(body ?? {}, 'data')));
+    const games = legacyEmpty ? [] : body?.data?.games;
+    requireGameList(body, games);
+    return { games };
   },
 
   async joinGame(gameId: string, viewerId?: string): Promise<Game> {
@@ -858,7 +881,7 @@ export const gameApi = {
     const response = signal ? await api.get(url, { signal }) : await api.get(url);
     const history = response.data?.data as GameHistoryResponse | undefined;
     if (
-      !replayReadSucceeded(response.data) ||
+      !gameReadSucceeded(response.data) ||
       !history ||
       history.gameId !== gameId ||
       !Array.isArray(history.moves) ||
@@ -881,7 +904,7 @@ export const gameApi = {
     // Waiting rooms may have no moves field. A completed game needs an
     // explicit list, including [] for a genuine zero-move recording.
     if (
-      !replayReadSucceeded(response.data) ||
+      !gameReadSucceeded(response.data) ||
       !game ||
       game.id !== gameId ||
       ((isTerminalReplayStatus(game.status) || game.moves != null) && !Array.isArray(game.moves))
@@ -938,6 +961,7 @@ export const gameApi = {
       viewerId,
       options?.signal ? { signal: options.signal } : undefined
     );
+    requireGameList(response.data, response.data?.data?.games);
     return response.data.data as UserGamesResponse;
   },
 };
