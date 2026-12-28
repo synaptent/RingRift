@@ -658,7 +658,8 @@ export function GameProvider({
         };
         activeRematch.current = offer;
         setPendingRematchRequest(offer);
-        setRematchGameId(null); // Clear any previous rematch game ID
+        // Another offer does not revoke the last accepted room. Multiplayer
+        // seats may still be reviewing the result before opening it.
         setRematchLastStatus(null);
       },
       onRematchResponse: (payload: RematchResponsePayload) => {
@@ -668,7 +669,7 @@ export function GameProvider({
 
         let nextGame: string | undefined;
         if (status === 'accepted') {
-          // The host navigates immediately. Leave this offer open for a corrected event.
+          // Only expose a valid destination. Leave this offer open for a corrected event.
           const destination = GameIdParamSchema.safeParse({ gameId: payload.newGameId });
           if (!destination.success || destination.data.gameId === payload.gameId) return;
           nextGame = destination.data.gameId;

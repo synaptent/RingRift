@@ -762,6 +762,28 @@ describe('rematches on a retained result', () => {
     }
   );
 
+  it('keeps the accepted room available while a later offer is pending or declined', () => {
+    const { socket, result } = finishedRoom();
+    const newGameId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    act(() => {
+      socket.emit('rematch_requested', offer());
+      socket.emit('rematch_response', {
+        gameId,
+        requestId: 'challenge',
+        status: 'accepted',
+        newGameId,
+      });
+      socket.emit('rematch_requested', { ...offer(), id: 'later' });
+    });
+    expect(result.current.room.pendingRematchRequest?.id).toBe('later');
+    expect(result.current.room.rematchGameId).toBe(newGameId);
+    act(() => {
+      socket.emit('rematch_response', { gameId, requestId: 'later', status: 'declined' });
+    });
+    expect(result.current.room.pendingRematchRequest).toBeNull();
+    expect(result.current.room.rematchGameId).toBe(newGameId);
+  });
+
   it('waits for the final board before sending a new rematch request', () => {
     const { socket, result, loseAndReturn, requested } = finishedRoom();
     const ask = result.current.room.requestRematch;

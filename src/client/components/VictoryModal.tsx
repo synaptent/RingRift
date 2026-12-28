@@ -905,10 +905,10 @@ export function VictoryModal({
           <div className="space-y-3 border-t border-slate-700 px-5 py-4 sm:px-7">
             {onOpenRematch && (
               <Button type="button" size="lg" onClick={onOpenRematch}>
-                Open rematch
+                {rematchStatus?.isPending ? 'Open previous rematch' : 'Open rematch'}
               </Button>
             )}
-            {!onOpenRematch && (onRematch || onRequestRematch) && (
+            {(onRematch || onRequestRematch) && (
               <RematchSection
                 rematchStatus={rematchStatus}
                 onRematch={onRematch}

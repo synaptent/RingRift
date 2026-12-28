@@ -988,11 +988,26 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(screen.getByText(/Waiting for the player who set up/i)).toBeInTheDocument();
   });
 
-  describe('spectator rematch', () => {
-    function finished(seated: boolean, maxPlayers = 2) {
+  describe('rematch after a result', () => {
+    function finished(seated: boolean, maxPlayers = 2, seatCount = maxPlayers) {
       const game = createGameState();
+      const opponent = game.players[1];
+      if (!opponent) throw new Error('Missing second seat');
+      for (let seat = 3; seat <= seatCount; seat++) {
+        game.players.push({
+          ...opponent,
+          playerNumber: seat,
+          id: 'user-' + seat,
+          username: 'Seat ' + seat,
+        });
+      }
       if (!seated) game.players = game.players.map((p) => ({ ...p, id: 'other-' + p.id }));
-      mockGameState = { ...game, maxPlayers, gameStatus: 'completed' };
+      mockGameState = {
+        ...game,
+        maxPlayers,
+        gameStatus: 'completed',
+        totalRingsInPlay: inferTotalRingsInPlay(game.players, game.board),
+      };
       mockPlayers = game.players;
       mockCurrentPlayer = game.players[0];
       mockVictoryState = {
@@ -1030,28 +1045,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     it.each([3, 4] as const)(
       'does not follow two other players into a %i-seat rematch',
       (seats) => {
-        finished(true);
-        const state = createGameState();
-        const players = state.players.slice();
-        const opponent = players[1];
-        if (!opponent) throw new Error('Missing second seat');
-        for (let seat = 3; seat <= seats; seat++) {
-          players.push({
-            ...opponent,
-            playerNumber: seat,
-            id: 'user-' + seat,
-            username: 'Seat ' + seat,
-          });
-        }
-        mockPlayers = players;
-        mockGameState = {
-          ...state,
-          players,
-          maxPlayers: seats,
-          gameStatus: 'completed',
-          totalRingsInPlay: inferTotalRingsInPlay(players, state.board),
-        };
-        mockCurrentPlayer = players[0];
+        finished(true, seats);
         offer('user-2');
         const view = render(<BackendGameHost gameId="game-123" />);
         expect(screen.getByText('Accept')).toBeVisible();
@@ -1070,8 +1064,21 @@ describe('BackendGameHost (React host behaviour)', () => {
         expect(mockRequestRematch).not.toHaveBeenCalled();
       }
     );
+    it('keeps a later invitation separate from the game that already opened', () => {
+      finished(true, 3);
+      mockRematchGameId = 'new-game';
+      offer();
+      render(<BackendGameHost gameId="game-123" />);
+      const open = screen.getByRole('button', { name: 'Open previous rematch' });
+      expect(screen.getByRole('button', { name: 'Accept' })).toBeVisible();
+      expect(mockNavigate).not.toHaveBeenCalled();
+      fireEvent.click(open);
+      expect(mockNavigate).toHaveBeenCalledWith('/game/new-game');
+      expect(mockAcceptRematch).not.toHaveBeenCalled();
+      expect(mockRequestRematch).not.toHaveBeenCalled();
+    });
     it('keeps a multiplayer rematch optional when reconnecting with fewer seats', () => {
-      finished(true, 4);
+      finished(true, 4, 2);
       mockRematchGameId = 'new-game';
       mockRematchLastStatus = 'accepted';
       mockConnectionStatus = 'reconnecting';
