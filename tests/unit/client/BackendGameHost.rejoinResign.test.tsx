@@ -75,7 +75,7 @@ it.each([2, 3, 4])('waits for the matching %i-seat board before enabling resigna
   act(() => snapshot());
   fireEvent.click(screen.getByTestId('resign-confirm-button'));
   expect(leave).toHaveBeenCalledTimes(1);
-  expect(leave).toHaveBeenCalledWith(state.id, 'active');
+  expect(leave).toHaveBeenCalledWith(state.id, 'active', state.players[0].id);
 });
 
 it('retires an open confirmation even across a batched reconnect and new snapshot', () => {

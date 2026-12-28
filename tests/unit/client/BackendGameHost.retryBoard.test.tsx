@@ -70,7 +70,7 @@ function openReturningGame(beforeDisconnect?: () => void) {
     socket.emit('connect');
   });
   expect(join).toHaveBeenCalledTimes(2);
-  return { gameId: game.id, socket, join, snapshot };
+  return { gameId: game.id, game, socket, join, snapshot };
 }
 
 function retryButton() {
@@ -137,7 +137,7 @@ it('removes the retry banner on a timely snapshot and never creates a replacemen
 
 it('requires fresh resignation intent after retrying a stalled three-seat return', () => {
   const leave = jest.spyOn(gameApi, 'leaveGame').mockResolvedValue(undefined);
-  const { gameId, snapshot } = openReturningGame(() => {
+  const { gameId, game, snapshot } = openReturningGame(() => {
     fireEvent.click(screen.getByTestId('resign-button'));
     expect(screen.getByTestId('resign-confirm-button')).toBeEnabled();
   });
@@ -163,7 +163,7 @@ it('requires fresh resignation intent after retrying a stalled three-seat return
   fireEvent.click(screen.getByTestId('resign-button'));
   fireEvent.click(screen.getByTestId('resign-confirm-button'));
   expect(leave).toHaveBeenCalledTimes(1);
-  expect(leave).toHaveBeenCalledWith(gameId, 'active');
+  expect(leave).toHaveBeenCalledWith(gameId, 'active', game.players[0].id);
 });
 
 it('answers a refreshed line prompt only on the replacement socket after Retry', () => {
@@ -217,7 +217,7 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
   }
 
   act(() => resume(5000));
-  const oldButton = screen.getAllByRole('option')[0]!;
+  const [oldButton] = screen.getAllByRole('option');
   act(() => {
     // A fresh snapshot can arrive before the previous button leaves the screen.
     resume(1500);
@@ -227,7 +227,8 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
   const [first, second] = screen.getAllByRole('option');
   expect(first).toBeEnabled();
   expect(first).toHaveFocus();
-  fireEvent.click(second!);
+  expect(second).toBeEnabled();
+  fireEvent.click(second);
   expect(reply.mock.calls).toEqual([
     [{ choiceId: 'lines', choiceType: 'line_order', playerNumber: 1, selectedOption: options[1] }],
   ]);

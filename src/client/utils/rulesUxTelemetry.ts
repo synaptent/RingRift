@@ -1,6 +1,6 @@
 import { getClientEnv } from './clientEnv';
 import type { RulesUxEventPayload, RulesUxEventType } from '../../shared/telemetry/rulesUxEvents';
-import api from '../services/api';
+import api, { postForGameViewer } from '../services/api';
 
 /**
  * Lightweight, privacy-aware client helper for emitting rules-UX telemetry.
@@ -145,7 +145,10 @@ function getSessionId(): string {
  * - Returns a resolved Promise even when the underlying request fails.
  * - Applies type-specific sampling for rules_help_open events.
  */
-export async function sendRulesUxEvent(event: RulesUxEventPayload): Promise<void> {
+export async function sendRulesUxEvent(
+  event: RulesUxEventPayload,
+  viewerId?: string
+): Promise<void> {
   if (!isTelemetryEnabled()) return;
   if (!shouldEmitSampled(event)) return;
 
@@ -165,7 +168,8 @@ export async function sendRulesUxEvent(event: RulesUxEventPayload): Promise<void
 
   try {
     // Fire-and-forget; callers do not depend on telemetry success.
-    await api.post('/telemetry/rules-ux', enriched);
+    if (viewerId === undefined) await api.post('/telemetry/rules-ux', enriched);
+    else await postForGameViewer('/telemetry/rules-ux', enriched, viewerId);
   } catch (error) {
     logDevWarning('Failed to send rules UX telemetry event', error, {
       type: enriched.type as RulesUxEventType,

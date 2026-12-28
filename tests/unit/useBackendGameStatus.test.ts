@@ -12,7 +12,7 @@
  */
 
 import { createTestGameState } from '../utils/fixtures';
-import { renderHook, act, waitFor } from '@testing-library/react';
+import { renderHook, act } from '@testing-library/react';
 import { useBackendGameStatus } from '../../src/client/hooks/useBackendGameStatus';
 import type { UseBackendGameStatusDeps } from '../../src/client/hooks/useBackendGameStatus';
 import type { GameState, GameResult } from '../../src/shared/types/game';
@@ -52,7 +52,7 @@ const createGameState = (overrides: Partial<GameState> = {}): GameState =>
     currentPlayer: 1,
     currentPhase: 'movement',
     players: [
-      { playerNumber: 1, type: 'human' as const },
+      { id: 'viewer', playerNumber: 1, type: 'human' as const },
       { playerNumber: 2, type: 'ai' as const, aiProfile: { difficulty: 5 } },
     ],
     board: {
@@ -89,6 +89,7 @@ const createDeps = (
   boardSession: new AbortController().signal,
   gameId: 'test-game-123',
   gameState: createGameState(),
+  viewerId: 'viewer',
   victoryState: null,
   routeGameId: 'test-game-123',
   weirdStateType: 'none',
@@ -253,7 +254,7 @@ describe('useBackendGameStatus', () => {
         await result.current.handleResign();
       });
 
-      expect(mockLeaveGame).toHaveBeenCalledWith('test-game-123', 'active');
+      expect(mockLeaveGame).toHaveBeenCalledWith('test-game-123', 'active', 'viewer');
     });
 
     it('should show success toast on successful resign', async () => {
@@ -341,6 +342,89 @@ describe('useBackendGameStatus', () => {
   });
 
   describe('Weird state telemetry on resign', () => {
+    it('confirms leaving once when the other players see the departure before the HTTP reply', async () => {
+      const gameState = createTestGameState({ numPlayers: 3, currentPlayer: 2 });
+      gameState.rulesOptions = { departureProtocol: 'play-on-v1' };
+      const deps = createDeps({
+        gameState,
+        gameId: gameState.id,
+        routeGameId: gameState.id,
+        viewerId: gameState.players[0].id,
+        weirdStateType: 'active-no-moves-movement',
+      });
+      let resolve!: () => void;
+      mockLeaveGame.mockReturnValueOnce(
+        new Promise<void>((done) => {
+          resolve = done;
+        })
+      );
+      const { result, rerender } = renderHook(useBackendGameStatus, { initialProps: deps });
+      let pending!: Promise<void>;
+      act(() => {
+        pending = result.current.handleResign();
+      });
+      rerender({
+        ...deps,
+        gameState: {
+          ...gameState,
+          moveHistory: [
+            {
+              id: 'left',
+              type: 'resign',
+              player: 1,
+              to: { x: 0, y: 0 },
+              timestamp: new Date(0),
+              thinkTime: 0,
+              moveNumber: 1,
+            },
+          ],
+        },
+      });
+      expect(result.current.canResign).toBe(false);
+      await act(async () => {
+        resolve();
+        await pending;
+        await result.current.handleResign();
+      });
+      expect(mockLeaveGame).toHaveBeenCalledTimes(1);
+      expect(result.current.hasResigned).toBe(true);
+      expect(mockToast.success).toHaveBeenCalledWith('You have left the game. The others play on.');
+      expect(mockSendRulesUxEvent).toHaveBeenCalledTimes(1);
+    });
+
+    it('counts a confirmed resignation when the end arrives before its HTTP reply', async () => {
+      const deps = createDeps({ weirdStateType: 'active-no-moves-movement' });
+      let resolve!: () => void;
+      mockLeaveGame.mockReturnValueOnce(
+        new Promise<void>((done) => {
+          resolve = done;
+        })
+      );
+      const { result, rerender } = renderHook(useBackendGameStatus, { initialProps: deps });
+      let pending!: Promise<void>;
+      act(() => {
+        pending = result.current.handleResign();
+      });
+      rerender({ ...deps, victoryState: createVictoryState() });
+      await act(async () => {
+        resolve();
+        await pending;
+      });
+      expect(mockSendRulesUxEvent).toHaveBeenCalledTimes(1);
+      expect(mockToast.success).not.toHaveBeenCalled();
+    });
+
+    it('does not count a failed resignation or prevent reporting a successful retry', async () => {
+      const deps = createDeps({ weirdStateType: 'active-no-moves-movement' });
+      mockLeaveGame.mockRejectedValueOnce(new Error('No seat'));
+      const { result } = renderHook(() => useBackendGameStatus(deps));
+      await act(async () => result.current.handleResign());
+      expect(mockSendRulesUxEvent).not.toHaveBeenCalled();
+      expect(deps.markWeirdStateResignReported).not.toHaveBeenCalled();
+      await act(async () => result.current.handleResign());
+      expect(mockSendRulesUxEvent).toHaveBeenCalledTimes(1);
+    });
+
     it('should send telemetry event when resigning during weird state', async () => {
       const markWeirdStateResignReported = jest.fn();
       const gameState = createGameState();
@@ -361,7 +445,8 @@ describe('useBackendGameStatus', () => {
         expect.objectContaining({
           type: 'rules_weird_state_resign',
           weirdStateType: 'active-no-moves-movement',
-        })
+        }),
+        deps.viewerId
       );
       expect(markWeirdStateResignReported).toHaveBeenCalledWith('active-no-moves-movement');
     });
