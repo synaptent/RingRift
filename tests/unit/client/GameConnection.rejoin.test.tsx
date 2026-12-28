@@ -231,6 +231,16 @@ it.each([
       })),
     },
   ],
+  ['missing game status', { gameStatus: undefined }],
+  ['unknown game status', { gameStatus: 'running' }],
+  ['missing turn seat', { currentPlayer: undefined }],
+  ['zero turn seat', { currentPlayer: 0 }],
+  ['text turn seat', { currentPlayer: '1' }],
+  ['fractional turn seat', { currentPlayer: 1.5 }],
+  ['paused turn outside roster', { gameStatus: 'paused', currentPlayer: 4 }],
+  ['missing turn phase', { currentPhase: undefined }],
+  ['unknown turn phase', { currentPhase: 'placing' }],
+  ['terminal phase during play', { currentPhase: 'game_over' }],
   ['empty active roster', { players: [] }],
   ['one active player', { players: game.players.slice(0, 1) }],
   ['null player', { players: [game.players[0], null, game.players[2]] }],
@@ -269,6 +279,26 @@ it.each([
   });
   expect(result.current.shell.connectionStatus).toBe('connected');
   expect(result.current.room.gameState?.board.size).toBe(gameState.board.size);
+});
+
+it.each([
+  'ring_placement',
+  'movement',
+  'capture',
+  'chain_capture',
+  'line_processing',
+  'territory_processing',
+  'forced_elimination',
+])('accepts a turn for the last seat during %s on rejoin', (currentPhase) => {
+  const { socket, result } = session();
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...gameState, currentPlayer: 3, currentPhase } },
+    });
+  });
+  expect(result.current.shell.connectionStatus).toBe('connected');
+  expect(result.current.room.gameState).toMatchObject({ currentPlayer: 3, currentPhase });
 });
 
 it.each(['active', 'paused'] as const)(
