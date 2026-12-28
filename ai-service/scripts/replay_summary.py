@@ -10,6 +10,8 @@ def check_summary_path(
     summary: str | None,
     databases: Iterable[Path],
     other_inputs: Iterable[Path] = (),
+    *,
+    option: str = "--summary-json",
 ) -> None:
     if not summary:
         return
@@ -27,6 +29,6 @@ def check_summary_path(
         output = Path(summary).resolve()
         for source in protected_paths():
             if output == source.resolve() or (output.exists() and source.exists() and output.samefile(source)):
-                parser.error(f"--summary-json must be separate from replay input {source}")
+                parser.error(f"{option} must be separate from replay input {source}")
     except (OSError, RuntimeError) as exc:
-        parser.error(f"cannot check --summary-json path: {exc}")
+        parser.error(f"cannot check {option} path: {exc}")
