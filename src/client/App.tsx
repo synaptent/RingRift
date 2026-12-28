@@ -1,5 +1,6 @@
 import { authDestination } from './utils/authDestination';
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { storedAccount, subscribeToStoredAccount } from './utils/tokenAccount';
 import { Routes, Route, Navigate, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { useAuth } from './contexts/AuthContext';
@@ -53,16 +54,18 @@ type BackendGameHostRouteParams = {
 
 function BackendGameHostRoute() {
   const { gameId } = useParams<BackendGameHostRouteParams>();
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
   const viewerId = useAuth().user?.id;
+  const account = useSyncExternalStore(subscribeToStoredAccount, storedAccount);
 
   // GameProvider survives navigation between /game and /spectate. Mount the
   // host after the previous host's cleanup has disconnected and cleared chat,
   // including when a new account opens the same room without navigating.
   const [room, setRoom] = useState<{ gameId: string; viewerId: string } | null>(null);
   useEffect(() => {
-    setRoom(gameId && viewerId ? { gameId, viewerId } : null);
-  }, [gameId, viewerId]);
+    setRoom(gameId && viewerId && account === viewerId ? { gameId, viewerId } : null);
+  }, [gameId, viewerId, account]);
 
   if (!gameId) return <Navigate to="/" replace />;
 
@@ -82,6 +85,23 @@ function BackendGameHostRoute() {
           </ButtonLink>
         </div>
       </AccountPage>
+    );
+  }
+  // A retired socket alone leaves the previous board, chat and draft mounted.
+  if (account !== viewerId) {
+    return (
+      <main className="min-h-screen flex flex-col items-center justify-center gap-4 p-6 text-center">
+        <h1 className="text-3xl font-bold" role="alert">
+          Your sign-in changed or could not be verified
+        </h1>
+        <p>Reload to open this game with your current account.</p>
+        <ButtonLink reloadDocument to={location}>
+          Reload game
+        </ButtonLink>
+        <ButtonLink to="/" variant="ghost">
+          Back to home
+        </ButtonLink>
+      </main>
     );
   }
   if (room?.gameId !== gameId || room.viewerId !== viewerId) return <PageLoader />;

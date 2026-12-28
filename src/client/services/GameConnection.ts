@@ -1,6 +1,6 @@
 import { io, Socket } from 'socket.io-client';
 import { bindSocketSession, ServerUnreachableError } from './socketSession';
-import { storedAccount, tokenAccount } from '../utils/tokenAccount';
+import { recheckStoredAccount, storedAccount, tokenAccount } from '../utils/tokenAccount';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 import type {
   ClientToServerEvents,
@@ -174,6 +174,7 @@ export class SocketGameConnection implements GameConnection {
     // Keep the previous identity until the host explicitly leaves. Repeated
     // Retry clicks must not turn a retired room into a new viewer's session.
     this.releaseSocket();
+    recheckStoredAccount();
     return false;
   }
 
@@ -188,6 +189,7 @@ export class SocketGameConnection implements GameConnection {
       token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
     } catch (error) {
       this.releaseSocket();
+      recheckStoredAccount();
       throw error;
     }
     const viewerId = tokenAccount(token ?? '');
@@ -195,6 +197,7 @@ export class SocketGameConnection implements GameConnection {
     // Check the same token that will be passed to Socket.IO.
     if (expectedViewer !== undefined && (!expectedViewer || viewerId !== expectedViewer)) {
       this.releaseSocket();
+      recheckStoredAccount();
       throw new Error(
         expectedViewer
           ? 'Your sign-in changed. Check your account and try again.'
@@ -413,6 +416,9 @@ export class SocketGameConnection implements GameConnection {
 
     socket.on('disconnect', (reason) => {
       if (this.socket !== socket) return;
+      // A transport close can precede the storage event. An explicit release
+      // has already retired this listener and must not disconnect recursively.
+      if (!retired && !this.keepViewer(storedAccount())) return;
       cancelWait();
       needsSnapshot = this.boardRoom?.id === targetGameId;
       this.handlers.onDisconnect(reason);
@@ -542,7 +548,8 @@ export class SocketGameConnection implements GameConnection {
 
   sendChatMessage(text: string): boolean {
     const socket = this.socketForSend();
-    if (!socket || !this._gameId) {
+    // A restored transport can send before the server has accepted the rejoin.
+    if (!socket || !this._gameId || this.status !== 'connected') {
       console.warn('sendChatMessage called without active socket/game');
       return false;
     }

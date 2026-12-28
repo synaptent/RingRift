@@ -17,3 +17,22 @@ export function storedAccount(): string | undefined {
     return undefined;
   }
 }
+
+// The socket can observe an account change before the browser delivers
+// its storage event. Have mounted rooms read the latest snapshot immediately.
+const accountListeners = new Set<() => void>();
+
+export function recheckStoredAccount(): void {
+  accountListeners.forEach((notify) => notify());
+}
+
+export function subscribeToStoredAccount(notify: () => void) {
+  accountListeners.add(notify);
+  window.addEventListener('storage', notify);
+  document.addEventListener('visibilitychange', notify);
+  return () => {
+    accountListeners.delete(notify);
+    window.removeEventListener('storage', notify);
+    document.removeEventListener('visibilitychange', notify);
+  };
+}

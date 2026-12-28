@@ -912,9 +912,11 @@ describe('LobbyPage', () => {
         ([event]) => event === 'reconnect_attempt'
       )?.[1];
       expect(handler).toBeDefined();
-      localStorage.setItem('token', 'fresh-lobby');
+      const renewed =
+        'test.' + btoa(JSON.stringify({ userId: 'test-user', rotation: 3 })) + '.signature';
+      localStorage.setItem('token', renewed);
       await act(async () => handler());
-      expect(mockSocket.auth.token).toBe('fresh-lobby');
+      expect(mockSocket.auth.token).toBe(renewed);
       view.unmount();
       expect(mockSocket.io.off).toHaveBeenCalledWith('reconnect_attempt', handler);
     });

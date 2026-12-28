@@ -370,9 +370,37 @@ export function GameProvider({
   const connectionRef = useRef<GameConnection | null>(null);
   const lastStatusRef = useRef<ConnectionStatus | null>(null);
   const hasEverConnectedRef = useRef(false);
+  const hasJoinedRoomRef = useRef(false);
   // A join starts before the server supplies the first board. Track the
   // request separately from the displayed game, including same-room retries.
   const requestedGame = useRef<{ gameId: string; failed: boolean } | null>(null);
+
+  const disconnect = useCallback(() => {
+    retireLiveBoard();
+    requestedGame.current = null;
+    hasJoinedRoomRef.current = false;
+    if (connectionRef.current) {
+      connectionRef.current.disconnect();
+    }
+    setGameId(null);
+    setGameState(null);
+    setIsConnecting(false);
+    setError(null);
+    setVictoryState(null);
+    receivedChat.current.clear();
+    legacyMirror.current = null;
+    setChatEntries([]);
+    setConnectionStatus('disconnected');
+    setLastHeartbeatAt(null);
+    setDecisionAutoResolved(null);
+    updateFallback(null);
+    activeRematch.current = null;
+    retiredRematches.current.clear();
+    setPendingRematchRequest(null);
+    setRematchGameId(null);
+    setRematchLastStatus(null);
+    setEvaluations([]);
+  }, [updateFallback, retireLiveBoard]);
 
   const getConnection = useCallback((): GameConnection => {
     if (connectionRef.current) {
@@ -392,6 +420,7 @@ export function GameProvider({
         const { data } = payload || ({} as GameStateUpdateMessage);
         if (!data?.gameState || !matchesRoom(data)) return;
 
+        hasJoinedRoomRef.current = true;
         setGameId(data.gameId);
         const board = hydrateGameState(data.gameState);
         activeBoard.current = board.gameStatus === 'active' ? board : null;
@@ -428,6 +457,7 @@ export function GameProvider({
         if (!matchesRoom(data)) return;
 
         retireLiveBoard();
+        hasJoinedRoomRef.current = true;
         setGameId(data.gameId);
         if (data.gameState) {
           setGameState(hydrateGameState(data.gameState));
@@ -467,6 +497,7 @@ export function GameProvider({
         setChatEntries((prev) => [...prev, entry]);
       },
       onError: (payload: WebSocketErrorPayload | unknown) => {
+        const requestedId = requestedGame.current?.gameId ?? null;
         let message: string;
         // Type guard for extracting optional properties from unknown payloads
         const asRecord = payload as Record<string, unknown> | null | undefined;
@@ -477,6 +508,17 @@ export function GameProvider({
           (payload as WebSocketErrorPayload).code
         ) {
           const err = payload as WebSocketErrorPayload;
+          // A rejoin refusal sets disconnected before this callback. Ignore
+          // a late refusal for a room that already has a newer snapshot.
+          if (
+            err.event === 'join_game' &&
+            err.code === 'ACCESS_DENIED' &&
+            (!hasJoinedRoomRef.current || connectionRef.current?.status === 'disconnected')
+          ) {
+            // Retrying a dropped connection can retain the board and chat.
+            // Once access is denied, start the next join with an empty room.
+            disconnect();
+          }
           if (err.event === 'ai_fallback_response') {
             // No outstanding reply means this error belongs to a retired offer.
             if (liveFallback.current?.timer == null) return;
@@ -509,7 +551,7 @@ export function GameProvider({
             type: 'game_socket_error',
             code: typeof asRecord?.code === 'string' ? asRecord.code : undefined,
             event: typeof asRecord?.event === 'string' ? asRecord.event : undefined,
-            gameId: requestedGame.current?.gameId ?? null,
+            gameId: requestedId,
             message,
           });
         }
@@ -687,33 +729,7 @@ export function GameProvider({
     const connection = new SocketGameConnection(handlers);
     connectionRef.current = connection;
     return connection;
-  }, [presence, updateChoice, updateFallback, retireLiveBoard, retireSession]);
-
-  const disconnect = useCallback(() => {
-    retireLiveBoard();
-    requestedGame.current = null;
-    if (connectionRef.current) {
-      connectionRef.current.disconnect();
-    }
-    setGameId(null);
-    setGameState(null);
-    setIsConnecting(false);
-    setError(null);
-    setVictoryState(null);
-    receivedChat.current.clear();
-    legacyMirror.current = null;
-    setChatEntries([]);
-    setConnectionStatus('disconnected');
-    setLastHeartbeatAt(null);
-    setDecisionAutoResolved(null);
-    updateFallback(null);
-    activeRematch.current = null;
-    retiredRematches.current.clear();
-    setPendingRematchRequest(null);
-    setRematchGameId(null);
-    setRematchLastStatus(null);
-    setEvaluations([]);
-  }, [updateFallback, retireLiveBoard]);
+  }, [disconnect, presence, updateChoice, updateFallback, retireLiveBoard, retireSession]);
 
   const connectToGame = useCallback(
     async (targetGameId: string) => {

@@ -235,3 +235,77 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
   expect(oldReply).not.toHaveBeenCalled();
   expect(screen.queryByRole('option')).not.toBeInTheDocument();
 });
+
+function writeDraft() {
+  fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: 'not sent yet' } });
+}
+
+it('keeps an unsent chat draft when Retry restores a stalled room', () => {
+  const { snapshot } = openReturningGame(writeDraft);
+  act(() => {
+    jest.advanceTimersByTime(10_000);
+  });
+  const replacement = nextSocket();
+  fireEvent.click(retryButton());
+  act(() => {
+    replacement.socket.emit('connect');
+  });
+  snapshot(replacement.socket);
+  expect(screen.getByLabelText('Chat message')).toHaveValue('not sent yet');
+});
+
+it('replaces the last board with recovery actions when the server withdraws room access', () => {
+  const { socket, snapshot, gameId } = openReturningGame(writeDraft);
+  expect(screen.getByLabelText('Chat message')).toHaveValue('not sent yet');
+  act(() => {
+    socket.emit('error', {
+      type: 'error',
+      event: 'join_game',
+      code: 'ACCESS_DENIED',
+      message: 'You are not allowed to join this game',
+    });
+  });
+  expect(screen.queryByTestId('board-view')).toBeNull();
+  expect(screen.getByText('You are not allowed to join this game')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Lobby' })).toBeEnabled();
+  expect(screen.queryByLabelText('Chat message')).toBeNull();
+  const next = nextSocket();
+  const sent = jest.fn();
+  next.socket.on('chat_message', sent);
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  act(() => {
+    next.socket.emit('connect');
+  });
+  expect(next.join.mock.calls).toEqual([[{ gameId }]]);
+  expect(screen.queryByTestId('board-view')).toBeNull();
+  snapshot(next.socket);
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  const input = screen.getByLabelText('Chat message');
+  expect(input).toHaveValue('');
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  expect(sent).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: 'new message' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  expect(sent.mock.calls).toEqual([[{ gameId, text: 'new message' }]]);
+});
+
+it('keeps chat editable until the server confirms the room after a reconnect', () => {
+  const { socket, snapshot, gameId } = openReturningGame(writeDraft);
+  const sent = jest.fn();
+  socket.on('chat_message', sent);
+  const send = () => fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  send();
+  expect(sent).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('Chat message')).toHaveValue('not sent yet');
+  act(() => {
+    jest.advanceTimersByTime(10_000);
+  });
+  send();
+  expect(sent).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('Chat message')).toHaveValue('not sent yet');
+  snapshot(socket);
+  expect(sent).not.toHaveBeenCalled();
+  send();
+  expect(sent.mock.calls).toEqual([[{ gameId, text: 'not sent yet' }]]);
+  expect(screen.getByLabelText('Chat message')).toHaveValue('');
+});

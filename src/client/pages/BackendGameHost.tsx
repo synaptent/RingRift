@@ -220,10 +220,13 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   } = gameStatus;
 
   // ================== Extracted Hook: Chat ==================
-  const chat = useBackendChat(backendChatMessages, sendChatMessage, {
-    gameId: routeGameId,
-    viewerId: user?.id,
-  });
+  // A transport retry retains the joined room. Access denial clears it
+  // even when the route and viewer stay the same.
+  const chat = useBackendChat(
+    backendChatMessages,
+    sendChatMessage,
+    gameId === routeGameId ? { gameId, viewerId: user?.id } : undefined
+  );
   const { chatInput, setChatInput, messages: chatMessages, handleSubmit: handleChatSubmit } = chat;
 
   // Help / controls overlay

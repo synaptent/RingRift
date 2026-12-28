@@ -6,7 +6,7 @@ import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/ty
 import { gameApi, gameViewerSession, type GameSummary } from '../services/api';
 import { bindSocketSession } from '../services/socketSession';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
-import { tokenAccount } from '../utils/tokenAccount';
+import { storedAccount, tokenAccount } from '../utils/tokenAccount';
 
 const LOBBY_READ_TIMEOUT_MS = 15_000;
 
@@ -318,8 +318,19 @@ export function useLobbyGames(userId: string) {
       });
       let subscribed = false;
       let retired = false;
+      // A storage event can trail a connection or a queued notification.
+      // Retire the old listeners permanently, even if this user signs back in.
+      const keepViewer = (account: string | undefined) => {
+        if (retired || closed) return false;
+        if (checkViewer('read') && account === userId) return true;
+        socket.auth = {};
+        stopSocket?.();
+        return false;
+      };
+      const current = () => keepViewer(storedAccount());
+      const allowRetry = (next: string | null) => keepViewer(next ? tokenAccount(next) : undefined);
       const connected = () => {
-        if (retired || closed) return;
+        if (!current()) return;
         try {
           socket.emit('lobby:subscribe');
         } catch {
@@ -330,15 +341,15 @@ export function useLobbyGames(userId: string) {
         if (subscribed) void refresh();
         subscribed = true;
       };
-      const changed = () => (retired ? undefined : refresh());
-      const joined = (event: { gameId: string }) => (retired ? undefined : refreshSeats(event));
+      const changed = () => (current() ? refresh() : undefined);
+      const joined = (event: { gameId: string }) => (current() ? refreshSeats(event) : undefined);
       const created = (game: Game) => {
-        if (retired) return;
+        if (!current()) return;
         const room = readRoomCard(game);
         if (room) replace(room.id, room);
       };
       const removed = (event: { gameId: string }) => {
-        if (!retired && usableRoomId(event?.gameId)) replace(event.gameId);
+        if (current() && usableRoomId(event?.gameId)) replace(event.gameId);
       };
 
       // Install cleanup before attaching the first callback. Each release
@@ -371,9 +382,14 @@ export function useLobbyGames(userId: string) {
 
       socket.on('connect', connected);
       detach.push(
-        bindSocketSession(socket, (err) => {
-          if (!retired) console.error('Lobby socket error:', err);
-        })
+        bindSocketSession(
+          socket,
+          (err) => {
+            if (!retired) console.error('Lobby socket error:', err);
+          },
+          undefined,
+          allowRetry
+        )
       );
       socket.on('lobby:my_games_changed', changed);
       socket.on('lobby:game_created', created);
