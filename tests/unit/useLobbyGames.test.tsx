@@ -15,6 +15,7 @@ import { bindSocketSession } from '../../src/client/services/socketSession';
 import { useLobbyGames } from '../../src/client/hooks/useLobbyGames';
 
 jest.mock('../../src/client/services/api', () => ({
+  gameViewerSession: () => 1,
   gameApi: {
     getAvailableGames: jest.fn(),
     getGames: jest.fn(),
@@ -138,6 +139,13 @@ let stopSession: jest.Mock;
 let errorSpy: jest.SpyInstance;
 let errorCalls: unknown[][];
 let savedToken: string | null;
+const sessionToken = (userId: string) => 'test.' + btoa(JSON.stringify({ userId })) + '.signature';
+
+function signInAs(userId: string) {
+  if (userId) localStorage.setItem('token', sessionToken(userId));
+  else localStorage.removeItem('token');
+  return userId;
+}
 
 const socket = (index = 0) => {
   const found = sockets[index];
@@ -147,7 +155,7 @@ const socket = (index = 0) => {
 
 beforeEach(() => {
   savedToken = localStorage.getItem('token');
-  localStorage.setItem('token', 'tok');
+  signInAs('u1');
   sockets = [];
   stopSession = jest.fn();
   errorCalls = [];
@@ -251,7 +259,7 @@ describe('seat lookup lifetime', () => {
         if (action === 'remove') result.current.removeGame('A');
         if (action === 'refresh') await result.current.fetchAvailableGames();
         if (action === 'socket refresh') socket().fire('lobby:my_games_changed');
-        if (action === 'switch') rerender({ id: 'u2' });
+        if (action === 'switch') rerender({ id: signInAs('u2') });
         if (action === 'unmount') unmount();
       });
       expect(late.signal?.aborted).toBe(true);
@@ -322,7 +330,7 @@ describe('useLobbyGames list deadline', () => {
     second?.then(finished);
     expect(first?.aborted).toBe(true);
     const current = mockAvailable.mock.calls[1]?.[0]?.signal;
-    rerender('u2');
+    rerender(signInAs('u2'));
     await act(async () => {});
     expect(current?.aborted).toBe(true);
     expect(finished).toHaveBeenCalledTimes(1);
@@ -864,7 +872,10 @@ describe('useLobbyGames socket connection', () => {
     await mount();
 
     expect(mockIo.mock.calls).toEqual([
-      ['http://lobby.test', { transports: ['websocket', 'polling'], auth: { token: 'tok' } }],
+      [
+        'http://lobby.test',
+        { transports: ['websocket', 'polling'], auth: { token: sessionToken('u1') } },
+      ],
     ]);
     expect(mockBind).toHaveBeenCalledTimes(1);
     expect(mockBind.mock.calls[0]?.[0]).toBe(socket());
@@ -1038,7 +1049,7 @@ describe('useLobbyGames live events', () => {
     await act(async () => socket().fire('lobby:game_joined', { gameId: 'B', playerCount: 2 }));
     await flush();
 
-    expect(mockGetGame.mock.calls).toEqual([['B', expect.any(AbortSignal)]]);
+    expect(mockGetGame.mock.calls).toEqual([['B', expect.any(AbortSignal), 'u1']]);
     expect(view(result.current.availableGames)).toEqual(['B:hex8', 'A:square8']);
   });
 
@@ -1297,7 +1308,7 @@ describe('useLobbyGames retired socket', () => {
       const old = socket();
       act(() => old.fire('connect'));
       if (reason === 'unmount') unmount();
-      else rerender({ id: 'u2' });
+      else rerender({ id: signInAs('u2') });
       await act(async () => {
         old.fire('connect');
         old.fire('lobby:game_joined', { gameId: 'other-room', playerCount: 2 });
@@ -1318,7 +1329,7 @@ describe('useLobbyGames retired socket', () => {
           socket(1).fire('connect');
           socket(1).fire('lobby:game_joined', { gameId: 'current-room', playerCount: 2 });
         });
-        expect(mockGetGame.mock.calls).toEqual([['current-room', expect.any(AbortSignal)]]);
+        expect(mockGetGame.mock.calls).toEqual([['current-room', expect.any(AbortSignal), 'u2']]);
         expect(socket(1).emit.mock.calls).toEqual([['lobby:subscribe']]);
       }
     }
@@ -1369,7 +1380,7 @@ describe('useLobbyGames unmount', () => {
     await fail(lookup, new Error('late lookup'));
 
     expect(errorCalls).toEqual([]);
-    expect(mockGetGame.mock.calls).toEqual([['A', expect.any(AbortSignal)]]);
+    expect(mockGetGame.mock.calls).toEqual([['A', expect.any(AbortSignal), 'u1']]);
   });
 
   it('ignores a socket event fired after unmount', async () => {
@@ -1419,7 +1430,7 @@ describe('lobby account boundary', () => {
       expect(ids(result.current.activeGames)).toEqual(['active']);
       const request = deferred<{ games: Game[] }>();
       mockAvailable.mockReturnValueOnce(request.promise);
-      rerender({ id: nextId });
+      rerender({ id: signInAs(nextId) });
       expect(frames.length).toBeGreaterThan(0);
       for (const state of frames) {
         expect(state.availableGames).toEqual([]);
@@ -1440,7 +1451,7 @@ describe('lobby account boundary', () => {
       const { removeGame } = result.current;
       const request = deferred<{ games: Game[] }>();
       mockAvailable.mockReturnValueOnce(request.promise);
-      rerender('u2');
+      rerender(signInAs('u2'));
       if (timing === 'during') act(() => removeGame('same'));
       await act(async () => request.resolve(listOf([makeGame('same')])));
       if (timing === 'after') act(() => removeGame('same'));
@@ -1456,8 +1467,8 @@ describe('lobby account boundary', () => {
       const { result, rerender } = renderHook(useLobbyGames, { initialProps: 'u1' });
       await act(async () => {});
       const stale = result.current;
-      await act(async () => rerender('u2'));
-      if (returning) await act(async () => rerender('u1'));
+      await act(async () => rerender(signInAs('u2')));
+      if (returning) await act(async () => rerender(signInAs('u1')));
       const calls = returning ? 3 : 2;
       await act(async () => {
         await stale.fetchAvailableGames();
@@ -1497,7 +1508,7 @@ describe('useLobbyGames user change', () => {
 
     const next = deferred<{ games: Game[] }>();
     mockAvailable.mockReturnValueOnce(next.promise);
-    rerender({ id: 'u2' });
+    rerender({ id: signInAs('u2') });
 
     expect(result.current.availableGames).toEqual([]);
     expect(result.current.activeGames).toEqual([]);
@@ -1528,7 +1539,7 @@ describe('useLobbyGames user change', () => {
     const newList = deferred<{ games: Game[] }>();
     mockAvailable.mockReturnValueOnce(oldList.promise).mockReturnValueOnce(newList.promise);
     const { result, rerender } = await mount('u1');
-    rerender({ id: 'u2' });
+    rerender({ id: signInAs('u2') });
     await settle(oldList, listOf([makeGame('A')]));
 
     expect(result.current.availableGames).toEqual([]);
@@ -1544,7 +1555,7 @@ describe('useLobbyGames user change', () => {
     const oldList = deferred<{ games: Game[] }>();
     mockAvailable.mockReturnValueOnce(oldList.promise);
     const { rerender } = await mount('u1');
-    rerender({ id: 'u2' });
+    rerender({ id: signInAs('u2') });
     await flush();
     await fail(oldList, new Error('old user failure'));
 
@@ -1557,7 +1568,7 @@ describe('useLobbyGames user change', () => {
     const lookup = deferred<Game>();
     mockGetGame.mockReturnValueOnce(lookup.promise);
     act(() => socket(0).fire('lobby:game_joined', { gameId: 'A', playerCount: 2 }));
-    rerender({ id: 'u2' });
+    rerender({ id: signInAs('u2') });
     await flush();
     expect(ids(result.current.availableGames)).toEqual(['A']);
 
@@ -1658,7 +1669,7 @@ describe('waiting controls after Resume is available', () => {
     const { result, rerender } = await mount();
     expect(ids(result.current.activeGames)).toEqual(['playing']);
     mockAvailable.mockResolvedValueOnce(listOf([makeGame('playing')]));
-    rerender({ id: 'u2' });
+    rerender({ id: signInAs('u2') });
     await flush();
     expect(result.current.activeGames).toEqual([]);
     expect(ids(result.current.availableGames)).toEqual(['playing']);

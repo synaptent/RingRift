@@ -12,6 +12,7 @@ import { gameApi } from '../../../src/client/services/api';
 import type { Game } from '../../../src/shared/types/game';
 
 jest.mock('../../../src/client/services/api', () => ({
+  gameViewerSession: () => 1,
   gameApi: {
     getAvailableGames: jest.fn(),
     getGames: jest.fn(),

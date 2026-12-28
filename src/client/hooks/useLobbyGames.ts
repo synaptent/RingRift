@@ -3,9 +3,10 @@ import { io, type Socket } from 'socket.io-client';
 import { BOARD_CONFIGS, type Game } from '../../shared/types/game';
 import { InviteCodeSchema } from '../../shared/validation/schemas';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types/websocket';
-import { gameApi, type GameSummary } from '../services/api';
+import { gameApi, gameViewerSession, type GameSummary } from '../services/api';
 import { bindSocketSession } from '../services/socketSession';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
+import { tokenAccount } from '../utils/tokenAccount';
 
 const LOBBY_READ_TIMEOUT_MS = 15_000;
 
@@ -162,6 +163,7 @@ export function useLobbyGames(userId: string) {
   useEffect(() => {
     const { userId, actions } = session;
     setListOwner(session);
+    let viewerSession: number | null = null;
     let closed = false;
     // A late room update must not offer Join or Leave alongside Resume.
     // Keep the last successful active list through failed refreshes, just as
@@ -178,6 +180,28 @@ export function useLobbyGames(userId: string) {
     setActiveGames([]);
     setLoading(true);
 
+    // A seat lookup or the first completed list can observe a sign-out while
+    // other reads are still pending. Retire the entire batch, including any
+    // cards that completed earlier, before a later sign-in can revive them.
+    function checkViewer(action: 'refresh' | 'read') {
+      if (!userId) return true; // Public list only.
+      const current = gameViewerSession(userId);
+      if (current === null || (viewerSession !== null && current !== viewerSession)) {
+        lists?.abort();
+        lists = undefined;
+        loading = undefined;
+        stopSeatReads();
+        activeIds.clear();
+        setAvailableGames([]);
+        setActiveGames([]);
+        setLoading(false);
+        viewerSession = null;
+      }
+      // Only a fresh list request may adopt a new session.
+      if (action === 'refresh') viewerSession = current;
+      return viewerSession !== null;
+    }
+
     // A live update after a list request takes precedence over that list.
     // A newer event also invalidates an outstanding lookup of the same room.
     function replace(id: string, game?: Game) {
@@ -193,7 +217,7 @@ export function useLobbyGames(userId: string) {
     }
 
     async function refresh() {
-      if (closed) return;
+      if (closed || !checkViewer('refresh')) return;
       lists?.abort();
       const controller = new AbortController();
       lists = controller;
@@ -207,30 +231,30 @@ export function useLobbyGames(userId: string) {
       // Public discovery excludes participants. Fetch the signed-in
       // player's own waiting rooms separately, including private invitations.
       const [available, own, active] = await Promise.allSettled([
-        bounded(gameApi.getAvailableGames({ signal })),
+        bounded(gameApi.getAvailableGames({ signal }, userId || undefined)),
         userId
-          ? bounded(gameApi.getGames({ status: 'waiting', signal }))
+          ? bounded(gameApi.getGames({ status: 'waiting', signal }, userId))
           : Promise.resolve(undefined),
         userId
-          ? bounded(gameApi.getUserGames(userId, { status: 'active', limit: 20, signal })).then(
-              (result) => {
-                // A clock may already be running. Show Resume as soon as this
-                // account's current read succeeds, even if discovery is stuck.
-                if (closed || changed !== loading) return;
-                const games = lobbyRows(result, 'active', readResumeCard);
-                if (!games) return;
-                const live = games.filter((game) => game.status === 'active');
-                // Retire old waiting controls and keep this batch's slower
-                // list or seat lookup from restoring them after the start.
-                activeIds = new Set(live.map((game) => game.id));
-                for (const game of live) replace(game.id);
-                setActiveGames(live);
-              }
-            )
+          ? bounded(
+              gameApi.getUserGames(userId, { status: 'active', limit: 20, signal }, userId)
+            ).then((result) => {
+              // A clock may already be running. Show Resume as soon as this
+              // account's current read succeeds, even if discovery is stuck.
+              if (closed || changed !== loading || !checkViewer('read')) return;
+              const games = lobbyRows(result, 'active', readResumeCard);
+              if (!games) return;
+              const live = games.filter((game) => game.status === 'active');
+              // Retire old waiting controls and keep this batch's slower
+              // list or seat lookup from restoring them after the start.
+              activeIds = new Set(live.map((game) => game.id));
+              for (const game of live) replace(game.id);
+              setActiveGames(live);
+            })
           : Promise.resolve(undefined),
       ]);
       clear();
-      if (closed || changed !== loading) return;
+      if (closed || changed !== loading || !checkViewer('read')) return;
       lists = undefined;
       loading = undefined;
       if (active.status === 'rejected')
@@ -257,7 +281,7 @@ export function useLobbyGames(userId: string) {
     }
 
     async function refreshSeats(event: { gameId: string }) {
-      if (closed || !usableRoomId(event?.gameId)) return;
+      if (closed || !usableRoomId(event?.gameId) || !checkViewer('read')) return;
       const { gameId } = event;
       // The count alone cannot identify the new host after a departure.
       pending.get(gameId)?.abort();
@@ -266,13 +290,13 @@ export function useLobbyGames(userId: string) {
       const { bounded, clear } = lobbyDeadline(request);
       let game: Game | undefined;
       try {
-        game = await bounded(gameApi.getGame(gameId, request.signal));
+        game = await bounded(gameApi.getGame(gameId, request.signal, userId || undefined));
       } catch {
         // The old seat is no longer trustworthy, including on timeout.
       } finally {
         clear();
       }
-      if (pending.get(gameId) !== request) return;
+      if (pending.get(gameId) !== request || !checkViewer('read')) return;
       pending.delete(gameId);
       replace(gameId, game?.id === gameId ? readRoomCard(game) : undefined);
     }
@@ -287,7 +311,7 @@ export function useLobbyGames(userId: string) {
     }
     function startSocket() {
       const token = localStorage.getItem('token');
-      if (!token) return;
+      if (!userId || !token || tokenAccount(token) !== userId) return;
       const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(getSocketBaseUrl(), {
         transports: ['websocket', 'polling'],
         auth: { token },

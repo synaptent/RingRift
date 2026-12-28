@@ -637,6 +637,13 @@ function confirmedGame<T extends { id: string }>(
   return game;
 }
 
+// A renewed token keeps its session. Signing back into the same account
+// after an observed switch starts a different one, even for a pending list.
+export function gameViewerSession(viewerId: string): number | null {
+  const { id, token } = readSession();
+  return viewerId && token && tokenAccount(token) === viewerId ? id : null;
+}
+
 // Another tab can change accounts before React sees the storage event.
 // Carry the session through the Axios queue, then check it again on both
 // success and failure. A request already sent may have committed.
@@ -647,14 +654,11 @@ async function withGameViewer<T>(
 ): Promise<T> {
   if (viewerId === undefined) return send(undefined);
 
-  const owner = readSession();
-  const checkViewer = (active: typeof owner) => {
-    if (!viewerId || owner !== active || !active.token || tokenAccount(active.token) !== viewerId) {
-      throw new Error(changedMessage);
-    }
-  };
-  checkViewer(owner);
-  return send(owner.id).finally(() => checkViewer(readSession()));
+  const owner = gameViewerSession(viewerId);
+  if (owner === null) throw new Error(changedMessage);
+  return send(owner).finally(() => {
+    if (gameViewerSession(viewerId) !== owner) throw new Error(changedMessage);
+  });
 }
 
 function postGameChange(url: string, data: unknown, viewerId?: string, timeout?: number) {
@@ -686,6 +690,20 @@ function inviteRequest(
   );
 }
 
+// A lobby refresh can start before React receives a cross-tab sign-in change.
+// Bind it to the same session as game writes, including queued Axios retries.
+function getForViewer(
+  url: string,
+  viewerId: string | undefined,
+  config?: { signal?: AbortSignal; params?: object | undefined }
+) {
+  if (viewerId === undefined) return config ? api.get(url, config) : api.get(url);
+  return withGameViewer(viewerId, (sessionId) => {
+    const request = { ...config, _sessionId: sessionId };
+    return api.get(url, request);
+  });
+}
+
 // Game API
 export const gameApi = {
   /**
@@ -707,25 +725,31 @@ export const gameApi = {
     return confirmedGame<Game>(response.data, unconfirmed);
   },
 
-  async getGame(gameId: string, signal?: AbortSignal): Promise<Game> {
+  async getGame(gameId: string, signal?: AbortSignal, viewerId?: string): Promise<Game> {
     const url = `/games/${encodeURIComponent(gameId)}`;
-    const response = signal ? await api.get(url, { signal }) : await api.get(url);
+    const response = await getForViewer(url, viewerId, signal ? { signal } : undefined);
     return response.data.data?.game ?? response.data;
   },
 
-  async getGames(params?: {
-    signal?: AbortSignal;
-    status?: string;
-    boardType?: string;
-    page?: number;
-    limit?: number;
-  }): Promise<{ games: Game[]; total: number; page: number; totalPages: number }> {
+  async getGames(
+    params?: {
+      signal?: AbortSignal;
+      status?: string;
+      boardType?: string;
+      page?: number;
+      limit?: number;
+    },
+    viewerId?: string
+  ): Promise<{ games: Game[]; total: number; page: number; totalPages: number }> {
     const { signal, ...filters } = params ?? {};
     const query =
       filters.page && filters.page > 1
         ? { ...filters, offset: (filters.page - 1) * (filters.limit ?? 20) }
         : params && filters;
-    const response = await api.get('/games', { params: query, ...(signal && { signal }) });
+    const response = await getForViewer('/games', viewerId, {
+      params: query,
+      ...(signal && { signal }),
+    });
     const list = response.data.data;
     if (!list?.pagination) return response.data;
     const { offset, total, limit } = list.pagination;
@@ -740,13 +764,16 @@ export const gameApi = {
     };
   },
 
-  async getAvailableGames(params?: {
-    signal?: AbortSignal;
-    boardType?: string;
-    maxPlayers?: number;
-  }): Promise<{ games: Game[] }> {
+  async getAvailableGames(
+    params?: {
+      signal?: AbortSignal;
+      boardType?: string;
+      maxPlayers?: number;
+    },
+    viewerId?: string
+  ): Promise<{ games: Game[] }> {
     const { signal, ...filters } = params ?? {};
-    const response = await api.get('/games/lobby/available', {
+    const response = await getForViewer('/games/lobby/available', viewerId, {
       params: params && filters,
       ...(signal && { signal }),
     });
@@ -897,7 +924,8 @@ export const gameApi = {
       offset?: number;
       status?: string;
       signal?: AbortSignal;
-    }
+    },
+    viewerId?: string
   ): Promise<UserGamesResponse> {
     const params = new URLSearchParams();
     if (options?.limit) params.set('limit', options.limit.toString());
@@ -905,9 +933,11 @@ export const gameApi = {
     if (options?.status) params.set('status', options.status);
 
     const url = `/games/user/${encodeURIComponent(userId)}${params.toString() ? `?${params.toString()}` : ''}`;
-    const response = options?.signal
-      ? await api.get(url, { signal: options.signal })
-      : await api.get(url);
+    const response = await getForViewer(
+      url,
+      viewerId,
+      options?.signal ? { signal: options.signal } : undefined
+    );
     return response.data.data as UserGamesResponse;
   },
 };
