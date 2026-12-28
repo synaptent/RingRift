@@ -1037,6 +1037,7 @@ describe('SandboxGameHost', () => {
         [1, ['human', 'ai', 'human']],
         [3, ['human', 'ai', 'human']],
         [4, ['ai', 'human', 'human', 'human']],
+        [4, ['human', 'ai', 'ai', 'human']],
       ] as const)('offers replay sharing to the human winner in seat %i', async (winner, seats) => {
         const { store, complete } = pendingShare();
         finishGame(seats, 1, winner, 'ring_elimination', 'retained');
@@ -1081,6 +1082,53 @@ describe('SandboxGameHost', () => {
         expect(share()).toBeNull();
         expect(store).not.toHaveBeenCalled();
       });
+      it.each([
+        ['minimax', 'mcts', 'mixed'],
+        ['mcts', 'minimax', 'mixed'],
+        ['mcts', 'mcts', 'mcts'],
+      ])(
+        'describes both computer opponents (%s and %s) without attributing the first model to both',
+        async (first, second, expected) => {
+          const { store, complete } = pendingShare();
+          finishGame(['human', 'ai', 'ai'], 1, 1, 'ring_elimination', 'retained');
+          const game = opening.current;
+          if (!game) throw new Error('Missing opening');
+          const previous = window.__RINGRIFT_SANDBOX_AI_META__;
+          window.__RINGRIFT_SANDBOX_AI_META__ = {};
+          try {
+            [first, second].forEach((aiType, i) =>
+              recordSandboxAiDiagnostics({
+                timestamp: 1,
+                gameId: game.id,
+                boardType: game.boardType,
+                numPlayers: 3,
+                playerNumber: i + 2,
+                requestedDifficulty: 5,
+                source: 'service',
+                aiType,
+                nnModelId: 'model-' + i,
+              })
+            );
+            fireEvent.click(screen.getByText('More about this game'));
+            expect(store).not.toHaveBeenCalled();
+            submit();
+            await complete({ success: true });
+            expect(store).toHaveBeenCalledTimes(1);
+            const metadata = store.mock.calls[0][0].metadata;
+            expect(metadata).toMatchObject({
+              playerTypes: ['human', 'ai', 'ai'],
+              opponent_type: expected,
+              engine_mode: expected,
+              opponent_model_id: null,
+            });
+            expect(metadata?.aiDiagnostics).toBeUndefined();
+          } finally {
+            if (previous) window.__RINGRIFT_SANDBOX_AI_META__ = previous;
+            else delete window.__RINGRIFT_SANDBOX_AI_META__;
+          }
+        }
+      );
+
       it('retains the saved receipt after a version update', async () => {
         const { store, complete } = pendingShare();
         const view = win();

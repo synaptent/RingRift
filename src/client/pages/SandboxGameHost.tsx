@@ -122,7 +122,7 @@ import { useBoardOverlays } from '../hooks/useBoardViewProps';
 import { useSandboxLaunch } from '../hooks/useSandboxLaunch';
 import { checkOpponents } from '../utils/aiOpponent';
 import { chainPathOf } from '../utils/chainPath';
-import { sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
+import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
 import { useSandboxScenarios, type LoadedScenario } from '../hooks/useSandboxScenarios';
@@ -1317,12 +1317,11 @@ export const SandboxGameHost: React.FC = () => {
 
   // A shared board has no single viewer, but the result identifies the winning seat.
   const reviewWinner = sandboxVictoryResult?.winner;
-  const aiPlayer = sandboxVictoryResult && sandboxGameState?.players.find((p) => p.type === 'ai');
   const canShareReplay =
     !!sandboxGameState &&
-    !!aiPlayer &&
     reviewWinner !== undefined &&
     humanSeats?.some((player) => player.playerNumber === reviewWinner) &&
+    sandboxGameState.players.some((player) => player.type === 'ai') &&
     !hasJoinedEdges(sandboxGameState.rulesOptions) &&
     sandboxGameState.moveHistory.length > 0;
 
@@ -1395,16 +1394,6 @@ export const SandboxGameHost: React.FC = () => {
     try {
       const replayService = getReplayService();
 
-      const local = aiPlayer.aiProfile?.mode === 'local_heuristic';
-      const latest = getSandboxAiDiagnostics()[aiPlayer.playerNumber];
-      const aiDiagnostics =
-        !local && latest?.gameId === sandboxGameState.id && latest.source === 'service'
-          ? latest
-          : undefined;
-      const opponentType = local
-        ? 'local_heuristic'
-        : (aiDiagnostics?.aiType ?? aiPlayer.aiProfile?.aiType);
-
       const result = await replayService.storeGame({
         gameId: sandboxGameState.id,
         initialState,
@@ -1420,10 +1409,7 @@ export const SandboxGameHost: React.FC = () => {
           winnerPlayerNumber: reviewWinner,
           humanPlayerNumber: reviewWinner,
           humanWon: true,
-          opponent_type: opponentType ?? 'unknown',
-          opponent_model_id: aiDiagnostics?.nnModelId ?? aiDiagnostics?.nnCheckpoint ?? null,
-          engine_mode: opponentType ?? 'human_vs_ai',
-          aiDiagnostics,
+          ...sandboxReplayOpponents(sandboxGameState, getSandboxAiDiagnostics()),
         },
       });
 
@@ -1445,14 +1431,7 @@ export const SandboxGameHost: React.FC = () => {
       request.pending = false;
       request.listeners.forEach((reflect) => reflect());
     }
-  }, [
-    aiPlayer,
-    canShareReplay,
-    initialGameStateRef,
-    reviewWinner,
-    sandboxEngine,
-    sandboxGameState,
-  ]);
+  }, [canShareReplay, initialGameStateRef, reviewWinner, sandboxEngine, sandboxGameState]);
 
   // Get historical state when viewing history (for fixture/scenario playback)
   const historyState: GameState | null =
