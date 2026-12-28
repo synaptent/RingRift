@@ -11,6 +11,11 @@ const CONTROL_SELECTOR = [
   '[role="textbox"]',
 ].join(', ');
 
+/** A modal takes over both keyboard input and timed playback from the sidebar. */
+export function isSidebarPlaybackBlocked(): boolean {
+  return document.querySelector('[aria-modal="true"], dialog[open]') !== null;
+}
+
 /** A dialog may own a review timeline. Any background timelines must yield to it. */
 export function shouldHandlePlaybackKey(
   event: KeyboardEvent,
@@ -26,8 +31,7 @@ export function shouldHandlePlaybackKey(
     event.shiftKey
   )
     return false;
-  if (surface === 'sidebar' && document.querySelector('[aria-modal="true"], dialog[open]'))
-    return false;
+  if (surface === 'sidebar' && isSidebarPlaybackBlocked()) return false;
 
   const target = event.target;
   if (target instanceof Element) {

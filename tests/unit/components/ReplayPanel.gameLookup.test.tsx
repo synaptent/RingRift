@@ -1,8 +1,10 @@
 import { useLayoutEffect } from 'react';
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
 import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
 import { gameApi, type UserGamesResponse } from '../../../src/client/services/api';
+import * as replayHelpers from '../../../src/shared/engine/replayHelpers';
 
 let mockUserId: string | null;
 jest.mock('../../../src/client/contexts/AuthContext', () => ({
@@ -763,6 +765,144 @@ describe('completed game browser', () => {
         expect(screen.queryByText('other')).toBeNull();
       }
     );
+  });
+
+  describe('keyboard focus while switching between the browser and playback', () => {
+    const secondRow = () => screen.getByRole('button', { name: /^second / });
+
+    async function beginRead() {
+      const page = rows('first', 'second');
+      page.games[1].moveCount = 0;
+      list.mockResolvedValueOnce(page);
+      const game = page.games[1];
+      let finish!: () => void;
+      let fail!: () => void;
+      jest.mocked(gameApi.getGameHistory).mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          fail = () => reject(new Error('Recording unavailable'));
+          finish = () =>
+            resolve({
+              gameId: game.id,
+              moves: [],
+              totalMoves: 0,
+              result: { reason: 'abandonment' },
+            });
+        })
+      );
+      jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+        ...game,
+        isRated: false,
+        allowSpectators: false,
+        players: [
+          { id: 'player', username: 'First', rating: 1200 },
+          { id: 'other', username: 'Second', rating: 1200 },
+        ],
+        updatedAt: game.createdAt,
+      });
+      const view = render(<ReplayPanel {...props} hostInReplayMode={false} />);
+      await screen.findByText('second');
+      secondRow().focus();
+      fireEvent.click(secondRow());
+      return { finish, fail, view };
+    }
+
+    async function replyBehindControls(opener: HTMLElement, reply: () => void) {
+      opener.focus();
+      const help = render(<BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />);
+      const close = screen.getByLabelText('Close board controls');
+      expect(close).toHaveFocus();
+      await act(async () => reply());
+      expect(close).toHaveFocus();
+      help.unmount();
+    }
+
+    it('returns from board controls to the replay that replaced its selected row', async () => {
+      const { finish } = await beginRead();
+      await replyBehindControls(secondRow(), finish);
+      expect(screen.getByRole('group', { name: 'Replay details' })).toHaveFocus();
+    });
+
+    it('returns from board controls to the row when a failed read removes Cancel', async () => {
+      const { fail } = await beginRead();
+      await replyBehindControls(screen.getByLabelText('Cancel loading replay'), fail);
+      expect(secondRow()).toHaveFocus();
+    });
+
+    it('keeps a surviving filter as the return target on failure', async () => {
+      const { fail } = await beginRead();
+      const filter = screen.getByLabelText('Filter by board type');
+      await replyBehindControls(filter, fail);
+      expect(filter).toHaveFocus();
+    });
+
+    it('keeps the panel header as the return target when a recording loads', async () => {
+      const { finish } = await beginRead();
+      const header = screen.getByRole('button', { name: /Game Replay/ });
+      await replyBehindControls(header, finish);
+      expect(header).toHaveFocus();
+    });
+
+    it('returns to the same game when the Cancel button disappears', async () => {
+      const { finish } = await beginRead();
+      const cancel = screen.getByRole('button', { name: 'Cancel loading replay' });
+      cancel.focus();
+      fireEvent.click(cancel);
+      await act(async () => finish());
+      expect(secondRow()).toHaveFocus();
+      expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+    });
+
+    it('returns focus for retry if the request fails while Cancel has focus', async () => {
+      const { fail } = await beginRead();
+      screen.getByRole('button', { name: 'Cancel loading replay' }).focus();
+      await act(async () => fail());
+      expect(screen.getByRole('alert')).toHaveTextContent('Recording unavailable');
+      expect(secondRow()).toHaveFocus();
+    });
+
+    it('restores the row when a broken recording closes the controls', async () => {
+      const { finish } = await beginRead();
+      screen.getByRole('button', { name: 'Cancel loading replay' }).focus();
+      const reconstruct = jest
+        .spyOn(replayHelpers, 'reconstructStateAtMove')
+        .mockImplementationOnce(() => {
+          throw new Error('Cannot replay move 1.');
+        });
+      const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await act(async () => finish());
+        expect(screen.getByRole('alert')).toHaveTextContent('Cannot replay move 1.');
+        expect(secondRow()).toHaveFocus();
+      } finally {
+        reconstruct.mockRestore();
+        log.mockRestore();
+      }
+    });
+
+    it.each(['Escape', 'Exit Replay'])('restores the selected row on %s', async (action) => {
+      const { finish } = await beginRead();
+      await act(async () => finish());
+      expect(screen.getByRole('group', { name: 'Replay details' })).toHaveFocus();
+      const exit = screen.getByRole('button', { name: 'Exit Replay' });
+      exit.focus();
+      if (action === 'Escape') fireEvent.keyDown(exit, { key: action });
+      else fireEvent.click(exit);
+      expect(secondRow()).toHaveFocus();
+      expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves focus outside the changing content on a late reply and host exit', async () => {
+      const { finish, view } = await beginRead();
+      const header = screen.getByRole('button', { name: /Game Replay/ });
+      header.focus();
+      await act(async () => finish());
+      expect(screen.getByText('Exit Replay')).toBeVisible();
+      expect(header).toHaveFocus();
+      view.rerender(<ReplayPanel {...props} hostInReplayMode />);
+      view.rerender(<ReplayPanel {...props} hostInReplayMode={false} />);
+      expect(secondRow()).toBeVisible();
+      expect(header).toHaveFocus();
+    });
   });
 
   it('resolves the sandbox sidebar import to the file component', () => {

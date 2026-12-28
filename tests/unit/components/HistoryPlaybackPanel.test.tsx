@@ -264,6 +264,59 @@ describe('HistoryPlaybackPanel', () => {
       tick(100);
     }
 
+    it('does not return the sandbox to live play behind a dialog', () => {
+      startPlayback(9);
+      const help = render(
+        <div role="dialog" aria-modal="true">
+          Controls
+        </div>
+      );
+      tick(100);
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      help.unmount();
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      play();
+      tick(200);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledWith(10);
+      expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+    });
+
+    it('pauses a finished sidebar history behind a native dialog', () => {
+      render(<HistoryPlaybackPanel {...defaultProps} reviewOnly shortcutScope="sidebar" />);
+      play();
+      tick(999);
+      const modal = render(<dialog open>Settings</dialog>);
+      tick(1);
+      modal.unmount();
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('Play')).toBeEnabled();
+    });
+
+    it('plays in the review dialog but pauses when another dialog covers it', () => {
+      render(
+        <Dialog isOpen onClose={jest.fn()} ariaLabel="Review">
+          <HistoryPlaybackPanel {...defaultProps} reviewOnly />
+        </Dialog>
+      );
+      play();
+      tick(999);
+      const help = render(
+        <Dialog isOpen onClose={jest.fn()} ariaLabel="Controls">
+          <button>Close</button>
+        </Dialog>
+      );
+      tick(1);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      help.unmount();
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      play();
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledWith(6);
+    });
+
     it.each([
       ['ArrowLeft', 4],
       ['ArrowRight', 6],

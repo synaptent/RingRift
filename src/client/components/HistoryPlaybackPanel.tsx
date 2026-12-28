@@ -16,7 +16,7 @@ import {
   type ChangeEvent,
   type Ref,
 } from 'react';
-import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
+import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import { Button } from './ui/Button';
 import { isInTopDialog } from './ui/Dialog';
@@ -81,7 +81,16 @@ export function HistoryPlaybackPanel({
 
   // Parents may supply a fresh handler on every render. Use the latest
   // handler without restarting the delay until the displayed move changes.
-  const advance = useEffectEvent((index: number) => onMoveIndexChange(index));
+  const advance = useEffectEvent((index: number) => {
+    // A dialog can open between ticks, including just before the return to live play.
+    if (
+      shortcutScope === 'sidebar' ? isSidebarPlaybackBlocked() : !isInTopDialog(panelRef.current)
+    ) {
+      setIsPlaying(false);
+      return;
+    }
+    onMoveIndexChange(index);
+  });
   useEffect(() => {
     if (!visible || !hasSnapshots || !isPlaying || !isViewingHistory || !hasNext) return;
 

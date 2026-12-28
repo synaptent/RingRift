@@ -2,11 +2,13 @@
  * GameList - Paginated table of games from the replay database.
  */
 
+import type { Ref } from 'react';
 import type { ReplayGameMetadata } from '../../types/replay';
 
 export interface GameListProps {
   games: ReplayGameMetadata[];
   selectedGameId: string | null;
+  selectedGameRef?: Ref<HTMLButtonElement>;
   onSelectGame: (gameId: string) => void;
   isLoading?: boolean;
   error?: string | null;
@@ -66,6 +68,7 @@ function formatTermination(reason: string | null): string {
 export function GameList({
   games,
   selectedGameId,
+  selectedGameRef,
   onSelectGame,
   isLoading = false,
   error = null,
@@ -107,6 +110,7 @@ export function GameList({
           return (
             <button
               key={game.gameId}
+              ref={isSelected ? selectedGameRef : undefined}
               type="button"
               onClick={() => onSelectGame(game.gameId)}
               className={`w-full text-left px-2 py-1.5 rounded-lg text-xs transition ${
