@@ -113,13 +113,17 @@ describe.each(['square8', 'hex8'] as const)('%s recording', (boardType) => {
         };
       });
       // Only a listed game can be opened, and only on its own board.
-      const game = { id: 'record', maxPlayers: 2, boardType };
+      const game = {
+        id: 'record',
+        maxPlayers: 2,
+        boardType,
+        status: 'completed',
+        moveCount: moves.length,
+      };
       mockGames.mockReturnValue([
         {
           ...game,
-          status: 'completed',
           playerCount: 2,
-          moveCount: moves.length,
           createdAt: time,
         },
       ]);

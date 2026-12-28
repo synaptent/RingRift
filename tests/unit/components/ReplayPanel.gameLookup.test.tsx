@@ -54,12 +54,19 @@ describe('completed game browser', () => {
   });
 
   it.each([
-    ['square8', 'square19', 2],
-    ['hex8', 'hexagonal', 2],
-    ['square8', 'square8', 3],
+    ['square8', { boardType: 'square19' }, 'completed'],
+    ['hex8', { boardType: 'hexagonal' }, 'completed'],
+    ['square8', { maxPlayers: 3 }, 'completed'],
+    ['square8', { status: 'active', moveCount: 2 }, 'completed'],
+    ['hex8', { status: 'active' }, 'finished'],
+    ['square8', { status: 'waiting', moveCount: 0 }, 'completed'],
+    ['hex8', { status: 'paused' }, 'abandoned'],
+    ['square8', { status: '' }, 'finished'],
+    ['hex8', { status: 'unknown' }, 'completed'],
+    ['square8', 'missing status', 'abandoned'],
   ] as const)(
-    'keeps a %s selection out of a mismatched %s / %ip fork',
-    async (boardType, otherBoard, seats) => {
+    'rejects a completed %s selection with %j and accepts %s on retry',
+    async (boardType, mismatch, retryStatus) => {
       const page = rows('one-ring');
       const game = page.games[0];
       game.boardType = boardType;
@@ -72,9 +79,10 @@ describe('completed game browser', () => {
         updatedAt: game.createdAt,
         players: [{ id: 'player', username: 'First', rating: 1200 }],
       };
-      jest
-        .mocked(gameApi.getGameDetails)
-        .mockResolvedValueOnce({ ...details, boardType: otherBoard, maxPlayers: seats });
+      const reply = { ...details };
+      if (mismatch === 'missing status') Reflect.deleteProperty(reply, 'status');
+      else Object.assign(reply, mismatch);
+      jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce(reply);
       // An opening placement at the origin is legal on both boards. Even the
       // matching game ID cannot distinguish these configurations.
       const to = boardType === 'hex8' ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
@@ -93,16 +101,20 @@ describe('completed game browser', () => {
         ],
       };
       jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce(recording);
-      render(panel());
+      const animate = jest.fn();
+      render(<ReplayPanel {...props} onAnimationChange={animate} />);
       const row = await screen.findByText(game.id);
       await act(async () => {
         fireEvent.click(row);
       });
       expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
       expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
+      expect(animate).not.toHaveBeenCalledWith(expect.anything());
       expect(screen.queryByText('Fork')).toBeNull();
       expect(screen.getByRole('alert')).toHaveTextContent(/does not match the selected game/i);
-      jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce(details);
+      jest
+        .mocked(gameApi.getGameDetails)
+        .mockResolvedValueOnce({ ...details, status: retryStatus });
       jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce(recording);
       await act(async () => {
         fireEvent.click(screen.getByText(game.id));

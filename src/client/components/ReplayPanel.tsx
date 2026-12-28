@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useId, useRef } from 'react';
 import { isReplayPage, recordedReason } from '../utils/completedGames';
-import { readWithDeadline } from '../utils/replayRead';
+import { isTerminalReplayStatus, readWithDeadline } from '../utils/replayRead';
 import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
@@ -745,11 +745,12 @@ function AccountReplayPanel({
           );
 
         if (!stillSelected()) return;
-        // A legal opening can replay on several boards. Match the configured
-        // seats too, including AI seats that may be absent from the human list.
+        // A legal prefix can belong to a live game or even a different board.
+        // Require a terminal read and all configured seats, including AI seats.
         if (
           history.gameId !== gameId ||
           details.id !== gameId ||
+          !isTerminalReplayStatus(details.status) ||
           details.boardType !== selected.boardType ||
           details.maxPlayers !== selected.maxPlayers
         ) {
