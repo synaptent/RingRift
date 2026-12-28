@@ -33,7 +33,10 @@ Two orthogonal controls define how it behaves:
              - games_with_structural_issues == 0
              - games_with_non_canonical_history == 0
              - games_with_semantic_divergence == 0
+             - games_with_end_of_game_only_divergence == 0
+             - games_with_anm_warning_only == 0
              - total_games_checked > 0
+             - every explicitly selected game ID was checked
        * The CLI exit status is non-zero when the canonical parity gate fails.
 
    - ``legacy``:
@@ -214,14 +217,14 @@ def _load_game_id_filter(
     include_game_ids: list[str] | None,
     include_game_ids_file: str | None,
 ) -> set[str]:
-    """Return a set of game_ids to include (empty set means include all)."""
+    """Only an omitted selection may expand to all games."""
     game_ids: set[str] = set()
     for raw in include_game_ids or []:
         token = str(raw or "").strip()
         if token:
             game_ids.add(token)
 
-    if include_game_ids_file:
+    if include_game_ids_file is not None:
         path = Path(include_game_ids_file).expanduser().resolve()
         if not path.exists():
             raise ValueError(f"--include-game-ids-file not found: {path}")
@@ -247,6 +250,8 @@ def _load_game_id_filter(
                     continue
                 game_ids.add(token)
 
+    if not game_ids and (include_game_ids or include_game_ids_file is not None):
+        raise ValueError("The game ID filter selected no IDs")
     return game_ids
 
 
@@ -1550,7 +1555,8 @@ def main() -> None:
         default=None,
         help=(
             "Path to a newline-delimited list of game_ids (or a JSON list / {'game_ids': [...]}). "
-            "When set, only those games are checked."
+            "An explicit selection must be nonempty. Canonical mode requires every selected ID, "
+            "even with --limit-games-per-db."
         ),
     )
     parser.add_argument(
@@ -1678,6 +1684,19 @@ def main() -> None:
         other_inputs.append(Path(args.include_game_ids_file).expanduser())
     check_summary_path(parser, args.summary_json, db_paths, other_inputs)
 
+    # Validate before importing a temporary replay or announcing a scan.
+    # A focused trace has its own game ID and never uses the sweep filter.
+    include_game_ids: set[str] = set()
+    if not args.trace_game:
+        try:
+            include_game_ids = _load_game_id_filter(
+                include_game_ids=args.include_game_id,
+                include_game_ids_file=args.include_game_ids_file,
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"[parity-filter] {exc}", file=sys.stderr)
+            sys.exit(2)
+
     # Handle JSON input mode: import to temp DB and check single game
     temp_db_path: Path | None = None
     json_game_id: str | None = None
@@ -1753,16 +1772,6 @@ def main() -> None:
 
         print(f"[trace] game {args.trace_game} not found in any GameReplayDB " f"(searched {len(db_paths)} databases)")
         return
-
-    include_game_ids: set[str] = set()
-    try:
-        include_game_ids = _load_game_id_filter(
-            include_game_ids=list(args.include_game_id or []),
-            include_game_ids_file=args.include_game_ids_file,
-        )
-    except Exception as exc:
-        print(f"[parity-filter] {exc}", file=sys.stderr)
-        sys.exit(2)
 
     filtered_found_game_ids: set[str] = set()
 
@@ -1962,10 +1971,12 @@ def main() -> None:
     #   - no semantic divergences
     #   - at least one game checked
     is_canonical_mode = mode == "canonical"
+    missing = sorted(include_game_ids.difference(filtered_found_game_ids))
     passed_canonical_parity_gate = False
     if is_canonical_mode:
         passed_canonical_parity_gate = (
             total_games > 0
+            and not missing
             and total_structural_issues == 0
             and games_with_non_canonical_history == 0
             and total_semantic_divergent == 0
@@ -1993,7 +2004,6 @@ def main() -> None:
         "passed_canonical_parity_gate": bool(passed_canonical_parity_gate),
     }
     if include_game_ids:
-        missing = sorted(include_game_ids.difference(filtered_found_game_ids))
         summary.update(
             {
                 "filtered_game_ids_count": len(include_game_ids),
@@ -2055,6 +2065,7 @@ def main() -> None:
                     f"games_with_semantic_divergence={total_semantic_divergent}, "
                     f"games_with_structural_issues={total_structural_issues}, "
                     f"games_with_non_canonical_history={games_with_non_canonical_history}, "
+                    f"filtered_game_ids_missing={len(missing)}, "
                     f"total_games_checked={total_games}"
                 ),
                 file=sys.stderr,

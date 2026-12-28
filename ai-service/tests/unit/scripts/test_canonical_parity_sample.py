@@ -1,0 +1,201 @@
+"""Synthetic checks for the canonical sample and its filtered parity subprocess."""
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app.db import GameReplayDB
+from app.game_engine import GameEngine
+from app.models import BoardType
+from app.training.initial_state import create_initial_state
+from scripts import (
+    check_ts_python_replay_parity as parity,
+    run_canonical_guards as guards,
+)
+
+
+@pytest.fixture
+def games(tmp_path):
+    path = tmp_path / "experimental_sample.db"
+    initial = state = create_initial_state(BoardType.SQUARE8, num_players=2)
+    moves = []
+    for _ in range(5):
+        legal = GameEngine.get_valid_moves(state, state.current_player)
+        move = (
+            legal[0]
+            if legal
+            else GameEngine.synthesize_bookkeeping_move(
+                GameEngine.get_phase_requirement(state, state.current_player), state
+            )
+        )
+        moves.append(move)
+        state = GameEngine.apply_move(state, move)
+    with GameReplayDB(str(path)) as db:
+        for name in ("game-1", "#two\nlines"):
+            db.store_game(name, initial, state, moves)
+    return path
+
+
+@pytest.fixture
+def compare(monkeypatch):
+    checked = []
+
+    def clean(path, game_id, **kwargs):
+        checked.append(game_id)
+        return parity.GameParityResult(str(path), game_id, "good", None, 5, 5, None, None, None)
+
+    monkeypatch.setattr(parity, "check_game_parity", clean)
+    monkeypatch.setitem(sys.modules, "app.distributed.event_helpers", None)
+    monkeypatch.setitem(sys.modules, "app.coordination.event_router", None)
+    return checked
+
+
+def invoke(monkeypatch, db, *extra):
+    report = db.with_suffix(".json")
+    argv = ["checker", "--db", str(db), "--compact", "--summary-json", str(report), *extra]
+    monkeypatch.setattr(sys, "argv", argv)
+    try:
+        parity.main()
+    except SystemExit as exc:
+        code = exc.code
+    else:
+        code = 0
+    return code, json.loads(report.read_text()) if report.exists() else None
+
+
+@pytest.mark.parametrize("mode", ["canonical", "legacy"])
+def test_partial_match_is_never_a_canonical_pass(monkeypatch, games, compare, mode):
+    code, summary = invoke(
+        monkeypatch, games, "--mode", mode, "--include-game-id", "game-1", "--include-game-id", "game-10"
+    )
+    assert compare == ["game-1"]
+    assert summary["filtered_game_ids_missing_sample"] == ["game-10"]
+    assert not summary["passed_canonical_parity_gate"]
+    assert code == (1 if mode == "canonical" else 0)
+
+
+def test_limit_cannot_hide_an_unchecked_requested_game(monkeypatch, games, compare):
+    code, summary = invoke(
+        monkeypatch,
+        games,
+        "--include-game-id",
+        "game-1",
+        "--include-game-id",
+        "#two\nlines",
+        "--limit-games-per-db",
+        "1",
+    )
+    assert len(compare) == summary["filtered_game_ids_missing_count"] == 1
+    assert not summary["passed_canonical_parity_gate"]
+    assert code == 1
+
+
+@pytest.mark.parametrize("file", ["[]", '{"game_ids":[]}', "# comments only\n", None])
+def test_empty_selection_does_not_expand_to_the_entire_database(monkeypatch, games, compare, file):
+    if file is None:
+        args = ["--include-game-id", " "]
+    else:
+        path = games.with_name("ids.txt" if file.startswith("#") else "ids.json")
+        path.write_text(file)
+        args = ["--include-game-ids-file", str(path)]
+    assert invoke(monkeypatch, games, *args) == (2, None)
+    assert not compare
+
+
+@pytest.mark.parametrize("filtered", [True, False])
+def test_unfiltered_and_duplicate_id_requests_still_pass(monkeypatch, games, compare, filtered):
+    args = ["--include-game-id", "game-1"] * 2 if filtered else []
+    code, summary = invoke(monkeypatch, games, *args)
+    assert code == 0 and summary["passed_canonical_parity_gate"]
+    assert len(compare) == summary["total_games_checked"] == (1 if filtered else 2)
+
+
+@pytest.fixture
+def guard(monkeypatch, games):
+    monkeypatch.setattr(guards, "_canonical_db_paths", lambda: [games])
+    monkeypatch.setattr(guards, "run_history_validator", lambda: True)
+    monkeypatch.setattr(guards, "run_invariant_soak", lambda **kwargs: True)
+
+    def check(code, report):
+        def run(cmd, **kwargs):
+            if report is not None:
+                target = Path(cmd[cmd.index("--summary-json") + 1])
+                target.write_text(report if isinstance(report, str) else json.dumps(report))
+            return SimpleNamespace(returncode=code, stdout="", stderr="")
+
+        monkeypatch.setattr(guards.subprocess, "run", run)
+        return guards.main([])
+
+    return check
+
+
+CLEAN = {
+    "total_databases": 1,
+    "total_games_checked": 2,
+    "filtered_game_ids_count": 2,
+    "filtered_game_ids_found_count": 2,
+    "filtered_game_ids_missing_count": 0,
+    "games_with_semantic_divergence": 0,
+    "games_with_structural_issues": 0,
+    "games_with_non_canonical_history": 0,
+    "games_with_end_of_game_only_divergence": 0,
+    "games_with_anm_warning_only": 0,
+    "passed_canonical_parity_gate": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("status", "report"),
+    [
+        (9, None),
+        (9, CLEAN),
+        (0, None),
+        (0, "{"),
+        (0, []),
+        (0, {}),
+        (0, {**CLEAN, "passed_canonical_parity_gate": False}),
+        (0, {**CLEAN, "passed_canonical_parity_gate": "false"}),
+        (0, {**CLEAN, "total_games_checked": 1}),
+        (0, {**CLEAN, "filtered_game_ids_missing_count": 1}),
+        (0, {**CLEAN, "games_with_structural_issues": 1}),
+        (0, {**CLEAN, "games_with_semantic_divergence": False}),
+        (0, {**CLEAN, "games_with_end_of_game_only_divergence": 1}),
+        (0, {**CLEAN, "games_with_anm_warning_only": 1}),
+    ],
+)
+def test_guard_rejects_failed_or_incomplete_child(guard, status, report, capsys):
+    assert guard(status, report) == 1
+    assert "OK (checked" not in capsys.readouterr().out
+
+
+def test_success_requires_a_fresh_report(guard):
+    assert guard(0, CLEAN) == 0
+    assert guard(0, None) == 1
+
+
+def test_failed_launch_is_not_a_success(guard, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise OSError("child unavailable")
+
+    monkeypatch.setattr(guards.subprocess, "run", unavailable)
+    assert guards.main([]) == 1
+
+
+def test_no_database_still_skips_the_sample(monkeypatch):
+    monkeypatch.setattr(guards, "_canonical_db_paths", lambda: [])
+    assert guards.run_parity_sample(5)
+
+
+def test_real_guard_and_checker_agree_on_exact_sample(monkeypatch, games, compare, guard):
+    def run(cmd, **kwargs):
+        with monkeypatch.context() as local:
+            local.setattr(sys, "argv", cmd[1:])
+            parity.main()
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(guards.subprocess, "run", run)
+    assert guards.main([]) == 0
+    assert sorted(compare) == ["#two\nlines", "game-1"]
