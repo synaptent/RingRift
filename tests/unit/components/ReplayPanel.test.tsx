@@ -814,6 +814,78 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     );
   });
 
+  it.each([
+    [undefined, 'Source unavailable'],
+    [null, 'Source unavailable'],
+    ['   ', 'Source unavailable'],
+    ['online_game', 'Online game'],
+    ['self_play', 'Self-play'],
+    ['human_vs_ai', 'Human vs AI'],
+    ['archive_2026', 'Other (archive_2026)'],
+    [' constructor ', 'Other (constructor)'],
+  ] as const)(
+    'shows the recorded source %j in replay details without inferring one',
+    async (source, label) => {
+      mockGetUserGames.mockResolvedValueOnce({
+        games: [
+          {
+            id: 'game-1',
+            status: 'completed',
+            boardType: 'square8',
+            maxPlayers: 2,
+            playerCount: 2,
+            moveCount: 2,
+            createdAt: '2025-01-01T00:00:00Z',
+            ...(source !== undefined && { source }),
+          },
+        ],
+        pagination: { total: 1, limit: 100, offset: 0, hasMore: false },
+      });
+      render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
+      await waitForFirstGame();
+      await act(async () => {
+        mockGameListProps.mock.calls.at(-1)?.[0].onSelectGame('game-1');
+      });
+      expect(screen.getByRole('group', { name: 'Replay details' })).toHaveTextContent(label);
+    }
+  );
+
+  it('keeps the legacy fallback out of online results and the opened replay', async () => {
+    const common = {
+      status: 'completed',
+      boardType: 'square8',
+      maxPlayers: 2,
+      playerCount: 2,
+      moveCount: 2,
+      createdAt: '2025-01-01T00:00:00Z',
+      source: 'online_game',
+    };
+    mockGetUserGames.mockResolvedValueOnce({
+      games: [
+        { ...common, id: 'game-1', sourceAvailable: false },
+        { ...common, id: 'recorded', sourceAvailable: true },
+        { ...common, id: 'older-server' },
+      ],
+      pagination: { total: 3, limit: 100, offset: 0, hasMore: false },
+    });
+    render(<ReplayPanel {...defaultProps} defaultCollapsed={false} />);
+    await waitForFirstGame();
+    const list = () => mockGameListProps.mock.calls.at(-1)?.[0];
+    expect(list().games[0]).toMatchObject({ gameId: 'game-1', source: null });
+    const select = screen.getByLabelText('Filter by source');
+    fireEvent.change(select, { target: { value: 'online_game' } });
+    expect(list().games).toEqual([
+      expect.objectContaining({ gameId: 'recorded' }),
+      expect.objectContaining({ gameId: 'older-server' }),
+    ]);
+    fireEvent.change(select, { target: { value: '' } });
+    expect(list().games).toHaveLength(3);
+    await act(async () => list().onSelectGame('game-1'));
+    expect(screen.getByRole('group', { name: 'Replay details' })).toHaveTextContent(
+      'Source unavailable'
+    );
+  });
+
   describe('recorded result label', () => {
     it.each([
       ['game_completed', 2, 'P2 won · Stalemate', 'draw'],

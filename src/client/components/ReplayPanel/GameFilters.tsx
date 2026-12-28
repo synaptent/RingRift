@@ -55,6 +55,13 @@ const SOURCE_LABELS = new Map<string, string>(
   } satisfies Record<RecordSource | 'sandbox', string>)
 );
 
+// A replay can come from an import even when the server supplied no source.
+// Use the same labels in the open recording and its source filter.
+export function formatReplaySource(source: string | null | undefined): string {
+  if (!source?.trim()) return 'Source unavailable';
+  return SOURCE_LABELS.get(source) ?? `Other (${source})`;
+}
+
 export function GameFilters({
   filters,
   onFilterChange,
@@ -65,7 +72,7 @@ export function GameFilters({
   const candidateSources = filters.source ? [...sources, filters.source] : sources;
   for (const source of candidateSources) {
     if (typeof source === 'string' && source.trim() && !sourceLabels.has(source)) {
-      sourceLabels.set(source, `Other (${source})`);
+      sourceLabels.set(source, formatReplaySource(source));
     }
   }
 

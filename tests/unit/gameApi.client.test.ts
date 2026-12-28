@@ -651,6 +651,8 @@ describe('Client Game API Service', () => {
         games: [
           {
             id: 'game-1',
+            source: 'online_game',
+            sourceAvailable: false,
             boardType: 'square8',
             status: 'completed',
             playerCount: 2,
@@ -678,6 +680,7 @@ describe('Client Game API Service', () => {
 
       expect(mockedAxios.get).toHaveBeenCalledWith('/games/user/user-123');
       expect(result.games).toHaveLength(1);
+      expect(result.games[0]).toMatchObject({ source: 'online_game', sourceAvailable: false });
       expect(result.pagination.total).toBe(1);
     });
 

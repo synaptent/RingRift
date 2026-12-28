@@ -360,6 +360,7 @@ describe('completed game browser', () => {
         ['path segment', { id: '../game' }],
         ['non-text date', { createdAt: null }],
         ['non-text source', { source: {} }],
+        ['non-boolean source availability', { source: 'online_game', sourceAvailable: 'false' }],
         ['non-text reason', { resultReason: { reason: 'timeout' } }],
       ] as const)(
         'rejects %s before any row can be selected and permits retry',

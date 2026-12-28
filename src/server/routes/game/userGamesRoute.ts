@@ -245,11 +245,7 @@ export function registerUserGamesRoute(router: Router): void {
         const gameRecord = game as typeof game & { recordMetadata?: Prisma.JsonObject | null };
         const recordMetadata = gameRecord.recordMetadata;
         const source =
-          recordMetadata &&
-          typeof recordMetadata.source === 'string' &&
-          recordMetadata.source.trim().length > 0
-            ? recordMetadata.source.trim()
-            : 'online_game';
+          typeof recordMetadata?.source === 'string' ? recordMetadata.source.trim() : '';
 
         const rawOutcome = gameRecord.outcome;
         const outcome =
@@ -272,7 +268,10 @@ export function registerUserGamesRoute(router: Router): void {
           endedAt: toIsoTimestamp(game.endedAt),
           moveCount: game._count.moves,
           isRated: gameRecord.isRated === true,
-          source,
+          // Keep the historical fallback for older clients without presenting
+          // it as recorded metadata to the replay browser.
+          source: source || 'online_game',
+          ...(!source && { sourceAvailable: false }),
           // The draw category also holds tiebreak wins, so alone it does not show a draw.
           ...(outcome && (metadata || outcome !== 'draw') && { outcome }),
           ...(resultReason && { resultReason }),

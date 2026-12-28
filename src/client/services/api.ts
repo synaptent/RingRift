@@ -136,6 +136,8 @@ export interface GameSummary {
    * - other strings for future extensions (tournament, soak tests, etc.)
    */
   source?: string;
+  /** False when the user-games route supplied its legacy online_game fallback. */
+  sourceAvailable?: boolean;
 
   /**
    * Canonical outcome for the game when available (timeout, resignation,
