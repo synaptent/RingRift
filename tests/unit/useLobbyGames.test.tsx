@@ -294,6 +294,7 @@ describe('seat lookup lifetime', () => {
     expect(result.current.checkingSeatIds.size).toBe(0);
     expect(ids(result.current.availableGames)).toEqual(['B']);
     expect(ids(result.current.activeGames)).toEqual(['A']);
+    expect(result.current.roomsIncomplete).toBe(false);
   });
 
   it('retires only the stale room at the deadline even when reads ignore abort', async () => {
@@ -314,6 +315,71 @@ describe('seat lookup lifetime', () => {
     expect(ids(result.current.availableGames)).toEqual(['B']);
     expect(mockGetGame).toHaveBeenCalledTimes(1);
     expect(mockAvailable).toHaveBeenCalledTimes(1);
+    expect(result.current.roomsIncomplete).toBe(true);
+  });
+
+  it('keeps each failed seat lookup incomplete until its own update or a newer list', async () => {
+    const { result } = await loaded();
+    const older = deferred<ReturnType<typeof listOf>>();
+    mockAvailable.mockReturnValueOnce(older.promise);
+    act(() => {
+      void result.current.fetchAvailableGames();
+    });
+    const wrong = start();
+    const invalid = start('B');
+    await act(async () => {
+      wrong.resolve(makeGame('another'));
+      invalid.resolve(makeGame('B', { maxPlayers: 0 }));
+    });
+    expect(result.current.roomsIncomplete).toBe(true);
+    await act(async () => older.resolve(listOf([makeGame('A'), makeGame('B')])));
+    expect(result.current.availableGames).toEqual([]);
+    expect(result.current.roomsIncomplete).toBe(true);
+
+    act(() => socket().fire('lobby:game_started', { gameId: 'A' }));
+    expect(result.current.roomsIncomplete).toBe(true);
+    const retry = start('B');
+    await act(async () => retry.resolve(makeGame('B', { boardType: 'hex8' })));
+    expect(view(result.current.availableGames)).toEqual(['B:hex8']);
+    expect(result.current.roomsIncomplete).toBe(false);
+  });
+
+  it('does not turn a failed list into a complete one after a single seat recovers', async () => {
+    mockAvailable.mockRejectedValueOnce(new Error('offline'));
+    const { result } = await loaded();
+    expect(errorCalls.splice(0)).toEqual([['Failed to fetch games:', expect.any(Error)]]);
+    const lost = start();
+    await act(async () => lost.reject(new Error('unreachable')));
+    act(() => socket().fire('lobby:game_cancelled', { gameId: 'A' }));
+    expect(result.current.roomsIncomplete).toBe(true);
+    await act(async () => result.current.fetchAvailableGames());
+    expect(result.current.roomsIncomplete).toBe(false);
+  });
+
+  it.each([
+    [404, 'GAME_NOT_FOUND', false],
+    [404, 'RESOURCE_GAME_NOT_FOUND', false],
+    [404, 'RESOURCE_ROUTE_NOT_FOUND', true],
+    [503, 'GAME_NOT_FOUND', true],
+  ] as const)(
+    'distinguishes a missing game from an outage (%s %s)',
+    async (status, code, missing) => {
+      const { result } = await loaded();
+      const seat = start();
+      await act(async () => seat.reject({ response: { status, data: { error: { code } } } }));
+      expect(ids(result.current.availableGames)).toEqual(['B']);
+      expect(result.current.roomsIncomplete).toBe(missing);
+    }
+  );
+
+  it('keeps recovery available for an unreadable status until cancellation', async () => {
+    const { result } = await loaded();
+    const unknown = start();
+    await act(async () => unknown.resolve(makeGame('A', { status: 'unknown' as Game['status'] })));
+    expect(ids(result.current.availableGames)).toEqual(['B']);
+    expect(result.current.roomsIncomplete).toBe(true);
+    act(() => socket().fire('lobby:game_cancelled', { gameId: 'A' }));
+    expect(result.current.roomsIncomplete).toBe(false);
   });
 
   it('only cancels the old read for the same room and clears finished timers', async () => {
@@ -1256,6 +1322,7 @@ describe('useLobbyGames live events', () => {
     await flush();
 
     expect(ids(result.current.availableGames)).toEqual(['A']);
+    expect(result.current.roomsIncomplete).toBe(false);
   });
 });
 
@@ -1400,6 +1467,7 @@ describe('useLobbyGames races', () => {
       await fail(lookup, new Error('late failure'));
 
       expect(view(result.current.availableGames)).toEqual(['A:hex8', 'B:square8']);
+      expect(result.current.roomsIncomplete).toBe(false);
     });
 
     it('ignores the lookup result when a refresh started after the lookup', async () => {

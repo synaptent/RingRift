@@ -103,7 +103,7 @@ function GameCard({
   joinDisabled: boolean;
   onSpectate: (gameId: string) => void;
   onReturn: (gameId: string) => void;
-  onCancel: (gameId: string) => void;
+  onCancel: (gameId: string, rediscover: boolean) => void;
   onRefresh: () => void;
   leaving: boolean;
   currentUserId: string;
@@ -212,7 +212,12 @@ function GameCard({
         )}
 
         {seated && !leaving && game.status === 'waiting' && (
-          <Button type="button" variant="danger" size="sm" onClick={() => onCancel(game.id)}>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            onClick={() => onCancel(game.id, game.allowSpectators === true)}
+          >
             {isCreator && humanIds.length === 1 ? 'Cancel' : 'Leave game'}
           </Button>
         )}
@@ -221,7 +226,7 @@ function GameCard({
           <CopyInviteLinkButton inviteCode={game.inviteCode} hostId={currentUserId} />
         )}
 
-        {!seated && game.allowSpectators && (
+        {!seated && !leaving && game.allowSpectators === true && (
           <Button
             type="button"
             variant="secondary"
@@ -238,9 +243,11 @@ function GameCard({
 }
 
 function LobbyFilters({
+  hasLiveGames,
   filters,
   onFilterChange,
 }: {
+  hasLiveGames: boolean;
   filters: LobbyFilters;
   onFilterChange: (filters: LobbyFilters) => void;
 }) {
@@ -343,24 +350,27 @@ function LobbyFilters({
         />
       </div>
 
-      {/* Show In Progress */}
-      <div className="flex items-center">
-        <input
-          type="checkbox"
-          id="show-in-progress"
-          checked={filters.showInProgress ?? false}
-          onChange={(e) =>
-            onFilterChange({
-              ...filters,
-              showInProgress: e.target.checked ? true : undefined,
-            })
-          }
-          className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
-        />
-        <label htmlFor="show-in-progress" className="text-base text-ink">
-          Show games in progress
-        </label>
-      </div>
+      {hasLiveGames ? (
+        <div className="flex items-center">
+          <input
+            type="checkbox"
+            id="show-in-progress"
+            checked={filters.showInProgress ?? false}
+            onChange={(e) =>
+              onFilterChange({
+                ...filters,
+                showInProgress: e.target.checked ? true : undefined,
+              })
+            }
+            className="mr-2 rounded border-slate-600 bg-slate-900 text-emerald-600 focus:ring-emerald-500"
+          />
+          <label htmlFor="show-in-progress" className="text-base text-ink">
+            Show games in progress
+          </label>
+        </div>
+      ) : (
+        <p className="text-sm text-soft">Use a spectator link to follow a live game.</p>
+      )}
 
       {/* Clear Filters */}
       <Button
@@ -783,7 +793,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     navigate(`/spectate/${gameId}`);
   };
 
-  const handleCancelGame = async (gameId: string) => {
+  const handleCancelGame = async (gameId: string, rediscover: boolean) => {
     // A render can lag the first click. Lock this room, leaving other rooms usable.
     const pending = leaveTimers.current;
     if (!lobbyActive.current || pending.has(gameId)) return;
@@ -810,6 +820,9 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       if (!lobbyActive.current) return;
       if (finish()) {
         removeGame(gameId);
+        // Another player may have joined even a solo host's room, and the
+        // open-seat notice can arrive before this reply. Read the new roster.
+        if (rediscover) refreshSeats(gameId);
       } else {
         // After the deadline the seat may already have been reclaimed.
         setJoinError((current) => (current === notice ? null : current));
@@ -888,14 +901,24 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
     setShowFindMatchForm(false);
   };
 
-  const filteredGames = filterGames(availableGames, filters);
+  // Discovery currently lists waiting rooms. Personal games have their own
+  // Resume links and must never be offered as public spectator results.
+  const rooms = availableGames.filter((game) => {
+    if (game.status === 'waiting') return true;
+    if (game.status !== 'active' || game.allowSpectators !== true || checkingSeatIds.has(game.id))
+      return false;
+    const seats = roomSeats(game);
+    return seats?.complete && Boolean(seats.hostId) && !seats.humanIds.includes(currentUserId);
+  });
+  const hasLiveGames = rooms.some((game) => game.status === 'active');
+  const filteredGames = filterGames(rooms, filters);
   const sortedGames = sortGames(filteredGames, sortBy);
+  // Including games in progress broadens the results. It cannot exclude a room.
   const hasFilters =
     filters.boardType !== undefined ||
     filters.isRated !== undefined ||
     filters.playerCount !== undefined ||
-    Boolean(filters.searchTerm?.trim()) ||
-    Boolean(filters.showInProgress);
+    Boolean(filters.searchTerm?.trim());
 
   return (
     <div className="space-y-6 pt-2 pb-10">
@@ -1413,7 +1436,11 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
           <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
             {/* Filters Sidebar */}
             <div className="lg:col-span-1">
-              <LobbyFilters filters={filters} onFilterChange={setFilters} />
+              <LobbyFilters
+                filters={filters}
+                hasLiveGames={hasLiveGames}
+                onFilterChange={setFilters}
+              />
             </div>
 
             {/* Games List */}

@@ -5,6 +5,7 @@ import { InviteCodeSchema } from '../../shared/validation/schemas';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types/websocket';
 import { gameApi, gameViewerSession, type GameSummary } from '../services/api';
 import { bindSocketSession } from '../services/socketSession';
+import { extractErrorCode } from '../utils/errorReporting';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
 import { storedAccount, tokenAccount } from '../utils/tokenAccount';
 
@@ -154,14 +155,19 @@ type LobbyActions = {
   refresh: (uncertainRoomId?: string) => Promise<void>;
   remove: (id: string) => void;
 };
-type WaitingRooms = { availableGames: Game[]; checkingSeatIds: ReadonlySet<string> };
+type WaitingRooms = {
+  availableGames: Game[];
+  checkingSeatIds: ReadonlySet<string>;
+  missingSeatIds: ReadonlySet<string>;
+};
 function emptyWaitingRooms(): WaitingRooms {
-  return { availableGames: [], checkingSeatIds: new Set() };
+  return { availableGames: [], checkingSeatIds: new Set(), missingSeatIds: new Set() };
 }
 
 export function useLobbyGames(userId: string) {
   const [activeGames, setActiveGames] = useState<ResumeCard[]>([]);
-  const [{ availableGames, checkingSeatIds }, setWaitingRooms] = useState(emptyWaitingRooms);
+  const [{ availableGames, checkingSeatIds, missingSeatIds }, setWaitingRooms] =
+    useState(emptyWaitingRooms);
   const [isLoadingGames, setLoading] = useState(true);
   const [isRefreshingGames, setRefreshing] = useState(false);
   const [roomsIncomplete, setRoomsIncomplete] = useState(false);
@@ -230,7 +236,7 @@ export function useLobbyGames(userId: string) {
 
     // A live update after a list request takes precedence over that list.
     // A newer event also invalidates an outstanding lookup of the same room.
-    function replace(id: string, game?: Game) {
+    function replace(id: string, game?: Game, missing = false) {
       if (closed) return;
       loading?.add(id);
       pending.get(id)?.abort();
@@ -240,7 +246,14 @@ export function useLobbyGames(userId: string) {
         const rest = previous.availableGames.filter((g) => g.id !== id);
         const checking = new Set(previous.checkingSeatIds);
         checking.delete(id);
-        return { availableGames: waiting ? [waiting, ...rest] : rest, checkingSeatIds: checking };
+        const unresolved = new Set(previous.missingSeatIds);
+        if (missing) unresolved.add(id);
+        else unresolved.delete(id);
+        return {
+          availableGames: waiting ? [waiting, ...rest] : rest,
+          checkingSeatIds: checking,
+          missingSeatIds: unresolved,
+        };
       });
     }
 
@@ -354,6 +367,8 @@ export function useLobbyGames(userId: string) {
       const checking = new Set(pending.keys());
       setWaitingRooms((previous) => ({
         checkingSeatIds: checking,
+        // An older list cannot resolve a seat lookup that failed after it started.
+        missingSeatIds: new Set([...previous.missingSeatIds].filter((id) => changed.has(id))),
         availableGames: [
           ...previous.availableGames.filter((g) => changed.has(g.id)),
           ...byId.values(),
@@ -387,16 +402,27 @@ export function useLobbyGames(userId: string) {
       pauseSeatActions(gameId);
       const { bounded, clear } = lobbyDeadline(request);
       let game: Game | undefined;
+      let gone = false;
       try {
         game = await bounded(gameApi.getGame(gameId, request.signal, userId || undefined));
-      } catch {
-        // The old seat is no longer trustworthy, including on timeout.
+      } catch (error) {
+        // A missing route or a timeout does not confirm that the room is gone.
+        const status = (error as { response?: { status?: number } } | null)?.response?.status;
+        const code = extractErrorCode(error);
+        gone = status === 404 && (code === 'GAME_NOT_FOUND' || code === 'RESOURCE_GAME_NOT_FOUND');
       } finally {
         clear();
       }
       if (pending.get(gameId) !== request || !checkViewer('read')) return;
       pending.delete(gameId);
-      replace(gameId, game?.id === gameId ? readRoomCard(game) : undefined);
+      const matched = game?.id === gameId ? game : undefined;
+      const waiting = matched?.status === 'waiting' ? readRoomCard(matched) : undefined;
+      const noLongerWaiting =
+        matched &&
+        ['active', 'finished', 'paused', 'abandoned', 'completed'].includes(matched.status);
+      // Withdraw stale actions in every case. Keep Refresh available if the
+      // lookup could not establish whether this room is still waiting.
+      replace(gameId, waiting, !waiting && !gone && !noLongerWaiting && !activeIds.has(gameId));
     }
 
     actions.current = { refresh, remove: replace };
@@ -542,7 +568,7 @@ export function useLobbyGames(userId: string) {
     activeGames: current ? activeGames : [],
     isLoadingGames: !current || isLoadingGames,
     isRefreshingGames: current && isRefreshingGames,
-    roomsIncomplete: current && roomsIncomplete,
+    roomsIncomplete: current && (roomsIncomplete || missingSeatIds.size > 0),
     activeIncomplete: current && activeIncomplete,
     updatesPaused: current && updatesPaused,
     fetchAvailableGames: (uncertainRoomId?: string) =>

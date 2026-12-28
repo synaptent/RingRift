@@ -86,7 +86,7 @@ describe('LobbyPage edge cases', () => {
   it('does not treat unchecked showInProgress or whitespace-only search as active filters, and trims search queries', () => {
     mockedUseLobbyGames.mockReturnValue({
       checkingSeatIds: new Set<string>(),
-      availableGames: [],
+      availableGames: [makeGame({ status: 'active' })],
       activeGames: [],
       isLoadingGames: false,
       fetchAvailableGames: jest.fn(),
@@ -101,7 +101,9 @@ describe('LobbyPage edge cases', () => {
 
     const checkbox = screen.getByLabelText('Show games in progress');
     fireEvent.click(checkbox);
+    expect(screen.getByRole('button', { name: /Watch/i })).toBeVisible();
     fireEvent.click(checkbox);
+    expect(screen.queryByRole('button', { name: /Watch/i })).toBeNull();
 
     expect(screen.getByText('No games available')).toBeInTheDocument();
     expect(screen.queryByText('No games match your filters')).not.toBeInTheDocument();
@@ -114,14 +116,14 @@ describe('LobbyPage edge cases', () => {
   it('sorts Most Players using reserved AI seats and trims blank creator usernames + invalid dates', () => {
     const oneHuman = makeGame({
       id: 'g-small',
-      player1: { id: 'u1', username: '   ', rating: 1500 } as Game['player1'],
+      player1: { id: 'u1', username: '   ', rating: 1500 },
       player1Id: 'u1',
       maxPlayers: 4,
       createdAt: '2026-01-01T12:00:00Z' as unknown as Date,
     });
     const humanPlusTwoAi = makeGame({
       id: 'g-big',
-      player1: { id: 'u2', username: 'Bob', rating: 1600 } as Game['player1'],
+      player1: { id: 'u2', username: 'Bob', rating: 1600 },
       player1Id: 'u2',
       maxPlayers: 4,
       gameState: JSON.stringify({ aiOpponents: { count: 2 } }) as unknown as Game['gameState'],

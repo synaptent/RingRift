@@ -790,6 +790,148 @@ describe('LobbyPage', () => {
     );
   });
 
+  describe('confirmed waiting room departures', () => {
+    const open = createMockGame({ maxPlayers: 3 });
+    const seated = { ...open, player2Id: 'test-user' };
+    const neighbor = createMockGame({ id: 'other' });
+    const card = () => within(screen.getByTestId('lobby-game-game-1'));
+
+    async function leave(game: typeof open | typeof seated = seated) {
+      let finish!: () => void;
+      (gameApi.leaveGame as jest.Mock).mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        })
+      );
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games: [neighbor] });
+      (gameApi.getGames as jest.Mock).mockResolvedValueOnce({ games: [game] });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+      fireEvent.click(card().getByRole('button', { name: /Leave game|Cancel/ }));
+      expect(card().getByText(/Leaving game/)).toBeVisible();
+      return async () => {
+        await act(async () => finish());
+        expect(gameApi.leaveGame).toHaveBeenCalledTimes(1);
+        expect(gameApi.joinGame).not.toHaveBeenCalled();
+        expect(mockNavigate).not.toHaveBeenCalled();
+      };
+    }
+
+    it.each(['early', 'pending', 'missing'])(
+      'restores the public opening when the live notification is %s',
+      async (timing) => {
+        const finish = await leave();
+        const joined = mockSocket.on.mock.calls.find(([name]) => name === 'lobby:game_joined')?.[1];
+        let release!: () => void;
+        if (timing !== 'missing') {
+          const lookup = new Promise((resolve) => {
+            release = () => resolve(timing === 'early' ? open : seated);
+          });
+          (gameApi.getGame as jest.Mock).mockReturnValueOnce(lookup);
+          await act(async () => {
+            void joined({ gameId: open.id, playerCount: 1 });
+            if (timing === 'early') release();
+          });
+          expect(card().queryByRole('button', { name: /Watch/ })).toBeNull();
+        }
+        (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games: [neighbor, open] });
+        await finish();
+        if (timing === 'pending') await act(async () => release());
+        expect(card().getByRole('button', { name: 'Join Game' })).toBeEnabled();
+        expect(card().getByRole('button', { name: /Watch/ })).toBeEnabled();
+        expect(card().queryByRole('button', { name: 'Return to game' })).toBeNull();
+        expect(screen.getByTestId('lobby-game-other')).toBeVisible();
+      }
+    );
+
+    it('ignores a list started before departure but accepts a later rejoin', async () => {
+      const before = createMockGame({ maxPlayers: 4, player2Id: 'other', player3Id: 'test-user' });
+      const after = { ...before, player3Id: null };
+      const finish = await leave(before);
+      const refresh = mockSocket.on.mock.calls.find(
+        ([name]) => name === 'lobby:my_games_changed'
+      )?.[1];
+      let release!: () => void;
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games: [] });
+      (gameApi.getGames as jest.Mock).mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = () => resolve({ games: [before] });
+        })
+      );
+      await act(async () => {
+        void refresh();
+      });
+      expect(gameApi.getGames).toHaveBeenCalledTimes(2);
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games: [after] });
+      await finish();
+      await act(async () => release());
+      expect(card().getByText('2/4 players')).toBeVisible();
+      expect(card().getByRole('button', { name: /Watch/ })).toBeEnabled();
+      expect(card().queryByRole('button', { name: 'Return to game' })).toBeNull();
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games: [] });
+      (gameApi.getGames as jest.Mock).mockResolvedValueOnce({ games: [before] });
+      await act(async () => refresh());
+      expect(card().getByText('3/4 players')).toBeVisible();
+      expect(card().getByRole('button', { name: 'Return to game' })).toBeEnabled();
+      expect(card().queryByRole('button', { name: /Watch/ })).toBeNull();
+    });
+
+    it('uses the current seat if another tab rejoined before the leave reply', async () => {
+      const finish = await leave();
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({ games: [neighbor] });
+      (gameApi.getGames as jest.Mock).mockResolvedValueOnce({ games: [seated] });
+      await finish();
+      expect(card().getByRole('button', { name: 'Return to game' })).toBeEnabled();
+      expect(card().queryByRole('button', { name: 'Join Game' })).toBeNull();
+    });
+
+    it.each(['joined', 'empty'])(
+      'checks the current roster after a solo host cancels (%s)',
+      async (outcome) => {
+        const finish = await leave({
+          ...open,
+          player1: { ...open.player1, id: 'test-user' },
+          player1Id: 'test-user',
+          player2Id: null,
+        });
+        if (outcome === 'joined') {
+          const joined = mockSocket.on.mock.calls.find(
+            ([name]) => name === 'lobby:game_joined'
+          )?.[1];
+          (gameApi.getGame as jest.Mock).mockResolvedValueOnce(open);
+          await act(async () => joined({ gameId: open.id, playerCount: 1 }));
+          expect(card().queryByRole('button', { name: /Watch/ })).toBeNull();
+        }
+        (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({
+          games: outcome === 'joined' ? [neighbor, open] : [neighbor],
+        });
+        await finish();
+        if (outcome === 'joined') {
+          expect(card().getByRole('button', { name: 'Join Game' })).toBeEnabled();
+          expect(card().getByRole('button', { name: /Watch/ })).toBeEnabled();
+          expect(card().queryByRole('button', { name: 'Cancel' })).toBeNull();
+        } else {
+          expect(screen.queryByTestId('lobby-game-game-1')).toBeNull();
+        }
+        expect(screen.getByTestId('lobby-game-other')).toBeVisible();
+      }
+    );
+
+    it.each(['private', 'signed out'])('skips public rediscovery for %s', async (mode) => {
+      const finish = await leave({ ...seated, allowSpectators: mode !== 'private' });
+      if (mode === 'signed out') localStorage.removeItem('token');
+      await finish();
+      expect(screen.queryByTestId('lobby-game-game-1')).toBeNull();
+      expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(1);
+      expect(gameApi.getGames).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('waiting room seat conflicts', () => {
     const viewer = { id: 'test-user', username: 'Viewer' };
     const other = { id: 'other', username: 'Other' };
@@ -864,6 +1006,46 @@ describe('LobbyPage', () => {
       expect(card().getByRole('button', { name: 'Cancel' })).toBeEnabled();
       expect(card().getByText('1/3 players')).toBeVisible();
     });
+  });
+
+  it('offers list recovery instead of an empty lobby after a lost seat update', async () => {
+    const room = createMockGame({ maxPlayers: 3 });
+    (gameApi.getAvailableGames as jest.Mock)
+      .mockResolvedValueOnce({ games: [room] })
+      .mockResolvedValueOnce({ games: [] });
+    await act(async () => {
+      render(
+        <BrowserRouter>
+          <LobbyPage />
+        </BrowserRouter>
+      );
+    });
+    expect(screen.getByRole('button', { name: 'Join Game' })).toBeEnabled();
+    const joined = mockSocket.on.mock.calls.find(([name]) => name === 'lobby:game_joined')?.[1];
+    (gameApi.getGame as jest.Mock).mockRejectedValueOnce(new Error('private server detail'));
+    await act(async () => joined({ gameId: room.id, playerCount: 2 }));
+
+    expect(screen.queryByTestId('lobby-game-game-1')).toBeNull();
+    expect(
+      screen.queryAllByText(/No games available|0 games available|Be the first/i)
+    ).toHaveLength(0);
+    expect(screen.queryByText(/private server detail/)).toBeNull();
+    expect(screen.getByText(/waiting rooms may be missing/i)).toBeVisible();
+    expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(1);
+
+    // The player joined elsewhere. Retry discovery, never the mutation.
+    (gameApi.getGames as jest.Mock).mockResolvedValueOnce({
+      games: [{ ...room, player2Id: 'test-user' }],
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh games' }));
+    });
+    expect(screen.getByRole('button', { name: 'Return to game' })).toBeEnabled();
+    expect(screen.queryByText(/waiting rooms may be missing/i)).toBeNull();
+    expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(2);
+    expect(gameApi.joinGame).not.toHaveBeenCalled();
+    expect(gameApi.leaveGame).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   it.each(['host', 'member', 'visitor'])(
@@ -1766,6 +1948,95 @@ describe('LobbyPage', () => {
       });
     });
 
+    it('does not offer a live filter for waiting discovery or count personal games as public', async () => {
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+      (gameApi.getUserGames as jest.Mock).mockResolvedValue({
+        games: [createMockGame({ id: 'mine', status: 'active', moveCount: 5, playerCount: 2 })],
+      });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+      expect(screen.getByRole('button', { name: 'Resume game' })).toBeEnabled();
+      expect(screen.queryByLabelText('Show games in progress')).toBeNull();
+      expect(screen.getByText('No games available')).toBeVisible();
+      expect(screen.getByText(/spectator link/i)).toBeVisible();
+      expect(gameApi.getGame).not.toHaveBeenCalled();
+    });
+
+    it('requires explicit spectator permissions without hiding an open seat', async () => {
+      const games = [createMockGame({ allowSpectators: 'false' })];
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+      expect(screen.getByRole('button', { name: 'Join Game' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: /Watch/i })).toBeNull();
+    });
+
+    it('shows only eligible live games alongside waiting rooms and only offers Watch', async () => {
+      const live = createMockGame({ id: 'live', status: 'active', player2Id: 'other' });
+      const games = [
+        createMockGame(),
+        live,
+        { ...live, id: 'private', allowSpectators: false },
+        { ...live, id: 'ambiguous', allowSpectators: 'true' },
+        { ...live, id: 'ended', status: 'completed' },
+        { ...live, id: 'mine', player2Id: 'test-user' },
+        { ...live, id: 'unknown', player2Id: undefined },
+        { ...live, id: 'conflict', player2: { id: 'test-user' } },
+      ];
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+      expect(screen.queryByTestId('lobby-game-live')).toBeNull();
+      fireEvent.click(screen.getByLabelText('Show games in progress'));
+      expect(screen.getAllByTestId(/^lobby-game-/)).toHaveLength(2);
+      expect(screen.getByTestId('lobby-game-game-1')).toBeVisible();
+      const card = within(screen.getByTestId('lobby-game-live'));
+      expect(card.getAllByRole('button')).toHaveLength(1);
+      fireEvent.click(card.getByRole('button', { name: /Watch/i }));
+      expect(mockNavigate).toHaveBeenCalledWith('/spectate/live');
+      expect(gameApi.joinGame).not.toHaveBeenCalled();
+      expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByText('Clear All Filters'));
+      expect(screen.queryByTestId('lobby-game-live')).toBeNull();
+    });
+
+    it('restores the true empty state when the last live room goes away', async () => {
+      (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({
+        games: [createMockGame({ status: 'active', player2Id: 'other' })],
+      });
+      await act(async () => {
+        render(
+          <BrowserRouter>
+            <LobbyPage />
+          </BrowserRouter>
+        );
+      });
+      fireEvent.click(screen.getByLabelText('Show games in progress'));
+      expect(screen.getByTestId('lobby-game-game-1')).toBeVisible();
+      const cancelled = mockSocket.on.mock.calls.find(
+        ([name]) => name === 'lobby:game_cancelled'
+      )?.[1];
+      act(() => cancelled({ gameId: 'game-1' }));
+      expect(screen.queryByLabelText('Show games in progress')).toBeNull();
+      expect(screen.getByText('No games available')).toBeVisible();
+      expect(screen.queryByText('No games match your filters')).toBeNull();
+    });
+
     it('should navigate to game when spectate button is clicked', async () => {
       const games = [createMockGame({ id: 'game-1', player1: { id: 'u1', username: 'Alice' } })];
       (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games });
@@ -1777,10 +2048,10 @@ describe('LobbyPage', () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText(/Watch/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Watch/i })).toBeEnabled();
       });
 
-      const spectateButton = screen.getByText(/Watch/i);
+      const spectateButton = screen.getByRole('button', { name: /Watch/i });
       fireEvent.click(spectateButton);
 
       await waitFor(() => {
