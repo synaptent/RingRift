@@ -403,7 +403,15 @@ describe('GamePersistenceService', () => {
           true
         );
         state.moveHistory = [
-          { id: 'old', moveNumber: 1, player: 1, type: 'place_ring', to: { x: 1, y: 1 } },
+          {
+            id: 'old',
+            moveNumber: 1,
+            player: 1,
+            type: 'place_ring',
+            to: pos(1, 1),
+            timestamp: state.lastMoveAt,
+            thinkTime: 0,
+          },
         ];
         mockPrisma.game.findUnique.mockResolvedValue({
           status: 'active',
@@ -540,7 +548,6 @@ describe('GamePersistenceService', () => {
 
     it('skips RatingService.processGameResult for rated abandonment draws without a winner', async () => {
       const mockResult: GameResult = {
-        winner: undefined,
         reason: 'abandonment',
         finalScore: {
           ringsEliminated: {},
@@ -1467,18 +1474,17 @@ describe('atomic turn checkpoint', () => {
     const state = createInitialGameState(
       'g',
       'square8',
-      [],
+      [
+        createTestPlayer(1, { id: 'human' }),
+        createTestPlayer(2, { id: 'bot', type: 'ai', aiDifficulty: 7 }),
+      ],
       { type: 'rapid', initialTime: 600, increment: 0 },
       false
     );
-    state.players = [
-      { playerNumber: 1, id: 'human', type: 'human' },
-      { playerNumber: 2, id: 'bot', type: 'ai', aiDifficulty: 7 },
-    ];
     state.gameStatus = 'completed';
     state.currentPhase = 'game_over';
     state.winner = 1;
-    state.board.markers.set('1,2', { player: 1 });
+    addMarker(state.board, pos(1, 2), 1);
     const move = {
       type: 'no_line_action',
       id: 'm',
@@ -1546,14 +1552,10 @@ describe('atomic turn checkpoint', () => {
     const state = createInitialGameState(
       'g',
       'hex8',
-      [],
+      [createTestPlayer(1, { id: 'b' }), createTestPlayer(2, { id: 'a' })],
       { type: 'rapid', initialTime: 60, increment: 0 },
       true
     );
-    state.players = [
-      { id: 'b', playerNumber: 1, type: 'human' },
-      { id: 'a', playerNumber: 2, type: 'human' },
-    ];
     state.currentPhase = 'game_over';
     state.gameStatus = 'completed';
     state.winner = 1;
@@ -1616,7 +1618,7 @@ describe('atomic turn checkpoint', () => {
     const state = createInitialGameState(
       'g',
       'hex8',
-      [],
+      [createTestPlayer(1, { id: 'p1' }), createTestPlayer(2, { id: 'bot', type: 'ai' })],
       { type: 'rapid', initialTime: 600, increment: 0 },
       false
     );
@@ -1661,6 +1663,12 @@ describe('atomic turn checkpoint', () => {
     expect(written.map((m: any) => m.moveNumber)).toEqual([1, 2, 3, 4]);
     const saved = db.game.update.mock.calls[0][0].data.gameState;
     expect(JSON.parse(saved)).toMatchObject({
+      _checkpoint: 4,
+      aiOpponents: { count: 1 },
+      _localOpponents: ['bot'],
+    });
+    expect(GamePersistenceService.deserializeGameState(saved)).toMatchObject({
+      moveHistory: state.moveHistory,
       _checkpoint: 4,
       aiOpponents: { count: 1 },
       _localOpponents: ['bot'],
