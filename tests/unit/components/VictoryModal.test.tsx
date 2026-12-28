@@ -624,6 +624,67 @@ describe('postgame challenge sharing', () => {
   });
 });
 
+describe('sandbox rematch button', () => {
+  function setup(checking: boolean) {
+    const players = createPlayers();
+    const gameState = createGameState(players);
+    const gameResult = createGameResult(1, 'ring_elimination');
+    const play = jest.fn();
+    const stop = jest.fn();
+    const result = (pending: boolean) => (
+      <VictoryModal
+        isOpen
+        players={players}
+        gameState={gameState}
+        gameResult={gameResult}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+        onRematch={play}
+        onCancelRematchCheck={pending ? stop : undefined}
+      />
+    );
+    const view = render(result(checking));
+    const change = (pending: boolean) => view.rerender(result(pending));
+    const button = () => screen.getByRole('button', { name: /^(play again|stop|cancel check)$/i });
+    return { button, change, play, stop };
+  }
+
+  it.each(['pointer', 'space'])(
+    'does not restart play on a held %s when the check ends',
+    async (input) => {
+      const user = userEvent.setup();
+      const { button, change, play, stop } = setup(true);
+      button().focus();
+      if (input === 'pointer') await user.pointer({ target: button(), keys: '[MouseLeft>]' });
+      else await user.keyboard('[Space>]');
+      change(false);
+      expect(button()).toHaveFocus();
+      if (input === 'pointer') await user.pointer({ target: button(), keys: '[/MouseLeft]' });
+      else await user.keyboard('[/Space]');
+      expect(play).not.toHaveBeenCalled();
+      expect(stop).not.toHaveBeenCalled();
+      if (input === 'pointer') await user.click(button());
+      else await user.keyboard('[Space]');
+      expect(play).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('keeps holding Enter from cancelling the check it just started', async () => {
+    const user = userEvent.setup();
+    const { button, change, play, stop } = setup(false);
+    button().focus();
+    await user.keyboard('[Enter>]');
+    expect(play).toHaveBeenCalledTimes(1);
+    change(true);
+    expect(button()).toHaveFocus();
+    expect(fireEvent.keyDown(button(), { key: 'Enter', repeat: true })).toBe(false);
+    await user.keyboard('[/Enter]');
+    expect(stop).not.toHaveBeenCalled();
+    await user.keyboard('[Enter]');
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('VictoryModal – action buttons', () => {
   it('returns to the board', async () => {
     const onClose = jest.fn();

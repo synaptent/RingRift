@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event';
 import React from 'react';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
@@ -358,15 +359,55 @@ describe('SandboxGameHost', () => {
       });
     });
 
+    it('keeps a finished game open on Escape from a failed opponent check', async () => {
+      const oldFetch = global.fetch;
+      const prototype = HTMLDialogElement.prototype;
+      const original = Object.getOwnPropertyDescriptor(prototype, 'showModal');
+      Object.defineProperty(prototype, 'showModal', {
+        configurable: true,
+        value() {
+          throw new DOMException('Blocked', 'InvalidStateError');
+        },
+      });
+      global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+      try {
+        finishGame(['human', 'ai'], 1, 1, 'ring_elimination');
+        const dialog = screen.getByRole('dialog');
+        const again = () => within(dialog).getByRole('button', { name: 'Play again' });
+        again().focus();
+        jest
+          .mocked(checkOpponents)
+          .mockImplementationOnce(
+            jest.requireActual('../../src/client/utils/aiOpponent').checkOpponents
+          );
+        fireEvent.click(again());
+        const prompt = await screen.findByText('Try again');
+        expect(prompt).toHaveFocus();
+        await act(async () => {
+          fireEvent.keyDown(prompt, { key: 'Escape' });
+        });
+        expect(screen.queryByText('Try again')).toBeNull();
+        expect(dialog).toBeVisible();
+        expect(again()).toHaveFocus();
+        expect(checkOpponents).toHaveBeenCalledTimes(1);
+        expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+        expect(gameApi.createGame).not.toHaveBeenCalled();
+      } finally {
+        global.fetch = oldFetch;
+        if (original) Object.defineProperty(prototype, 'showModal', original);
+        else Reflect.deleteProperty(prototype, 'showModal');
+      }
+    });
+
     describe('sandbox rematch check', () => {
-      function playAgain(history?: 'missing') {
+      function playAgain(history?: 'missing', reply: 'service' | null = 'service') {
         finishGame(['human', 'ai'], 1, 1, 'ring_elimination', history);
         const result = screen.getByRole('dialog');
         const action = within(result).getByRole('button', { name: 'Play again' });
         let finish!: () => void;
         jest.mocked(checkOpponents).mockReturnValueOnce(
-          new Promise<'service'>((resolve) => {
-            finish = () => resolve('service');
+          new Promise<'service' | null>((resolve) => {
+            finish = () => resolve(reply);
           })
         );
         action.focus();
@@ -375,6 +416,40 @@ describe('SandboxGameHost', () => {
         if (!signal) throw new Error('Missing rematch signal');
         return { result, signal, finish };
       }
+
+      it.each(['pointer', 'space', 'enter'])(
+        'does not restart a failed opponent check on a held %s',
+        async (input) => {
+          const user = userEvent.setup();
+          const { result, finish } = playAgain(undefined, null);
+          const modal = within(result);
+          const stop = modal.getByRole('button', { name: 'Stop' });
+          if (input === 'pointer') await user.pointer({ target: stop, keys: '[MouseLeft>]' });
+          if (input === 'space') await user.keyboard('[Space>]');
+          await act(async () => finish());
+          const play = modal.getByRole('button', { name: 'Play again' });
+          expect(play).toHaveFocus();
+          if (input === 'pointer') await user.pointer({ target: play, keys: '[/MouseLeft]' });
+          if (input === 'space') await user.keyboard('[/Space]');
+          if (input === 'enter') {
+            expect(fireEvent.keyDown(play, { key: 'Enter', repeat: true })).toBe(false);
+          }
+          expect(checkOpponents).toHaveBeenCalledTimes(1);
+          expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+          jest.mocked(checkOpponents).mockResolvedValueOnce(null);
+          await user.click(play);
+          expect(checkOpponents).toHaveBeenCalledTimes(2);
+        }
+      );
+
+      it('leaves focus on another result action when the opponent check fails', async () => {
+        const { result, finish } = playAgain(undefined, null);
+        const board = within(result).getByRole('button', { name: 'See the board' });
+        board.focus();
+        await act(async () => finish());
+        expect(board).toHaveFocus();
+        expect(within(result).getByRole('button', { name: 'Play again' })).toBeEnabled();
+      });
 
       it('keeps progress and cancellation inside the result and lets the player retry', async () => {
         const { result, signal, finish } = playAgain();
@@ -1306,6 +1381,81 @@ describe('SandboxGameHost', () => {
     });
     expect(gameApi.createGame).not.toHaveBeenCalled();
     expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+  });
+
+  describe('setup opponent check focus', () => {
+    function begin(guided = false) {
+      let decline!: () => void;
+      jest.mocked(checkOpponents).mockReturnValueOnce(
+        new Promise<null>((resolve) => {
+          decline = () => resolve(null);
+        })
+      );
+      render(
+        <MemoryRouter initialEntries={['/sandbox']}>
+          <button type="button">Leave setup</button>
+          <SandboxGameHost />
+        </MemoryRouter>
+      );
+      const start = screen.getByRole('button', {
+        name: guided ? 'Start the guided game' : 'Start game',
+      });
+      start.focus();
+      fireEvent.click(start);
+      const cancel = screen.getByRole('button', { name: 'Cancel check' });
+      return { start, cancel, decline };
+    }
+
+    it('hands keyboard focus to Cancel check and returns it to the enabled start button', async () => {
+      const { start, cancel, decline } = begin();
+      expect(start).toBeDisabled();
+      expect(cancel).toHaveFocus();
+      expect(fireEvent.keyDown(cancel, { key: 'Enter', repeat: true })).toBe(false);
+      fireEvent.click(cancel);
+      expect(start).toBeEnabled();
+      expect(start).toHaveFocus();
+      expect(fireEvent.keyDown(start, { key: 'Enter', repeat: true })).toBe(false);
+      await act(async () => {
+        decline();
+      });
+      expect(start).toHaveFocus();
+    });
+
+    it('returns to the selected guided game when the player declines an alternative', async () => {
+      const { start, cancel, decline } = begin(true);
+      cancel.focus();
+      await act(async () => {
+        decline();
+      });
+      expect(start).toBeEnabled();
+      expect(start).toHaveFocus();
+      expect(sandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
+    });
+
+    it('does not retry when Space pressed on Cancel check is released after the check ends', async () => {
+      const user = userEvent.setup();
+      const { start, decline } = begin();
+      await user.keyboard('[Space>]');
+      await act(async () => {
+        decline();
+      });
+      expect(start).toHaveFocus();
+      await user.keyboard('[/Space]');
+      expect(checkOpponents).toHaveBeenCalledTimes(1);
+      jest.mocked(checkOpponents).mockResolvedValueOnce(null);
+      await user.keyboard('[Space]');
+      expect(checkOpponents).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves focus outside setup when the player has moved on', async () => {
+      const { decline } = begin();
+      const outside = screen.getByRole('button', { name: 'Leave setup' });
+      outside.focus();
+      await act(async () => {
+        decline();
+      });
+      expect(outside).toHaveFocus();
+    });
   });
 
   it('lets the player cancel a pending check and start again before it returns', async () => {

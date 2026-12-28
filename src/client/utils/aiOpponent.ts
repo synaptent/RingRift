@@ -68,11 +68,21 @@ function askOpponent(
     dialog.append(button);
   }
   return new Promise((resolve) => {
+    const opener = document.activeElement;
     let panel: HTMLElement = dialog;
     const finish = (value: string) => {
       signal?.removeEventListener('abort', cancel);
       dialog.onclose = null;
+      const hadFocus = panel.contains(document.activeElement);
       panel.remove();
+      if (
+        hadFocus &&
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        document.activeElement === document.body
+      ) {
+        opener.focus({ preventScroll: true });
+      }
       if (signal?.aborted) return resolve('back');
       if (prompt === 'retry' && value === 'retry') return resolve('retry');
       resolve(value === 'local' ? 'local' : 'back');
@@ -80,7 +90,28 @@ function askOpponent(
     const cancel = () => finish('back');
     signal?.addEventListener('abort', cancel, { once: true });
     dialog.onclose = () => finish(dialog.returnValue);
-    for (const button of dialog.querySelectorAll('button')) {
+    // A failed retry may reopen the prompt while Enter or Escape is still held.
+    const onChoiceKeyDown = (event: KeyboardEvent) => {
+      event.stopPropagation();
+      if (event.repeat && (event.key === 'Enter' || event.key === 'Escape' || event.key === ' ')) {
+        event.preventDefault();
+      }
+    };
+    const buttons = dialog.querySelectorAll('button');
+    for (const button of buttons) {
+      // Space activates on release. Require the press on this same choice.
+      let spaceDown = false;
+      button.onkeydown = (event) => {
+        if (event.key === ' ' && !event.repeat) spaceDown = true;
+      };
+      button.onblur = () => {
+        spaceDown = false;
+      };
+      button.onkeyup = (event) => {
+        if (event.key !== ' ') return;
+        if (!spaceDown) event.preventDefault();
+        spaceDown = false;
+      };
       button.onclick = () => {
         if (!panel.isConnected) return;
         if (panel === dialog) dialog.close(button.value);
@@ -88,6 +119,8 @@ function askOpponent(
       };
     }
     if (dialog.showModal) {
+      // Keep native Tab and Escape handling isolated from the result dialog underneath.
+      dialog.onkeydown = onChoiceKeyDown;
       document.body.append(dialog);
       try {
         dialog.showModal();
@@ -102,15 +135,31 @@ function askOpponent(
     // The same decision can come from a follow-up action in an unfinished turn.
     // Keep that action pending and let the player decide on the page.
     panel = document.createElement('div');
+    // Clicking the explanation must not move keyboard focus to the game.
+    panel.tabIndex = -1;
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', 'Choose your opponent');
     panel.className = `fixed inset-x-0 top-4 z-50 max-h-[90vh] overflow-y-auto ${dialog.className}`;
     panel.replaceChildren(...Array.from(dialog.childNodes));
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
     panel.onkeydown = (event) => {
-      if (event.key === 'Escape') cancel();
+      onChoiceKeyDown(event);
+      if (event.defaultPrevented) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancel();
+      } else if (
+        event.key === 'Tab' &&
+        (document.activeElement === panel ||
+          document.activeElement === (event.shiftKey ? first : last))
+      ) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
     };
     document.body.append(panel);
-    panel.querySelector('button')?.focus();
+    first?.focus();
   });
 }
 

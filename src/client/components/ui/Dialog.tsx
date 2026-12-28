@@ -169,7 +169,8 @@ export function Dialog({
   const handleEscape = useEffectEvent((event: KeyboardEvent) => {
     if (!closeOnEscape) return;
     event.preventDefault();
-    onClose();
+    // One press dismisses one layer, even if focus has moved to the next one.
+    if (!event.repeat) onClose();
   });
 
   useEffect(() => {

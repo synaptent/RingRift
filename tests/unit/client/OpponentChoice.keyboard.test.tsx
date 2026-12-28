@@ -1,0 +1,229 @@
+import '@testing-library/jest-dom';
+import { fireEvent, render, renderHook, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Dialog } from '../../../src/client/components/ui/Dialog';
+import { useGlobalGameShortcuts } from '../../../src/client/hooks/useKeyboardNavigation';
+import {
+  checkOpponents,
+  chooseLocalAI,
+  SandboxOpponents,
+} from '../../../src/client/utils/aiOpponent';
+
+describe('opponent choices over a game', () => {
+  const prototype = HTMLDialogElement.prototype;
+  const original = Object.getOwnPropertyDescriptor(prototype, 'showModal');
+  const originalFetch = global.fetch;
+  let controller: AbortController;
+
+  beforeEach(() => {
+    controller = new AbortController();
+    Object.defineProperty(prototype, 'showModal', {
+      configurable: true,
+      value() {
+        throw new DOMException('Unavailable', 'InvalidStateError');
+      },
+    });
+  });
+
+  afterEach(() => {
+    controller.abort();
+    if (original) Object.defineProperty(prototype, 'showModal', original);
+    else Reflect.deleteProperty(prototype, 'showModal');
+    global.fetch = originalFetch;
+  });
+
+  function prompt() {
+    const close = jest.fn();
+    render(
+      <Dialog isOpen onClose={close} ariaLabel="Result">
+        <button type="button">Play again</button>
+        <button type="button">Review</button>
+      </Dialog>
+    );
+    const opener = screen.getByText('Play again');
+    const choice = chooseLocalAI(
+      'Unavailable',
+      'Back to result',
+      controller.signal,
+      false,
+      'Play locally'
+    );
+    return {
+      close,
+      opener,
+      choice,
+      back: screen.getByText('Back to result'),
+      local: screen.getByText('Play locally'),
+    };
+  }
+
+  it('keeps Tab and Shift+Tab among the choices above the result', async () => {
+    const user = userEvent.setup();
+    const { back, local, choice } = prompt();
+    expect(back).toHaveFocus();
+    await user.tab();
+    expect(local).toHaveFocus();
+    await user.tab();
+    expect(back).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(local).toHaveFocus();
+    await user.keyboard('[Enter]');
+    await expect(choice).resolves.toBe(true);
+  });
+
+  it('uses one Escape for the opponent choice and a second for the result', async () => {
+    const user = userEvent.setup();
+    const { close, opener, choice } = prompt();
+    await user.keyboard('[Escape]');
+    await expect(choice).resolves.toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    expect(opener).toHaveFocus();
+    fireEvent.keyDown(opener, { key: 'Escape', repeat: true });
+    expect(close).not.toHaveBeenCalled();
+    await user.keyboard('[Escape]');
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps game keys and reverse Tab inside the fallback after clicking its text', async () => {
+    const user = userEvent.setup();
+    const resign = jest.fn();
+    renderHook(() => useGlobalGameShortcuts({ onResign: resign }));
+    const { choice, close, local } = prompt();
+    await user.click(screen.getByText('Unavailable'));
+    await user.keyboard('r');
+    expect(resign).not.toHaveBeenCalled();
+    await user.tab({ shift: true });
+    expect(local).toHaveFocus();
+    await user.keyboard('[Escape]');
+    await expect(choice).resolves.toBe(false);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('wraps through all three connection choices even without a result dialog', async () => {
+    const user = userEvent.setup();
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+    render(<button type="button">Start game</button>);
+    const start = screen.getByText('Start game');
+    start.focus();
+    const choice = checkOpponents('hex8', 2, [9], false, controller.signal);
+    const retry = await screen.findByText('Try again');
+    expect(retry).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(screen.getByText('Back to setup')).toHaveFocus();
+    await user.tab();
+    expect(retry).toHaveFocus();
+    await user.keyboard('[Escape]');
+    await expect(choice).resolves.toBeNull();
+    expect(start).toHaveFocus();
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires a new press before retrying an outage again', async () => {
+    const user = userEvent.setup();
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+    const choice = checkOpponents('square8', 2, [9], false, controller.signal);
+    const first = await screen.findByText('Try again');
+    await user.keyboard('[Enter>]');
+    const second = await screen.findByText('Try again');
+    expect(second).not.toBe(first);
+    expect(second).toHaveFocus();
+    expect(fireEvent.keyDown(second, { key: 'Enter', repeat: true })).toBe(false);
+    await user.keyboard('[/Enter]');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    await user.keyboard('[Space]');
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    await user.keyboard('[Escape]');
+    await expect(choice).resolves.toBeNull();
+  });
+
+  it('does not turn one held Escape into repeated service calls during a turn', async () => {
+    const user = userEvent.setup();
+    const policy = new SandboxOpponents();
+    const request = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ move: 'ready' });
+    const turn = policy.request('one', 9, request, () => true);
+    const first = await screen.findByRole('button', { name: /level 9/i });
+    await user.keyboard('[Escape>]');
+    const second = await screen.findByRole('button', { name: /level 9/i });
+    expect(second).not.toBe(first);
+    fireEvent.keyDown(second, { key: 'Escape', repeat: true });
+    await user.keyboard('[/Escape]');
+    expect(request).toHaveBeenCalledTimes(2);
+    await user.keyboard('[Enter]');
+    await expect(turn).resolves.toEqual({ move: 'ready' });
+    expect(policy.localAfterMove('one')).toBeUndefined();
+  });
+
+  it('ignores Space released on a retry that appeared after the key went down', async () => {
+    const user = userEvent.setup();
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+    render(<button type="button">Cancel check</button>);
+    screen.getByText('Cancel check').focus();
+    await user.keyboard('[Space>]');
+    const choice = checkOpponents('hex8', 2, [9], false, controller.signal);
+    const retry = await screen.findByText('Try again');
+    await user.keyboard('[/Space]');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveFocus();
+    await user.keyboard('[Escape]');
+    await expect(choice).resolves.toBeNull();
+  });
+
+  it('does not switch opponents when Space was pressed on a different choice', async () => {
+    const user = userEvent.setup();
+    const { choice, back, local } = prompt();
+    expect(back).toHaveFocus();
+    await user.keyboard('[Space>]');
+    await user.tab();
+    expect(local).toHaveFocus();
+    await user.keyboard('[/Space]');
+    expect(local).toHaveFocus();
+    await user.keyboard('[Space]');
+    await expect(choice).resolves.toBe(true);
+  });
+
+  it('does not pass a shortcut through or allow stale consent after cancellation', async () => {
+    const resign = jest.fn();
+    renderHook(() => useGlobalGameShortcuts({ onResign: resign }));
+    const { choice, back, local, opener } = prompt();
+    fireEvent.keyDown(back, { key: 'r' });
+    controller.abort();
+    local.click();
+    await expect(choice).resolves.toBe(false);
+    expect(resign).not.toHaveBeenCalled();
+    expect(opener).toHaveFocus();
+    fireEvent.keyDown(opener, { key: 'r' });
+    expect(resign).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a later focus destination when the original request is aborted', async () => {
+    const { choice } = prompt();
+    const next = screen.getByText('Review');
+    next.focus();
+    controller.abort();
+    await expect(choice).resolves.toBe(false);
+    expect(next).toHaveFocus();
+  });
+
+  it('leaves the browser in charge of native Tab and Escape above the result', async () => {
+    Object.defineProperty(prototype, 'showModal', {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+        this.querySelector('button')?.focus();
+      },
+    });
+    const { back, close, choice } = prompt();
+    expect(fireEvent.keyDown(back, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(back, { key: 'Escape', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(back, { key: 'Enter' })).toBe(true);
+    expect(fireEvent.keyDown(back, { key: 'Tab' })).toBe(true);
+    expect(fireEvent.keyDown(back, { key: 'Escape' })).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    fireEvent(screen.getByRole('dialog', { name: /Choose/ }), new Event('close'));
+    await expect(choice).resolves.toBe(false);
+  });
+});
