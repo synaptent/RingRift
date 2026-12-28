@@ -99,7 +99,20 @@ function describeEnding(review: GameReview, step: number): string {
   if (resignationWinner !== undefined) {
     return `Player ${resignationWinner} won by resignation${before}.`;
   }
-  return '';
+  return describeFileResult(review.source);
+}
+
+// A resignation or timeout may have no corresponding action in the file.
+// Attribute the declaration instead of guessing the reason from the last move.
+function describeFileResult(source: GameReview['source']): string {
+  if (!source) return '';
+  const { declaredOutcome, headers } = source;
+  const labels: string[] = [];
+  if (headers.abandoned) labels.push('The file marks the game as abandoned.');
+  if (declaredOutcome === 'draw') labels.push('The file records a draw.');
+  else if (declaredOutcome !== undefined)
+    labels.push(`The file records a win for Player ${declaredOutcome}.`);
+  return labels.join(' ');
 }
 
 export function GameReviewDialog({
@@ -119,8 +132,13 @@ export function GameReviewDialog({
   /** Look up a person by their seat at the end of the game. */
   nameOf?: (player: number) => string;
 }) {
-  const [review, setReview] = useState<GameReview | null>(null);
-  const [error, setError] = useState('');
+  const [response, setResponse] = useState<{
+    load: GameReviewLoader;
+    offline: boolean;
+    attempt: number;
+    review?: GameReview;
+    error?: string;
+  } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [step, setStep] = useState(0);
   const [showExport, setShowExport] = useState(false);
@@ -131,8 +149,10 @@ export function GameReviewDialog({
   useEffect(() => {
     let current = true;
     const controller = new AbortController();
-    setError('');
-    setReview(null);
+    const request = { load, offline, attempt };
+    const setError = (error: string) => setResponse({ ...request, error });
+    setResponse(null);
+    setShowExport(false);
     setCopyFeedback('');
     setDownloadFailed(false);
     setStep(0);
@@ -145,7 +165,7 @@ export function GameReviewDialog({
     async function checkRecording() {
       try {
         const value = await load(controller.signal);
-        if (current) setReview(value);
+        if (current) setResponse({ ...request, review: value });
       } catch (reason) {
         if (!current) return;
         const message = reason instanceof Error ? reason.message : '';
@@ -171,6 +191,12 @@ export function GameReviewDialog({
       window.clearTimeout(timer);
     };
   }, [load, attempt, offline]);
+  // Props can change before the previous effect cleans up. Do not read
+  // a board or show an error from a different recording or retry.
+  const { review, error } =
+    response?.load === load && response.offline === offline && response.attempt === attempt
+      ? response
+      : {};
   const board = review?.boardAt(step);
   const last = review?.moves[step - 1];
   const swapIndex = useMemo(

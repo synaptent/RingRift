@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { GameReviewDialog } from '../../../src/client/components/GameReviewDialog';
 import { SAMPLE_HEX8_RGN } from '../../../src/client/components/NotationImportDialog';
@@ -69,6 +70,45 @@ describe('taking notation out of game review', () => {
     expect(screen.queryByText('Copied RGN')).toBeNull();
   });
 
+  it('hides the old board and export in the first commit of a replacement', async () => {
+    const first = recording('Gold');
+    const next = recording('Blue');
+    const { pending, finish } = pendingCopy();
+    const second = async () => {
+      await pending;
+      return next();
+    };
+    const seen: boolean[] = [];
+    const dialog = (load: typeof first) => (
+      <Profiler
+        id="review"
+        onRender={() => {
+          if (load === second) {
+            seen.push(
+              !!(
+                screen.queryByTestId('review-step') || screen.queryByTestId('review-notation-text')
+              )
+            );
+          }
+        }}
+      >
+        <GameReviewDialog load={load} onBack={jest.fn()} />
+      </Profiler>
+    );
+    const view = render(dialog(first));
+    fireEvent.click(await screen.findByRole('button', { name: 'Export notation' }));
+    expect(screen.getByTestId('review-notation-text')).toBeVisible();
+    view.rerender(dialog(second));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).not.toContain(true);
+    await act(async () => finish());
+    expect(screen.queryByTestId('review-notation-text')).toBeNull();
+    click('Export notation');
+    const text = (screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value;
+    expect(text).toContain('Blue');
+    expect(text).not.toContain('Gold');
+  });
+
   it('does not attribute the previous game’s clipboard write to a newly loaded game', async () => {
     const { pending, finish } = pendingCopy();
     restore.push(replaceProperty(navigator, 'clipboard', { writeText: () => pending }));
@@ -80,7 +120,9 @@ describe('taking notation out of game review', () => {
     await act(async () => {
       rerender(<GameReviewDialog load={recording('Blue')} onBack={jest.fn()} />);
     });
-    if (screen.queryByText('Export notation')) click('Export notation');
+    expect(screen.queryByTestId('review-notation-text')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy RGN' })).toBeNull();
+    click('Export notation');
     await act(async () => finish());
     expect((screen.getByTestId('review-notation-text') as HTMLTextAreaElement).value).toContain(
       'Blue'
