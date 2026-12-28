@@ -301,20 +301,21 @@ class TestV1ToV2Migration:
         assert stats["schema_version"] == SCHEMA_VERSION
 
     @pytest.mark.parametrize(
-        ("alteration", "expected"),
+        ("setup", "expected"),
         [
             (None, ["game_id", "move_number"]),
-            ("ADD COLUMN move_index INTEGER", ["game_id", "move_number"]),
-            ("RENAME COLUMN move_number TO move_index", ["game_id", "move_index"]),
-            ("RENAME COLUMN move_number TO sequence", []),
+            ("ALTER TABLE game_moves ADD COLUMN move_index INTEGER", ["game_id", "move_number"]),
+            ("ALTER TABLE game_moves RENAME COLUMN move_number TO move_index", ["game_id", "move_index"]),
+            ("ALTER TABLE game_moves RENAME COLUMN move_number TO sequence", []),
+            ("CREATE INDEX idx_moves_lookup ON game_moves(game_id, turn_number)", ["game_id", "turn_number"]),
         ],
     )
-    def test_move_lookup_survives_upgrade_and_reopen(self, tmp_path, caplog, alteration, expected):
+    def test_move_lookup_survives_upgrade_and_reopen(self, tmp_path, caplog, setup, expected):
         path = tmp_path / "experimental_upgrade.db"
         self.create_v1_database(str(path))
         with closing(sqlite3.connect(path)) as conn:
-            if alteration:
-                conn.execute(f"ALTER TABLE game_moves {alteration}")
+            if setup:
+                conn.execute(setup)
             moves = conn.execute("SELECT game_id, move_json FROM game_moves").fetchall()
 
         with GameReplayDB(str(path)):
@@ -331,6 +332,24 @@ class TestV1ToV2Migration:
             pass
         with closing(sqlite3.connect(path)) as conn:
             assert conn.execute("PRAGMA schema_version").fetchone() == schema
+
+    def test_v15_skips_move_index_for_inline_storage(self, tmp_path, caplog, monkeypatch):
+        # Isolate the index step. The v18 feature migration needs a separate move table.
+        monkeypatch.setattr("app.db.game_replay.SCHEMA_VERSION", 15)
+        path = tmp_path / "experimental_inline.db"
+        with closing(sqlite3.connect(path)) as conn:
+            conn.executescript("""
+                CREATE TABLE games (game_id TEXT, board_type TEXT, num_players INTEGER,
+                                    game_status TEXT, total_moves INTEGER, moves TEXT);
+                CREATE TABLE schema_metadata (key TEXT PRIMARY KEY, value TEXT);
+                INSERT INTO schema_metadata VALUES ('schema_version', '14');
+            """)
+        with GameReplayDB(str(path)):
+            pass
+        assert "Could not create idx_moves_lookup" not in caplog.text
+        with closing(sqlite3.connect(path)) as conn:
+            assert conn.execute("SELECT value FROM schema_metadata WHERE key='schema_version'").fetchone() == ("15",)
+            assert not conn.execute("PRAGMA index_info(idx_moves_lookup)").fetchall()
 
     def test_preserves_existing_data_after_migration(self, tmp_path: Path):
         """Migration should preserve existing game data."""

@@ -1200,19 +1200,13 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         logger.info("Migration to v14 complete - move data integrity enforcement enabled")
 
     def _migrate_v14_to_v15(self, conn: sqlite3.Connection) -> None:
-        """Migrate from schema v14 to v15.
+        """Add the game configuration and move lookup indexes.
 
-        Adds performance indexes for common query patterns (December 2025):
-        - idx_games_config: Composite index on (board_type, num_players, game_status)
-          for fast filtering by game configuration. Speeds up training data queries
-          that filter by board type and player count.
-        - idx_moves_lookup: Match the fresh schema's (game_id, move_number)
-          index, retaining move_index for older layouts that use it instead.
+        Match the fresh schema's (game_id, move_number) index. Keep move_index
+        for older layouts that use it instead.
         """
         logger.info("Migrating schema from v14 to v15")
 
-        # Create composite index for game configuration queries
-        # This dramatically speeds up: SELECT * FROM games WHERE board_type=? AND num_players=?
         try:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_games_config ON games(board_type, num_players, game_status)"
