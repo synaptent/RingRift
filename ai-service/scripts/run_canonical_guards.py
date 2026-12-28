@@ -31,7 +31,6 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
 
 from app.db import GameReplayDB
 from app.rules.history_validation import (
@@ -126,17 +125,17 @@ def run_parity_sample(max_games_per_db: int) -> bool:
         _log("No canonical_*.db files found; skipping parity sample.")
         return True
 
-    all_ok = True
     for db_path in db_paths:
         _log(f"Parity sample: {db_path}")
-        db = GameReplayDB(str(db_path))
-        with db._get_conn() as conn:  # type: ignore[attr-defined]
-            rows = conn.execute("SELECT game_id FROM games").fetchall()
-            game_ids = [row["game_id"] for row in rows]
-
-        if not game_ids:
-            _log("  Skipping (no games).")
-            continue
+        with GameReplayDB(str(db_path)) as db:
+            # Sample from the same population as the checker, before shuffling.
+            game_ids = db.query_replay_ids()
+            if not game_ids:
+                if db.get_game_count(exclude_training_excluded=False):
+                    _log("  No games eligible for parity in a nonempty database.")
+                    return False
+                _log("  Skipping (no games).")
+                continue
 
         random.shuffle(game_ids)
         sample_ids = game_ids[: max_games_per_db or len(game_ids)]
@@ -145,22 +144,14 @@ def run_parity_sample(max_games_per_db: int) -> bool:
         if env_overrides:
             _log(f"  Env overrides: {env_overrides}")
 
-        summary = _run_parity_sample(
+        if not _run_parity_sample(
             db_path=db_path,
             game_ids=sample_ids,
             env_overrides=env_overrides,
-        )
-
-        sem = int(summary.get("games_with_semantic_divergence", 0) or 0)
-        struct = int(summary.get("games_with_structural_issues", 0) or 0)
-
-        if sem != 0 or struct != 0:
-            _log(f"  Parity issues: semantic_divergence={sem}, " f"structural_issues={struct}")
-            all_ok = False
-            break
-        _log(f"  OK (checked {summary.get('total_games_checked', 0)} games; " "no semantic or structural issues).")
-
-    return all_ok
+        ):
+            return False
+        _log(f"  OK (checked {len(sample_ids)} games).")
+    return True
 
 
 def _run_parity_sample(
@@ -168,11 +159,15 @@ def _run_parity_sample(
     db_path: Path,
     game_ids: list[str],
     env_overrides: dict[str, str],
-) -> dict[str, Any]:
+) -> bool:
+    if not game_ids or any(not gid or gid != gid.strip() for gid in game_ids):
+        _log("  Cannot send an empty or ambiguous game ID to the replay checker.")
+        return False
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_dir = Path(tmpdir)
-        game_ids_path = tmp_dir / "game_ids.txt"
-        game_ids_path.write_text("\n".join(game_ids), encoding="utf-8")
+        # Plain text filters interpret lines beginning with '#' as comments.
+        game_ids_path = tmp_dir / "game_ids.json"
+        game_ids_path.write_text(json.dumps(game_ids), encoding="utf-8")
         summary_path = tmp_dir / "parity_summary.json"
 
         cmd = [
@@ -194,32 +189,36 @@ def _run_parity_sample(
         env.setdefault("PYTHONPATH", str(AI_SERVICE_ROOT))
         env.update(env_overrides or {})
 
-        proc = subprocess.run(
-            cmd,
-            cwd=str(AI_SERVICE_ROOT),
-            env=env,
-            text=True,
-            capture_output=True,
-        )
+        try:
+            proc = subprocess.run(cmd, cwd=str(AI_SERVICE_ROOT), env=env, capture_output=True)
+            if proc.returncode != 0:
+                _log(f"  Parity checker exited with status {proc.returncode}.")
+                return False
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
+            _log(f"  Parity check or report failed ({type(exc).__name__}).")
+            return False
 
-        if summary_path.exists():
-            try:
-                return json.loads(summary_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-                return {
-                    "error": "failed_to_load_parity_summary",
-                    "summary_path": str(summary_path),
-                    "message": str(exc),
-                    "stdout": proc.stdout,
-                    "stderr": proc.stderr,
-                }
-
-        return {
-            "error": "parity_summary_missing",
-            "returncode": proc.returncode,
-            "stdout": proc.stdout,
-            "stderr": proc.stderr,
+        if not isinstance(summary, dict) or summary.get("passed_canonical_parity_gate") is not True:
+            _log("  Missing or failed canonical parity verdict.")
+            return False
+        expected = {
+            "total_databases": 1,
+            "total_games_checked": len(game_ids),
+            "filtered_game_ids_count": len(game_ids),
+            "filtered_game_ids_found_count": len(game_ids),
+            "filtered_game_ids_missing_count": 0,
+            "games_with_semantic_divergence": 0,
+            "games_with_structural_issues": 0,
+            "games_with_non_canonical_history": 0,
+            "games_with_end_of_game_only_divergence": 0,
+            "games_with_anm_warning_only": 0,
         }
+        for field, count in expected.items():
+            if type(summary.get(field)) is not int or summary[field] != count:
+                _log(f"  Incomplete or inconsistent parity report ({field}, expected {count}).")
+                return False
+        return True
 
 
 def run_invariant_soak(with_ts: bool) -> bool:

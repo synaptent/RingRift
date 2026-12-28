@@ -35,6 +35,34 @@ def _iter_chunks(items: list[str], chunk_size: int = _SQL_IN_CHUNK_SIZE):
 class ReplayBatchQueriesMixin:
     """Batch-access helpers shared by GameReplayDB."""
 
+    def _replay_exclusions(self, *, exclude_non_canonical: bool, exclude_training_excluded: bool) -> list[str]:
+        # Use the cached schema so older databases can omit either column.
+        columns = self._schema_columns or set()
+        conditions = []
+        if exclude_non_canonical and "parity_status" in columns:
+            conditions.append("COALESCE(parity_status, 'pending') != 'non_canonical_history'")
+        if exclude_training_excluded and "excluded_from_training" in columns:
+            conditions.append("COALESCE(excluded_from_training, 0) = 0")
+        return conditions
+
+    def query_replay_ids(self, *, selected: set[str] | None = None, limit: int = 0) -> list[str]:
+        """Snapshot eligible IDs newest first, applying a positive limit after selection.
+
+        Finish the single read before replaying. Never keep a database cursor open
+        during the TypeScript subprocess or load game metadata and inline moves.
+        """
+        conditions = self._replay_exclusions(exclude_non_canonical=True, exclude_training_excluded=True)
+        where = " AND ".join(conditions) or "1=1"
+        ids = []
+        with self._get_conn() as conn:
+            for (game_id,) in conn.execute(f"SELECT game_id FROM games WHERE {where} ORDER BY created_at DESC"):
+                if selected is not None and game_id not in selected:
+                    continue
+                ids.append(game_id)
+                if limit > 0 and len(ids) == limit:
+                    break
+        return ids
+
     def get_initial_states_batch(
         self,
         game_ids: list[str],
