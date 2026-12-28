@@ -11,16 +11,18 @@ failure.
 
 Usage:
 
-  PYTHONPATH=. python -m ai-service.scripts.check_canonical_phase_history \\
+  PYTHONPATH=. python scripts/check_canonical_phase_history.py \\
       --db data/games/canonical_square8_2p.db
 
 Exit codes:
   0 – all games satisfied the canonical phase-history invariant
   1 – at least one game violated the invariant
+  2 – invalid arguments, including a missing database file
 """
 
 import argparse
 import sys
+from pathlib import Path
 
 from app.db.game_replay import GameReplayDB
 from app.db.replay_serialization import UnreadableMovesError
@@ -68,7 +70,7 @@ def check_db(db_path: str, game_ids: list[str] | None = None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check canonical phase-history invariants for a replay DB")
-    parser.add_argument("--db", required=True, help="Path to GameReplayDB SQLite file")
+    parser.add_argument("--db", required=True, help="Path to an existing GameReplayDB SQLite file")
     parser.add_argument(
         "--game-id",
         action="append",
@@ -76,6 +78,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Specific game_id(s) to check (can be provided multiple times). When omitted, all games are checked.",
     )
     args = parser.parse_args(argv)
+
+    # GameReplayDB would create a missing database and leave no games to check.
+    if not Path(args.db).is_file():
+        parser.error(f"--db must point to an existing replay database file: {args.db}")
 
     return check_db(args.db, args.game_ids)
 
