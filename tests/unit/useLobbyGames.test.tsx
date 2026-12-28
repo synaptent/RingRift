@@ -10,12 +10,17 @@
 import { act, renderHook } from '@testing-library/react';
 import { io } from 'socket.io-client';
 import type { Game } from '../../src/shared/types/game';
-import { gameApi, type GameSummary, type UserGamesResponse } from '../../src/client/services/api';
+import {
+  gameApi,
+  gameViewerSession,
+  type GameSummary,
+  type UserGamesResponse,
+} from '../../src/client/services/api';
 import { bindSocketSession } from '../../src/client/services/socketSession';
 import { useLobbyGames } from '../../src/client/hooks/useLobbyGames';
 
 jest.mock('../../src/client/services/api', () => ({
-  gameViewerSession: () => 1,
+  gameViewerSession: jest.fn(() => 1),
   gameApi: {
     getAvailableGames: jest.fn(),
     getGames: jest.fn(),
@@ -1733,6 +1738,164 @@ describe('useLobbyGames returned actions', () => {
     });
 
     expect(ids(result.current.availableGames)).toEqual(['B']);
+  });
+});
+
+describe('public cancellations and personal Resume cards', () => {
+  const playing = makeSummary('playing', 'active');
+  const other = makeSummary('other', 'active');
+  const cancel = (gameId: string) => socket().fire('lobby:game_cancelled', { gameId });
+
+  afterEach(() => {
+    // Leave no queued response for another test if a recheck never fired.
+    mockActive.mockReset();
+  });
+
+  it('checks a cancelled Resume against the account without reloading waiting rooms', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([playing, other]));
+    mockAvailable.mockResolvedValue(listOf([makeGame('waiting')]));
+    const { result } = await mount();
+    mockActive.mockResolvedValueOnce(summariesOf([other]));
+    act(() => cancel('playing'));
+    await flush();
+    expect(ids(result.current.activeGames)).toEqual(['other']);
+    expect(ids(result.current.availableGames)).toEqual(['waiting']);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+    expect(mockActive).toHaveBeenLastCalledWith(
+      'u1',
+      expect.objectContaining({ status: 'active', limit: 20 }),
+      'u1'
+    );
+    expect(mockOwn).toHaveBeenCalledTimes(1);
+    expect(mockAvailable).toHaveBeenCalledTimes(1);
+    expect(mockGetGame).not.toHaveBeenCalled();
+  });
+
+  it('keeps a game that played on after a departure', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([playing]));
+    const { result } = await mount();
+    mockActive.mockResolvedValueOnce(summariesOf([{ ...playing, moveCount: 31 }]));
+    act(() => cancel('playing'));
+    expect(ids(result.current.activeGames)).toEqual(['playing']);
+    await flush();
+    expect(result.current.activeGames[0]?.moveCount).toBe(31);
+  });
+
+  it('preserves the last good Resume on failure and waits for a new notice', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([playing]));
+    const { result } = await mount();
+    const reason = new Error('Temporarily offline');
+    mockActive.mockRejectedValueOnce(reason);
+    act(() => cancel('playing'));
+    await flush();
+    expect(errorCalls.splice(0)).toEqual([['Failed to fetch active games:', reason]]);
+    expect(ids(result.current.activeGames)).toEqual(['playing']);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+    act(() => cancel('playing'));
+    await flush();
+    expect(result.current.activeGames).toEqual([]);
+    expect(mockActive).toHaveBeenCalledTimes(3);
+  });
+
+  it('checks a stale first active response once, even while discovery stalls', async () => {
+    const before = deferred<UserGamesResponse>();
+    const discovery = deferred<ReturnType<typeof listOf>>();
+    mockAvailable.mockReturnValueOnce(discovery.promise);
+    mockActive.mockReturnValueOnce(before.promise).mockResolvedValueOnce(summariesOf([other]));
+    const { result } = await mount();
+    act(() => {
+      cancel('playing');
+      cancel('playing');
+      cancel('unrelated');
+    });
+    expect(mockActive).toHaveBeenCalledTimes(1);
+    await settle(before, summariesOf([playing, other]));
+    expect(result.current.isLoadingGames).toBe(true);
+    expect(ids(result.current.activeGames)).toEqual(['other']);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+    await settle(discovery, listOf([makeGame('playing'), makeGame('waiting')]));
+    expect(ids(result.current.availableGames)).toEqual(['waiting']);
+  });
+
+  it('does not repeat a personal refresh that already removed the game', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([playing]));
+    const { result } = await mount();
+    const fresh = deferred<UserGamesResponse>();
+    mockActive.mockReturnValueOnce(fresh.promise);
+    act(() => {
+      socket().fire('lobby:my_games_changed');
+      cancel('playing');
+    });
+    await settle(fresh, summariesOf([other]));
+    expect(ids(result.current.activeGames)).toEqual(['other']);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores starts, malformed notices and cancellations for other games', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([playing]));
+    const { result } = await mount();
+    act(() => {
+      socket().fire('lobby:game_started', { gameId: 'playing' });
+      cancel('elsewhere');
+      cancel('../playing');
+    });
+    await flush();
+    expect(ids(result.current.activeGames)).toEqual(['playing']);
+    expect(mockActive).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the last Resume if a queued recheck observes a new sign-in', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([playing]));
+    const { result } = await mount();
+    const late = deferred<UserGamesResponse>();
+    mockActive.mockReturnValueOnce(late.promise);
+    act(() => cancel('playing'));
+    expect(mockActive).toHaveBeenCalledTimes(2);
+    const viewer = jest.mocked(gameViewerSession).mockReturnValue(null);
+    try {
+      await settle(late, summariesOf([other]));
+      expect(result.current.activeGames).toEqual([]);
+    } finally {
+      viewer.mockReturnValue(1);
+    }
+  });
+
+  it('retains Resume after the deadline and ignores a late result', async () => {
+    mockActive.mockResolvedValueOnce(summariesOf([playing]));
+    const { result } = await mount();
+    const late = deferred<UserGamesResponse>();
+    mockActive.mockReturnValueOnce(late.promise);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] });
+    try {
+      act(() => cancel('playing'));
+      const signal = mockActive.mock.lastCall?.[1]?.signal;
+      await act(async () => {
+        jest.advanceTimersByTime(15_000);
+      });
+      expect(signal?.aborted).toBe(true);
+      expect(errorCalls.splice(0)).toEqual([['Failed to fetch active games:', expect.any(Error)]]);
+    } finally {
+      jest.useRealTimers();
+    }
+    await settle(late, summariesOf([]));
+    expect(ids(result.current.activeGames)).toEqual(['playing']);
+    expect(mockActive).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['account', 'refresh', 'unmount'])('retires a late check on %s', async (change) => {
+    mockActive.mockResolvedValueOnce(summariesOf([playing]));
+    const { result, rerender, unmount } = await mount();
+    const late = deferred<UserGamesResponse>();
+    mockActive.mockReturnValueOnce(late.promise).mockResolvedValue(summariesOf([other]));
+    act(() => cancel('playing'));
+    expect(mockActive).toHaveBeenCalledTimes(2);
+    const signal = mockActive.mock.lastCall?.[1]?.signal;
+    if (change === 'account') rerender({ id: signInAs('u2') });
+    if (change === 'refresh') act(() => socket().fire('lobby:my_games_changed'));
+    if (change === 'unmount') unmount();
+    expect(signal?.aborted).toBe(true);
+    await settle(late, summariesOf([playing]));
+    if (change !== 'unmount') expect(ids(result.current.activeGames)).toEqual(['other']);
   });
 });
 

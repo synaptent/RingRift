@@ -176,12 +176,19 @@ export function useLobbyGames(userId: string) {
     // Keep the last successful active list through failed refreshes, just as
     // the resume links themselves survive until that list is replaced.
     let activeIds = new Set<string>();
+    let cancellationsDuringRead: Set<string> | undefined;
+    let activeOnly: AbortController | undefined;
     let loading: Set<string> | undefined;
     let lists: AbortController | undefined;
     const pending = new Map<string, AbortController>();
     function stopSeatReads() {
       for (const read of pending.values()) read.abort();
       pending.clear();
+    }
+    function stopActiveRead() {
+      cancellationsDuringRead = undefined;
+      activeOnly?.abort();
+      activeOnly = undefined;
     }
     setWaitingRooms(emptyWaitingRooms());
     setActiveGames([]);
@@ -197,6 +204,7 @@ export function useLobbyGames(userId: string) {
         lists?.abort();
         lists = undefined;
         loading = undefined;
+        stopActiveRead();
         stopSeatReads();
         activeIds.clear();
         setWaitingRooms(emptyWaitingRooms());
@@ -232,8 +240,54 @@ export function useLobbyGames(userId: string) {
       }));
     }
 
+    // A public cancellation can follow a resignation. The other players
+    // may still be playing, so confirm against this account's active list.
+    async function readActive(
+      signal: AbortSignal,
+      bounded: ReturnType<typeof lobbyDeadline>['bounded']
+    ) {
+      const notices = new Set<string>();
+      cancellationsDuringRead = notices;
+      try {
+        const result = await bounded(
+          gameApi.getUserGames(userId, { status: 'active', limit: 20, signal }, userId)
+        );
+        if (closed || notices !== cancellationsDuringRead || !checkViewer('read')) return;
+        const games = lobbyRows(result, 'active', readResumeCard);
+        if (!games) return;
+        const live = games.filter((game) => game.status === 'active');
+        // Show Resume and retire waiting controls even if discovery stalls.
+        activeIds = new Set(live.map((game) => game.id));
+        for (const game of live) replace(game.id);
+        setActiveGames(live);
+      } finally {
+        if (!closed && notices === cancellationsDuringRead && checkViewer('read')) {
+          cancellationsDuringRead = undefined;
+          // A personal refresh often cleared the game already. Only check
+          // again if a Resume affected by a later notice survived the read.
+          if ([...activeIds].some((id) => notices.has(id))) void recheckActive();
+        }
+      }
+    }
+
+    async function recheckActive() {
+      const controller = new AbortController();
+      activeOnly = controller;
+      const { bounded, clear } = lobbyDeadline(controller);
+      try {
+        await readActive(controller.signal, bounded);
+      } catch (reason) {
+        if (!closed && activeOnly === controller)
+          console.error('Failed to fetch active games:', reason);
+      } finally {
+        clear();
+        if (activeOnly === controller) activeOnly = undefined;
+      }
+    }
+
     async function refresh(uncertainRoomId?: string) {
       if (closed || !checkViewer('refresh')) return;
+      stopActiveRead();
       // A join or departure can commit after its response is lost.
       // Pause that seat until the list or a live update wins.
       if (uncertainRoomId) pauseSeatActions(uncertainRoomId);
@@ -254,23 +308,7 @@ export function useLobbyGames(userId: string) {
         userId
           ? bounded(gameApi.getGames({ status: 'waiting', signal }, userId))
           : Promise.resolve(undefined),
-        userId
-          ? bounded(
-              gameApi.getUserGames(userId, { status: 'active', limit: 20, signal }, userId)
-            ).then((result) => {
-              // A clock may already be running. Show Resume as soon as this
-              // account's current read succeeds, even if discovery is stuck.
-              if (closed || changed !== loading || !checkViewer('read')) return;
-              const games = lobbyRows(result, 'active', readResumeCard);
-              if (!games) return;
-              const live = games.filter((game) => game.status === 'active');
-              // Retire old waiting controls and keep this batch's slower
-              // list or seat lookup from restoring them after the start.
-              activeIds = new Set(live.map((game) => game.id));
-              for (const game of live) replace(game.id);
-              setActiveGames(live);
-            })
-          : Promise.resolve(undefined),
+        userId ? readActive(signal, bounded) : Promise.resolve(undefined),
       ]);
       clear();
       if (closed || changed !== loading || !checkViewer('read')) return;
@@ -389,6 +427,12 @@ export function useLobbyGames(userId: string) {
       const removed = (event: { gameId: string }) => {
         if (current() && usableRoomId(event?.gameId)) replace(event.gameId);
       };
+      const cancelled = (event: { gameId: string }) => {
+        if (!current() || !usableRoomId(event?.gameId)) return;
+        replace(event.gameId);
+        if (cancellationsDuringRead) cancellationsDuringRead.add(event.gameId);
+        else if (activeIds.has(event.gameId)) void recheckActive();
+      };
 
       // Install cleanup before attaching the first callback. Each release
       // runs even when a preceding transport operation fails.
@@ -398,7 +442,7 @@ export function useLobbyGames(userId: string) {
         () => socket.off?.('lobby:game_created', created),
         () => socket.off?.('lobby:game_joined', joined),
         () => socket.off?.('lobby:game_started', removed),
-        () => socket.off?.('lobby:game_cancelled', removed),
+        () => socket.off?.('lobby:game_cancelled', cancelled),
       ];
       stopSocket = () => {
         if (retired) return;
@@ -433,7 +477,7 @@ export function useLobbyGames(userId: string) {
       socket.on('lobby:game_created', created);
       socket.on('lobby:game_joined', joined);
       socket.on('lobby:game_started', removed);
-      socket.on('lobby:game_cancelled', removed);
+      socket.on('lobby:game_cancelled', cancelled);
     }
 
     try {
@@ -444,6 +488,7 @@ export function useLobbyGames(userId: string) {
     }
     return () => {
       closed = true;
+      stopActiveRead();
       lists?.abort();
       actions.current = null;
       stopSeatReads();
