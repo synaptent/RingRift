@@ -432,11 +432,15 @@ function AccountReplayPanel({
     if (target) restore?.(target);
   }, [inReplayMode, isLoadingReplay, currentMoveIndex]);
 
-  const activeRead = useRef<{ request: AbortController; selected: GameSummary } | null>(null);
-  const retireRead = useCallback(() => {
-    const active = activeRead.current;
-    activeRead.current = null;
-    active?.request.abort();
+  // Keep the selected row through playback. A page can finish after the
+  // recording opens, even before React commits the first board.
+  const activeReplay = useRef<{ request: AbortController | null; selected: GameSummary } | null>(
+    null
+  );
+  const clearActiveReplay = useCallback(() => {
+    const active = activeReplay.current;
+    activeReplay.current = null;
+    active?.request?.abort();
   }, []);
   const totalMoves = record?.moves.length ?? 0;
   const canStepBack = currentMoveIndex > 0;
@@ -447,18 +451,21 @@ function AccountReplayPanel({
   // ═══════════════════════════════════════════════════════════════════════════
 
   const cancelReplayLoad = useCallback(() => {
-    retireRead();
+    clearActiveReplay();
     setIsLoadingReplay(false);
     setSelectedGameId(null);
     setSelectedGameSource(undefined);
-  }, [retireRead]);
+  }, [clearActiveReplay]);
 
-  const finishReplayLoad = useCallback(() => {
-    restoreFocus.current = captureFocusReturn(contentRef.current);
-    // A failed read may leave its sibling running.
-    retireRead();
-    setIsLoadingReplay(false);
-  }, [retireRead]);
+  const finishReplayLoad = useCallback(
+    (opened?: GameSummary) => {
+      restoreFocus.current = captureFocusReturn(contentRef.current);
+      if (opened) activeReplay.current = { selected: opened, request: null };
+      else clearActiveReplay(); // A failed read may leave its sibling running.
+      setIsLoadingReplay(false);
+    },
+    [clearActiveReplay]
+  );
 
   // Read the current filters and selection without restarting the page request.
   const appendOlderGames = useEffectEvent((games: GameSummary[]) => {
@@ -468,10 +475,11 @@ function AccountReplayPanel({
     const merged = [...byId.values()];
     setUserGames(merged);
 
-    const selected = activeRead.current?.selected;
+    const selected = activeReplay.current?.selected;
     const latest = selected && byId.get(selected.id);
     if (selected && latest && recordingChanged(selected, latest)) {
-      finishReplayLoad();
+      if (activeReplay.current?.request) finishReplayLoad();
+      else returnToGames();
       setSelectedGameSource(replaySource(latest));
       setReplayError('The recording changed. Select the game again to load the updated replay.');
     }
@@ -583,13 +591,13 @@ function AccountReplayPanel({
 
   useLayoutEffect(() => {
     return () => {
-      retireRead();
+      clearActiveReplay();
       clearPlaybackTimer();
     };
-  }, [retireRead, clearPlaybackTimer]);
+  }, [clearActiveReplay, clearPlaybackTimer]);
 
   const exitReplay = useCallback(() => {
-    retireRead();
+    clearActiveReplay();
     clearPlaybackTimer();
 
     setReplay(null);
@@ -605,7 +613,7 @@ function AccountReplayPanel({
     onStateChange(null);
     onReplayModeChange(false);
     onAnimationChange?.(null);
-  }, [retireRead, clearPlaybackTimer, onStateChange, onReplayModeChange, onAnimationChange]);
+  }, [clearActiveReplay, clearPlaybackTimer, onStateChange, onReplayModeChange, onAnimationChange]);
 
   const returnToGames = useCallback(() => {
     restoreFocus.current = captureFocusReturn(contentRef.current);
@@ -875,16 +883,17 @@ function AccountReplayPanel({
       const gameId = selected.id;
       clearPlaybackTimer();
 
-      retireRead();
+      clearActiveReplay();
       const request = new AbortController();
-      activeRead.current = { request, selected };
+      activeReplay.current = { request, selected };
+      let opened = false;
       setIsLoadingReplay(true);
       setReplayError(null);
 
       // More closes immediately, but its queued toggle hasn't necessarily
       // unmounted us yet. Neither a late recording nor an error owns the board.
       const stillSelected = () => {
-        if (request !== activeRead.current?.request) return false;
+        if (request !== activeReplay.current?.request) return false;
         if (contentRef.current?.closest('details')?.open === false) {
           cancelReplayLoad();
           return false;
@@ -961,6 +970,7 @@ function AccountReplayPanel({
         setIsPlaying(false);
 
         onReplayModeChange(true);
+        opened = true;
       } catch (err) {
         if (!stillSelected()) return;
         setReplayError(replayReadMessage(err, 'Failed to load replay data for this game.'));
@@ -971,14 +981,15 @@ function AccountReplayPanel({
         onStateChange(null);
         onReplayModeChange(false);
       } finally {
-        if (request === activeRead.current?.request) finishReplayLoad();
+        if (request === activeReplay.current?.request)
+          finishReplayLoad(opened ? selected : undefined);
       }
     },
     [
       cancelReplayLoad,
       clearPlaybackTimer,
       finishReplayLoad,
-      retireRead,
+      clearActiveReplay,
       updateStateForIndex,
       triggerAnimationForIndex,
       onReplayModeChange,
@@ -989,7 +1000,7 @@ function AccountReplayPanel({
   // A pending request has not yet entered replay mode. Replacing the sandbox
   // must retire it before its response can take over the new board.
   useLayoutEffect(() => {
-    if (activeRead.current) cancelReplayLoad();
+    if (activeReplay.current?.request) cancelReplayLoad();
   }, [hostSession, cancelReplayLoad]);
 
   // Select a game from the list

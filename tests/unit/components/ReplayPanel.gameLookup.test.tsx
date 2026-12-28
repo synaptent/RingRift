@@ -710,6 +710,105 @@ describe('completed game browser', () => {
       }
     );
 
+    describe('an older page arriving during playback', () => {
+      async function playWhileLoading() {
+        const first = batch(0, 101);
+        const game = first.games[0];
+        Object.assign(game, { boardType: 'square8', moveCount: 1 });
+        list.mockResolvedValueOnce(first);
+        const finish = pending();
+        jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+          gameId: game.id,
+          totalMoves: 1,
+          moves: [
+            {
+              moveNumber: 1,
+              playerId: 'player',
+              playerName: 'First',
+              moveType: 'place_ring',
+              moveData: { type: 'place_ring', player: 1, to: { x: 0, y: 0 }, placementCount: 1 },
+              timestamp: game.createdAt,
+            },
+          ],
+        });
+        jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+          ...game,
+          isRated: false,
+          allowSpectators: false,
+          updatedAt: game.createdAt,
+          players: [{ id: 'player', username: 'First', rating: 1200 }],
+        });
+        const animate = jest.fn();
+        render(<ReplayPanel {...props} onAnimationChange={animate} />);
+        await screen.findByText(game.id);
+        fireEvent.change(screen.getByLabelText('Filter by board type'), {
+          target: { value: 'square8' },
+        });
+        await loadMore();
+        await act(async () => {
+          fireEvent.click(screen.getByText(game.id));
+        });
+        fireEvent.click(screen.getByLabelText('Play'));
+        const pause = screen.getByLabelText('Pause');
+        pause.focus();
+        expect(screen.getByText('Fork')).toBeVisible();
+        const next = batch(100, 101);
+        next.games[0] = { ...game };
+        return { animate, pause, next, finish };
+      }
+
+      beforeEach(() => {
+        jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it('withdraws the old board, fork and timer and focuses the corrected row', async () => {
+        const { animate, next, finish } = await playWhileLoading();
+        next.games[0].moveCount = 3;
+        await act(async () => finish(next));
+        expect(screen.queryByText('Fork')).toBeNull();
+        expect(screen.getByRole('alert')).toHaveTextContent(/recording changed/i);
+        const corrected = screen.getByRole('button', { name: /^g0 / });
+        expect(corrected).toHaveFocus();
+        expect(props.onReplayModeChange).toHaveBeenLastCalledWith(false);
+        expect(props.onStateChange).toHaveBeenLastCalledWith(null);
+        expect(animate).toHaveBeenLastCalledWith(null);
+        const calls = props.onStateChange.mock.calls.length;
+        expect(fireEvent.keyDown(corrected, { key: 'ArrowRight' })).toBe(true);
+        act(() => {
+          jest.advanceTimersByTime(2000);
+        });
+        expect(props.onStateChange).toHaveBeenCalledTimes(calls);
+        expect(gameApi.getGameHistory).toHaveBeenCalledTimes(1);
+      });
+
+      it('returns focus from help to the panel if a corrected row no longer matches the filter', async () => {
+        const { next, finish } = await playWhileLoading();
+        const help = render(<BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />);
+        next.games[0].boardType = 'hex8';
+        await act(async () => finish(next));
+        expect(screen.getByLabelText('Close board controls')).toHaveFocus();
+        help.unmount();
+        expect(screen.getByRole('button', { name: /Game Replay/ })).toHaveFocus();
+        expect(screen.queryByText('g0')).toBeNull();
+        expect(screen.getByLabelText('Filter by board type')).toHaveValue('square8');
+      });
+
+      it('keeps playing when only the displayed winner name changes', async () => {
+        const { pause, next, finish } = await playWhileLoading();
+        next.games[0].winnerName = 'Updated';
+        await act(async () => finish(next));
+        expect(pause).toHaveFocus();
+        expect(screen.queryByRole('alert')).toBeNull();
+        act(() => {
+          jest.advanceTimersByTime(1000);
+        });
+        expect(screen.getByLabelText('Playback position')).toHaveValue('1');
+      });
+    });
+
     it('keeps a filtered list usable when an overlapping correction removes the final page', async () => {
       const first = batch(0, 101);
       for (const game of first.games.slice(0, 11)) game.boardType = 'square8';
