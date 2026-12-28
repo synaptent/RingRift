@@ -47,14 +47,6 @@ export default function JoinByInvitePage() {
   return <Invitation key={inviteCode} inviteCode={inviteCode} />;
 }
 
-function signedOutOfStorage(): boolean {
-  try {
-    return !localStorage.getItem('token');
-  } catch {
-    return false;
-  }
-}
-
 function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   const { user } = useAuth();
   const userId = user?.id;
@@ -66,13 +58,13 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   // A storage event can briefly sign a tab out while the new profile loads.
   // Don't send that tab through login and automatically seat a different account.
   const [joinAs, setJoinAs] = useState<string | null | undefined>(marked ? null : userId);
-  const changed = joinAs !== userId;
+  const needsConfirmation = joinAs !== userId;
   useLayoutEffect(() => {
-    if (!changed) return;
-    setJoinAs(null);
-    // Back or reload must still ask after a switch. Remember the decision on
-    // this history entry without putting an account or credential in it.
-    if (!marked) {
+    if (needsConfirmation) setJoinAs(null);
+    // The account can change while this page is unmounted. Mark the first
+    // signed-in visit so Back and reload ask before taking a new seat.
+    // Store only the flag, never an account or credential.
+    if (userId && !marked) {
       const { pathname, search, hash } = location;
       navigate(
         { pathname, search, hash },
@@ -82,31 +74,27 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
         }
       );
     }
-  }, [changed, location, marked, navigate]);
+  }, [needsConfirmation, location, marked, navigate, userId]);
 
-  if (changed && !userId && inviteCode && InviteCodeSchema.safeParse(inviteCode).success) {
-    // A pending profile can complete a login redirect without a form submission.
-    // Keep the invitation mounted and omit the navigation bar's return link too.
-    if (!signedOutOfStorage()) {
-      return (
-        <main id="main-content" className="mx-auto max-w-md p-6 text-ink">
-          <h1 className="text-3xl font-extrabold">Your sign-in changed</h1>
-          <p role="status" className="my-4 text-soft">
-            You can choose whether to join once your account loads. If it doesn’t load, sign in
-            again and reopen the invitation.
-          </p>
-          <ButtonLink to="/login" variant="secondary">
-            Sign in separately
-          </ButtonLink>
-        </main>
-      );
-    }
+  if (
+    needsConfirmation &&
+    !userId &&
+    inviteCode &&
+    InviteCodeSchema.safeParse(inviteCode).success
+  ) {
+    // A delayed profile or a login reload can redirect without a form submission.
+    // Keep the invitation mounted and omit the navigation bar’s return link too.
     return (
-      <AccountPage title="Your sign-in changed" intro="Sign in to continue with this invitation.">
-        <ButtonLink to="/login" state={{ from: '/join/' + inviteCode }}>
-          Sign in to join
+      <main id="main-content" className="mx-auto max-w-md p-6 text-ink">
+        <h1 className="text-3xl font-extrabold">Check your account</h1>
+        <p role="status" className="my-4 text-soft">
+          You can choose whether to join once your account loads. If you’re signed out, sign in and
+          return to this invitation.
+        </p>
+        <ButtonLink to="/login" variant="secondary">
+          Sign in separately
         </ButtonLink>
-      </AccountPage>
+      </main>
     );
   }
 
@@ -114,8 +102,8 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   // render for a new invitation or viewer, before request effects run.
   return (
     <InviteAttempt
-      key={JSON.stringify([userId, changed, attempt])}
-      confirmJoin={changed ? () => setJoinAs(userId) : undefined}
+      key={JSON.stringify([userId, needsConfirmation, attempt])}
+      confirmJoin={needsConfirmation ? () => setJoinAs(userId) : undefined}
       username={user?.username}
       onRetry={() => setAttempt(attempt + 1)}
       inviteCode={inviteCode}
@@ -279,7 +267,7 @@ function InviteAttempt({
   const board = BOARD_CHOICES.find(({ value }) => value === gameInfo?.boardType);
   return (
     <AccountPage
-      title={askToJoin ? 'Your sign-in changed' : 'You can’t join this game'}
+      title={askToJoin ? 'Confirm your seat' : 'You can’t join this game'}
       intro={
         askToJoin ? (
           <p className="break-words">Join this game as {username || 'the current player'}?</p>

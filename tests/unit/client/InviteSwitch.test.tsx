@@ -19,7 +19,10 @@ function InviteRoutes() {
       <Route path="/" element="Home" />
       <Route path="/join/:inviteCode" element={<JoinByInvitePage />} />
       <Route path="/lobby" element={<Back />} />
-      <Route path="/login" element={user ? <Navigate to={state?.from ?? '/'} /> : <Back />} />
+      <Route
+        path="/login"
+        element={user ? <Navigate replace to={state?.from ?? '/'} /> : <Back />}
+      />
       <Route path="/game/:gameId" element={<div>Game board</div>} />
     </Routes>
   );
@@ -39,7 +42,9 @@ it.each([
   'separate sign-in',
   'back from sign-in',
   'back from lobby',
-])('requires a fresh seat decision after a storage event during an invite (%s)', async (stage) => {
+  'switch while away',
+  'same player returns',
+])('requires a fresh seat decision after an account change or return (%s)', async (stage) => {
   const original = api.defaults.adapter;
   const joins: string[] = [];
   const lookups: string[] = [];
@@ -79,14 +84,16 @@ it.each([
     return { config, status: 200, statusText: 'OK', headers: {}, data: { data } };
   };
   try {
+    const app = (load: number) => (
+      <MemoryRouter initialEntries={['/join/abcdefgh']}>
+        <AuthProvider key={load}>
+          <InviteRoutes />
+        </AuthProvider>
+      </MemoryRouter>
+    );
+    let page!: ReturnType<typeof render>;
     await act(async () => {
-      render(
-        <MemoryRouter initialEntries={['/join/abcdefgh']}>
-          <AuthProvider>
-            <InviteRoutes />
-          </AuthProvider>
-        </MemoryRouter>
-      );
+      page = render(app(1));
     });
     expect(lookups).toEqual(['alice']);
     expect(joins).toEqual(expected);
@@ -97,6 +104,30 @@ it.each([
         else localStorage.removeItem('token');
         window.dispatchEvent(new StorageEvent('storage', { key: 'token', oldValue, newValue }));
       });
+    if (stage === 'switch while away' || stage === 'same player returns') {
+      game.playerCount = 2;
+      await act(async () => {
+        release();
+      });
+      expect(screen.getByText(/game is full/i)).toBeVisible();
+      fireEvent.click(screen.getByRole('link', { name: 'Go to the lobby' }));
+      const switched = stage === 'switch while away';
+      if (switched) await switchViewer(bob);
+      game.playerCount = 1;
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      });
+      expect(joins).toEqual([]);
+      const viewer = switched ? 'bob' : 'alice';
+      expect(screen.getByText(`Join this game as ${viewer}?`)).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Confirm your seat' })).toBeVisible();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Join this game' }));
+      });
+      expect(lookups).toEqual(['alice', viewer, viewer]);
+      expect(joins).toEqual([viewer]);
+      return;
+    }
     await switchViewer(logout ? null : bob);
     if (pendingProfile) {
       // A login return remounts the invitation. An outstanding profile can
@@ -121,10 +152,17 @@ it.each([
       return;
     }
     if (logout) {
-      expect(screen.getByRole('link', { name: 'Sign in to join' })).toHaveAttribute(
-        'href',
-        '/login'
-      );
+      // Reloading a login page with a return path could join as a new player.
+      const signIn = screen.getByRole('link', { name: 'Sign in separately' });
+      expect(signIn).toHaveAttribute('href', '/login');
+      fireEvent.click(signIn);
+      expect(screen.getByRole('button', { name: 'Back' })).toBeVisible();
+      localStorage.setItem('token', bob);
+      await act(async () => {
+        page.rerender(app(2));
+      });
+      expect(joins).toEqual(expected);
+      expect(screen.getByText('Home')).toBeVisible();
       expect(lookups).toEqual(['alice']);
       return;
     }
