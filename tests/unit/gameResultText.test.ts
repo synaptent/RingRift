@@ -81,10 +81,10 @@ describe('describeGameResult', () => {
         rulesOptions: { scoring: 'multiplier' },
         points: [7, 50],
       })
-    ).toMatchObject({ decidedBy: null, reason: 'The final points total could not be confirmed.' });
+    ).toMatchObject({ decidedBy: null, reason: 'The deciding score could not be confirmed.' });
     for (const points of [undefined, [5], [5, 0], [5, NaN]]) {
       expect(describeEnd('ring_elimination', { ...end, points })).toMatchObject({
-        reason: 'The final points total could not be confirmed.',
+        reason: 'The deciding score could not be confirmed.',
         decidedBy: null,
       });
     }

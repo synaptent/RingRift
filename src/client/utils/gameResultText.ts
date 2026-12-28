@@ -83,7 +83,7 @@ export function describeGameResult({
       if (gameState && usesMultiplierScoring(gameState)) {
         const scoring = scoreEnding(result, gameState);
         if (scoring === 'ring_tiebreak') break;
-        if (scoring !== 'points') return say('The final points total could not be confirmed.');
+        if (scoring !== 'points') return say('The deciding score could not be confirmed.');
         const seat = gameState.players.findIndex((p) => p.playerNumber === winner);
         const points = gameState.turnPoints?.points[seat];
         return say(

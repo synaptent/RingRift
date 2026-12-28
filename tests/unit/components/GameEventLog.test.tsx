@@ -157,6 +157,9 @@ describe('GameEventLog', () => {
       setPoints([32, 47], 'active');
       rerender();
       expect(result.current.victoryMessage).toBe('Player P2 wins');
+      setPoints([32, 48]);
+      rerender();
+      expect(result.current.victoryMessage).toBe('Player P2 wins');
       setPoints([]);
       rerender();
       expect(result.current.victoryMessage).toBe('Player P2 wins');

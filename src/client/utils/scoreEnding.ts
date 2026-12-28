@@ -37,11 +37,13 @@ export function scoreEnding(
   const scores = state.turnPoints?.points;
   if (!Array.isArray(scores) || scores.length !== state.players.length) return 'unconfirmed';
   const seat = state.players.findIndex((player) => player.playerNumber === result.winner);
-  const total = scores[seat];
-  if (target === undefined || total === undefined || !Number.isSafeInteger(total) || total < 0) {
-    return 'unconfirmed';
+  if (target === undefined || seat < 0) return 'unconfirmed';
+  for (const [index, total] of scores.entries()) {
+    if (!Number.isSafeInteger(total) || total < 0) return 'unconfirmed';
+    // Another seat reaching the target contradicts this recorded winner.
+    if (index !== seat && total >= target) return 'unconfirmed';
   }
-  if (total >= target) return 'points';
+  if (scores[seat] >= target) return 'points';
   // A retained board may still precede the last action.
   if ('gameStatus' in state && state.gameStatus !== 'completed') return 'unconfirmed';
   return state.board.stacks.size === 0 ? 'ring_tiebreak' : 'unconfirmed';
