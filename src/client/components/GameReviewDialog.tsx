@@ -8,6 +8,7 @@ import {
   type Position,
 } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
+import { getValidMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { isStandardOpening, serializeGameNotation } from '../../shared/engine/gameNotation';
 import { applySwapSidesIdentitySwap } from '../../shared/engine/swapSidesHelpers';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
@@ -78,6 +79,31 @@ function describeStep(move: Move, boardType: BoardType, nameOf: (player: number)
     }
   };
   return `${nameOf(move.player)} ${did()}.`;
+}
+
+/** Give one legal example, not a ranking or a prediction of the outcome. */
+function skippedJump(review: GameReview, step: number): string {
+  const skipped = review.moves[step - 1];
+  if (skipped?.type !== 'skip_capture') return '';
+  const before = review.stateAt?.(step - 1);
+  if (
+    !before ||
+    before.gameStatus !== 'active' ||
+    before.currentPhase !== 'capture' ||
+    before.currentPlayer !== skipped.player ||
+    hasJoinedEdges(before.rulesOptions)
+  ) {
+    return '';
+  }
+
+  // A sandbox snapshot can predate its own move record. The last landing
+  // determines which stack could jump, so use the recording up to this point.
+  const moves = getValidMoves({ ...before, moveHistory: review.moves.slice(0, step - 1) });
+  const jump = moves.find((move) => move.type === 'overtaking_capture');
+  if (!jump?.from || !jump.captureTarget || !jump.to) return '';
+  const at = (pos: Position) =>
+    formatPosition(pos, { boardType: before.boardType, squareRankFromBottom: true });
+  return `One option was to jump from ${at(jump.from)} over ${at(jump.captureTarget)} to ${at(jump.to)}.`;
 }
 
 /** Mark where the step happened, so it can be found on a full board. */
@@ -210,6 +236,7 @@ export function GameReviewDialog({
     return nameOf(step - 1 <= swapIndex ? 3 - seat : seat);
   }
   const decisionHighlights = markStep(last);
+  const alternative = useMemo(() => (review ? skippedJump(review, step) : ''), [review, step]);
   const ending = review ? describeEnding(review, step) : '';
   const issue =
     error || (review && !board ? 'There is no picture of the board for this move.' : '');
@@ -378,6 +405,7 @@ export function GameReviewDialog({
               className="min-h-12 text-center text-base wrap-anywhere"
             >
               {last && describeStep(last, board.type, nameAtStep)}
+              {alternative && ` ${alternative}`}
               {ending ? `${last ? ' ' : ''}${ending}` : !last && 'The board before the first move.'}
             </p>
             <HistoryPlaybackPanel
