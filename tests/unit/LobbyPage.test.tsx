@@ -1563,7 +1563,9 @@ describe('LobbyPage', () => {
         expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
         // The initial lists succeeded before the socket authenticated.
         // Another tab renewed the token while the room started.
-        mockSocket.auth = { token: localStorage.getItem('token') ?? undefined };
+        const token = localStorage.getItem('token');
+        if (!token) throw new Error('Expected a signed-in lobby viewer');
+        mockSocket.auth = { token };
         const renewed =
           'test.' + btoa(JSON.stringify({ userId: 'test-user', rotation: 2 })) + '.signature';
         localStorage.setItem('token', renewed);
