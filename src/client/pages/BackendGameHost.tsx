@@ -380,12 +380,22 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   // Rematch events go to the whole room, including spectators. Only a
   // seated player still viewing the original game should follow the offer.
-  const canRematch = !!user?.id && isPlayer && gameId === routeGameId;
+  const isRematchPlayer = !!user?.id && isPlayer && gameId === routeGameId;
+  const canRematch = isRematchPlayer && isConnectionActive;
+  // An acceptance is broadcast to the entire room. With more than two
+  // seats, two other players can start a rematch while I review the result.
+  const rematchPath =
+    isRematchPlayer && rematchGameId && rematchGameId !== routeGameId
+      ? `/game/${rematchGameId}`
+      : null;
+  const twoPlayerRoom = gameState?.maxPlayers === 2 && gameState.players.length === 2;
   useEffect(() => {
-    if (canRematch && rematchGameId && rematchGameId !== routeGameId) {
-      navigate(`/game/${rematchGameId}`);
+    if (rematchPath && twoPlayerRoom) {
+      navigate(rematchPath);
     }
-  }, [canRematch, rematchGameId, routeGameId, navigate]);
+  }, [rematchPath, twoPlayerRoom, navigate]);
+  const openRematch =
+    canRematch && rematchPath && !twoPlayerRoom ? () => navigate(rematchPath) : undefined;
 
   // Diagnostics for phase / choice / connection are handled by useBackendDiagnosticsLog.
   // Choice countdown is owned by useBackendDecisionUI.
@@ -1121,12 +1131,14 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         }
         onClose={dismissVictoryModal}
         onReturnToLobby={() => navigate('/lobby')}
-        {...(canRematch && {
-          onRequestRematch: requestRematch,
-          onAcceptRematch: acceptRematch,
-          onDeclineRematch: declineRematch,
-        })}
-        {...(canRematch && rematchStatus && { rematchStatus })}
+        {...(openRematch && { onOpenRematch: openRematch })}
+        {...(canRematch &&
+          !openRematch && {
+            onRequestRematch: requestRematch,
+            onAcceptRematch: acceptRematch,
+            onDeclineRematch: declineRematch,
+          })}
+        {...(canRematch && !openRematch && rematchStatus && { rematchStatus })}
         {...(user?.id && { currentUserId: user.id })}
       />
 

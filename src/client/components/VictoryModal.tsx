@@ -101,6 +101,8 @@ interface VictoryModalProps {
   onCancelRematchCheck?: (() => void) | undefined;
   /** Called when user requests a rematch in backend games */
   onRequestRematch?: () => void;
+  /** Open a new multiplayer game without sending a second rematch request. */
+  onOpenRematch?: () => void;
   /** Called when user accepts a rematch request */
   onAcceptRematch?: (requestId: string) => void;
   /** Called when user declines a rematch request */
@@ -548,6 +550,7 @@ export function VictoryModal({
   onClose,
   onReturnToLobby,
   onReview,
+  onOpenRematch,
   onRematch,
   onCancelRematchCheck,
   onRequestRematch,
@@ -900,7 +903,12 @@ export function VictoryModal({
           </div>
 
           <div className="space-y-3 border-t border-slate-700 px-5 py-4 sm:px-7">
-            {(onRematch || onRequestRematch) && (
+            {onOpenRematch && (
+              <Button type="button" size="lg" onClick={onOpenRematch}>
+                Open rematch
+              </Button>
+            )}
+            {!onOpenRematch && (onRematch || onRequestRematch) && (
               <RematchSection
                 rematchStatus={rematchStatus}
                 onRematch={onRematch}

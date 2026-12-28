@@ -1,5 +1,6 @@
 import { SocketGameConnection } from '../../../src/client/services/GameConnection';
 import type { Move, PlayerChoice } from '../../../src/shared/types/game';
+import { createWakingSocket } from './GameConnection.testUtils';
 
 const events = new Map<string, (reason?: string) => void>();
 const mockSocket = {
@@ -139,41 +140,31 @@ describe('offline actions', () => {
 
   it.each(actions)('sends $label only over a connected socket', ({ send, event, expected }) => {
     const sendOnline = () => {
-      send();
+      expect(send()).toBe(true);
       expect(mockSocket.emit).toHaveBeenCalledTimes(1);
       expect(mockSocket.emit).toHaveBeenCalledWith(event, expect.objectContaining(expected));
       mockSocket.emit.mockClear();
     };
     sendOnline();
     mockSocket.connected = false;
-    send();
+    expect(send()).toBe(false);
     expect(mockSocket.emit).not.toHaveBeenCalled();
     events.get('disconnect')?.('transport close');
     expect(connection.status).toBe('disconnected');
     expect(connection.gameId).toBe('room');
-    send();
+    expect(send()).toBe(false);
     expect(mockSocket.emit).not.toHaveBeenCalled();
     join();
     sendOnline();
   });
 
   describe('when waking after the ping deadline', () => {
-    // Exercise the installed Socket.IO emit path, without opening any transport.
-    const { Manager } = jest.requireActual<typeof import('socket.io-client')>('socket.io-client');
-
     function wakingSocket(writable = true) {
-      const manager = new Manager({ autoConnect: false });
-      const socket = manager.socket('/');
-      const packet = jest.spyOn(manager, '_packet').mockImplementation(() => undefined);
-      const expired = jest.fn(() => true);
-      Object.assign(manager, { engine: { _hasPingExpired: expired, transport: { writable } } });
-      socket.emit('join_game', { gameId: 'room' });
-      const pendingJoin = socket.sendBuffer[0];
-      expect(pendingJoin).toBeDefined();
-      socket.connected = true;
+      const wake = createWakingSocket('room', writable);
+      const { socket } = wake;
       Object.assign(mockSocket, { sendBuffer: socket.sendBuffer });
       mockSocket.emit.mockImplementation(socket.emit.bind(socket));
-      return { socket, expired, pendingJoin, packet };
+      return wake;
     }
 
     afterEach(() => {
@@ -183,13 +174,13 @@ describe('offline actions', () => {
 
     it.each(actions)('does not replay a stale $label on the next connection', ({ send, event }) => {
       const { socket, expired, pendingJoin, packet } = wakingSocket();
-      send();
+      expect(send()).toBe(false);
       expect(expired).toHaveBeenCalled();
       expect(packet).not.toHaveBeenCalled();
       expect(socket.sendBuffer).toEqual([pendingJoin]);
 
       expired.mockReturnValue(false);
-      send();
+      expect(send()).toBe(true);
       expect(packet).toHaveBeenCalledTimes(1);
       expect(packet).toHaveBeenCalledWith(
         expect.objectContaining({ data: [event, expect.any(Object)] })

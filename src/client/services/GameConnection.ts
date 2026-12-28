@@ -539,11 +539,12 @@ export class SocketGameConnection implements GameConnection {
     return emitNow(socket, 'player_choice_response', response);
   }
 
-  respondToAIFallback(offerId: string, action: 'local' | 'retry'): void {
+  respondToAIFallback(offerId: string, action: 'local' | 'retry'): boolean {
     const socket = this.socketForSend();
     if (socket && this._gameId) {
-      emitNow(socket, 'ai_fallback_response', { gameId: this._gameId, offerId, action });
+      return emitNow(socket, 'ai_fallback_response', { gameId: this._gameId, offerId, action });
     }
+    return false;
   }
 
   sendChatMessage(text: string): boolean {
@@ -562,25 +563,27 @@ export class SocketGameConnection implements GameConnection {
     return emitNow(socket, 'chat_message', payload);
   }
 
-  requestRematch(): void {
+  // Rematch updates are broadcast to the room. A restored transport
+  // can send before it has rejoined and would miss its own response.
+  requestRematch(): boolean {
     const socket = this.socketForSend();
-    if (!socket || !this._gameId) {
+    if (!socket || !this._gameId || this.status !== 'connected') {
       console.warn('requestRematch called without active socket/game');
-      return;
+      return false;
     }
 
     const payload: RematchRequestClientPayload = {
       gameId: this._gameId,
     };
 
-    emitNow(socket, 'rematch_request', payload);
+    return emitNow(socket, 'rematch_request', payload);
   }
 
-  respondToRematch(requestId: string, accept: boolean): void {
+  respondToRematch(requestId: string, accept: boolean): boolean {
     const socket = this.socketForSend();
-    if (!socket) {
+    if (!socket || this.status !== 'connected') {
       console.warn('respondToRematch called without active socket');
-      return;
+      return false;
     }
 
     const payload: RematchResponseClientPayload = {
@@ -588,6 +591,6 @@ export class SocketGameConnection implements GameConnection {
       accept,
     };
 
-    emitNow(socket, 'rematch_respond', payload);
+    return emitNow(socket, 'rematch_respond', payload);
   }
 }

@@ -7,6 +7,7 @@ import { GameProvider, useGame } from '../../../src/client/contexts/GameContext'
 import { useBackendConnectionShell } from '../../../src/client/hooks/useBackendConnectionShell';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
 import { createTestGameState } from '../../utils/fixtures';
+import { createWakingSocket } from './GameConnection.testUtils';
 
 const mockOpen = jest.fn();
 jest.mock('socket.io-client', () => ({ io: () => mockOpen() }));
@@ -638,6 +639,226 @@ it('ignores play prompts and warnings sent after a result in the same batch', ()
   });
   expect(result.current.room.pendingChoice).toBeNull();
   expect(result.current.room.decisionPhaseTimeoutWarning).toBeNull();
+});
+
+function wakingTransport(socket: EventEmitter) {
+  const { socket: outgoing, packet, expired, pendingJoin } = createWakingSocket(gameId);
+  Object.assign(socket, {
+    sendBuffer: outgoing.sendBuffer,
+    emit: outgoing.emit.bind(outgoing),
+  });
+
+  return { outgoing, packet, expired, pendingJoin };
+}
+
+it.each(['retry', 'local'] as const)(
+  'immediately releases the AI fallback controls after an unsent %s on wake',
+  (action) => {
+    const { result, socket } = session();
+    const aiFallback = {
+      playerNumber: 1,
+      aiTier: 7,
+      hostId: 'host',
+      offerId: 'one',
+      reason: 'timeout',
+    };
+    act(() => {
+      socket.emit('game_state', { ...snapshot, data: { ...snapshot.data, meta: { aiFallback } } });
+    });
+    expect(result.current.room.aiFallback).toEqual(aiFallback);
+    const { outgoing, packet, expired, pendingJoin } = wakingTransport(socket);
+    const reply = () => result.current.room.respondToAIFallback('one', action);
+    act(reply);
+    expect(expired).toHaveBeenCalled();
+    expect(result.current.room.aiFallbackStatus).toBe('failed');
+    expect(outgoing.sendBuffer).toEqual([pendingJoin]);
+    expired.mockReturnValue(false);
+    tick(1000);
+    expect(packet).not.toHaveBeenCalled();
+    act(reply);
+    expect(result.current.room.aiFallbackStatus).toBe('sending');
+    expect(packet).toHaveBeenCalledTimes(1);
+    expect(packet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: ['ai_fallback_response', { gameId, offerId: 'one', action }],
+      })
+    );
+    tick(29000);
+    expect(result.current.room.aiFallbackStatus).toBe('sending');
+    tick(1000);
+    expect(result.current.room.aiFallbackStatus).toBe('failed');
+    expect(packet).toHaveBeenCalledTimes(1);
+  }
+);
+
+describe('rematches on a retained result', () => {
+  const final = { ...snapshot, data: { gameId, gameState: ended } };
+  const offer = () => ({
+    gameId,
+    id: 'challenge',
+    requesterId: 'two',
+    requesterUsername: 'Two',
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+  });
+
+  function finishedRoom() {
+    const room = session();
+    const requested = jest.fn();
+    const answered = jest.fn();
+    room.socket.on('rematch_request', requested);
+    room.socket.on('rematch_respond', answered);
+    act(() => {
+      room.socket.emit('game_over', {
+        type: 'game_over',
+        data: { gameId, gameResult: timeout, gameState: ended },
+        timestamp,
+      });
+    });
+    return { ...room, requested, answered };
+  }
+
+  it.each(['requestRematch', 'acceptRematch', 'declineRematch'] as const)(
+    'reports an unsent %s on wake and leaves the next attempt to the player',
+    (action) => {
+      const { socket, result } = finishedRoom();
+      const request = action === 'requestRematch';
+      if (!request) {
+        act(() => {
+          socket.emit('rematch_requested', offer());
+        });
+      }
+      const send = () => {
+        if (action === 'requestRematch') result.current.room.requestRematch();
+        else result.current.room[action]('challenge');
+      };
+
+      const { outgoing, packet, expired, pendingJoin } = wakingTransport(socket);
+      act(send);
+      expect(expired).toHaveBeenCalled();
+      expect(packet).not.toHaveBeenCalled();
+      expect(outgoing.sendBuffer).toEqual([pendingJoin]);
+      expect(toast.error).toHaveBeenCalledWith(
+        request
+          ? 'Rematch request not sent. Reconnect and try again.'
+          : 'Rematch reply not sent. Try again if the offer is still open.',
+        { id: 'rematch-offline' }
+      );
+      expect(result.current.room.rematchGameId).toBeNull();
+      expect(result.current.room.pendingRematchRequest?.id).toBe(request ? undefined : 'challenge');
+      expired.mockReturnValue(false);
+      tick(1000);
+      expect(packet).not.toHaveBeenCalled();
+      act(send);
+      expect(packet).toHaveBeenCalledTimes(1);
+      expect(packet).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: request
+            ? ['rematch_request', { gameId }]
+            : ['rematch_respond', { requestId: 'challenge', accept: action === 'acceptRematch' }],
+        })
+      );
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(outgoing.sendBuffer).toEqual([pendingJoin]);
+    }
+  );
+
+  it('waits for the final board before sending a new rematch request', () => {
+    const { socket, result, loseAndReturn, requested } = finishedRoom();
+    const ask = result.current.room.requestRematch;
+    loseAndReturn();
+    act(ask);
+    tick(10000);
+    act(ask);
+    expect(requested).not.toHaveBeenCalled();
+    act(() => {
+      socket.emit('game_state', final);
+    });
+    expect(requested).not.toHaveBeenCalled();
+    act(() => result.current.room.requestRematch());
+    expect(requested.mock.calls).toEqual([[{ gameId }]]);
+  });
+
+  it('drops the missed offer if the server restores only a result', () => {
+    const { socket, result, loseAndReturn } = finishedRoom();
+    act(() => {
+      socket.emit('rematch_requested', offer());
+    });
+    expect(result.current.room.pendingRematchRequest?.id).toBe('challenge');
+    loseAndReturn();
+    act(() => {
+      socket.emit('game_state', final);
+    });
+    expect(result.current.room.victoryState).toEqual(timeout);
+    expect(result.current.room.pendingRematchRequest).toBeNull();
+  });
+
+  it('ignores a queued offer and acceptance from a replaced socket for the same room', () => {
+    const { socket, result, loseAndReturn } = finishedRoom();
+    const lateOffer = socket.listeners('rematch_requested')[0];
+    const lateAnswer = socket.listeners('rematch_response')[0];
+    loseAndReturn();
+    tick(10000);
+    const next = transport();
+    act(() => {
+      result.current.shell.reconnect();
+      next.socket.emit('connect');
+      next.socket.emit('game_state', final);
+      lateOffer(offer());
+    });
+    expect(result.current.room.pendingRematchRequest).toBeNull();
+    const restored = offer();
+    act(() => {
+      next.socket.emit('rematch_requested', restored);
+      lateAnswer({
+        gameId,
+        requestId: restored.id,
+        status: 'accepted',
+        newGameId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      });
+    });
+    expect(result.current.room.rematchGameId).toBeNull();
+    expect(result.current.room.pendingRematchRequest).toEqual(restored);
+  });
+
+  it.each(['acceptRematch', 'declineRematch'] as const)(
+    'requires a fresh %s click for a restored offer with the same ID',
+    (respond) => {
+      const { socket, result, loseAndReturn, answered } = finishedRoom();
+      const original = offer();
+      act(() => {
+        socket.emit('rematch_requested', original);
+      });
+      const old = result.current.room[respond];
+      loseAndReturn();
+      act(() => {
+        socket.emit('game_state', final);
+        socket.emit('rematch_requested', { ...original });
+        old(original.id);
+      });
+      expect(result.current.room.pendingRematchRequest).toEqual(original);
+      expect(answered).not.toHaveBeenCalled();
+      act(() => result.current.room[respond](original.id));
+      expect(answered.mock.calls).toEqual([
+        [{ requestId: original.id, accept: respond === 'acceptRematch' }],
+      ]);
+    }
+  );
+
+  it('does not answer a newly delivered offer before the room is confirmed', () => {
+    const { socket, result, loseAndReturn, answered } = finishedRoom();
+    loseAndReturn();
+    act(() => {
+      socket.emit('rematch_requested', offer());
+    });
+    act(() => result.current.room.acceptRematch('challenge'));
+    expect(answered).not.toHaveBeenCalled();
+    act(() => {
+      socket.emit('game_state', final);
+    });
+    expect(answered).not.toHaveBeenCalled();
+    act(() => result.current.room.declineRematch('challenge'));
+    expect(answered.mock.calls).toEqual([[{ requestId: 'challenge', accept: false }]]);
+  });
 });
 
 it('requires final state after both automatic and manual reconnect to a finished room', () => {

@@ -359,7 +359,7 @@ export function GameProvider({
   );
   // Room events can arrive in one render batch. Correlate them synchronously
   // and remember superseded offers until leaving this game.
-  const activeRematch = useRef<string | null>(null);
+  const activeRematch = useRef<RematchRequestPayload | null>(null);
   const retiredRematches = useRef(new Set<string>());
   const [rematchGameId, setRematchGameId] = useState<string | null>(null);
   const [rematchLastStatus, setRematchLastStatus] = useState<
@@ -560,6 +560,10 @@ export function GameProvider({
         console.warn('Socket disconnected:', reason);
         retireLiveBoard();
         if (liveFallback.current) updateFallback(null);
+        // We can miss an answer during a disconnect. The server restores
+        // a still-pending offer on rejoin, potentially with the same ID.
+        activeRematch.current = null;
+        setPendingRematchRequest(null);
         setLastHeartbeatAt(null);
         if (reason !== 'io client disconnect' && isErrorReportingEnabled()) {
           void reportClientError(new Error(`Socket disconnected: ${reason}`), {
@@ -646,13 +650,14 @@ export function GameProvider({
         )
           return;
         const prior = activeRematch.current;
-        if (prior && prior !== payload.id) retiredRematches.current.add(prior);
-        activeRematch.current = payload.id;
-        setPendingRematchRequest(
-          typeof payload.requesterUsername === 'string'
-            ? payload
-            : { ...payload, requesterUsername: '' }
-        );
+        if (prior && prior.id !== payload.id) retiredRematches.current.add(prior.id);
+        const offer = {
+          ...payload,
+          requesterUsername:
+            typeof payload.requesterUsername === 'string' ? payload.requesterUsername : '',
+        };
+        activeRematch.current = offer;
+        setPendingRematchRequest(offer);
         setRematchGameId(null); // Clear any previous rematch game ID
         setRematchLastStatus(null);
       },
@@ -674,7 +679,7 @@ export function GameProvider({
         // An answer can beat the offer lookup on rejoin. Retire that ID even if
         // a different offer is on screen, without changing the visible decision.
         retiredRematches.current.add(requestId);
-        if (activeRematch.current !== null && activeRematch.current !== requestId) return;
+        if (activeRematch.current !== null && activeRematch.current.id !== requestId) return;
         if (nextGame !== undefined) {
           setRematchGameId(nextGame);
           setRematchLastStatus('accepted');
@@ -904,44 +909,48 @@ export function GameProvider({
       return;
     }
 
-    if (requestedGame.current?.gameId === gameId) connection.requestRematch();
+    if (requestedGame.current?.gameId === gameId && connection.requestRematch() === false) {
+      toast.error('Rematch request not sent. Reconnect and try again.', { id: 'rematch-offline' });
+    }
   }, [gameId]);
 
   // Receiving a terminal event can be valid without an offer. Answering
   // requires the displayed offer to still be active in this room.
-  const canAnswerRematch = useCallback(
-    (id: string) =>
-      pendingRematchRequest !== null &&
-      pendingRematchRequest.gameId === requestedGame.current?.gameId &&
-      pendingRematchRequest.id === id &&
-      activeRematch.current === id,
+  const answerRematch = useCallback(
+    (requestId: string, accept: boolean) => {
+      const connection = connectionRef.current;
+      if (!connection) {
+        console.warn(
+          accept
+            ? 'acceptRematch called without active connection'
+            : 'declineRematch called without active connection'
+        );
+        return;
+      }
+      if (
+        !pendingRematchRequest ||
+        pendingRematchRequest.gameId !== requestedGame.current?.gameId ||
+        pendingRematchRequest.id !== requestId ||
+        activeRematch.current !== pendingRematchRequest
+      )
+        return;
+
+      if (connection.respondToRematch(requestId, accept) === false) {
+        toast.error('Rematch reply not sent. Try again if the offer is still open.', {
+          id: 'rematch-offline',
+        });
+      }
+    },
     [pendingRematchRequest]
   );
 
   const acceptRematch = useCallback(
-    (requestId: string) => {
-      const connection = connectionRef.current;
-      if (!connection) {
-        console.warn('acceptRematch called without active connection');
-        return;
-      }
-
-      if (canAnswerRematch(requestId)) connection.respondToRematch(requestId, true);
-    },
-    [canAnswerRematch]
+    (requestId: string) => answerRematch(requestId, true),
+    [answerRematch]
   );
-
   const declineRematch = useCallback(
-    (requestId: string) => {
-      const connection = connectionRef.current;
-      if (!connection) {
-        console.warn('declineRematch called without active connection');
-        return;
-      }
-
-      if (canAnswerRematch(requestId)) connection.respondToRematch(requestId, false);
-    },
-    [canAnswerRematch]
+    (requestId: string) => answerRematch(requestId, false),
+    [answerRematch]
   );
 
   const value: GameContextType = {
@@ -982,20 +991,18 @@ export function GameProvider({
       )
         return;
       // A lost response must not lock both choices. Never resend on timeout.
-      const timer = setTimeout(() => {
+      const fail = () => {
         if (liveFallback.current !== pending || pending.timer !== timer) return;
-        pending.timer = null;
+        cancelFallbackWait(pending);
         setAiFallbackStatus('failed');
-      }, FALLBACK_CONFIRMATION_MS);
+      };
+      const timer = setTimeout(fail, FALLBACK_CONFIRMATION_MS);
       pending.timer = timer;
       setAiFallbackStatus('sending');
       try {
-        connection.respondToAIFallback(id, action);
+        if (connection.respondToAIFallback(id, action) === false) fail();
       } catch (error) {
-        if (liveFallback.current === pending && pending.timer === timer) {
-          cancelFallbackWait(pending);
-          setAiFallbackStatus('failed');
-        }
+        fail();
         throw error;
       }
     },
