@@ -45,6 +45,16 @@ function writeStoredToken(token: string): void {
   localStorage.setItem('token', token);
 }
 
+// Storage can become unavailable after startup. A pending profile response
+// must not replace the viewer if the tab can no longer check its owner.
+function currentStoredToken(): string | null {
+  try {
+    return localStorage.getItem('token');
+  } catch {
+    return null;
+  }
+}
+
 function clearStoredToken(): void {
   try {
     localStorage.removeItem('token');
@@ -56,143 +66,117 @@ function clearStoredToken(): void {
 export function AuthProvider({ children }: AuthProviderProps) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  // Monotonic session generation prevents stale startup getProfile() responses
-  // from overwriting a newer login/register/logout/401 transition.
+  // A newer account lookup or local auth action supersedes earlier profile reads.
   const sessionVersionRef = useRef(0);
   // Separate generation for explicit auth actions (login/register/logout) so
   // a late prior-session 401 event does not discard an in-flight sign-in.
   const authActionVersionRef = useRef(0);
   const mountedRef = useRef(true);
 
+  // Keep following the shared session while a replacement profile is pending.
+  // Null means signed out. An opaque token has no known account until the read succeeds.
+  const observedAccount = useRef<string | null | undefined>(null);
+
   useEffect(() => {
     let active = true;
     mountedRef.current = true;
-    const version = sessionVersionRef.current;
-    // Check if user is already logged in (let denied storage propagate to root ErrorBoundary)
-    const token = localStorage.getItem('token');
-    if (token) {
+    const loadStoredProfile = (token: string | null) => {
+      const version = ++sessionVersionRef.current;
+      setUser(null);
+      if (!token) {
+        observedAccount.current = null;
+        setIsLoading(false);
+        return;
+      }
+
+      const account = tokenAccount(token);
+      observedAccount.current = account;
+      const current = () => active && sessionVersionRef.current === version;
       authApi
         .getProfile()
         .then((userData) => {
-          if (!active || sessionVersionRef.current !== version) return;
+          if (!current()) return;
+          // Storage can change before the browser delivers its event. A renewal
+          // for this viewer can still use the original profile response.
+          const stored = currentStoredToken();
+          if (!stored || (account && account !== userData.id)) return;
+          if (stored !== token && (!account || tokenAccount(stored) !== account)) return;
+          observedAccount.current = userData.id;
           setUser(userData);
         })
         .catch((error: unknown) => {
-          if (!active || sessionVersionRef.current !== version) return;
-          // Only a rejection of the credentials ends the stored session. A
-          // network error, timeout, 5xx or 429 says nothing about the token,
-          // so it is kept and the next load can restore the session.
-          if (isRejectedCredentials(error)) {
+          // A rejection only applies to the credentials that were checked.
+          // Leave transient failures available for a retry on reload.
+          if (current() && isRejectedCredentials(error) && currentStoredToken() === token) {
+            observedAccount.current = null;
             clearStoredToken();
           }
         })
         .finally(() => {
-          if (!active || sessionVersionRef.current !== version) return;
-          setIsLoading(false);
+          if (current()) setIsLoading(false);
         });
-    } else {
-      setIsLoading(false);
-    }
+    };
+
+    const handleStorage = (event: StorageEvent) => {
+      // clear() reports a null key. Guest tabs do not adopt a new sign-in.
+      if (event.key !== 'token' && event.key !== null) return;
+      if (observedAccount.current === null) return;
+      const token = currentStoredToken();
+      const account = token && tokenAccount(token);
+      if (account && account === observedAccount.current) return;
+      loadStoredProfile(token);
+    };
+
+    // Keep the existing startup error boundary for browsers that deny storage.
+    loadStoredProfile(localStorage.getItem('token'));
+    window.addEventListener('storage', handleStorage);
     return () => {
       active = false;
       mountedRef.current = false;
+      window.removeEventListener('storage', handleStorage);
     };
   }, []);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-
-    const handleUnauthorized = () => {
-      sessionVersionRef.current += 1;
-      clearStoredToken();
-      setUser(null);
-      setIsLoading(false);
-    };
-
-    window.addEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized);
-    return () => window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized);
-  }, []);
-
-  // All tabs share one stored sign-in. When another tab ends or replaces it,
-  // this one must not go on showing the old account.
-  const shownUserId = user?.id;
-  useEffect(() => {
-    if (!shownUserId) return;
-
-    const handleStorage = (event: StorageEvent) => {
-      // clear() reports a null key.
-      if (event.key !== 'token' && event.key !== null) return;
-      const token = localStorage.getItem('token');
-      if (token && tokenAccount(token) === shownUserId) return;
-      const version = ++sessionVersionRef.current;
-      setUser(null);
-      if (!token) return;
-      authApi
-        .getProfile()
-        .then((userData) => {
-          if (sessionVersionRef.current === version) setUser(userData);
-        })
-        .catch(() => {
-          // Refused credentials are handled above. Otherwise a reload tries again.
-        });
-    };
-
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
-  }, [shownUserId]);
-
-  const login = async (email: string, password: string, rememberMe?: boolean) => {
+  const clearSession = useCallback(() => {
     sessionVersionRef.current += 1;
-    const actionVersion = ++authActionVersionRef.current;
-    try {
-      const { user: userData, token } = await authApi.login(email, password, rememberMe);
-      if (!mountedRef.current || authActionVersionRef.current !== actionVersion) {
-        return;
-      }
-      writeStoredToken(token);
-      setUser(userData);
-    } finally {
-      if (mountedRef.current && authActionVersionRef.current === actionVersion) {
-        setIsLoading(false);
-      }
-    }
-  };
-
-  const register = async (
-    email: string,
-    username: string,
-    password: string,
-    confirmPassword: string
-  ) => {
-    sessionVersionRef.current += 1;
-    const actionVersion = ++authActionVersionRef.current;
-    try {
-      const { user: userData, token } = await authApi.register(
-        email,
-        username,
-        password,
-        confirmPassword
-      );
-      if (!mountedRef.current || authActionVersionRef.current !== actionVersion) {
-        return;
-      }
-      writeStoredToken(token);
-      setUser(userData);
-    } finally {
-      if (mountedRef.current && authActionVersionRef.current === actionVersion) {
-        setIsLoading(false);
-      }
-    }
-  };
-
-  const logout = () => {
-    sessionVersionRef.current += 1;
-    authActionVersionRef.current += 1;
+    observedAccount.current = null;
     clearStoredToken();
     setUser(null);
     setIsLoading(false);
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener(AUTH_UNAUTHORIZED_EVENT, clearSession);
+    return () => window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, clearSession);
+  }, [clearSession]);
+
+  const signIn = async (request: () => Promise<{ user: User; token: string }>) => {
+    sessionVersionRef.current += 1;
+    const actionVersion = ++authActionVersionRef.current;
+    const current = () => mountedRef.current && authActionVersionRef.current === actionVersion;
+    try {
+      const { user: userData, token } = await request();
+      if (!current()) return;
+      writeStoredToken(token);
+      // Another tab may have started a profile lookup while the form was submitting.
+      sessionVersionRef.current += 1;
+      observedAccount.current = userData.id;
+      setUser(userData);
+    } finally {
+      if (current()) setIsLoading(false);
+    }
+  };
+
+  const login: AuthContextType['login'] = (email, password, rememberMe) =>
+    signIn(() => authApi.login(email, password, rememberMe));
+
+  const register: AuthContextType['register'] = (email, username, password, confirmPassword) =>
+    signIn(() => authApi.register(email, username, password, confirmPassword));
+
+  const logout = () => {
+    // Explicit logout also cancels pending sign-in forms. Passive expiry does not.
+    authActionVersionRef.current += 1;
+    clearSession();
     void authApi.logout();
   };
 

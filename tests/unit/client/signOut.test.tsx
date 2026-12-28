@@ -94,6 +94,7 @@ describe('signing out', () => {
       if (config.url?.startsWith('/auth')) return auth(config.url, config);
       const token = String(config.headers.Authorization ?? '').replace('Bearer ', '');
       if (!token || expired.has(token)) throw refuse(config);
+      await held.get('profile:' + accountOf(token));
       served.push(accountOf(token));
       return reply(config, { user: { id: accountOf(token) } });
     };
@@ -507,6 +508,24 @@ describe('signing out', () => {
           void window.dispatchEvent(new StorageEvent('storage', { key: 'token', newValue: token }))
       );
     };
+
+    it.each(['logout', 'replacement'])(
+      'retires a late profile after a second tab change to %s',
+      async (event) => {
+        const tab = openTab();
+        await signIn(tab, 'ann');
+        const release = hold('profile:ben');
+        elsewhere(accessToken('ben'));
+        await settle();
+        expect(tab.current.user).toBeNull();
+        elsewhere(event === 'logout' ? null : accessToken('charlie'));
+        await settle();
+        release();
+        await settle();
+        expect(served).toEqual(event === 'logout' ? ['ben'] : ['charlie', 'ben']);
+        expect(tab.current.user?.id).toBe(event === 'logout' ? undefined : 'charlie');
+      }
+    );
 
     it('signs this tab out and does not bring the account back', async () => {
       const tab = openTab();
