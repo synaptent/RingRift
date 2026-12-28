@@ -125,7 +125,9 @@ export default defineConfig({
    * ============================================ */
   webServer: {
     command: CI ? 'npm run dev:e2e' : 'npm run dev',
-    url: BASE_URL,
+    // Vite serves the page before the API listens. Probe through its proxy
+    // so even a shard that starts with sign-ups waits for both servers.
+    url: CI ? new URL('/api/health', BASE_URL).href : BASE_URL,
     timeout: 120_000, // 2 minutes to start (includes build time)
     reuseExistingServer: !CI, // Reuse running dev server locally
     stdout: 'pipe', // Capture stdout for debugging
