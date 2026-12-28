@@ -866,9 +866,16 @@ describe('RGN keeps the rules a game was played under', () => {
     const text = exported(final);
     expect(text).toContain('[Departures "play-on"]');
     const replayed = replayGameNotation(text);
-    for (let step = 0; step <= final.moveHistory.length; step++) {
-      assertStateParity(replayed.states[step], engine.getStateAtMoveIndex(step)!);
+    // A raw board snapshot can predate its own timeout record. Use the sandbox's
+    // resumable playback so the comparison includes exactly who had left by each step.
+    const playback = engine.getPlaybackUntil(final.moveHistory.length);
+    if (!playback) throw new Error('Missing sandbox playback for departure game');
+    const expected = [playback.initial, ...playback.snapshots];
+    expect(replayed.states).toHaveLength(expected.length);
+    for (const [step, state] of expected.entries()) {
+      assertStateParity(replayed.states[step], state);
     }
+    assertStateParity(replayed.finalState, final);
     expect(replayed.finished).toBe(final.gameStatus !== 'active');
     expect(exported(replayed.finalState)).toBe(text);
 
