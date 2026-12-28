@@ -52,30 +52,18 @@ export function PlaybackControls({
     ? Math.max(0, Math.min(safeTotal, Math.floor(currentMove)))
     : 0;
   const canPlay = !isLoading && (canStepForward || canRestart);
-  const progress = safeTotal > 0 ? (safeCurrent / safeTotal) * 100 : 0;
+  const canSeek = !isLoading && safeTotal > 0;
 
   const handleScrubberChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (isLoading || safeTotal <= 0) return;
-      const value = parseInt(e.target.value, 10);
+      if (!canSeek) return;
+      const value = e.currentTarget.valueAsNumber;
       if (!Number.isFinite(value)) return;
-      onJumpToMove(Math.max(0, Math.min(safeTotal, value)));
+      // Keyboard and assistive technology can seek without a pointer press.
+      if (isPlaying) onTogglePlay();
+      onJumpToMove(Math.max(0, Math.min(safeTotal, Math.round(value))));
     },
-    [isLoading, safeTotal, onJumpToMove]
-  );
-
-  const handleScrubberClick = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      if (isLoading || safeTotal <= 0) return;
-      const rect = e.currentTarget.getBoundingClientRect();
-      if (!Number.isFinite(rect.width) || rect.width <= 0) return;
-      const x = e.clientX - rect.left;
-      const percent = x / rect.width;
-      if (!Number.isFinite(percent)) return;
-      const move = Math.round(percent * safeTotal);
-      onJumpToMove(Math.max(0, Math.min(safeTotal, move)));
-    },
-    [isLoading, safeTotal, onJumpToMove]
+    [canSeek, isPlaying, onTogglePlay, safeTotal, onJumpToMove]
   );
 
   const buttonClass =
@@ -161,38 +149,22 @@ export function PlaybackControls({
         ))}
       </div>
 
-      {/* Scrubber / progress bar */}
       <div className="space-y-1">
-        <div
-          className="relative h-2 bg-slate-700 rounded-full cursor-pointer overflow-hidden"
-          onClick={handleScrubberClick}
-          role="slider"
-          aria-label="Playback position"
-          aria-valuemin={0}
-          aria-valuemax={safeTotal}
-          aria-valuenow={safeCurrent}
-        >
-          <div
-            className="absolute left-0 top-0 h-full bg-emerald-500 rounded-full transition-all duration-100"
-            style={{ width: `${progress}%` }}
-          />
-          {/* Thumb indicator */}
-          <div
-            className="absolute top-1/2 -translate-y-1/2 w-3 h-3 bg-white rounded-full shadow border border-slate-400"
-            style={{ left: `calc(${progress}% - 6px)` }}
-          />
-        </div>
-
-        {/* Hidden range input for keyboard accessibility */}
         <input
           type="range"
           min={0}
           max={safeTotal}
+          step={1}
           value={safeCurrent}
-          disabled={isLoading || safeTotal <= 0}
+          disabled={!canSeek}
+          onPointerDown={(event) => {
+            // Hold the displayed move even before the thumb starts moving.
+            if (event.button === 0 && canSeek && isPlaying) onTogglePlay();
+          }}
           onChange={handleScrubberChange}
-          className="sr-only"
+          className="block h-8 w-full cursor-pointer accent-emerald-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 disabled:cursor-not-allowed"
           aria-label="Playback position"
+          aria-valuetext={`Move ${safeCurrent} of ${safeTotal}`}
         />
 
         {/* Move counter */}

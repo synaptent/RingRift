@@ -869,6 +869,7 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       ['step button', 1],
       ['arrow key', 1],
       ['scrubber', 1],
+      ['scrubber press', 1],
       ['start button', 0],
     ] as const)(
       'holds the position chosen with the %s until Play resumes',
@@ -884,7 +885,11 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
             });
           };
           const position = screen.getByLabelText('Playback position', { selector: 'input' });
-          if (control === 'current row' || control === 'start button') {
+          if (
+            control === 'current row' ||
+            control === 'start button' ||
+            control === 'scrubber press'
+          ) {
             advance(250);
             expect(position).toHaveValue('1');
           }
@@ -898,6 +903,9 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
               break;
             case 'arrow key':
               fireEvent.keyDown(window, { key: 'ArrowRight' });
+              break;
+            case 'scrubber press':
+              fireEvent(position, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
               break;
             case 'scrubber':
               fireEvent.change(position, { target: { value: '1' } });
@@ -1093,6 +1101,21 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           select();
         });
         mockReconstructStateAtMove.mockClear();
+      });
+
+      it('lets the focused range seek once without also firing the replay shortcut', () => {
+        const position = screen.getByRole('slider', { name: 'Playback position' });
+        expect(position).toHaveValue('2');
+        position.focus();
+        expect(fireEvent.keyDown(position, { key: 'ArrowLeft' })).toBe(true);
+        expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+
+        // The browser updates the native range, then commits the same value.
+        fireEvent.input(position, { target: { value: '1' } });
+        fireEvent.change(position, { target: { value: '1' } });
+        expect(mockReconstructStateAtMove).toHaveBeenCalledTimes(1);
+        expect(position).toHaveValue('1');
+        expect(position).toHaveFocus();
       });
 
       it('leaves Space on Exit Replay available for native activation', () => {

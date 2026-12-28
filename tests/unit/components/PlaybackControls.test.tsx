@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
@@ -208,95 +207,67 @@ describe('PlaybackControls', () => {
   });
 
   describe('progress bar / scrubber', () => {
-    it('renders visual slider with correct aria attributes', () => {
-      render(<PlaybackControls {...defaultProps} currentMove={5} totalMoves={20} />);
+    it('exposes one playback position that a keyboard user can reach and change', async () => {
+      const user = userEvent.setup();
+      render(<PlaybackControls {...defaultProps} />);
 
-      // Get the visible slider (div with role="slider"), not the hidden input
-      const sliders = screen.getAllByRole('slider', { name: /Playback position/i });
-      const visualSlider = sliders.find((el) => el.tagName === 'DIV');
-
-      expect(visualSlider).toHaveAttribute('aria-valuemin', '0');
-      expect(visualSlider).toHaveAttribute('aria-valuemax', '20');
-      expect(visualSlider).toHaveAttribute('aria-valuenow', '5');
+      const position = screen.getByRole('slider', { name: 'Playback position' });
+      screen.getByRole('button', { name: '4x' }).focus();
+      await user.tab();
+      expect(position).toHaveFocus();
+      expect(position).toHaveAttribute('aria-valuetext', 'Move 5 of 20');
+      fireEvent.change(position, { target: { value: '6' } });
+      expect(defaultProps.onJumpToMove).toHaveBeenCalledTimes(1);
+      expect(defaultProps.onJumpToMove).toHaveBeenCalledWith(6);
     });
 
-    it('calls onJumpToMove when scrubber is clicked', () => {
-      const onJumpToMove = jest.fn();
-      render(<PlaybackControls {...defaultProps} onJumpToMove={onJumpToMove} totalMoves={100} />);
-
-      const sliders = screen.getAllByRole('slider', { name: /Playback position/i });
-      const visualSlider = sliders.find((el) => el.tagName === 'DIV')!;
-
-      // Mock getBoundingClientRect
-      jest.spyOn(visualSlider, 'getBoundingClientRect').mockReturnValue({
-        left: 0,
-        right: 100,
-        width: 100,
-        top: 0,
-        bottom: 10,
-        height: 10,
-        x: 0,
-        y: 0,
-        toJSON: () => {},
-      });
-
-      // Click at 50% of the scrubber
-      fireEvent.click(visualSlider, { clientX: 50 });
-
-      expect(onJumpToMove).toHaveBeenCalledWith(50);
+    it('offers the visible native scrubber for both dragging and keyboard use', () => {
+      render(<PlaybackControls {...defaultProps} />);
+      const position = screen.getByRole('slider', { name: 'Playback position' });
+      expect(position).not.toHaveClass('sr-only');
+      expect(position).toHaveAttribute('type', 'range');
+      expect(position).toHaveAttribute('min', '0');
+      expect(position).toHaveAttribute('max', '20');
+      expect(position).toHaveValue('5');
+      fireEvent.input(position, { target: { value: '10' } });
+      expect(defaultProps.onJumpToMove.mock.calls).toEqual([[10]]);
     });
 
-    it('clamps scrubber click to valid range', () => {
-      const onJumpToMove = jest.fn();
-      render(<PlaybackControls {...defaultProps} onJumpToMove={onJumpToMove} totalMoves={20} />);
-
-      const sliders = screen.getAllByRole('slider', { name: /Playback position/i });
-      const visualSlider = sliders.find((el) => el.tagName === 'DIV')!;
-
-      jest.spyOn(visualSlider, 'getBoundingClientRect').mockReturnValue({
-        left: 0,
-        right: 100,
-        width: 100,
-        top: 0,
-        bottom: 10,
-        height: 10,
-        x: 0,
-        y: 0,
-        toJSON: () => {},
-      });
-
-      // Click beyond 100%
-      fireEvent.click(visualSlider, { clientX: 150 });
-
-      // Should clamp to totalMoves (20)
-      expect(onJumpToMove).toHaveBeenCalledWith(20);
-    });
-  });
-
-  describe('hidden range input', () => {
-    it('renders hidden range input for keyboard accessibility', () => {
-      render(<PlaybackControls {...defaultProps} currentMove={5} totalMoves={20} />);
-
-      const sliders = screen.getAllByRole('slider', { name: /Playback position/i });
-      const rangeInput = sliders.find((el) => el.tagName === 'INPUT');
-
-      expect(rangeInput).toHaveAttribute('type', 'range');
-      expect(rangeInput).toHaveAttribute('min', '0');
-      expect(rangeInput).toHaveAttribute('max', '20');
-      expect(rangeInput).toHaveValue('5');
+    it('pauses before the first drag update without seeking or blocking the native action', () => {
+      render(<PlaybackControls {...defaultProps} isPlaying />);
+      const position = screen.getByRole('slider', { name: 'Playback position' });
+      const press = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+      expect(fireEvent(position, press)).toBe(true);
+      expect(defaultProps.onTogglePlay).toHaveBeenCalledTimes(1);
+      expect(defaultProps.onJumpToMove).not.toHaveBeenCalled();
     });
 
-    it('calls onJumpToMove when range input changes', () => {
-      const onJumpToMove = jest.fn();
-      render(<PlaybackControls {...defaultProps} onJumpToMove={onJumpToMove} />);
+    it('does not start a paused replay or pause on a secondary click', () => {
+      const { rerender } = render(<PlaybackControls {...defaultProps} />);
+      const position = screen.getByRole('slider', { name: 'Playback position' });
+      fireEvent(position, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+      rerender(<PlaybackControls {...defaultProps} isPlaying />);
+      fireEvent(position, new MouseEvent('pointerdown', { bubbles: true, button: 2 }));
+      expect(defaultProps.onTogglePlay).not.toHaveBeenCalled();
+      expect(defaultProps.onJumpToMove).not.toHaveBeenCalled();
+    });
 
-      const sliders = screen.getAllByRole('slider', { name: /Playback position/i });
-      const hiddenInput = sliders.find((el) => el.tagName === 'INPUT');
+    it('also pauses for a keyboard seek with no pointer press', () => {
+      render(<PlaybackControls {...defaultProps} isPlaying />);
+      const position = screen.getByRole('slider', { name: 'Playback position' });
+      fireEvent.change(position, { target: { value: '15' } });
+      expect(defaultProps.onTogglePlay).toHaveBeenCalledTimes(1);
+      expect(defaultProps.onJumpToMove.mock.calls).toEqual([[15]]);
+    });
 
-      if (hiddenInput) {
-        fireEvent.change(hiddenInput, { target: { value: '15' } });
-        expect(onJumpToMove).toHaveBeenCalledWith(15);
-      }
+    it.each([
+      [-1, 0],
+      [150, 20],
+    ])('bounds a seek to %i at move %i', (requested, expected) => {
+      render(<PlaybackControls {...defaultProps} />);
+      const position = screen.getByRole('slider', { name: 'Playback position' });
+      fireEvent.change(position, { target: { value: String(requested) } });
+      expect(defaultProps.onJumpToMove.mock.calls).toEqual([[expected]]);
     });
   });
 
@@ -325,21 +296,11 @@ describe('PlaybackControls', () => {
   });
 
   describe('progress calculation', () => {
-    it('shows 0% progress when currentMove is 0', () => {
-      render(<PlaybackControls {...defaultProps} currentMove={0} totalMoves={20} />);
-
-      // Get the visual slider (div with role="slider")
-      const sliders = screen.getAllByRole('slider', { name: /Playback position/i });
-      const visualSlider = sliders.find((el) => el.tagName === 'DIV');
-      expect(visualSlider).toHaveAttribute('aria-valuenow', '0');
-    });
-
-    it('shows 100% progress when currentMove equals totalMoves', () => {
-      render(<PlaybackControls {...defaultProps} currentMove={20} totalMoves={20} />);
-
-      const sliders = screen.getAllByRole('slider', { name: /Playback position/i });
-      const visualSlider = sliders.find((el) => el.tagName === 'DIV');
-      expect(visualSlider).toHaveAttribute('aria-valuenow', '20');
+    it.each([0, 20])('shows move %i at the correct end of the track', (move) => {
+      render(<PlaybackControls {...defaultProps} currentMove={move} totalMoves={20} />);
+      const position = screen.getByRole('slider');
+      expect(position).toHaveValue(String(move));
+      expect(position).toHaveAttribute('aria-valuetext', `Move ${move} of 20`);
     });
 
     it('handles totalMoves of 0 without error', () => {
