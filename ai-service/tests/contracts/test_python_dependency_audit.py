@@ -267,27 +267,35 @@ def test_audited_runtime_pins_and_ci_entrypoint_are_aligned() -> None:
     worker_dockerfile = (ROOT / "ai-service" / "docker" / "Dockerfile.cmaes-worker").read_text(encoding="utf-8")
     ci_workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
+    runtime_pins = {line.partition("#")[0].strip() for line in requirements.splitlines()}
+    inference_packages = {
+        token.strip("'\"")
+        for line in inference_dockerfile.splitlines()
+        if not line.lstrip().startswith("#")
+        for token in line.split()
+    }
+    inference_pins = ("fastapi==0.168.3", "starlette==1.10.0", "torch==2.13.0")
+    for pin in inference_pins:
+        assert pin in runtime_pins
+        assert pin in inference_packages
     for pin in (
-        "fastapi==0.168.1",
-        "starlette==1.10.0",
         "aiohttp==3.14.5",
-        "filelock>=4.6.1",
-        "opentelemetry-api==1.46.1",
-        "opentelemetry-sdk==1.46.1",
+        "filelock>=4.6.2",
+        "opentelemetry-api==1.46.2",
+        "opentelemetry-sdk==1.46.2",
+        "opentelemetry-exporter-otlp==1.46.2",
+        "opentelemetry-instrumentation-fastapi==0.67b2",
         "opentelemetry-exporter-jaeger-thrift==1.21.0",
-        "torch==2.13.0",
         "torchvision==0.28.0",
         "msgpack==1.2.4",
     ):
-        assert pin in requirements
+        assert pin in runtime_pins
     assert "-r requirements.txt" in dev_requirements.splitlines()
     assert "black==26.12.0" in dev_requirements
-    assert not any(line.startswith("p2pd") for line in requirements.splitlines())
+    assert not any(pin.lower().startswith("p2pd") for pin in runtime_pins)
     assert "torch==2.13.0" in main_dockerfile
     assert "torch-scatter" not in main_dockerfile
     assert "torch-sparse" not in main_dockerfile
-    for pin in ("fastapi==0.168.1", "starlette==1.10.0", "torch==2.13.0"):
-        assert pin in inference_dockerfile
     worker_requirement_filter = next(
         line for line in worker_dockerfile.splitlines() if "grep -E" in line
     )

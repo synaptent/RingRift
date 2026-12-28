@@ -1,12 +1,13 @@
 # AI Service Dependency Updates
 
-## Supported environment on 2026-12-17
+## Supported environment on 2026-12-28
 
 Use Python 3.11 or later for the default requirements. The filelock fixes require
 3.11. Refresh aiohttp, msgpack, Black and OpenTelemetry together. Install just
 the Thrift Jaeger adapter used in tracing. The obsolete combined exporter pulls
 in an incompatible gRPC adapter. The standard install omits the optional p2pd
-transport. Keep the dependency audit exception ledger empty.
+transport. See [Python audit exceptions](../docs/security/PYTHON_AUDIT_EXCEPTIONS.md)
+for the separate Pillow exception and its expiry.
 
 `requirements.txt` holds what the service needs to run, for the Docker images and the web
 server. Development, GitHub's checks and training machines install `requirements-dev.txt`,
@@ -21,6 +22,13 @@ which adds the test and check tools.
 ## Overview
 
 Updated all dependencies to be compatible with **NumPy 2.2.1** and **Python 3.13**.
+
+### Runtime patch updates (2026-12-28)
+
+FastAPI moves to `0.168.3` in both the service and inference image. The filelock
+minimum is `4.6.2`. OpenTelemetry API, SDK and OTLP exporter move together to
+`1.46.2`, with FastAPI instrumentation at `0.67b2`. The audit contract checks
+all six updates. The legacy Jaeger adapter and numerical packages are unchanged.
 
 ### Dependabot refresh (2026-12-24)
 
