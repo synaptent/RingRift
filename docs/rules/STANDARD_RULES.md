@@ -57,7 +57,8 @@ Computer players played the same openings with both claim rules (two players, 24
 sudden death → keep a stack.
 
 **Strong players**: three strengths, each with a judgement tuned under one claim rule and one tuned under the other.
-Every cell averages the six groups; 760 games a rule and column.
+Every cell averages the six groups; 760 games a rule and column. The openings are the same on `hex8`; 9% of those on `square8`
+and 28% on joined sides differ between the rules, because openings that lose at once were left out.
 
 | Measure                                  | `square8` to 48 | Joined sides to 36 | `hex8` to 56 | `hex8` to 60 |
 | ---------------------------------------- | --------------: | -----------------: | -----------: | -----------: |
@@ -71,6 +72,10 @@ Every cell averages the six groups; 760 games a rule and column.
 
 **Medium players** alone show a stronger effect: on `hex8` turns that gain 24 or more spaces fell from
 61 to 23% of games, the player with more stacks won 67 instead of 44%, and games of more than 40 turns rose from 17 to 31%.
+
+**Language models** played the computer and gave marks from 1 to 5 for wanting to play again. On `square8` to 48 they gave 1.3
+with sudden death (6 games, all lost to a claim, half of them within 7 turns) and 3.0 with keep a stack (17 games). On
+`hex8` to 60 they gave 2.5 (4 games) and 3.7 (12 games). These are few games.
 
 What this says:
 
@@ -106,7 +111,8 @@ Everything else stays: territory, last player standing, lines, recovery.
 
 `square8` is won at 48, twice the 24 rings. With the limit on claims, five groups of computer players ended on average
 45% of their games by territory, 41% by points and 14% otherwise at 48, and 33%, 59% and 8% at 42. The groups
-differ more at 48; 42 is the tested fallback.
+differ more at 48. Deep games at 45 were the steadiest: 35% territory, 59% points and 6% otherwise, and nearly the same
+for three different groups. 45 is the tested fallback.
 
 | Question                              | Answer                                                                                                                   |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
