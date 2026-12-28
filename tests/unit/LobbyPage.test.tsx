@@ -384,7 +384,8 @@ describe('LobbyPage', () => {
     expect(screen.queryByRole('button', { name: 'Copy the invite link' })).toBeNull();
     expect(gameApi.getUserGames).toHaveBeenCalledWith(
       'test-user',
-      expect.objectContaining({ status: 'active' })
+      expect.objectContaining({ status: 'active' }),
+      'test-user'
     );
     expect(mockNavigate).toHaveBeenCalledWith('/game/game-1');
     expect(gameApi.joinGame).not.toHaveBeenCalled();
