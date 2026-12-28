@@ -963,7 +963,11 @@ describe('account recording recovery', () => {
   }
   it('keeps the original account queue out of a different account at victory', async () => {
     const view = await play(owner, 'another');
-    await waitFor(() => expect(view.result.current.gameSaveStatus).toBe('saved-local'));
+    await waitFor(() => {
+      expect(storeData.size).toBe(1);
+      expect(held.size).toBe(0);
+    });
+    expect(view.result.current.gameSaveStatus).toBe('idle');
     await act(async () => {
       expect(await getPendingCount(owner)).toBe(1);
       expect(await getPendingCount('another')).toBe(0);
@@ -972,6 +976,12 @@ describe('account recording recovery', () => {
     expect(send).not.toHaveBeenCalled();
     expect(view.result.current.pendingLocalGames).toBe(0);
     expect(view.result.current.syncState?.pendingCount).toBe(0);
+
+    send.mockResolvedValue(response());
+    view.rerender(owner);
+    expect(view.result.current.gameSaveStatus).toBe('saved-local');
+    await waitFor(() => expect(storeData.size).toBe(0));
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('refreshes the original account count when a delayed save fails after A -> B -> A return', async () => {
@@ -1635,12 +1645,17 @@ describe('account recording recovery', () => {
   it('keeps a game started by an account out of guest history when sign-out precedes victory', async () => {
     send.mockResolvedValue(response());
     const v = await play(owner, '');
-    await waitFor(() => expect(v.result.current.gameSaveStatus).toBe('saved-local'));
+    await waitFor(() => {
+      expect(storeData.size).toBe(1);
+      expect(held.size).toBe(0);
+    });
+    expect(v.result.current.gameSaveStatus).toBe('idle');
     const { listGuestGames } = await import('../../../src/client/services/LocalGameStorage');
     expect(await listGuestGames()).toEqual([]);
     expect(await getPendingCount(owner)).toBe(1);
     expect(send).not.toHaveBeenCalled();
     v.rerender(owner);
+    expect(v.result.current.gameSaveStatus).toBe('saved-local');
     await waitFor(() => expect(storeData.size).toBe(0));
     expect(send).toHaveBeenCalledTimes(1);
   });

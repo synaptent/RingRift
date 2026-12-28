@@ -173,7 +173,7 @@ jest.mock('../../../src/client/services/GameSyncService', () => ({
 
 jest.mock('../../../src/client/services/ReplayService', () => ({
   __esModule: true,
-  getReplayService: () => ({ storeGame: mockStoreGame }),
+  getReplayService: () => ({ storeGame: mockStoreGame, isConfigured: () => true }),
 }));
 
 jest.mock('../../../src/client/contexts/SandboxContext', () => ({

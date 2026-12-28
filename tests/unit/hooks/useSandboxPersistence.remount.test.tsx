@@ -45,6 +45,7 @@ function fixture() {
       })
     );
   return {
+    engine,
     mount,
     advance: () => {
       moves = [
@@ -321,6 +322,78 @@ describe('retained recording choice', () => {
       expect(mockUpload).not.toHaveBeenCalled();
       expect(storeGameLocally).not.toHaveBeenCalled();
     });
+  });
+
+  it.each([true, false])(
+    'keeps OFF when the retained engine arrives after mount (sync %s)',
+    async (sync) => {
+      const board = fixture();
+      const first = board.mount(sync);
+      act(() => first.result.current.setAutoSaveGames(false));
+      first.unmount();
+
+      const view = renderHook(
+        (engine: ClientSandboxEngine | null) =>
+          useSandboxPersistence({
+            engine,
+            numPlayers: 2,
+            playerTypes: ['human', 'human'],
+            serverPersistenceEnabled: sync,
+          }),
+        { initialProps: null as ClientSandboxEngine | null }
+      );
+      expect(view.result.current.autoSaveGames).toBe(true);
+      view.rerender(board.engine);
+      board.finish();
+      await act(async () => view.rerender(board.engine));
+      expect(mockUpload).not.toHaveBeenCalled();
+      expect(storeGameLocally).not.toHaveBeenCalled();
+      expect(view.result.current.autoSaveGames).toBe(false);
+
+      await act(async () => view.result.current.setAutoSaveGames(true));
+      expect(sync ? mockUpload : storeGameLocally).toHaveBeenCalledTimes(1);
+      expect(view.result.current.gameSaveStatus).toBe(sync ? 'saved' : 'saved-local');
+    }
+  );
+
+  it('does not upload a retained account game that finished while the page was closed', async () => {
+    const board = fixture();
+    const useRecording = (engine: ClientSandboxEngine | null) =>
+      useSandboxPersistence({
+        engine,
+        accountId: 'owner',
+        numPlayers: 2,
+        playerTypes: ['human', 'human'],
+      });
+    const first = renderHook(useRecording, { initialProps: board.engine });
+    board.advance();
+    act(() => first.result.current.setAutoSaveGames(false));
+    first.unmount();
+    board.finish();
+
+    const view = renderHook(useRecording, { initialProps: null as ClientSandboxEngine | null });
+    await act(async () => view.rerender(board.engine));
+    expect(view.result.current.autoSaveGames).toBe(false);
+    expect(mockUpload).not.toHaveBeenCalled();
+    expect(storeGameLocally).not.toHaveBeenCalled();
+    await act(async () => view.result.current.setAutoSaveGames(true));
+    expect(mockUpload).toHaveBeenCalledTimes(1);
+    expect(view.result.current.gameSaveStatus).toBe('saved');
+  });
+
+  it('keeps OFF when leaving the board in the same update', async () => {
+    const board = fixture();
+    const first = board.mount(false);
+    act(() => {
+      first.result.current.setAutoSaveGames(false);
+      first.unmount();
+    });
+
+    const returned = board.mount(false);
+    board.finish();
+    await act(async () => returned.rerender());
+    expect(storeGameLocally).not.toHaveBeenCalled();
+    expect(returned.result.current.autoSaveGames).toBe(false);
   });
 
   it.each([true, false])('respects OFF on route return before move one (sync %s)', async (sync) => {
