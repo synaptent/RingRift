@@ -9,8 +9,12 @@ import {
   deleteCustomScenario,
   filterScenarios,
 } from '../../../src/client/sandbox/scenarioLoader';
-import type { ContractTestVector } from '../../../src/client/sandbox/scenarioTypes';
-import type { LoadableScenario } from '../../../src/client/sandbox/scenarioTypes';
+import type {
+  ContractTestVector,
+  LoadableScenario,
+} from '../../../src/client/sandbox/scenarioTypes';
+import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
+import { createTestGameState } from '../../utils/fixtures';
 import {
   CUSTOM_SCENARIOS_STORAGE_KEY,
   MAX_CUSTOM_SCENARIOS,
@@ -37,8 +41,26 @@ Object.defineProperty(window, 'localStorage', {
   value: localStorageMock,
 });
 
-// Mock fetch for async loading functions
-global.fetch = jest.fn();
+const createdAt = '2024-01-01T00:00:00.000Z';
+
+function createMockScenario(
+  id: string,
+  boardType: LoadableScenario['boardType'] = 'square8'
+): LoadableScenario {
+  const game = createTestGameState({ id, boardType, currentPlayer: 1 });
+  return {
+    id,
+    name: `Scenario ${id}`,
+    description: 'Test scenario',
+    category: 'custom',
+    tags: [],
+    boardType,
+    playerCount: game.players.length,
+    createdAt,
+    source: 'custom',
+    state: serializeGameState(game),
+  };
+}
 
 describe('scenarioLoader', () => {
   beforeEach(() => {
@@ -49,25 +71,25 @@ describe('scenarioLoader', () => {
   describe('vectorToScenario', () => {
     const createMockVector = (id: string): ContractTestVector => ({
       id,
+      version: 'v2',
+      source: 'test',
       description: 'Test vector description',
       category: 'placement',
       tags: ['test', 'unit'],
-      createdAt: '2024-01-01T00:00:00.000Z',
+      createdAt,
       input: {
-        state: {
-          board: {
-            type: 'square8',
-            cells: [],
-          },
-          players: [{ id: 1 }, { id: 2 }],
-          currentPlayer: 1,
-          currentPhase: 'ring_placement',
+        state: createMockScenario(id).state,
+        move: {
+          id: 'first-placement',
+          type: 'place_ring',
+          player: 1,
+          to: { x: 0, y: 0 },
+          timestamp: new Date(createdAt),
+          thinkTime: 0,
+          moveNumber: 1,
         },
-        move: { type: 'place_ring', to: { x: 0, y: 0 } },
       },
-      expected: {
-        valid: true,
-      },
+      expectedOutput: { status: 'complete', assertions: {} },
     });
 
     it('should convert vector to loadable scenario', () => {
@@ -100,12 +122,12 @@ describe('scenarioLoader', () => {
       const vector = createMockVector('test.vector');
       const scenario = vectorToScenario(vector);
 
-      expect(scenario.suggestedMove).toEqual({ type: 'place_ring', to: { x: 0, y: 0 } });
+      expect(scenario.suggestedMove).toEqual(vector.input.move);
     });
 
-    it('should handle empty tags', () => {
+    it('handles older vectors with missing tags', () => {
       const vector = createMockVector('test.vector');
-      delete (vector as any).tags;
+      Reflect.deleteProperty(vector, 'tags');
       const scenario = vectorToScenario(vector);
 
       expect(scenario.tags).toEqual([]);
@@ -113,17 +135,6 @@ describe('scenarioLoader', () => {
   });
 
   describe('loadCustomScenarios', () => {
-    const createMockScenario = (id: string): LoadableScenario => ({
-      id,
-      name: `Scenario ${id}`,
-      description: 'Test scenario',
-      category: 'custom',
-      tags: [],
-      boardType: 'square8',
-      playerCount: 2,
-      state: {} as any,
-    });
-
     it('should return empty array when no scenarios stored', () => {
       const scenarios = loadCustomScenarios();
       expect(scenarios).toEqual([]);
@@ -424,17 +435,6 @@ describe('scenarioLoader', () => {
   });
 
   describe('saveCustomScenario', () => {
-    const createMockScenario = (id: string): LoadableScenario => ({
-      id,
-      name: `Scenario ${id}`,
-      description: 'Test scenario',
-      category: 'custom',
-      tags: [],
-      boardType: 'square8',
-      playerCount: 2,
-      state: {} as any,
-    });
-
     it('should save new scenario', () => {
       const scenario = createMockScenario('new-1');
       saveCustomScenario(scenario);
@@ -510,17 +510,6 @@ describe('scenarioLoader', () => {
   });
 
   describe('deleteCustomScenario', () => {
-    const createMockScenario = (id: string): LoadableScenario => ({
-      id,
-      name: `Scenario ${id}`,
-      description: 'Test scenario',
-      category: 'custom',
-      tags: [],
-      boardType: 'square8',
-      playerCount: 2,
-      state: {} as any,
-    });
-
     it.each(['[{"id":"target"', '{"id":"target"}', '"text"', '42', 'null', ''])(
       'corrupt delete preserves unreadable bytes and retries after recovery (#%#)',
       (raw) => {
@@ -598,34 +587,25 @@ describe('scenarioLoader', () => {
   describe('filterScenarios', () => {
     const scenarios: LoadableScenario[] = [
       {
-        id: '1',
+        ...createMockScenario('1'),
         name: 'Ring Placement Tutorial',
         description: 'Learn basic placement',
         category: 'placement',
         tags: ['beginner', 'tutorial'],
-        boardType: 'square8',
-        playerCount: 2,
-        state: {} as any,
       },
       {
-        id: '2',
+        ...createMockScenario('2'),
         name: 'Capture Mechanics',
         description: 'Advanced capture strategies',
         category: 'capture',
         tags: ['advanced', 'capture'],
-        boardType: 'square8',
-        playerCount: 2,
-        state: {} as any,
       },
       {
-        id: '3',
+        ...createMockScenario('3', 'hex8'),
         name: 'Movement Guide',
         description: 'How to move pieces',
         category: 'movement',
         tags: ['beginner', 'guide'],
-        boardType: 'hex11',
-        playerCount: 2,
-        state: {} as any,
       },
     ];
 
@@ -646,7 +626,7 @@ describe('scenarioLoader', () => {
     });
 
     it('should filter by boardType', () => {
-      const result = filterScenarios(scenarios, { boardType: 'hex11' });
+      const result = filterScenarios(scenarios, { boardType: 'hex8' });
       expect(result).toHaveLength(1);
       expect(result[0].name).toBe('Movement Guide');
     });

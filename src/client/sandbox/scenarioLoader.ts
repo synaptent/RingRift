@@ -84,7 +84,7 @@ export function vectorToScenario(vector: ContractTestVector): LoadableScenario {
   };
 }
 
-// The picker waits for both remote catalogs before reading device saves.
+// Device saves are available while the two remote catalogs load.
 // Bound the full response even if the transport ignores cancellation.
 const CATALOG_TIMEOUT_MS = 8_000;
 
