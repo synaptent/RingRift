@@ -430,6 +430,18 @@ describe('GameHistoryPage', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
+    it('leaves the server missing-date placeholder blank in both downloads', async () => {
+      getUserGames.mockResolvedValueOnce(
+        reply([makeGame('undated', { createdAt: new Date(0).toISOString() })])
+      );
+      renderPage();
+      await screen.findByText('JSON');
+      const [json, csv] = await downloadBoth();
+      expect(JSON.parse(json)).toEqual([expect.objectContaining({ gameId: 'undated', date: '' })]);
+      expect(csv.split('\n')[1]).toMatch(/^"",/);
+      expect(screen.getByText('Date unavailable')).toBeVisible();
+    });
+
     it('does not show invalid or epoch dates for missing timestamps', async () => {
       getUserGames.mockResolvedValueOnce(
         reply([makeGame('bad', { createdAt: 'not-a-date' }), makeGame('none', { createdAt: null })])

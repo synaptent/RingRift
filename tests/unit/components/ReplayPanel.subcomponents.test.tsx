@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { GameList } from '../../../src/client/components/ReplayPanel/GameList';
@@ -142,6 +141,30 @@ describe('ReplayPanel subcomponents', () => {
         fireEvent.click(secondRow);
       }
       expect(onSelectGame).toHaveBeenCalledWith('game-2');
+    });
+
+    it('distinguishes otherwise identical replays that share the displayed ID prefix', () => {
+      const onSelectGame = jest.fn();
+      const ids = ['practice', 'practice-001', 'practice-002', 'abcd1234-5678'];
+      render(
+        <GameList
+          games={ids.map((gameId) => createGame({ gameId }))}
+          selectedGameId={null}
+          onSelectGame={onSelectGame}
+          total={ids.length}
+          offset={0}
+          limit={10}
+          hasMore={false}
+          onPageChange={jest.fn()}
+        />
+      );
+
+      expect(screen.getByText('practice')).toBeVisible();
+      expect(screen.getByText('practice-001')).toBeVisible();
+      expect(screen.getByText('practice-002')).toBeVisible();
+      expect(screen.getByText('abcd1234')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: /practice-002/ }));
+      expect(onSelectGame).toHaveBeenCalledWith('practice-002');
     });
 
     it('handles pagination buttons and disabled states', () => {

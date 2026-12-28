@@ -4,9 +4,12 @@
 
 import type { Ref } from 'react';
 import type { ReplayGameMetadata } from '../../types/replay';
+import { countIdPrefixes, historyDate } from '../../utils/completedGames';
 
 export interface GameListProps {
   games: ReplayGameMetadata[];
+  /** Count prefixes before filtering and paging, if the other pages are known. */
+  idPrefixCounts?: ReadonlyMap<string, number>;
   selectedGameId: string | null;
   selectedGameRef?: Ref<HTMLButtonElement>;
   onSelectGame: (gameId: string) => void;
@@ -25,8 +28,8 @@ export interface GameListProps {
 }
 
 export function formatDate(dateStr: string): string {
-  const date = new Date(dateStr);
-  if (Number.isNaN(date.getTime())) return '—';
+  const date = historyDate(dateStr);
+  if (!date) return '—';
   return date.toLocaleDateString(undefined, {
     month: 'short',
     day: 'numeric',
@@ -67,6 +70,7 @@ function formatTermination(reason: string | null): string {
 
 export function GameList({
   games,
+  idPrefixCounts,
   selectedGameId,
   selectedGameRef,
   onSelectGame,
@@ -101,12 +105,16 @@ export function GameList({
     );
   }
 
+  const prefixCounts = idPrefixCounts ?? countIdPrefixes(games.map((game) => game.gameId));
+
   return (
     <div className={`space-y-2 ${className}`}>
       {/* Game list */}
       <div className="max-h-48 overflow-y-auto space-y-1">
         {games.map((game) => {
           const isSelected = game.gameId === selectedGameId;
+          const prefix = game.gameId.slice(0, 8);
+          const showFullId = prefixCounts.get(prefix) !== 1;
           return (
             <button
               key={game.gameId}
@@ -119,15 +127,34 @@ export function GameList({
                   : 'bg-slate-800/60 border border-slate-700 text-slate-200 hover:border-slate-500'
               }`}
             >
+              {showFullId && (
+                <span className="block break-all font-mono text-[10px] text-slate-400">
+                  {game.gameId}
+                </span>
+              )}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-mono text-[10px] text-slate-400 truncate max-w-[60px]">
-                    {game.gameId.slice(0, 8)}
-                  </span>
+                  {!showFullId && (
+                    <span className="font-mono text-[10px] text-slate-400 truncate max-w-[60px]">
+                      {prefix}
+                    </span>
+                  )}
                   <span className="px-1.5 py-0.5 rounded bg-slate-700/80 text-[10px]">
                     {formatBoardType(game.boardType as string)}
                   </span>
-                  <span className="text-slate-400">{game.numPlayers}P</span>
+                  {/* A damaged snapshot may retain only the human account and omit AI seats. */}
+                  <span className="text-slate-400">
+                    {game.numPlayers === 1 ? (
+                      <>
+                        <span aria-hidden="true" title="Player count unavailable">
+                          ?P
+                        </span>
+                        <span className="sr-only">Player count unavailable</span>
+                      </>
+                    ) : (
+                      `${game.numPlayers}P`
+                    )}
+                  </span>
                 </div>
                 <div className="flex items-center gap-2 text-[10px]">
                   {game.winner !== null && (
