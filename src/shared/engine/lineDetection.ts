@@ -7,6 +7,7 @@ import {
   RingStack,
   stringToPosition,
 } from '../types/game';
+import { coordinateOn } from './joinedEdges';
 import { getEffectiveLineLengthThreshold } from './rulesConfig';
 
 const HEX_LINE_DIRECTIONS: readonly Position[] = [
@@ -79,6 +80,7 @@ function findLinesInternal(
 
   const size = board.size;
   const radius = isHex ? (size - 1) / 2 : 0;
+  const on = coordinateOn(board);
 
   const markers = board.markers as Map<string, MarkerInfo> | Record<string, MarkerInfo>;
   const stacks = board.stacks as Map<string, RingStack> | Record<string, RingStack>;
@@ -249,32 +251,32 @@ function findLinesInternal(
 
         // Walk forward
         const forward: Position[] = [];
-        let cx = sx + dx;
-        let cy = sy + dy;
-        while (cx >= 0 && cx < size && cy >= 0 && cy < size) {
+        let cx = on(sx + dx);
+        let cy = on(sy + dy);
+        while (cx >= 0 && cx < size && cy >= 0 && cy < size && forward.length + 1 < size) {
           const k = `${cx},${cy}`;
           if (getMarkerPlayerSquare(k) !== playerId || isBlockedSquare(k)) {
             break;
           }
           visited.add(k);
           forward.push({ x: cx, y: cy });
-          cx += dx;
-          cy += dy;
+          cx = on(cx + dx);
+          cy = on(cy + dy);
         }
 
         // Walk backward
         const backward: Position[] = [];
-        cx = sx - dx;
-        cy = sy - dy;
-        while (cx >= 0 && cx < size && cy >= 0 && cy < size) {
+        cx = on(sx - dx);
+        cy = on(sy - dy);
+        while (cx >= 0 && cx < size && cy >= 0 && cy < size && forward.length + 1 < size) {
           const k = `${cx},${cy}`;
           if (getMarkerPlayerSquare(k) !== playerId || isBlockedSquare(k)) {
             break;
           }
           visited.add(k);
           backward.push({ x: cx, y: cy });
-          cx -= dx;
-          cy -= dy;
+          cx = on(cx - dx);
+          cy = on(cy - dy);
         }
 
         const totalLen = backward.length + 1 + forward.length;

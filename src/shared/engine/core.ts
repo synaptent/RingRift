@@ -10,6 +10,7 @@ import {
   type GamePhase,
 } from '../types/game';
 import { debugLog, flagEnabled } from '../utils/envFlags';
+import { planeAround, pointOnRay, squareOn } from './joinedEdges';
 import { isDeparture, playsOnAfterDeparture } from './departures';
 
 /**
@@ -226,6 +227,22 @@ export function getPathPositions(from: Position, to: Position): Position[] {
 }
 
 /**
+ * {@link getPathPositions} on this board. With joined edges the path follows
+ * `direction`, over the edge if need be.
+ */
+export function getPathOnBoard(
+  board: Pick<BoardState, 'edges'>,
+  from: Position,
+  to: Position,
+  direction: Position | undefined
+): Position[] {
+  if (!board.edges) return getPathPositions(from, to);
+  const end = pointOnRay(from, to, direction);
+  if (!end) throw new Error('A move on joined edges must name the direction it takes');
+  return getPathPositions(from, end).map((pos) => squareOn(board, pos));
+}
+
+/**
  * Calculate distance between two positions based on board type.
  * - Square boards: Chebyshev (king-move) distance
  * - Hex boards: cube-coordinate distance
@@ -253,6 +270,8 @@ export function calculateDistance(boardType: BoardType, from: Position, to: Posi
  * future client-side harnesses.
  */
 export interface CaptureSegmentBoardView {
+  /** Set when left joins right and top joins bottom. */
+  edges?: BoardState['edges'] | undefined;
   /** True if the position is on the board and addressable. */
   isValidPosition(pos: Position): boolean;
   /** True if this space is a collapsed territory space (cannot move/capture through or land on). */
@@ -279,6 +298,8 @@ export interface CaptureSegmentBoardView {
  * responsibilities clear.
  */
 export interface MovementBoardView {
+  /** Set when left joins right and top joins bottom. */
+  edges?: BoardState['edges'] | undefined;
   /** True if the position is on the board and addressable. */
   isValidPosition(pos: Position): boolean;
   /** True if this space is a collapsed territory space (cannot move/capture through or land on). */
@@ -313,7 +334,8 @@ export function validateCaptureSegmentOnBoard(
   target: Position,
   landing: Position,
   player: number,
-  board: CaptureSegmentBoardView
+  board: CaptureSegmentBoardView,
+  direction?: Position
 ): boolean {
   const debug = flagEnabled('RINGRIFT_DEBUG_CAPTURE');
 
@@ -344,6 +366,14 @@ export function validateCaptureSegmentOnBoard(
   ) {
     debugLog(debug, 'Invalid position(s)');
     return false;
+  }
+
+  if (board.edges) {
+    const over = pointOnRay(from, target, direction);
+    const end = pointOnRay(from, landing, direction);
+    if (!over || !end) return false;
+    const plane = planeAround(board, from);
+    return validateCaptureSegmentOnBoard(boardType, from, over, end, player, plane);
   }
 
   const attacker = board.getStackAt(from);
@@ -513,6 +543,10 @@ export function hasAnyLegalMoveOrCaptureFromOnBoard(
     debug?: boolean;
   }
 ): boolean {
+  if (board.edges) {
+    const plane = planeAround(board, from);
+    return hasAnyLegalMoveOrCaptureFromOnBoard(boardType, from, player, plane, options);
+  }
   const debug = options?.debug || process.env.RINGRIFT_DEBUG_MOVEMENT === 'true';
   const stack = board.getStackAt(from);
   if (!stack || stack.controllingPlayer !== player) {
@@ -816,6 +850,8 @@ export function legacyFingerprintGameState(state: GameState): string {
     meta += `:${state.rulesOptions.scoring}:${points.join(',')}:${ringsAtTurnStart}`;
   }
 
+  if (state.board.edges) meta += `:edges-${state.board.territoryJoins ?? 'sides'}`;
+
   return [
     meta,
     playersMeta,
@@ -922,9 +958,9 @@ export function applyMarkerEffectsAlongPathOnBoard(
   to: Position,
   playerNumber: number,
   helpers: MarkerPathHelpers,
-  options?: { leaveDepartureMarker?: boolean }
+  options?: { leaveDepartureMarker?: boolean; direction?: Position | undefined }
 ): void {
-  const path = getPathPositions(from, to);
+  const path = getPathOnBoard(board, from, to, options?.direction);
   if (path.length === 0) return;
 
   const leaveDepartureMarker = options?.leaveDepartureMarker !== false;

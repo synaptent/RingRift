@@ -1,6 +1,7 @@
 import React from 'react';
 import { BoardView, type MoveAnimationData } from '../BoardView';
 import type { BoardClaim, BoardDeparture } from '../../utils/boardPlayback';
+import type { PathStep } from '../board/geometry';
 import type { StackDrag } from '../board/useStackDrag';
 import type { BoardState, Position } from '../../../shared/types/game';
 import type {
@@ -23,7 +24,7 @@ export interface SandboxBoardSectionProps {
   /** What the live game shows happening besides a move. */
   claim?: BoardClaim | undefined;
   leaving?: BoardDeparture | undefined;
-  chainCapturePath: Position[] | undefined;
+  chainCapturePath: PathStep[] | undefined;
   /** The space that shakes because the last press did nothing. */
   shakingCellKey: string | null;
   overlays: {

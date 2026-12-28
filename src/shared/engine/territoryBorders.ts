@@ -1,6 +1,7 @@
 import type { BoardState, Position } from './types';
 import type { AdjacencyType } from '../types/game';
-import { BOARD_CONFIGS, positionToString } from '../types/game';
+import { positionToString } from '../types/game';
+import { coordinateOn, territoryAdjacencyOf } from './joinedEdges';
 
 /****************************************************************************
  * Shared border-marker helper (RR-CANON-R145 step 2)
@@ -65,9 +66,10 @@ export function getBorderMarkerPositionsForRegion(
     }
   }
 
-  const territoryAdjacency: AdjacencyType = BOARD_CONFIGS[board.type].territoryAdjacency;
+  const territoryAdjacency: AdjacencyType = territoryAdjacencyOf(board);
   const borderMarkers = new Map<string, Position>();
   const size = board.size;
+  const on = coordinateOn(board);
 
   if (territoryAdjacency === 'hexagonal') {
     const radius = (size - 1) / 2;
@@ -97,8 +99,8 @@ export function getBorderMarkerPositionsForRegion(
     for (const space of regionSpaces) {
       for (let i = 0; i < VON_NEUMANN_DIRECTIONS.length; i++) {
         const dir = VON_NEUMANN_DIRECTIONS[i];
-        const nx = space.x + dir.x;
-        const ny = space.y + dir.y;
+        const nx = on(space.x + dir.x);
+        const ny = on(space.y + dir.y);
         if (nx < 0 || nx >= size || ny < 0 || ny >= size) continue;
         const key = `${nx},${ny}`;
         if (regionSet.has(key) || borderMarkers.has(key)) continue;
@@ -108,14 +110,14 @@ export function getBorderMarkerPositionsForRegion(
       }
     }
   } else {
-    // Fallback: Moore adjacency on square boards (used only for any legacy
-    // callers that configure territoryAdjacency as 'moore').
+    // Moore adjacency on square boards: joined edges with territory joining
+    // over corners.
     for (const space of regionSpaces) {
       for (let dx = -1; dx <= 1; dx++) {
         for (let dy = -1; dy <= 1; dy++) {
           if (dx === 0 && dy === 0) continue;
-          const nx = space.x + dx;
-          const ny = space.y + dy;
+          const nx = on(space.x + dx);
+          const ny = on(space.y + dy);
           if (nx < 0 || nx >= size || ny < 0 || ny >= size) continue;
           const key = `${nx},${ny}`;
           if (regionSet.has(key) || borderMarkers.has(key)) continue;

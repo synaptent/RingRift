@@ -33,12 +33,13 @@ import type { ValidationResult, OvertakingCaptureAction, ContinueChainAction } f
 
 import {
   getMovementDirectionsForBoardType,
-  getPathPositions,
+  getPathOnBoard,
   calculateCapHeight,
   validateCaptureSegmentOnBoard,
   CaptureSegmentBoardView,
 } from '../core';
 
+import { directionId, planeAround, squareAndDirection, squareOn } from '../joinedEdges';
 import { isValidPosition } from '../validators/utils';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -84,6 +85,8 @@ export interface ChainCaptureState {
  * stack/marker projections.
  */
 export interface CaptureBoardAdapters {
+  /** Set when left joins right and top joins bottom. */
+  edges?: BoardState['edges'] | undefined;
   /** True if the position is on the board and addressable. */
   isValidPosition(pos: Position): boolean;
   /** True if this space is a collapsed territory space. */
@@ -191,6 +194,8 @@ export interface CaptureSegmentParams {
   target: Position;
   /** Landing position after the capture. */
   landing: Position;
+  /** The way the stack goes, on a board with joined edges. */
+  direction?: Position | undefined;
   /** Player performing the capture. */
   player: number;
 }
@@ -251,6 +256,7 @@ function createBoardAdapters(
   size: number
 ): CaptureBoardAdapters {
   return {
+    edges: board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, boardType, size),
     isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
     getStackAt: (pos: Position) => {
@@ -279,6 +285,7 @@ function createBoardView(
   size: number
 ): CaptureSegmentBoardView {
   return {
+    edges: board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, boardType, size),
     isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
     getStackAt: (pos: Position) => {
@@ -339,6 +346,7 @@ export function validateCaptureMove(state: GameState, move: Move): CaptureValida
     from: move.from,
     captureTarget: move.captureTarget,
     to: move.to,
+    direction: move.direction,
   });
 }
 
@@ -414,7 +422,8 @@ export function validateCapture(
     action.captureTarget,
     action.to,
     action.playerId,
-    boardView
+    boardView,
+    action.direction
   );
 
   if (!isValid) {
@@ -449,6 +458,15 @@ export function enumerateCaptureMoves(
   adapters: CaptureBoardAdapters,
   moveNumber: number
 ): Move[] {
+  if (adapters.edges) {
+    const plane = planeAround(adapters, from);
+    return enumerateCaptureMoves(boardType, from, playerNumber, plane, moveNumber).map((move) => ({
+      ...move,
+      ...(move.captureTarget && { captureTarget: squareOn(adapters, move.captureTarget) }),
+      ...squareAndDirection(from, move.to),
+    }));
+  }
+
   const results: Move[] = [];
   const directions = getMovementDirectionsForBoardType(boardType);
 
@@ -634,7 +652,7 @@ export function enumerateChainCaptureSegments(
   return moves.map((m) => ({
     ...m,
     type: targetType as Move['type'],
-    id: `${targetType}-${m.from ? positionToString(m.from) : 'unknown'}-${m.captureTarget ? positionToString(m.captureTarget) : 'unknown'}-${positionToString(m.to)}-${moveNumber}`,
+    id: `${targetType}-${m.from ? positionToString(m.from) : 'unknown'}-${m.captureTarget ? positionToString(m.captureTarget) : 'unknown'}-${positionToString(m.to)}${directionId(m)}-${moveNumber}`,
   }));
 }
 
@@ -743,8 +761,8 @@ export function mutateCapture(
 
   // 2.5 Process markers along the path (flip opponent's, collapse own)
   // Path includes from -> target -> landing
-  const path1 = getPathPositions(action.from, action.captureTarget);
-  const path2 = getPathPositions(action.captureTarget, action.to);
+  const path1 = getPathOnBoard(newState.board, action.from, action.captureTarget, action.direction);
+  const path2 = getPathOnBoard(newState.board, action.captureTarget, action.to, action.direction);
 
   // Combine paths, getting intermediate cells only
   // path1: [from, ..., target]
@@ -932,6 +950,7 @@ export function applyCaptureSegment(
     from: params.from,
     captureTarget: params.target,
     to: params.landing,
+    direction: params.direction,
   };
 
   const nextState = mutateCapture(state, action);
@@ -984,6 +1003,7 @@ export function applyCapture(state: GameState, move: Move): CaptureMutationResul
       from: move.from,
       captureTarget: move.captureTarget,
       to: move.to,
+      direction: move.direction,
     });
 
     // Compute chain capture continuations once (avoids duplicate enumeration)

@@ -263,6 +263,10 @@ export interface RulesOptions {
    * it, so one is left after paying. A claim in a recovery turn is not limited.
    */
   territoryClaim?: 'keep-a-stack';
+  /** 'joined': left joins right and top joins bottom. Square8 only; also off by default. */
+  boardEdges?: 'joined';
+  /** With joined edges: territory also connects over corners, not only over sides. */
+  territoryJoins?: 'corners';
 }
 
 /**
@@ -480,6 +484,12 @@ export interface Move {
    * may supply a harmless sentinel.
    */
   to: Position;
+
+  /**
+   * The step a stack moves or captures along, x and y each -1, 0 or 1. Only on a
+   * board with joined edges, where two rays can lead to the same square.
+   */
+  direction?: Position;
 
   /** For legacy 'build_stack' moves: how many rings are transferred. */
   buildAmount?: number;
@@ -830,6 +840,10 @@ export interface BoardState {
   eliminatedRings: { [player: number]: number }; // Count of eliminated rings per player
   size: number;
   type: BoardType;
+  /** Left joins right and top joins bottom (`rulesOptions.boardEdges`). Absent on normal boards. */
+  edges?: 'joined';
+  /** Territory connects over corners too (`rulesOptions.territoryJoins`). */
+  territoryJoins?: 'corners';
 }
 
 export interface TimeControl {

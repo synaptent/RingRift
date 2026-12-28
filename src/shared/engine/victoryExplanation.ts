@@ -20,7 +20,8 @@
  */
 
 import type { GameState, Position, BoardState } from '../types/game';
-import { positionToString, BOARD_CONFIGS } from '../types/game';
+import { positionToString } from '../types/game';
+import { squareOn, territoryAdjacencyOf } from './joinedEdges';
 import type {
   GameEndExplanation,
   GameEndEngineView,
@@ -318,8 +319,7 @@ function groupIntoConnectedRegions(positions: Position[], board: BoardState): Po
  * Uses the board's configured territory adjacency type.
  */
 function getTerritoryNeighborsForMiniRegion(pos: Position, board: BoardState): Position[] {
-  const config = BOARD_CONFIGS[board.type];
-  const adjacencyType = config.territoryAdjacency;
+  const adjacencyType = territoryAdjacencyOf(board);
   const neighbors: Position[] = [];
   const { x, y, z } = pos;
 
@@ -348,14 +348,14 @@ function getTerritoryNeighborsForMiniRegion(pos: Position, board: BoardState): P
       { x: -1, y: 0 },
     ];
     for (const dir of directions) {
-      neighbors.push({ x: x + dir.x, y: y + dir.y });
+      neighbors.push(squareOn(board, { x: x + dir.x, y: y + dir.y }));
     }
   } else {
     // Moore adjacency (8-directional)
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
         if (dx === 0 && dy === 0) continue;
-        neighbors.push({ x: x + dx, y: y + dy });
+        neighbors.push(squareOn(board, { x: x + dx, y: y + dy }));
       }
     }
   }

@@ -152,6 +152,8 @@ describe('Game lifecycle routes safety regressions', () => {
           { scoring: 'multiplier' },
           { pointsTarget: 36 },
           { territoryClaim: 'keep-a-stack' },
+          { boardEdges: 'joined' },
+          { territoryJoins: 'corners' },
         ]) {
           const answer = await ask(option);
           expect(answer.status).toBe(400);

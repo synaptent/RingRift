@@ -269,6 +269,7 @@ export function validatePlacementOnBoard(
       };
 
   const movementView: MovementBoardView = {
+    edges: board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, ctx.boardType, board.size),
     isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
     getStackAt: (pos: Position) => {
@@ -410,6 +411,7 @@ export function validateSkipPlacement(
   }
 
   const boardView: MovementBoardView = {
+    edges: state.board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
     isCollapsedSpace: (pos: Position) => state.board.collapsedSpaces.has(positionToString(pos)),
     getStackAt: (pos: Position) => {
@@ -719,6 +721,7 @@ export function evaluateSkipPlacementEligibility(
   }
 
   const boardView: MovementBoardView = {
+    edges: state.board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
     isCollapsedSpace: (pos: Position) => state.board.collapsedSpaces.has(positionToString(pos)),
     getStackAt: (pos: Position) => {

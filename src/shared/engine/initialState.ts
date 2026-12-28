@@ -8,6 +8,7 @@ import {
 } from '../types/game';
 import { generateGameSeed } from '../utils/rng';
 import { computeRingEliminationVictoryThreshold, computeTerritoryVictoryMinimum } from './core';
+import { edgesForRules } from './joinedEdges';
 import { LPS_DEFAULT_REQUIRED_ROUNDS } from './lpsTracking';
 
 /**
@@ -60,6 +61,7 @@ export function createInitialGameState(
     eliminatedRings: {} as { [player: number]: number },
     size: config.size,
     type: boardType,
+    ...edgesForRules(boardType, rulesOptions),
   };
 
   // Initialize eliminated rings count for each player

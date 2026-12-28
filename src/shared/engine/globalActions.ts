@@ -140,6 +140,7 @@ function createMovementBoardView(state: GameState): MovementBoardView {
   const size = board.size;
 
   return {
+    edges: board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, boardType, size),
     isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
     getStackAt: (pos: Position) => {

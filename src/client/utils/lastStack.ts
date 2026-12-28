@@ -4,6 +4,7 @@ import {
   applySimpleMovement,
   applyTerritoryRegion,
   enumerateAllCaptureMoves,
+  enumerateSimpleMovesForPlayer,
   evaluateVictory,
   findLinesForPlayer,
   getEffectiveLineLengthThreshold,
@@ -11,6 +12,7 @@ import {
 } from '../../shared/engine';
 import {
   positionToString,
+  positionsEqual,
   type BoardState,
   type GameState,
   type Position,
@@ -63,13 +65,35 @@ export function moveCostsLastStack(
   if (own.length !== 1 || own[0] !== board.stacks.get(positionToString(from))) return null;
 
   const before = { ...state, board };
+  if (board.edges) {
+    // Two ways can lead there. One that costs the stack is worth the warning.
+    const ways = [
+      ...enumerateSimpleMovesForPlayer(before, player),
+      ...enumerateAllCaptureMoves(before, player),
+    ].filter((move) => move.from && positionsEqual(move.from, from) && positionsEqual(move.to, to));
+    for (const { captureTarget: target, direction } of ways) {
+      const loss = lossAfter(
+        target
+          ? applyCaptureSegment(before, { from, target, landing: to, direction, player }).nextState
+          : applySimpleMovement(before, { from, to, direction, player }).nextState
+      );
+      if (loss) return loss;
+    }
+    return null;
+  }
   const target = getPathPositions(from, to)
     .slice(1, -1)
     .find((space) => board.stacks.has(positionToString(space)));
-  const after: GameState = target
-    ? applyCaptureSegment(before, { from, target, landing: to, player }).nextState
-    : applySimpleMovement(before, { from, to, player }).nextState;
+  return lossAfter(
+    target
+      ? applyCaptureSegment(before, { from, target, landing: to, player }).nextState
+      : applySimpleMovement(before, { from, to, player }).nextState
+  );
+}
 
+/** What the player to move has lost once a move of their only stack is made. */
+function lossAfter(after: GameState): LastStackLoss | null {
+  const { currentPlayer: player, players } = after;
   if (evaluateVictory(after).isGameOver) return null;
   const left = ownStacks(after.board, player);
   if (left.length === 0) {
@@ -79,9 +103,9 @@ export function moveCostsLastStack(
   // A line of exactly the needed length has to be paid for with a top ring.
   // While there is still a stack to jump, the turn has not come to that yet.
   if (left.length > 1 || left[0].capHeight > 1) return null;
-  const line = findLinesForPlayer(after.board, player, state.players.length).find(
+  const line = findLinesForPlayer(after.board, player, players.length).find(
     ({ positions }) =>
-      positions.length === getEffectiveLineLengthThreshold(board.type, state.players.length)
+      positions.length === getEffectiveLineLengthThreshold(after.board.type, players.length)
   );
   if (!line || enumerateAllCaptureMoves(after, player).length > 0) return null;
   if (evaluateVictory(afterPaying(after, 1, line.positions)).isGameOver) return null;

@@ -43,6 +43,9 @@ export type { CaptureBoardAdapters } from './sandboxCaptures';
  * This is a superset of MovementBoardView and CaptureBoardAdapters.
  */
 export interface UnifiedBoardView {
+  /** Set when left joins right and top joins bottom. */
+  edges?: BoardState['edges'] | undefined;
+
   /** True if the position is on the board and addressable. */
   isValidPosition(pos: Position): boolean;
 
@@ -85,6 +88,7 @@ export interface UnifiedBoardView {
 export function createBoardView(boardType: BoardType, board: BoardState): UnifiedBoardView {
   const config = BOARD_CONFIGS[boardType];
   return {
+    edges: board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, boardType, config.size),
 
     isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
@@ -216,6 +220,7 @@ export function bindSandboxViewToBoard(
   _boardType: BoardType
 ): MovementBoardView {
   return {
+    edges: board.edges,
     isValidPosition: sandboxView.isValidPosition,
     isCollapsedSpace: (pos: Position) => sandboxView.isCollapsedSpace(pos, board),
     getStackAt: (pos: Position) => {

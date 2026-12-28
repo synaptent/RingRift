@@ -110,6 +110,7 @@ export function hasAnyLegalMoveOrCaptureFrom(
   view: PlacementBoardView
 ): boolean {
   const movementView: MovementBoardView = {
+    edges: board.edges,
     isValidPosition: view.isValidPosition,
     isCollapsedSpace: (pos) => view.isCollapsedSpace(pos, board),
     getStackAt: (pos) => {

@@ -33,7 +33,7 @@ import type { ValidationResult, MoveStackAction } from '../types';
 
 import {
   getMovementDirectionsForBoardType,
-  getPathPositions,
+  getPathOnBoard,
   calculateDistance,
   calculateCapHeight,
   applyMarkerEffectsAlongPathOnBoard,
@@ -42,6 +42,7 @@ import {
 } from '../core';
 import { enumerateSimpleMoveTargetsFromStack as enumerateSimpleMoveTargetsFromStackCore } from '../movementLogic';
 
+import { directionId, pointOnRay } from '../joinedEdges';
 import { hasBoardCoordinates, isValidPosition } from '../validators/utils';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -56,6 +57,8 @@ export interface SimpleMoveTarget {
   from: Position;
   /** Landing position for a simple (non-capturing) move. */
   to: Position;
+  /** The way to it, on a board with joined edges. */
+  direction?: Position;
 }
 
 /**
@@ -73,6 +76,8 @@ export interface SimpleMovementParams {
   from: Position;
   /** Landing position for the non-capturing move. */
   to: Position;
+  /** The way to it, on a board with joined edges. */
+  direction?: Position | undefined;
   /** Numeric player index expected to control the moving stack. */
   player: number;
   /**
@@ -134,6 +139,7 @@ export type MovementMutationResult =
  */
 function createBoardView(board: BoardState, boardType: BoardType, size: number): MovementBoardView {
   return {
+    edges: board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, boardType, size),
     isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
     getStackAt: (pos: Position) => {
@@ -252,9 +258,13 @@ export function validateMovement(
   }
 
   // 6. Direction Check
-  const dx = action.to.x - action.from.x;
-  const dy = action.to.y - action.from.y;
-  const dz = (action.to.z || 0) - (action.from.z || 0);
+  const to = state.board.edges ? pointOnRay(action.from, action.to, action.direction) : action.to;
+  if (!to) {
+    return { valid: false, reason: 'Invalid movement direction', code: 'INVALID_DIRECTION' };
+  }
+  const dx = to.x - action.from.x;
+  const dy = to.y - action.from.y;
+  const dz = (to.z || 0) - (action.from.z || 0);
 
   const directions = getMovementDirectionsForBoardType(state.board.type);
   let validDirection = false;
@@ -287,7 +297,7 @@ export function validateMovement(
   }
 
   // 7. Minimum Distance Check
-  const distance = calculateDistance(state.board.type, action.from, action.to);
+  const distance = calculateDistance(state.board.type, action.from, to);
   if (distance < stack.stackHeight) {
     return {
       valid: false,
@@ -297,7 +307,7 @@ export function validateMovement(
   }
 
   // 8. Path Check (excluding start and end)
-  const path = getPathPositions(action.from, action.to);
+  const path = getPathOnBoard(state.board, action.from, action.to, action.direction);
   // Remove start and end
   const innerPath = path.slice(1, -1);
 
@@ -408,11 +418,12 @@ export function enumerateSimpleMovesForPlayer(state: GameState, player: number):
 
     for (const target of targets) {
       moves.push({
-        id: `move-${positionToString(target.from)}-${positionToString(target.to)}-${moveNumber}`,
+        id: `move-${positionToString(target.from)}-${positionToString(target.to)}${directionId(target)}-${moveNumber}`,
         type: 'move_stack',
         player,
         from: target.from,
         to: target.to,
+        ...(target.direction && { direction: target.direction }),
         moveNumber,
         timestamp: new Date(),
         thinkTime: 0,
@@ -610,7 +621,7 @@ export function applySimpleMovement(
     params.to,
     params.player,
     helpers,
-    { leaveDepartureMarker }
+    { leaveDepartureMarker, direction: params.direction }
   );
 
   // Check if any marker effects were applied
@@ -732,6 +743,7 @@ export function applyMovement(state: GameState, move: Move): MovementMutationRes
     const outcome = applySimpleMovement(state, {
       from: move.from,
       to: move.to,
+      direction: move.direction,
       player: move.player,
     });
 

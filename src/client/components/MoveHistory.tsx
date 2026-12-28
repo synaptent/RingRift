@@ -1,6 +1,11 @@
 import { useRef, useEffect } from 'react';
 import { positionlessMoveLabel } from '../utils/moveTypeLabels';
-import { formatMove, formatPosition, MoveNotationOptions } from '../../shared/engine/notation';
+import {
+  formatMove,
+  formatPosition,
+  formatWay,
+  MoveNotationOptions,
+} from '../../shared/engine/notation';
 import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
 import type { Move, BoardType, GameHistoryEntry } from '../../shared/types/game';
 
@@ -127,14 +132,14 @@ function formatMoveCompact(move: Move, options: MoveNotationOptions): string {
     }
     case 'move_stack': {
       if (move.from) {
-        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}`;
+        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}${formatWay(move)}`;
       }
       return `${typeSymbol}${safeFormatPosition(move.to, options)}`;
     }
     case 'overtaking_capture':
     case 'continue_capture_segment': {
       if (move.from && move.captureTarget) {
-        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.captureTarget, options)}→${safeFormatPosition(move.to, options)}`;
+        return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.captureTarget, options)}→${safeFormatPosition(move.to, options)}${formatWay(move)}`;
       }
       if (move.from) {
         return `${safeFormatPosition(move.from, options)}${typeSymbol}${safeFormatPosition(move.to, options)}`;

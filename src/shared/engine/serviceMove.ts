@@ -66,7 +66,14 @@ export function moveMatchKey(move: Move): string {
       [...(move.extractionStacks ?? [])].sort(),
     ]);
   }
-  return JSON.stringify([...endpoints, square(move.captureTarget), move.buildAmount ?? null]);
+  // Only with joined edges, where two ways can lead to the same square.
+  const way = move.direction ? [square(move.direction)] : [];
+  return JSON.stringify([
+    ...endpoints,
+    square(move.captureTarget),
+    move.buildAmount ?? null,
+    ...way,
+  ]);
 }
 
 export function matchServiceMove(move: Move, candidates: readonly Move[]): Move | undefined {

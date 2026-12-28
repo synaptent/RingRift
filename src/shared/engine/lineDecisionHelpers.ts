@@ -20,6 +20,7 @@
 import type { GameState, Move, Position, LineInfo, BoardType } from '../types/game';
 import { positionToString } from '../types/game';
 import { findAllLines } from './lineDetection';
+import { piecesOfLine } from './joinedEdges';
 import { getEffectiveLineLengthThreshold } from './rulesConfig';
 import { computeNextMoveNumber } from './sharedDecisionHelpers';
 
@@ -460,10 +461,7 @@ export function enumerateChooseLineRewardMoves(
   } as Move);
 
   // Option 2: all legal minimum-collapse segments of length L along the line.
-  const maxStart = line.length - requiredLength;
-  for (let start = 0; start <= maxStart; start++) {
-    const segment = line.positions.slice(start, start + requiredLength);
-
+  piecesOfLine(state.board, line.positions, requiredLength).forEach((segment, start) => {
     moves.push({
       id: `choose-line-option-${lineIndex}-${lineKey}-min-${start}`,
       type: 'choose_line_option',
@@ -475,7 +473,7 @@ export function enumerateChooseLineRewardMoves(
       thinkTime: 0,
       moveNumber: nextMoveNumber,
     } as Move);
-  }
+  });
 
   return moves;
 }

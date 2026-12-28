@@ -267,8 +267,10 @@ export interface SandboxAIHooks {
   enumerateCaptureSegmentsFrom(
     from: Position,
     playerNumber: number
-  ): Array<{ from: Position; target: Position; landing: Position }>;
-  enumerateSimpleMovementLandings(playerNumber: number): Array<{ fromKey: string; to: Position }>;
+  ): Array<{ from: Position; target: Position; landing: Position; direction?: Position }>;
+  enumerateSimpleMovementLandings(
+    playerNumber: number
+  ): Array<{ fromKey: string; to: Position; direction?: Position }>;
   maybeProcessForcedEliminationForCurrentPlayer(): boolean;
   handleMovementClick(position: Position): Promise<void>;
   appendHistoryEntry(before: GameState, action: Move): void;
@@ -428,6 +430,7 @@ export function buildSandboxMovementCandidates(
     from: Position;
     target: Position;
     landing: Position;
+    direction?: Position;
   }> = [];
 
   let stacks = hooks.getPlayerStacks(playerNumber, gameState.board);
@@ -494,6 +497,7 @@ export function buildSandboxMovementCandidates(
       from: seg.from,
       captureTarget: seg.target,
       to: seg.landing,
+      ...(seg.direction && { direction: seg.direction }),
       timestamp: new Date(),
       thinkTime: 0,
       moveNumber: baseMoveNumber + idx,
@@ -507,6 +511,7 @@ export function buildSandboxMovementCandidates(
       player: playerNumber,
       from: stringToPositionLocal(cand.fromKey),
       to: cand.to,
+      ...(cand.direction && { direction: cand.direction }),
       timestamp: new Date(),
       thinkTime: 0,
       moveNumber: baseMoveNumber + captureSegments.length + idx,
@@ -2135,6 +2140,7 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
           from: chainPosition,
           captureTarget: nextSeg.target,
           to: nextSeg.landing,
+          ...(nextSeg.direction && { direction: nextSeg.direction }),
           timestamp: new Date(),
           thinkTime: 0,
           moveNumber: continuationMoveNumber,
