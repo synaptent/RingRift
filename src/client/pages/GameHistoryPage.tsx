@@ -37,6 +37,16 @@ function csvField(value: unknown): string {
   return `"${literal.replace(/"/g, '""')}"`;
 }
 
+// Room capacity doesn't tell us how many people played. Older summaries can
+// omit the count or retain just one account when AI seats couldn't be read.
+function recordedPlayers({ playerCount, numPlayers, maxPlayers }: GameSummary): number | null {
+  if (playerCount != null && numPlayers != null && playerCount !== numPlayers) return null;
+  const count = playerCount ?? numPlayers;
+  return count != null && Number.isInteger(count) && count >= 2 && count <= maxPlayers
+    ? count
+    : null;
+}
+
 function exportGames(
   games: GameSummary[],
   userId: string,
@@ -46,11 +56,11 @@ function exportGames(
   const rows = games.map((g) => ({
     date: historyDate(g.createdAt)?.toISOString() ?? '',
     board: BOARD_LABELS[g.boardType] ?? g.boardType,
-    players: g.playerCount ?? g.maxPlayers,
+    players: recordedPlayers(g),
     result: historyResult(g, userId),
     outcome: g.outcome || g.resultReason || '',
     moves: g.moveCount,
-    rated: g.isRated ? 'Yes' : 'No',
+    rated: g.isRated == null ? null : g.isRated ? 'Yes' : 'No',
     gameId: g.id,
     // A structural stalemate can have a winner even though its stored outcome is draw.
     resultReason: g.resultReason ?? null,
@@ -161,9 +171,23 @@ export default function GameHistoryPage() {
   return user ? <AccountHistory key={user.id} userId={user.id} /> : <GameHistorySkeleton />;
 }
 
+interface HistoryPage {
+  games: GameSummary[];
+  total: number;
+  offset: number;
+  adjacentIds: ReadonlySet<string>;
+  shifted: boolean;
+}
+
 function AccountHistory({ userId }: { userId: string }) {
-  const [games, setGames] = useState<GameSummary[]>([]);
-  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState<HistoryPage>({
+    games: [],
+    total: 0,
+    offset: 0,
+    adjacentIds: new Set(),
+    shifted: false,
+  });
+  const { games, total, shifted } = page;
   const [offset, setOffset] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -195,8 +219,25 @@ function AccountHistory({ userId }: { userId: string }) {
           setOffset(0);
           return;
         }
-        setGames(rows);
-        setTotal(pagination.total);
+        // Offset pages aren't a snapshot. A changed count or a repeated game
+        // across pages means the player may have skipped a result. Keep the
+        // warning until a fresh first page, but only ever export this response.
+        setPage((previous) => {
+          const total = pagination.total;
+          if (offset === 0) {
+            return { games: rows, total, offset, adjacentIds: new Set<string>(), shifted: false };
+          }
+          // Reloading a short page must still compare it with its neighbour.
+          const adjacentIds =
+            previous.offset === offset
+              ? previous.adjacentIds
+              : new Set(previous.games.map((game) => game.id));
+          const shifted =
+            previous.shifted ||
+            previous.total !== total ||
+            rows.some((row) => adjacentIds.has(row.id));
+          return { games: rows, total, offset, adjacentIds, shifted };
+        });
       } catch (err) {
         if (!current) return;
         console.error('Failed to fetch game history:', err);
@@ -230,8 +271,9 @@ function AccountHistory({ userId }: { userId: string }) {
 
   const totalPages = Math.ceil(total / PAGE_SIZE);
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
+  const incomplete = games.length < Math.min(PAGE_SIZE, total - offset);
 
-  if (isLoading) {
+  if (isLoading || (!error && page.offset !== offset)) {
     return <GameHistorySkeleton />;
   }
 
@@ -310,6 +352,22 @@ function AccountHistory({ userId }: { userId: string }) {
         </div>
       ) : (
         <>
+          {(shifted || incomplete) && (
+            <div role="status" className="mb-4 text-base text-soft">
+              <p>
+                {shifted
+                  ? 'Your history changed between pages. Some games may repeat or be missing.'
+                  : 'This page returned fewer games than expected.'}
+              </p>
+              <button
+                type="button"
+                className="inline-flex min-h-11 items-center text-ink underline"
+                onClick={() => (shifted ? setOffset(0) : setAttempt((count) => count + 1))}
+              >
+                {shifted ? 'Refresh from first page' : 'Reload this page'}
+              </button>
+            </div>
+          )}
           {filtered.length === 0 && (
             <div className="text-center py-12 text-soft bg-raised rounded-2xl border-2 border-transparent">
               {games.length === 0
@@ -321,6 +379,7 @@ function AccountHistory({ userId }: { userId: string }) {
           )}
           <div className="space-y-2">
             {filtered.map((game) => {
+              const players = recordedPlayers(game);
               const result = historyResult(game, userId);
               const isWin = result === 'Win';
               const isLoss = result === 'Loss';
@@ -351,7 +410,7 @@ function AccountHistory({ userId }: { userId: string }) {
                         {BOARD_LABELS[game.boardType] ?? game.boardType}
                       </span>
                       <span className="text-soft text-sm">
-                        {game.playerCount ?? game.maxPlayers}p
+                        {players == null ? 'Player count unavailable' : `${players}p`}
                       </span>
                       {reasonLabel && (
                         <>
