@@ -334,8 +334,10 @@ export class SocketGameConnection implements GameConnection {
       this.handlers.onGameOver(payload);
     });
 
+    // The server sends the rejoined board before resuming a pending decision.
+    // A buffered prompt or countdown must not reactivate the retained board.
     on('player_choice_required', (choice: PlayerChoice) => {
-      if (this.boardRoom?.ended) return;
+      if (needsSnapshot || this.boardRoom?.ended) return;
       this.handlers.onChoiceRequired(choice);
     });
 
@@ -360,7 +362,7 @@ export class SocketGameConnection implements GameConnection {
     });
 
     on('decision_phase_timeout_warning', (payload: DecisionPhaseTimeoutWarningPayload) => {
-      if (this.boardRoom?.ended) return;
+      if (needsSnapshot || this.boardRoom?.ended) return;
       if (this.handlers.onDecisionPhaseTimeoutWarning) {
         this.handlers.onDecisionPhaseTimeoutWarning(payload);
       }

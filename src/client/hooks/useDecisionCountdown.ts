@@ -96,6 +96,18 @@ function matchesWarningPhase(
   }
 }
 
+// Within a room the HUD and the countdown must agree which prompt owns
+// a warning. A prompt ID takes precedence over the phase on older messages.
+export function matchesChoiceWarning(
+  choice: PlayerChoice,
+  data: DecisionPhaseTimeoutWarningPayload['data']
+): boolean {
+  return (
+    data.playerNumber === choice.playerNumber &&
+    (data.choiceId ? data.choiceId === choice.id : matchesWarningPhase(choice, data.phase))
+  );
+}
+
 function belongsTo(cap: DecisionCap, choice: PlayerChoice | null): boolean {
   return (
     choice !== null &&
@@ -130,11 +142,8 @@ export function useDecisionCountdown({
       data &&
       timeoutWarning !== lastAppliedWarning.current &&
       remainingMs !== null &&
-      data.playerNumber === pendingChoice.playerNumber &&
       (!data.gameId || !pendingChoice.gameId || data.gameId === pendingChoice.gameId) &&
-      (data.choiceId
-        ? data.choiceId === pendingChoice.id
-        : matchesWarningPhase(pendingChoice, data.phase))
+      matchesChoiceWarning(pendingChoice, data)
     ) {
       lastAppliedWarning.current = timeoutWarning;
       if (activeCap?.remainingMs !== remainingMs) {
