@@ -1114,7 +1114,7 @@ function AccountReplayPanel({
                 variant="secondary"
                 size="sm"
                 onClick={() => {
-                  selectedGameRef.current?.focus();
+                  (selectedGameRef.current ?? headerRef.current)?.focus();
                   cancelReplayLoad();
                 }}
                 aria-label="Cancel loading replay"
