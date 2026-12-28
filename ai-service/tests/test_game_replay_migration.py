@@ -355,6 +355,10 @@ class TestV1ToV2Migration:
 
         for _ in range(2):
             with GameReplayDB(str(path)) as db:
+                # Historical reads allow the default opening. Strict reads still require a saved one.
+                initial = db.get_initial_state("good")
+                assert initial is not None and initial.board.type == BoardType.SQUARE8
+                assert db.get_initial_state("good", allow_default=False) is None
                 assert db.get_moves("good") == moves
                 assert db.get_moves("good", start=1) == moves[1:]
                 assert db.get_moves_batch(["good", "bad"]) == {"good": moves}

@@ -1027,31 +1027,14 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 raise
 
     def _migrate_v9_to_v10(self, conn: sqlite3.Connection) -> None:
-        """Migrate from schema v9 to v10.
-
-        Adds:
-        - move_probs column to game_moves table for storing soft policy targets
-          from MCTS search (JSON: {"move_key": probability, ...})
-        """
-        logger.info("Migrating schema from v9 to v10")
-
+        """Store soft MCTS policy targets as JSON mapping moves to probabilities."""
         self._add_move_column(conn, "ALTER TABLE game_moves ADD COLUMN move_probs TEXT")
-
         self._set_schema_version(conn, 10)
         logger.info("Migration to v10 complete")
 
     def _migrate_v10_to_v11(self, conn: sqlite3.Connection) -> None:
-        """Migrate from schema v10 to v11.
-
-        Adds:
-        - search_stats_json column to game_moves table for storing rich
-          search statistics (Q-values, visit counts, uncertainty, etc.)
-          for auxiliary training targets.
-        """
-        logger.info("Migrating schema from v10 to v11")
-
+        """Store Q-values, visits and uncertainty for auxiliary training targets."""
         self._add_move_column(conn, "ALTER TABLE game_moves ADD COLUMN search_stats_json TEXT")
-
         self._set_schema_version(conn, 11)
         logger.info("Migration to v11 complete")
 
@@ -1629,8 +1612,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             if game_meta is None:
                 return None
 
-            # Import here to avoid circular dependency
-            from app.training.generate_data import create_initial_state
+            # The legacy fallback needs only the board factory, not the training stack.
+            from app.training.initial_state import create_initial_state
 
             board_type_str = game_meta["board_type"]
             num_players = game_meta["num_players"]
