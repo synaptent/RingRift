@@ -111,18 +111,39 @@ def test_file_removed_before_open_is_not_recreated(tmp_path, monkeypatch):
     assert report.issues[0].issue_type == "check_failed"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows forbids stars in filenames")
 def test_literal_star_does_not_hide_corrupt_siblings(tmp_path):
-    replay(tmp_path / "*.db")
+    # Exercise the same two-file scan on Windows, where '*' is not a legal filename.
+    clean = "a.db" if os.name == "nt" else "*.db"
+    replay(tmp_path / clean)
     (tmp_path / "bad.db").write_bytes(b"not a database" * 100)
     report = run(tmp_path, "*.db", expected=1)
-    assert [item["path"] for item in report["databases"]] == ["*.db", "bad.db"]
+    assert [item["path"] for item in report["databases"]] == [clean, "bad.db"]
     assert report["summary"]["clean"] == report["summary"]["with_issues"] == 1
 
 
-def test_all_also_checks_named_inputs(tmp_path):
-    (tmp_path / "data").mkdir()
-    replay(tmp_path / "data" / "games" / "good.db")
-    report = run(tmp_path, "--all", "missing.db", expected=1)
-    assert report["summary"]["clean"] == report["summary"]["with_issues"] == 1
-    assert report["databases"][-1]["path"] == "missing.db"
+@pytest.mark.parametrize("named", ["good.db", "missing.db"])
+def test_all_and_named_inputs_cannot_mask_each_other(tmp_path, named):
+    if named == "missing.db":
+        (tmp_path / "data").mkdir()
+        replay(tmp_path / "data" / "games" / "good.db")
+    else:
+        replay(tmp_path / named)
+    result = subprocess.run(
+        [sys.executable, checker.__file__, "--all", named],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 2
+    assert "--all" in result.stderr and "databases" in result.stderr
+
+
+def test_stat_failure_is_reported(tmp_path, monkeypatch):
+    def inaccessible(_path):
+        raise PermissionError("permission denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checker.Path, "stat", inaccessible)
+        report = checker.check_database_integrity(str(tmp_path / "blocked.db"))
+    assert report.issues[0].issue_type == "check_failed"
