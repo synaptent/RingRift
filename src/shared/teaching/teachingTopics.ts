@@ -116,7 +116,7 @@ export const VICTORY_STALEMATE_TIPS: TeachingTip[] = [
  */
 export const FORCED_ELIMINATION_TIPS: TeachingTip[] = [
   {
-    text: 'Rings removed by forced elimination are permanently eliminated and count toward global Ring Elimination victory, just like eliminations from movement onto markers, line rewards, or territory processing.',
+    text: 'Forced elimination scores no points. In a Classic game, the rings you give up count toward your elimination target.',
     category: 'mechanics',
     emphasis: 'normal',
   },

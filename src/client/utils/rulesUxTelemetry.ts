@@ -395,7 +395,7 @@ export const ONBOARDING_COPY: OnboardingCopy = {
       id: 'sandbox.phase.ring_placement',
       title: 'Ring Placement',
       // UX_RULES_COPY_SPEC.md §8 – Ring Placement summary
-      body: 'Place new rings or add to existing stacks while keeping at least one real move available for your next turn.',
+      body: 'Place rings on an empty space or add one to a stack. You must be able to move or jump with that stack this turn.',
     },
     {
       id: 'sandbox.phase.movement',
@@ -421,7 +421,7 @@ export const ONBOARDING_COPY: OnboardingCopy = {
       id: 'onboarding.victory.territory',
       title: 'Territory Control',
       // UX_RULES_COPY_SPEC.md §3.2 – TeachingOverlay victory topic – territory
-      body: 'Win by dominating Territory. You need to control at least your fair share of the board (1/N spaces in N-player) AND more territory than all opponents combined. Territory comes from collapsing marker lines and resolving disconnected regions, and once a space becomes Territory it can’t be captured back.',
+      body: 'Own more than your share of the board and more territory than all your opponents combined. Complete lines of markers or claim enclosed regions to gain permanent territory.',
     },
     {
       id: 'onboarding.victory.lps',
