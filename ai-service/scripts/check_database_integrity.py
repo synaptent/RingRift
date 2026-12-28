@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+import stat
 import sys
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -100,27 +101,29 @@ def check_database_integrity(db_path: str) -> IntegrityReport:
     Returns:
         IntegrityReport with all issues found
     """
-    if not Path(db_path).exists():
-        return IntegrityReport(
-            db_path=db_path,
-            total_games=0,
-            total_moves=0,
-            issues=[IntegrityIssue(
-                game_id="N/A",
-                move_number=0,
-                issue_type="file_not_found",
-                description=f"Database file not found: {db_path}",
-            )],
-        )
-
+    path = Path(db_path)
     issues: list[IntegrityIssue] = []
     counts = {"games": 0, "game_moves": 0}
 
-    def could_not_check(what: str, error: sqlite3.Error) -> None:
+    def could_not_check(what: str, error: sqlite3.Error | OSError) -> None:
         # A check that didn't run has found nothing out, so the database isn't clean
         issues.append(IntegrityIssue("N/A", 0, "check_failed", f"{what}: {error}"))
 
-    with closing(sqlite3.connect(db_path)) as conn:
+    # The file can disappear between discovery and opening. Never create a
+    # replacement, and report an open failure just like a failed query.
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            issues.append(IntegrityIssue("N/A", 0, "check_failed", f"Not a regular file: {db_path}"))
+            return IntegrityReport(db_path, 0, 0, issues)
+        connection = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
+    except (FileNotFoundError, NotADirectoryError):
+        issues.append(IntegrityIssue("N/A", 0, "file_not_found", f"Database file not found: {db_path}"))
+        return IntegrityReport(db_path, 0, 0, issues)
+    except (OSError, sqlite3.Error) as error:
+        could_not_check("Couldn't open database", error)
+        return IntegrityReport(db_path, 0, 0, issues)
+
+    with closing(connection) as conn:
         for table in counts:
             try:
                 counts[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
@@ -184,12 +187,12 @@ def main():
     parser.add_argument(
         "databases",
         nargs="*",
-        help="Database files to check (glob patterns supported)",
+        help="Database files or patterns containing '*'. Each pattern must match at least one file.",
     )
     parser.add_argument(
         "--all",
         action="store_true",
-        help="Check all databases in data/games/",
+        help="Check all databases in data/games/ instead of naming individual databases",
     )
     parser.add_argument(
         "-v", "--verbose",
@@ -203,18 +206,24 @@ def main():
     )
 
     args = parser.parse_args()
+    if args.all and args.databases:
+        parser.error("--all cannot be combined with named databases or patterns")
 
     # Collect databases to check
     db_paths: list[str] = []
-
     if args.all:
         db_paths = find_all_databases()
     elif args.databases:
         for pattern in args.databases:
-            if "*" in pattern:
-                db_paths.extend(str(p) for p in Path().glob(pattern))
-            else:
+            path = Path(pattern)
+            if "*" not in pattern:
                 db_paths.append(pattern)
+                continue
+            # Path.glob requires a relative pattern. Keep an unmatched request
+            # in the report even when other inputs were found and passed.
+            base = Path(path.anchor)
+            matches = sorted(str(p) for p in base.glob(str(path.relative_to(base))))
+            db_paths.extend(matches or [pattern])
     else:
         parser.print_help()
         sys.exit(1)
