@@ -9,6 +9,7 @@ import { useAuth } from '../../../src/client/contexts/AuthContext';
 import { GameProvider } from '../../../src/client/contexts/GameContext';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { gameApi } from '../../../src/client/services/api';
+import * as gameReview from '../../../src/client/services/gameReview';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
 import type { LineOrderChoice } from '../../../src/shared/types/game';
 import { addMarker, createTestGameState } from '../../utils/fixtures';
@@ -234,6 +235,105 @@ it('answers a refreshed line prompt only on the replacement socket after Retry',
   ]);
   expect(oldReply).not.toHaveBeenCalled();
   expect(screen.queryByRole('option')).not.toBeInTheDocument();
+});
+
+function reviewRoom() {
+  const { gameId, socket } = openReturningGame();
+  const game = createTestGameState({ id: gameId, numPlayers: 3, currentPlayer: 2 });
+  const move = {
+    id: 'first',
+    type: 'place_ring',
+    player: 1,
+    to: { x: 3, y: 3 },
+    placementCount: 1,
+    moveNumber: 1,
+    timestamp: new Date(),
+    thinkTime: 0,
+  } as const;
+  const timestamp = new Date().toISOString();
+  const position = (
+    gameStatus: 'active' | 'paused' | 'completed' | 'abandoned' | 'finished',
+    winner?: number
+  ) =>
+    act(() => {
+      const gameState = {
+        ...game,
+        gameStatus,
+        winner,
+        moveHistory: [move],
+        board: serializeBoardState(game.board),
+      };
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+    });
+  const outcome = (
+    winner: number | undefined,
+    reason: 'timeout' | 'draw' | 'abandonment' = 'timeout'
+  ) =>
+    act(() => {
+      const finalScore = { ringsEliminated: {}, territorySpaces: {}, ringsRemaining: {} };
+      const gameResult = { ...(winner !== undefined && { winner }), reason, finalScore };
+      socket.emit('game_over', { type: 'game_over', data: { gameId, gameResult }, timestamp });
+    });
+  const read = jest.spyOn(gameReview, 'loadOnlineReview').mockResolvedValue({
+    moves: [move],
+    boardAt: () => game.board,
+  });
+  return { position, outcome, read };
+}
+
+it.each([
+  ['active', 'completed'],
+  ['paused', 'abandoned'],
+  ['active', 'finished'],
+] as const)('waits for the final board before review (%s to %s)', async (live, end) => {
+  const { position, outcome, read } = reviewRoom();
+  position(live);
+  outcome(2);
+  // Hosted playback can finish showing the last action before the result opens.
+  const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
+  expect(within(dialog).queryByRole('button', { name: 'Review game' })).toBeNull();
+  position(end);
+  expect(within(dialog).getByRole('button', { name: 'Review game' })).toBeEnabled();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['completed', 'draw', undefined],
+  ['abandoned', 'abandonment', undefined],
+  ['abandoned', 'abandonment', 3],
+] as const)(
+  'reviews the announced %s result (%s, winner %s) even after a stale board',
+  async (end, reason, winner) => {
+    const { position, outcome, read } = reviewRoom();
+    position(end, 2);
+    outcome(winner, reason);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review game' }, { timeout: 5000 }));
+    await screen.findByRole('button', { name: 'Step forward' });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[0].winner).toBe(winner);
+    expect(read.mock.calls[0]?.[2]).toBe(reason);
+  }
+);
+
+it('uses the corrected outcome only on explicit review retry without resetting a running review', async () => {
+  const { position, outcome, read } = reviewRoom();
+  position('completed');
+  outcome(2);
+  read.mockRejectedValueOnce(new Error('The recorded winner differs from the game result.'));
+  fireEvent.click(screen.getByRole('button', { name: 'Review game' }));
+  expect(await screen.findByText(/recorded winner differs/i)).toBeVisible();
+  expect(read.mock.calls[0]?.[0].winner).toBe(2);
+  outcome(3);
+  expect(read).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(read.mock.calls[1]?.[0].winner).toBe(3);
+  expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
+  expect(read.mock.calls[1]?.[1]?.aborted).toBe(false);
+  await screen.findByRole('button', { name: 'Step forward' });
+  fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+  position('completed');
+  expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+  expect(read).toHaveBeenCalledTimes(2);
 });
 
 function writeDraft() {

@@ -1,5 +1,6 @@
 import { WaitingRoom } from '../components/backend/WaitingRoom';
 import { loadOnlineReview } from '../services/gameReview';
+import { isFinalBoard } from '../services/GameConnection';
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
@@ -1131,14 +1132,21 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         gameEndExplanation={gameEndExplanation}
         key={routeGameId}
         onReview={
-          gameState.moveHistory.length
+          // The result can arrive first. A retained live board cannot
+          // verify the last move or the final position of this recording.
+          victoryState &&
+          gameId === routeGameId &&
+          gameState.moveHistory.length &&
+          isFinalBoard(gameState)
             ? (signal) =>
                 loadOnlineReview(
                   {
                     ...gameState,
-                    winner: victoryState?.winner ?? gameState.winner,
+                    // A corrected draw or abandonment can clear a previous winner.
+                    winner: victoryState.winner,
                   },
-                  signal
+                  signal,
+                  victoryState.reason
                 )
             : undefined
         }

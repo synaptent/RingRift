@@ -574,19 +574,19 @@ export function VictoryModal({
   const { currentTopic, isOpen: isTeachingOpen, showTopic, hideTopic } = useTeachingOverlay();
   const { colorVisionMode, effectiveReducedMotion } = useAccessibility();
 
-  // Capture the loader at the click. A parent render (e.g. rematch timer)
-  // must not restart the replay or rewind the selected step.
+  // Capture the loader only on Review or Try again. A new room snapshot
+  // can correct the result without restarting an open review.
   const [review, setReview] = useState<GameReviewLoader | null>(null);
   const backToResult = useCallback(() => setReview(null), []);
   const titleRef = useRef<HTMLHeadingElement>(null);
 
-  // Reset per-session impression tracking whenever the modal closes.
+  // Losing the recording or result closes the review. If it returns after a
+  // resync, wait for another click instead of reopening the previous snapshot.
+  const reviewAvailable = !!onReview && (viewModel?.isVisible ?? !!gameResult);
   useEffect(() => {
-    if (!isOpen) {
-      setReview(null);
-      weirdStateImpressionLoggedRef.current = null;
-    }
-  }, [isOpen]);
+    if (!isOpen || !reviewAvailable) setReview(null);
+    if (!isOpen) weirdStateImpressionLoggedRef.current = null;
+  }, [isOpen, reviewAvailable]);
 
   // Rules-UX telemetry: emit weird_state_banner_impression for weird-state victories
   // when the VictoryModal first becomes visible for a given result.
@@ -691,6 +691,7 @@ export function VictoryModal({
       <GameReviewDialog
         load={review}
         onBack={backToResult}
+        onRetry={() => setReview(() => onReview)}
         nameOf={(seat) =>
           effectiveViewModel.finalStats.find(({ player }) => player.playerNumber === seat)?.player
             .username || `Player ${seat}`

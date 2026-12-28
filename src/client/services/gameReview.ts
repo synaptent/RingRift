@@ -192,7 +192,11 @@ async function readHostedRecording(id: string, parent?: AbortSignal) {
 
 /** Collect the immutable board references in one strict pass. Replaying
  * every prefix on every slider tick is prohibitively slow on large boards. */
-export async function loadOnlineReview(game: GameState, signal?: AbortSignal): Promise<GameReview> {
+export async function loadOnlineReview(
+  game: GameState,
+  signal?: AbortSignal,
+  announcedReason?: GameResult['reason']
+): Promise<GameReview> {
   const [history, details] = await readHostedRecording(game.id, signal);
   if (
     !history ||
@@ -207,6 +211,13 @@ export async function loadOnlineReview(game: GameState, signal?: AbortSignal): P
   const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
   if (record.numPlayers !== game.players.length)
     throw new Error('The recorded player count differs from this game.');
+
+  // A resignation and a timeout can leave identical moves, board and winner.
+  // Match ReplayService's mapping of legacy game_completed records.
+  const expectedOutcome = announcedReason === 'game_completed' ? 'draw' : announcedReason;
+  if (expectedOutcome !== undefined && record.outcome !== expectedOutcome) {
+    throw new Error('The recorded ending differs from the game result.');
+  }
 
   // A resignation can leave the same board after different actions. When
   // the host supplied a timeline, check it as well as the final position.
