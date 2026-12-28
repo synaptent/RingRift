@@ -240,7 +240,7 @@ class DistillationDataset(IterableDataset):
                 with db._get_conn() as conn:
                     marked = marked_games(conn)
                 for game_meta, initial_state, moves in db.iterate_games(
-                    board_type=self.config.board_type
+                    board_type=self.config.board_type, require_moves=True
                 ):
                     if positions_yielded >= self.max_positions:
                         break
@@ -535,7 +535,7 @@ def save_nnue_checkpoint(
 # =============================================================================
 
 def count_available_positions(db_paths: list[str], board_type: BoardType) -> int:
-    """Count total available positions across databases."""
+    """Estimate available positions from completed games with normalized moves."""
     total = 0
     for db_path in db_paths:
         if not os.path.exists(db_path):
@@ -547,6 +547,7 @@ def count_available_positions(db_paths: list[str], board_type: BoardType) -> int
                     SELECT SUM(total_moves) FROM games
                     WHERE game_status = 'completed'
                       AND board_type = ?
+                      AND EXISTS (SELECT 1 FROM game_moves m WHERE m.game_id = games.game_id)
                 """, (board_type.value.lower(),)).fetchone()
             if result and result[0]:
                 total += int(result[0])

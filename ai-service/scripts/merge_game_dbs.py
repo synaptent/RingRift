@@ -209,8 +209,9 @@ def _merge_single_db(
     src_label = os.path.basename(src_path)
 
     try:
-        # Without a limit of its own, iterate_games() stops after 10,000 games
-        for game_meta, initial_state, moves in src_db.iterate_games(limit=sys.maxsize):
+        # Even in a mixed database the batch reader can fall back to inline
+        # moves per game. Keep only normalized rows and lift the 10,000 limit.
+        for game_meta, initial_state, moves in src_db.iterate_games(limit=sys.maxsize, require_moves=True):
             stats["total"] += 1
             original_game_id = game_meta.get("game_id")
             if not original_game_id:

@@ -60,14 +60,20 @@ def _game_ids(path):
     return sorted(row[0] for row in _run_sql(path, "SELECT game_id FROM games"))
 
 
+def _move_to_inline(path, game_id):
+    moves = _run_sql(path, "SELECT move_json FROM game_moves WHERE game_id = ? ORDER BY move_number", game_id)
+    _run_sql(path, "ALTER TABLE games ADD COLUMN moves TEXT")
+    payload = json.dumps([json.loads(move) for (move,) in moves])
+    _run_sql(path, "UPDATE games SET game_status = 'completed'")
+    _run_sql(path, "UPDATE games SET moves = ? WHERE game_id = ?", payload, game_id)
+    _run_sql(path, "DELETE FROM game_moves WHERE game_id = ?", game_id)
+
+
 @pytest.fixture
 def inline_db(tmp_path):
     """An older, readable recording with no normalized move rows."""
     path = _make_db(tmp_path / "experimental_inline #1.db", ["old"])
-    moves = _run_sql(path, "SELECT move_json FROM game_moves ORDER BY move_number")
-    _run_sql(path, "ALTER TABLE games ADD COLUMN moves TEXT")
-    payload = json.dumps([json.loads(move) for (move,) in moves])
-    _run_sql(path, "UPDATE games SET moves = ?, game_status = 'completed'", payload)
+    _move_to_inline(path, "old")
     _run_sql(path, "DROP TABLE game_moves")
     _run_sql(path, "UPDATE schema_metadata SET value = '17' WHERE key = 'schema_version'")
     return path
@@ -130,21 +136,24 @@ def test_distillation_dry_run_rejects_inline_before_loading_models(inline_db, mo
     assert _run_sql(inline_db, "SELECT value FROM schema_metadata WHERE key = 'schema_version'") == [("17",)]
 
 
-def test_mixed_layout_keeps_normalized_moves(tmp_path, monkeypatch):
+@pytest.mark.parametrize("normalized", [[], ["good"]])
+def test_mixed_layout_only_uses_games_with_normalized_rows(tmp_path, monkeypatch, normalized):
     from scripts import distill_to_nnue as distill
 
-    source = _make_db(tmp_path / "experimental_mixed.db", ["good"])
-    _run_sql(source, "ALTER TABLE games ADD COLUMN moves TEXT")
-    _run_sql(source, "UPDATE games SET moves = 'broken', game_status = 'completed'")
+    source = _make_db(tmp_path / "experimental_mixed.db", ["old", *normalized])
+    _move_to_inline(source, "old")
+    _run_sql(source, "UPDATE games SET moves = 'broken' WHERE game_id = 'good'")
     paths = [str(source)]
-    assert distill.count_available_positions(paths, BoardType.SQUARE8) == 8
-    monkeypatch.setattr(distill.DistillationDataset, "_sample_from_game", lambda *args: iter(["sample"]))
+    available = distill.count_available_positions(paths, BoardType.SQUARE8)
+    monkeypatch.setattr(
+        distill.DistillationDataset, "_sample_from_game", lambda self, db, game_id, *_: iter([game_id])
+    )
     config = distill.DistillationConfig(min_game_length=5)
-    assert list(distill.DistillationDataset(paths, None, config, allow_unchecked_games=True)) == ["sample"]
-    with GameReplayDB(str(tmp_path / "experimental_merged.db")) as dest:
-        stats = merge_game_dbs._merge_single_db(dest, str(source), store_history_entries=False, compress_states=False)
-        assert stats["merged"] == 1
-        assert len(dest.get_moves("good")) == 8
+    sampled = list(distill.DistillationDataset(paths, None, config, allow_unchecked_games=True))
+    output = tmp_path / "experimental_merged.db"
+    with GameReplayDB(str(output)) as dest:
+        merge_game_dbs._merge_single_db(dest, str(source), store_history_entries=False, compress_states=False)
+    assert (available, sampled, _game_ids(output)) == (8 * len(normalized), normalized, normalized)
 
 
 def _break_first_placement(path, game_id):
