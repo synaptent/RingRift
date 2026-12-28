@@ -80,7 +80,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
   useEffect(() => {
     let active = true;
     mountedRef.current = true;
-    const loadStoredProfile = (token: string | null) => {
+    const loadStoredProfile = async (token: string | null) => {
       const version = ++sessionVersionRef.current;
       setUser(null);
       if (!token) {
@@ -91,30 +91,30 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       const account = tokenAccount(token);
       observedAccount.current = account;
-      const current = () => active && sessionVersionRef.current === version;
-      authApi
-        .getProfile()
-        .then((userData) => {
-          if (!current()) return;
-          // Storage can change before the browser delivers its event. A renewal
-          // for this viewer can still use the original profile response.
-          const stored = currentStoredToken();
-          if (!stored || (account && account !== userData.id)) return;
-          if (stored !== token && (!account || tokenAccount(stored) !== account)) return;
-          observedAccount.current = userData.id;
-          setUser(userData);
-        })
-        .catch((error: unknown) => {
-          // A rejection only applies to the credentials that were checked.
-          // Leave transient failures available for a retry on reload.
-          if (current() && isRejectedCredentials(error) && currentStoredToken() === token) {
-            observedAccount.current = null;
-            clearStoredToken();
-          }
-        })
-        .finally(() => {
-          if (current()) setIsLoading(false);
-        });
+      let profile: User | undefined;
+      let rejected = false;
+      try {
+        profile = await authApi.getProfile();
+      } catch (error) {
+        rejected = isRejectedCredentials(error);
+      }
+      if (!active || sessionVersionRef.current !== version) return;
+      setIsLoading(false);
+
+      // Storage can change before its event arrives. A different account still
+      // needs that event, while a renewal can keep this viewer's response.
+      const stored = currentStoredToken();
+      if (stored && stored !== token && (!account || tokenAccount(stored) !== account)) return;
+
+      if (!stored || !profile || (account && profile.id !== account)) {
+        // A finished, unsuccessful lookup leaves this tab on the guest page.
+        // Keep transient failures available for a retry on reload.
+        observedAccount.current = null;
+        if (rejected && stored === token) clearStoredToken();
+        return;
+      }
+      observedAccount.current = profile.id;
+      setUser(profile);
     };
 
     const handleStorage = (event: StorageEvent) => {
@@ -124,11 +124,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
       const token = currentStoredToken();
       const account = token && tokenAccount(token);
       if (account && account === observedAccount.current) return;
-      loadStoredProfile(token);
+      void loadStoredProfile(token);
     };
 
     // Keep the existing startup error boundary for browsers that deny storage.
-    loadStoredProfile(localStorage.getItem('token'));
+    void loadStoredProfile(localStorage.getItem('token'));
     window.addEventListener('storage', handleStorage);
     return () => {
       active = false;
@@ -152,6 +152,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const signIn = async (request: () => Promise<{ user: User; token: string }>) => {
     sessionVersionRef.current += 1;
+    // Retiring a pending profile leaves no shared session in a guest tab.
+    if (!user) observedAccount.current = null;
     const actionVersion = ++authActionVersionRef.current;
     const current = () => mountedRef.current && authActionVersionRef.current === actionVersion;
     try {

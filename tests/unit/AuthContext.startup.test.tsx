@@ -217,6 +217,10 @@ describe('another tab changes the account during a profile read', () => {
     });
     expect(latest.user).toBeNull();
     expect(localStorage.getItem('token')).toBe(token('last'));
+    const last = { ...USER, id: 'last' };
+    getProfile.mockResolvedValueOnce(last);
+    await act(async () => elsewhere('last'));
+    expect(latest.user).toEqual(last);
   });
 
   it('keeps a different account’s profile out of the current session', async () => {
@@ -257,11 +261,29 @@ describe('another tab changes the account during a profile read', () => {
     expect(latest.user).toEqual(USER);
   });
 
-  it('leaves an anonymous tab alone', async () => {
-    localStorage.clear();
-    renderProvider();
-    act(() => elsewhere('another'));
-    expect(getProfile).not.toHaveBeenCalled();
-    expect(latest.user).toBeNull();
-  });
+  it.each(['no token', 'failed lookup', 'mismatched profile', 'failed login'])(
+    'leaves a guest tab alone after %s',
+    async (reason) => {
+      if (reason === 'no token') localStorage.clear();
+      if (reason === 'failed lookup') getProfile.mockRejectedValueOnce(httpError(503));
+      if (reason === 'mismatched profile')
+        getProfile.mockResolvedValueOnce({ ...USER, id: 'other' });
+      if (reason === 'failed login') delayProfile();
+      await act(async () => {
+        renderProvider();
+      });
+      if (reason === 'failed login') {
+        jest.mocked(authApi.login).mockRejectedValueOnce(new Error('offline'));
+        await act(async () => {
+          await expect(latest.login(USER.email, 'example')).rejects.toThrow('offline');
+        });
+      }
+      expect(latest.isLoading).toBe(false);
+      expect(latest.user).toBeNull();
+      getProfile.mockClear().mockResolvedValueOnce({ ...USER, id: 'another' });
+      await act(async () => elsewhere('another'));
+      expect(latest.user).toBeNull();
+      expect(getProfile).not.toHaveBeenCalled();
+    }
+  );
 });
