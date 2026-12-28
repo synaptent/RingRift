@@ -1,7 +1,13 @@
 import { usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import type { GameResult, GameState, RulesOptions } from '../../shared/types/game';
 
-type ScoreState = Pick<GameState, 'board' | 'players' | 'rulesOptions' | 'turnPoints'>;
+type ScoreState = Pick<GameState, 'board' | 'players' | 'rulesOptions' | 'turnPoints' | 'winner'> &
+  Partial<Pick<GameState, 'gameStatus'>>;
+
+// Older saved games use finished for the same terminal position.
+function hasFinalScore(state: ScoreState) {
+  return state.gameStatus === 'completed' || state.gameStatus === 'finished';
+}
 
 export type ScoreEnding = 'points' | 'ring_tiebreak' | 'unconfirmed';
 
@@ -26,6 +32,34 @@ export function scoreEndingLabel(
   return target === undefined ? label : `${label} (target ${target})`;
 }
 
+function recordedPoints(state: ScoreState) {
+  const scores = state.turnPoints?.points;
+  if (!Array.isArray(scores) || scores.length !== state.players.length) return undefined;
+  for (const total of scores) {
+    if (!Number.isSafeInteger(total) || total < 0) return undefined;
+  }
+  return scores;
+}
+
+// The score vector follows the board's seat order. The result roster may
+// contain fresh objects, and the table sorts those players by final place.
+export function finalPointTable(result: GameResult, state: GameState | undefined) {
+  if (!state || !usesMultiplierScoring(state)) return undefined;
+  const target = recordedTarget(state.rulesOptions);
+  const ending = scoreEnding(result, state);
+  const totals = new Map<number, number>();
+  const scores = recordedPoints(state);
+  // A missing target prevents explaining the win, but a completed board
+  // can still report its totals. A contradiction with a known target cannot.
+  const consistent =
+    (state.winner === undefined || state.winner === result.winner) &&
+    (target === undefined || ending !== 'unconfirmed');
+  if (scores && consistent && (hasFinalScore(state) || ending === 'points')) {
+    state.players.forEach((player, seat) => totals.set(player.playerNumber, scores[seat]));
+  }
+  return { target, totals };
+}
+
 // Both a points win and an R173 tiebreak on eliminated rings are stored
 // as ring_elimination. Only the winner's recorded total can prove a points win.
 export function scoreEnding(
@@ -34,19 +68,19 @@ export function scoreEnding(
 ): ScoreEnding | undefined {
   if (result?.reason !== 'ring_elimination' || !state) return undefined;
   if (!usesMultiplierScoring(state)) return undefined;
+  if (state.winner !== undefined && state.winner !== result.winner) return 'unconfirmed';
   const target = recordedTarget(state.rulesOptions);
-  const scores = state.turnPoints?.points;
-  if (!Array.isArray(scores) || scores.length !== state.players.length) return 'unconfirmed';
+  const scores = recordedPoints(state);
+  if (!scores) return 'unconfirmed';
   const seat = state.players.findIndex((player) => player.playerNumber === result.winner);
   if (target === undefined || seat < 0) return 'unconfirmed';
   for (const [index, total] of scores.entries()) {
-    if (!Number.isSafeInteger(total) || total < 0) return 'unconfirmed';
     // Another seat reaching the target contradicts this recorded winner.
     if (index !== seat && total >= target) return 'unconfirmed';
   }
   if (scores[seat] >= target) return 'points';
   // A retained board may still precede the last action.
-  if ('gameStatus' in state && state.gameStatus !== 'completed') return 'unconfirmed';
+  if ('gameStatus' in state && !hasFinalScore(state)) return 'unconfirmed';
   return state.board.stacks.size === 0 ? 'ring_tiebreak' : 'unconfirmed';
 }
 
@@ -59,7 +93,7 @@ export function replayScoreLabel(
 ): string | undefined {
   if (reason !== 'ring_elimination') return undefined;
   const ending =
-    final?.gameStatus === 'completed' && final.winner !== undefined
+    final && hasFinalScore(final) && final.winner !== undefined
       ? scoreEnding({ reason, winner: final.winner }, final)
       : undefined;
   return scoreEndingLabel(reason, rules, ending);
