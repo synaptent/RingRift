@@ -5,6 +5,7 @@ import { QUICK_START_PRESETS, type QuickStartPreset } from '../config/quickStart
 import { DIFFICULTY_DESCRIPTORS, getDifficultyDescriptor } from '../utils/difficultyUx';
 import { AILevelAvailability } from './AILevelAvailability';
 import { BOARD_CHOICES, BoardPicker } from './BoardPicker';
+import { RulesModePicker } from './RulesModePicker';
 import { GuestReplays } from './GuestReplays';
 import { NotationImportButton } from './NotationImportDialog';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
@@ -138,6 +139,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
 
   const summary = [
     board?.name,
+    config.mode && config.boardType === 'square8' && config.numPlayers === 2 ? 'trial rules' : null,
     opponent === 'friend'
       ? 'two people'
       : opponent === 'computer'
@@ -359,6 +361,10 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                 <AILevelAvailability board={config.boardType} players={config.numPlayers} />
               )}
             </section>
+
+            {config.boardType === 'square8' && config.numPlayers === 2 && (
+              <RulesModePicker value={config.mode} onChange={(mode) => onConfigChange({ mode })} />
+            )}
 
             <section className="space-y-3">
               <h2 className="text-xl font-bold">Study a position</h2>

@@ -33,6 +33,7 @@ import { mutateProcessTerritory, mutateEliminateStack } from './mutators/Territo
 import { mutateTurnChange, mutatePhaseChange } from './mutators/TurnMutator';
 import { findLinesForPlayer } from './lineDetection';
 import { getProcessableTerritoryRegions } from './territoryProcessing';
+import { claimLimits } from './claimLimits';
 import { enumerateCaptureMoves, CaptureBoardAdapters } from './captureLogic';
 import { isValidPosition } from './validators/utils';
 import { positionToString } from '../types/game';
@@ -273,6 +274,7 @@ export class GameEngine {
         const processableRegions = getProcessableTerritoryRegions(this.state.board, {
           player: action.playerId,
           eliminationContext: 'territory',
+          ...claimLimits(this.state),
         });
         if (processableRegions.length > 0) {
           // Populate territories map with disconnected regions
@@ -300,6 +302,7 @@ export class GameEngine {
       // Check if chain continues
       const boardType = this.state.board.type;
       const adapters: CaptureBoardAdapters = {
+        edges: this.state.board.edges,
         isValidPosition: (pos) => isValidPosition(pos, boardType, this.state.board.size),
         isCollapsedSpace: (pos) =>
           this.state.board.collapsedSpaces.has(normalizePositionKey(pos, boardType)),
@@ -353,6 +356,7 @@ export class GameEngine {
           const processableRegions = getProcessableTerritoryRegions(this.state.board, {
             player: action.playerId,
             eliminationContext: 'territory',
+            ...claimLimits(this.state),
           });
           if (processableRegions.length > 0) {
             const newTerritories = new Map(this.state.board.territories);

@@ -250,6 +250,23 @@ export interface RulesOptions {
   ringsPerPlayer?: number;
   /** Override LPS victory rounds (default 3). */
   lpsRoundsRequired?: number;
+  /**
+   * Optional Square8 modes, off by default (docs/planning/SQUARE8_OPTIONAL_MODES.md).
+   * 'multiplier': two players score rings eliminated in a turn × stacks controlled at
+   * its end, and `pointsTarget` points win instead of the ring count.
+   */
+  scoring?: 'multiplier';
+  /** Points that win with multiplier scoring (default 36). */
+  pointsTarget?: number;
+  /**
+   * 'keep-a-stack': you may claim territory only while you control two stacks outside
+   * it, so one is left after paying. A claim in a recovery turn is not limited.
+   */
+  territoryClaim?: 'keep-a-stack';
+  /** 'joined': left joins right and top joins bottom. Square8 only; also off by default. */
+  boardEdges?: 'joined';
+  /** With joined edges: territory also connects over corners, not only over sides. */
+  territoryJoins?: 'corners';
 }
 
 /**
@@ -467,6 +484,12 @@ export interface Move {
    * may supply a harmless sentinel.
    */
   to: Position;
+
+  /**
+   * The step a stack moves or captures along, x and y each -1, 0 or 1. Only on a
+   * board with joined edges, where two rays can lead to the same square.
+   */
+  direction?: Position;
 
   /** For legacy 'build_stack' moves: how many rings are transferred. */
   buildAmount?: number;
@@ -817,6 +840,10 @@ export interface BoardState {
   eliminatedRings: { [player: number]: number }; // Count of eliminated rings per player
   size: number;
   type: BoardType;
+  /** Left joins right and top joins bottom (`rulesOptions.boardEdges`). Absent on normal boards. */
+  edges?: 'joined';
+  /** Territory connects over corners too (`rulesOptions.territoryJoins`). */
+  territoryJoins?: 'corners';
 }
 
 export interface TimeControl {
@@ -837,6 +864,8 @@ export type TurnEvidence = [
 export interface GameState {
   /** Bounded R172 turn evidence for explicit-v2. Omitted on v1 records. */
   turnEvidence?: TurnEvidence[];
+  /** Points under the experimental multiplier scoring only. Seat one first. */
+  turnPoints?: { points: number[]; ringsAtTurnStart: number };
   id: string;
   boardType: BoardType;
   /** Per-game RNG seed for deterministic replay and testing */
@@ -1080,11 +1109,7 @@ export type BoardConfig = (typeof BOARD_CONFIGS)[keyof typeof BOARD_CONFIGS];
 // --- Player choice system types ---
 
 export type PlayerChoiceType =
-  | 'line_order'
-  | 'line_reward_option'
-  | 'ring_elimination'
-  | 'region_order'
-  | 'capture_direction';
+  'line_order' | 'line_reward_option' | 'ring_elimination' | 'region_order' | 'capture_direction';
 
 export interface PlayerChoiceBase {
   id: string;

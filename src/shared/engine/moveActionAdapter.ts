@@ -146,6 +146,7 @@ function mapMoveStackMove(move: Move): MoveStackAction {
     playerId: move.player,
     from: move.from,
     to: move.to,
+    ...(move.direction && { direction: move.direction }),
   };
 }
 
@@ -162,6 +163,7 @@ function mapOvertakingCaptureMove(move: Move): OvertakingCaptureAction {
     from: move.from,
     to: move.to,
     captureTarget: move.captureTarget,
+    ...(move.direction && { direction: move.direction }),
   };
 }
 
@@ -181,6 +183,7 @@ function mapContinueCaptureMove(move: Move): ContinueChainAction {
     from: move.from,
     to: move.to,
     captureTarget: move.captureTarget,
+    ...(move.direction && { direction: move.direction }),
   };
 }
 
@@ -398,6 +401,7 @@ function actionToMoveStackMove(action: MoveStackAction): BareMove {
     player: action.playerId,
     from: action.from,
     to: action.to,
+    ...(action.direction && { direction: action.direction }),
     thinkTime: 0,
   };
 }
@@ -409,6 +413,7 @@ function actionToOvertakingCaptureMove(action: OvertakingCaptureAction): BareMov
     from: action.from,
     to: action.to,
     captureTarget: action.captureTarget,
+    ...(action.direction && { direction: action.direction }),
     thinkTime: 0,
   };
 }
@@ -420,6 +425,7 @@ function actionToContinueChainMove(action: ContinueChainAction): BareMove {
     from: action.from,
     to: action.to,
     captureTarget: action.captureTarget,
+    ...(action.direction && { direction: action.direction }),
     thinkTime: 0,
   };
 }

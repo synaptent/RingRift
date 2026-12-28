@@ -38,7 +38,7 @@ import { SelfPlayBrowser } from '../components/SelfPlayBrowser';
 import { SaveStateDialog } from '../components/SaveStateDialog';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { LastStackDialog } from '../components/LastStackDialog';
-import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
+import { MoveChoiceDialog } from '../components/MoveChoiceDialog';
 import { TerritoryRegionChoiceDialog } from '../components/TerritoryRegionChoiceDialog';
 import { LineRewardChoices } from '../components/game/LineRewardChoices';
 import { GameTable } from '../components/game/GameTable';
@@ -86,6 +86,7 @@ import {
 } from '../../shared/types/game';
 import { collapsesWholeLine } from '../../shared/engine/lineDecisionChoices';
 import { formatPosition } from '../../shared/engine/notation';
+import { hasTrialRules } from '../../shared/engine/square8Modes';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
 import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
 import { useAuth } from '../contexts/AuthContext';
@@ -120,6 +121,7 @@ import { useSandboxDiagnostics } from '../hooks/useSandboxDiagnostics';
 import { useBoardOverlays } from '../hooks/useBoardViewProps';
 import { useGameLaunch, type LaunchStage } from '../hooks/useGameLaunch';
 import { checkOpponents } from '../utils/aiOpponent';
+import { chainPathOf } from '../utils/chainPath';
 import { sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
@@ -590,9 +592,16 @@ export const SandboxGameHost: React.FC = () => {
         playback = false,
         keepSeats = false,
         fork,
-      }: { playback?: boolean; keepSeats?: boolean; fork?: GameState }
+        rules = fork?.rulesOptions,
+      }: {
+        playback?: boolean;
+        keepSeats?: boolean;
+        fork?: GameState;
+        rules?: GameState['rulesOptions'];
+      }
     ) =>
       launch.run(async (signal) => {
+        if (hasTrialRules(rules)) return 'local_heuristic' as const;
         const levels = scenarioSeats(count, playback, keepSeats).flatMap((kind, i) =>
           kind === 'ai' ? [config.aiDifficulties[i] ?? 4] : []
         );
@@ -756,6 +765,7 @@ export const SandboxGameHost: React.FC = () => {
         const mode = await checkScenario(scenario.boardType, scenario.playerCount, {
           playback: Boolean(scenario.selfPlayMeta),
           keepSeats: scenario.keepSeats ?? false,
+          rules: scenario.state.rulesOptions,
         });
         if (!mode) return;
         const engine = hookHandleLoadScenario(scenario);
@@ -1322,6 +1332,7 @@ export const SandboxGameHost: React.FC = () => {
       !human ||
       sandboxVictoryResult.winner !== human.playerNumber ||
       !sandboxGameState.players.some((p) => p.type === 'ai') ||
+      hasTrialRules(sandboxGameState.rulesOptions) ||
       !sandboxGameState.moveHistory.length
     ) {
       setTrainingSubmissionState(noReview);
@@ -1366,6 +1377,7 @@ export const SandboxGameHost: React.FC = () => {
   // Share the completed game for replay review
   const handleSubmitForTraining = useCallback(async () => {
     if (!sandboxEngine || !sandboxGameState || !sandboxVictoryResult) return;
+    if (hasTrialRules(sandboxGameState.rulesOptions)) return;
     const request = reviewRequests.get(sandboxEngine);
     const initialState = initialGameStateRef.current;
     if (
@@ -1524,47 +1536,10 @@ export const SandboxGameHost: React.FC = () => {
   );
 
   // Extract chain capture path for visualization during chain_capture phase.
-  // The path includes the starting position and all landing positions visited.
-  const chainCapturePath = React.useMemo(() => {
-    if (!sandboxGameState || sandboxGameState.currentPhase !== 'chain_capture') {
-      return undefined;
-    }
-
-    const moveHistory = sandboxGameState.moveHistory;
-    if (!moveHistory || moveHistory.length === 0) {
-      return undefined;
-    }
-
-    // Walk backwards from the end to find all chain capture moves by the current player
-    const currentPlayer = sandboxGameState.currentPlayer;
-    const path: Position[] = [];
-
-    for (let i = moveHistory.length - 1; i >= 0; i--) {
-      const move = moveHistory[i];
-      if (!move) continue;
-
-      // Stop if we hit a move by a different player or a non-capture move
-      if (
-        move.player !== currentPlayer ||
-        (move.type !== 'overtaking_capture' && move.type !== 'continue_capture_segment')
-      ) {
-        break;
-      }
-
-      // Add the landing position to the front of the path
-      if (move.to) {
-        path.unshift(move.to);
-      }
-
-      // If this is the first capture in the chain, add the starting position
-      if (move.type === 'overtaking_capture' && move.from) {
-        path.unshift(move.from);
-      }
-    }
-
-    // Need at least 2 positions to show a path
-    return path.length >= 2 ? path : undefined;
-  }, [sandboxGameState]);
+  const chainCapturePath = React.useMemo(
+    () => (sandboxGameState ? chainPathOf(sandboxGameState) : undefined),
+    [sandboxGameState]
+  );
 
   const sandboxPlayersList =
     sandboxGameState?.players ??
@@ -2986,6 +2961,7 @@ export const SandboxGameHost: React.FC = () => {
                   developerToolsEnabled={developerToolsEnabled}
                   boardName={boardDisplayLabel}
                   ringGoal={tableHud?.victoryProgress?.ringElimination.threshold}
+                  pointsGoal={tableHud?.victoryProgress?.points?.threshold}
                   territoryGoal={tableHud?.victoryProgress?.territory.threshold}
                   overlays={overlays}
                   isInReplayMode={isInReplayMode}
@@ -3068,7 +3044,7 @@ export const SandboxGameHost: React.FC = () => {
         onConfirm={lastStack.confirm}
       />
 
-      <RecoveryLineChoiceDialog
+      <MoveChoiceDialog
         boardType={boardTypeValue}
         choices={sandboxRecoveryChoices}
         onChoose={resolveSandboxRecoveryChoice}

@@ -199,6 +199,7 @@ export function validatePlacementOnBoard(
       };
 
   const movementView: MovementBoardView = {
+    edges: board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, ctx.boardType, board.size),
     isCollapsedSpace: (pos: Position) =>
       board.collapsedSpaces.has(storedKey(board.collapsedSpaces, pos, ctx.boardType)),
@@ -350,6 +351,7 @@ export function validateSkipPlacement(
   }
 
   const boardView: MovementBoardView = {
+    edges: state.board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos, state.board.type, state.board.size),
     isCollapsedSpace: (pos: Position) =>
       state.board.collapsedSpaces.has(

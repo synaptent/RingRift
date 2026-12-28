@@ -27,12 +27,15 @@ import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHist
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { rankingForResult } from '../../shared/engine/finalRanking';
+import { hasTrialRules } from '../../shared/engine/square8Modes';
 import {
   departureRulesForNewGame,
   isDeparture,
   playsOnAfterDeparture,
 } from '../../shared/engine/departures';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
+import { edgesForRules } from '../../shared/engine/joinedEdges';
+import type { RulesOptions } from '../../shared/types/game';
 import type {
   BoardState,
   BoardType,
@@ -61,6 +64,7 @@ import {
   isValidPosition,
   playerHasMaterial,
   canProcessTerritoryRegion,
+  claimLimits,
   enumerateProcessTerritoryRegionMoves,
   enumerateProcessLineMoves,
   enumerateChooseLineRewardMoves,
@@ -72,7 +76,6 @@ import {
   applyEliminateRingsFromStackDecision,
   enumerateTerritoryEliminationMoves,
   applyCaptureSegment as applyCaptureSegmentAggregate,
-  enumerateAllCaptureMoves as enumerateAllCaptureMovesAggregate,
   computeRingEliminationVictoryThreshold,
   computeTerritoryVictoryMinimum,
   // Canonical placement aggregate API (TS SSOT)
@@ -164,6 +167,8 @@ import {
   type DecisionMappingContext,
 } from './sandboxDecisionMapping';
 import { chooseLineDecisionMove } from '../../shared/engine/lineDecisionChoices';
+import { goesBy, waysTo } from './joinedEdgeWays';
+import { captureSegmentsFrom } from './sandboxCaptures';
 
 const SANDBOX_AI_STALL_DIAGNOSTICS = isSandboxAiStallDiagnosticsEnabled();
 const normalizeMoveType = (moveType: Move['type']): Move['type'] =>
@@ -198,6 +203,8 @@ export interface SandboxConfig {
   playerKinds: SandboxPlayerKind[]; // indexed 0..3 for players 1..4
   /** AI difficulty levels per player (1-10), indexed 0..3 for players 1..4 */
   aiDifficulties?: number[];
+  /** Optional rules for this game; without them the normal rules apply. */
+  rulesOptions?: RulesOptions;
 }
 
 /**
@@ -479,7 +486,7 @@ export class ClientSandboxEngine {
     // Initialize with temporary seed; will be set from gameState if provided
     this.rng = new SeededRNG(generateGameSeed());
 
-    const board = this.createEmptyBoard(config.boardType);
+    const board = this.createEmptyBoard(config.boardType, config.rulesOptions);
     const clampDifficulty = (value: number) => Math.max(1, Math.min(10, Math.round(value)));
 
     // Store AI difficulties for use by sandbox AI hooks (default to D4 if not provided)
@@ -487,6 +494,8 @@ export class ClientSandboxEngine {
       clampDifficulty(config.aiDifficulties?.[idx] ?? 4)
     );
 
+    const boardConfig = BOARD_CONFIGS[config.boardType];
+    const ringsPerPlayer = config.rulesOptions?.ringsPerPlayer ?? boardConfig.ringsPerPlayer;
     const players: Player[] = Array.from({ length: config.numPlayers }, (_, idx) => {
       const playerNumber = idx + 1;
       const kind = config.playerKinds[idx] ?? 'human';
@@ -508,14 +517,13 @@ export class ClientSandboxEngine {
               },
             }
           : {}),
-        ringsInHand: BOARD_CONFIGS[config.boardType].ringsPerPlayer,
+        ringsInHand: ringsPerPlayer,
         eliminatedRings: 0,
         territorySpaces: 0,
       };
     });
 
     const now = new Date();
-    const boardConfig = BOARD_CONFIGS[config.boardType];
 
     // Generate seed for this sandbox game
     const gameSeed = generateGameSeed();
@@ -536,9 +544,10 @@ export class ClientSandboxEngine {
       // Data shows P2 wins >55% with pie rule enabled by default.
       // For 3p/4p games the flag is omitted and swap_sides is never surfaced.
       rulesOptions:
-        config.numPlayers === 2
+        config.rulesOptions ??
+        (config.numPlayers === 2
           ? { swapRuleEnabled: false }
-          : departureRulesForNewGame(config.numPlayers),
+          : departureRulesForNewGame(config.numPlayers)),
       timeControl: {
         type: 'rapid',
         initialTime: 600,
@@ -550,14 +559,11 @@ export class ClientSandboxEngine {
       lastMoveAt: now,
       isRated: false,
       maxPlayers: config.numPlayers,
-      totalRingsInPlay: boardConfig.ringsPerPlayer * config.numPlayers,
+      totalRingsInPlay: ringsPerPlayer * config.numPlayers,
       totalRingsEliminated: 0,
       // Per RR-CANON-R061: victoryThreshold = round((2/3) × ownStartingRings + (1/3) × opponentsCombinedStartingRings)
       // Simplified: round(ringsPerPlayer × (2/3 + 1/3 × (numPlayers - 1)))
-      victoryThreshold: computeRingEliminationVictoryThreshold(
-        boardConfig.ringsPerPlayer,
-        config.numPlayers
-      ),
+      victoryThreshold: computeRingEliminationVictoryThreshold(ringsPerPlayer, config.numPlayers),
       territoryVictoryThreshold: Math.floor(boardConfig.totalSpaces / 2) + 1,
       territoryVictoryMinimum: computeTerritoryVictoryMinimum(
         boardConfig.totalSpaces,
@@ -1506,8 +1512,11 @@ export class ClientSandboxEngine {
    * Ring placement is now routed through the same canonical Move-applier used
    * by parity harnesses so that human and AI actions share a single semantic
    * path. Movement clicks continue to delegate to handleMovementClick.
+   *
+   * `way` is the direction to take there, for a click that several lead to
+   * (see getWaysTo).
    */
-  public async handleHumanCellClick(pos: Position): Promise<void> {
+  public async handleHumanCellClick(pos: Position, way?: Position): Promise<void> {
     if (this.gameState.gameStatus !== 'active') {
       return;
     }
@@ -1553,7 +1562,7 @@ export class ClientSandboxEngine {
           // Apply the movement move
           this._movementInvocationContext = 'human';
           try {
-            await this.handleMovementClick(pos);
+            await this.handleMovementClick(pos, way);
           } finally {
             this._movementInvocationContext = null;
           }
@@ -1577,12 +1586,12 @@ export class ClientSandboxEngine {
       // movement engine hooks without interfering with canonical replays.
       this._movementInvocationContext = 'human';
       try {
-        await this.handleMovementClick(pos);
+        await this.handleMovementClick(pos, way);
       } finally {
         this._movementInvocationContext = null;
       }
     } else if (phase === 'chain_capture') {
-      await this.handleChainCaptureClick(pos);
+      await this.handleChainCaptureClick(pos, way);
     }
   }
 
@@ -1609,7 +1618,8 @@ export class ClientSandboxEngine {
   public configureOpponents(localOnly: boolean): void {
     this.cancelPendingAI();
     this.opponents = new SandboxOpponents(
-      localOnly,
+      // The AI service does not know the optional Square8 rules.
+      localOnly || hasTrialRules(this.gameState.rulesOptions),
       () => this.gameState.moveHistory.length,
       (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
     );
@@ -1739,6 +1749,11 @@ export class ClientSandboxEngine {
     return allLandings;
   }
 
+  /** The moves to choose from when several ways lead to a space (joined edges). */
+  public getWaysTo(from: Position | undefined, to: Position): Move[] {
+    return waysTo(this.gameState, from, to, (player) => this.getValidMoves(player));
+  }
+
   /**
    * Enumerate legal ring placement positions for the given player using the
    * canonical PlacementAggregate enumerator. This keeps sandbox placement
@@ -1762,6 +1777,7 @@ export class ClientSandboxEngine {
   private enumerateSimpleMovementLandings(playerNumber: number): {
     fromKey: string;
     to: Position;
+    direction?: Position;
   }[] {
     return enumerateSimpleMovementLandings(
       this.gameState.boardType,
@@ -2146,7 +2162,7 @@ export class ClientSandboxEngine {
 
   // === Internal helpers ===
 
-  private createEmptyBoard(boardType: BoardType): BoardState {
+  private createEmptyBoard(boardType: BoardType, rules: RulesOptions | undefined): BoardState {
     const config = BOARD_CONFIGS[boardType];
     return {
       stacks: new Map<string, RingStack>(),
@@ -2157,6 +2173,7 @@ export class ClientSandboxEngine {
       eliminatedRings: {},
       size: config.size,
       type: boardType,
+      ...edgesForRules(boardType, rules),
     };
   }
   private createHypotheticalBoardWithPlacement(
@@ -2198,29 +2215,8 @@ export class ClientSandboxEngine {
   private enumerateCaptureSegmentsFrom(
     from: Position,
     playerNumber: number
-  ): Array<{ from: Position; target: Position; landing: Position }> {
-    const board = this.gameState.board;
-    // Use the shared enumerateAllCaptureMovesAggregate helper but scoped to a single position.
-    // This ensures we use the exact same logic as the backend and shared engine.
-    // We construct a temporary GameState that wraps the current board so the aggregate
-    // can inspect it.
-    const tempState: GameState = {
-      ...this.gameState,
-      board,
-      currentPlayer: playerNumber,
-    };
-
-    // The aggregate enumerates ALL captures for the player. We filter for the specific 'from' position.
-    const allCaptures = enumerateAllCaptureMovesAggregate(tempState, playerNumber);
-    const fromKey = positionToString(from);
-
-    return allCaptures
-      .filter((m) => m.from && positionToString(m.from) === fromKey)
-      .map((m) => ({
-        from: m.from as Position,
-        target: m.captureTarget as Position,
-        landing: m.to as Position,
-      }));
+  ): ReturnType<typeof captureSegmentsFrom> {
+    return captureSegmentsFrom(this.gameState, from, playerNumber);
   }
 
   /**
@@ -2836,7 +2832,7 @@ export class ClientSandboxEngine {
    * landing position onto a canonical continue_capture_segment Move from the
    * orchestrator adapter and applying it via applyCanonicalMove.
    */
-  private async handleChainCaptureClick(position: Position): Promise<void> {
+  private async handleChainCaptureClick(position: Position, way?: Position): Promise<void> {
     const state = this.getGameState();
 
     if (state.gameStatus !== 'active' || state.currentPhase !== 'chain_capture') {
@@ -2856,7 +2852,7 @@ export class ClientSandboxEngine {
       if (m.player !== currentPlayer) return false;
       if (m.type !== 'continue_capture_segment') return false;
       if (!m.to) return false;
-      return positionToString(m.to as Position) === targetKey;
+      return positionToString(m.to as Position) === targetKey && goesBy(m, way);
     });
 
     if (matching.length === 0) {
@@ -2869,7 +2865,7 @@ export class ClientSandboxEngine {
     await this.applyCanonicalMove(chosen);
   }
 
-  private async handleMovementClick(position: Position): Promise<void> {
+  private async handleMovementClick(position: Position, way?: Position): Promise<void> {
     const board = this.gameState.board;
     const key = positionToString(position);
     const stackAtPos = board.stacks.get(key);
@@ -2889,7 +2885,10 @@ export class ClientSandboxEngine {
         const validMoves = adapter.getValidMoves();
         const captureMoves = validMoves.filter(
           (m) =>
-            m.type === 'overtaking_capture' && m.to && positionToString(m.to as Position) === key
+            m.type === 'overtaking_capture' &&
+            m.to &&
+            positionToString(m.to as Position) === key &&
+            goesBy(m, way)
         );
 
         if (captureMoves.length > 0) {
@@ -2931,7 +2930,8 @@ export class ClientSandboxEngine {
         m.from &&
         positionToString(m.from) === this._selectedStackKey &&
         m.to &&
-        positionToString(m.to) === key
+        positionToString(m.to) === key &&
+        goesBy(m, way)
     );
 
     if (matchingMoves.length === 0) {
@@ -3502,7 +3502,10 @@ export class ClientSandboxEngine {
       isDisconnected: true,
     };
 
-    return canProcessTerritoryRegion(board, region, { player: playerNumber });
+    return canProcessTerritoryRegion(board, region, {
+      player: playerNumber,
+      ...claimLimits(this.gameState),
+    });
   }
 
   /**

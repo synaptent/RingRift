@@ -44,6 +44,8 @@ export { applyMarkerEffectsAlongPathOnBoard } from '../../shared/engine';
 export interface SimpleLanding {
   fromKey: string;
   to: Position;
+  /** The way to it, on a board with joined edges. */
+  direction?: Position;
 }
 
 /**
@@ -61,6 +63,7 @@ export function enumerateSimpleMovementLandings(
   const results: SimpleLanding[] = [];
 
   const view: MovementBoardView = {
+    edges: board.edges,
     isValidPosition: (pos: Position) => isValidPosition(pos),
     isCollapsedSpace: (pos: Position) => board.collapsedSpaces.has(positionToString(pos)),
     getStackAt: (pos: Position) => {
@@ -94,6 +97,7 @@ export function enumerateSimpleMovementLandings(
       results.push({
         fromKey: positionToString(target.from),
         to: target.to,
+        ...(target.direction && { direction: target.direction }),
       });
     }
   }

@@ -17,6 +17,7 @@ import type {
   Territory,
 } from '../../types/game';
 import { computeProgressSnapshot } from '../core';
+import { edgesOf } from '../joinedEdges';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Types
@@ -28,6 +29,9 @@ import { computeProgressSnapshot } from '../core';
 export interface SerializedBoardState {
   type: string;
   size: number;
+  /** Only on a board with joined edges, as in BoardState. */
+  edges?: 'joined';
+  territoryJoins?: 'corners';
   stacks: { [key: string]: SerializedStack };
   markers: { [key: string]: SerializedMarker };
   collapsedSpaces: { [key: string]: number };
@@ -104,6 +108,7 @@ export interface SerializedGameState {
   /** Optional rules options (e.g., swapRuleEnabled for 2p pie rule). */
   rulesOptions?: GameState['rulesOptions'];
   turnEvidence?: GameState['turnEvidence'];
+  turnPoints?: GameState['turnPoints'];
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -150,6 +155,7 @@ export function serializeBoardState(board: BoardState): SerializedBoardState {
   return {
     type: board.type,
     size: board.size,
+    ...edgesOf(board),
     stacks,
     markers,
     collapsedSpaces,
@@ -242,6 +248,7 @@ export function deserializeBoardState(data: SerializedBoardState): BoardState {
   return {
     type: data.type as BoardState['type'],
     size: data.size,
+    ...edgesOf(data),
     stacks,
     markers,
     collapsedSpaces,
@@ -384,6 +391,7 @@ export function serializeGameState(state: GameState): SerializedGameState {
   if (state.turnEvidence && state.rulesOptions?.turnProtocol === 'explicit-v2') {
     serialized.turnEvidence = state.turnEvidence.map((row) => [...row]);
   }
+  if (state.turnPoints) serialized.turnPoints = structuredClone(state.turnPoints);
   if (state.lpsRoundsRequired !== undefined) {
     serialized.lpsRoundsRequired = state.lpsRoundsRequired;
   }
@@ -511,6 +519,7 @@ export function deserializeGameState(data: SerializedGameState): GameState {
           ),
         }
       : {}),
+    ...(data.turnPoints && { turnPoints: structuredClone(data.turnPoints) }),
   };
 }
 

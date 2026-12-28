@@ -75,6 +75,7 @@ export interface MoveStackAction extends BaseAction {
   type: 'MOVE_STACK';
   from: Position;
   to: Position;
+  direction?: Position | undefined;
 }
 
 export interface OvertakingCaptureAction extends BaseAction {
@@ -82,6 +83,7 @@ export interface OvertakingCaptureAction extends BaseAction {
   from: Position;
   to: Position;
   captureTarget: Position;
+  direction?: Position | undefined;
 }
 
 export interface ContinueChainAction extends BaseAction {
@@ -89,6 +91,7 @@ export interface ContinueChainAction extends BaseAction {
   from: Position;
   to: Position;
   captureTarget: Position;
+  direction?: Position | undefined;
 }
 
 export interface ProcessLineAction extends BaseAction {
@@ -278,11 +281,7 @@ export type Mutator<T extends GameAction> = (state: GameState, action: T) => Gam
  * Events
  */
 export type GameEventType =
-  | 'GAME_INITIALIZED'
-  | 'ACTION_PROCESSED'
-  | 'PHASE_CHANGED'
-  | 'GAME_COMPLETED'
-  | 'ERROR_OCCURRED';
+  'GAME_INITIALIZED' | 'ACTION_PROCESSED' | 'PHASE_CHANGED' | 'GAME_COMPLETED' | 'ERROR_OCCURRED';
 
 /** Payload for ACTION_PROCESSED events */
 export interface ActionProcessedPayload {

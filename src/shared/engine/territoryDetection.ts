@@ -7,24 +7,31 @@ import {
   positionToString,
   stringToPosition,
 } from '../types/game';
+import { edgesOf, squareOn, territoryAdjacencyOf } from './joinedEdges';
 
 /** Minimal board shape needed for adjacency/position generation. */
 type MinimalBoardConfig = Pick<BoardState, 'type' | 'size'>;
 
+/** Boards of one type share a graph, unless their edges are joined. */
+const graphKey = (board: BoardState): string =>
+  board.edges ? `${board.type}|${board.edges}|${board.territoryJoins ?? 'sides'}` : board.type;
+
 const adjacencyCache = new Map<string, Map<string, string[]>>();
 
-function getAdjacencyGraph(boardType: string): Map<string, string[]> {
-  const cached = adjacencyCache.get(boardType);
+function getAdjacencyGraph(board: BoardState): Map<string, string[]> {
+  const boardType = board.type;
+  const cached = adjacencyCache.get(graphKey(board));
   if (cached) return cached;
 
   const graph = new Map<string, string[]>();
-  const config = BOARD_CONFIGS[boardType as keyof typeof BOARD_CONFIGS];
-  const adjType = config.territoryAdjacency;
+  const config = BOARD_CONFIGS[boardType];
+  const adjType = territoryAdjacencyOf(board);
 
   // Generate valid positions based on config
   const minimalBoard: MinimalBoardConfig = {
-    type: boardType as BoardState['type'],
+    type: boardType,
     size: config.size,
+    ...edgesOf(board),
   };
   const positions = generateValidPositions(minimalBoard as BoardState);
 
@@ -34,7 +41,7 @@ function getAdjacencyGraph(boardType: string): Map<string, string[]> {
     graph.set(posStr, neighbors.map(positionToString));
   }
 
-  adjacencyCache.set(boardType, graph);
+  adjacencyCache.set(graphKey(board), graph);
   return graph;
 }
 
@@ -59,17 +66,17 @@ const topologyCache = new Map<string, Topology>();
 function getTopology(board: BoardState): Topology | null {
   const config = BOARD_CONFIGS[board.type as keyof typeof BOARD_CONFIGS];
   if (!config || config.size !== board.size) return null;
-  const cached = topologyCache.get(board.type);
+  const cached = topologyCache.get(graphKey(board));
   if (cached) return cached;
 
-  const graph = getAdjacencyGraph(board.type);
+  const graph = getAdjacencyGraph(board);
   const keys = [...graph.keys()];
   const index = new Map<string, number>();
   keys.forEach((k, i) => index.set(k, i));
   const adj = keys.map((k) => (graph.get(k) as string[]).map((n) => index.get(n) as number));
   const coords = keys.map(stringToPosition);
   const topo: Topology = { keys, index, adj, coords };
-  topologyCache.set(board.type, topo);
+  topologyCache.set(graphKey(board), topo);
   return topo;
 }
 
@@ -406,7 +413,7 @@ function exploreRegionWithBorderColor(
   const startKey = positionToString(startPosition);
   const queue: string[] = [startKey];
   const localVisited = new Set<string>();
-  const adjacencyGraph = getAdjacencyGraph(board.type);
+  const adjacencyGraph = getAdjacencyGraph(board);
 
   while (queue.length > 0) {
     const currentKey = queue.shift();
@@ -449,7 +456,7 @@ function exploreRegionWithoutMarkerBorder(
   const startKey = positionToString(startPosition);
   const queue: string[] = [startKey];
   const localVisited = new Set<string>();
-  const adjacencyGraph = getAdjacencyGraph(board.type);
+  const adjacencyGraph = getAdjacencyGraph(board);
 
   while (queue.length > 0) {
     const currentKey = queue.shift();
@@ -530,7 +537,7 @@ function isRegionBorderedByCollapsedOnlyLegacy(
   board: BoardState
 ): boolean {
   const regionSet = new Set(regionSpaces.map(positionToString));
-  const adjacencyType = BOARD_CONFIGS[board.type].territoryAdjacency;
+  const adjacencyType = territoryAdjacencyOf(board);
 
   for (const space of regionSpaces) {
     const neighbors = getNeighbors(space, adjacencyType, board);
@@ -635,14 +642,14 @@ function getNeighbors(position: Position, adjacencyType: string, board: BoardSta
       { x: -1, y: 0 },
     ];
     for (const dir of directions) {
-      const neighbor = { x: x + dir.x, y: y + dir.y };
+      const neighbor = squareOn(board, { x: x + dir.x, y: y + dir.y });
       if (isValidPosition(neighbor, board)) neighbors.push(neighbor);
     }
   } else if (adjacencyType === 'moore') {
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
         if (dx === 0 && dy === 0) continue;
-        const neighbor = { x: x + dx, y: y + dy };
+        const neighbor = squareOn(board, { x: x + dx, y: y + dy });
         if (isValidPosition(neighbor, board)) neighbors.push(neighbor);
       }
     }

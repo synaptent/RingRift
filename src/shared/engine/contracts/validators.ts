@@ -164,6 +164,7 @@ export const ZodMoveSchema = z.object({
   player: z.number().int().min(1),
   from: ZodPositionSchema.optional(),
   to: ZodPositionSchema,
+  direction: ZodPositionSchema.optional(),
 
   // Ring placement specific
   placedOnStack: z.boolean().optional(),
@@ -271,6 +272,8 @@ export const ZodBoardTypeSchema = z.enum(['square8', 'square19', 'hexagonal', 'h
 export const ZodSerializedBoardStateSchema = z.object({
   type: ZodBoardTypeSchema,
   size: z.number().int().min(1),
+  edges: z.enum(['joined']).optional(),
+  territoryJoins: z.enum(['corners']).optional(),
   stacks: z.record(z.string(), ZodRingStackSchema),
   markers: z.record(z.string(), ZodMarkerSchema),
   collapsedSpaces: z.record(z.string(), z.number().int().min(1)),
@@ -345,6 +348,11 @@ export const ZodSerializedGameStateSchema = z
         ringsPerPlayer: z.number().int().positive().optional(),
         lpsRoundsRequired: z.number().int().positive().optional(),
         turnProtocol: z.enum(['explicit-v2']).optional(),
+        scoring: z.enum(['multiplier']).optional(),
+        pointsTarget: z.number().int().min(1).max(200).optional(),
+        territoryClaim: z.enum(['keep-a-stack']).optional(),
+        boardEdges: z.enum(['joined']).optional(),
+        territoryJoins: z.enum(['corners']).optional(),
         departureProtocol: z.enum(['r185-v1', 'play-on-v1']).optional(),
       })
       .optional(),
@@ -357,6 +365,12 @@ export const ZodSerializedGameStateSchema = z
     gameStatus: ZodGameStatusSchema,
     winner: z.number().int().positive().optional(),
     pendingLineRewardElimination: z.boolean().optional(),
+    turnPoints: z
+      .object({
+        points: z.array(z.number().int().nonnegative()),
+        ringsAtTurnStart: z.number().int().nonnegative(),
+      })
+      .optional(),
     victoryThreshold: z.number().int().min(1).optional(),
     territoryVictoryThreshold: z.number().int().min(1).optional(),
     totalRingsEliminated: z.number().int().min(0).optional(),

@@ -77,7 +77,14 @@ export function GuestReplays() {
     void listGuestGames(page * PAGE, PAGE + 1)
       .then(
         (rows) => {
-          if (active) setGames(rows);
+          if (!active) return;
+          // Saves can disappear between reads. Only the newest page can
+          // establish that the browser has no games left.
+          if (page > 0 && rows.length === 0) {
+            setPage(0);
+            return;
+          }
+          setGames(rows);
         },
         () => {
           if (active) setError('This browser could not open the saved games.');

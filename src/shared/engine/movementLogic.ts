@@ -1,5 +1,6 @@
 import { BoardType, Position } from '../types/game';
 import { getMovementDirectionsForBoardType, MovementBoardView } from './core';
+import { planeAround, squareAndDirection } from './joinedEdges';
 
 /**
  * Shared helpers for non-capturing movement reachability.
@@ -14,6 +15,8 @@ export interface SimpleMoveTarget {
   from: Position;
   /** Landing position for a simple (non-capturing) move. */
   to: Position;
+  /** The way to it, on a board with joined edges. */
+  direction?: Position;
 }
 
 /**
@@ -52,6 +55,14 @@ export function enumerateSimpleMoveTargetsFromStack(
   player: number,
   board: MovementBoardAdapters
 ): SimpleMoveTarget[] {
+  if (board.edges) {
+    const plane = planeAround(board, from);
+    return enumerateSimpleMoveTargetsFromStack(boardType, from, player, plane).map(({ to }) => ({
+      from,
+      ...squareAndDirection(from, to),
+    }));
+  }
+
   const stack = board.getStackAt(from);
   if (!stack || stack.controllingPlayer !== player || stack.stackHeight <= 0) {
     return [];

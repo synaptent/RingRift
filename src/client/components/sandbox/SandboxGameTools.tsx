@@ -44,6 +44,7 @@ export interface SandboxGameToolsProps {
   boardName: string;
   /** What each way to win takes in this game */
   ringGoal?: number | undefined;
+  pointsGoal?: number | undefined;
   territoryGoal?: number | undefined;
 
   // Overlay visibility
@@ -154,6 +155,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   developerToolsEnabled,
   boardName,
   ringGoal,
+  pointsGoal,
   territoryGoal,
   overlays,
   isInReplayMode,
@@ -316,7 +318,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       testId="sandbox-advanced-sidebar-panels"
     >
       <MoreSection title="Three ways to win">
-        <WaysToWin ringGoal={ringGoal} territoryGoal={territoryGoal} />
+        <WaysToWin ringGoal={ringGoal} territoryGoal={territoryGoal} pointsGoal={pointsGoal} />
       </MoreSection>
 
       {!isInReplayMode && gameState && (

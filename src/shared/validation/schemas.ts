@@ -360,6 +360,12 @@ const createGameFields = z.object({
       swapRuleEnabled: z.boolean().optional(),
       ringsPerPlayer: z.number().int().positive().max(200).optional(),
       lpsRoundsRequired: z.number().int().min(1).max(10).optional(),
+      // Known only so that it can be refused: server games never use it.
+      scoring: z.enum(['multiplier']).optional(),
+      pointsTarget: z.number().int().min(1).max(200).optional(),
+      territoryClaim: z.enum(['keep-a-stack']).optional(),
+      boardEdges: z.enum(['joined']).optional(),
+      territoryJoins: z.enum(['corners']).optional(),
     })
     .optional(),
   /**

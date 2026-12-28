@@ -37,6 +37,7 @@ export interface UseSandboxMoveHandlersOptions {
   bumpSandboxTurn: () => void;
   setSandboxStateVersion: (fn: (v: number) => number) => void;
   maybeRunSandboxAiIfNeeded: () => void;
+  /** Asks which of several moves to the same space is meant: a payment or a way to go. */
   requestRecoveryChoice: (moves: Move[]) => Promise<Move | null>;
   analyzeInvalidMove: (
     state: GameState,
@@ -52,6 +53,9 @@ export interface UseSandboxMoveHandlersReturn {
   handleFirstClick: (pos: Position) => void;
   handleTargetClick: (pos: Position) => void;
 }
+
+const click = (engine: ClientSandboxEngine, pos: Position, way: Position | undefined) =>
+  way ? engine.handleHumanCellClick(pos, way) : engine.handleHumanCellClick(pos);
 
 export function useSandboxMoveHandlers({
   sandboxEngine,
@@ -78,7 +82,7 @@ export function useSandboxMoveHandlers({
   }, [owner]);
 
   const handleRingPlacementClick = useCallback(
-    (pos: Position) => {
+    (pos: Position, way?: Position) => {
       const engine = owner.engine;
       if (!engine || activeOwner.current !== owner) return;
 
@@ -97,7 +101,7 @@ export function useSandboxMoveHandlers({
         const landing = engine.getValidLandingPositionsForCurrentPlayer(selected);
         if (landing.some((t: Position) => positionsEqual(t, pos))) {
           void (async () => {
-            await engine.handleHumanCellClick(pos);
+            await click(engine, pos, way);
             if (activeOwner.current !== owner) return;
             setSelected(undefined);
             setValidTargets([]);
@@ -145,7 +149,11 @@ export function useSandboxMoveHandlers({
               const validMoves = engine.getValidMoves(afterSkip.currentPlayer);
               const moveFromSelected = validMoves.find(
                 (m: Move) =>
-                  m.from && positionsEqual(m.from, selected) && m.to && positionsEqual(m.to, pos)
+                  m.from &&
+                  positionsEqual(m.from, selected) &&
+                  m.to &&
+                  positionsEqual(m.to, pos) &&
+                  (!way || (m.direction && positionsEqual(m.direction, way)))
               );
               if (moveFromSelected) await engine.applyCanonicalMove(moveFromSelected);
               if (activeOwner.current !== owner) return;
@@ -185,7 +193,7 @@ export function useSandboxMoveHandlers({
 
       // Standard ring placement click
       void (async () => {
-        await engine.handleHumanCellClick(pos);
+        await click(engine, pos, way);
         if (activeOwner.current !== owner) return;
         setSelected(pos);
         const targets = engine.getValidLandingPositionsForCurrentPlayer(pos);
@@ -209,7 +217,7 @@ export function useSandboxMoveHandlers({
   );
 
   const handleChainCaptureClick = useCallback(
-    (pos: Position) => {
+    (pos: Position, way?: Position) => {
       const engine = owner.engine;
       if (!engine || activeOwner.current !== owner) return;
 
@@ -233,7 +241,7 @@ export function useSandboxMoveHandlers({
       setValidTargets([]);
 
       void (async () => {
-        await engine.handleHumanCellClick(pos);
+        await click(engine, pos, way);
         if (activeOwner.current !== owner) return;
         const after = engine.getGameState();
         if (after.gameStatus === 'active' && after.currentPhase === 'chain_capture') {
@@ -263,7 +271,7 @@ export function useSandboxMoveHandlers({
   );
 
   const handleFirstClick = useCallback(
-    (pos: Position) => {
+    (pos: Position, way?: Position) => {
       const engine = owner.engine;
       if (!engine || activeOwner.current !== owner) return;
 
@@ -290,7 +298,7 @@ export function useSandboxMoveHandlers({
           setSelected(undefined);
           setValidTargets([]);
           void (async () => {
-            await engine.handleHumanCellClick(pos);
+            await click(engine, pos, way);
             if (activeOwner.current !== owner) return;
             const after = engine.getGameState();
             // DEBUG: Log post-move state for chain capture debugging
@@ -346,7 +354,7 @@ export function useSandboxMoveHandlers({
   );
 
   const handleTargetClick = useCallback(
-    (pos: Position) => {
+    (pos: Position, way?: Position) => {
       const engine = owner.engine;
       if (!engine || !selected || activeOwner.current !== owner) return;
 
@@ -374,7 +382,7 @@ export function useSandboxMoveHandlers({
         if (slide) {
           await engine.applyCanonicalMove(slide);
         } else {
-          await engine.handleHumanCellClick(pos);
+          await click(engine, pos, way);
         }
         if (activeOwner.current !== owner) return;
 
@@ -404,12 +412,40 @@ export function useSandboxMoveHandlers({
     ]
   );
 
-  return {
-    handleRingPlacementClick,
-    handleChainCaptureClick,
-    handleFirstClick,
-    handleTargetClick,
-  };
+  /** With joined edges, first asks which way to go when two lead to the space. */
+  const askingTheWay = useCallback(
+    (play: (pos: Position, way?: Position) => void) => (pos: Position) => {
+      const engine = owner.engine;
+      const ways =
+        engine && activeOwner.current === owner && engine.getGameState().board.edges
+          ? engine.getWaysTo(selected, pos)
+          : [];
+      if (ways.length === 0) {
+        play(pos);
+        return;
+      }
+      void requestRecoveryChoice(ways).then((move) => {
+        if (move) play(pos, move.direction);
+      });
+    },
+    [owner, selected, requestRecoveryChoice]
+  );
+
+  return useMemo(
+    () => ({
+      handleRingPlacementClick: askingTheWay(handleRingPlacementClick),
+      handleChainCaptureClick: askingTheWay(handleChainCaptureClick),
+      handleFirstClick: askingTheWay(handleFirstClick),
+      handleTargetClick: askingTheWay(handleTargetClick),
+    }),
+    [
+      askingTheWay,
+      handleRingPlacementClick,
+      handleChainCaptureClick,
+      handleFirstClick,
+      handleTargetClick,
+    ]
+  );
 }
 
 export default useSandboxMoveHandlers;

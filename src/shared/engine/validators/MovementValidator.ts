@@ -1,6 +1,7 @@
 import { storedKey } from '../positionKeys';
 import { GameState, MoveStackAction, ValidationResult } from '../types';
-import { getPathPositions, calculateDistance, getMovementDirectionsForBoardType } from '../core';
+import { getPathOnBoard, calculateDistance, getMovementDirectionsForBoardType } from '../core';
+import { pointOnRay } from '../joinedEdges';
 import { isValidPosition } from './utils';
 
 export function validateMovement(state: GameState, action: MoveStackAction): ValidationResult {
@@ -38,8 +39,12 @@ export function validateMovement(state: GameState, action: MoveStackAction): Val
   }
 
   // 6. Direction Check
-  const dx = action.to.x - action.from.x;
-  const dy = action.to.y - action.from.y;
+  const to = state.board.edges ? pointOnRay(action.from, action.to, action.direction) : action.to;
+  if (!to) {
+    return { valid: false, reason: 'Invalid movement direction', code: 'INVALID_DIRECTION' };
+  }
+  const dx = to.x - action.from.x;
+  const dy = to.y - action.from.y;
   const fromZ = isHex
     ? typeof action.from.z === 'number'
       ? action.from.z
@@ -85,7 +90,7 @@ export function validateMovement(state: GameState, action: MoveStackAction): Val
   }
 
   // 7. Minimum Distance Check
-  const distance = calculateDistance(type, action.from, action.to);
+  const distance = calculateDistance(type, action.from, to);
   if (distance < stack.stackHeight) {
     return {
       valid: false,
@@ -95,7 +100,7 @@ export function validateMovement(state: GameState, action: MoveStackAction): Val
   }
 
   // 8. Path Check (excluding start and end)
-  const path = getPathPositions(action.from, action.to);
+  const path = getPathOnBoard(state.board, action.from, action.to, action.direction);
 
   for (let i = 1; i < path.length - 1; i++) {
     const stepPos = path[i];

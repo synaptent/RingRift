@@ -103,7 +103,14 @@ import {
 } from '../aggregates/TerritoryAggregate';
 import type { TerritoryEliminationScope } from '../aggregates/TerritoryAggregate';
 
-import { evaluateVictory, getTerritoryCount } from '../aggregates/VictoryAggregate';
+import {
+  checkScoreThreshold,
+  evaluateVictory,
+  getTerritoryCount,
+} from '../aggregates/VictoryAggregate';
+import { pointsWinner, usesMultiplierScoring, withTurnPoints } from '../multiplierScoring';
+import { startsNextTurn } from '../turnStartLps';
+import { claimLimits } from '../claimLimits';
 
 import {
   enumerateRecoveryMoves,
@@ -784,6 +791,7 @@ function derivePendingDecisionFromFSM(
       const regions = getProcessableTerritoryRegions(state.board, {
         player,
         eliminationContext: territoryEliminationContext,
+        ...claimLimits(state),
       });
       if (regions.length === 0) {
         return undefined;
@@ -1538,6 +1546,25 @@ export function processTurn(
     }
   }
 
+  if (usesMultiplierScoring(state)) {
+    const turnIsOver = finalState.gameStatus !== 'active' || startsNextTurn(finalState, move);
+    finalState = withTurnPoints(state, move, finalState, turnIsOver);
+    const winner = pointsWinner(finalState);
+    // Territory wins during the turn. Points win at its end, before the tie-break
+    // of a stuck board.
+    if (winner !== undefined && checkScoreThreshold(finalState) === null) {
+      finalState = { ...finalState, gameStatus: 'completed', winner, currentPhase: 'game_over' };
+      finalVictory = describeVictory(finalState, {
+        isGameOver: true,
+        winner,
+        reason: 'ring_elimination',
+        handCountsAsEliminated: false,
+      });
+      finalPendingDecision = undefined;
+      finalFsmDecisionSurface = undefined;
+    }
+  }
+
   // Terminal states have no next actor. Canonical histories identify the
   // winner as currentPlayer and never publish an interactive terminal phase.
   if (finalState.gameStatus === 'completed') {
@@ -1720,6 +1747,7 @@ function applyMoveWithChainInfo(
       const outcome = applySimpleMovement(state, {
         from: move.from,
         to: move.to,
+        direction: move.direction,
         player: move.player,
       });
       // Update mustMoveFromStackKey to track the landing position when the
@@ -1829,6 +1857,7 @@ function applyMoveWithChainInfo(
         from: move.from,
         target: move.captureTarget,
         landing: move.to,
+        direction: move.direction,
         player: move.player,
       });
       // Update mustMoveFromStackKey to track the landing position when the
@@ -2612,6 +2641,7 @@ function processPostMovePhases(
     const regionsForPlayer = getProcessableTerritoryRegions(updatedStateForLines.board, {
       player,
       eliminationContext: territoryEliminationContext,
+      ...claimLimits(updatedStateForLines),
     });
     const hasTerritoryRegions = regionsForPlayer.length > 0;
     // Pass currentMove for parity with Python where move is in history during phase checks
@@ -2751,6 +2781,7 @@ function processPostMovePhases(
       const regions = getProcessableTerritoryRegions(updatedState.board, {
         player: updatedState.currentPlayer,
         eliminationContext: territoryEliminationContext,
+        ...claimLimits(updatedState),
       });
 
       if (regions.length > 1) {
@@ -3098,6 +3129,7 @@ export function validateMove(state: GameState, move: Move): { valid: boolean; re
         playerId: move.player,
         from: move.from,
         to: move.to,
+        direction: move.direction,
       };
       return validateMovement(state, action);
     }
@@ -3177,19 +3209,17 @@ export function getValidMoves(state: GameState): Move[] {
       // Expose a separate move for each valid count, in ascending order.
       const moves: Move[] = enumeratePlacementOptions(state, player).flatMap(
         ({ position: pos, counts }) =>
-          counts.map(
-            (placementCount): Move => ({
-              id: `place-${positionToString(pos)}-${placementCount}-${moveNumber}`,
-              type: 'place_ring',
-              player,
-              to: pos,
-              placementCount,
-              placedOnStack: state.board.stacks.has(positionToString(pos)),
-              timestamp: new Date(),
-              thinkTime: 0,
-              moveNumber,
-            })
-          )
+          counts.map((placementCount): Move => ({
+            id: `place-${positionToString(pos)}-${placementCount}-${moveNumber}`,
+            type: 'place_ring',
+            player,
+            to: pos,
+            placementCount,
+            placedOnStack: state.board.stacks.has(positionToString(pos)),
+            timestamp: new Date(),
+            thinkTime: 0,
+            moveNumber,
+          }))
       );
 
       // Add skip placement if eligible

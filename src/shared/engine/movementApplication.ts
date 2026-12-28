@@ -40,6 +40,8 @@ export interface SimpleMovementParams {
   from: Position;
   /** Landing position for the non-capturing move. */
   to: Position;
+  /** The way to it, on a board with joined edges. */
+  direction?: Position | undefined;
   /** Numeric player index expected to control the moving stack. */
   player: number;
   /**
@@ -65,6 +67,8 @@ export interface CaptureSegmentParams {
   target: Position;
   /** Landing position after the segment. */
   landing: Position;
+  /** The way the stack goes, on a board with joined edges. */
+  direction?: Position | undefined;
   /** Numeric player index expected to control the attacking stack. */
   player: number;
 }
@@ -106,11 +110,13 @@ export function applySimpleMovement(
       ? {
           from: params.from,
           to: params.to,
+          direction: params.direction,
           player: params.player,
         }
       : {
           from: params.from,
           to: params.to,
+          direction: params.direction,
           player: params.player,
           leaveDepartureMarker: params.leaveDepartureMarker,
         };
@@ -144,6 +150,7 @@ export function applyCaptureSegment(
     from: params.from,
     target: params.target,
     landing: params.landing,
+    direction: params.direction,
     player: params.player,
   };
 
