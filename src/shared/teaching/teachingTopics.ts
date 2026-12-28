@@ -275,14 +275,14 @@ export const TERRITORY_TIPS: TeachingTip[] = [
     addressesGap: 'GAP-TERR-04',
   },
   {
-    text: 'The self-elimination cost ensures territory is not free. You need at least one stack you control outside the region to pay this cost; any controlled stack is eligible, including a single ring.',
+    text: 'The self-elimination cost ensures territory is not free. You pay it with a stack you control outside the region, and a second one must be left there (in sudden death and classic games one is enough). Any controlled stack is eligible, including a single ring.',
     category: 'self_elimination',
     emphasis: 'normal',
     addressesGap: 'GAP-TERR-04',
   },
   // GAP-TERR-03: Eligibility indicator
   {
-    text: "CAN'T PROCESS A REGION? You must have a controlled stack OUTSIDE the pending region to pay the elimination cost. Any controlled stack is eligible, including height-1 standalone rings.",
+    text: "CAN'T PROCESS A REGION? You need two controlled stacks OUTSIDE the pending region: one pays the elimination cost, one must be left. In sudden death and classic games one is enough. Any controlled stack is eligible, including height-1 standalone rings.",
     category: 'eligibility',
     emphasis: 'important',
     addressesGap: 'GAP-TERR-03',

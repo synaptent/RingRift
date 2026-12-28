@@ -54,7 +54,7 @@ BEFORE                    AFTER
 - **4+ markers in a row** = line (3+ in 3–4p on 8×8/hex8)
 - Costs: you must **eliminate 1 ring** from the top of any stack you control
 - Longer line? You may collapse just the required length and pay nothing
-- Sealed-off region that some player has no stack in? You may claim it by eliminating **all your top rings** of one stack outside it. On square boards another stack must be left
+- Sealed-off region that some player has no stack in? You may claim it by eliminating **all your top rings** of one stack outside it. Another stack must be left
 - Territory is **permanent** and counts toward victory
 
 ---

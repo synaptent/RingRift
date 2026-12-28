@@ -338,23 +338,23 @@ describe('the rules of a new game', () => {
     expect(Object.fromEntries(boards.map((board, i) => [board, table[i]]))).toEqual({
       square8: [
         [24, 48],
-        [18, 30],
-        [18, 30],
+        [24, 24],
+        [24, 24],
       ],
       square19: [
-        [72, 144],
-        [72, 96],
-        [72, 96],
+        [72, 120],
+        [72, 60],
+        [72, 48],
       ],
       hex8: [
         [24, 56],
-        [18, 30],
-        [18, 30],
+        [24, 36],
+        [24, 30],
       ],
       hexagonal: [
-        [96, 384],
+        [96, 336],
         [96, 240],
-        [96, 240],
+        [96, 168],
       ],
     });
     expect(rulesForNewGame('square8', 2)).toEqual({
@@ -366,17 +366,16 @@ describe('the rules of a new game', () => {
     });
     expect(rulesForNewGame('square8', 4)).toMatchObject({
       departureProtocol: 'play-on-v1',
-      ringsPerPlayer: 18,
-      pointsTarget: 30,
+      ringsPerPlayer: 24,
+      pointsTarget: 24,
     });
   });
 
-  it('keep a stack on square boards, with sudden death as the other choice', () => {
+  it('keep a stack on every board, with sudden death as the other choice', () => {
     for (const board of boards) {
-      const square = board.startsWith('square');
       const keeps = (claim?: 'keep-a-stack' | 'last-stack') =>
         rulesForNewGame(board, 2, { claim }).territoryClaim === 'keep-a-stack';
-      expect(keeps()).toBe(square);
+      expect(keeps()).toBe(true);
       expect(keeps('last-stack')).toBe(false);
       expect(keeps('keep-a-stack')).toBe(true);
     }

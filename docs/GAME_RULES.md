@@ -131,9 +131,8 @@ markers of one single color (any player's), collapsed spaces and board edges.
 Stacks are never walls.
 
 A region is eligible if at least one player with rings on the board controls no
-stack inside it, and you control a stack outside it to pay with. On square boards
-you need two, so that one is left after paying. For each
-eligible region, the acting player may:
+stack inside it, and you control a stack outside it to pay with. You need two,
+so that one is left after paying. For each eligible region, the acting player may:
 
 - eliminate every stack inside that region
 - claim every space in that region as permanent territory, together with the
@@ -143,8 +142,7 @@ eligible region, the acting player may:
 This is one of the game's signature ideas: the biggest territorial gain often
 requires sacrificing some of your own material too.
 
-**Sudden death** is an option for square boards: your last stack may pay for a
-claim. On hex boards that is the standard for now.
+**Sudden death** is an option: your last stack may pay for a claim.
 
 ## 5. Special Rules That Matter
 
@@ -187,12 +185,12 @@ Without a stack you score nothing. The first to the target wins:
 
 | Board       | 2-Player | 3-Player | 4-Player |
 | ----------- | -------: | -------: | -------: |
-| `square8`   |     `48` |     `30` |     `30` |
-| `hex8`      |     `56` |     `30` |     `30` |
-| `square19`  |    `144` |     `96` |     `96` |
-| `hexagonal` |    `384` |    `240` |    `240` |
+| `square8`   |     `48` |     `24` |     `24` |
+| `hex8`      |     `56` |     `36` |     `30` |
+| `square19`  |    `120` |     `60` |     `48` |
+| `hexagonal` |    `336` |    `240` |    `168` |
 
-Only the target for two players on `square8` is final. [STANDARD_RULES.md](rules/STANDARD_RULES.md)
+Some targets are provisional. [STANDARD_RULES.md](rules/STANDARD_RULES.md)
 says what is still being tested, and lists the options, such as joined edges.
 
 Every ring counts you eliminated in the turn, your own or an opponent's:

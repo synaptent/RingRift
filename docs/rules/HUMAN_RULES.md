@@ -50,13 +50,13 @@ There are four standard boards:
 
 - **8×8 square** (simplified version)
   - 64 spaces.
-  - Each player has **24 rings** with two players, 18 with three or four.
+  - Each player has **24 rings**.
   - Territory victory: minimum **33** (2p), **22** (3p), **17** (4p) AND more than opponents combined.
   - Lines: **4+** markers (2-player) or **3+** markers (3–4 player).
 
 - **Hex8** (small hex, radius 4; 5 cells per side, 9 across the middle)
   - 61 spaces.
-  - Each player has **24 rings** with two players, 18 with three or four.
+  - Each player has **24 rings**.
   - Territory victory: minimum **31** (2p), **21** (3p), **16** (4p) AND more than opponents combined.
   - Lines: **4+** markers (2-player) or **3+** markers (3–4 player).
 
@@ -334,7 +334,7 @@ When you process a disconnected region:
    - The border markers that touch the region side-on (orthogonally on square boards, any of the 6 neighbours on hex boards) also become your territory. Markers that touch the region only diagonally (such as the corners of a square ring of markers), markers further along a marker chain, and markers of other colours stay as they are.
 
 3. **Mandatory self‑elimination**:
-   - You must still have at least one stack cap **outside** the processed region under your control. On square boards you need **two**, so that one stack is left after paying (**keep a stack**). The option **sudden death** lets your last stack pay; on hex boards that is the standard for now. Then you must eliminate the **entire cap** (all consecutive top rings of your colour) from one of your controlled stacks outside the processed region.
+   - You must still have at least one stack cap **outside** the processed region under your control. You need **two**, so that one stack is left after paying (**keep a stack**). The option **sudden death** lets your last stack pay. Then you must eliminate the **entire cap** (all consecutive top rings of your colour) from one of your controlled stacks outside the processed region.
    - **All controlled stacks outside the region are eligible** for cap elimination, including:
      - **(a) Mixed-colour stacks** with rings of other colours buried beneath your cap,
      - **(b) Single-colour stacks of height > 1** consisting entirely of your rings, AND
@@ -363,12 +363,12 @@ When your turn ends you score **the rings you eliminated in it times the stacks
 you control**. Three rings and four stacks score 12. Without a stack you score
 nothing. You win when your points reach the target:
 
-- 8×8: **48** (2p), **30** (3p and 4p).
-- Hex8: **56** (2p), **30** (3p and 4p).
-- 19×19: **144** (2p), **96** (3p and 4p).
-- Hexagonal: **384** (2p), **240** (3p and 4p).
+- 8×8: **48** (2p), **24** (3p and 4p).
+- Hex8: **56** (2p), **36** (3p), **30** (4p).
+- 19×19: **120** (2p), **60** (3p), **48** (4p).
+- Hexagonal: **336** (2p), **240** (3p), **168** (4p).
 
-Only 8×8 with two players is final; [STANDARD_RULES.md](STANDARD_RULES.md) says
+Some targets are provisional; [STANDARD_RULES.md](STANDARD_RULES.md) says
 what is still being tested.
 
 **Classic games** have no points. You win by eliminating a number of rings equal to

@@ -131,7 +131,8 @@ describe('practice games with the standard rules', () => {
     expect(screen.queryByText(/points win/)).toBeNull();
     expect(screen.queryByText('Board edges')).toBeNull();
     rerender(picker(undefined, 'hex8'));
-    expect(screen.getByLabelText(/^Keep a stack/)).toBeInTheDocument();
+    expect(screen.getByText(/56 points win/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Sudden death/)).toBeInTheDocument();
     expect(screen.queryByText('Board edges')).toBeNull();
   });
 
@@ -142,7 +143,7 @@ describe('practice games with the standard rules', () => {
       'sudden death, joined edges'
     );
     expect(rulesName('square8', 3, { edges: 'sides' })).toBeNull();
-    expect(rulesName('hex8', 2, { claim: 'keep-a-stack' })).toBe('keep a stack');
+    expect(rulesName('hex8', 2, { claim: 'last-stack' })).toBe('sudden death');
     expect(rulesName('hex8', 2, { classic: true })).toBe('classic rules');
   });
 });

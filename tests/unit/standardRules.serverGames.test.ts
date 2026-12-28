@@ -95,7 +95,9 @@ describe('server games with the rules of a new game', () => {
     ['square8', 3, undefined],
     ['square8', 4, undefined],
     ['hex8', 2, undefined],
-    ['hex8', 2, { claim: 'keep-a-stack' }],
+    ['hex8', 2, { claim: 'last-stack' }],
+    ['hex8', 3, undefined],
+    ['hex8', 4, undefined],
   ] as const)(
     '%s with %i players and %j end as the shared rules say',
     async (board, n, choice) => {

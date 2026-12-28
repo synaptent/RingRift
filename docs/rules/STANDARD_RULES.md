@@ -4,25 +4,22 @@
 (RR-CANON-R020, R063, R143, R170). This page says what a new game gets, what can be chosen, and what is still open.
 
 - **Points** decide on every board: the rings you take out in a turn times the stacks you control when it ends.
-- On **square boards a claim must leave you a stack**. The earlier claim rule is the option **"Sudden death"**.
-- On **hex boards** the earlier claim rule stays the standard until it has been studied more. "Keep a stack" is the option.
+- **A claim must leave you a stack**, on every board. The earlier claim rule is the option **"Sudden death"**.
 - **"Classic"** is the whole set of earlier rules, with 18 rings on the small boards and without points.
 
-| Board, players                      | Rings | Points that win | Claims             | State                   |
-| ----------------------------------- | ----: | --------------: | ------------------ | ----------------------- |
-| `square8`, 2                        |    24 |              48 | keep a stack       | decided                 |
-| `square8`, 2, joined sides          |    24 |              36 | keep a stack       | decided, see below      |
-| `square8`, 2, joined sides, corners |    24 |              60 | keep a stack       | decided, see below      |
-| `square8`, 3 / 4                    |    18 |         30 / 30 | keep a stack       | target provisional      |
-| `square19`, 2 / 3 / 4               |    72 |   144 / 96 / 96 | keep a stack       | target provisional      |
-| `hex8`, 2                           |    24 |              56 | last stack may pay | claim rule open         |
-| `hex8`, 3 / 4                       |    18 |         30 / 30 | last stack may pay | claim rule, target open |
-| `hexagonal`, 2 / 3 / 4              |    96 | 384 / 240 / 240 | last stack may pay | claim rule, target open |
+| Board, players                      | Rings | Points that win | State                            |
+| ----------------------------------- | ----: | --------------: | -------------------------------- |
+| `square8`, 2                        |    24 |              48 | decided                          |
+| `square8`, 2, joined sides          |    24 |              36 | decided, see below               |
+| `square8`, 2, joined sides, corners |    24 |              60 | decided, see below               |
+| `square8`, 3 / 4                    |    24 |         24 / 24 | decided                          |
+| `square19`, 2 / 3 / 4               |    72 |   120 / 60 / 48 | decided                          |
+| `hex8`, 2                           |    24 |              56 | decided; 60 is about as good     |
+| `hex8`, 3 / 4                       |    24 |         36 / 30 | target provisional               |
+| `hexagonal`, 2 / 3 / 4              |    96 | 336 / 240 / 168 | target provisional, being tested |
 
-Joined edges: the claim rule is decided, and the targets come from the study games of December 2026.
-Provisional means: not tested enough on this board with this number of players. 96 and 240 for three and
-four players on the large boards follow from the small ones by proportion and were not tested. 30 for three and four players on the small boards comes from a first test, see
-[below](#three-and-four-players). `src/shared/engine/standardRules.ts` is the source of the table.
+Provisional means: the claim rule is decided, and the target may still move after more test games.
+[Below](#the-targets-in-test-games) is how test games end with these numbers. `src/shared/engine/standardRules.ts` is the source of the table.
 
 ## A game keeps its rules
 
@@ -88,19 +85,16 @@ What this says:
 - On joined sides the answer depends on the players. Those tuned with keep a stack ended 8% of games in other ways,
   those tuned with sudden death 91%, by running out of rings.
 
-### What would decide it for hex boards
+### Why it is the standard on hex boards too
 
-1. **A target that works for each rule.** At 56 and 60 territory ends 70 to 82% of games between these strong players, with
-   either rule. Compare the rules at the target that suits each one, from 36 upwards, and not at one shared target.
-2. **Whether people and language models enjoy it more**: games lost to one sudden claim against games that end
-   because someone runs out of moves. Reports so far are too few to decide.
-3. **Which style wins**: whether spending down to one stack still beats keeping several.
-4. **The first player's share and the length of games** at those targets.
-5. **The joined `hex8` board and the large `hexagonal` board on their own.** The joined one has no target yet that gives a
-   fair mix, and the large one has not been studied.
+The first decision left hex boards with sudden death until more was known. Since then, on 28 December 2026:
 
-Keep a stack should become the standard on a hex board if, at its best target, it reduces giant claims without pushing
-other endings above 15%, and players prefer it. Otherwise sudden death stays.
+- On `hex8` it fits as well on average (next section), and games of fewer than 15 turns fell from 60 to 11 of 1,200.
+- On the large board with three and four players sudden death to 240 ended 87 and 96% of games by territory, after 9 and 5
+  turns a player. Keeping a stack gives 27 and 22 turns, and the lead changes more often.
+- Every board now has the same claim rule.
+
+Its price on `hex8` with three and four players: fewer games end by territory, so their targets are higher than on `square8`.
 
 One doubt remains on joined sides to 36: in several groups of strong computer players the first player wins 60 to 74% of
 games.
@@ -129,22 +123,29 @@ for three different groups. 45 is the tested fallback.
 
 `scoreOfTurn(state)` gives the rings, stacks and points of the turn so far, for a preview.
 
-## Three and four players
+## The targets in test games
 
-With more players everyone starts with fewer rings, and fewer spaces win by territory (22 of 64 with three players, 17 with
-four). So the points target has to fall, not grow. A weak computer player that picks the best of 24 random turns, on the shared
-rules, 28 December 2026 (endings by territory / points / other):
+The aim is 30 to 60% of games ended by territory, 30 to 60% by points and at most 15% in other ways, averaged over different
+kinds of computer player, because each kind plays differently. All games keep a stack. Shares are territory / points / other:
 
-| Board, players | First proposal    | 30 points   |
-| -------------- | ----------------- | ----------- |
-| `square8`, 3   | to 48: 43 / 1 / 0 | 17 / 20 / 0 |
-| `square8`, 4   | to 60: 40 / 1 / 0 | 17 / 15 / 0 |
-| `hex8`, 3      | to 56: 7 / 3 / 0  | 8 / 8 / 0   |
-| `hex8`, 4      | to 70: 11 / 1 / 0 | 6 / 5 / 1   |
+| Board, players | Target | Endings      | Kinds of player        |
+| -------------- | -----: | ------------ | ---------------------- |
+| `square8`, 2   |     48 | 46 / 37 / 17 | 5                      |
+| `square8`, 3   |     24 | 46 / 50 / 4  | 4                      |
+| `square8`, 4   |     24 | 45 / 42 / 13 | 4                      |
+| `square19`, 2  |    120 | 54 / 46 / 0  | 4                      |
+| `square19`, 3  |     60 | 49 / 51 / 0  | 4                      |
+| `square19`, 4  |     48 | 58 / 42 / 0  | 4                      |
+| `hex8`, 2      |     56 | 34 / 57 / 9  | 5; at 60: 43 / 44 / 14 |
+| `hex8`, 3      |     36 | 34 / 52 / 14 | 3; at 24: 18 / 81 / 1  |
+| `hex8`, 4      |     30 | 29 / 55 / 16 | 3; at 24: 26 / 71 / 3  |
+| `hexagonal`, 2 |    336 | 31 / 63 / 6  | 4, 86 games            |
+| `hexagonal`, 3 |    240 | 44 / 49 / 7  | 4, 120 games           |
+| `hexagonal`, 4 |    168 | 39 / 57 / 4  | 4, 92 games            |
 
-About a third of the `square8` games used a version that values points three times as much as territory. Games still going when
-a test's time ran out are not counted. This only shows that the first proposal made points meaningless. Strong players have
-not been tested, and with two players they need higher targets than weak ones, so 30 may still have to change.
+With more players fewer spaces win by territory, so the points target falls. Single kinds of player can be far from the
+average. In particular, strong tree search ends more `hex8` games by territory, and learning bots end more by points.
+With three or four players the seat after a much weaker player wins most games, at any target.
 
 ## The limit on claims
 

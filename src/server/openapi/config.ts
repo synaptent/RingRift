@@ -605,7 +605,7 @@ Rate limit headers are included in responses:
                   type: 'string',
                   enum: ['keep-a-stack', 'last-stack'],
                   description:
-                    'What a territory claim may cost. last-stack is "sudden death" on square boards.',
+                    'What a territory claim may cost. keep-a-stack is the standard, last-stack is "sudden death".',
                 },
               },
             },

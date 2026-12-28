@@ -93,9 +93,9 @@ The canonical rules here are binding whenever the two source documents diverge. 
 
 - **[RR-CANON-R020] Rings per player (own-colour supply cap).**
   - Each player P has a fixed personal supply of rings of P's **own colour**. Standard games (RR-CANON-R063) use:
-    - `square8`: 24 rings with two players, 18 with three or four.
+    - `square8`: 24 rings.
     - `square19`: 72 rings.
-    - `hex8`: 24 rings with two players, 18 with three or four.
+    - `hex8`: 24 rings.
     - `hexagonal`: 96 rings.
   - Classic games use 18 rings on `square8` and `hex8` with any number of players. The table in the Compact Spec (§1.1) lists these classic values. A game that differs from them stores its number in `rulesOptions.ringsPerPlayer`.
   - At all times, the total number of rings of P's colour that are **in play** (on the board in any stack, regardless of which player currently controls those stacks, plus in P's hand) must be ≤ this `ringsPerPlayer` value for the chosen board type.
@@ -261,11 +261,11 @@ The canonical rules here are binding whenever the two source documents diverge. 
     | `square8`                                                                |    24 |     48 | keep a stack           | claim decided |
     | `square8`, joined sides ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) |    24 |     36 | keep a stack           | claim decided |
     | `square8`, joined sides and corners                                      |    24 |     60 | keep a stack           | claim decided |
-    | `square19`                                                               |    72 |    144 | keep a stack           | provisional   |
-    | `hex8`                                                                   |    24 |     56 | last stack may pay     | provisional   |
-    | `hexagonal`                                                              |    96 |    384 | last stack may pay     | provisional   |
+    | `square19`                                                               |    72 |    120 | keep a stack           | decided       |
+    | `hex8`                                                                   |    24 |     56 | keep a stack           | claim decided |
+    | `hexagonal`                                                              |    96 |    336 | keep a stack           | claim decided |
 
-  - With three or four players the target is 30 on `square8` and `hex8` (18 rings each), 96 on `square19` and 240 on `hexagonal`. These are provisional: the small boards were tested with weak computer players only, the large boards not at all.
+  - With three / four players, and the same rings and claim rule, the target is 24 / 24 on `square8`, 60 / 48 on `square19`, 36 / 30 on `hex8` and 240 / 168 on `hexagonal`. The two hex boards are provisional.
   - The table's source is `src/shared/engine/standardRules.ts`. A game keeps the numbers it was started with.
   - References: [`docs/rules/STANDARD_RULES.md`](docs/rules/STANDARD_RULES.md); [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.1.
 
@@ -957,8 +957,8 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Consider the hypothetical state where all rings in R are eliminated.
     - If P would still control at least one stack **outside R** in that hypothetical state, then P may process R (subject to paying a self-elimination cost by eliminating an entire stack cap).
     - Otherwise, P is **not allowed** to process R at this time; R remains unchanged.
-  - **Keep a stack (standard on square boards).** With `rulesOptions.territoryClaim = 'keep-a-stack'`, P must control at least **two** stacks outside R in that hypothetical state, so that one is left after paying. The test is made for each region, so a turn with several claims stops when one stack is left.
-  - Without that option P's last stack may pay for a claim. On square boards this is the optional **sudden death** rule. On hex boards it is the standard for now, and keeping a stack is the option.
+  - **Keep a stack (standard on every board).** With `rulesOptions.territoryClaim = 'keep-a-stack'`, P must control at least **two** stacks outside R in that hypothetical state, so that one is left after paying. The test is made for each region, so a turn with several claims stops when one stack is left.
+  - Without that option P's last stack may pay for a claim. This is the optional **sudden death** rule.
   - A claim in a recovery action is not limited by keep a stack: it is paid with a buried ring, by a player who controls no stack.
   - Each stack cap outside R can be used to pay for **one** region only. After processing a region, recompute the prerequisite for remaining regions.
   - **Exception for recovery actions:** When territory processing is triggered by a recovery action (RR-CANON-R114), the self-elimination cost is one buried ring extraction per region, not an entire stack cap.
