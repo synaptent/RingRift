@@ -242,6 +242,17 @@ def get_state_territory_victory_minimum(state) -> int:
     return min(derived, legacy) if isinstance(legacy, int) else derived
 
 
+def territory_needed_to_win(state, player) -> int:
+    """Spaces ``player`` still needs for a Territory win (RR-CANON-R062).
+
+    Both conditions count: reaching the minimum, and holding more than all
+    opponents together. The opponents' spaces are taken as they are now.
+    Zero or less means that both conditions hold.
+    """
+    opponents = sum(p.territory_spaces for p in state.players if p.player_number != player.player_number)
+    return max(get_state_territory_victory_minimum(state), opponents + 1) - player.territory_spaces
+
+
 def get_territory_victory_threshold(board_type: BoardType) -> int:
     """
     DEPRECATED: Use get_territory_victory_minimum() with num_players.

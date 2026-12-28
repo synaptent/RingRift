@@ -549,6 +549,7 @@ class HeuristicAI(BaseAI):
             self._strategic_evaluator = StrategicEvaluator(
                 weights=StrategicWeights.from_heuristic_ai(self),
                 fast_geo=self._fast_geo,
+                multiplayer_territory_rule=self.config.multiplayer_territory_rule,
             )
         return self._strategic_evaluator
 
@@ -861,6 +862,7 @@ class HeuristicAI(BaseAI):
             "think_time": 0,
             "heuristic_profile_id": self.config.heuristic_profile_id,
             "heuristic_eval_mode": self.eval_mode,
+            "multiplayer_territory_rule": self.config.multiplayer_territory_rule,
         }
         weights = {k: v for k, v in vars(self).items() if k.startswith("WEIGHT_")}
 
