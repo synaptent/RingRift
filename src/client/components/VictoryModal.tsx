@@ -626,7 +626,10 @@ export function VictoryModal({
   const reviewWinner = gameResult ? gameResult.winner : viewModel?.winner?.playerNumber;
   const reviewReason = effectiveGameResult?.reason;
   const positionChanged = useMemo(
-    () => review && review !== 'changed' && !sameReviewPosition(review.position, reviewPosition),
+    () =>
+      review &&
+      review !== 'changed' &&
+      !sameReviewPosition(review.position, reviewPosition, review.reason),
     [review, reviewPosition]
   );
   if (

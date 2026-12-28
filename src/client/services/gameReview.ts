@@ -59,6 +59,13 @@ export function canOfferReview(
   return external && !recordsDepartures(game);
 }
 
+// Only a human clock can end a game without a departure action.
+// In older multiplayer games the order of the remaining seats also matters.
+function clockWinner(game: GameState): number | undefined {
+  const owner = game.players.find((p) => p.playerNumber === game.currentPlayer);
+  return owner?.type === 'human' ? winnerAfterDeparture(game, game.currentPlayer) : undefined;
+}
+
 // With recorded departures the last action already describes the clock and
 // the turn may have advanced. Otherwise the human to move ran out of time.
 export function reviewClock(
@@ -67,12 +74,7 @@ export function reviewClock(
 ): GameReview['clockEnding'] {
   if (recordsDepartures(game)) return undefined;
   const expiredSeat = game.currentPlayer;
-  if (
-    game.players.find((p) => p.playerNumber === expiredSeat)?.type !== 'human' ||
-    winner === undefined ||
-    winner !== game.winner ||
-    winner !== winnerAfterDeparture(game, expiredSeat)
-  ) {
+  if (winner === undefined || winner !== game.winner || winner !== clockWinner(game)) {
     throw new Error('The recorded clock differs from the game result.');
   }
   return { expiredSeat, winner };
@@ -223,7 +225,11 @@ function sameAction(a: Move, b: Move): boolean {
 
 // A room refresh replaces objects even when only timestamps or server IDs
 // change. Preserve the scrubber unless the recording itself needs rechecking.
-export function sameReviewPosition(a?: GameState, b?: GameState): boolean {
+export function sameReviewPosition(
+  a?: GameState,
+  b?: GameState,
+  reason?: GameResult['reason']
+): boolean {
   if (a === b) return true;
   if (!a || !b || a.id !== b.id || a.currentPlayer !== b.currentPlayer) return false;
   try {
@@ -234,6 +240,11 @@ export function sameReviewPosition(a?: GameState, b?: GameState): boolean {
       !samePlaybackOwners(a, b) ||
       !sameBoardPoints(a, b)
     )
+      return false;
+    // A completed game may be labelled finished after a refresh. An
+    // abandonment cannot confirm the same clock or opening resignation.
+    if ((a.gameStatus === 'abandoned') !== (b.gameStatus === 'abandoned')) return false;
+    if (reason === 'timeout' && !recordsDepartures(a) && clockWinner(a) !== clockWinner(b))
       return false;
     for (let i = a.moveHistory.length - 1; i >= 0; i--) {
       if (!sameAction(a.moveHistory[i], b.moveHistory[i])) return false;

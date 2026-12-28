@@ -272,31 +272,61 @@ async function reviewOpening(reason: 'timeout' | 'resignation', winner: number) 
   });
   const dialog = await screen.findByRole('dialog', {}, { timeout: 5000 });
   expect(within(dialog).queryByRole('button', { name: 'Review game' })).toBeNull();
-  act(() => {
-    const gameState = {
-      ...game,
-      currentPlayer: 1,
-      winner,
-      gameStatus: 'completed',
-      currentPhase: 'game_over',
-      board: serializeBoardState(game.board),
-    };
-    socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
-  });
+  function refresh(
+    type: 'human' | 'ai',
+    status: 'completed' | 'finished' | 'abandoned' = 'completed'
+  ) {
+    act(() => {
+      const gameState = {
+        ...game,
+        players: game.players.map((p) =>
+          p.playerNumber === 1 ? { ...p, type, timeRemaining: 0 } : p
+        ),
+        currentPlayer: 1,
+        winner,
+        gameStatus: status,
+        currentPhase: 'game_over',
+        board: serializeBoardState(game.board),
+      };
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+    });
+  }
+  refresh('human');
   expect(history).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Review game' }));
   const step = await screen.findByTestId('review-step');
   expect(history).toHaveBeenCalledTimes(1);
-  return step;
+  return { step, refresh, history };
 }
 
 it('reviews a hosted opening timeout only after the final board and an explicit click', async () => {
-  const step = await reviewOpening('timeout', 2);
+  const { step } = await reviewOpening('timeout', 2);
   expect(step).toHaveTextContent('Player 1 ran out of time before the first move. Player 2 won.');
 });
 
+it.each(['computer', 'abandonment'] as const)(
+  'retires an opening timeout when corrected to %s despite an unchanged winner',
+  async (change) => {
+    const { step, refresh, history } = await reviewOpening('timeout', 2);
+    refresh('human', 'finished');
+    expect(step).toBeVisible();
+    expect(history).toHaveBeenCalledTimes(1);
+    if (change === 'computer') refresh('ai');
+    else refresh('human', 'abandoned');
+    expect(screen.queryByTestId('review-step')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(/changed/i);
+    expect(history).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByText(
+      change === 'computer' ? /recorded clock differs/i : /no completed move record/i
+    );
+    expect(screen.queryByTestId('review-step')).toBeNull();
+    expect(history).toHaveBeenCalledTimes(2);
+  }
+);
+
 it('reviews a hosted opening resignation without guessing who left', async () => {
-  const step = await reviewOpening('resignation', 1);
+  const { step } = await reviewOpening('resignation', 1);
   expect(step).toHaveTextContent('Player 1 won by resignation before the first move.');
   expect(step).not.toHaveTextContent(/ran out of time|player [123] resigned/i);
 });
