@@ -100,7 +100,7 @@ describe('lobby navigation after a delayed reply', () => {
     const reply = defer(gameApi.joinGame as jest.Mock);
     render(app());
     join();
-    expect(gameApi.joinGame).toHaveBeenCalledWith('room');
+    expect(gameApi.joinGame).toHaveBeenCalledWith('room', 'first');
     fireEvent.click(screen.getByRole('link', { name: 'Read rules' }));
     expect(screen.getByText('Rules screen')).toBeVisible();
     await act(async () => reply.succeed());
@@ -142,8 +142,13 @@ describe('lobby navigation after a delayed reply', () => {
     beforeEach(() => {
       jest.useFakeTimers();
       mockViewer = 'host';
+      localStorage.setItem(
+        'token',
+        'header.' + btoa(JSON.stringify({ userId: mockViewer })) + '.sig'
+      );
     });
     afterEach(() => {
+      localStorage.removeItem('token');
       jest.restoreAllMocks();
       jest.useRealTimers();
     });
@@ -164,7 +169,7 @@ describe('lobby navigation after a delayed reply', () => {
       expect(screen.queryByRole('button', { name: invite })).toBeNull();
       expect(screen.getByRole('button', { name: 'Return to game' })).toBeEnabled();
       fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
-      expect(gameApi.leaveGame).toHaveBeenLastCalledWith('guest-room', 'waiting');
+      expect(gameApi.leaveGame).toHaveBeenLastCalledWith('guest-room', 'waiting', 'host');
       expect(screen.getAllByText('Leaving game…')).toHaveLength(2);
       await act(async () => second.succeed());
       expect(mockRemove).toHaveBeenCalledWith('guest-room');
@@ -235,7 +240,7 @@ describe('lobby navigation after a delayed reply', () => {
     const reply = defer(gameApi.leaveGame as jest.Mock);
     const view = render(app());
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(gameApi.leaveGame).toHaveBeenCalledWith('room', 'waiting');
+    expect(gameApi.leaveGame).toHaveBeenCalledWith('room', 'waiting', 'host');
     mockViewer = 'second';
     view.rerender(app());
     await act(async () => reply.succeed());

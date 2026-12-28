@@ -637,38 +637,53 @@ function confirmedGame<T extends { id: string }>(
   return game;
 }
 
-// Another tab can change the stored sign-in before React sees its storage
-// event. Tie each invite step to the displayed viewer, including the gap
-// between queuing the request and Axios attaching the authorization header.
-async function inviteRequest(
+// Another tab can change accounts before React sees the storage event.
+// Carry the session through the Axios queue, then check it again on both
+// success and failure. A request already sent may have committed.
+async function withGameViewer<T>(
+  viewerId: string | undefined,
+  send: (sessionId: number | undefined) => Promise<T>,
+  changedMessage = 'Your sign-in changed. Check your games before trying again.'
+): Promise<T> {
+  if (viewerId === undefined) return send(undefined);
+
+  const owner = readSession();
+  const checkViewer = (active: typeof owner) => {
+    if (!viewerId || owner !== active || !active.token || tokenAccount(active.token) !== viewerId) {
+      throw new Error(changedMessage);
+    }
+  };
+  checkViewer(owner);
+  return send(owner.id).finally(() => checkViewer(readSession()));
+}
+
+function postGameChange(url: string, data: unknown, viewerId?: string, timeout?: number) {
+  if (viewerId === undefined) {
+    if (timeout !== undefined) return api.post(url, data, { timeout });
+    return data === undefined ? api.post(url) : api.post(url, data);
+  }
+  return withGameViewer(viewerId, (sessionId) => {
+    const config = { _sessionId: sessionId, ...(timeout !== undefined && { timeout }) };
+    return api.post(url, data, config);
+  });
+}
+
+function inviteRequest(
   method: 'get' | 'post',
   url: string,
   signal: AbortSignal | undefined,
   viewerId: string | undefined
 ) {
-  function viewerSession() {
-    if (viewerId === undefined) return undefined;
-    const { token, id } = readSession();
-    if (!token || tokenAccount(token) !== viewerId) {
-      throw new Error(
-        'Your sign-in changed. Reopen the invitation with the account you want to use.'
-      );
-    }
-    return id;
-  }
-
-  const config = { ...(signal && { signal }), _sessionId: viewerSession() };
-  const scoped = signal !== undefined || viewerId !== undefined;
-  let response;
-  try {
-    if (method === 'get') response = scoped ? await api.get(url, config) : await api.get(url);
-    else response = scoped ? await api.post(url, undefined, config) : await api.post(url);
-  } catch (error) {
-    viewerSession();
-    throw error;
-  }
-  viewerSession();
-  return response;
+  return withGameViewer(
+    viewerId,
+    (sessionId) => {
+      const config = { ...(signal && { signal }), _sessionId: sessionId };
+      const scoped = signal !== undefined || sessionId !== undefined;
+      if (method === 'get') return scoped ? api.get(url, config) : api.get(url);
+      return scoped ? api.post(url, undefined, config) : api.post(url);
+    },
+    'Your sign-in changed. Reopen the invitation with the account you want to use.'
+  );
 }
 
 // Game API
@@ -678,11 +693,11 @@ export const gameApi = {
    * shape. The server responds with a standard envelope of the
    * form { success, data: { game }, message }.
    */
-  async createGame(gameData: CreateGameRequest): Promise<Game> {
+  async createGame(gameData: CreateGameRequest, viewerId?: string): Promise<Game> {
     const unconfirmed = 'Could not confirm the new game. Check your games before trying again.';
     let response;
     try {
-      response = await api.post('/games', gameData, { timeout: 30_000 });
+      response = await postGameChange('/games', gameData, viewerId, 30_000);
     } catch (error) {
       // The server may have created the game before the connection failed.
       // Leave the decision to retry to the player.
@@ -741,8 +756,12 @@ export const gameApi = {
     };
   },
 
-  async joinGame(gameId: string): Promise<Game> {
-    const { data: body } = await api.post(`/games/${encodeURIComponent(gameId)}/join`);
+  async joinGame(gameId: string, viewerId?: string): Promise<Game> {
+    const { data: body } = await postGameChange(
+      `/games/${encodeURIComponent(gameId)}/join`,
+      undefined,
+      viewerId
+    );
     const message = 'Could not confirm your seat. Check your games in the lobby.';
     // Older servers returned the game directly. Never reinterpret a failed envelope as a room.
     const envelope =
@@ -778,10 +797,17 @@ export const gameApi = {
     );
   },
 
-  async leaveGame(gameId: string, expectedStatus?: 'waiting' | 'active'): Promise<void> {
+  async leaveGame(
+    gameId: string,
+    expectedStatus?: 'waiting' | 'active',
+    viewerId?: string
+  ): Promise<void> {
     const url = `/games/${encodeURIComponent(gameId)}/leave`;
-    const response =
-      expectedStatus === undefined ? await api.post(url) : await api.post(url, { expectedStatus });
+    const response = await postGameChange(
+      url,
+      expectedStatus === undefined ? undefined : { expectedStatus },
+      viewerId
+    );
     // Older hosts returned no body or {}. An error page can also arrive with HTTP 200.
     const body = response.data;
     if (body === undefined || body === '') return;
