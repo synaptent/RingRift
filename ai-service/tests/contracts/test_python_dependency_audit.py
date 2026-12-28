@@ -274,13 +274,13 @@ def test_audited_runtime_pins_and_ci_entrypoint_are_aligned() -> None:
         if not line.lstrip().startswith("#")
         for token in line.split()
     }
-    inference_pins = ("fastapi==0.168.3", "starlette==1.10.0", "torch==2.13.0")
+    inference_pins = ("fastapi==0.168.3", "starlette==1.11.2", "torch==2.13.0")
     for pin in inference_pins:
         assert pin in runtime_pins
         assert pin in inference_packages
     for pin in (
         "aiohttp==3.14.5",
-        "filelock>=4.6.2",
+        "filelock>=4.7.0",
         "opentelemetry-api==1.46.2",
         "opentelemetry-sdk==1.46.2",
         "opentelemetry-exporter-otlp==1.46.2",
@@ -301,6 +301,6 @@ def test_audited_runtime_pins_and_ci_entrypoint_are_aligned() -> None:
     )
     assert "fastapi" not in worker_requirement_filter
     assert 'fastapi==0.122.0' in worker_dockerfile
-    assert "starlette==1.10.0" not in worker_dockerfile
+    assert "starlette==1.11.2" not in worker_dockerfile
     assert "python scripts/check_python_dependency_audit.py" in ci_workflow
     assert "pip-audit -r requirements.txt" not in ci_workflow

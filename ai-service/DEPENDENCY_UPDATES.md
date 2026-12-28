@@ -25,10 +25,10 @@ Updated all dependencies to be compatible with **NumPy 2.2.1** and **Python 3.13
 
 ### Runtime patch updates (2026-12-28)
 
-FastAPI moves to `0.168.3` in both the service and inference image. The filelock
-minimum is `4.6.2`. OpenTelemetry API, SDK and OTLP exporter move together to
+FastAPI moves to `0.168.3` and Starlette to `1.11.2` in both the service and inference
+image. The filelock minimum is `4.7.0`. OpenTelemetry API, SDK and OTLP exporter move together to
 `1.46.2`, with FastAPI instrumentation at `0.67b2`. The audit contract checks
-all six updates. The legacy Jaeger adapter and numerical packages are unchanged.
+all seven updates. The legacy Jaeger adapter and numerical packages are unchanged.
 
 ### Dependabot refresh (2026-12-24)
 
