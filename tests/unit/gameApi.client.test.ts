@@ -56,7 +56,9 @@ describe('Client Game API Service', () => {
 
   it('forwards the same replay read lifetime signal to both requests', async () => {
     const { signal } = new AbortController();
-    mockedAxios.get.mockResolvedValue({ data: { data: { game: { id: 'game-1' } } } });
+    mockedAxios.get
+      .mockResolvedValueOnce({ data: { data: { gameId: 'game-1', moves: [], totalMoves: 0 } } })
+      .mockResolvedValueOnce({ data: { data: { game: { id: 'game-1', moves: [] } } } });
     await gameApi.getGameHistory('game-1', signal);
     await gameApi.getGameDetails('game-1', signal);
     expect(
@@ -285,6 +287,82 @@ describe('Client Game API Service', () => {
       const conflict = new Error('Game status changed');
       mockedAxios.post.mockRejectedValueOnce(conflict);
       await expect(gameApi.leaveGame('game-123', status)).rejects.toBe(conflict);
+    });
+  });
+
+  describe('replay read responses', () => {
+    const history = { gameId: 'saved', moves: [], totalMoves: 0 };
+    const game = { id: 'saved', status: 'completed', maxPlayers: 2, boardType: 'hex8', moves: [] };
+    const historyError = 'Could not load the move history. Please try again.';
+    const detailsError = 'Could not load the replay details. Please try again.';
+
+    afterEach(() => {
+      mockedAxios.get.mockReset();
+    });
+
+    it.each([
+      { success: false },
+      { success: 'true' },
+      { success: true, error: { message: 'internal error text' } },
+      { error: 'internal error text' },
+    ])('rejects a failed HTTP 200 replay read with usable data and %j', async (flags) => {
+      mockedAxios.get
+        .mockResolvedValueOnce({ data: { ...flags, data: history } })
+        .mockResolvedValueOnce({ data: { ...flags, data: { game } } });
+      await expect(gameApi.getGameHistory('saved')).rejects.toThrow(new Error(historyError));
+      await expect(gameApi.getGameDetails('saved')).rejects.toThrow(new Error(detailsError));
+    });
+
+    it.each([null, '<html>error</html>', { success: true, data: {} }])(
+      'reports unavailable replay data for %j without returning an empty game',
+      async (data) => {
+        mockedAxios.get.mockResolvedValueOnce({ data }).mockResolvedValueOnce({ data });
+        await expect(gameApi.getGameHistory('saved')).rejects.toThrow(new Error(historyError));
+        await expect(gameApi.getGameDetails('saved')).rejects.toThrow(new Error(detailsError));
+      }
+    );
+
+    it('rejects both parts of another game even when the returned IDs match each other', async () => {
+      mockedAxios.get
+        .mockResolvedValueOnce({ data: { data: history } })
+        .mockResolvedValueOnce({ data: { data: { game } } });
+      await expect(gameApi.getGameHistory('other')).rejects.toThrow(historyError);
+      await expect(gameApi.getGameDetails('other')).rejects.toThrow(detailsError);
+    });
+
+    it.each([undefined, null, 'bad', { length: 0 }])(
+      'does not turn invalid moves %j into a completed replay',
+      async (moves) => {
+        mockedAxios.get
+          .mockResolvedValueOnce({ data: { data: { ...history, moves } } })
+          .mockResolvedValueOnce({ data: { data: { game: { ...game, moves } } } });
+        await expect(gameApi.getGameHistory('saved')).rejects.toThrow(historyError);
+        await expect(gameApi.getGameDetails('saved')).rejects.toThrow(detailsError);
+      }
+    );
+
+    it.each(['abandoned', 'finished'])(
+      'requires an explicit move list for a game marked %s',
+      async (status) => {
+        mockedAxios.get
+          .mockResolvedValueOnce({ data: { data: { game: { ...game, status, moves: null } } } })
+          .mockResolvedValueOnce({ data: { data: { game: { ...game, status } } } });
+        await expect(gameApi.getGameDetails('saved')).rejects.toThrow(detailsError);
+        await expect(gameApi.getGameDetails('saved')).resolves.toMatchObject({ moveCount: 0 });
+      }
+    );
+
+    it('distinguishes a partial history from a real zero-move replay on retry', async () => {
+      mockedAxios.get
+        .mockResolvedValueOnce({ data: { data: { ...history, totalMoves: 1 } } })
+        .mockResolvedValueOnce({ data: { success: true, error: null, data: history } })
+        .mockResolvedValueOnce({ data: { data: { game } } });
+      await expect(gameApi.getGameHistory('saved')).rejects.toThrow(historyError);
+      await expect(gameApi.getGameHistory('saved')).resolves.toEqual(history);
+      await expect(gameApi.getGameDetails('saved')).resolves.toMatchObject({
+        id: 'saved',
+        moveCount: 0,
+      });
     });
   });
 

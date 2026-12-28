@@ -34,6 +34,21 @@ describe('ReplayService adaptHistoryToGameRecord – outcome mapping', () => {
     };
   }
 
+  it('accepts an earlier history when the game is still active', () => {
+    const details = createDetails({ status: 'active', moveCount: 1 });
+    expect(adaptHistoryToGameRecord(createHistory(), details).record.moves).toEqual([]);
+  });
+
+  it.each(['completed', 'abandoned', 'finished'])(
+    'rejects an empty history when a game marked %s has recorded moves',
+    (status) => {
+      const details = createDetails({ status, moveCount: 1 });
+      expect(() => adaptHistoryToGameRecord(createHistory(), details)).toThrow(
+        /move counts disagree/i
+      );
+    }
+  );
+
   it('retains local identity and rejects a substitution attributed to a human seat', () => {
     const ai = {
       playerNumber: 2,
@@ -92,6 +107,43 @@ describe('ReplayService adaptHistoryToGameRecord – outcome mapping', () => {
       expect(() => adaptHistoryToGameRecord(history, details)).toThrow(/winner|reason|outcome/i);
     }
   );
+
+  it.each(['draw', 'game_completed', 'abandonment', 'resignation', 'timeout'] as const)(
+    'does not infer a winner from stale account details when %s explicitly has none',
+    (reason) => {
+      const history = createHistory({ result: { reason, winner: null } });
+      const details = createDetails({ winner: { id: 'p1', username: 'P1' } });
+      expect(() => adaptHistoryToGameRecord(history, details)).toThrow(
+        /inconsistent replay winner/i
+      );
+    }
+  );
+
+  it('uses the swapped account only for an omitted winner and checks explicit seats', () => {
+    const moves = ['place_ring', 'move_stack', 'swap_sides'].map((moveType, index) => ({
+      moveNumber: index + 1,
+      moveType,
+      playerId: index === 2 ? 'p2' : 'p1',
+      playerName: index === 2 ? 'P2' : 'P1',
+      moveData: {
+        player: index === 2 ? 2 : 1,
+        ...(index === 0 ? { to: { x: 3, y: 3 }, placementCount: 1 } : {}),
+        ...(index === 1 ? { from: { x: 3, y: 3 }, to: { x: 4, y: 3 } } : {}),
+      },
+      timestamp: '2026-01-01T00:00:00Z',
+    }));
+    const details = createDetails({
+      winner: { id: 'p1', username: 'P1' },
+      moveCount: moves.length,
+    });
+    const read = (result: GameHistoryResponse['result']) =>
+      adaptHistoryToGameRecord(createHistory({ moves, totalMoves: moves.length, result }), details)
+        .record;
+    expect(read({ reason: 'timeout' }).winner).toBe(2);
+    expect(read({ reason: 'timeout', winner: 2 }).winner).toBe(2);
+    expect(() => read({ reason: 'timeout', winner: 1 })).toThrow(/inconsistent replay winner/i);
+    expect(() => read({ reason: 'timeout', winner: null })).toThrow(/inconsistent replay winner/i);
+  });
 
   it('maps terminal reason game_completed to GameOutcome draw', () => {
     const history: GameHistoryResponse = createHistory({

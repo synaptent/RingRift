@@ -25,6 +25,7 @@ import type {
   StoreGameResponse,
 } from '../types/replay';
 import type { GameHistoryResponse, GameDetailsResponse } from './api';
+import { isTerminalReplayStatus } from '../utils/replayRead';
 import type {
   GameRecord,
   MoveRecord,
@@ -573,10 +574,20 @@ export function adaptHistoryToGameRecord(
   }
   if (history.totalMoves !== historyMoves.length)
     throw new Error(`Missing move ${historyMoves.length + 1}.`);
+  // A live game can advance between reads. For a completed game, a legal
+  // prefix alone cannot establish the final position.
+  if (isTerminalReplayStatus(details.status) && details.moveCount !== history.totalMoves) {
+    throw new Error('The recorded move counts disagree. Reload the game to try again.');
+  }
   const outcome = toGameOutcome(history.result);
   const originalWinner = details.winner ? playerIdToSeat.get(details.winner.id) : undefined;
   const finalWinner = swapped && originalWinner ? 3 - originalWinner : originalWinner;
-  const winner = history.result?.winner ?? (history.result && finalWinner);
+  // Older results can omit the seat. An explicit null records no winner,
+  // so a conflicting account must never supply one, even after a swap.
+  const winner =
+    history.result && history.result.winner === undefined
+      ? finalWinner
+      : (history.result?.winner ?? undefined);
   if (history.result && details.winner && (!finalWinner || winner !== finalWinner))
     throw new Error('Inconsistent replay winner.');
   if (history.result && winner == null && outcome !== 'draw' && outcome !== 'abandonment')

@@ -1,5 +1,10 @@
 const REPLAY_READ_TIMEOUT_MS = 15_000;
 
+// Match the statuses for which the host can return a final result in replayMetadata.
+export function isTerminalReplayStatus(status: string): boolean {
+  return ['completed', 'abandoned', 'finished'].includes(status);
+}
+
 // Register before starting the transport. A stalled adapter may ignore abort.
 export async function readWithDeadline<T>(
   controller: AbortController,
