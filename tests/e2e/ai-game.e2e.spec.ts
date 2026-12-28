@@ -42,12 +42,15 @@ test.describe('AI Game E2E Tests', () => {
     await gamePage.assertConnected();
   });
 
-  test('AI opponent makes moves automatically after human move', async ({ page }) => {
+  test('the selected opponent replies after the human completes a turn', async ({ page }) => {
     await registerAndLogin(page);
     await createGame(page, { vsAI: true });
 
     const gamePage = new GamePage(page);
     await gamePage.waitForReady();
+
+    // createGame selects level 2 in the lobby. Check the seat that actually joined.
+    await expect(gamePage.table.getByText('Level 2', { exact: true }).first()).toBeVisible();
 
     // Make a human move during ring placement
     await gamePage.clickFirstValidTarget();

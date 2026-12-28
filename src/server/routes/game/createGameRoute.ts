@@ -33,7 +33,7 @@ import type { GameRouteContext } from './routeContext';
  *
  *       AI games:
  *       - Cannot be rated (isRated must be false)
- *       - Start immediately with AI opponents
+ *       - Start immediately only if the creator and AI opponents fill every seat
  *       - Must provide difficulty for each AI opponent
  *     tags: [Games]
  *     security:
@@ -381,9 +381,7 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
       res.status(201).json({
         success: true,
         data: { game },
-        message: hasAIOpponents
-          ? 'Game created and started with AI opponents'
-          : 'Game created successfully',
+        message: full ? 'Game created and started with AI opponents' : 'Game created successfully',
       });
     })
   );
