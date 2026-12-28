@@ -2430,14 +2430,28 @@ export const SandboxGameHost: React.FC = () => {
     const phase = sandboxGameState.currentPhase;
 
     if (isInReplayMode || isViewingHistory) {
+      // The current human can still run out of time on the live board.
+      const seat = sandboxGameState.currentPlayer;
+      const running =
+        sandboxClockEnabled &&
+        sandboxGameState.gameStatus === 'active' &&
+        !sandboxVictoryResult &&
+        !shownComputer &&
+        isPersonsTurn &&
+        (sandboxPlayerTimes[seat] ?? 0) > 0;
+      const description = isInReplayMode
+        ? 'Use the playback controls to step through the game.'
+        : `This is the board after move ${historyViewIndex} of ${sandboxGameState.moveHistory.length}.`;
+      const reminder =
+        seat === humanSeat
+          ? 'Your live game clock is running.'
+          : `The live game clock is running for ${nameOf(seat)}.`;
       return (
         <TurnGuidePanel
           phase={phase}
           guide={{
             title: isInReplayMode ? 'Watching a replay' : 'Looking back',
-            text: isInReplayMode
-              ? 'Use the playback controls to step through the game.'
-              : `This is the board after move ${historyViewIndex} of ${sandboxGameState.moveHistory.length}.`,
+            text: running ? `${description} ${reminder}` : description,
             topic: null,
           }}
           actions={
