@@ -304,6 +304,70 @@ describe('ScenarioPickerModal', () => {
       expect(screen.getByText('All Categories')).toBeInTheDocument();
     });
 
+    it.each(['saved', 'vectors', 'learning', 'onboarding'])(
+      'removes every nonmatching card when positions share an ID (%s)',
+      async (source) => {
+        mockFilterScenarios.mockImplementation(
+          jest.requireActual<typeof scenarioLoader>('../../../src/client/sandbox/scenarioLoader')
+            .filterScenarios
+        );
+        const cards = [
+          createMockScenario('shared', 'North attack'),
+          createMockScenario('shared', 'South attack'),
+          createMockScenario('other', 'Corner defence'),
+        ].map((card) => ({ ...card, onboarding: source === 'onboarding' }));
+        if (source === 'saved') mockLoadCustomScenarios.mockReturnValueOnce(cards);
+        else if (source === 'vectors') mockLoadVectorScenarios.mockResolvedValueOnce(cards);
+        else mockLoadCuratedScenarios.mockResolvedValueOnce(cards);
+
+        const { user } = await renderOpenModal({ developerToolsEnabled: true });
+        if (source === 'saved') await user.click(screen.getByText(/My Scenarios/));
+        if (source === 'vectors') await user.click(screen.getByText(/Test Scenarios/));
+        expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(3);
+        const search = screen.getByPlaceholderText('Search scenarios...');
+        fireEvent.change(search, { target: { value: 'defence' } });
+        expect(screen.queryByText('North attack')).toBeNull();
+        expect(screen.queryByText('South attack')).toBeNull();
+        expect(screen.getByText('Corner defence')).toBeVisible();
+        expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(1);
+        fireEvent.change(search, { target: { value: '' } });
+        expect(screen.getAllByRole('button', { name: 'Load' })).toHaveLength(3);
+        fireEvent.change(search, { target: { value: 'south' } });
+        if (source === 'saved') {
+          await user.click(screen.getByRole('button', { name: 'Export' }));
+          expect(mockExportScenarioToFile).toHaveBeenCalledWith(cards[1]);
+        }
+        await user.click(screen.getByRole('button', { name: 'Load' }));
+        expect(mockOnSelectScenario).toHaveBeenCalledWith(cards[1]);
+        expect(mockDeleteCustomScenario).not.toHaveBeenCalled();
+      }
+    );
+
+    it('keeps an export retry on the same visible save as its duplicate is filtered out', async () => {
+      mockFilterScenarios.mockImplementation(
+        jest.requireActual<typeof scenarioLoader>('../../../src/client/sandbox/scenarioLoader')
+          .filterScenarios
+      );
+      const second = createMockScenario('shared', 'Southern line', 'capture');
+      mockLoadCustomScenarios.mockReturnValueOnce([
+        createMockScenario('shared', 'Northern line', 'basics'),
+        second,
+      ]);
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('blocked');
+      });
+      const { user } = await renderOpenModal({ developerToolsEnabled: true });
+      await user.click(screen.getByText(/My Scenarios/));
+      await user.click(screen.getAllByRole('button', { name: 'Export' })[1]);
+      expect(screen.getByText(/could not export/i)).toBeVisible();
+      await user.selectOptions(screen.getByRole('combobox'), 'capture');
+      expect(screen.queryByText('Northern line')).toBeNull();
+      expect(screen.getByText(/could not export/i)).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Export' }));
+      expect(mockExportScenarioToFile.mock.calls).toEqual([[second], [second]]);
+      expect(screen.queryByText(/could not export/i)).toBeNull();
+    });
+
     it('should call filterScenarios when search changes', async () => {
       const { user } = await renderOpenModal();
 

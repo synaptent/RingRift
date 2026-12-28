@@ -183,6 +183,19 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
 
   const cards = { ...scenarios, custom: [...previews, ...scenarios.custom] };
   const currentScenarios = cards[activeTab];
+  // Two saves or catalog rows can share an ID. Number them before filtering
+  // so hiding one never reuses its buttons or export status for another.
+  const previewCards = new Set(previews);
+  const cardKeys = new Map<LoadableScenario, string>();
+  const occurrences = new Map<string, number>();
+  for (const scenario of currentScenarios) {
+    const source = previewCards.has(scenario) ? 'file' : activeTab;
+    const id = `${source}-${scenario.id}`;
+    const occurrence = occurrences.get(id) ?? 0;
+    cardKeys.set(scenario, `${occurrence}-${id}`);
+    occurrences.set(id, occurrence + 1);
+  }
+
   const filteredScenarios = filterScenarios(currentScenarios, {
     category: categoryFilter,
     searchQuery,
@@ -404,7 +417,7 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
                 <div className="grid gap-3">
                   {onboardingScenarios.map((scenario) => (
                     <ScenarioCard
-                      key={scenario.id}
+                      key={cardKeys.get(scenario)}
                       scenario={scenario}
                       onSelect={() => {
                         try {
@@ -424,8 +437,8 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
             <div className="grid gap-3">
               {nonOnboardingScenarios.map((scenario) => (
                 <ScenarioCard
-                  key={`${previews.includes(scenario) ? 'file' : activeTab}-${scenario.id}`}
-                  temporary={previews.includes(scenario)}
+                  key={cardKeys.get(scenario)}
+                  temporary={previewCards.has(scenario)}
                   scenario={scenario}
                   onSelect={() => {
                     try {
