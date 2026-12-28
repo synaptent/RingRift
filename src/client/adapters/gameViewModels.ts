@@ -49,6 +49,7 @@ import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
+import { replayPointsLabel } from '../utils/replayRead';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
 import {
   pointsOf,
@@ -1613,8 +1614,18 @@ export function formatVictoryReason(reason: GameResult['reason']): string {
   }
 }
 
-function describeVictory(victory?: GameResult | null): string | null {
+function describeVictory(
+  victory: GameResult | null | undefined,
+  rulesOptions: GameState['rulesOptions']
+): string | null {
   if (!victory) return null;
+
+  const points = replayPointsLabel(victory.reason, rulesOptions);
+  if (points) {
+    return victory.winner === undefined
+      ? `Result: ${points}`
+      : `Player P${victory.winner} wins · ${points}`;
+  }
 
   const reasonLabel = formatVictoryReason(victory.reason);
 
@@ -1629,6 +1640,8 @@ function describeVictory(victory?: GameResult | null): string | null {
 }
 
 export interface ToEventLogViewModelOptions {
+  /** Use the game's scoring mode to distinguish points from classic ring wins. */
+  rulesOptions?: GameState['rulesOptions'];
   maxEntries?: number;
   /** Board type for position formatting (defaults to square8) */
   boardType?: BoardType;
@@ -1656,7 +1669,7 @@ export function toEventLogViewModel(
   const entries: EventLogItemViewModel[] = [];
 
   // Victory entry first (if any)
-  const victoryMessage = describeVictory(victoryState);
+  const victoryMessage = describeVictory(victoryState, options.rulesOptions);
   if (victoryMessage) {
     entries.push({
       key: 'victory',

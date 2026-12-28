@@ -319,11 +319,13 @@ export function useGamePlayViewModels(
       {
         maxEntries: 40,
         boardType: eventLogBoardType,
+        rulesOptions: facade?.gameState?.rulesOptions,
         squareRankFromBottom: eventLogSquareRankFromBottom,
       }
     );
   }, [
     facade?.gameState?.history,
+    facade?.gameState?.rulesOptions,
     additionalEventLogEntries,
     facade?.victoryState,
     eventLogBoardType,

@@ -265,10 +265,12 @@ export function useEventLogViewModel(options: UseEventLogViewModelOptions = {}):
     return toEventLogViewModel(history, systemEvents, victoryState, {
       maxEntries,
       boardType: effectiveBoardType,
+      rulesOptions: gameState?.rulesOptions,
       squareRankFromBottom: effectiveSquareRankFromBottom,
     });
   }, [
     gameState?.history,
+    gameState?.rulesOptions,
     victoryState,
     systemEvents,
     maxEntries,

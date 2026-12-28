@@ -1303,7 +1303,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                   gameState.history,
                   showSystemEventsInLog ? eventLog : [],
                   victoryState,
-                  { maxEntries: 40, boardType, squareRankFromBottom: isSquare }
+                  {
+                    maxEntries: 40,
+                    boardType,
+                    rulesOptions: gameState.rulesOptions,
+                    squareRankFromBottom: isSquare,
+                  }
                 )}
                 showTechnicalNotes={showSystemEventsInLog}
                 onToggleTechnicalNotes={setShowSystemEventsInLog}

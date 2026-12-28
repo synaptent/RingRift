@@ -2169,7 +2169,12 @@ export const SandboxGameHost: React.FC = () => {
     sandboxGameState?.history ?? [],
     [],
     sandboxVictoryResult,
-    { maxEntries: 40, boardType: boardTypeValue, squareRankFromBottom: sandboxSquareRankFromBottom }
+    {
+      maxEntries: 40,
+      boardType: boardTypeValue,
+      rulesOptions: sandboxGameState?.rulesOptions,
+      squareRankFromBottom: sandboxSquareRankFromBottom,
+    }
   );
 
   // The optional step the player at the board may turn down right now. Never
