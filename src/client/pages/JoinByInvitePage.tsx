@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { InviteCodeSchema } from '../../shared/validation/schemas';
-import { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { gameApi } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import LoadingSpinner from '../components/LoadingSpinner';
@@ -59,15 +59,30 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   const { user } = useAuth();
   const userId = user?.id;
   const [attempt, setAttempt] = useState(0);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const marked = location.state?.confirmInvitation === true;
 
   // A storage event can briefly sign a tab out while the new profile loads.
   // Don't send that tab through login and automatically seat a different account.
-  const [joinAs, setJoinAs] = useState<string | null | undefined>(userId);
+  const [joinAs, setJoinAs] = useState<string | null | undefined>(marked ? null : userId);
   const changed = joinAs !== userId;
-  useEffect(() => {
-    // Switching back must not silently retry an earlier seat request.
-    if (changed) setJoinAs(null);
-  }, [changed]);
+  useLayoutEffect(() => {
+    if (!changed) return;
+    setJoinAs(null);
+    // Back or reload must still ask after a switch. Remember the decision on
+    // this history entry without putting an account or credential in it.
+    if (!marked) {
+      const { pathname, search, hash } = location;
+      navigate(
+        { pathname, search, hash },
+        {
+          replace: true,
+          state: { ...location.state, confirmInvitation: true },
+        }
+      );
+    }
+  }, [changed, location, marked, navigate]);
 
   if (changed && !userId && inviteCode && InviteCodeSchema.safeParse(inviteCode).success) {
     // A pending profile can complete a login redirect without a form submission.

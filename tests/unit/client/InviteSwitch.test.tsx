@@ -1,9 +1,14 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from '../../../src/client/contexts/AuthContext';
 import JoinByInvitePage from '../../../src/client/pages/JoinByInvitePage';
 import api from '../../../src/client/services/api';
+
+function Back() {
+  const navigate = useNavigate();
+  return <button onClick={() => navigate(-1)}>Back</button>;
+}
 
 function InviteRoutes() {
   const { user, isLoading } = useAuth();
@@ -13,7 +18,8 @@ function InviteRoutes() {
     <Routes>
       <Route path="/" element="Home" />
       <Route path="/join/:inviteCode" element={<JoinByInvitePage />} />
-      <Route path="/login" element={user ? <Navigate to={state?.from ?? '/'} /> : 'Sign in'} />
+      <Route path="/lobby" element={<Back />} />
+      <Route path="/login" element={user ? <Navigate to={state?.from ?? '/'} /> : <Back />} />
       <Route path="/game/:gameId" element={<div>Game board</div>} />
     </Routes>
   );
@@ -31,13 +37,17 @@ it.each([
   'switch back',
   'pending profile',
   'separate sign-in',
+  'back from sign-in',
+  'back from lobby',
 ])('requires a fresh seat decision after a storage event during an invite (%s)', async (stage) => {
   const original = api.defaults.adapter;
   const joins: string[] = [];
   const lookups: string[] = [];
   const joining = stage === 'join' || stage === 'logout during join';
   const logout = stage === 'logout' || stage === 'logout during join';
-  const pendingProfile = stage === 'pending profile' || stage === 'separate sign-in';
+  const pendingProfile = ['pending profile', 'separate sign-in', 'back from sign-in'].includes(
+    stage
+  );
   const expected = joining ? ['alice'] : [];
   let release!: () => void;
   const inFlight = new Promise<void>((done) => {
@@ -93,9 +103,10 @@ it.each([
       // complete that redirect without the new player entering credentials.
       expect(screen.getByRole('status')).toHaveTextContent(/once your account loads/i);
       expect(screen.queryByRole('link', { name: 'Sign in to join' })).toBeNull();
-      if (stage === 'separate sign-in') {
+      if (stage === 'separate sign-in' || stage === 'back from sign-in') {
         fireEvent.click(screen.getByRole('link', { name: 'Sign in separately' }));
-        expect(screen.getByText('Sign in')).toBeVisible();
+        const back = screen.getByRole('button', { name: 'Back' });
+        if (stage === 'back from sign-in') fireEvent.click(back);
       }
     }
     if (stage === 'switch back') await switchViewer(alice);
@@ -128,6 +139,15 @@ it.each([
     }
     expect(screen.getByText('Join this game as bob?')).toBeVisible();
     expect(screen.getByText(/board, 1 of 2 seats taken/i)).toBeVisible();
+    if (stage === 'back from lobby') {
+      fireEvent.click(screen.getByRole('link', { name: 'Go to the lobby' }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      });
+      expect(joins).toEqual([]);
+      expect(screen.getByText('Join this game as bob?')).toBeVisible();
+      return;
+    }
     if (stage === 'full') game.playerCount = 2;
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Join this game' }));
