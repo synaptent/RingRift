@@ -1414,6 +1414,23 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       }
     );
 
+    it('keeps focus in the replay when a seek disables the focused control', async () => {
+      await openRecording();
+      const details = screen.getByRole('group', { name: 'Replay details' });
+      for (const label of ['Jump to start', 'Step forward', 'Jump to end', 'Step backward']) {
+        const control = screen.getByLabelText(label);
+        control.focus();
+        fireEvent.click(control);
+        if (label.startsWith('Jump')) {
+          expect(control).toBeDisabled();
+          expect(details).toHaveFocus();
+        } else {
+          expect(control).toBeEnabled();
+          expect(control).toHaveFocus();
+        }
+      }
+    });
+
     it('keeps the current playback step across a quick app switch until Play is pressed', async () => {
       const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(false);
       try {

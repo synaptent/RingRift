@@ -307,13 +307,13 @@ function AccountReplayPanel({
   const summaryRef = useRef<HTMLDivElement>(null);
   const restoreFocus = useRef<ReturnType<typeof captureFocusReturn>>(null);
 
-  // Only move focus if the control the player was using disappeared.
+  // Only move focus if the control disappeared or became disabled.
   useLayoutEffect(() => {
     const restore = restoreFocus.current;
     restoreFocus.current = null;
     const target = inReplayMode ? summaryRef.current : selectedGameRef.current;
     if (target) restore?.(target);
-  }, [inReplayMode, isLoadingReplay]);
+  }, [inReplayMode, isLoadingReplay, currentMoveIndex]);
 
   const activeRead = useRef<AbortController | null>(null);
   const retireRead = useCallback(() => {
@@ -527,6 +527,10 @@ function AccountReplayPanel({
 
       const clamped = Math.max(0, Math.min(target, record.moves.length));
       if (!updateStateForIndex(record, clamped)) return false;
+      // At either end, the browser can drop focus when the seek button disables.
+      if (clamped === 0 || clamped === record.moves.length) {
+        restoreFocus.current = captureFocusReturn(contentRef.current);
+      }
       setCurrentMoveIndex(clamped);
       triggerAnimationForIndex(movesForDisplay, clamped, hopMs);
       return true;
