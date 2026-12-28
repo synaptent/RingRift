@@ -92,12 +92,15 @@ function markStep(move: Move | undefined): BoardDecisionHighlightsViewModel | un
 export function GameReviewDialog({
   load,
   onBack,
+  onRetry,
   backLabel = 'Back to result',
   offline = false,
   nameOf,
 }: {
   load: GameReviewLoader;
   onBack: () => void;
+  /** Let the result screen supply the latest board for this attempt. */
+  onRetry?: () => void;
   backLabel?: string;
   offline?: boolean;
   /** Look up a person by their seat at the end of the game. */
@@ -289,7 +292,14 @@ export function GameReviewDialog({
         {issue ? (
           <div className="space-y-4 p-3">
             <p role="alert">{issue}</p>
-            <Button onClick={() => setAttempt((n) => n + 1)}>Try again</Button>
+            <Button
+              onClick={() => {
+                onRetry?.();
+                setAttempt((n) => n + 1);
+              }}
+            >
+              Try again
+            </Button>
           </div>
         ) : !review || !board ? (
           <p role="status" className="p-4">

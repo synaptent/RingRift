@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
+import type { GameReviewLoader } from '../../../src/client/services/gameReview';
 import { VictoryModal } from '../../../src/client/components/VictoryModal';
 import type { GameResult, Player, GameState } from '../../../src/shared/types/game';
 import type { GameEndExplanation } from '../../../src/shared/engine/gameEndExplanation';
@@ -1155,6 +1156,48 @@ it('reviews recorded positions from the result and returns without closing the g
   expect(onClose).not.toHaveBeenCalled();
   expect(load).toHaveBeenCalledTimes(1);
 });
+
+it.each(['recording', 'result'] as const)(
+  'does not reopen an old review when the %s becomes available again',
+  async (withdrawn) => {
+    const players = createPlayers();
+    const game = createGameState(players);
+    const model = toVictoryViewModel(createGameResult(1, 'ring_elimination'), players, game);
+    if (!model) throw new Error('Expected a visible game result');
+    const original = jest.fn((_signal: AbortSignal) => new Promise<never>(() => {}));
+    const latest = jest.fn().mockResolvedValue({
+      moves: [{ player: 1, type: 'skip_placement' }],
+      boardAt: () => game.board,
+    });
+    const result = (available: boolean, load: GameReviewLoader) => (
+      <VictoryModal
+        isOpen
+        viewModel={{ ...model, isVisible: available || withdrawn !== 'result' }}
+        onReview={available || withdrawn !== 'recording' ? load : undefined}
+        onClose={jest.fn()}
+        onReturnToLobby={jest.fn()}
+      />
+    );
+    const page = render(result(true, original));
+    const review = () => screen.getByRole('button', { name: 'Review game' });
+    fireEvent.click(review());
+    const signal = original.mock.calls[0][0];
+
+    // Ordinary parent updates should leave an open read alone.
+    page.rerender(result(true, latest));
+    expect(signal.aborted).toBe(false);
+    expect(latest).not.toHaveBeenCalled();
+
+    page.rerender(result(false, latest));
+    expect(signal.aborted).toBe(true);
+    page.rerender(result(true, latest));
+    expect(original).toHaveBeenCalledTimes(1);
+    expect(latest).not.toHaveBeenCalled();
+    fireEvent.click(review());
+    expect(latest).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId('review-step')).toBeVisible();
+  }
+);
 
 it('explains a failed review and allows retry without reseating the player', async () => {
   const user = userEvent.setup();

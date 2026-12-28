@@ -39,6 +39,26 @@ export function isInTopDialog(element: Element | null): boolean {
   return !top || top.container.contains(element);
 }
 
+/** Remember where to return focus if a control disappears or becomes disabled. */
+export function captureFocusReturn(region: HTMLElement | null) {
+  if (!region) return null;
+  const layer = openDialogs.find(({ opener }) => region.contains(opener));
+  if (layer) {
+    // Keep focus inside the dialog. Only replace its return path after the update.
+    return (target: HTMLElement) => {
+      if (!layer.opener?.isConnected || layer.opener.matches(':disabled')) layer.opener = target;
+    };
+  }
+  const opener = document.activeElement;
+  if (!opener || !region.contains(opener)) return null;
+  return (target: HTMLElement) => {
+    const current = document.activeElement;
+    if (current === document.body || (current === opener && opener.matches(':disabled'))) {
+      target.focus();
+    }
+  };
+}
+
 function registerDialog(container: HTMLElement): DialogLayer {
   const layer = { container, opener: document.activeElement as HTMLElement | null };
   if (openDialogs.length === 0) {

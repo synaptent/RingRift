@@ -95,6 +95,36 @@ describe('GameHistoryPanel', () => {
       return { state, placed, load: (signal?: AbortSignal) => loadOnlineReview(state, signal) };
     }
 
+    it('checks how the room ended even when the board, moves and winner agree', async () => {
+      const { state } = await fixture();
+      const { loadOnlineReview } = await import('../../../src/client/services/gameReview');
+      await expect(loadOnlineReview(state, undefined, 'timeout')).rejects.toThrow(/ending/i);
+      await expect(loadOnlineReview(state, undefined, 'resignation')).resolves.toMatchObject({
+        moves: [expect.objectContaining({ type: 'place_ring' })],
+      });
+    });
+
+    it.each([
+      ['game_completed', 'draw'],
+      ['draw', 'game_completed'],
+    ] as const)(
+      'matches %s with %s but still requires a terminal board',
+      async (announced, recorded) => {
+        const { state } = await fixture();
+        const { loadOnlineReview } = await import('../../../src/client/services/gameReview');
+        mockGetGameHistory.mockResolvedValueOnce({
+          gameId: state.id,
+          moves: [createMove()],
+          totalMoves: 1,
+          result: { winner: 1, reason: recorded },
+        });
+        // The legacy labels agree, but one placement cannot end a game in stalemate.
+        await expect(loadOnlineReview(state, undefined, announced)).rejects.toThrow(
+          /game is still active/i
+        );
+      }
+    );
+
     describe('hosted review cancellation', () => {
       it.each(['history', 'details'])(
         'aborts the other read and preserves the %s error',

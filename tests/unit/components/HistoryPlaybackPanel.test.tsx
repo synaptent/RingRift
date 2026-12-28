@@ -198,6 +198,99 @@ describe('HistoryPlaybackPanel', () => {
     });
   });
 
+  it.each(['visibilitychange', 'pagehide', 'late notification'])(
+    'keeps the last playback step from returning to live while away (%s)',
+    (event) => {
+      const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      try {
+        render(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={9} />);
+        fireEvent.click(screen.getByLabelText('Play'));
+        act(() => jest.advanceTimersByTime(999));
+        if (event === 'pagehide') {
+          fireEvent(window, new PageTransitionEvent('pagehide', { persisted: true }));
+        } else {
+          hidden.mockReturnValue(true);
+          if (event === 'visibilitychange') fireEvent(document, new Event(event));
+        }
+        act(() => jest.advanceTimersByTime(1));
+        hidden.mockReturnValue(false);
+        if (event === 'pagehide') {
+          fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }));
+        }
+        fireEvent(document, new Event('visibilitychange'));
+        act(() => jest.advanceTimersByTime(2000));
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+        expect(screen.getByLabelText('Play')).toBeEnabled();
+        fireEvent.click(screen.getByLabelText('Play'));
+        act(() => jest.advanceTimersByTime(999));
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+        act(() => jest.advanceTimersByTime(1));
+        expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[10]]);
+      } finally {
+        hidden.mockRestore();
+      }
+    }
+  );
+
+  describe('sandbox More panel', () => {
+    function openTimeline() {
+      // The sandbox returns to the live board when the last position is selected.
+      const { container } = render(
+        <details open>
+          <summary>More</summary>
+          <HistoryPlaybackPanel
+            {...defaultProps}
+            currentMoveIndex={9}
+            onMoveIndexChange={(index) => {
+              defaultProps.onMoveIndexChange(index);
+              if (index === defaultProps.totalMoves) defaultProps.onExitHistoryView();
+            }}
+          />
+        </details>
+      );
+      const more = container.querySelector('details');
+      if (!more) throw new Error('Expected the sandbox disclosure');
+      return more;
+    }
+
+    it('stops a final playback tick before the queued close event', () => {
+      const more = openTimeline();
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => jest.advanceTimersByTime(999));
+      more.open = false;
+      act(() => jest.advanceTimersByTime(1));
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      more.open = true;
+      expect(screen.getByLabelText('Play')).toBeEnabled();
+      fireEvent.click(screen.getByLabelText('Step forward'));
+      expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['ArrowLeft', 'ArrowRight', 'Home', 'End', ' ', 'Escape'])(
+      'leaves %p to the page while More is closed',
+      (key) => {
+        const more = openTimeline();
+        more.open = false;
+        expect(fireEvent.keyDown(window, { key })).toBe(true);
+        act(() => jest.advanceTimersByTime(1000));
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+        expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['End', 'button'])(
+      'returns to live exactly once on the final jump with %s',
+      (action) => {
+        openTimeline();
+        if (action === 'End') fireEvent.keyDown(window, { key: 'End' });
+        else fireEvent.click(screen.getByLabelText('Jump to end'));
+        expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[10]]);
+        expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+      }
+    );
+  });
+
   describe('playback callback lifetime', () => {
     const tick = (ms: number) =>
       act(() => {
@@ -215,6 +308,7 @@ describe('HistoryPlaybackPanel', () => {
             {...defaultProps}
             reviewOnly={reviewOnly}
             currentMoveIndex={step}
+            isViewingHistory={reviewOnly || step < defaultProps.totalMoves}
             onMoveIndexChange={(next) => {
               defaultProps.onMoveIndexChange(next);
               setStep(next);
@@ -229,6 +323,80 @@ describe('HistoryPlaybackPanel', () => {
       play();
       tick(100);
     }
+
+    it('returns from board controls and exits history only once on a held End key', () => {
+      startPlayback(9);
+      const opener = screen.getByLabelText('Pause');
+      opener.focus();
+      const help = render(<BoardControlsOverlay mode="sandbox" onClose={jest.fn()} />);
+      const close = screen.getByLabelText('Close board controls');
+      expect(close).toHaveFocus();
+      fireEvent.keyDown(close, { key: 'End' });
+      tick(200);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      help.unmount();
+      expect(screen.getByLabelText('Play')).toHaveFocus();
+
+      fireEvent.keyDown(opener, { key: 'End' });
+      expect(screen.getByLabelText('Jump to end')).toBeDisabled();
+      fireEvent.keyDown(opener, { key: 'End', repeat: true });
+      tick(1000);
+      expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[10]]);
+    });
+
+    it('does not return the sandbox to live play behind a dialog', () => {
+      startPlayback(9);
+      const help = render(
+        <div role="dialog" aria-modal="true">
+          Controls
+        </div>
+      );
+      tick(100);
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      help.unmount();
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      play();
+      tick(200);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledWith(10);
+      expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+    });
+
+    it('pauses a finished sidebar history behind a native dialog', () => {
+      render(<HistoryPlaybackPanel {...defaultProps} reviewOnly shortcutScope="sidebar" />);
+      play();
+      tick(999);
+      const modal = render(<dialog open>Settings</dialog>);
+      tick(1);
+      modal.unmount();
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('Play')).toBeEnabled();
+    });
+
+    it('plays in the review dialog but pauses when another dialog covers it', () => {
+      render(
+        <Dialog isOpen onClose={jest.fn()} ariaLabel="Review">
+          <HistoryPlaybackPanel {...defaultProps} reviewOnly />
+        </Dialog>
+      );
+      play();
+      tick(999);
+      const help = render(
+        <Dialog isOpen onClose={jest.fn()} ariaLabel="Controls">
+          <button>Close</button>
+        </Dialog>
+      );
+      tick(1);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      help.unmount();
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      play();
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange).toHaveBeenCalledWith(6);
+    });
 
     it.each([
       ['ArrowLeft', 4],

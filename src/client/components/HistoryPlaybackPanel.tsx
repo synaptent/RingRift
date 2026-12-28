@@ -16,7 +16,8 @@ import {
   type ChangeEvent,
   type Ref,
 } from 'react';
-import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
+import { isSidebarPlaybackBlocked, shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
+import { schedulePlaybackStep } from '../utils/playbackTimer';
 import { Button } from './ui/Button';
 import { isInTopDialog } from './ui/Dialog';
 
@@ -52,6 +53,11 @@ export interface HistoryPlaybackPanelProps {
 type PlaybackSpeed = 0.5 | 1 | 2 | 5;
 const PLAYBACK_SPEEDS: PlaybackSpeed[] = [0.5, 1, 2, 5];
 
+// More closes before the browser delivers its toggle event and React removes the controls.
+function isTimelineOpen(panel: HTMLElement | null): boolean {
+  return panel !== null && !panel.closest('details:not([open])');
+}
+
 export function HistoryPlaybackPanel({
   totalMoves,
   currentMoveIndex,
@@ -80,14 +86,27 @@ export function HistoryPlaybackPanel({
 
   // Parents may supply a fresh handler on every render. Use the latest
   // handler without restarting the delay until the displayed move changes.
-  const advance = useEffectEvent((index: number) => onMoveIndexChange(index));
+  const advance = useEffectEvent((index: number) => {
+    // A dialog can open between ticks, including just before the return to live play.
+    if (
+      !isTimelineOpen(panelRef.current) ||
+      (shortcutScope === 'sidebar' ? isSidebarPlaybackBlocked() : !isInTopDialog(panelRef.current))
+    ) {
+      setIsPlaying(false);
+      return;
+    }
+    onMoveIndexChange(index);
+  });
   useEffect(() => {
     if (!visible || !hasSnapshots || !isPlaying || !isViewingHistory || !hasNext) return;
 
     // Each displayed move gets one request, even if the parent takes
     // longer than a playback interval to show the next snapshot.
-    const timer = window.setTimeout(() => advance(currentMoveIndex + 1), 1000 / playbackSpeed);
-    return () => window.clearTimeout(timer);
+    return schedulePlaybackStep(
+      1000 / playbackSpeed,
+      () => advance(currentMoveIndex + 1),
+      () => setIsPlaying(false)
+    );
   }, [
     visible,
     hasSnapshots,
@@ -154,13 +173,10 @@ export function HistoryPlaybackPanel({
   }, [isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
 
   const handleJumpToEnd = useCallback(() => {
+    // As with stepping and scrubbing, the host owns the transition back to live play.
     onMoveIndexChange(totalMoves);
     setIsPlaying(false);
-    // If at end, can exit history view
-    if (!reviewOnly && currentMoveIndex === totalMoves - 1) {
-      onExitHistoryView();
-    }
-  }, [reviewOnly, totalMoves, currentMoveIndex, onMoveIndexChange, onExitHistoryView]);
+  }, [totalMoves, onMoveIndexChange]);
 
   const handleScrubberChange = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
@@ -183,6 +199,7 @@ export function HistoryPlaybackPanel({
     if (!visible || !hasSnapshots || totalMoves === 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isTimelineOpen(panelRef.current)) return;
       // Board controls can open over a finished review. The timeline keeps its keys
       // when a click beside the buttons has moved the focus to the page.
       if (shortcutScope === 'review' && !isInTopDialog(panelRef.current)) return;
@@ -206,6 +223,8 @@ export function HistoryPlaybackPanel({
           handleJumpToStart();
           break;
         case 'End':
+          // After the sandbox returns to live play, a held End must not exit again.
+          if (!isViewingHistory) return;
           e.preventDefault();
           handleJumpToEnd();
           break;

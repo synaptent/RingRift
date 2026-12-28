@@ -59,7 +59,7 @@ function hasBoardSnapshot(
   );
 }
 
-function isFinalBoard(state: GameStateUpdateMessage['data']['gameState']): boolean {
+export function isFinalBoard(state: GameStateUpdateMessage['data']['gameState']): boolean {
   return ['completed', 'finished', 'abandoned'].includes(state.gameStatus);
 }
 

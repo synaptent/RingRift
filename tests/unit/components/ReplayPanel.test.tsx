@@ -306,6 +306,10 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
     render(<ReplayPanel {...defaultProps} />);
 
     expect(screen.getByText('Game Replay')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Game Replay' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
     // Content should be hidden while collapsed
     expect(
       screen.queryByText(/Browse and replay your completed backend games/i)
@@ -645,6 +649,47 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       expect(screen.getByText('Exit Replay')).toBeEnabled();
     });
 
+    it.each(['success', 'failure'])(
+      'ignores a pending %s after More closes but before its toggle event',
+      async (result) => {
+        await openBrowser(false);
+        let finish!: () => void;
+        mockGetGameHistory.mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            finish = () => {
+              if (result === 'success') resolve({ gameId: 'game-1', moves: [] });
+              else reject(new Error('History unavailable'));
+            };
+          })
+        );
+        const select = () => mockGameListProps.mock.calls.at(-1)?.[0].onSelectGame('game-1');
+        act(() => {
+          select();
+        });
+        const details = screen.getByTestId('sandbox-advanced-sidebar-panels');
+        const more = details.querySelector('summary');
+        if (!more) throw new Error('Missing sidebar disclosure');
+        expect(screen.getByText(/Preparing replay/)).toBeVisible();
+        mockOnStateChange.mockClear();
+        fireEvent.click(more);
+        expect(details).not.toHaveAttribute('open');
+        await act(async () => finish());
+        expect(mockAdaptHistoryToGameRecord).not.toHaveBeenCalled();
+        expect(mockOnAnimationChange).not.toHaveBeenCalled();
+        expect(mockOnStateChange).not.toHaveBeenCalled();
+        expect(mockGetGameHistory.mock.calls[0][1].aborted).toBe(true);
+        expect(mockGetGameDetails.mock.calls[0][1].aborted).toBe(true);
+        fireEvent.click(more);
+        expect(screen.queryByText(/Preparing replay|History unavailable/)).toBeNull();
+        expect(screen.getByTestId('game-list')).toBeVisible();
+        expect(mockGameListProps.mock.calls.at(-1)?.[0].selectedGameId).toBeNull();
+        await act(async () => {
+          select();
+        });
+        expect(screen.getByText('Exit Replay')).toBeEnabled();
+      }
+    );
+
     async function startFork(accepted: boolean) {
       await openBrowser(accepted);
       const list = mockGameListProps.mock.calls.at(-1)?.[0];
@@ -687,6 +732,84 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       expect(fireEvent.keyDown(window, { key: 'ArrowRight' })).toBe(false);
       expect(screen.getByTestId('move-history')).toHaveAttribute('data-current-index', '1');
     });
+  });
+
+  describe('hiding replay controls', () => {
+    beforeEach(async () => {
+      jest.useFakeTimers();
+      await act(async () => {
+        render(
+          <details open data-testid="sandbox-advanced-sidebar-panels">
+            <summary>More</summary>
+            <ReplayPanel {...defaultProps} defaultCollapsed={false} />
+          </details>
+        );
+      });
+      await act(async () => {
+        mockGameListProps.mock.calls.at(-1)?.[0].onSelectGame('game-1');
+      });
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each(['Game Replay', 'More'])('holds the current position when closing %s', (label) => {
+      fireEvent.click(screen.getByText('4x'));
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => {
+        jest.advanceTimersByTime(499);
+      });
+      const position = () => screen.getByLabelText('Playback position', { selector: 'input' });
+      expect(position()).toHaveValue('1');
+      mockReconstructStateAtMove.mockClear();
+      fireEvent.click(screen.getByText(label));
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText(label));
+      expect(position()).toHaveValue('1');
+      expect(screen.getByLabelText('Play')).toBeEnabled();
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => {
+        jest.advanceTimersByTime(250);
+      });
+      expect(position()).toHaveValue('2');
+    });
+
+    it('stays paused if More reopens before the next move is due', () => {
+      const summary = screen.getByText('More');
+      const disclosure = screen.getByTestId('sandbox-advanced-sidebar-panels');
+      fireEvent.click(screen.getByLabelText('Play'));
+      fireEvent.click(summary);
+      fireEvent(disclosure, new Event('toggle'));
+      fireEvent.click(summary);
+      expect(screen.getByRole('button', { name: /Game Replay/ })).toHaveAttribute(
+        'aria-expanded',
+        'true'
+      );
+      expect(screen.getByLabelText('Play')).toBeEnabled();
+      act(() => {
+        jest.advanceTimersByTime(1500);
+      });
+      expect(screen.getByLabelText('Playback position', { selector: 'input' })).toHaveValue('0');
+    });
+
+    it.each(['Game Replay', 'More'])(
+      'releases navigation keys but keeps Escape after closing %s',
+      (label) => {
+        fireEvent.click(screen.getByText(label));
+        mockReconstructStateAtMove.mockClear();
+        for (const key of ['Home', 'ArrowLeft', 'ArrowRight', 'End', ' ']) {
+          expect(fireEvent.keyDown(window, { key })).toBe(true);
+        }
+        expect(fireEvent.keyDown(window, { key: ' ', repeat: true })).toBe(true);
+        expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+        expect(fireEvent.keyDown(window, { key: 'Escape' })).toBe(false);
+        expect(mockOnReplayModeChange).toHaveBeenLastCalledWith(false);
+      }
+    );
   });
 
   describe('pending replay selection', () => {
@@ -929,6 +1052,38 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
         jest.runAllTicks();
         expect(jest.getTimerCount()).toBe(0);
       });
+    });
+
+    it('pauses before reconstructing a replay move behind a dialog', async () => {
+      await act(async () => select());
+      jest.useFakeTimers();
+      try {
+        const advance = (ms: number) =>
+          act(() => {
+            jest.advanceTimersByTime(ms);
+          });
+        fireEvent.click(screen.getByText('4x'));
+        fireEvent.click(screen.getByLabelText('Play'));
+        advance(250);
+        const position = screen.getByLabelText('Playback position', { selector: 'input' });
+        expect(position).toHaveValue('1');
+        mockReconstructStateAtMove.mockClear();
+        const modal = render(
+          <div role="dialog" aria-modal="true">
+            Controls
+          </div>
+        );
+        advance(250);
+        modal.unmount();
+        advance(500);
+        expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
+        expect(position).toHaveValue('1');
+        fireEvent.click(screen.getByLabelText('Play'));
+        advance(250);
+        expect(position).toHaveValue('2');
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     describe('replay shortcut ownership', () => {
@@ -1258,6 +1413,44 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
         expect(mockReconstructStateAtMove).not.toHaveBeenCalled();
       }
     );
+
+    it('keeps focus in the replay when a seek disables the focused control', async () => {
+      await openRecording();
+      const details = screen.getByRole('group', { name: 'Replay details' });
+      for (const label of ['Jump to start', 'Step forward', 'Jump to end', 'Step backward']) {
+        const control = screen.getByLabelText(label);
+        control.focus();
+        fireEvent.click(control);
+        if (label.startsWith('Jump')) {
+          expect(control).toBeDisabled();
+          expect(details).toHaveFocus();
+        } else {
+          expect(control).toBeEnabled();
+          expect(control).toHaveFocus();
+        }
+      }
+    });
+
+    it('keeps the current playback step across a quick app switch until Play is pressed', async () => {
+      const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      try {
+        await openRecording();
+        fireEvent.click(screen.getByLabelText('Play'));
+        act(() => jest.advanceTimersByTime(1000));
+        expect(mockReconstructStateAtMove.mock.calls.map((call) => call[1])).toEqual([0, 1]);
+        hidden.mockReturnValue(true);
+        fireEvent(document, new Event('visibilitychange'));
+        hidden.mockReturnValue(false);
+        fireEvent(document, new Event('visibilitychange'));
+        act(() => jest.advanceTimersByTime(2000));
+        expect(mockReconstructStateAtMove.mock.calls.map((call) => call[1])).toEqual([0, 1]);
+        fireEvent.click(screen.getByLabelText('Play'));
+        act(() => jest.advanceTimersByTime(1000));
+        expect(mockReconstructStateAtMove.mock.calls.map((call) => call[1])).toEqual([0, 1, 2]);
+      } finally {
+        hidden.mockRestore();
+      }
+    });
 
     it.each(['button', 'space'])(
       'can play from the final frame with %s and restart after completion',
