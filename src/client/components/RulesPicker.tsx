@@ -1,31 +1,12 @@
 import { useId } from 'react';
 import type { BoardType } from '../../shared/types/game';
 import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
-import {
-  canJoinEdges,
-  rulesForNewGame,
-  standardClaim,
-  type RulesChoice,
-} from '../../shared/engine/standardRules';
+import { canJoinEdges, rulesForNewGame, type RulesChoice } from '../../shared/engine/standardRules';
 
-type RulesId = 'standard' | 'other-claim' | 'classic';
+type RulesId = 'standard' | 'sudden-death' | 'classic';
 
-const rulesId = ({ classic, claim }: RulesChoice, boardType: BoardType): RulesId =>
-  classic ? 'classic' : claim && claim !== standardClaim(boardType) ? 'other-claim' : 'standard';
-
-/** The board's other claim rule: "Sudden death" where a stack must normally be left. */
-const otherClaim = (boardType: BoardType) =>
-  standardClaim(boardType) === 'keep-a-stack'
-    ? ({
-        claim: 'last-stack',
-        name: 'Sudden death',
-        note: 'Your last stack may pay for a claim, so one turn can win from nowhere.',
-      } as const)
-    : ({
-        claim: 'keep-a-stack',
-        name: 'Keep a stack',
-        note: 'You may claim territory only if you still control a stack afterwards.',
-      } as const);
+const rulesId = ({ classic, claim }: RulesChoice): RulesId =>
+  classic ? 'classic' : claim === 'last-stack' ? 'sudden-death' : 'standard';
 
 /** A short name for rules that are not the standard ones. */
 export function rulesName(
@@ -33,10 +14,10 @@ export function rulesName(
   numPlayers: number,
   choice: RulesChoice = {}
 ): string | null {
-  const id = rulesId(choice, boardType);
+  const id = rulesId(choice);
   const names = [
     id === 'classic' ? 'classic rules' : null,
-    id === 'other-claim' ? otherClaim(boardType).name.toLowerCase() : null,
+    id === 'sudden-death' ? 'sudden death' : null,
     id !== 'classic' && choice.edges && canJoinEdges(boardType, numPlayers) ? 'joined edges' : null,
   ].filter(Boolean);
   return names.length ? names.join(', ') : null;
@@ -92,8 +73,7 @@ export function RulesPicker({
   online?: boolean;
   onChange: (rules: RulesChoice) => void;
 }) {
-  const other = otherClaim(boardType);
-  const id = rulesId(value, boardType);
+  const id = rulesId(value);
   const rules = rulesForNewGame(boardType, numPlayers, value);
   const joinable = !online && canJoinEdges(boardType, numPlayers);
   const edges = joinable ? value.edges : undefined;
@@ -104,14 +84,18 @@ export function RulesPicker({
         value={id}
         choices={[
           { id: 'standard', name: 'Standard', note: 'The game as the rules page explains it.' },
-          { id: 'other-claim', name: other.name, note: other.note },
+          {
+            id: 'sudden-death',
+            name: 'Sudden death',
+            note: 'Your last stack may pay for a claim, so one turn can win from nowhere.',
+          },
           { id: 'classic', name: 'Classic', note: 'The earlier rules: rings you take out win.' },
         ]}
         onChange={(next) =>
           onChange(
             next === 'classic'
               ? { classic: true }
-              : { edges, ...(next === 'other-claim' && { claim: other.claim }) }
+              : { edges, ...(next === 'sudden-death' && { claim: 'last-stack' }) }
           )
         }
       />

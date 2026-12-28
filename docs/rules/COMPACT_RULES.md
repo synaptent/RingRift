@@ -421,7 +421,7 @@ For each candidate region `R` and moving player `P`:
 - Consider a hypothetical state in which all rings in `R` have been eliminated.
 - If in that hypothetical state `P` would still control at least one stack **outside R**, then `P` is allowed to process `R` and pay the mandatory self-elimination (eliminating the entire cap of that stack).
 - Otherwise, `R` **cannot** be processed by `P` at this time.
-- **Keep a stack** (`rulesOptions.territoryClaim = 'keep-a-stack'`, standard on square boards): `P` needs **two** such stacks, so that one is left after paying. Without it the last stack may pay; that is the option "sudden death" on square boards and the standard on hex boards for now. Claims in a recovery are not limited.
+- **Keep a stack** (`rulesOptions.territoryClaim = 'keep-a-stack'`, standard): `P` needs **two** such stacks, so that one is left after paying. Without it the last stack may pay; that is the option "sudden death". Claims in a recovery are not limited.
 
 Each stack cap outside the region can pay for **one** processed region only; after actually eliminating it, re-evaluate for remaining regions.
 
@@ -474,7 +474,7 @@ The game ends immediately if **any** of these is true after a full turn (includi
 
 **Standard games (RR-CANON-R063, R170).** When `P`'s turn is over, `P` scores the rings credited to `P` in that turn × the stacks `P` controls then. No stack and forced elimination score 0. If `P`'s points ≥ `pointsTarget`, `P` wins.
 
-- Targets for 2 / 3 / 4 players: square8 48 / 30 / 30, square19 144 / 96 / 96, hex8 56 / 30 / 30, hexagonal 384 / 240 / 240. All but the first are provisional.
+- Targets for 2 / 3 / 4 players: square8 48 / 24 / 24, square19 120 / 60 / 48, hex8 56 / 36 / 30, hexagonal 336 / 240 / 168. Some are provisional ([STANDARD_RULES.md](STANDARD_RULES.md)).
 
 **Classic games** (without `rulesOptions.scoring`). For player `P`:
 
