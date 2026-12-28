@@ -680,7 +680,13 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   }, [pendingRingPlacement, confirmPendingRingPlacement, clearPendingRingPlacement]);
 
   // Auto-advance through no-action phases (matching sandbox behavior)
-  useAutoAdvancePhases(gameState, validMoves, isMyTurn, submitMove);
+  useAutoAdvancePhases(
+    gameState,
+    validMoves,
+    isMyTurn,
+    submitMove,
+    !isConnectionActive || !!pendingChoice || !!aiFallback?.offerId || isSendingMove
+  );
 
   // ================== Skip Action Memos (must be before early returns) ==================
   // Extract currentPhase to avoid optional chaining in dependency arrays
