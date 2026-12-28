@@ -1,6 +1,7 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { render as renderBare, screen, fireEvent, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import type {
   BoardState,
@@ -71,7 +72,7 @@ let mockFallback: import('../../../src/shared/types/websocket').AIFallbackMeta |
 const mockRequestRematch = jest.fn();
 const mockAcceptRematch = jest.fn();
 const mockDeclineRematch = jest.fn();
-let mockRematchLastStatus: 'declined' | null = null;
+let mockRematchLastStatus: 'accepted' | 'declined' | null = null;
 let mockRematchGameId: string | null = null;
 let mockRematchOffer: import('../../../src/shared/types/websocket').RematchRequestPayload | null =
   null;
@@ -955,6 +956,104 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent(why);
   });
 
+  describe('computer opponent handoff', () => {
+    const offer = {
+      offerId: 'first',
+      playerNumber: 3,
+      aiTier: 7,
+      reason: 'timeout',
+      hostId: 'user-1',
+    };
+    const retry = 'Try level 7 again';
+    const local = 'Play a weaker opponent';
+
+    function pauseGame(watching = false) {
+      const state = createGameState();
+      const [first, second] = state.players;
+      if (!first || !second) throw new Error('Missing people');
+      const computer: Player = {
+        ...second,
+        id: 'computer',
+        username: 'Ada',
+        playerNumber: 3,
+        type: 'ai',
+      };
+      mockPlayers = [watching ? { ...first, id: 'user-4' } : first, second, computer];
+      mockCurrentPlayer = computer;
+      mockGameState = {
+        ...state,
+        players: mockPlayers,
+        maxPlayers: 3,
+        currentPlayer: 3,
+        totalRingsInPlay: inferTotalRingsInPlay(mockPlayers, state.board),
+      };
+      mockFallback = { ...offer };
+    }
+
+    it.each(['reconnecting', 'disconnected'] as const)(
+      'waits for the active room before offering a level change while %s',
+      (status) => {
+        pauseGame();
+        mockConnectionStatus = status;
+        const view = render(<BackendGameHost gameId="game-123" />);
+        expect(screen.queryByRole('button', { name: retry })).toBeNull();
+        expect(screen.queryByRole('button', { name: local })).toBeNull();
+        mockConnectionStatus = 'connected';
+        mockFallback = { ...offer, offerId: 'fresh', retryOnly: true };
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(screen.queryByRole('button', { name: local })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: retry }));
+        expect(mockFallbackReply.mock.calls).toEqual([['fresh', 'retry']]);
+      }
+    );
+
+    it.each([
+      { name: retry, action: 'retry' },
+      { name: local, action: 'local' },
+    ])('does not carry a held $action click into a replacement offer', async ({ name, action }) => {
+      const user = userEvent.setup();
+      pauseGame();
+      const view = render(<BackendGameHost gameId="game-123" />);
+      const answer = () => screen.getByRole('button', { name });
+      await user.pointer({ target: answer(), keys: '[MouseLeft>]' });
+      mockFallback = { ...offer };
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(answer()).toHaveFocus();
+      mockFallback = { ...offer, offerId: 'another' };
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      await user.pointer({ target: answer(), keys: '[/MouseLeft]' });
+      expect(mockFallbackReply).not.toHaveBeenCalled();
+      await user.click(answer());
+      expect(mockFallbackReply.mock.calls).toEqual([['another', action]]);
+    });
+
+    it('names the new host and retires the old controls', () => {
+      pauseGame();
+      const view = render(<BackendGameHost gameId="game-123" />);
+      const old = screen.getByRole('button', { name: retry });
+      mockFallback = { ...offer, hostId: 'user-2', offerId: 'new-host' };
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(screen.getByText(/waiting for Bob/i)).toBeVisible();
+      expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      fireEvent.click(old);
+      expect(mockFallbackReply).not.toHaveBeenCalled();
+    });
+
+    it('does not give an observer controls from an outdated host ID', () => {
+      pauseGame(true);
+      render(<BackendGameHost gameId="game-123" />);
+      expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      expect(screen.queryByRole('button', { name: local })).toBeNull();
+    });
+
+    it('hides a computer choice left on the previous board during navigation', () => {
+      pauseGame();
+      render(<BackendGameHost gameId="another" />);
+      expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      expect(screen.queryByRole('button', { name: local })).toBeNull();
+    });
+  });
+
   it('shows fallback feedback and enables another attempt only after the send fails', () => {
     setBackendHostState({});
     mockFallback = {
@@ -985,14 +1084,29 @@ describe('BackendGameHost (React host behaviour)', () => {
     mockFallback = { ...mockFallback, hostId: 'other' };
     view.rerender(<BackendGameHost gameId="game-123" />);
     expect(screen.queryByText(/may not have gone through/i)).toBeNull();
-    expect(screen.getByText(/Waiting for the player who set up/i)).toBeInTheDocument();
+    expect(screen.getByText(/Waiting for the host/i)).toBeInTheDocument();
   });
 
-  describe('spectator rematch', () => {
-    function finished(seated: boolean) {
+  describe('rematch after a result', () => {
+    function finished(seated: boolean, maxPlayers = 2, seatCount = maxPlayers) {
       const game = createGameState();
+      const opponent = game.players[1];
+      if (!opponent) throw new Error('Missing second seat');
+      for (let seat = 3; seat <= seatCount; seat++) {
+        game.players.push({
+          ...opponent,
+          playerNumber: seat,
+          id: 'user-' + seat,
+          username: 'Seat ' + seat,
+        });
+      }
       if (!seated) game.players = game.players.map((p) => ({ ...p, id: 'other-' + p.id }));
-      mockGameState = { ...game, gameStatus: 'completed' };
+      mockGameState = {
+        ...game,
+        maxPlayers,
+        gameStatus: 'completed',
+        totalRingsInPlay: inferTotalRingsInPlay(game.players, game.board),
+      };
       mockPlayers = game.players;
       mockCurrentPlayer = game.players[0];
       mockVictoryState = {
@@ -1010,6 +1124,84 @@ describe('BackendGameHost (React host behaviour)', () => {
         expiresAt: new Date(Date.now() + 60000).toISOString(),
       };
     }
+    it.each(['reconnecting', 'disconnected'] as const)(
+      'keeps the result without rematch actions while %s',
+      (status) => {
+        finished(true);
+        mockConnectionStatus = status;
+        const view = render(<BackendGameHost gameId="game-123" />);
+        expect(screen.getByRole('dialog')).toHaveTextContent('You won');
+        expect(screen.queryByText('Ask for a rematch')).not.toBeInTheDocument();
+        offer();
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(screen.queryAllByText(/wants a rematch|^Accept$|^Decline$/i)).toHaveLength(0);
+        mockConnectionStatus = 'connected';
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        fireEvent.click(screen.getByText('Accept'));
+        expect(mockAcceptRematch).toHaveBeenCalledWith('offer');
+      }
+    );
+    it.each([3, 4] as const)(
+      'does not follow two other players into a %i-seat rematch',
+      (seats) => {
+        finished(true, seats);
+        offer('user-2');
+        const view = render(<BackendGameHost gameId="game-123" />);
+        expect(screen.getByText('Accept')).toBeVisible();
+        expect(mockAcceptRematch).not.toHaveBeenCalled();
+        expect(mockRequestRematch).not.toHaveBeenCalled();
+        mockRematchOffer = null;
+        mockRematchLastStatus = 'accepted';
+        mockRematchGameId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(mockNavigate).not.toHaveBeenCalled();
+        expect(screen.getByRole('dialog')).not.toHaveTextContent(/joining|accept|decline/i);
+        fireEvent.click(screen.getByRole('button', { name: 'Open rematch' }));
+        expect(mockNavigate).toHaveBeenCalledTimes(1);
+        expect(mockNavigate).toHaveBeenCalledWith('/game/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+        expect(mockAcceptRematch).not.toHaveBeenCalled();
+        expect(mockRequestRematch).not.toHaveBeenCalled();
+      }
+    );
+    it('does not carry a held click into a different rematch room', async () => {
+      const user = userEvent.setup();
+      finished(true, 3);
+      mockRematchGameId = 'first-game';
+      const view = render(<BackendGameHost gameId="game-123" />);
+      const open = () => screen.getByRole('button', { name: 'Open rematch' });
+      await user.pointer({ target: open(), keys: '[MouseLeft>]' });
+      mockRematchGameId = 'next-game';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      await user.pointer({ target: open(), keys: '[/MouseLeft]' });
+      expect(mockNavigate).not.toHaveBeenCalled();
+      await user.click(open());
+      expect(mockNavigate.mock.calls).toEqual([['/game/next-game']]);
+    });
+    it('keeps a later invitation separate from the game that already opened', () => {
+      finished(true, 3);
+      mockRematchGameId = 'new-game';
+      offer();
+      render(<BackendGameHost gameId="game-123" />);
+      const open = screen.getByRole('button', { name: 'Open previous rematch' });
+      expect(screen.getByRole('button', { name: 'Accept' })).toBeVisible();
+      expect(mockNavigate).not.toHaveBeenCalled();
+      fireEvent.click(open);
+      expect(mockNavigate).toHaveBeenCalledWith('/game/new-game');
+      expect(mockAcceptRematch).not.toHaveBeenCalled();
+      expect(mockRequestRematch).not.toHaveBeenCalled();
+    });
+    it('keeps a multiplayer rematch optional when reconnecting with fewer seats', () => {
+      finished(true, 4, 2);
+      mockRematchGameId = 'new-game';
+      mockRematchLastStatus = 'accepted';
+      mockConnectionStatus = 'reconnecting';
+      const view = render(<BackendGameHost gameId="game-123" />);
+      expect(screen.queryByRole('button', { name: 'Open rematch' })).not.toBeInTheDocument();
+      mockConnectionStatus = 'connected';
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(screen.getByRole('button', { name: 'Open rematch' })).toBeVisible();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
     it.each([true, false])(
       'leaves the result visible with no spectator actions (pending %s)',
       (pending) => {
@@ -1022,18 +1214,26 @@ describe('BackendGameHost (React host behaviour)', () => {
         ).toHaveLength(0);
       }
     );
-    it('keeps the spectator on the original game when players accept', () => {
-      finished(false);
-      mockRematchGameId = 'new-game';
-      render(<BackendGameHost gameId="game-123" />);
-      expect(mockNavigate).not.toHaveBeenCalled();
-    });
-    it('ignores an acceptance from the previous route while the board is catching up', () => {
-      finished(true);
-      mockRematchGameId = 'new-game';
-      render(<BackendGameHost gameId="another" />);
-      expect(mockNavigate).not.toHaveBeenCalled();
-    });
+    it.each([2, 4])(
+      'keeps the spectator on the original game when players accept (%i seats)',
+      (seats) => {
+        finished(false, seats);
+        mockRematchGameId = 'new-game';
+        render(<BackendGameHost gameId="game-123" />);
+        expect(screen.queryByRole('button', { name: 'Open rematch' })).not.toBeInTheDocument();
+        expect(mockNavigate).not.toHaveBeenCalled();
+      }
+    );
+    it.each([2, 4])(
+      'ignores an acceptance from the previous route while the board is catching up (%i seats)',
+      (seats) => {
+        finished(true, seats);
+        mockRematchGameId = 'new-game';
+        render(<BackendGameHost gameId="another" />);
+        expect(screen.queryByRole('button', { name: 'Open rematch' })).not.toBeInTheDocument();
+        expect(mockNavigate).not.toHaveBeenCalled();
+      }
+    );
     it.each(['user-1', 'user-2'])(
       'reports a decline without guessing the actor (requester %s)',
       (requesterId) => {
@@ -1816,40 +2016,45 @@ describe('BackendGameHost (React host behaviour)', () => {
 
   it('offers to leave a territory claim and answers the pending choice', () => {
     const state = createGameState('territory_processing');
-    const board = state.board;
-
-    const regionSpaces: Position[] = [
-      { x: 3, y: 3 },
-      { x: 3, y: 4 },
-      { x: 4, y: 3 },
-    ];
-
-    (board.territories as Map<string, any>).set('region-0', {
-      spaces: regionSpaces,
+    const representativePosition = { x: 3, y: 3 };
+    const region = {
+      spaces: [representativePosition, { x: 3, y: 4 }, { x: 4, y: 3 }],
       controllingPlayer: 1,
       isDisconnected: true,
-    });
+    };
+    state.board.territories.set('region-0', region);
 
     mockGameState = state;
     mockPlayers = state.players;
     mockCurrentPlayer = mockPlayers[0];
-    // Include skip_territory_processing in valid moves so canSkipTerritory is true
+    const move = { player: 1, moveNumber: 1, timestamp: new Date(0), thinkTime: 0 };
     mockValidMoves = [
-      { type: 'skip_territory_processing', to: { x: 0, y: 0 } } as Move,
-      { type: 'process_territory', to: regionSpaces[0] } as Move,
+      {
+        ...move,
+        id: 'skip-territory-processing',
+        type: 'skip_territory_processing',
+        to: { x: 0, y: 0 },
+      },
+      {
+        ...move,
+        id: 'process-region-0',
+        type: 'choose_territory_option',
+        to: representativePosition,
+        disconnectedRegions: [region],
+      },
     ];
 
     mockPendingChoice = {
       id: 'territory-choice-skip',
+      gameId: state.id,
       playerNumber: 1,
       type: 'region_order',
       prompt: 'Choose which region to process or skip',
-      timeoutMs: undefined,
       options: [
         {
           regionId: '0',
-          size: regionSpaces.length,
-          representativePosition: regionSpaces[0],
+          size: region.spaces.length,
+          representativePosition,
           moveId: 'process-region-0',
         },
         {
@@ -1859,7 +2064,7 @@ describe('BackendGameHost (React host behaviour)', () => {
           moveId: 'skip-territory-processing',
         },
       ],
-    } as any;
+    };
 
     render(<BackendGameHost gameId="game-123" />);
 

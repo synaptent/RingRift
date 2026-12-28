@@ -91,7 +91,7 @@ describe('AI engine downgrade warning', () => {
         <OpponentNotice name="Ada" fallback={offer} userId="spectator" respond={respond} />
       );
       expect(screen.getByText(/Ada can't move yet/)).toBeInTheDocument();
-      expect(screen.getByText(/waiting for the player who set up/i)).toBeInTheDocument();
+      expect(screen.getByText('Waiting for the host to choose what to do.')).toBeInTheDocument();
       expect(screen.queryByRole('button')).toBeNull();
       view.rerender(
         <OpponentNotice

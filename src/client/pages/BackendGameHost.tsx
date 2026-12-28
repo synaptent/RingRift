@@ -290,6 +290,11 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const currentPlayer = gameState?.players.find((p) => p.playerNumber === gameState.currentPlayer);
   const myPlayer = gameState?.players.find((p) => p.id === user?.id);
   const isPlayer = !!myPlayer;
+  // In a game that continues after a departure, the server can hand the
+  // opponent decision to another person. Use the host named on this offer.
+  const fallbackHost = aiFallback?.hostId
+    ? gameState?.players.find((p) => p.id === aiFallback.hostId && p.type === 'human')
+    : undefined;
   // Resigning during someone else's turn takes effect when that turn ends.
   const hasLeft =
     !!gameState &&
@@ -380,12 +385,23 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   // Rematch events go to the whole room, including spectators. Only a
   // seated player still viewing the original game should follow the offer.
-  const canRematch = !!user?.id && isPlayer && gameId === routeGameId;
+  const isRematchPlayer = !!user?.id && isPlayer && gameId === routeGameId;
+  const canRematch = isRematchPlayer && isConnectionActive;
+  // An acceptance is broadcast to the entire room. With more than two
+  // seats, two other players can start a rematch while I review the result.
+  const destination =
+    isRematchPlayer && rematchGameId && rematchGameId !== routeGameId ? rematchGameId : null;
+  const twoPlayerRoom = gameState?.maxPlayers === 2 && gameState.players.length === 2;
   useEffect(() => {
-    if (canRematch && rematchGameId && rematchGameId !== routeGameId) {
-      navigate(`/game/${rematchGameId}`);
+    if (destination && twoPlayerRoom) {
+      navigate(`/game/${destination}`);
     }
-  }, [canRematch, rematchGameId, routeGameId, navigate]);
+  }, [destination, twoPlayerRoom, navigate]);
+  const availableRematch =
+    canRematch && destination && !twoPlayerRoom
+      ? { gameId: destination, open: () => navigate(`/game/${destination}`) }
+      : undefined;
+  const showRematchActions = canRematch && (!availableRematch || !!pendingRematchRequest);
 
   // Diagnostics for phase / choice / connection are handled by useBackendDiagnosticsLog.
   // Choice countdown is owned by useBackendDecisionUI.
@@ -1039,18 +1055,25 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           </StatusBanner>
         )}
 
-        {!victoryState && aiFallback && (
-          <OpponentNotice
-            fallback={aiFallback}
-            name={
-              hudViewModel.players.find((p) => p.playerNumber === aiFallback.playerNumber)
-                ?.username ?? 'The computer'
-            }
-            status={aiFallbackStatus}
-            userId={user?.id}
-            respond={respondToAIFallback}
-          />
-        )}
+        {/* A held click must not answer a replacement offer. Keep the same
+            controls when the server repeats the original offer. */}
+        {!victoryState &&
+          gameId === routeGameId &&
+          aiFallback &&
+          (!aiFallback.offerId || (playing && isConnectionActive)) && (
+            <OpponentNotice
+              key={aiFallback.offerId}
+              fallback={aiFallback}
+              hostName={fallbackHost?.username}
+              name={
+                hudViewModel.players.find((p) => p.playerNumber === aiFallback.playerNumber)
+                  ?.username ?? 'The computer'
+              }
+              status={aiFallbackStatus}
+              userId={fallbackHost ? user?.id : undefined}
+              respond={respondToAIFallback}
+            />
+          )}
 
         {/* Opponents have disconnected but the game continues */}
         {awaitedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
@@ -1121,12 +1144,13 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         }
         onClose={dismissVictoryModal}
         onReturnToLobby={() => navigate('/lobby')}
-        {...(canRematch && {
+        {...(availableRematch && { availableRematch })}
+        {...(showRematchActions && {
           onRequestRematch: requestRematch,
           onAcceptRematch: acceptRematch,
           onDeclineRematch: declineRematch,
         })}
-        {...(canRematch && rematchStatus && { rematchStatus })}
+        {...(showRematchActions && rematchStatus && { rematchStatus })}
         {...(user?.id && { currentUserId: user.id })}
       />
 

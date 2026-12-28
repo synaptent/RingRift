@@ -90,14 +90,15 @@ export interface GameConnection {
   /** True on local send only. This does not confirm server acceptance. */
   respondToChoice(choice: PlayerChoice, selectedOption: unknown): boolean;
 
-  respondToAIFallback(offerId: string, action: 'local' | 'retry'): void;
+  /** True on local send only. A fresh snapshot confirms the fallback choice. */
+  respondToAIFallback(offerId: string, action: 'local' | 'retry'): boolean;
 
   /** True when emitted locally. Delivery is confirmed separately by the server. */
   sendChatMessage(text: string): boolean;
 
-  /** Request a rematch for the current (completed) game. */
-  requestRematch(): void;
+  /** Request a rematch. True on local send only. */
+  requestRematch(): boolean;
 
-  /** Respond to a rematch request. */
-  respondToRematch(requestId: string, accept: boolean): void;
+  /** Answer a rematch request. True on local send only. */
+  respondToRematch(requestId: string, accept: boolean): boolean;
 }
