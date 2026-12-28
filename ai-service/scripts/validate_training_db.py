@@ -99,7 +99,7 @@ def _validate_game_prefix(
     # the typed prefix read. Report the error without echoing the payload.
     try:
         history_report = validate_canonical_history_for_game(db, game_id)
-    except (ValueError, TypeError, sqlite3.Error) as exc:
+    except (ValueError, TypeError, RecursionError, sqlite3.Error) as exc:
         return False, f"unreadable_moves: history ({type(exc).__name__})"
     if not history_report.is_canonical:
         first_issue = history_report.issues[0] if history_report.issues else None
@@ -114,14 +114,14 @@ def _validate_game_prefix(
         moves = db.get_moves(game_id, start=0, end=replay_moves)
     except UnreadableMovesError as exc:
         return False, f"unreadable_moves: {exc}"
-    except (ValueError, TypeError, sqlite3.Error) as exc:
+    except (ValueError, TypeError, RecursionError, sqlite3.Error) as exc:
         return False, f"unreadable_moves: prefix ({type(exc).__name__})"
     if not moves:
         return False, "no_moves"
 
     try:
         state = db.get_initial_state(game_id)
-    except (ValueError, TypeError, OSError, EOFError, zlib.error, sqlite3.Error) as exc:
+    except (ValueError, TypeError, RecursionError, OSError, EOFError, zlib.error, sqlite3.Error) as exc:
         return False, f"unreadable_initial_state: {type(exc).__name__}"
     if state is None:
         return False, "missing_initial_state"

@@ -52,7 +52,18 @@ def damage(path, field, value):
 
 
 @pytest.mark.parametrize("field", ["move", "initial_state"])
-@pytest.mark.parametrize("value", ['{"private_sentinel":', b"\xff", "[]", "null", "", "42"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        '{"private_sentinel":',
+        b"\xff",
+        "[]",
+        "null",
+        "",
+        "42",
+        pytest.param("[" * (sys.getrecursionlimit() + 1), id="deep"),
+    ],
+)
 def test_one_unreadable_game_does_not_end_the_scan(tmp_path, field, value):
     path = seed(tmp_path / "experimental_report #1%20.db")
     damage(path, field, value)
