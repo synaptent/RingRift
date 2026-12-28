@@ -200,10 +200,10 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   onLoadScenario,
   onDeveloperMode,
 }) => {
-  const syncAvailable =
-    (showAdvancedSidebarPanels || isInReplayMode) &&
-    isLoggedIn &&
-    getReplayService().isConfigured();
+  // MorePanel only mounts its children while open. Avoid initializing the
+  // replay client for hidden controls. This does not gate background saving.
+  const panelOpen = showAdvancedSidebarPanels || isInReplayMode;
+  const syncAvailable = panelOpen && isLoggedIn && getReplayService().isConfigured();
   // A failed first read can leave the count at its initial zero.
   const showSync = syncAvailable && (pendingLocalGames > 0 || syncState?.status === 'error');
   const retryHelpId = React.useId();
@@ -329,7 +329,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
 
   return (
     <MorePanel
-      open={showAdvancedSidebarPanels || isInReplayMode}
+      open={panelOpen}
       onToggle={(open) => {
         // A replay opens the panel by itself. Keep the player's own choice for afterwards.
         if (!isInReplayMode) onAdvancedPanelsToggle(open);
