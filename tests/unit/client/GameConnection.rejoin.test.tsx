@@ -18,6 +18,8 @@ jest.mock('react-hot-toast', () => ({
 const game = createTestGameState({ numPlayers: 3, currentPlayer: 1 });
 const gameId = game.id;
 const gameState = { ...game, board: serializeBoardState(game.board) };
+const hex = createTestGameState({ id: gameId, boardType: 'hex8', numPlayers: 3, currentPlayer: 1 });
+const hexState = { ...hex, board: serializeBoardState(hex.board) };
 const timestamp = new Date(0).toISOString();
 const snapshot = { type: 'game_update', data: { gameId, gameState }, timestamp };
 const tick = (ms: number) =>
@@ -170,6 +172,11 @@ it.each([
   ['absent board', { board: undefined }],
   ['empty board object', { board: {} }],
   ['wrong geometry', { board: { ...gameState.board, type: 'hex8' } }],
+  ['valid Hex8 snapshot for the same Square8 room', hexState],
+  [
+    'valid Hex8 terminal snapshot for the same Square8 room',
+    { ...hexState, gameStatus: 'completed' },
+  ],
   ['invalid size', { board: { ...gameState.board, size: 0 } }],
   ['absent stacks', { board: { ...gameState.board, stacks: null } }],
   ['absent markers', { board: { ...gameState.board, markers: undefined } }],
@@ -334,6 +341,10 @@ it.each([
   ['invalid winner', { gameResult: { ...timeout, winner: '2' } }],
   ['absent winner seat on a result-only frame', { gameResult: { ...timeout, winner: 4 } }],
   ['unfinished board', { gameResult: timeout, gameState }],
+  [
+    'valid Hex8 result for the same Square8 room',
+    { gameResult: timeout, gameState: { ...hexState, gameStatus: 'completed' } },
+  ],
   ['missing seat', { gameResult: { ...timeout, winner: 4 }, gameState: ended }],
   ['empty board', { gameResult: timeout, gameState: {} }],
   ['empty roster', { gameResult: { reason: 'draw' }, gameState: { ...ended, players: [] } }],
@@ -452,6 +463,54 @@ it.each(['result only', 'final board', 'terminal snapshot'])(
     expect(result.current.room.pendingRematchRequest?.id).toBe('next');
   }
 );
+
+it('keeps the board type through a result-only ending and accepts the matching final position', () => {
+  const { socket, result, board } = session();
+  act(() => {
+    socket.emit('game_over', {
+      type: 'game_over',
+      data: { gameId, gameResult: timeout },
+      timestamp,
+    });
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...hexState, gameStatus: 'completed' } },
+    });
+  });
+  expect(result.current.room.gameState).toBe(board);
+  expect(result.current.room.victoryState).toEqual(timeout);
+  act(() => {
+    socket.emit('game_state', { ...snapshot, data: { gameId, gameState: ended } });
+  });
+  expect(result.current.room.gameState?.gameStatus).toBe('completed');
+  expect(result.current.room.gameState?.boardType).toBe('square8');
+});
+
+it('keeps the board type on manual Retry but allows a different board in a new room', () => {
+  const { result, board } = session();
+  tick(10000);
+  const retry = transport();
+  act(() => {
+    result.current.shell.reconnect();
+    retry.socket.emit('connect');
+    retry.socket.emit('game_state', { ...snapshot, data: { gameId, gameState: hexState } });
+  });
+  expect(result.current.shell.connectionStatus).toBe('reconnecting');
+  expect(result.current.room.gameState).toBe(board);
+  const next = transport();
+  const nextId = 'new-hex-game';
+  act(() => {
+    void result.current.room.connectToGame(nextId);
+    next.socket.emit('connect');
+    next.socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId: nextId, gameState: { ...hexState, id: nextId } },
+    });
+  });
+  expect(result.current.room.gameId).toBe(nextId);
+  expect(result.current.room.gameState?.boardType).toBe('hex8');
+  expect(result.current.room.gameState?.board.size).toBe(hexState.board.size);
+});
 
 it('cannot close a live room with a terminal snapshot missing its seats', () => {
   const { socket, result, board } = session();

@@ -25,11 +25,17 @@ import type {
   PlayerDisconnectedPayload,
   PlayerReconnectedPayload,
 } from '../../shared/types/websocket';
-import { BOARD_CONFIGS, type Move, type PlayerChoice } from '../../shared/types/game';
+import {
+  BOARD_CONFIGS,
+  type BoardType,
+  type Move,
+  type PlayerChoice,
+} from '../../shared/types/game';
 import type { GameConnection, GameEventHandlers, ConnectionStatus } from '../domain/GameAPI';
 
 interface BoardRoom {
   id: string;
+  boardType: BoardType | undefined;
   lobbySeats: number | undefined;
   startedSeats: number | undefined;
   ended: boolean;
@@ -43,6 +49,8 @@ function hasBoardSnapshot(
 ): boolean {
   const board = state?.board;
   if (!board || board.type !== state.boardType || !Array.isArray(state.players)) return false;
+  // A well-formed board for a different geometry cannot replace this room's board.
+  if (room?.boardType !== undefined && state.boardType !== room.boardType) return false;
   if (!hasBoardSeats(state, room?.startedSeats)) return false;
   if (!Number.isInteger(board.size) || board.size !== BOARD_CONFIGS[board.type]?.size) return false;
   return [board.stacks, board.markers, board.collapsedSpaces].every(
@@ -243,6 +251,7 @@ export class SocketGameConnection implements GameConnection {
       const waiting = gameState.gameStatus === 'waiting';
       this.boardRoom = {
         id: targetGameId,
+        boardType: gameState.boardType,
         lobbySeats: waiting ? gameState.players.length : undefined,
         startedSeats: waiting ? this.boardRoom?.startedSeats : gameState.players.length,
         ended,
@@ -256,6 +265,7 @@ export class SocketGameConnection implements GameConnection {
       if (!hasGameEnding(payload.data, this.boardRoom)) return;
       this.boardRoom = {
         id: targetGameId,
+        boardType: payload.data.gameState?.boardType ?? this.boardRoom?.boardType,
         lobbySeats: this.boardRoom?.lobbySeats,
         startedSeats: payload.data.gameState?.players.length ?? this.boardRoom?.startedSeats,
         ended: true,
