@@ -18,34 +18,32 @@ export interface RulesChoice {
 
 interface Standard {
   rings: number;
-  /** Points that win. For more than two players: the same number, or one for three and one for four. */
-  target: number | readonly [three: number, four: number];
+  /** Points that win. */
+  target: number;
   claim: NonNullable<RulesChoice['claim']>;
 }
 
 /**
- * Three or four players on the small boards. More players hold fewer rings each and win by territory
- * with fewer spaces, so the target must fall, not grow: at 48 and 60 territory ended 83 of 85 test
- * games on square8, at 30 about half (28 December 2026, weak computer players).
+ * Three or four players (`more`) win by territory with fewer spaces, so their target must fall, not
+ * grow: at 48 and 60 territory ended 83 of 85 test games on square8, at 30 about half (28 December
+ * 2026, weak computer players). The large boards follow in about the same proportion, untested.
  */
-const SMALL_BOARD_MORE_PLAYERS = 30;
-
 const STANDARD: Record<BoardType, { two: Standard; more: Standard }> = {
   square8: {
     two: { rings: 24, target: 48, claim: 'keep-a-stack' },
-    more: { rings: 18, target: SMALL_BOARD_MORE_PLAYERS, claim: 'keep-a-stack' },
+    more: { rings: 18, target: 30, claim: 'keep-a-stack' },
   },
   square19: {
     two: { rings: 72, target: 144, claim: 'keep-a-stack' },
-    more: { rings: 72, target: [192, 240], claim: 'keep-a-stack' },
+    more: { rings: 72, target: 96, claim: 'keep-a-stack' },
   },
   hex8: {
     two: { rings: 24, target: 56, claim: 'last-stack' },
-    more: { rings: 18, target: SMALL_BOARD_MORE_PLAYERS, claim: 'last-stack' },
+    more: { rings: 18, target: 30, claim: 'last-stack' },
   },
   hexagonal: {
     two: { rings: 96, target: 384, claim: 'last-stack' },
-    more: { rings: 96, target: [512, 640], claim: 'last-stack' },
+    more: { rings: 96, target: 240, claim: 'last-stack' },
   },
 };
 
@@ -57,9 +55,6 @@ export const canJoinEdges = (boardType: BoardType, numPlayers: number): boolean 
 
 export const standardClaim = (boardType: BoardType): Standard['claim'] =>
   STANDARD[boardType].two.claim;
-
-const targetFor = (target: Standard['target'], numPlayers: number): number =>
-  typeof target === 'number' ? target : target[numPlayers === 3 ? 0 : 1];
 
 /** The full rules of a new game, with everything that differs from the old ones written out. */
 export function rulesForNewGame(
@@ -76,7 +71,7 @@ export function rulesForNewGame(
     ...base,
     ringsPerPlayer: standard.rings,
     scoring: 'multiplier',
-    pointsTarget: joined ? JOINED_TARGET[joined] : targetFor(standard.target, numPlayers),
+    pointsTarget: joined ? JOINED_TARGET[joined] : standard.target,
     ...((claim ?? standard.claim) === 'keep-a-stack' && { territoryClaim: 'keep-a-stack' }),
     ...(joined && { boardEdges: 'joined' }),
     ...(joined === 'corners' && { territoryJoins: 'corners' }),

@@ -265,7 +265,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     | `hex8`                                                                   |    24 |     56 | last stack may pay     | provisional   |
     | `hexagonal`                                                              |    96 |    384 | last stack may pay     | provisional   |
 
-  - With three or four players the target is 30 on `square8` and `hex8` (18 rings each), 192/240 on `square19` and 512/640 on `hexagonal`. These are provisional: the small boards were tested with weak computer players only, the large boards not at all.
+  - With three or four players the target is 30 on `square8` and `hex8` (18 rings each), 96 on `square19` and 240 on `hexagonal`. These are provisional: the small boards were tested with weak computer players only, the large boards not at all.
   - The table's source is `src/shared/engine/standardRules.ts`. A game keeps the numbers it was started with.
   - References: [`docs/rules/STANDARD_RULES.md`](docs/rules/STANDARD_RULES.md); [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.1.
 

@@ -187,10 +187,10 @@ Without a stack you score nothing. The first to the target wins:
 
 | Board       | 2-Player | 3-Player | 4-Player |
 | ----------- | -------: | -------: | -------: |
-| `square8`   |     `48` |     `48` |     `60` |
-| `hex8`      |     `56` |     `56` |     `70` |
-| `square19`  |    `144` |    `192` |    `240` |
-| `hexagonal` |    `384` |    `512` |    `640` |
+| `square8`   |     `48` |     `30` |     `30` |
+| `hex8`      |     `56` |     `30` |     `30` |
+| `square19`  |    `144` |     `96` |     `96` |
+| `hexagonal` |    `384` |    `240` |    `240` |
 
 Only the target for two players on `square8` is final. [STANDARD_RULES.md](rules/STANDARD_RULES.md)
 says what is still being tested, and lists the options, such as joined edges.

@@ -14,14 +14,14 @@
 | `square8`, 2, joined sides          |    24 |              36 | keep a stack       | decided, see below      |
 | `square8`, 2, joined sides, corners |    24 |              60 | keep a stack       | decided, see below      |
 | `square8`, 3 / 4                    |    18 |         30 / 30 | keep a stack       | target provisional      |
-| `square19`, 2 / 3 / 4               |    72 | 144 / 192 / 240 | keep a stack       | target provisional      |
+| `square19`, 2 / 3 / 4               |    72 |   144 / 96 / 96 | keep a stack       | target provisional      |
 | `hex8`, 2                           |    24 |              56 | last stack may pay | claim rule open         |
 | `hex8`, 3 / 4                       |    18 |         30 / 30 | last stack may pay | claim rule, target open |
-| `hexagonal`, 2 / 3 / 4              |    96 | 384 / 512 / 640 | last stack may pay | claim rule, target open |
+| `hexagonal`, 2 / 3 / 4              |    96 | 384 / 240 / 240 | last stack may pay | claim rule, target open |
 
 Joined edges: the claim rule is decided, and the targets come from the study games of December 2026.
-Provisional means: not tested enough on this board with this number of players. 192/240 and 512/640 are set by proportion
-and were not tested. 30 for three and four players on the small boards comes from a first test, see
+Provisional means: not tested enough on this board with this number of players. 96 and 240 for three and
+four players on the large boards follow from the small ones by proportion and were not tested. 30 for three and four players on the small boards comes from a first test, see
 [below](#three-and-four-players). `src/shared/engine/standardRules.ts` is the source of the table.
 
 ## A game keeps its rules

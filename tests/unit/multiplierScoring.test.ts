@@ -343,8 +343,8 @@ describe('the rules of a new game', () => {
       ],
       square19: [
         [72, 144],
-        [72, 192],
-        [72, 240],
+        [72, 96],
+        [72, 96],
       ],
       hex8: [
         [24, 56],
@@ -353,8 +353,8 @@ describe('the rules of a new game', () => {
       ],
       hexagonal: [
         [96, 384],
-        [96, 512],
-        [96, 640],
+        [96, 240],
+        [96, 240],
       ],
     });
     expect(rulesForNewGame('square8', 2)).toEqual({

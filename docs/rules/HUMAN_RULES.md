@@ -363,10 +363,10 @@ When your turn ends you score **the rings you eliminated in it times the stacks
 you control**. Three rings and four stacks score 12. Without a stack you score
 nothing. You win when your points reach the target:
 
-- 8×8: **48** (2p), **48** (3p), **60** (4p).
-- Hex8: **56** (2p), **56** (3p), **70** (4p).
-- 19×19: **144** (2p), **192** (3p), **240** (4p).
-- Hexagonal: **384** (2p), **512** (3p), **640** (4p).
+- 8×8: **48** (2p), **30** (3p and 4p).
+- Hex8: **56** (2p), **30** (3p and 4p).
+- 19×19: **144** (2p), **96** (3p and 4p).
+- Hexagonal: **384** (2p), **240** (3p and 4p).
 
 Only 8×8 with two players is final; [STANDARD_RULES.md](STANDARD_RULES.md) says
 what is still being tested.
