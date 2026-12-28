@@ -2,6 +2,7 @@ import { useState, useEffect, useLayoutEffect, useCallback, useId, useRef } from
 import { isReplayPage, recordedReason } from '../utils/completedGames';
 import { readWithDeadline } from '../utils/replayRead';
 import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
+import { schedulePlaybackStep } from '../utils/playbackTimer';
 import type { GameState, Move, BoardType } from '../../shared/types/game';
 import type { MoveAnimationData } from './BoardView';
 import { MoveHistory } from './MoveHistory';
@@ -296,7 +297,7 @@ function AccountReplayPanel({
   const animationSequence = useRef(0);
 
   // Timer for auto-play
-  const playTimerRef = useRef<number | null>(null);
+  const cancelStepRef = useRef<(() => void) | null>(null);
 
   // Derived state
   const inReplayMode = record !== null;
@@ -401,10 +402,8 @@ function AccountReplayPanel({
   // ═══════════════════════════════════════════════════════════════════════════
 
   const clearPlaybackTimer = useCallback(() => {
-    if (playTimerRef.current !== null) {
-      window.clearTimeout(playTimerRef.current);
-      playTimerRef.current = null;
-    }
+    cancelStepRef.current?.();
+    cancelStepRef.current = null;
   }, []);
 
   useLayoutEffect(() => {
@@ -590,7 +589,7 @@ function AccountReplayPanel({
 
     const delay = Math.max(MIN_DELAY_MS, BASE_DELAY_MS / playbackSpeed);
 
-    const timer = window.setTimeout(() => {
+    const advance = () => {
       if (!record) return;
 
       const nextIndex = Math.min(currentMoveIndex + 1, record.moves.length);
@@ -601,14 +600,15 @@ function AccountReplayPanel({
       if (nextIndex >= record.moves.length) {
         setIsPlaying(false);
       }
-    }, delay);
+    };
 
-    playTimerRef.current = timer;
+    const cancel = schedulePlaybackStep(delay, advance, () => setIsPlaying(false));
+    cancelStepRef.current = cancel;
 
     return () => {
-      window.clearTimeout(timer);
-      if (playTimerRef.current === timer) {
-        playTimerRef.current = null;
+      cancel();
+      if (cancelStepRef.current === cancel) {
+        cancelStepRef.current = null;
       }
     };
   }, [isPlaying, playbackSpeed, currentMoveIndex, record, showMove]);

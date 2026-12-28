@@ -17,6 +17,7 @@ import {
   type Ref,
 } from 'react';
 import { shouldHandlePlaybackKey } from '../utils/playbackShortcuts';
+import { schedulePlaybackStep } from '../utils/playbackTimer';
 import { Button } from './ui/Button';
 import { isInTopDialog } from './ui/Dialog';
 
@@ -86,8 +87,11 @@ export function HistoryPlaybackPanel({
 
     // Each displayed move gets one request, even if the parent takes
     // longer than a playback interval to show the next snapshot.
-    const timer = window.setTimeout(() => advance(currentMoveIndex + 1), 1000 / playbackSpeed);
-    return () => window.clearTimeout(timer);
+    return schedulePlaybackStep(
+      1000 / playbackSpeed,
+      () => advance(currentMoveIndex + 1),
+      () => setIsPlaying(false)
+    );
   }, [
     visible,
     hasSnapshots,

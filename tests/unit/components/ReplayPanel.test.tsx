@@ -1259,6 +1259,27 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       }
     );
 
+    it('keeps the current playback step across a quick app switch until Play is pressed', async () => {
+      const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      try {
+        await openRecording();
+        fireEvent.click(screen.getByLabelText('Play'));
+        act(() => jest.advanceTimersByTime(1000));
+        expect(mockReconstructStateAtMove.mock.calls.map((call) => call[1])).toEqual([0, 1]);
+        hidden.mockReturnValue(true);
+        fireEvent(document, new Event('visibilitychange'));
+        hidden.mockReturnValue(false);
+        fireEvent(document, new Event('visibilitychange'));
+        act(() => jest.advanceTimersByTime(2000));
+        expect(mockReconstructStateAtMove.mock.calls.map((call) => call[1])).toEqual([0, 1]);
+        fireEvent.click(screen.getByLabelText('Play'));
+        act(() => jest.advanceTimersByTime(1000));
+        expect(mockReconstructStateAtMove.mock.calls.map((call) => call[1])).toEqual([0, 1, 2]);
+      } finally {
+        hidden.mockRestore();
+      }
+    });
+
     it.each(['button', 'space'])(
       'can play from the final frame with %s and restart after completion',
       async (method) => {

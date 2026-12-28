@@ -198,6 +198,40 @@ describe('HistoryPlaybackPanel', () => {
     });
   });
 
+  it.each(['visibilitychange', 'pagehide', 'late notification'])(
+    'keeps the last playback step from returning to live while away (%s)',
+    (event) => {
+      const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      try {
+        render(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={9} />);
+        fireEvent.click(screen.getByLabelText('Play'));
+        act(() => jest.advanceTimersByTime(999));
+        if (event === 'pagehide') {
+          fireEvent(window, new PageTransitionEvent('pagehide', { persisted: true }));
+        } else {
+          hidden.mockReturnValue(true);
+          if (event === 'visibilitychange') fireEvent(document, new Event(event));
+        }
+        act(() => jest.advanceTimersByTime(1));
+        hidden.mockReturnValue(false);
+        if (event === 'pagehide') {
+          fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }));
+        }
+        fireEvent(document, new Event('visibilitychange'));
+        act(() => jest.advanceTimersByTime(2000));
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+        expect(screen.getByLabelText('Play')).toBeEnabled();
+        fireEvent.click(screen.getByLabelText('Play'));
+        act(() => jest.advanceTimersByTime(999));
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+        act(() => jest.advanceTimersByTime(1));
+        expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[10]]);
+      } finally {
+        hidden.mockRestore();
+      }
+    }
+  );
+
   describe('playback callback lifetime', () => {
     const tick = (ms: number) =>
       act(() => {
