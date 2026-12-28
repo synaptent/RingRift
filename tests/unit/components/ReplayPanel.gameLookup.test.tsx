@@ -558,6 +558,44 @@ describe('completed game browser', () => {
     });
   });
 
+  it('never opens a replay on a conflicting winner and accepts corrected history on retry', async () => {
+    const page = rows('contest');
+    const game = page.games[0];
+    game.moveCount = 0;
+    list.mockResolvedValueOnce(page);
+    const second = { id: 'other', username: 'Second', rating: 1200 };
+    const details = {
+      ...game,
+      isRated: false,
+      allowSpectators: false,
+      updatedAt: game.createdAt,
+      players: [{ id: 'player', username: 'First', rating: 1200 }, second],
+      winner: second,
+    };
+    const recording = { gameId: game.id, moves: [], totalMoves: 0 };
+    jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce(details);
+    jest
+      .mocked(gameApi.getGameHistory)
+      .mockResolvedValueOnce({ ...recording, result: { reason: 'timeout', winner: null } });
+    render(panel());
+    const row = await screen.findByText(game.id);
+    await act(async () => {
+      fireEvent.click(row);
+    });
+    expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+    expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
+    expect(screen.getByRole('alert')).toHaveTextContent(/inconsistent replay winner/i);
+    jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce(details);
+    jest
+      .mocked(gameApi.getGameHistory)
+      .mockResolvedValueOnce({ ...recording, result: { reason: 'timeout', winner: 2 } });
+    await act(async () => {
+      fireEvent.click(screen.getByText(game.id));
+    });
+    expect(props.onReplayModeChange).toHaveBeenCalledWith(true);
+    expect(screen.getByText('P2 won · timeout')).toBeVisible();
+  });
+
   describe('completed game filters', () => {
     it('keeps hex8 separate from the large hex and both square boards', async () => {
       const response = rows('small', 'large', 'square', 'big');

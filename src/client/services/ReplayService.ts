@@ -582,7 +582,12 @@ export function adaptHistoryToGameRecord(
   const outcome = toGameOutcome(history.result);
   const originalWinner = details.winner ? playerIdToSeat.get(details.winner.id) : undefined;
   const finalWinner = swapped && originalWinner ? 3 - originalWinner : originalWinner;
-  const winner = history.result?.winner ?? (history.result && finalWinner);
+  // Older results can omit the seat. An explicit null records no winner,
+  // so a conflicting account must never supply one, even after a swap.
+  const winner =
+    history.result && history.result.winner === undefined
+      ? finalWinner
+      : (history.result?.winner ?? undefined);
   if (history.result && details.winner && (!finalWinner || winner !== finalWinner))
     throw new Error('Inconsistent replay winner.');
   if (history.result && winner == null && outcome !== 'draw' && outcome !== 'abandonment')
