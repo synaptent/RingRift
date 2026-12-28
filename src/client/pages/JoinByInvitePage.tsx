@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { InviteCodeSchema } from '../../shared/validation/schemas';
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { gameApi } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
@@ -41,6 +41,18 @@ const inviteDetails = z
       players.length <= playerCount && playerCount <= maxPlayers
   );
 type InviteInfo = z.infer<typeof inviteDetails>;
+type InviteRoom = Pick<InviteInfo, 'id' | 'inviteCode' | 'boardType' | 'maxPlayers'>;
+
+// An already-seated join can return just the ID. A full reply must agree
+// with the preview on every room field it supplies.
+function matchesRoom(expected: InviteRoom, reply: { id: string } & Partial<InviteRoom>) {
+  return (
+    reply.id === expected.id &&
+    (reply.inviteCode === undefined || reply.inviteCode === expected.inviteCode) &&
+    (reply.boardType === undefined || reply.boardType === expected.boardType) &&
+    (reply.maxPlayers === undefined || reply.maxPlayers === expected.maxPlayers)
+  );
+}
 
 export default function JoinByInvitePage() {
   const { inviteCode } = useParams<{ inviteCode: string }>();
@@ -51,6 +63,9 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
   const { user } = useAuth();
   const userId = user?.id;
   const [attempt, setAttempt] = useState(0);
+  // The link owns the room across retries and confirmations. Never carry
+  // players, occupancy or spectator permissions across attempts.
+  const expectedRoom = useRef<InviteRoom | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
   const marked = location.state?.confirmInvitation === true;
@@ -105,6 +120,7 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
       key={JSON.stringify([userId, needsConfirmation, attempt])}
       confirmJoin={needsConfirmation ? () => setJoinAs(userId) : undefined}
       username={user?.username}
+      expectedRoom={expectedRoom}
       onRetry={() => setAttempt(attempt + 1)}
       inviteCode={inviteCode}
       userId={userId}
@@ -113,12 +129,14 @@ function Invitation({ inviteCode }: { inviteCode: string | undefined }) {
 }
 
 function InviteAttempt({
+  expectedRoom,
   confirmJoin,
   username,
   inviteCode,
   userId,
   onRetry,
 }: {
+  expectedRoom: RefObject<InviteRoom | null>;
   confirmJoin: (() => void) | undefined;
   username: string | undefined;
   onRetry: () => void;
@@ -183,9 +201,12 @@ function InviteAttempt({
 
     function resolveSeat(info: InviteInfo) {
       if (cancelled) return true;
-      if (info.inviteCode !== inviteCode) {
+      const { id, boardType, maxPlayers } = info;
+      const room = expectedRoom.current;
+      if (info.inviteCode !== inviteCode || (room && !matchesRoom(room, info))) {
         throw new Error('The invitation changed. Please reopen the link.');
       }
+      expectedRoom.current ??= { id, inviteCode: info.inviteCode, boardType, maxPlayers };
       setGameInfo(info);
       if (info.players.some((p) => p.id === userId)) {
         navigate('/game/' + info.id, { replace: true });
@@ -227,7 +248,7 @@ function InviteAttempt({
           INVITE_JOIN_TIMEOUT_MS,
           'Could not confirm your seat. Check your games in the lobby.'
         );
-        if (!cancelled && result?.id === info.id) {
+        if (!cancelled && result && matchesRoom(info, result)) {
           navigate('/game/' + info.id, { replace: true });
         } else if (!cancelled) throw new Error('The invitation changed. Please reopen the link.');
       } catch (error) {
@@ -251,7 +272,7 @@ function InviteAttempt({
       cancelled = true;
       cancelRequest?.();
     };
-  }, [inviteCode, userId, navigate, needsConfirmation]);
+  }, [inviteCode, userId, navigate, needsConfirmation, expectedRoom]);
 
   const askToJoin = !isJoining && !error && gameInfo ? confirmJoin : undefined;
   if (!error && !askToJoin) {

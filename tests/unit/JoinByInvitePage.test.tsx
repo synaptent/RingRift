@@ -512,6 +512,132 @@ describe('invite lifecycle', () => {
     }
   );
 
+  describe('one invitation across seat decisions', () => {
+    const watch = /^(Spectate|Watch this game)$/i;
+    const full = { ...waiting, playerCount: 2 };
+
+    it.each([
+      ['board', { boardType: 'square19' }],
+      ['capacity', { maxPlayers: 4 }],
+      ['link', { inviteCode: 'ijklmnop' }],
+    ] as const)(
+      'verifies a same-id join reply with a conflicting %s before following it',
+      async (_, changed) => {
+        read
+          .mockResolvedValueOnce(waiting)
+          .mockResolvedValueOnce({ ...waiting, ...changed, players: [me] });
+        const reply = { ...waiting, ...changed };
+        submit.mockResolvedValueOnce(reply);
+        await act(async () => {
+          render(visit());
+        });
+        expect(screen.queryByText(/Board |seats taken/)).toBeNull();
+        expect(screen.getByText(/invitation changed/i)).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(submit).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('accepts a matching seat check after an inconsistent join reply without a second write', async () => {
+      read.mockResolvedValueOnce(waiting).mockResolvedValueOnce({ ...waiting, players: [me] });
+      const reply = { ...waiting, maxPlayers: 4 };
+      submit.mockResolvedValueOnce(reply);
+      render(visit());
+      expect(await screen.findByText('Board expected')).toBeVisible();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['game', { id: 'replacement' }],
+      ['board', { boardType: 'square8' }],
+      ['capacity', { maxPlayers: 4 }],
+    ] as const)('rejects a different %s on retry even after a failed read', async (_, changed) => {
+      read
+        .mockResolvedValueOnce(full)
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce({ ...waiting, ...changed });
+      submit.mockResolvedValueOnce({ id: 'id' in changed ? changed.id : waiting.id });
+      show();
+      await screen.findByText(/game is full/i);
+      for (let i = 0; i < 2; i++) {
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        });
+      }
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(submit).not.toHaveBeenCalled();
+      expect(screen.getByText(/invitation changed/i)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+      expect(screen.queryByText(/seats taken|Players:|Board /)).toBeNull();
+    });
+
+    it('does not transfer an explicit confirmation to a different room after switching viewers', async () => {
+      const first = pending<Lookup>();
+      read
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce(waiting)
+        .mockResolvedValueOnce({ ...waiting, id: 'replacement' });
+      submit.mockResolvedValueOnce({ id: 'replacement' });
+      const page = render(visit());
+      mockViewer = 'next';
+      page.rerender(visit());
+      const confirm = await screen.findByRole('button', { name: 'Join this game' });
+      await act(async () => {
+        fireEvent.click(confirm);
+        first.resolve({ ...waiting, players: [me] });
+      });
+      expect(submit).not.toHaveBeenCalled();
+      expect(screen.getByText(/invitation changed/i)).toBeVisible();
+      expect(screen.queryByText(/Board |seats taken|Players:/)).toBeNull();
+    });
+
+    it.each([
+      ['watch', { boardType: 'square19', allowSpectators: true }],
+      ['return', { maxPlayers: 3, players: [me] }],
+    ] as const)('rejects a conflicting %s after a lost join reply', async (_, changed) => {
+      read.mockResolvedValueOnce(waiting).mockResolvedValueOnce({
+        ...waiting,
+        ...changed,
+        status: 'active',
+        players: 'players' in changed ? [...changed.players] : [],
+      });
+      submit.mockRejectedValueOnce(new Error('Lost reply'));
+      await act(async () => {
+        render(visit());
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('button', { name: watch })).toBeNull();
+      expect(screen.queryByText(/Board |Players:|seats taken/)).toBeNull();
+      expect(screen.getByText(/invitation changed/i)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    });
+
+    it('accepts a rejected room when it belongs to a different invitation', async () => {
+      read
+        .mockResolvedValueOnce(full)
+        .mockResolvedValueOnce({ ...waiting, id: 'next' })
+        .mockResolvedValueOnce({
+          ...waiting,
+          inviteCode: 'ijklmnop',
+          id: 'next',
+          boardType: 'square8',
+        });
+      submit.mockResolvedValueOnce({ id: 'next' });
+      render(visit());
+      await screen.findByText(/game is full/i);
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(await screen.findByText(/invitation changed/i)).toBeVisible();
+      expect(submit).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('Another invitation'));
+      expect(await screen.findByText('Board next')).toBeVisible();
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(submit.mock.calls[0][0]).toBe('ijklmnop');
+    });
+  });
+
   it('does not let the first lookup displace a second invitation', async () => {
     const lookup = pending<Lookup>();
     read
