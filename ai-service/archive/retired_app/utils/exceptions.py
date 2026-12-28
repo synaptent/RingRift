@@ -31,6 +31,8 @@ Usage:
 
 from __future__ import annotations
 
+raise ImportError("Archived RingRift module. See docs/architecture/APP_IMPORT_AUDIT.md.")
+
 import asyncio
 import json
 import logging

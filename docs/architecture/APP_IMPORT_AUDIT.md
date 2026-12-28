@@ -1,10 +1,65 @@
 # App Import Audit
 
-Updated: April 16, 2026
+Updated: December 28, 2026
 
-This audit records the Phase 17 import-graph review for `ai-service/app/`.
+## Direct-import review
 
-## Method
+The [December 27 baseline](../data/code_health_baseline.json) found 17 candidates
+under `ai-service/app/`. Nine moved to [historical source](../../ai-service/archive/retired_app/)
+with their relative paths preserved. The [surface contract](../../ai-service/tests/contracts/test_app_surface_area.py)
+now caps the remaining set at eight. The snapshot still records the starting point.
+
+### Archived
+
+Each file raises `ImportError` before loading dependencies. These are reference
+copies, not an alternate import path. Paths below are relative to the former
+`app/` root.
+
+- `ai/neural_net/v6_large.py` and `ai/zobrist.py`: redirects marked for removal
+  in Q2 2026. Use `app.ai.neural_net.v5_heavy_large` and `app.core.zobrist`,
+  respectively. The underlying implementations and V6 aliases are unchanged.
+- `coordination/canonical_model_watchdog.py` and `coordination/pipeline_health_watchdog.py`:
+  the names still exist in the daemon registry, but their custom runners in
+  `coordination/runners/health_runners.py` only warn and return. Neither runner
+  loads the class. No monitoring was switched on or off.
+- `coordination/error_handling.py`, `utils/exceptions.py` and `utils/board_type_utils.py`:
+  standalone helpers without package exports, registrations or supported callers.
+- `p2p/config_profiles.py`: the package uses `p2p/config.py`; no launch script
+  or workflow selects these presets.
+- `utils/load_throttle.py`: the improvement loop defines its own load checks.
+  The old README example named a class the helper did not provide.
+
+### Retained
+
+- `ai/unified_factory.py`: the neural-net package resolves
+  `UnifiedNeuralNetFactory` by module name for tournaments.
+- `config/constants.py` and `config/training_targets.py`: documented configuration
+  interfaces in `docs/CONFIG_SOURCES.md` and `app/config/training_targets.yaml`
+  within the AI service.
+- `core/registry_base.py`: SQLite registry infrastructure; database work is excluded.
+- `training/board_hyperparams.py`, `training/npz_atomic_writer.py`,
+  `training/npz_model_validation.py` and `training/train_data_validation.py`:
+  retained under the [supported training boundary](../data/ai_surface_manifest.json).
+
+### Reproducing the review
+
+From the repository root, run `npm run ai:surface:check` and
+`python3.11 scripts/code_health_baseline.py --stdout` for the supported paths and
+the direct-import list. The broader report below includes entry points and
+local imports. It skips archived code; the baseline uses all tracked Python
+importers in the AI service. The two counts are not interchangeable.
+
+```bash
+python ai-service/scripts/audit_import_graph.py --include-local-imports --report zero-inbound --max-depth 0
+```
+
+Check module names, files and symbols against lazy exports, daemon runners,
+scripts, tests, manifests and workflows before retiring a candidate. Neither
+static scan can rule out external consumers.
+
+## Phase 17 history (April 2026)
+
+### Method
 
 Commands used:
 
@@ -22,7 +77,7 @@ The new `scripts/audit_import_graph.py` script resolves:
 
 This avoids the false positives produced by grep-only or absolute-import-only scans.
 
-## Dead Files Removed
+### Dead Files Removed
 
 The only clearly dead files found during the Phase 17 pass were embedded test modules under `app/` that were neither imported nor discovered by the active test suite:
 
@@ -62,55 +117,4 @@ instantiation paths:
 `UNIFIED_DATA_CATALOG` remains a deprecated daemon type, but its runner is a
 no-op and does not import the deleted implementation file.
 
-## Direct-Unimported Modules Retained
-
-The current contract dashboard reports 20 direct-unimported modules under
-`app/`. These were retained until a follow-up proves whether each one is a
-dynamic entrypoint, script-only helper, or true orphan.
-
-### `app/ai`
-
-- `ai-service/app/ai/move_ordering.py`
-- `ai-service/app/ai/parallel_eval.py`
-- `ai-service/app/ai/tree_reuse.py`
-- `ai-service/app/ai/neural_net/v6_large.py`
-
-### `app/config`
-
-- `ai-service/app/config/constants.py`
-- `ai-service/app/config/training_targets.py`
-
-### `app/coordination`
-
-- `ai-service/app/coordination/canonical_model_watchdog.py`
-- `ai-service/app/coordination/error_handling.py`
-- `ai-service/app/coordination/pipeline_health_watchdog.py`
-
-### `app/core`
-
-- `ai-service/app/core/registry_base.py`
-
-### `app/p2p`
-
-- `ai-service/app/p2p/config_profiles.py`
-
-### `app/training`
-
-- `ai-service/app/training/board_hyperparams.py`
-- `ai-service/app/training/npz_atomic_writer.py`
-- `ai-service/app/training/npz_model_validation.py`
-- `ai-service/app/training/train_checkpointing.py`
-- `ai-service/app/training/train_data_validation.py`
-- `ai-service/app/training/train_model_init.py`
-
-### `app/utils`
-
-- `ai-service/app/utils/board_type_utils.py`
-- `ai-service/app/utils/exceptions.py`
-- `ai-service/app/utils/load_throttle.py`
-
-## Interpretation
-
-- Zero-inbound does not mean dead by itself in this repository. Many modules exist to be called by top-level scripts, imported dynamically, or preserved as compatibility surfaces.
-- The static scan is still useful for triage. It identified the embedded hashgraph test package as truly dead and gives a bounded review set for future cleanup sessions.
-- Future dead-code removal should start from this list, then prove runtime non-use before deleting additional modules.
+The April candidate list was provisional. The December review above supersedes it.

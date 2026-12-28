@@ -95,7 +95,6 @@ app/ai/neural_net/square_architectures.py
 app/ai/neural_net/square_encoding.py
 app/ai/neural_net/v5_heavy.py
 app/ai/neural_net/v5_heavy_large.py
-app/ai/neural_net/v6_large.py
 app/ai/nnue.py
 app/ai/nnue_adapter.py
 app/ai/nnue_policy.py
@@ -117,7 +116,6 @@ app/ai/tree_reuse.py
 app/ai/unified_factory.py
 app/ai/unified_loader.py
 app/ai/universal_ai.py
-app/ai/zobrist.py
 app/analysis/__init__.py
 app/analysis/game_balance.py
 app/board_manager.py
@@ -186,7 +184,6 @@ app/coordination/base_daemon.py
 app/coordination/base_orchestrator.py
 app/coordination/budget_calculator.py
 app/coordination/cache_coordination_orchestrator.py
-app/coordination/canonical_model_watchdog.py
 app/coordination/cascade_breaker.py
 app/coordination/cascade_training.py
 app/coordination/circuit_breaker_base.py
@@ -262,7 +259,6 @@ app/coordination/elo_progress_daemon.py
 app/coordination/elo_progress_tracker.py
 app/coordination/enums.py
 app/coordination/ephemeral_data_guard.py
-app/coordination/error_handling.py
 app/coordination/evaluation_daemon.py
 app/coordination/evaluation_queue.py
 app/coordination/evaluation_scheduler.py
@@ -385,7 +381,6 @@ app/coordination/parity_validation_daemon.py
 app/coordination/pipeline_actions.py
 app/coordination/pipeline_completeness_monitor.py
 app/coordination/pipeline_event_handler_mixin.py
-app/coordination/pipeline_health_watchdog.py
 app/coordination/pipeline_metrics_mixin.py
 app/coordination/pipeline_mixin_base.py
 app/coordination/pipeline_stage_mixin.py
@@ -692,7 +687,6 @@ app/observability/tracing.py
 app/p2p/__init__.py
 app/p2p/async_raft_wrapper.py
 app/p2p/config.py
-app/p2p/config_profiles.py
 app/p2p/constants.py
 app/p2p/hybrid_coordinator.py
 app/p2p/models.py
@@ -1014,7 +1008,6 @@ app/training/value_calibration.py
 app/utils/__init__.py
 app/utils/assertions.py
 app/utils/async_utils.py
-app/utils/board_type_utils.py
 app/utils/canonical_naming.py
 app/utils/checksum_utils.py
 app/utils/coordinator_governor.py
@@ -1023,11 +1016,9 @@ app/utils/debug_utils.py
 app/utils/disk_utils.py
 app/utils/env_config.py
 app/utils/error_utils.py
-app/utils/exceptions.py
 app/utils/file_utils.py
 app/utils/game_discovery.py
 app/utils/json_utils.py
-app/utils/load_throttle.py
 app/utils/logging_utils.py
 app/utils/memory_config.py
 app/utils/model_deduplicator.py

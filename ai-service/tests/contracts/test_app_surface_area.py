@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import ast
+import runpy
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+
+import pytest
 
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[2]
@@ -51,7 +54,8 @@ TOP_LEVEL_LINE_BUDGETS = {
     "app.coordination": 100,
 }
 
-DIRECT_UNIMPORTED_APP_FILE_BUDGET = 25
+# Remaining candidates and dynamic entry points: docs/architecture/APP_IMPORT_AUDIT.md.
+DIRECT_UNIMPORTED_APP_FILE_BUDGET = 8
 
 
 @dataclass(frozen=True)
@@ -225,3 +229,14 @@ def test_direct_unimported_app_file_budget_does_not_grow() -> None:
         print(f"UNIMPORTED {size:7d} {module_name:75s} {relative_path}")
 
     assert len(unimported) <= DIRECT_UNIMPORTED_APP_FILE_BUDGET
+
+
+def test_retired_modules_are_reference_only() -> None:
+    retired = AI_SERVICE_ROOT / "archive" / "retired_app"
+    paths = sorted(retired.rglob("*.py"))
+    assert paths, f"No historical modules found under {retired}"
+    for path in paths:
+        original = APP_ROOT / path.relative_to(retired)
+        assert not original.exists(), f"Restored retired module: {original}"
+        with pytest.raises(ImportError, match="^Archived RingRift module"):
+            runpy.run_path(str(path))

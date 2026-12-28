@@ -215,7 +215,7 @@ except RuntimeError as e:
 
 #### 1.3.3 Zobrist Hash Computation on Demand
 
-**Location:** [`minimax_ai.py:161-165`](app/ai/minimax_ai.py), [`zobrist.py:101-126`](app/ai/zobrist.py)
+**Location:** [`minimax_ai.py:161-165`](app/ai/minimax_ai.py), [`zobrist.py`](app/core/zobrist.py)
 
 ```python
 def _get_state_hash(self, game_state: GameState) -> int:
@@ -696,7 +696,7 @@ Implementing these changes would raise the AI Service rating from 3.2/5 to an es
 | Tree reuse            | [`mcts_ai.py`](app/ai/mcts_ai.py)                                         | 391-410   |
 | Minimax depth scaling | [`minimax_ai.py`](app/ai/minimax_ai.py)                                   | 82-89     |
 | Neural net loading    | [`neural_net.py`](app/ai/neural_net/__init__.py)                          | 356-383   |
-| Zobrist computation   | [`zobrist.py`](app/ai/zobrist.py)                                         | 101-126   |
+| Zobrist computation   | [`zobrist.py`](app/core/zobrist.py)                                       | 124-163   |
 | Self-play config      | [`train_loop.py`](app/training/train_loop.py)                             | 79-106    |
 | Hex neural net        | [`neural_net.py`](app/ai/neural_net/__init__.py)                          | 1390-1519 |
 | Bounded transposition | [`bounded_transposition_table.py`](app/ai/bounded_transposition_table.py) | All       |
