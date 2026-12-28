@@ -657,7 +657,7 @@ async function withGameViewer<T>(
   return send(owner.id).finally(() => checkViewer(readSession()));
 }
 
-function postGameChange(url: string, data: unknown, viewerId?: string, timeout?: number) {
+export function postForGameViewer(url: string, data: unknown, viewerId?: string, timeout?: number) {
   if (viewerId === undefined) {
     if (timeout !== undefined) return api.post(url, data, { timeout });
     return data === undefined ? api.post(url) : api.post(url, data);
@@ -697,7 +697,7 @@ export const gameApi = {
     const unconfirmed = 'Could not confirm the new game. Check your games before trying again.';
     let response;
     try {
-      response = await postGameChange('/games', gameData, viewerId, 30_000);
+      response = await postForGameViewer('/games', gameData, viewerId, 30_000);
     } catch (error) {
       // The server may have created the game before the connection failed.
       // Leave the decision to retry to the player.
@@ -757,7 +757,7 @@ export const gameApi = {
   },
 
   async joinGame(gameId: string, viewerId?: string): Promise<Game> {
-    const { data: body } = await postGameChange(
+    const { data: body } = await postForGameViewer(
       `/games/${encodeURIComponent(gameId)}/join`,
       undefined,
       viewerId
@@ -803,7 +803,7 @@ export const gameApi = {
     viewerId?: string
   ): Promise<void> {
     const url = `/games/${encodeURIComponent(gameId)}/leave`;
-    const response = await postGameChange(
+    const response = await postForGameViewer(
       url,
       expectedStatus === undefined ? undefined : { expectedStatus },
       viewerId

@@ -25,7 +25,7 @@ import { toast } from 'react-hot-toast';
 import { gameApi } from '../services/api';
 import { isPlayerEliminated } from '../../shared/engine/aggregates/VictoryAggregate';
 import type { GameState, GameResult } from '../../shared/types/game';
-import { playsOnAfterDeparture } from '../../shared/engine/departures';
+import { departureOf, playsOnAfterDeparture } from '../../shared/engine/departures';
 import type { RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
 import { sendRulesUxEvent } from '../utils/rulesUxTelemetry';
 
@@ -132,10 +132,16 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
   const viewer = gameState?.players.find((player) => player.id === viewerId);
   const multiplayer = playing && gameState.players.length > 2;
   const eliminated = multiplayer && !!viewer && isPlayerEliminated(gameState, viewer.playerNumber);
-  const eligible = playing && (!multiplayer || (!!viewer && !eliminated));
+  const departure = playing && viewer ? departureOf(gameState, viewer.playerNumber) : undefined;
+  const eligible = playing && !!viewerId && viewer?.type === 'human' && !eliminated && !departure;
+  // A recorded departure retires the button but can still confirm this
+  // player's in-flight request. Changing rooms or viewers retires both.
+  const room = useMemo(() => ({ routeGameId, viewerId }), [routeGameId, viewerId]);
+  const leftByResignation =
+    departure === 'resign' && !!gameState && playsOnAfterDeparture(gameState);
   const session = useMemo(
-    () => ({ routeGameId, viewerId, eligible }),
-    [routeGameId, viewerId, eligible]
+    () => ({ room, eligible, leftByResignation }),
+    [room, eligible, leftByResignation]
   );
   const confirmed = !!boardSession && !boardSession.aborted;
   const active = useRef<typeof session | null>(null);
@@ -181,71 +187,67 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
     submitted.current = session;
     setConfirming(null);
     setResigning(session);
+    const submittedAt = Date.now();
     try {
-      // Derive coarse board / difficulty context from the current GameState.
-      let boardTypeForTelemetry: GameState['boardType'] | undefined;
-      let numPlayersForTelemetry: number | undefined;
-      let aiDifficultyForTelemetry: number | undefined;
-
-      if (gameState) {
-        boardTypeForTelemetry = gameState.boardType;
-        numPlayersForTelemetry = gameState.players.length;
-
-        const aiPlayers = gameState.players.filter((p) => p.type === 'ai');
-        let maxDifficulty = 0;
-        for (const p of aiPlayers) {
-          const d = p.aiProfile?.difficulty ?? p.aiDifficulty;
-          if (typeof d === 'number' && Number.isFinite(d) && d > maxDifficulty) {
-            maxDifficulty = d;
-          }
-        }
-        if (maxDifficulty > 0) {
-          aiDifficultyForTelemetry = maxDifficulty;
-        }
-      }
-
-      if (
-        boardTypeForTelemetry &&
-        typeof numPlayersForTelemetry === 'number' &&
-        numPlayersForTelemetry > 0 &&
-        weirdStateType &&
-        weirdStateType !== 'none' &&
-        !weirdStateResignReported.has(weirdStateType)
-      ) {
-        const secondsSinceWeirdState =
-          typeof weirdStateFirstSeenAt === 'number'
-            ? Math.max(0, Math.round((Date.now() - weirdStateFirstSeenAt) / 1000))
-            : undefined;
-
-        markWeirdStateResignReported(weirdStateType);
-
-        void sendRulesUxEvent({
-          type: 'rules_weird_state_resign',
-          boardType: boardTypeForTelemetry,
-          numPlayers: numPlayersForTelemetry,
-          aiDifficulty: aiDifficultyForTelemetry,
-          weirdStateType: weirdStateType as RulesUxWeirdStateType,
-          secondsSinceWeirdState,
-        });
-      }
-
-      await gameApi.leaveGame(gameId, 'active');
-      if (active.current === session) {
-        setResigned(session);
-        toast.success(
-          gameState && playsOnAfterDeparture(gameState)
-            ? 'You have left the game. The others play on.'
-            : 'You have resigned from the game.'
-        );
-      }
-      // The server will broadcast victory/game over state via WebSocket
+      await gameApi.leaveGame(gameId, 'active', session.room.viewerId);
     } catch (err) {
       if (active.current !== session) return;
       submitted.current = null;
       const message = err instanceof Error ? err.message : 'Failed to resign';
       toast.error(message);
       setResigning(null);
+      return;
     }
+    const current = active.current;
+    if (current?.room !== session.room) return;
+    if (current === session || current.leftByResignation) {
+      setResigned(current);
+      toast.success(
+        gameState && playsOnAfterDeparture(gameState)
+          ? 'You have left the game. The others play on.'
+          : 'You have resigned from the game.'
+      );
+    }
+
+    // The final socket snapshot can precede a successful reply. Count that
+    // resignation for this room without showing a toast over the result.
+    if (
+      !gameState?.boardType ||
+      !gameState.players.length ||
+      !weirdStateType ||
+      weirdStateType === 'none' ||
+      weirdStateResignReported.has(weirdStateType)
+    )
+      return;
+
+    let aiDifficulty = 0;
+    for (const player of gameState.players) {
+      if (player.type !== 'ai') continue;
+      const difficulty = player.aiProfile?.difficulty ?? player.aiDifficulty;
+      if (
+        typeof difficulty === 'number' &&
+        Number.isFinite(difficulty) &&
+        difficulty > aiDifficulty
+      ) {
+        aiDifficulty = difficulty;
+      }
+    }
+    const secondsSinceWeirdState =
+      typeof weirdStateFirstSeenAt === 'number'
+        ? Math.max(0, Math.round((submittedAt - weirdStateFirstSeenAt) / 1000))
+        : undefined;
+    markWeirdStateResignReported(weirdStateType);
+    void sendRulesUxEvent(
+      {
+        type: 'rules_weird_state_resign',
+        boardType: gameState.boardType,
+        numPlayers: gameState.players.length,
+        ...(aiDifficulty > 0 && { aiDifficulty }),
+        weirdStateType,
+        ...(secondsSinceWeirdState !== undefined && { secondsSinceWeirdState }),
+      },
+      session.room.viewerId
+    );
   }, [
     boardSession,
     gameId,
@@ -266,7 +268,7 @@ export function useBackendGameStatus(deps: UseBackendGameStatusDeps): UseBackend
     canResign: eligible && confirmed,
     watchingAfterElimination: eliminated && confirmed,
     isResigning: resigning === session,
-    hasResigned: resigned === session,
+    hasResigned: resigned === session || leftByResignation,
     isResignConfirmOpen: eligible && confirmed && confirming === confirmation,
     setIsResignConfirmOpen,
     handleResign,

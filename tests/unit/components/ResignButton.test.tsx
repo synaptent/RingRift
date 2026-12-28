@@ -1,4 +1,3 @@
-import React from 'react';
 import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ResignButton } from '../../../src/client/components/ResignButton';
@@ -15,7 +14,7 @@ jest.mock('react-hot-toast', () => ({ toast: { success: jest.fn(), error: jest.f
 describe('resign intent', () => {
   const leave = jest.mocked(gameApi.leaveGame);
   const boardSession = new AbortController().signal;
-  const first = { gameId: 'first', viewerId: 'viewer', routeGameId: 'first' };
+  const first = { gameId: 'first', viewerId: 'player-1', routeGameId: 'first' };
   const second = { ...first, gameId: 'second', routeGameId: 'second' };
   function useStatus(props: typeof first) {
     return useBackendGameStatus({
@@ -45,7 +44,7 @@ describe('resign intent', () => {
     leave.mockReset().mockResolvedValue(undefined);
   });
 
-  it.each([second, { ...first, viewerId: 'other' }])(
+  it.each([second, { ...first, viewerId: 'player-2' }])(
     'closes confirmation on a change to $gameId for $viewerId',
     (props) => {
       const { rerender } = render(<Control {...first} />);
@@ -75,7 +74,7 @@ describe('resign intent', () => {
     await act(async () => {
       await result.current.handleResign();
     });
-    expect(leave).toHaveBeenCalledWith('second', 'active');
+    expect(leave).toHaveBeenCalledWith('second', 'active', first.viewerId);
   });
 
   it('sends once on rapid confirmation, allows a retry after rejection and resets for a rematch', async () => {

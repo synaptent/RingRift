@@ -72,7 +72,7 @@ it('a failed waiting-room departure never retries as an active resignation', asy
   render(view([host, guest]));
   fireEvent.click(await screen.findByRole('button', { name: 'Leave game' }));
   await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
-  expect(leave.mock.calls).toEqual([['room', 'waiting']]);
+  expect(leave.mock.calls).toEqual([['room', 'waiting', 'A']]);
   expect(screen.getByRole('button', { name: 'Leave game' })).toBeEnabled();
 });
 
@@ -251,7 +251,7 @@ describe('waiting room departure', () => {
     await screen.findByText(/2 of 3 seats filled/);
     fireEvent.click(screen.getByRole('button', { name: 'Leave game' }));
     expect(screen.getByRole('button', { name: 'Leaving…' })).toBeDisabled();
-    expect(leave.mock.calls).toEqual([['room', 'waiting']]);
+    expect(leave.mock.calls).toEqual([['room', 'waiting', 'A']]);
     return { rerender, finish, fail };
   }
 
@@ -282,7 +282,7 @@ describe('waiting room departure', () => {
       expect(leaving).toBeDisabled();
       fireEvent.click(leaving);
       tick(30_000);
-      expect(leave.mock.calls).toEqual([['room', 'waiting']]);
+      expect(leave.mock.calls).toEqual([['room', 'waiting', 'A']]);
 
       await act(async () => pending.finish());
       expect(screen.getByTestId('location')).toHaveTextContent('REPLACE /lobby');
@@ -302,7 +302,7 @@ describe('waiting room departure', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(/may already have left/i);
       expect(screen.queryByText(/join\/invite-a/)).toBeNull();
       expect(screen.queryByRole('button', { name: /copy the invite/i })).toBeNull();
-      expect(leave.mock.calls).toEqual([['room', 'waiting']]);
+      expect(leave.mock.calls).toEqual([['room', 'waiting', 'A']]);
     });
 
     it.each([500, 16_000])('restores a valid invite after rejection at %i ms', async (ms) => {
@@ -381,8 +381,8 @@ describe('waiting room departure', () => {
     await act(async () => pending.fail());
     expect(screen.queryByRole('alert')).toBeNull();
     expect(leave.mock.calls).toEqual([
-      ['room', 'waiting'],
-      ['room', 'waiting'],
+      ['room', 'waiting', 'A'],
+      ['room', 'waiting', 'B'],
     ]);
   });
 

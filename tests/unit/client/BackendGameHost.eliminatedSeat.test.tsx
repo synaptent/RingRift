@@ -135,6 +135,6 @@ it.each([
       fireEvent.click(screen.getByTestId('resign-confirm-button'));
     });
     expect(leave).toHaveBeenCalledTimes(1);
-    expect(leave).toHaveBeenCalledWith(state.id, 'active');
+    expect(leave).toHaveBeenCalledWith(state.id, 'active', state.players[0].id);
   }
 );

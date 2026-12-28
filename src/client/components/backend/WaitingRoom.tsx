@@ -41,7 +41,7 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
   const [error, setError] = useState('');
   const humans = players.filter((p) => p.type === 'human');
   const hostId = humans.find((p) => p.playerNumber === 1)?.id;
-  const member = humans.some((p) => p.id === userId);
+  const member = !!userId && humans.some((p) => p.id === userId);
   const host = member && hostId === userId;
   const alone = humans.length === 1;
   // Seats arrive live. Fetch the invite and capacity separately so a reload
@@ -94,6 +94,7 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
   const invite =
     host && current && current.maxPlayers > players.length ? current.inviteCode : undefined;
   async function leave() {
+    if (!active.current || !member || !userId) return;
     if (leaving || leaveNotice.current !== undefined) return;
     setLeaving(true);
     setError('');
@@ -105,7 +106,7 @@ function RoomSession({ gameId, players, userId, boardLabel }: WaitingRoomProps) 
       );
     }, ROOM_WAIT_MS);
     try {
-      await gameApi.leaveGame(gameId, 'waiting');
+      await gameApi.leaveGame(gameId, 'waiting', userId);
       if (!active.current) return;
       setError('');
       navigate('/lobby', { replace: true });
