@@ -431,7 +431,11 @@ export class SocketGameConnection implements GameConnection {
   }
 
   disconnect(): void {
+    // Only leaving the room forgets its snapshot. If a token change stops
+    // the socket while the same board is visible, Retry still needs to wait
+    // for a fresh snapshot before announcing a successful reconnect.
     this.viewerId = null;
+    this.boardRoom = null;
     this.releaseSocket();
   }
 
@@ -445,7 +449,6 @@ export class SocketGameConnection implements GameConnection {
       this.socket = null;
     }
     this._gameId = null;
-    this.boardRoom = null;
     this.setStatus('disconnected');
   }
 
