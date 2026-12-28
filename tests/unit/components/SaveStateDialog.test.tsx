@@ -5,6 +5,7 @@ import '@testing-library/jest-dom';
 import { SaveStateDialog } from '../../../src/client/components/SaveStateDialog';
 import type { GameState } from '../../../src/shared/types/game';
 import type { SerializedGameState } from '../../../src/shared/engine/contracts/serialization';
+import { getSerializedState } from '../../../src/client/sandbox/sandboxStateManager';
 import * as statePersistence from '../../../src/client/sandbox/statePersistence';
 
 import { addStack, createTestGameState, createTestMove } from '../../utils/fixtures';
@@ -19,6 +20,10 @@ import {
 
 // Mock statePersistence module
 jest.mock('../../../src/client/sandbox/statePersistence', () => ({
+  buildScenario: (...args: Parameters<typeof statePersistence.buildScenario>) =>
+    jest
+      .requireActual<typeof statePersistence>('../../../src/client/sandbox/statePersistence')
+      .buildScenario(...args),
   saveCurrentGameState: jest.fn(),
   exportScenarioToFile: jest.fn(),
 }));
@@ -29,22 +34,7 @@ const mockExportScenarioToFile = statePersistence.exportScenarioToFile as jest.M
 describe('SaveStateDialog', () => {
   const mockOnClose = jest.fn();
   const mockOnSaved = jest.fn();
-  const mockGameState: GameState = {
-    id: 'test-game',
-    boardType: 'square8',
-    phase: 'playing',
-    currentPlayer: 1,
-    gameStatus: 'active',
-    players: [],
-    board: {
-      cells: [],
-      boardType: 'square8',
-    },
-    history: [],
-    availableMoves: [],
-    scores: { 1: 0, 2: 0 },
-    capturedRings: { 1: 0, 2: 0 },
-  } as GameState;
+  const mockGameState = createTestGameState({ id: 'test-game', currentPlayer: 1 });
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -126,6 +116,73 @@ describe('SaveStateDialog', () => {
     function save() {
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     }
+
+    it('can download the chosen position after a save failure without retrying storage', async () => {
+      mockSaveCurrentGameState.mockImplementationOnce(() => {
+        throw new Error('Storage full');
+      });
+      const real = jest.requireActual<typeof statePersistence>(
+        '../../../src/client/sandbox/statePersistence'
+      );
+      const opening = getSerializedState(start);
+      const { rerender } = render(React.cloneElement(dialog(start), { getOpening: () => opening }));
+      nameSave('  First move  ');
+      fireEvent.change(screen.getByLabelText(/Description/), {
+        target: { value: '  Keep this reply  ' },
+      });
+      fireEvent.click(screen.getByRole('checkbox'));
+      save();
+      expect(mockExportScenarioToFile).not.toHaveBeenCalled();
+      rerender(dialog(later));
+      fireEvent.click(screen.getByRole('button', { name: 'Download JSON only' }));
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(1);
+      const json = JSON.stringify(mockExportScenarioToFile.mock.calls[0][0]);
+      const restored = await real.importScenarioFromFile({ text: async () => json } as File);
+      expect(restored.opening).toEqual(JSON.parse(JSON.stringify(opening)));
+      expect(restored).toMatchObject({
+        name: 'First move',
+        description: 'Keep this reply',
+        keepSeats: true,
+        state: { currentPlayer: 1, rngSeed: 123, moveHistory: [] },
+      });
+      expect(mockSaveCurrentGameState).toHaveBeenCalledTimes(1);
+      expect(mockOnSaved).not.toHaveBeenCalled();
+      expect(mockOnClose).not.toHaveBeenCalled();
+      expect(screen.getByRole('status')).toHaveTextContent(/check your downloads/i);
+      expect(screen.getByRole('checkbox')).not.toBeChecked();
+      nameSave('Different notes');
+      expect(screen.queryByRole('status')).toBeNull();
+      rerender(dialog(another));
+      expect(screen.queryByRole('button', { name: 'Download JSON only' })).toBeNull();
+    });
+
+    it('can retry a blocked download or save locally after freeing space', () => {
+      mockSaveCurrentGameState.mockImplementationOnce(() => {
+        throw new Error('Storage unavailable');
+      });
+      mockExportScenarioToFile.mockImplementationOnce(() => {
+        throw new Error('Blocked');
+      });
+      render(dialog(start));
+      nameSave();
+      save();
+      const download = screen.getByRole('button', { name: 'Download JSON only' });
+      fireEvent.click(download);
+      expect(screen.getByRole('alert')).toHaveTextContent(/download failed/i);
+      expect(mockOnSaved).not.toHaveBeenCalled();
+      expect(mockOnClose).not.toHaveBeenCalled();
+      nameSave('Updated');
+      fireEvent.click(download);
+      expect(mockExportScenarioToFile).toHaveBeenLastCalledWith(
+        expect.objectContaining({ name: 'Updated' })
+      );
+      expect(mockSaveCurrentGameState).toHaveBeenCalledTimes(1);
+      save();
+      expect(mockSaveCurrentGameState).toHaveBeenCalledTimes(2);
+      expect(mockOnSaved).toHaveBeenCalledTimes(1);
+      expect(mockOnClose).toHaveBeenCalledTimes(1);
+      expect(mockExportScenarioToFile).toHaveBeenCalledTimes(2);
+    });
 
     it('stores and exports the live position selected before naming it', () => {
       const real = jest.requireActual<typeof statePersistence>(

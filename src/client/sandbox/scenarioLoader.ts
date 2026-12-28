@@ -84,7 +84,7 @@ export function vectorToScenario(vector: ContractTestVector): LoadableScenario {
   };
 }
 
-// The picker waits for both remote catalogs before reading device saves.
+// Device saves are available while the two remote catalogs load.
 // Bound the full response even if the transport ignores cancellation.
 const CATALOG_TIMEOUT_MS = 8_000;
 
@@ -202,7 +202,24 @@ export async function loadCuratedScenarios(): Promise<LoadableScenario[]> {
   }
 }
 
-export type DeviceSaveIssue = 'unavailable' | 'partial';
+// The opaque row has no scenario ID, so it can never be played, counted
+// against the position limit or overwritten by a matching card.
+type DamagedList = { damagedList: string };
+export type DeviceSaveIssue = 'unavailable' | 'partial' | DamagedList;
+
+function isDamagedList(row: unknown): row is DamagedList {
+  return (
+    typeof row === 'object' &&
+    row !== null &&
+    'damagedList' in row &&
+    typeof row.damagedList === 'string' &&
+    Object.keys(row).length === 1
+  );
+}
+
+// Keep the original row only while the picker holds its display copy.
+// Repaired labels can hide differences between two stored positions.
+const savedRows = new WeakMap<LoadableScenario, LoadableScenario>();
 
 /**
  * Load custom scenarios from localStorage.
@@ -218,12 +235,16 @@ export function loadCustomScenarios(
     // position's original metadata or discard an entry we cannot display.
     const rows = readCustomScenarios('display');
     const cards = rows.filter(hasScenarioCard);
-    if (cards.length < rows.length) onIssue?.('partial');
-    return cards.map((s) => ({
-      ...s,
-      name: typeof s.name === 'string' ? s.name : s.id,
-      ...scenarioDisplayMetadata(s),
-    }));
+    if (cards.length < rows.length) onIssue?.(rows.find(isDamagedList) ?? 'partial');
+    return cards.map((row) => {
+      const card = {
+        ...row,
+        name: typeof row.name === 'string' ? row.name : row.id,
+        ...scenarioDisplayMetadata(row),
+      };
+      savedRows.set(card, row);
+      return card;
+    });
   } catch (err) {
     console.warn('Failed to load custom scenarios from localStorage', err);
     onIssue?.('unavailable');
@@ -248,8 +269,8 @@ function hasScenarioCard(row: unknown): row is LoadableScenario {
   );
 }
 
-// A storage access error must always reach the caller. A fresh save can
-// recover a broken list, but a delete needs to know exactly what it removes.
+// Keep the read outside the parse handler. Access failures cannot tell us
+// whether a previous list exists and must prevent any write.
 function readCustomScenarios(operation: 'display' | 'save' | 'delete'): unknown[] {
   const stored = localStorage.getItem(CUSTOM_SCENARIOS_STORAGE_KEY);
   if (stored === null) return [];
@@ -258,22 +279,24 @@ function readCustomScenarios(operation: 'display' | 'save' | 'delete'): unknown[
     const parsed: unknown = JSON.parse(stored);
     if (!Array.isArray(parsed)) throw new Error('Stored scenario list is not an array.');
     return parsed;
-  } catch (err) {
-    if (operation !== 'save') throw err;
-    console.warn('Failed to parse custom scenarios from localStorage', err);
-    return [];
+  } catch {
+    if (operation === 'delete') throw new Error('Cannot delete from an unreadable scenario list.');
+    // Preserve the original text in the same write as the new position.
+    // A quota failure leaves the old value intact. Browsing never writes.
+    console.warn('Failed to parse custom scenarios from localStorage');
+    return [{ damagedList: stored }];
   }
 }
 
 class ScenarioLimitError extends Error {}
+class DuplicateScenarioError extends Error {}
 
 // A picker action names exactly one position. Count even unreadable cards
 // before dropping the old row so a shared ID cannot destroy both saves.
-function readWithoutScenario(id: string, operation: 'save' | 'delete'): unknown[] {
-  const existing = readCustomScenarios(operation);
+function withoutScenario(existing: unknown[], id: string, operation: 'save' | 'delete'): unknown[] {
   const retained = existing.filter((row) => !hasScenarioId(row) || row.id !== id);
   if (existing.length - retained.length > 1) {
-    throw new Error('More than one saved position has this scenario ID.');
+    throw new DuplicateScenarioError('More than one saved position has this scenario ID.');
   }
   // Only a new visible position needs a free slot. A replacement must
   // preserve the rest of the list, even for older saves above today's cap.
@@ -299,7 +322,7 @@ function readWithoutScenario(id: string, operation: 'save' | 'delete'): unknown[
  */
 export function saveCustomScenario(scenario: LoadableScenario): void {
   try {
-    const retained = readWithoutScenario(scenario.id, 'save');
+    const retained = withoutScenario(readCustomScenarios('save'), scenario.id, 'save');
     localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify([scenario, ...retained]));
   } catch (err) {
     if (err instanceof ScenarioLimitError) throw err;
@@ -309,17 +332,29 @@ export function saveCustomScenario(scenario: LoadableScenario): void {
 }
 
 /**
- * Delete a custom scenario from localStorage.
- *
- * @param id - ID of the scenario to delete
- * @returns True once the updated list has been written, including when the ID was absent.
+ * Pass the card returned by loadCustomScenarios to check for replacements.
+ * Callers passing an ID request removal of its current version.
  */
-export function deleteCustomScenario(id: string): boolean {
+export function deleteCustomScenario(id: string): boolean;
+export function deleteCustomScenario(card: LoadableScenario): boolean | 'changed' | 'duplicate';
+export function deleteCustomScenario(
+  target: string | LoadableScenario
+): boolean | 'changed' | 'duplicate' {
   try {
-    const filtered = readWithoutScenario(id, 'delete');
+    const existing = readCustomScenarios('delete');
+    const id = typeof target === 'string' ? target : target.id;
+    // Check uniqueness before comparing a card to the first match.
+    const filtered = withoutScenario(existing, id, 'delete');
+    if (typeof target !== 'string') {
+      // Ignore unrelated writes. Compare and remove from the same list.
+      const original = savedRows.get(target);
+      const current = existing.find((row) => hasScenarioId(row) && row.id === id);
+      if (!original || JSON.stringify(current) !== JSON.stringify(original)) return 'changed';
+    }
     localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify(filtered));
     return true;
   } catch (err) {
+    if (typeof target !== 'string' && err instanceof DuplicateScenarioError) return 'duplicate';
     console.error('Failed to delete custom scenario from localStorage', err);
     return false;
   }

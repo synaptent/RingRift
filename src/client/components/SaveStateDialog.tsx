@@ -2,7 +2,11 @@ import React, { useState, useRef } from 'react';
 import type { GameState } from '../../shared/types/game';
 import type { SerializedGameState } from '../../shared/engine/contracts/serialization';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
-import { saveCurrentGameState, exportScenarioToFile } from '../sandbox/statePersistence';
+import {
+  buildScenario,
+  saveCurrentGameState,
+  exportScenarioToFile,
+} from '../sandbox/statePersistence';
 import { Dialog } from './ui/Dialog';
 import { InlineAlert } from './ui/InlineAlert';
 import { Button } from './ui/Button';
@@ -37,6 +41,7 @@ function SaveStateForm({
   const [exportToFile, setExportToFile] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fileOption, setFileOption] = useState<'available' | 'requested' | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   const [pendingExport, setPendingExport] = useState<LoadableScenario | null>(null);
@@ -44,6 +49,7 @@ function SaveStateForm({
   if (!pendingExport && gameState && gameState.id !== position?.id) {
     setKept({ position: gameState, readOpening: getOpening });
     setError(null);
+    setFileOption(null);
     if (position) {
       setName('');
       setDescription('');
@@ -51,7 +57,7 @@ function SaveStateForm({
     }
   }
 
-  const handleSave = () => {
+  const handleSave = (fileOnly = false) => {
     let scenario = pendingExport;
     if (!scenario) {
       if (!position) {
@@ -66,13 +72,27 @@ function SaveStateForm({
       setSaving(true);
       setError(null);
       try {
-        scenario = saveCurrentGameState(position, {
+        const metadata = {
           name: name.trim(),
           description: description.trim() || undefined,
           opening: readOpening?.(),
-        });
+        };
+        if (fileOnly) {
+          // Keep the selected snapshot available until the player can check the download.
+          exportScenarioToFile(buildScenario(position, metadata));
+          setFileOption('requested');
+          setExportToFile(false);
+          return;
+        }
+        scenario = saveCurrentGameState(position, metadata);
+        setFileOption(null);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to save game state');
+        setFileOption('available');
+        setError(
+          fileOnly
+            ? 'JSON download failed. Try again or save in this browser.'
+            : (err instanceof Error && err.message) || 'Failed to save game state'
+        );
         return;
       } finally {
         setSaving(false);
@@ -107,7 +127,7 @@ function SaveStateForm({
       labelledBy="save-state-title"
       initialFocusRef={nameInputRef}
       closeOnBackdropClick={false}
-      className="bg-slate-900 rounded-2xl border border-slate-700 w-full max-w-md p-6 shadow-2xl"
+      className="bg-slate-900 rounded-2xl border border-slate-700 w-full max-w-md max-h-[90dvh] overflow-y-auto p-6 shadow-2xl"
     >
       <h2 id="save-state-title" className="text-xl font-bold text-ink mb-4">
         Save Game State
@@ -118,7 +138,13 @@ function SaveStateForm({
         </p>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form
+        onSubmit={handleSubmit}
+        onChange={() => {
+          if (fileOption === 'requested') setFileOption('available');
+        }}
+        className="space-y-4"
+      >
         <div>
           <label htmlFor="save-name" className="block text-sm text-slate-400 mb-1">
             Name <span className="text-red-400">*</span>
@@ -162,6 +188,22 @@ function SaveStateForm({
         </label>
 
         {error && <InlineAlert variant="error">{error}</InlineAlert>}
+        {fileOption === 'requested' && (
+          <InlineAlert variant="info">
+            Check your downloads for the JSON file before closing. This position is still unsaved in
+            the browser.
+          </InlineAlert>
+        )}
+        {fileOption && (
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={saving || !name.trim()}
+            onClick={() => handleSave(true)}
+          >
+            Download JSON only
+          </Button>
+        )}
 
         <div className="flex justify-end gap-3 pt-2">
           <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>

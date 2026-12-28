@@ -1,7 +1,9 @@
 import {
+  exportDamagedScenarioList,
   exportGameStateToFile,
   exportScenarioToFile,
   importScenarioFromFile,
+  readScenarioPreview,
   importAndSaveScenarioFromFile,
   saveCurrentGameState,
 } from '../../../src/client/sandbox/statePersistence';
@@ -42,6 +44,22 @@ describe('file-only scenario export', () => {
     URL.createObjectURL = oldCreate;
     URL.revokeObjectURL = oldRevoke;
     localStorage.removeItem(key);
+  });
+
+  it('downloads damaged text verbatim as a plain file, never as a playable position', async () => {
+    const raw = '  [{"name":"Rings ⚪"},\n  {"id": ';
+    exportDamagedScenarioList(raw);
+    expect(download).toHaveBeenCalledWith('ringrift_damaged_scenarios.txt');
+    const blob = createURL.mock.calls[0][0];
+    expect(blob.type).toBe('text/plain');
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+    expect(text).toBe(raw);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:scenario');
   });
 
   it('downloads when local saves cannot be written', () => {
@@ -90,6 +108,26 @@ describe('file-only scenario export', () => {
   describe('the opening position of a game', () => {
     const opening = getSerializedState({ ...game, moveHistory: [] });
     const file = (data: unknown) => ({ text: async () => JSON.stringify(data) }) as File;
+
+    it('matches revisions without reusing device IDs or grouping anonymous fixtures', async () => {
+      const saved = saveCurrentGameState(game, { name: 'Original', opening });
+      const before = localStorage.getItem(key);
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(100);
+      const first = await readScenarioPreview(file(saved));
+      clock.mockReturnValue(101);
+      const next = await readScenarioPreview(file({ ...saved, name: 'Revision' }));
+      expect(next.sourceId).toBeDefined();
+      expect(next.sourceId).toEqual(first.sourceId);
+      expect(next.scenario.id).not.toBe(first.scenario.id);
+      expect(next.scenario.id).not.toBe(saved.id);
+      expect(next.scenario).not.toHaveProperty('sourceId');
+      const fixture = { kind: 'ringrift_sandbox_fixture_v1', boardType: 'square8' };
+      expect((await readScenarioPreview(file(fixture))).sourceId).toBeUndefined();
+      const named = await readScenarioPreview(file({ ...fixture, id: saved.id }));
+      expect(named.sourceId).toBeDefined();
+      expect(named.sourceId).not.toEqual(first.sourceId);
+      expect(localStorage.getItem(key)).toBe(before);
+    });
 
     it('is saved, and survives an import', async () => {
       const saved = saveCurrentGameState(game, { name: 'Custom', opening });
