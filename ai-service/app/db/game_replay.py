@@ -102,8 +102,9 @@ except ImportError:
     # Fallback - no retry if retry module unavailable
     DATABASE_LOCK_RETRY_CONFIG = None
 
-# SQL schema creation statements (v2)
-SCHEMA_SQL = """
+_MOVE_LOOKUP_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_moves_lookup ON game_moves(game_id, move_number)"
+
+SCHEMA_SQL = f"""
 -- Metadata table for schema versioning
 CREATE TABLE IF NOT EXISTS schema_metadata (
     key TEXT PRIMARY KEY,
@@ -227,7 +228,7 @@ CREATE TABLE IF NOT EXISTS game_moves (
 
 CREATE INDEX IF NOT EXISTS idx_moves_game_turn ON game_moves(game_id, turn_number);
 -- Performance index for move lookup (v15)
-CREATE INDEX IF NOT EXISTS idx_moves_lookup ON game_moves(game_id, move_number);
+{_MOVE_LOOKUP_INDEX_SQL};
 
 -- State snapshots for fast seeking
 CREATE TABLE IF NOT EXISTS game_state_snapshots (
@@ -1205,10 +1206,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         - idx_games_config: Composite index on (board_type, num_players, game_status)
           for fast filtering by game configuration. Speeds up training data queries
           that filter by board type and player count.
-        - idx_moves_lookup: Composite index on (game_id, move_index) for efficient
-          move retrieval during game replay. Speeds up state reconstruction.
-
-        These indexes provide 10-100x query speedup for common operations.
+        - idx_moves_lookup: Match the fresh schema's (game_id, move_number)
+          index, retaining move_index for older layouts that use it instead.
         """
         logger.info("Migrating schema from v14 to v15")
 
@@ -1222,12 +1221,15 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
             if "already exists" not in str(e).lower():
                 logger.warning(f"Could not create idx_games_config: {e}")
 
-        # Create composite index for move lookup
-        # This speeds up: SELECT * FROM game_moves WHERE game_id=? ORDER BY move_index
+        # Inline replays may not have a game_moves table.
         try:
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_moves_lookup ON game_moves(game_id, move_index)"
-            )
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(game_moves)")}
+            if "move_number" in columns:
+                conn.execute(_MOVE_LOOKUP_INDEX_SQL)
+            elif "move_index" in columns:
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_moves_lookup ON game_moves(game_id, move_index)")
+            elif columns:
+                logger.warning("Could not create idx_moves_lookup: game_moves has neither move_number nor move_index")
         except sqlite3.OperationalError as e:
             if "already exists" not in str(e).lower():
                 logger.warning(f"Could not create idx_moves_lookup: {e}")

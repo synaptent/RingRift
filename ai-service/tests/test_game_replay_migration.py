@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -298,6 +299,38 @@ class TestV1ToV2Migration:
         # Verify schema version is now at latest
         stats = db.get_stats()
         assert stats["schema_version"] == SCHEMA_VERSION
+
+    @pytest.mark.parametrize(
+        ("alteration", "expected"),
+        [
+            (None, ["game_id", "move_number"]),
+            ("ADD COLUMN move_index INTEGER", ["game_id", "move_number"]),
+            ("RENAME COLUMN move_number TO move_index", ["game_id", "move_index"]),
+            ("RENAME COLUMN move_number TO sequence", []),
+        ],
+    )
+    def test_move_lookup_survives_upgrade_and_reopen(self, tmp_path, caplog, alteration, expected):
+        path = tmp_path / "experimental_upgrade.db"
+        self.create_v1_database(str(path))
+        with closing(sqlite3.connect(path)) as conn:
+            if alteration:
+                conn.execute(f"ALTER TABLE game_moves {alteration}")
+            moves = conn.execute("SELECT game_id, move_json FROM game_moves").fetchall()
+
+        with GameReplayDB(str(path)):
+            pass
+        with closing(sqlite3.connect(path)) as conn:
+            assert [row[2] for row in conn.execute("PRAGMA index_info(idx_moves_lookup)")] == expected
+            assert conn.execute("SELECT game_id, move_json FROM game_moves").fetchall() == moves
+            version = conn.execute("SELECT value FROM schema_metadata WHERE key='schema_version'").fetchone()
+            assert int(version[0]) == SCHEMA_VERSION
+            schema = conn.execute("PRAGMA schema_version").fetchone()
+        assert ("Could not create idx_moves_lookup" in caplog.text) == (not expected)
+
+        with GameReplayDB(str(path)):
+            pass
+        with closing(sqlite3.connect(path)) as conn:
+            assert conn.execute("PRAGMA schema_version").fetchone() == schema
 
     def test_preserves_existing_data_after_migration(self, tmp_path: Path):
         """Migration should preserve existing game data."""
