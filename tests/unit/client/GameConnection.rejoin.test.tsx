@@ -39,7 +39,7 @@ function transport() {
   return { socket, join };
 }
 
-function session() {
+function session(initial = gameState) {
   const { socket, join } = transport();
   const { result, unmount } = renderHook(
     () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
@@ -47,7 +47,7 @@ function session() {
   );
   act(() => {
     socket.emit('connect');
-    socket.emit('game_state', snapshot);
+    socket.emit('game_state', { ...snapshot, data: { gameId, gameState: initial } });
     socket.emit('chat_message', { sender: 'two', text: 'hello', timestamp });
   });
   expect(result.current.shell.gameId).toBe(gameId);
@@ -183,6 +183,8 @@ it.each([
   ['broken territory map', { board: { ...gameState.board, collapsedSpaces: [] } }],
   ['absent players', { players: undefined }],
   ['missing waiting player', { gameStatus: 'waiting', players: [null] }],
+  ['delayed partial lobby', { gameStatus: 'waiting', players: game.players.slice(0, 1) }],
+  ['delayed full lobby', { gameStatus: 'waiting' }],
   [
     'too many seats',
     {
@@ -232,12 +234,11 @@ it.each([
   expect(result.current.room.gameState?.board.size).toBe(gameState.board.size);
 });
 
-it.each(['active', 'paused', 'waiting'] as const)(
-  'recovers with a valid %s roster without imposing player order or a full lobby',
+it.each(['active', 'paused'] as const)(
+  'recovers with a valid %s roster without imposing player order',
   (gameStatus) => {
     const { socket, result } = session();
-    const players =
-      gameStatus === 'waiting' ? game.players.slice(0, 1) : [...game.players].reverse();
+    const players = [...game.players].reverse();
     act(() => {
       socket.emit('game_state', {
         ...snapshot,
@@ -248,6 +249,55 @@ it.each(['active', 'paused', 'waiting'] as const)(
     expect(result.current.shell.connectionStatus).toBe('connected');
     expect(result.current.room.gameState?.gameStatus).toBe(gameStatus);
     expect(result.current.room.gameState?.players).toEqual(players);
+  }
+);
+
+it('rejoins a lobby that is still filling before play starts', () => {
+  const lobby = { ...gameState, gameStatus: 'waiting' as const, players: game.players.slice(0, 1) };
+  const { socket, result, board } = session(lobby);
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...lobby, players: [null] } },
+    });
+  });
+  expect(result.current.shell.connectionStatus).toBe('reconnecting');
+  expect(result.current.room.gameState).toBe(board);
+  const players = game.players.slice(0, 2);
+  act(() => {
+    socket.emit('game_state', {
+      ...snapshot,
+      data: { gameId, gameState: { ...lobby, players } },
+    });
+  });
+  tick(10000);
+  expect(result.current.shell.connectionStatus).toBe('connected');
+  expect(result.current.room.gameState?.gameStatus).toBe('waiting');
+  expect(result.current.room.gameState?.players).toEqual(players);
+});
+
+it.each(['active', 'paused'] as const)(
+  'keeps the %s board when a lobby frame arrives after rejoining',
+  (gameStatus) => {
+    const { socket, result } = session({ ...gameState, gameStatus });
+    act(() => {
+      socket.emit('game_state', {
+        ...snapshot,
+        data: { gameId, gameState: { ...gameState, gameStatus } },
+      });
+    });
+    const resumed = result.current.room.gameState;
+    const actions = result.current.room.boardSession;
+    expect(resumed?.gameStatus).toBe(gameStatus);
+    expect(result.current.shell.connectionStatus).toBe('connected');
+    act(() => {
+      socket.emit('game_state', {
+        ...snapshot,
+        data: { gameId, gameState: { ...gameState, gameStatus: 'waiting' } },
+      });
+    });
+    expect(result.current.room.gameState).toBe(resumed);
+    expect(result.current.room.boardSession).toBe(actions);
   }
 );
 
@@ -486,30 +536,35 @@ it('keeps the board type through a result-only ending and accepts the matching f
   expect(result.current.room.gameState?.boardType).toBe('square8');
 });
 
-it('keeps the board type on manual Retry but allows a different board in a new room', () => {
+it.each([
+  ['a different board type', hexState],
+  ['a lobby', { ...gameState, gameStatus: 'waiting', players: game.players.slice(0, 1) }],
+] as const)('rejects %s on manual Retry but allows it in a new room', (_, incoming) => {
   const { result, board } = session();
   tick(10000);
   const retry = transport();
   act(() => {
     result.current.shell.reconnect();
     retry.socket.emit('connect');
-    retry.socket.emit('game_state', { ...snapshot, data: { gameId, gameState: hexState } });
+    retry.socket.emit('game_state', { ...snapshot, data: { gameId, gameState: incoming } });
   });
   expect(result.current.shell.connectionStatus).toBe('reconnecting');
   expect(result.current.room.gameState).toBe(board);
   const next = transport();
-  const nextId = 'new-hex-game';
+  const nextId = 'next-room';
   act(() => {
     void result.current.room.connectToGame(nextId);
     next.socket.emit('connect');
     next.socket.emit('game_state', {
       ...snapshot,
-      data: { gameId: nextId, gameState: { ...hexState, id: nextId } },
+      data: { gameId: nextId, gameState: { ...incoming, id: nextId } },
     });
   });
   expect(result.current.room.gameId).toBe(nextId);
-  expect(result.current.room.gameState?.boardType).toBe('hex8');
-  expect(result.current.room.gameState?.board.size).toBe(hexState.board.size);
+  expect(result.current.room.gameState?.gameStatus).toBe(incoming.gameStatus);
+  expect(result.current.room.gameState?.players).toEqual(incoming.players);
+  expect(result.current.room.gameState?.boardType).toBe(incoming.boardType);
+  expect(result.current.room.gameState?.board.size).toBe(incoming.board.size);
 });
 
 it('cannot close a live room with a terminal snapshot missing its seats', () => {

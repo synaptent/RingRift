@@ -69,7 +69,11 @@ function hasBoardSeats(
   // GameEngine numbers the roster from one, including eliminated seats.
   // Only a waiting room can still be short of players.
   if (players.length > 4) return false;
-  if (gameStatus !== 'waiting') {
+  if (gameStatus === 'waiting') {
+    // An active or paused game never returns to the lobby. Even a full
+    // lobby snapshot would hide the board and end the wait for a resync.
+    if (startedSeats !== undefined) return false;
+  } else {
     if (players.length < 2 || players.length !== maxPlayers) return false;
     // A contiguous prefix can still be a truncated roster. Departures remove
     // rings, not seats. Only the lobby can change size before play starts.
@@ -253,7 +257,7 @@ export class SocketGameConnection implements GameConnection {
         id: targetGameId,
         boardType: gameState.boardType,
         lobbySeats: waiting ? gameState.players.length : undefined,
-        startedSeats: waiting ? this.boardRoom?.startedSeats : gameState.players.length,
+        startedSeats: waiting ? undefined : gameState.players.length,
         ended,
       };
       this.handlers.onGameState(payload);
