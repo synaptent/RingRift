@@ -3,7 +3,11 @@ import { fireEvent, render, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Dialog } from '../../../src/client/components/ui/Dialog';
 import { useGlobalGameShortcuts } from '../../../src/client/hooks/useKeyboardNavigation';
-import { checkOpponents, chooseLocalAI } from '../../../src/client/utils/aiOpponent';
+import {
+  checkOpponents,
+  chooseLocalAI,
+  SandboxOpponents,
+} from '../../../src/client/utils/aiOpponent';
 
 describe('opponent choices over a game', () => {
   const prototype = HTMLDialogElement.prototype;
@@ -74,8 +78,25 @@ describe('opponent choices over a game', () => {
     await expect(choice).resolves.toBe(false);
     expect(close).not.toHaveBeenCalled();
     expect(opener).toHaveFocus();
+    fireEvent.keyDown(opener, { key: 'Escape', repeat: true });
+    expect(close).not.toHaveBeenCalled();
     await user.keyboard('[Escape]');
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps game keys and reverse Tab inside the fallback after clicking its text', async () => {
+    const user = userEvent.setup();
+    const resign = jest.fn();
+    renderHook(() => useGlobalGameShortcuts({ onResign: resign }));
+    const { choice, close, local } = prompt();
+    await user.click(screen.getByText('Unavailable'));
+    await user.keyboard('r');
+    expect(resign).not.toHaveBeenCalled();
+    await user.tab({ shift: true });
+    expect(local).toHaveFocus();
+    await user.keyboard('[Escape]');
+    await expect(choice).resolves.toBe(false);
+    expect(close).not.toHaveBeenCalled();
   });
 
   it('wraps through all three connection choices even without a result dialog', async () => {
@@ -97,30 +118,72 @@ describe('opponent choices over a game', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
-  function enableNativeDialog() {
-    Object.defineProperty(prototype, 'showModal', {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.open = true;
-        this.querySelector('button')?.focus();
-      },
-    });
-  }
+  it('requires a new press before retrying an outage again', async () => {
+    const user = userEvent.setup();
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+    const choice = checkOpponents('square8', 2, [9], false, controller.signal);
+    const first = await screen.findByText('Try again');
+    await user.keyboard('[Enter>]');
+    const second = await screen.findByText('Try again');
+    expect(second).not.toBe(first);
+    expect(second).toHaveFocus();
+    expect(fireEvent.keyDown(second, { key: 'Enter', repeat: true })).toBe(false);
+    await user.keyboard('[/Enter]');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    await user.keyboard('[Space]');
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    await user.keyboard('[Escape]');
+    await expect(choice).resolves.toBeNull();
+  });
 
-  it.each(['native', 'fallback'])(
-    'requires a fresh Enter to retry in the %s dialog',
-    async (mode) => {
-      if (mode === 'native') enableNativeDialog();
-      global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
-      const choice = checkOpponents('square8', 2, [9], false, controller.signal);
-      const retry = await screen.findByText('Try again');
-      expect(retry).toHaveFocus();
-      expect(fireEvent.keyDown(retry, { key: 'Enter', repeat: true })).toBe(false);
-      expect(fireEvent.keyDown(retry, { key: 'Enter' })).toBe(true);
-      controller.abort();
-      await expect(choice).resolves.toBeNull();
-    }
-  );
+  it('does not turn one held Escape into repeated service calls during a turn', async () => {
+    const user = userEvent.setup();
+    const policy = new SandboxOpponents();
+    const request = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ move: 'ready' });
+    const turn = policy.request('one', 9, request, () => true);
+    const first = await screen.findByRole('button', { name: /level 9/i });
+    await user.keyboard('[Escape>]');
+    const second = await screen.findByRole('button', { name: /level 9/i });
+    expect(second).not.toBe(first);
+    fireEvent.keyDown(second, { key: 'Escape', repeat: true });
+    await user.keyboard('[/Escape]');
+    expect(request).toHaveBeenCalledTimes(2);
+    await user.keyboard('[Enter]');
+    await expect(turn).resolves.toEqual({ move: 'ready' });
+    expect(policy.localAfterMove('one')).toBeUndefined();
+  });
+
+  it('ignores Space released on a retry that appeared after the key went down', async () => {
+    const user = userEvent.setup();
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+    render(<button type="button">Cancel check</button>);
+    screen.getByText('Cancel check').focus();
+    await user.keyboard('[Space>]');
+    const choice = checkOpponents('hex8', 2, [9], false, controller.signal);
+    const retry = await screen.findByText('Try again');
+    await user.keyboard('[/Space]');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveFocus();
+    await user.keyboard('[Escape]');
+    await expect(choice).resolves.toBeNull();
+  });
+
+  it('does not switch opponents when Space was pressed on a different choice', async () => {
+    const user = userEvent.setup();
+    const { choice, back, local } = prompt();
+    expect(back).toHaveFocus();
+    await user.keyboard('[Space>]');
+    await user.tab();
+    expect(local).toHaveFocus();
+    await user.keyboard('[/Space]');
+    expect(local).toHaveFocus();
+    await user.keyboard('[Space]');
+    await expect(choice).resolves.toBe(true);
+  });
 
   it('does not pass a shortcut through or allow stale consent after cancellation', async () => {
     const resign = jest.fn();
@@ -146,8 +209,17 @@ describe('opponent choices over a game', () => {
   });
 
   it('leaves the browser in charge of native Tab and Escape above the result', async () => {
-    enableNativeDialog();
+    Object.defineProperty(prototype, 'showModal', {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+        this.querySelector('button')?.focus();
+      },
+    });
     const { back, close, choice } = prompt();
+    expect(fireEvent.keyDown(back, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(back, { key: 'Escape', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(back, { key: 'Enter' })).toBe(true);
     expect(fireEvent.keyDown(back, { key: 'Tab' })).toBe(true);
     expect(fireEvent.keyDown(back, { key: 'Escape' })).toBe(true);
     expect(close).not.toHaveBeenCalled();
