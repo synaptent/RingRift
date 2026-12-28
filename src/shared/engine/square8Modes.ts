@@ -12,7 +12,7 @@ const POINTS: Square8Mode['rulesOptions'] = {
   swapRuleEnabled: false,
   ringsPerPlayer: 24,
   scoring: 'multiplier',
-  pointsTarget: 40,
+  pointsTarget: 48,
   territoryClaim: 'keep-a-stack',
 };
 

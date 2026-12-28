@@ -7,7 +7,7 @@ them, games played with them are not saved, and the Python engine does not have 
 | `rulesOptions`                   | Meaning                                                           | Without it                  |
 | -------------------------------- | ----------------------------------------------------------------- | --------------------------- |
 | `scoring: 'multiplier'`          | Points for rings × stacks win, not the number of eliminated rings | Eliminated rings win        |
-| `pointsTarget: 40`               | Points that win                                                   | 36                          |
+| `pointsTarget: 48`               | Points that win                                                   | 36                          |
 | `territoryClaim: 'keep-a-stack'` | A claim must leave you a stack after paying                       | One stack outside is enough |
 | `ringsPerPlayer: 24`             | Rings at the start                                                | 18                          |
 | `boardEdges: 'joined'`           | Left joins right and top joins bottom                             | Edges end the board         |
@@ -21,9 +21,9 @@ in `multiplierScoring.ts`, the limit on claims in `claimLimits.ts`, the geometry
 **Points for a turn = rings you eliminated during the turn × stacks you control when it ends.**
 Everything else stays: territory (33 spaces), last player standing, lines, recovery.
 
-The mode wins at 40. With the limit on claims, two computer players ended 36-39% of their games by territory,
-50-52% by points and 8-14% otherwise at 40 (600 games). At 36 territory fell to 28%, and at 42 one player
-reached 23% other endings.
+The mode wins at 48, twice the 24 rings. With the limit on claims, five groups of computer players ended on average
+45% of their games by territory, 41% by points and 14% otherwise at 48, and 33%, 59% and 8% at 42. The groups
+differ more at 48; 42 is the tested fallback.
 
 | Question                              | Answer                                                                                                                   |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
