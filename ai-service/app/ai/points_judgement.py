@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+from ..config.ladder_config import LadderTierConfig
 from ..models import AIType, BoardType, GameState
 from ..rules.multiplier_scoring import uses_multiplier_scoring
 
@@ -14,9 +17,22 @@ def hand_judgement_is_better(state: GameState, ai_type: AIType) -> bool:
     held up in the same test (13, 13 and 22 of 40 for the hand judgement). Other boards
     and player counts are not measured; they keep their networks. Gumbel search needs one.
     """
-    return (
-        uses_multiplier_scoring(state)
-        and state.board.type == BoardType.SQUARE8
-        and len(state.players) == 2
-        and ai_type in (AIType.MINIMAX, AIType.DESCENT, AIType.MCTS)
-    )
+    return _points_on_square8(state) and ai_type in (AIType.MINIMAX, AIType.DESCENT, AIType.MCTS)
+
+
+def points_level(tier: LadderTierConfig, state: GameState) -> LadderTierConfig | None:
+    """The tier as it plays two-player games with points on square8, or None where it stays as it is.
+
+    Levels 4 to 10 search with minimax for the time they have and judge by points_value
+    (AIConfig.race_scoring). Played offline, 24 rings each to 48 points, 28 Dec 2026:
+    level 5 beat itself with the hand judgement in 30 of 40 games. With points_value
+    minimax beat Descent at level 6 in 30 of 40. Against three other kinds of player
+    the new level 6 won 28 of 120, the old one 2.
+    """
+    if tier.difficulty < 4 or not _points_on_square8(state):
+        return None
+    return replace(tier, ai_type=AIType.MINIMAX, use_neural_net=False, turn_tactics=False)
+
+
+def _points_on_square8(state: GameState) -> bool:
+    return uses_multiplier_scoring(state) and state.board.type == BoardType.SQUARE8 and len(state.players) == 2

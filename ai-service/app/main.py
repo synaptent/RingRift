@@ -86,7 +86,7 @@ from .board_manager import BoardManager
 from .errors import NetworkRequiredError
 from .game_engine import GameEngine
 from .ai.line_reward import line_reward_prefers_elimination
-from .ai.points_judgement import hand_judgement_is_better
+from .ai.points_judgement import hand_judgement_is_better, points_level
 from .models import (
     AIConfig,
     AIType,
@@ -1749,6 +1749,13 @@ async def _get_ai_move(
     except (ValueError, KeyError, AttributeError, TypeError):
         ladder_config = None
 
+    # A named search or persona keeps the judgement it asks for.
+    race_scoring = False
+    if ladder_config is not None and request.ai_type is None and _resolve_persona_profile_id(request.persona_id) is None:
+        tuned = points_level(ladder_config, request.game_state)
+        if tuned is not None:
+            ladder_config, race_scoring = tuned, True
+
     base_ai_type = (
         ladder_config.ai_type
         if ladder_config is not None
@@ -1897,6 +1904,7 @@ async def _get_ai_move(
             gpu_tree_eval_mode=eval_mode,
             gumbel_network_tree=gumbel_network_tree,
             num_players=len(request.game_state.players),
+            race_scoring=race_scoring,
             turn_tactics=(
                 True
                 if ladder_config is not None and ladder_config.turn_tactics
