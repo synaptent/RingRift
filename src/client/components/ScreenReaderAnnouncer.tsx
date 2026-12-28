@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback, useEffectEvent } from 'react';
+import type { ScoreEnding } from '../utils/scoreEnding';
 import type { GameResult } from '../../shared/types/game';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -201,7 +202,8 @@ export const GameAnnouncements = {
   victory: (
     winnerName: string | undefined,
     condition: VictoryCondition,
-    isYou: boolean
+    isYou: boolean,
+    scoreEnding?: ScoreEnding
   ): string => {
     if (condition === 'draw') return 'Game over. The game ended in a draw.';
     if (!winnerName) {
@@ -211,7 +213,15 @@ export const GameAnnouncements = {
       return 'Game over.';
     }
 
-    const conditionText = winPhrases[condition];
+    if (condition === 'ring_elimination' && scoreEnding === 'unconfirmed') {
+      return isYou ? 'Victory! You won the game!' : `Game over. ${winnerName} won.`;
+    }
+    const conditionText =
+      condition === 'ring_elimination' && scoreEnding
+        ? scoreEnding === 'points'
+          ? 'on points'
+          : 'on a tiebreak for rings eliminated'
+        : winPhrases[condition];
     if (typeof conditionText !== 'string') return 'Game over.';
     if (isYou) {
       return `Victory! You won the game ${conditionText}!`;
@@ -582,9 +592,10 @@ export interface GameStateAnnouncementOptions {
   /** Whether the game is over */
   isGameOver?: boolean;
   /** Winner name (when game is over) */
-  winnerName?: string;
+  winnerName?: string | undefined;
   /** Victory condition */
-  victoryCondition?: VictoryCondition;
+  victoryCondition?: VictoryCondition | undefined;
+  scoreEnding?: ScoreEnding | undefined;
   /** Whether the local user is the winner */
   isWinner?: boolean;
   /** Announce function from useGameAnnouncements */
@@ -602,6 +613,7 @@ export function useGameStateAnnouncements(options: GameStateAnnouncementOptions)
     isGameOver,
     winnerName,
     victoryCondition,
+    scoreEnding,
     isWinner,
     announce,
   } = options;
@@ -655,12 +667,12 @@ export function useGameStateAnnouncements(options: GameStateAnnouncementOptions)
   useEffect(() => {
     if (isGameOver && !prevGameOverRef.current && victoryCondition !== undefined) {
       announce(
-        GameAnnouncements.victory(winnerName, victoryCondition, isWinner ?? false),
+        GameAnnouncements.victory(winnerName, victoryCondition, isWinner ?? false, scoreEnding),
         !winnerName || victoryCondition === 'draw' ? 'game_over' : isWinner ? 'victory' : 'defeat'
       );
     }
     prevGameOverRef.current = isGameOver && victoryCondition !== undefined;
-  }, [isGameOver, winnerName, victoryCondition, isWinner, announce]);
+  }, [isGameOver, winnerName, victoryCondition, scoreEnding, isWinner, announce]);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

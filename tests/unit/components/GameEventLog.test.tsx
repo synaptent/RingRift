@@ -131,10 +131,46 @@ describe('GameEventLog', () => {
   });
 
   describe('victory display', () => {
+    it('distinguishes a bare-board tiebreak from points even when just the totals change', () => {
+      const victoryState = createVictoryResult({ winner: 2 });
+      const gameState = {
+        boardType: 'square8',
+        history: [createHistoryEntry()],
+        rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
+        board: { stacks: new Map() },
+        players: [{ playerNumber: 2 }, { playerNumber: 1 }],
+      };
+      const setPoints = (points: number[], gameStatus = 'completed') =>
+        mockUseGame.mockReturnValue({
+          gameState: { ...gameState, gameStatus, turnPoints: { points, ringsAtTurnStart: 0 } },
+          victoryState,
+        });
+      const systemEvents: string[] = [];
+      setPoints([48, 1]);
+      const { result, rerender } = renderHook(() => useEventLogViewModel({ systemEvents }));
+      expect(result.current.victoryMessage).toBe('Player P2 wins · Points (target 48)');
+      setPoints([32, 47]);
+      rerender();
+      expect(result.current.victoryMessage).toBe(
+        'Player P2 wins on a tiebreak for rings eliminated'
+      );
+      setPoints([32, 47], 'active');
+      rerender();
+      expect(result.current.victoryMessage).toBe('Player P2 wins');
+      setPoints([]);
+      rerender();
+      expect(result.current.victoryMessage).toBe('Player P2 wins');
+    });
+
     it('updates a points win when only the recorded scoring rules change', () => {
       const victoryState = createVictoryResult({ winner: 2 });
       const history = [createHistoryEntry()];
-      const gameState = { boardType: 'square8', history };
+      const gameState = {
+        boardType: 'square8',
+        history,
+        players: [{ playerNumber: 1 }, { playerNumber: 2 }],
+        turnPoints: { points: [0, 144], ringsAtTurnStart: 0 },
+      };
       mockUseGame.mockReturnValue({ gameState, victoryState });
       const systemEvents: string[] = [];
       const { result, rerender } = renderHook(() => useEventLogViewModel({ systemEvents }));
@@ -161,7 +197,9 @@ describe('GameEventLog', () => {
       const { rerender } = render(
         <GameEventLog history={[]} victoryState={victory} rulesOptions={rulesOptions} />
       );
-      expect(screen.getByText('Player P1 wins · Points (target 24)')).toBeVisible();
+      expect(
+        screen.getByText('Player P1 wins · Points or ring tiebreak (target 24)')
+      ).toBeVisible();
 
       const territory = createVictoryResult({ winner: 1, reason: 'territory_control' });
       rerender(<GameEventLog history={[]} victoryState={territory} rulesOptions={rulesOptions} />);
@@ -178,7 +216,7 @@ describe('GameEventLog', () => {
           rulesOptions={rulesOptions}
         />
       );
-      expect(screen.getByText('Result: Points')).toBeVisible();
+      expect(screen.getByText('Result: Points or ring tiebreak')).toBeVisible();
       expect(screen.queryByText(/wins|target/i)).toBeNull();
     });
 

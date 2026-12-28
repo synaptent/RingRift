@@ -49,7 +49,7 @@ import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
-import { replayPointsLabel } from '../utils/replayRead';
+import { scoreEndingLabel, type ScoreEnding } from '../utils/scoreEnding';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
 import {
   pointsOf,
@@ -1616,11 +1616,16 @@ export function formatVictoryReason(reason: GameResult['reason']): string {
 
 function describeVictory(
   victory: GameResult | null | undefined,
-  rulesOptions: GameState['rulesOptions']
+  { rulesOptions, scoreEnding }: ToEventLogViewModelOptions
 ): string | null {
   if (!victory) return null;
 
-  const points = replayPointsLabel(victory.reason, rulesOptions);
+  if (victory.reason === 'ring_elimination' && victory.winner !== undefined) {
+    if (scoreEnding === 'ring_tiebreak')
+      return `Player P${victory.winner} wins on a tiebreak for rings eliminated`;
+    if (scoreEnding === 'unconfirmed') return `Player P${victory.winner} wins`;
+  }
+  const points = scoreEndingLabel(victory.reason, rulesOptions, scoreEnding);
   if (points) {
     return victory.winner === undefined
       ? `Result: ${points}`
@@ -1640,6 +1645,7 @@ function describeVictory(
 }
 
 export interface ToEventLogViewModelOptions {
+  scoreEnding?: ScoreEnding | undefined;
   /** Use the game's scoring mode to distinguish points from classic ring wins. */
   rulesOptions?: GameState['rulesOptions'];
   maxEntries?: number;
@@ -1669,7 +1675,7 @@ export function toEventLogViewModel(
   const entries: EventLogItemViewModel[] = [];
 
   // Victory entry first (if any)
-  const victoryMessage = describeVictory(victoryState, options.rulesOptions);
+  const victoryMessage = describeVictory(victoryState, options);
   if (victoryMessage) {
     entries.push({
       key: 'victory',

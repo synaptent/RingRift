@@ -1,11 +1,7 @@
 import { useState, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react';
 import { z } from 'zod';
-import {
-  isTerminalReplayStatus,
-  readWithDeadline,
-  replayPointsLabel,
-  replayReadMessage,
-} from '../utils/replayRead';
+import { isTerminalReplayStatus, readWithDeadline, replayReadMessage } from '../utils/replayRead';
+import { scoreEndingLabel } from '../utils/scoreEnding';
 import { gameApi, type GameHistoryResponse, type GameHistoryMove } from '../services/api';
 import { Badge } from './ui/Badge';
 import { formatVictoryReason } from '../adapters/gameViewModels';
@@ -654,7 +650,7 @@ export function GameHistoryPanel({
                   Result:{' '}
                   {unconfirmed
                     ? 'Unconfirmed'
-                    : (replayPointsLabel(result.reason, history?.rulesOptions) ??
+                    : (scoreEndingLabel(result.reason, history?.rulesOptions) ??
                       formatVictoryReason(result.reason))}
                 </span>
               )}

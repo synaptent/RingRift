@@ -961,6 +961,39 @@ describe('useGameStateAnnouncements', () => {
 
   describe('game end announcements', () => {
     it.each([
+      ['points', 'Victory! You won the game on points!'],
+      ['ring_tiebreak', 'Victory! You won the game on a tiebreak for rings eliminated!'],
+      ['unconfirmed', 'Victory! You won the game!'],
+    ] as const)('announces the %s result only once', (scoreEnding, expected) => {
+      const announce = jest.fn();
+      const { rerender } = renderHook(() =>
+        useGameStateAnnouncements({
+          isGameOver: true,
+          winnerName: 'Alice',
+          isWinner: true,
+          victoryCondition: 'ring_elimination',
+          scoreEnding,
+          announce,
+        })
+      );
+      rerender();
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(announce).toHaveBeenCalledWith(expected, 'victory');
+    });
+
+    it('speaks the correct result to an opponent without overriding territory or draws', () => {
+      expect(GameAnnouncements.victory('Alice', 'ring_elimination', false, 'points')).toBe(
+        'Game over. Alice won on points.'
+      );
+      expect(GameAnnouncements.victory('Alice', 'territory_control', false, 'points')).toBe(
+        'Game over. Alice won by territory control.'
+      );
+      expect(GameAnnouncements.victory(undefined, 'draw', false, 'points')).toBe(
+        'Game over. The game ended in a draw.'
+      );
+    });
+
+    it.each([
       ['ring_elimination', 'by ring elimination'],
       ['territory_control', 'by territory control'],
       ['last_player_standing', 'as last player standing'],

@@ -696,7 +696,7 @@ describe('GameHistoryPanel', () => {
       });
       mockGetGameDetails.mockResolvedValueOnce(won(2));
       render(<GameHistoryPanel gameId="game-1" />);
-      expect(await screen.findByText('Result: Points (target 24)')).toBeVisible();
+      expect(await screen.findByText('Result: Points or ring tiebreak (target 24)')).toBeVisible();
       fireEvent.click(screen.getByTestId('open-replay-button'));
       expect(await screen.findByText('Result: Unconfirmed')).toBeVisible();
       expect(screen.queryByText(/Points|Won by player /)).toBeNull();
@@ -897,11 +897,16 @@ describe('GameHistoryPanel', () => {
   });
 
   it.each([
-    [{ scoring: 'multiplier', pointsTarget: 24 }, 'Points (target 24)'],
-    [{ scoring: 'multiplier', pointsTarget: 144 }, 'Points (target 144)'],
-    [{ scoring: 'multiplier', pointsTarget: 0 }, 'Points'],
-    [{ scoring: 'multiplier', pointsTarget: 2.5 }, 'Points'],
-    [{ scoring: 'multiplier' }, 'Points'],
+    [{ scoring: 'multiplier', pointsTarget: 24 }, 'Points or ring tiebreak (target 24)'],
+    [{ scoring: 'multiplier', pointsTarget: 144 }, 'Points or ring tiebreak (target 144)'],
+    [{ scoring: 'multiplier', pointsTarget: 0 }, 'Points or ring tiebreak'],
+    [{ scoring: 'multiplier', pointsTarget: -1 }, 'Points or ring tiebreak'],
+    [
+      { scoring: 'multiplier', pointsTarget: Number.MAX_SAFE_INTEGER + 1 },
+      'Points or ring tiebreak',
+    ],
+    [{ scoring: 'multiplier', pointsTarget: 2.5 }, 'Points or ring tiebreak'],
+    [{ scoring: 'multiplier' }, 'Points or ring tiebreak'],
     [{ pointsTarget: 48 }, 'Ring Elimination'],
   ] as const)('uses the saved scoring rule for a ring result with %j', async (options, label) => {
     const rulesOptions = { swapRuleEnabled: false, ...options };

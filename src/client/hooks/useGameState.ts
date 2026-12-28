@@ -13,6 +13,7 @@
  * - Memoized transformations: prevent unnecessary re-renders
  */
 
+import { scoreEnding } from '../utils/scoreEnding';
 import { useMemo } from 'react';
 import { useGame } from '../contexts/GameContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
@@ -260,17 +261,20 @@ export function useEventLogViewModel(options: UseEventLogViewModelOptions = {}):
   const effectiveSquareRankFromBottom =
     squareRankFromBottom ?? (effectiveBoardType === 'square8' || effectiveBoardType === 'square19');
 
+  const finalScoring = scoreEnding(victoryState, gameState);
   return useMemo(() => {
     const history = gameState?.history ?? [];
     return toEventLogViewModel(history, systemEvents, victoryState, {
       maxEntries,
       boardType: effectiveBoardType,
       rulesOptions: gameState?.rulesOptions,
+      scoreEnding: finalScoring,
       squareRankFromBottom: effectiveSquareRankFromBottom,
     });
   }, [
     gameState?.history,
     gameState?.rulesOptions,
+    finalScoring,
     victoryState,
     systemEvents,
     maxEntries,
