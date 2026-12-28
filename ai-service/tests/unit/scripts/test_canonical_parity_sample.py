@@ -269,7 +269,8 @@ def test_no_database_still_skips_the_sample(monkeypatch):
     assert guards.run_parity_sample(5)
 
 
-def test_real_guard_and_checker_agree_on_exact_sample(monkeypatch, games, compare, guard):
+@pytest.fixture
+def guarded_checker(monkeypatch, compare, guard):
     def run(cmd, **kwargs):
         with monkeypatch.context() as local:
             local.setattr(sys, "argv", cmd[1:])
@@ -277,5 +278,42 @@ def test_real_guard_and_checker_agree_on_exact_sample(monkeypatch, games, compar
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(guards.subprocess, "run", run)
+    return compare
+
+
+def test_real_guard_and_checker_agree_on_exact_sample(guarded_checker):
     assert guards.main([]) == 0
-    assert sorted(compare) == ["#two\nlines", "game-1"]
+    assert sorted(guarded_checker) == ["#two\nlines", "game-1"]
+
+
+@pytest.mark.parametrize("reason", ["excluded_from_training", "non_canonical_history"])
+def test_guard_samples_five_eligible_games_out_of_nine(monkeypatch, games, guarded_checker, reason):
+    with GameReplayDB(str(games)) as db, db._get_conn() as conn:
+        conn.execute("ALTER TABLE games ADD COLUMN excluded_from_training INTEGER")
+        conn.executemany(
+            """INSERT INTO games (game_id, board_type, num_players, created_at, game_status,
+                                 total_moves, total_turns, schema_version)
+               VALUES (?, 'square8', 2, '0', 'active', 0, 0, 18)""",
+            [(f"game-{i}",) for i in range(2, 10)],
+        )
+        if reason == "excluded_from_training":
+            conn.execute("UPDATE games SET excluded_from_training=1 WHERE game_id='game-1'")
+        else:
+            conn.execute("UPDATE games SET parity_status='non_canonical_history' WHERE game_id='game-1'")
+
+    # Force the ineligible game into the first five if filtering happens too late.
+    monkeypatch.setattr(guards.random, "shuffle", lambda ids: ids.sort(key=lambda gid: gid != "game-1"))
+    assert guards.main([]) == 0
+    assert len(set(guarded_checker)) == 5
+    assert "game-1" not in guarded_checker
+
+
+def test_guard_distinguishes_empty_from_all_excluded(monkeypatch, games):
+    monkeypatch.setattr(guards, "_canonical_db_paths", lambda: [games])
+    monkeypatch.setattr(guards, "_run_parity_sample", lambda **kwargs: pytest.fail("no games eligible"))
+    with GameReplayDB(str(games)) as db, db._get_conn() as conn:
+        conn.execute("UPDATE games SET parity_status='non_canonical_history'")
+    assert not guards.run_parity_sample(5)
+    empty = games.with_name("experimental_empty.db")
+    monkeypatch.setattr(guards, "_canonical_db_paths", lambda: [empty])
+    assert guards.run_parity_sample(5)

@@ -127,13 +127,15 @@ def run_parity_sample(max_games_per_db: int) -> bool:
 
     for db_path in db_paths:
         _log(f"Parity sample: {db_path}")
-        with GameReplayDB(str(db_path)) as db, db._get_conn() as conn:
-            rows = conn.execute("SELECT game_id FROM games").fetchall()
-            game_ids = [row["game_id"] for row in rows]
-
-        if not game_ids:
-            _log("  Skipping (no games).")
-            continue
+        with GameReplayDB(str(db_path)) as db:
+            # Sample from the same population as the checker, before shuffling.
+            game_ids = db.query_replay_ids()
+            if not game_ids:
+                if db.get_game_count(exclude_training_excluded=False):
+                    _log("  No games eligible for parity in a nonempty database.")
+                    return False
+                _log("  Skipping (no games).")
+                continue
 
         random.shuffle(game_ids)
         sample_ids = game_ids[: max_games_per_db or len(game_ids)]
