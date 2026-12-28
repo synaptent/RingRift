@@ -116,7 +116,12 @@ export function setIsMobile(value: boolean) {
   mod.useIsMobile.mockReturnValue(value);
 }
 
-export function createMockSandboxContext(overrides: Partial<any> = {}): any {
+type SandboxOverrides = {
+  sandboxEngine?: Record<string, unknown> | null;
+  [field: string]: unknown;
+};
+
+export function createMockSandboxContext(overrides: SandboxOverrides = {}) {
   const config = createLocalConfig();
   const base = {
     config,
