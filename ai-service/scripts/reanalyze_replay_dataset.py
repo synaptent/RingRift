@@ -266,7 +266,7 @@ def reanalyze_replay_dataset(
         if total_moves <= 0 or not moves:
             continue
 
-        if exclude_recovery and any("recovery" in str(m.get("type", "")).lower() for m in moves):
+        if exclude_recovery and any("recovery" in move.type.value for move in moves):
             continue
 
         max_safe_move_index: int | None = None
@@ -427,7 +427,9 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--max-moves", type=int, default=None)
     p.add_argument("--no-rank-aware-values", action="store_true")
     p.add_argument("--parity-fixtures-dir", type=str, default=None)
-    p.add_argument("--exclude-recovery", action="store_true")
+    p.add_argument(
+        "--exclude-recovery", action="store_true", help="Exclude games containing recovery_slide or skip_recovery."
+    )
     p.add_argument("--policy-target", choices=["mcts_visits", "descent_softmax"], default="mcts_visits")
     p.add_argument("--policy-search-think-time-ms", type=int, default=50)
     p.add_argument("--policy-temperature", type=float, default=1.0)
