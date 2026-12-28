@@ -226,6 +226,16 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
     gameState?.players.filter((p) => p.type === 'human').length ??
     config.playerTypes.slice(0, config.numPlayers).filter((t) => t === 'human').length;
   const aiSeatCount = (gameState?.players.length ?? config.numPlayers) - humanSeatCount;
+  // The sandbox's debug switch also enables diagnostics. A display preference
+  // must never opt a player into evaluation requests or change the legal moves.
+  const [beginnerView, setBeginnerView] = React.useState(isBeginnerMode);
+  const offerBeginnerView =
+    !isInReplayMode &&
+    !isViewingHistory &&
+    gameState?.gameStatus === 'active' &&
+    gameState.boardType === 'hex8' &&
+    gameState.players.length === 2 &&
+    humanSeatCount > 0;
   // Match useSandboxPersistence without turning off saving for the next game.
   const savingUnavailable = !isInReplayMode && hasJoinedEdges(gameState?.rulesOptions);
   const sandboxModeNotes = isInReplayMode
@@ -379,7 +389,22 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
       )}
 
       <MoreSection title="On the board">
-        <OptionList options={display} />
+        {offerBeginnerView && (
+          <>
+            <OptionList
+              options={[
+                { label: 'Beginner view', checked: beginnerView, onChange: setBeginnerView },
+              ]}
+            />
+            {beginnerView && (
+              <p className="text-soft">
+                The turn guide shows your choices as they come up. Turn this off to adjust board
+                markings.
+              </p>
+            )}
+          </>
+        )}
+        {(!offerBeginnerView || !beginnerView) && <OptionList options={display} />}
       </MoreSection>
 
       <MoreSection title="Saving">
