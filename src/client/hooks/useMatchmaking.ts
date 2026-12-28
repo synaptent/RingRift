@@ -25,6 +25,7 @@ import { GameIdParamSchema } from '../../shared/validation/schemas';
 import { MatchmakingJoinPayloadSchema } from '../../shared/validation/websocketSchemas';
 import { useAuth } from '../contexts/AuthContext';
 import { getSocketBaseUrl } from '../utils/socketBaseUrl';
+import { storedAccount, tokenAccount } from '../utils/tokenAccount';
 
 /**
  * Current state of the matchmaking queue
@@ -66,6 +67,8 @@ export interface MatchmakingActions {
 export type UseMatchmakingResult = MatchmakingState & MatchmakingActions;
 
 const JOIN_TIMEOUT_MS = 30_000;
+const SIGN_IN_CHANGED = 'Your sign-in changed. Check your games before searching again.';
+const START_FAILED = 'Could not start matchmaking. Please try again.';
 const UNCONFIRMED_SEARCH =
   'Could not confirm matchmaking. Check your games before searching again.';
 
@@ -84,6 +87,7 @@ const queueStatusSchema = z.object({
 
 interface Search {
   socket: Socket<ServerToClientEvents, ClientToServerEvents>;
+  sent: boolean;
   deadline?: ReturnType<typeof setTimeout>;
 }
 
@@ -122,7 +126,7 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
     if (!search) return;
     const { socket, deadline } = search;
     clearTimeout(deadline);
-    if (leave && socket.connected) socket.emit('matchmaking:leave');
+    if (leave && search.sent && socket.connected) socket.emit('matchmaking:leave');
     socket.disconnect();
   }, []);
   useLayoutEffect(() => {
@@ -145,16 +149,22 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
         matchedGameId: null,
       }));
       try {
+        // The shared token can change before React receives the storage event.
+        // Check the very token we give the socket. The server authenticates it.
         const token = localStorage.getItem('token');
+        if (!token || tokenAccount(token) !== userId) {
+          setState({ ...IDLE, owner, error: SIGN_IN_CHANGED });
+          return;
+        }
         const socket = io(getSocketBaseUrl(), {
           path: '/socket.io',
           transports: ['websocket', 'polling'],
-          auth: token ? { token } : undefined,
+          auth: { token },
           // A disconnect cancels the server ticket. Rejoining rated play
           // requires a new explicit request.
           reconnection: false,
         }) as Socket<ServerToClientEvents, ClientToServerEvents>;
-        const search: Search = { socket };
+        const search: Search = { socket, sent: false };
         searchRef.current = search;
         const active = () => activeOwner.current === owner && searchRef.current === search;
         const ended = (error: string | null, leave = false) => {
@@ -170,11 +180,17 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
             error,
           }));
         };
+        const currentViewer = () => {
+          if (!active()) return false;
+          if (storedAccount() === userId) return true;
+          ended(SIGN_IN_CHANGED, true);
+          return false;
+        };
         // Transport connection precedes server-side queue admission. Keep
         // other launches disabled until confirmation, then wait without a cap.
         search.deadline = setTimeout(() => ended(UNCONFIRMED_SEARCH, true), JOIN_TIMEOUT_MS);
         socket.on('connect_error', (err) => {
-          if (!active()) return;
+          if (!currentViewer()) return;
           ended(
             hasMessage(err?.message)
               ? `Connection error: ${err.message}`
@@ -185,7 +201,7 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
           ended('Disconnected. Start a new search to rejoin the queue.')
         );
         socket.on('matchmaking-status', (payload: unknown) => {
-          if (!active()) return;
+          if (!search.sent || !currentViewer()) return;
           const parsed = queueStatusSchema.safeParse(payload);
           if (!parsed.success) return;
           const status = parsed.data;
@@ -202,7 +218,7 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
           }));
         });
         socket.on('match-found', (payload: MatchFoundPayload) => {
-          if (!active()) return;
+          if (!search.sent || !currentViewer()) return;
           const match = GameIdParamSchema.safeParse(payload);
           if (!match.success) {
             // A rated game may already exist. Never join another queue automatically.
@@ -224,17 +240,29 @@ export function useMatchmaking(autoNavigate = true): UseMatchmakingResult {
           if (autoNavigate) navigate(`/game/${gameId}`);
         });
         socket.on('error', (payload) => {
-          if (!active()) return;
+          if (!currentViewer()) return;
           if (payload?.event === 'matchmaking:join' || payload?.event === 'matchmaking:leave') {
             ended(hasMessage(payload.message) ? payload.message : UNCONFIRMED_SEARCH);
           }
         });
-        socket.emit('matchmaking:join', { preferences });
+        // Socket.IO flushes buffered writes before notifying connect listeners.
+        // Wait for authentication so a cancelled or replaced viewer cannot join.
+        const submit = () => {
+          if (search.sent || !currentViewer()) return;
+          search.sent = true;
+          try {
+            socket.emit('matchmaking:join', { preferences });
+          } catch {
+            ended(START_FAILED);
+          }
+        };
+        if (socket.connected) submit();
+        else socket.on('connect', submit);
       } catch {
         // Storage and socket setup can fail before connect_error is registered.
         // Discard any partial connection without retrying a rated search.
         closeSearch(false);
-        setState({ ...IDLE, owner, error: 'Could not start matchmaking. Please try again.' });
+        setState({ ...IDLE, owner, error: START_FAILED });
       }
     },
     [autoNavigate, navigate, closeSearch, userId, owner]

@@ -20,6 +20,7 @@ jest.mock('react-router-dom', () => ({
 
 // Mock socket
 const mockSocket = {
+  connected: true,
   io: { on: jest.fn(), off: jest.fn() },
   auth: {} as { token?: string },
   connect: jest.fn(),
@@ -464,6 +465,27 @@ describe('LobbyPage', () => {
       mockSocket.on.mock.calls.find(([name]) => name === 'lobby:game_created')?.[1](game);
     });
     expect(screen.queryAllByText(/Player1.s Game/)).toHaveLength(1);
+  });
+
+  it('drops a late rated match when another tab has already changed accounts', async () => {
+    (gameApi.getAvailableGames as jest.Mock).mockResolvedValue({ games: [] });
+    render(
+      <BrowserRouter>
+        <LobbyPage />
+      </BrowserRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Find Match' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Searching' }));
+    const listener = (event: string) =>
+      [...mockSocket.on.mock.calls].reverse().find(([name]) => name === event)?.[1];
+    act(() => listener('matchmaking-status')({ inQueue: true, queuePosition: 1 }));
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    localStorage.setItem('token', 'header.' + btoa(JSON.stringify({ userId: 'other' })) + '.sig');
+    act(() => listener('match-found')({ gameId: 'cm12345678901234567890123' }));
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(screen.getByText(/your sign-in changed/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Find Match' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
   });
 
   it('uses the signed-in rating for Find Match and discloses rated play', async () => {

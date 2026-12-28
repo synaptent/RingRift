@@ -13,6 +13,8 @@ import { QueueStatus } from '@/client/components/QueueStatus';
 import { useMatchmaking } from '@/client/hooks/useMatchmaking';
 import type { MatchmakingPreferences } from '@/shared/types/websocket';
 
+const accessToken = (userId: string, sequence = 1) =>
+  'test.' + btoa(JSON.stringify({ userId, sequence })) + '.signature';
 let mockViewer: string | null;
 jest.mock('@/client/contexts/AuthContext', () => ({
   useAuth: () => ({ user: mockViewer ? { id: mockViewer } : null }),
@@ -28,14 +30,15 @@ jest.mock('react-router-dom', () => ({
 }));
 
 // Track registered event handlers
-const eventHandlers: Record<string, Function> = {};
+type Handler = (payload?: unknown) => void;
+const eventHandlers: Record<string, Handler> = {};
 
 // Mock socket.io-client
 const mockSocket = {
   connected: true,
-  on: jest.fn((event: string, handler: Function) => {
+  on: jest.fn(function (this: unknown, event: string, handler: Handler) {
     eventHandlers[event] = handler;
-    return mockSocket;
+    return this;
   }),
   off: jest.fn(),
   emit: jest.fn(),
@@ -58,6 +61,7 @@ describe('useMatchmaking', () => {
     mockSocket.connected = true;
     Object.keys(eventHandlers).forEach((key) => delete eventHandlers[key]);
     localStorage.clear();
+    localStorage.setItem('token', accessToken('first'));
   });
 
   const createPreferences = (
@@ -226,9 +230,151 @@ describe('useMatchmaking', () => {
     );
   });
 
+  describe('shared sign-in before the storage event reaches React', () => {
+    it.each([accessToken('second'), 'invalid', null])(
+      'does not open a socket with a different or absent sign-in (%#)',
+      (token) => {
+        const { result } = renderHook(() => useMatchmaking());
+        if (token) localStorage.setItem('token', token);
+        else localStorage.removeItem('token');
+        act(() => result.current.joinQueue(createPreferences()));
+        expect(jest.requireMock('socket.io-client').io).not.toHaveBeenCalled();
+        expect(result.current.isConnecting).toBe(false);
+        expect(result.current.error).toMatch(/sign-in/i);
+        localStorage.setItem('token', accessToken('first', 2));
+        act(() => result.current.joinQueue(createPreferences()));
+        expect(mockSocket.emit).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('does not buffer a rated join while another tab changes the handshake owner', () => {
+      mockSocket.connected = false;
+      const { result } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      expect(mockSocket.emit).not.toHaveBeenCalled();
+      localStorage.setItem('token', accessToken('second'));
+      mockSocket.connected = true;
+      act(() => eventHandlers.connect?.());
+      expect(mockSocket.emit).not.toHaveBeenCalled();
+      expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+      expect(result.current.isConnecting).toBe(false);
+      expect(result.current.error).toMatch(/sign-in/i);
+    });
+
+    it('ignores unsolicited notices before the search has been submitted', () => {
+      mockSocket.connected = false;
+      const { result } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      act(() => {
+        eventHandlers['matchmaking-status']({ inQueue: true });
+        eventHandlers['match-found']({ gameId: previousGame });
+      });
+      expect(result.current).toMatchObject({
+        inQueue: false,
+        isConnecting: true,
+        matchedGameId: null,
+      });
+      expect(mockNavigate).not.toHaveBeenCalled();
+      mockSocket.connected = true;
+      act(() => eventHandlers.connect?.());
+      expect(mockSocket.emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows one send on connection after a same-account token rotation', () => {
+      mockSocket.connected = false;
+      const { result } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      expect(mockSocket.emit).not.toHaveBeenCalled();
+      localStorage.setItem('token', accessToken('first', 2));
+      mockSocket.connected = true;
+      act(() => {
+        eventHandlers.connect?.();
+        eventHandlers.connect?.();
+      });
+      expect(mockSocket.emit).toHaveBeenCalledTimes(1);
+      expect(mockSocket.emit).toHaveBeenCalledWith('matchmaking:join', {
+        preferences: createPreferences(),
+      });
+      act(() => eventHandlers['match-found']({ gameId: currentGame }));
+      expect(mockNavigate).toHaveBeenCalledWith('/game/' + currentGame);
+    });
+
+    it('recovers if sending fails on the delayed connect callback', () => {
+      mockSocket.connected = false;
+      const { result } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      expect(mockSocket.emit).not.toHaveBeenCalled();
+      mockSocket.connected = true;
+      mockSocket.emit.mockImplementationOnce(() => {
+        throw new Error('transport');
+      });
+      act(() => eventHandlers.connect?.());
+      expect(result.current.isConnecting).toBe(false);
+      expect(result.current.error).toMatch(/try again/i);
+      expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('cannot send a late join after a cancellation', () => {
+      mockSocket.connected = false;
+      const { result } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      act(() => result.current.leaveQueue());
+      mockSocket.connected = true;
+      act(() => eventHandlers.connect?.());
+      expect(mockSocket.emit).not.toHaveBeenCalled();
+    });
+
+    it('cancels only the submitted ticket after an account switch and ignores its late match', () => {
+      const { result } = renderHook(() => useMatchmaking());
+      act(() => result.current.joinQueue(createPreferences()));
+      act(() => eventHandlers['matchmaking-status']({ inQueue: true, queuePosition: 1 }));
+      localStorage.setItem('token', accessToken('second'));
+      act(() => result.current.leaveQueue());
+      act(() => {
+        eventHandlers['matchmaking-status']({ inQueue: true });
+        eventHandlers['match-found']({ gameId: previousGame });
+      });
+      expect(mockSocket.emit).toHaveBeenCalledTimes(2);
+      expect(mockSocket.emit).toHaveBeenLastCalledWith('matchmaking:leave');
+      expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+      expect(result.current.inQueue).toBe(false);
+      expect(result.current.matchedGameId).toBeNull();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    it.each(['matchmaking-status', 'match-found', 'error', 'connect_error'])(
+      'discards %s before exposing the former account’s queue or game',
+      (event) => {
+        const { result } = renderHook(() => useMatchmaking());
+        act(() => result.current.joinQueue(createPreferences()));
+        localStorage.removeItem('token');
+        act(() =>
+          eventHandlers[event]({
+            inQueue: true,
+            queuePosition: 1,
+            gameId: previousGame,
+            event: 'matchmaking:join',
+            message: 'Former viewer',
+          })
+        );
+        expect(result.current).toMatchObject({
+          isConnecting: false,
+          inQueue: false,
+          queuePosition: null,
+          matchFound: false,
+          matchedGameId: null,
+        });
+        expect(result.current.error).toMatch(/sign-in/i);
+        expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
+        localStorage.setItem('token', accessToken('first', 2));
+        act(() => eventHandlers['match-found']({ gameId: previousGame }));
+        expect(mockNavigate).not.toHaveBeenCalled();
+      }
+    );
+  });
+
   describe('viewer changes', () => {
     it.each(['second', null])('retires an active search before showing it to %s', (viewer) => {
-      localStorage.setItem('token', 'first-session');
       const renders: Array<boolean> = [];
       const { result, rerender } = renderHook(() => {
         const queue = useMatchmaking();
@@ -247,7 +393,7 @@ describe('useMatchmaking', () => {
       expect(result.current.inQueue).toBe(true);
       renders.length = 0;
       mockViewer = viewer;
-      if (viewer) localStorage.setItem('token', 'other-session');
+      if (viewer) localStorage.setItem('token', accessToken('second'));
       else localStorage.removeItem('token');
       rerender();
       act(() => {
@@ -298,10 +444,10 @@ describe('useMatchmaking', () => {
     });
 
     it('keeps a refreshed viewer, clears a finished match on switch and ignores callbacks after unmount', () => {
-      localStorage.setItem('token', 'initial');
+      localStorage.setItem('token', accessToken('first', 1));
       const { result, rerender, unmount } = renderHook(() => useMatchmaking());
       act(() => result.current.joinQueue(createPreferences()));
-      localStorage.setItem('token', 'refreshed');
+      localStorage.setItem('token', accessToken('first', 2));
       rerender();
       expect(mockSocket.disconnect).not.toHaveBeenCalled();
       act(() => eventHandlers['match-found']({ gameId: currentGame }));
@@ -319,12 +465,12 @@ describe('useMatchmaking', () => {
 
   describe('socket event handling', () => {
     it('authenticates with the signed-in session and stays connected on a queue update until unmount', () => {
-      localStorage.setItem('token', 'signed-in-session');
+      localStorage.setItem('token', accessToken('first', 3));
       const { result, unmount } = renderHook(() => useMatchmaking());
       act(() => result.current.joinQueue(createPreferences()));
       expect(jest.requireMock('socket.io-client').io).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ auth: { token: 'signed-in-session' } })
+        expect.objectContaining({ auth: { token: accessToken('first', 3) } })
       );
       act(() =>
         eventHandlers['matchmaking-status']({
@@ -742,11 +888,14 @@ describe('useMatchmaking', () => {
           });
           expect(result.current.error).toMatch(/confirm/i);
           expect(mockSocket.disconnect).toHaveBeenCalledTimes(1);
-          expect(mockSocket.emit).toHaveBeenCalledTimes(connected ? 2 : 1);
-          expect(mockSocket.emit).toHaveBeenNthCalledWith(1, 'matchmaking:join', {
-            preferences: createPreferences(),
-          });
-          if (connected) expect(mockSocket.emit).toHaveBeenLastCalledWith('matchmaking:leave');
+          expect(mockSocket.emit).toHaveBeenCalledTimes(connected ? 2 : 0);
+          if (connected) {
+            expect(mockSocket.emit).toHaveBeenNthCalledWith(1, 'matchmaking:join', {
+              preferences: createPreferences(),
+            });
+            expect(mockSocket.emit).toHaveBeenLastCalledWith('matchmaking:leave');
+          }
+          mockSocket.connected = true;
           act(() => result.current.joinQueue(createPreferences()));
           act(() => {
             late['matchmaking-status']({ inQueue: true });
