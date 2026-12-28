@@ -170,6 +170,13 @@ describe('scenarioLoader', () => {
           expect(localStorageMock.getItem(key)).toBe(stored);
         });
 
+        it('reports a duplicate even when the other row cannot be displayed', () => {
+          const [card] = loadCustomScenarios();
+          expect(deleteCustomScenario(card)).toBe('duplicate');
+          expect(localStorageMock.setItem).not.toHaveBeenCalled();
+          expect(localStorageMock.getItem(key)).toBe(stored);
+        });
+
         it('refuses to overwrite multiple positions via one ID', () => {
           expect(() => saveCustomScenario({ ...target, name: 'Replacement' })).toThrow();
           expect(localStorageMock.setItem).not.toHaveBeenCalled();

@@ -289,13 +289,14 @@ function readCustomScenarios(operation: 'display' | 'save' | 'delete'): unknown[
 }
 
 class ScenarioLimitError extends Error {}
+class DuplicateScenarioError extends Error {}
 
 // A picker action names exactly one position. Count even unreadable cards
 // before dropping the old row so a shared ID cannot destroy both saves.
 function withoutScenario(existing: unknown[], id: string, operation: 'save' | 'delete'): unknown[] {
   const retained = existing.filter((row) => !hasScenarioId(row) || row.id !== id);
   if (existing.length - retained.length > 1) {
-    throw new Error('More than one saved position has this scenario ID.');
+    throw new DuplicateScenarioError('More than one saved position has this scenario ID.');
   }
   // Only a new visible position needs a free slot. A replacement must
   // preserve the rest of the list, even for older saves above today's cap.
@@ -335,21 +336,25 @@ export function saveCustomScenario(scenario: LoadableScenario): void {
  * Callers passing an ID request removal of its current version.
  */
 export function deleteCustomScenario(id: string): boolean;
-export function deleteCustomScenario(card: LoadableScenario): boolean | 'changed';
-export function deleteCustomScenario(target: string | LoadableScenario): boolean | 'changed' {
+export function deleteCustomScenario(card: LoadableScenario): boolean | 'changed' | 'duplicate';
+export function deleteCustomScenario(
+  target: string | LoadableScenario
+): boolean | 'changed' | 'duplicate' {
   try {
     const existing = readCustomScenarios('delete');
     const id = typeof target === 'string' ? target : target.id;
+    // Check uniqueness before comparing a card to the first match.
+    const filtered = withoutScenario(existing, id, 'delete');
     if (typeof target !== 'string') {
       // Ignore unrelated writes. Compare and remove from the same list.
       const original = savedRows.get(target);
       const current = existing.find((row) => hasScenarioId(row) && row.id === id);
       if (!original || JSON.stringify(current) !== JSON.stringify(original)) return 'changed';
     }
-    const filtered = withoutScenario(existing, id, 'delete');
     localStorage.setItem(CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify(filtered));
     return true;
   } catch (err) {
+    if (typeof target !== 'string' && err instanceof DuplicateScenarioError) return 'duplicate';
     console.error('Failed to delete custom scenario from localStorage', err);
     return false;
   }

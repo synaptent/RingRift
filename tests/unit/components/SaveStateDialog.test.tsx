@@ -142,6 +142,7 @@ describe('SaveStateDialog', () => {
       expect(restored).toMatchObject({
         name: 'First move',
         description: 'Keep this reply',
+        keepSeats: true,
         state: { currentPlayer: 1, rngSeed: 123, moveHistory: [] },
       });
       expect(mockSaveCurrentGameState).toHaveBeenCalledTimes(1);

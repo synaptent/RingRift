@@ -838,6 +838,34 @@ describe('ScenarioPickerModal', () => {
       }
     });
 
+    it('explains the shared ID for either duplicate and keeps both positions exportable', async () => {
+      const storage = jest.requireActual<typeof scenarioLoader>(
+        '../../../src/client/sandbox/scenarioLoader'
+      );
+      const key = CUSTOM_SCENARIOS_STORAGE_KEY;
+      const positions = [mockCustomScenarios[0], { ...mockCustomScenarios[0], name: 'A revision' }];
+      const original = JSON.stringify(positions, null, 2);
+      try {
+        localStorage.setItem(key, original);
+        mockLoadCustomScenarios.mockImplementation(storage.loadCustomScenarios);
+        mockDeleteCustomScenario.mockImplementation(storage.deleteCustomScenario);
+        const { user } = await renderOpenModal({ developerToolsEnabled: true });
+        await user.click(screen.getByText(/My Scenarios/));
+        for (const index of [1, 0]) {
+          await user.click(screen.getAllByRole('button', { name: 'Delete' })[index]);
+          expect(screen.getByRole('alert')).toHaveTextContent(positions[index].name);
+          expect(screen.getByRole('alert')).toHaveTextContent(/same ID.*nothing was deleted/i);
+          expect(localStorage.getItem(key)).toBe(original);
+          await user.click(screen.getAllByRole('button', { name: 'Export' })[index]);
+          expect(mockExportScenarioToFile).toHaveBeenLastCalledWith(
+            expect.objectContaining(positions[index])
+          );
+        }
+      } finally {
+        localStorage.removeItem(key);
+      }
+    });
+
     it('keeps a preview and lets the player export a card removed in another tab', async () => {
       const storage = jest.requireActual<typeof scenarioLoader>(
         '../../../src/client/sandbox/scenarioLoader'

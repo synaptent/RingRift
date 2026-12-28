@@ -54,7 +54,10 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
   // overlap a saved position. Only device saves can write through Delete.
   const [imports, setImports] = useState<ImportedPreview[]>([]);
   const previews = imports.flatMap(({ scenario }) => (scenario ? [scenario] : []));
-  const [deleteConflict, setDeleteConflict] = useState<LoadableScenario | null>(null);
+  const [deleteConflict, setDeleteConflict] = useState<{
+    scenario: LoadableScenario;
+    reason: 'changed' | 'duplicate';
+  } | null>(null);
   const [deviceIssue, setDeviceIssue] = useState<DeviceSaveIssue | null>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -124,15 +127,17 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
       return;
     }
     const result = deleteCustomScenario(scenario);
-    if (result === 'changed') {
-      setDeleteConflict(scenario);
+    if (result === 'changed' || result === 'duplicate') {
+      setError(null);
+      setDeleteConflict({ scenario, reason: result });
       return;
     }
     if (!result) {
+      setDeleteConflict(null);
       setError('Could not delete this scenario. Check browser storage access and try again.');
       return;
     }
-    if (deleteConflict === scenario) setDeleteConflict(null);
+    if (deleteConflict?.scenario === scenario) setDeleteConflict(null);
     setError(null);
     setScenarios((prev) => ({
       ...prev,
@@ -338,8 +343,10 @@ export const ScenarioPickerModal: React.FC<ScenarioPickerModalProps> = ({
             </Button>
           }
         >
-          <span className="break-words">{deleteConflict.name}</span> changed or was removed. Nothing
-          was deleted. You can export the copy shown here before refreshing.
+          <span className="break-words">{deleteConflict.scenario.name}</span>{' '}
+          {deleteConflict.reason === 'duplicate'
+            ? 'has the same ID as another saved position. Nothing was deleted. You can export each visible copy separately.'
+            : 'changed or was removed. Nothing was deleted. You can export the copy shown here before refreshing.'}
         </StatusBanner>
       )}
 
