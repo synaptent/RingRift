@@ -8,6 +8,10 @@ import App from '../../../src/client/App';
 import { GameProvider, useGame } from '../../../src/client/contexts/GameContext';
 import { useBackendConnectionShell } from '../../../src/client/hooks/useBackendConnectionShell';
 import { useBackendChat } from '../../../src/client/hooks/useBackendChat';
+import {
+  recheckStoredAccount,
+  subscribeToStoredAccount,
+} from '../../../src/client/utils/tokenAccount';
 import { serializeBoardState } from '../../../src/shared/engine/contracts/serialization';
 import { createTestGameState } from '../../utils/fixtures';
 
@@ -121,6 +125,25 @@ beforeEach(() => {
 });
 afterEach(() => {
   localStorage.clear();
+});
+
+it('stops browser and socket notifications when a room unsubscribes', () => {
+  const notify = jest.fn();
+  const unsubscribe = subscribeToStoredAccount(notify);
+  const change = () => {
+    recheckStoredAccount();
+    fireEvent(window, new StorageEvent('storage', { key: 'token' }));
+    fireEvent(document, new Event('visibilitychange'));
+  };
+  try {
+    change();
+    expect(notify).toHaveBeenCalledTimes(3);
+  } finally {
+    unsubscribe();
+  }
+  notify.mockClear();
+  change();
+  expect(notify).not.toHaveBeenCalled();
 });
 
 it('offers sign-in on a spectator link and returns to the same game without a guest socket', async () => {
@@ -261,7 +284,12 @@ it.each(['/game/room', '/spectate/room'])(
       });
     });
     expect(original.disconnect).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('room')).not.toHaveTextContent('prior event');
+    expect(screen.queryByText(/prior event|earlier message/)).toBeNull();
+    expect(screen.queryByTestId('room')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(/sign-in changed/i);
+    expect(screen.getByRole('link', { name: 'Reload game' })).toHaveAttribute('href', path);
+    expect(mockOpen).toHaveBeenCalledTimes(1);
     viewer('second');
     transport();
     view.rerender(route(path));
@@ -270,3 +298,107 @@ it.each(['/game/room', '/spectate/room'])(
     expect(mockOpen.mock.calls[1][1].auth).toEqual({ token: tokenFor('second') });
   }
 );
+
+it.each(['logout', 'malformed token', 'return to tab', 'blocked storage'])(
+  'hides the old room on %s and starts clean when the original viewer returns',
+  async (change) => {
+    const path = '/game/room?view=2#chat';
+    const { original } = await openRoom(path);
+    const read = jest.spyOn(Storage.prototype, 'getItem');
+    try {
+      if (change === 'logout') localStorage.removeItem('token');
+      if (change === 'malformed token') localStorage.setItem('token', 'broken');
+      if (change === 'return to tab') localStorage.setItem('token', tokenFor('second'));
+      if (change === 'blocked storage')
+        read.mockImplementation(() => {
+          throw new Error('blocked');
+        });
+      if (change === 'return to tab') fireEvent(document, new Event('visibilitychange'));
+      else
+        act(() => {
+          original.emit('chat_message', {
+            sender: 'one',
+            text: 'late message',
+            timestamp: new Date().toISOString(),
+          });
+        });
+      expect(screen.queryByTestId('room')).toBeNull();
+      expect(screen.getByRole('link', { name: 'Reload game' })).toHaveAttribute('href', path);
+      expect(original.disconnect).toHaveBeenCalledTimes(1);
+      expect(mockOpen).toHaveBeenCalledTimes(1);
+    } finally {
+      read.mockRestore();
+    }
+    mockPaint.mockClear();
+    viewer('first');
+    transport();
+    fireEvent(window, new StorageEvent('storage', { key: 'token' }));
+    await waitFor(() => expect(mockOpen).toHaveBeenCalledTimes(2));
+    expectCleanFrames('first', 'room');
+  }
+);
+
+it('keeps the same room and draft when only credentials refresh', async () => {
+  const { original } = await openRoom('/game/room');
+  localStorage.setItem('token', tokenFor('first', 2));
+  fireEvent(window, new StorageEvent('storage', { key: 'token' }));
+  fireEvent(document, new Event('visibilitychange'));
+  expect(screen.getByTestId('room')).toHaveTextContent('earlier message');
+  expect(screen.getByRole('textbox')).toHaveValue('unsent');
+  expect(original.disconnect).not.toHaveBeenCalled();
+  expect(mockOpen).toHaveBeenCalledTimes(1);
+});
+
+it('waits for the signed-in profile to match storage before mounting a room', async () => {
+  viewer('first');
+  localStorage.setItem('token', tokenFor('second'));
+  const view = render(route('/spectate/room'));
+  expect(screen.getByRole('alert')).toHaveTextContent(/sign-in changed/i);
+  expect(mockPaint).not.toHaveBeenCalled();
+  expect(mockOpen).not.toHaveBeenCalled();
+  viewer('second');
+  transport();
+  view.rerender(route('/spectate/room'));
+  await screen.findByTestId('room');
+  expectCleanFrames('second', 'room');
+  expect(mockOpen).toHaveBeenCalledTimes(1);
+});
+
+it('clears a quiet room on a storage event without waiting for any socket traffic', async () => {
+  const { original } = await openRoom('/spectate/room');
+  localStorage.setItem('token', tokenFor('second'));
+  fireEvent(window, new StorageEvent('storage', { key: 'token' }));
+  expect(screen.queryByTestId('room')).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent(/sign-in changed/i);
+  expect(original.disconnect).toHaveBeenCalledTimes(1);
+  expect(mockOpen).toHaveBeenCalledTimes(1);
+});
+
+it('clears the prior room if a transport close is the first event after a switch', async () => {
+  const { original } = await openRoom('/game/room');
+  localStorage.setItem('token', tokenFor('second'));
+  act(() => {
+    original.connected = false;
+    original.emit('disconnect', 'transport close');
+  });
+  expect(screen.queryByTestId('room')).toBeNull();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent(/sign-in changed/i);
+  expect(original.disconnect).toHaveBeenCalledTimes(1);
+  expect(mockOpen).toHaveBeenCalledTimes(1);
+});
+
+it('allows sign-out and signing in to watch without a storage event in this tab', async () => {
+  const { view, original } = await openRoom('/spectate/room');
+  viewer(null);
+  view.rerender(route());
+  expect(screen.getByRole('link', { name: 'Sign in to watch' })).toBeVisible();
+  expect(original.disconnect).toHaveBeenCalledTimes(1);
+  mockPaint.mockClear();
+  viewer('second');
+  transport();
+  view.rerender(route());
+  await waitFor(() => expect(mockOpen).toHaveBeenCalledTimes(2));
+  expectCleanFrames('second', 'room');
+  expect(screen.queryByRole('alert')).toBeNull();
+});

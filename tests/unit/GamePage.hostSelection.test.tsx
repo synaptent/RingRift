@@ -1,4 +1,3 @@
-import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
@@ -30,6 +29,11 @@ jest.mock('../../src/client/contexts/AuthContext', () => ({
   __esModule: true,
   useAuth: () => ({ user: { id: 'test-user' }, isLoading: false }),
 }));
+
+beforeEach(() => {
+  localStorage.setItem('token', 'test.' + btoa(JSON.stringify({ userId: 'test-user' })) + '.sig');
+});
+afterEach(() => localStorage.removeItem('token'));
 
 describe('App host selection (backend vs sandbox)', () => {
   it('uses BackendGameHost for /game/:gameId', async () => {
