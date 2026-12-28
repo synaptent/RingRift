@@ -63,6 +63,7 @@
     "smoke:product": "bash scripts/product_smoke_test.sh",
     "ci:workflow:check": "python3 scripts/check_github_workflows.py",
     "ai:surface:check": "python3 scripts/check_ai_surface.py",
+    "quality:baseline": "python3 scripts/code_health_baseline.py",
     "reviewer:check": "python3 scripts/check_reviewer_surface.py",
     "reviewer:packet": "python3 scripts/build_reviewer_packet.py --clean",
     "build": "npm run build:server && npm run build:client",
