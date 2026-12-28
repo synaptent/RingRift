@@ -258,7 +258,7 @@ function MoveItem({
 
       {/* Player indicator */}
       <span
-        className={`h-3 w-3 shrink-0 rounded-full ${playerColorClass}`}
+        className={`h-3 w-3 shrink-0 rounded-full shadow-[0_0_0_2px_var(--color-rim)] ${playerColorClass}`}
         aria-label={`Player ${move.player}`}
       />
 

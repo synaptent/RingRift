@@ -281,11 +281,7 @@ export type Mutator<T extends GameAction> = (state: GameState, action: T) => Gam
  * Events
  */
 export type GameEventType =
-  | 'GAME_INITIALIZED'
-  | 'ACTION_PROCESSED'
-  | 'PHASE_CHANGED'
-  | 'GAME_COMPLETED'
-  | 'ERROR_OCCURRED';
+  'GAME_INITIALIZED' | 'ACTION_PROCESSED' | 'PHASE_CHANGED' | 'GAME_COMPLETED' | 'ERROR_OCCURRED';
 
 /** Payload for ACTION_PROCESSED events */
 export interface ActionProcessedPayload {

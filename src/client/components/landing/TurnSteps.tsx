@@ -1,19 +1,57 @@
-import { HexSpaceArt, MarkerArt, StackArt } from '../board/pieces';
+import { useId } from 'react';
+import { useLook } from '../../contexts/ThemeContext';
+import { MarkerArt, SquareSpaceArt, StackArt } from '../board/pieces';
 
 type Step = 'place' | 'move' | 'claim';
 
+/** Four spaces in a row, the same four in every step. */
 function StepArt({ step }: { step: Step }) {
+  const lattice = useLook() === 'lattice';
+  const arrow = useId().replace(/[^\w-]/g, '');
   return (
-    <svg viewBox="-70 -75 325 140" className="h-28 w-auto sm:h-32" aria-hidden="true">
-      {[-10, 90, 190].map((x) => (
-        <HexSpaceArt key={x} x={x} y={0} owner={step === 'claim' ? 1 : undefined} />
+    <svg viewBox="-62 -80 424 142" className="w-full max-w-sm" aria-hidden="true">
+      {lattice ? (
+        <path d="M0 0H300" stroke="var(--color-ink)" strokeWidth={2} opacity={0.3} />
+      ) : (
+        <rect x={-60} y={-60} width={420} height={120} rx={8} fill="var(--color-wood)" />
+      )}
+      {[0, 1, 2, 3].map((x) => (
+        <SquareSpaceArt
+          key={x}
+          x={x * 100}
+          y={0}
+          dark={x % 2 === 1}
+          owner={step === 'claim' ? 1 : undefined}
+        />
       ))}
-      {step === 'place' && <StackArt x={90} y={0} rings={[1, 1, 1]} />}
+      {step === 'place' && <StackArt x={0} y={0} rings={[1, 1]} />}
       {step === 'move' && (
         <>
-          <MarkerArt x={-10} y={0} player={1} />
-          <StackArt x={90} y={0} rings={[2]} />
-          <StackArt x={190} y={0} rings={[1, 1]} />
+          <defs>
+            <marker
+              id={arrow}
+              markerWidth={24}
+              markerHeight={24}
+              refX={12}
+              refY={12}
+              orient="auto"
+              markerUnits="userSpaceOnUse"
+            >
+              <path d="M3 3L21 12L3 21z" fill="var(--color-ink)" />
+            </marker>
+          </defs>
+          <MarkerArt x={0} y={0} player={1} />
+          <StackArt x={100} y={0} rings={[2]} showHeight={false} />
+          <StackArt x={300} y={0} rings={[1, 1, 2]} />
+          <path
+            d="M10 -56C70 -74 190 -74 246 -58"
+            fill="none"
+            stroke="var(--color-ink)"
+            strokeWidth={5}
+            strokeDasharray="1 13"
+            strokeLinecap="round"
+            markerEnd={`url(#${arrow})`}
+          />
         </>
       )}
     </svg>

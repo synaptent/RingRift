@@ -112,8 +112,7 @@ export type TerritoryValidationResult = {
  * Result of applying a territory mutation.
  */
 export type TerritoryMutationResult =
-  | { success: true; newState: GameState }
-  | { success: false; reason: string };
+  { success: true; newState: GameState } | { success: false; reason: string };
 
 /**
  * Minimal context required to process a region on a given board.

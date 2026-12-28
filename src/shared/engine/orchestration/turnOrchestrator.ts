@@ -3209,19 +3209,17 @@ export function getValidMoves(state: GameState): Move[] {
       // Expose a separate move for each valid count, in ascending order.
       const moves: Move[] = enumeratePlacementOptions(state, player).flatMap(
         ({ position: pos, counts }) =>
-          counts.map(
-            (placementCount): Move => ({
-              id: `place-${positionToString(pos)}-${placementCount}-${moveNumber}`,
-              type: 'place_ring',
-              player,
-              to: pos,
-              placementCount,
-              placedOnStack: state.board.stacks.has(positionToString(pos)),
-              timestamp: new Date(),
-              thinkTime: 0,
-              moveNumber,
-            })
-          )
+          counts.map((placementCount): Move => ({
+            id: `place-${positionToString(pos)}-${placementCount}-${moveNumber}`,
+            type: 'place_ring',
+            player,
+            to: pos,
+            placementCount,
+            placedOnStack: state.board.stacks.has(positionToString(pos)),
+            timestamp: new Date(),
+            thinkTime: 0,
+            moveNumber,
+          }))
       );
 
       // Add skip placement if eligible

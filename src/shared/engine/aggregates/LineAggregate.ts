@@ -113,8 +113,7 @@ export type LineValidationResult = {
  * Result of applying a line mutation.
  */
 export type LineMutationResult =
-  | { success: true; newState: GameState }
-  | { success: false; reason: string };
+  { success: true; newState: GameState } | { success: false; reason: string };
 
 /**
  * Options that control how line-processing moves are enumerated.

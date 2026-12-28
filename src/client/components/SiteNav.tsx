@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import clsx from 'clsx';
 import { useAuth } from '../contexts/AuthContext';
+import { ThemeButton } from './game/ThemeButton';
 import { SettingsModal } from './SettingsModal';
 import { BrandMark } from './ui/BrandMark';
 import { Button } from './ui/Button';
@@ -23,16 +24,6 @@ const MEMBER_LINKS = [
   { to: '/history', label: 'History' },
   { to: '/profile', label: 'Profile' },
 ];
-
-function SettingsIcon() {
-  return (
-    <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-      <path strokeLinecap="round" d="M4 7h9m5 0h2M4 17h2m5 0h9" />
-      <circle cx="15.5" cy="7" r="2.5" />
-      <circle cx="8.5" cy="17" r="2.5" />
-    </svg>
-  );
-}
 
 /** The bar at the top of every page, for guests and signed-in players alike. */
 export function SiteNav() {
@@ -78,10 +69,12 @@ export function SiteNav() {
       </a>
 
       <nav aria-label="Main" className="relative z-20 px-[max(1rem,4vw)] text-ink">
-        <div className="flex min-h-16 items-center gap-x-8">
+        <div className="flex min-h-16 items-center gap-x-3 lg:gap-x-8">
           <Link to="/" className="flex min-h-11 items-center gap-2.5">
             <BrandMark className="h-8 w-8 shrink-0" />
-            <span className="font-display text-2xl font-extrabold">RingRift</span>
+            <span className="font-display text-2xl font-extrabold max-[374px]:text-xl max-[359px]:sr-only">
+              RingRift
+            </span>
           </Link>
 
           <div className="hidden gap-x-6 lg:flex">
@@ -102,15 +95,7 @@ export function SiteNav() {
           </div>
 
           <div className="ml-auto flex items-center gap-2 sm:gap-3">
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-soft hover:bg-raised hover:text-ink"
-              aria-label="Open settings"
-              title="Settings (Ctrl+,)"
-            >
-              <SettingsIcon />
-            </button>
+            <ThemeButton compact onOpen={() => setSettingsOpen(true)} />
 
             {user ? (
               <>
@@ -131,7 +116,13 @@ export function SiteNav() {
               </>
             ) : (
               location.pathname !== '/login' && (
-                <ButtonLink to="/login" state={signInState} variant="secondary" size="sm">
+                <ButtonLink
+                  to="/login"
+                  state={signInState}
+                  variant="secondary"
+                  size="sm"
+                  className="whitespace-nowrap"
+                >
                   Sign in
                 </ButtonLink>
               )

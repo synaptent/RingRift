@@ -170,6 +170,11 @@ describe('puzzle loading', () => {
       ['chart', 2, 'blue'],
       ['notebook', 1, 'blue'],
       ['notebook', 2, 'rust'],
+      ['approachable', 1, 'red'],
+      ['lattice', 1, 'black'],
+      ['lattice', 2, 'white'],
+      ['original', 1, 'green'],
+      ['original', 2, 'blue'],
     ])("names the %s look's own colour for player %i", async (look, player, name) => {
       const puzzle = bank.puzzles.find((p: ChainPuzzle) => p.state.currentPlayer === player);
       localStorage.setItem('ringrift:look', look);

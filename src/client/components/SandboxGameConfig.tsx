@@ -10,7 +10,6 @@ import { GuestReplays } from './GuestReplays';
 import { NotationImportButton } from './NotationImportDialog';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import { Button } from './ui/Button';
-import { ThemeButton } from './game/ThemeButton';
 import { InlineAlert } from './ui/InlineAlert';
 import { Select } from './ui/Select';
 
@@ -155,10 +154,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
 
   return (
     <div className="mx-auto max-w-5xl space-y-8 pb-28 sm:pb-6">
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-4xl leading-none font-extrabold sm:text-5xl">Start a game</h1>
-        <ThemeButton />
-      </div>
+      <h1 className="text-4xl leading-none font-extrabold sm:text-5xl">Start a game</h1>
 
       {backendSandboxError && <InlineAlert variant="error">{backendSandboxError}</InlineAlert>}
 

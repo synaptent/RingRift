@@ -5,7 +5,6 @@ import { readWithDeadline } from '../utils/replayRead';
 import { type LeaderboardEntry, userApi } from '../services/api';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { LeaderboardSkeleton } from '../components/Skeleton';
-import { BrandMark } from '../components/ui/BrandMark';
 
 interface SearchResult {
   id: string;
@@ -143,7 +142,7 @@ export default function LeaderboardPage() {
         <button
           type="button"
           onClick={fetchLeaderboard}
-          className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-sm transition-colors"
+          className="min-h-11 rounded-xl bg-slate-700 px-4 py-2 font-display font-bold text-ink hover:bg-slate-600"
         >
           Try Again
         </button>
@@ -152,20 +151,19 @@ export default function LeaderboardPage() {
   }
 
   return (
-    <div className="container mx-auto px-4 py-8 max-w-4xl">
+    <div className="mx-auto max-w-4xl pt-2 pb-10">
       <header className="mb-6">
-        <h1 className="text-3xl font-bold text-ink mb-2 flex items-center gap-2">
-          <BrandMark className="w-8 h-8" title="RingRift" />
+        <h1 className="mb-2 text-4xl leading-none font-extrabold break-words sm:text-5xl">
           Leaderboard
         </h1>
-        <p className="text-slate-400">Top players ranked by rating</p>
+        <p className="text-soft">Top players ranked by rating</p>
       </header>
 
       {/* Search bar */}
       <div className="mb-4 relative">
         <div className="relative">
           <svg
-            className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500"
+            className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-soft"
             fill="none"
             viewBox="0 0 24 24"
             stroke="currentColor"
@@ -183,7 +181,7 @@ export default function LeaderboardPage() {
             onChange={(e) => handleSearch(e.target.value)}
             placeholder="Search players..."
             maxLength={50}
-            className="w-full pl-10 pr-4 py-2.5 bg-slate-800 border border-slate-700 rounded-lg text-sm text-ink placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-colors"
+            className="w-full pl-10 pr-4 py-2.5 bg-slate-800 border border-slate-700 rounded-lg text-base text-ink placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-colors"
           />
           {isSearching && (
             <div className="absolute right-3 top-1/2 -translate-y-1/2">
@@ -194,7 +192,7 @@ export default function LeaderboardPage() {
             <button
               type="button"
               onClick={() => handleSearch('')}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 transition-colors"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-soft hover:text-slate-300 transition-colors"
               aria-label="Clear search"
             >
               <svg
@@ -210,12 +208,12 @@ export default function LeaderboardPage() {
           )}
         </div>
         {searchFailed && (
-          <p className="text-xs text-red-400 mt-1.5" role="alert">
+          <p className="text-sm text-red-400 mt-1.5" role="alert">
             Search failed. Please try again.
           </p>
         )}
         {showingSearch && (
-          <p className="text-xs text-slate-500 mt-1.5">
+          <p className="text-sm text-soft mt-1.5">
             {searchResults.length === 0
               ? 'No players found'
               : `${searchResults.length} player${searchResults.length !== 1 ? 's' : ''} found`}
@@ -223,22 +221,24 @@ export default function LeaderboardPage() {
         )}
       </div>
 
-      <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden shadow-lg">
+      <div className="bg-raised rounded-2xl border-2 border-transparent overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-slate-900/50 text-slate-400 uppercase tracking-wider font-medium">
+          <table className="w-full text-left text-base">
+            <thead className="text-soft font-medium">
               <tr>
-                <th className="px-6 py-4 w-16 text-center">{showingSearch ? '#' : 'Rank'}</th>
-                <th className="px-6 py-4">Player</th>
-                <th className="px-6 py-4 text-right">Rating</th>
-                <th className="px-6 py-4 text-right">Win Rate</th>
-                <th className="px-6 py-4 text-right">Games</th>
+                <th className="px-2 py-4 sm:px-6 w-16 text-center">
+                  {showingSearch ? '#' : 'Rank'}
+                </th>
+                <th className="px-2 py-4 sm:px-6">Player</th>
+                <th className="px-2 py-4 sm:px-6 text-right">Rating</th>
+                <th className="px-2 py-4 sm:px-6 text-right">Win Rate</th>
+                <th className="px-2 py-4 sm:px-6 text-right">Games</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-700">
               {displayUsers.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-6 py-8 text-center text-slate-500">
+                  <td colSpan={5} className="px-6 py-8 text-center text-soft">
                     {showingSearch ? 'No players match your search' : 'No players yet'}
                   </td>
                 </tr>
@@ -268,21 +268,21 @@ export default function LeaderboardPage() {
 
                 // Top 3 rank styling (only for leaderboard, not search)
                 const rankBadge = showingSearch ? (
-                  <span className="font-mono text-slate-500">{rank}</span>
+                  <span className="tabular-nums text-soft">{rank}</span>
                 ) : rank === 1 ? (
-                  <span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-amber-500/20 text-amber-400 font-bold">
+                  <span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-ground text-amber-400 font-bold">
                     1
                   </span>
                 ) : rank === 2 ? (
-                  <span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-slate-400/20 text-slate-300 font-bold">
+                  <span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-ground text-ink font-bold">
                     2
                   </span>
                 ) : rank === 3 ? (
-                  <span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-orange-700/20 text-orange-400 font-bold">
+                  <span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-ground text-orange-400 font-bold">
                     3
                   </span>
                 ) : (
-                  <span className="font-mono text-slate-500">{rank}</span>
+                  <span className="tabular-nums text-soft">{rank}</span>
                 );
 
                 return (
@@ -291,8 +291,8 @@ export default function LeaderboardPage() {
                     className="hover:bg-slate-700/50 focus-within:bg-slate-700/50 transition-colors"
                     tabIndex={0}
                   >
-                    <td className="px-6 py-4 text-center">{rankBadge}</td>
-                    <td className="px-6 py-4 font-medium">
+                    <td className="px-2 py-4 sm:px-6 text-center">{rankBadge}</td>
+                    <td className="px-2 py-4 sm:px-6 font-medium">
                       <Link
                         to={`/player/${user.id}`}
                         className="text-ink hover:text-emerald-400 transition-colors"
@@ -300,11 +300,11 @@ export default function LeaderboardPage() {
                         {user.username}
                       </Link>
                     </td>
-                    <td className="px-6 py-4 text-right font-mono text-emerald-400 font-bold">
+                    <td className="px-2 py-4 sm:px-6 text-right tabular-nums text-emerald-400 font-bold">
                       {rating}
                     </td>
-                    <td className="px-6 py-4 text-right text-slate-300">{winRate}%</td>
-                    <td className="px-6 py-4 text-right text-slate-300">{gamesPlayed}</td>
+                    <td className="px-2 py-4 sm:px-6 text-right text-ink">{winRate}%</td>
+                    <td className="px-2 py-4 sm:px-6 text-right text-ink">{gamesPlayed}</td>
                   </tr>
                 );
               })}

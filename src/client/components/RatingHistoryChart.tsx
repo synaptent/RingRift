@@ -122,7 +122,7 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
   return (
     <div className={clsx('bg-slate-900/50 rounded-lg border border-slate-700 p-4', className)}>
       <div className="flex justify-between items-center mb-3">
-        <h3 className="text-sm font-medium text-slate-300">Rating History</h3>
+        <h3 className="text-base font-medium text-ink">Rating History</h3>
         <div className="flex items-center gap-2">
           <span className="text-lg font-bold text-ink">{displayedCurrentRating}</span>
           {latestChange !== 0 && (
@@ -153,7 +153,7 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
           x={PADDING.left - 5}
           y={PADDING.top + 5}
           textAnchor="end"
-          className="fill-slate-500 text-[10px]"
+          className="fill-slate-500 text-sm"
         >
           {Math.round(maxRating)}
         </text>
@@ -161,7 +161,7 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
           x={PADDING.left - 5}
           y={PADDING.top + innerHeight}
           textAnchor="end"
-          className="fill-slate-500 text-[10px]"
+          className="fill-slate-500 text-sm"
         >
           {Math.round(minRating)}
         </text>
@@ -219,7 +219,7 @@ export function RatingHistoryChart({ history, currentRating, className }: Rating
       </svg>
 
       {/* Legend */}
-      <div className="flex flex-wrap justify-between gap-2 items-center mt-2 text-xs text-slate-500">
+      <div className="flex flex-wrap justify-between gap-2 items-center mt-2 text-sm text-soft">
         <span>{points.length} entries</span>
         <span>{firstDate === lastDate ? firstDate : `${firstDate} – ${lastDate}`}</span>
       </div>

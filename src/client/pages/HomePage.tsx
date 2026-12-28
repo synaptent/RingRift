@@ -50,7 +50,7 @@ export default function HomePage() {
             </ButtonLink>
           </div>
         </div>
-        <HeroBoardIllustration className="mx-auto hidden w-full max-w-md -rotate-[7deg] md:block" />
+        <HeroBoardIllustration className="mx-auto hidden w-full max-w-md md:block" />
       </div>
 
       {user?.id && <RecentGames key={user.id} userId={user.id} />}

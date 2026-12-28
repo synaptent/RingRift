@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { useLook } from '../contexts/ThemeContext';
 import { BOARD_CONFIGS, type BoardType } from '../../shared/types/game';
 
 /** Board names and one line about each, in the order a new player should meet them. */
@@ -46,10 +47,51 @@ const PATHS = Object.fromEntries(
   BOARD_CHOICES.map(({ value }) => [value, spacesPath(value)])
 ) as Record<BoardType, string>;
 
+/** The same boards as points on lines, for the look that has no spaces. */
+function latticePaths(board: BoardType) {
+  const square = board === 'square8' || board === 'square19';
+  const size = BOARD_CONFIGS[board].size;
+  const step = 100 / size;
+  let points = '';
+  let rows = '';
+  for (let row = 0; row < size; row++) {
+    const off = row - (size - 1) / 2;
+    const count = square ? size : size - Math.abs(off);
+    const y = 50 + off * step * (square ? 1 : Math.sqrt(3) / 2);
+    const left = 50 - ((count - 1) / 2) * step;
+    rows += `M${left.toFixed(2)} ${y.toFixed(2)}h${((count - 1) * step).toFixed(2)}`;
+    for (let i = 0; i < count; i++) points += `M${(left + i * step).toFixed(2)} ${y.toFixed(2)}h0`;
+  }
+  return { points, rows, step, turns: square ? [0, 90] : [0, 60, 120] };
+}
+
+function LatticeThumb({ board }: { board: BoardType }) {
+  const { points, rows, step, turns } = latticePaths(board);
+  return (
+    <g fill="none" stroke="var(--color-ink)">
+      {turns.map((turn) => (
+        <path
+          key={turn}
+          d={rows}
+          transform={`rotate(${turn} 50 50)`}
+          strokeWidth={0.6}
+          opacity={0.45}
+        />
+      ))}
+      <path d={points} strokeWidth={step * 0.34} strokeLinecap="round" />
+    </g>
+  );
+}
+
 export function BoardThumb({ board, className }: { board: BoardType; className?: string }) {
+  const lattice = useLook() === 'lattice';
   return (
     <svg viewBox="0 0 100 100" className={className} aria-hidden="true">
-      <path d={PATHS[board]} fill="var(--color-plan, var(--color-wood))" />
+      {lattice ? (
+        <LatticeThumb board={board} />
+      ) : (
+        <path d={PATHS[board]} fill="var(--color-plan, var(--color-wood))" />
+      )}
     </svg>
   );
 }

@@ -1109,11 +1109,7 @@ export type BoardConfig = (typeof BOARD_CONFIGS)[keyof typeof BOARD_CONFIGS];
 // --- Player choice system types ---
 
 export type PlayerChoiceType =
-  | 'line_order'
-  | 'line_reward_option'
-  | 'ring_elimination'
-  | 'region_order'
-  | 'capture_direction';
+  'line_order' | 'line_reward_option' | 'ring_elimination' | 'region_order' | 'capture_direction';
 
 export interface PlayerChoiceBase {
   id: string;

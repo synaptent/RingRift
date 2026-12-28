@@ -76,30 +76,6 @@ export const BOARD_DISPLAY_NAMES: Record<BoardType, string> = {
   hexagonal: 'Hexagonal',
 };
 
-/** Tier color classes for UI styling */
-export const TIER_COLORS: Record<DifficultyTier, { border: string; bg: string; text: string }> = {
-  easy: {
-    border: 'border-green-500/50',
-    bg: 'bg-green-500/10 hover:bg-green-500/20',
-    text: 'text-green-400',
-  },
-  medium: {
-    border: 'border-yellow-500/50',
-    bg: 'bg-yellow-500/10 hover:bg-yellow-500/20',
-    text: 'text-yellow-400',
-  },
-  hard: {
-    border: 'border-orange-500/50',
-    bg: 'bg-orange-500/10 hover:bg-orange-500/20',
-    text: 'text-orange-400',
-  },
-  expert: {
-    border: 'border-red-500/50',
-    bg: 'bg-red-500/10 hover:bg-red-500/20',
-    text: 'text-red-400',
-  },
-};
-
 // Helper to generate options for a single board/player config
 function makeOptions(
   boardType: BoardType,

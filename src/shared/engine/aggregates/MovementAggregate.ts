@@ -127,8 +127,7 @@ export type MovementValidationResult = ValidationResult;
  * Result of applying a movement mutation.
  */
 export type MovementMutationResult =
-  | { success: true; newState: GameState }
-  | { success: false; reason: string };
+  { success: true; newState: GameState } | { success: false; reason: string };
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Internal Helpers

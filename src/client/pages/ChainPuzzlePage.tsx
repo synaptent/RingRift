@@ -31,9 +31,12 @@ import { formatPosition } from '../../shared/engine/notation';
 
 const lookRingNames: Record<Look, readonly [string, string]> = {
   tabletop: ['orange', 'teal'],
+  approachable: ['red', 'blue'],
   poster: ['blue', 'yellow'],
   chart: ['plum', 'blue'],
   notebook: ['blue', 'rust'],
+  lattice: ['black', 'white'],
+  original: ['green', 'blue'],
 };
 
 /** Colour-vision palettes replace the look's own piece colours. */
@@ -46,10 +49,10 @@ const ringNames: Partial<Record<ColorVisionMode, readonly [string, string]>> = {
 const PUZZLE_LOAD_TIMEOUT_MS = 8_000;
 
 const button =
-  'min-h-11 rounded-lg border border-slate-600 px-3 py-2 text-sm font-medium hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-emerald-300 disabled:cursor-not-allowed disabled:opacity-45';
+  'min-h-11 rounded-xl border-2 border-slate-600 px-3 py-2 font-display font-bold hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-emerald-300 disabled:cursor-not-allowed disabled:opacity-45';
 
 const chipBase =
-  'min-h-9 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-emerald-300';
+  'min-h-9 rounded-full border-2 px-3 py-1 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-emerald-300';
 
 export default function ChainPuzzlePage() {
   useDocumentTitle('Chain capture puzzles');
@@ -308,11 +311,11 @@ export default function ChainPuzzlePage() {
             next={next}
             onSolved={() => markSolved(puzzle.id)}
           />
-          <details className="mt-6 rounded-xl border border-slate-700 bg-slate-900/80">
-            <summary className="min-h-11 cursor-pointer rounded-xl px-4 py-3 text-sm font-medium text-slate-200 focus-visible:ring-2 focus-visible:ring-emerald-300">
+          <details className="mt-6 rounded-2xl bg-raised">
+            <summary className="min-h-11 cursor-pointer rounded-xl px-4 py-3 font-display font-bold focus-visible:ring-2 focus-visible:ring-emerald-300">
               Browse all {bank.length} puzzles
             </summary>
-            <div className="space-y-3 border-t border-slate-800 px-4 py-3">
+            <div className="space-y-3 px-4 pb-4">
               <div className="flex flex-wrap gap-2" role="group" aria-label="Filter puzzles">
                 {(
                   [
@@ -340,7 +343,7 @@ export default function ChainPuzzlePage() {
                 ))}
               </div>
               {filteredEntries.length === 0 ? (
-                <p className="text-sm text-slate-400">No puzzles match this filter.</p>
+                <p className="text-soft">No puzzles match this filter.</p>
               ) : (
                 <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-10">
                   {filteredEntries.map(({ puzzle: p, idx, target }) => {
@@ -355,7 +358,7 @@ export default function ChainPuzzlePage() {
                         aria-label={`Puzzle ${idx + 1}, ${label}${isSolved ? ', solved' : ''}`}
                         onClick={() => open(idx)}
                         className={
-                          'flex min-h-11 flex-col items-center justify-center rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-emerald-300 ' +
+                          'flex min-h-11 flex-col items-center justify-center rounded-xl border-2 px-2 py-1.5 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-emerald-300 ' +
                           (isCurrent
                             ? 'border-emerald-300 bg-emerald-900/70 text-ink'
                             : isSolved
@@ -367,7 +370,7 @@ export default function ChainPuzzlePage() {
                           #{idx + 1}
                           {isSolved ? ' ✓' : ''}
                         </span>
-                        <span className="text-[11px] text-slate-400">
+                        <span className="text-sm text-soft">
                           {target === null ? '—' : target + 'r'}
                         </span>
                       </button>
@@ -560,7 +563,7 @@ function Challenge({
 
   return (
     <div className="grid items-start gap-5 md:grid-cols-[minmax(0,1fr)_18rem]">
-      <div className="flex min-w-0 justify-center overflow-clip rounded-2xl border border-slate-700 bg-slate-900/70 p-2">
+      <div className="flex min-w-0 justify-center overflow-clip rounded-2xl">
         <BoardView
           board={state.board}
           boardType={state.boardType}
@@ -588,7 +591,7 @@ function Challenge({
             <strong>
               <span
                 aria-hidden="true"
-                className={`mr-1 inline-block h-3 w-3 rounded-full border ${ring} ${ringBorder}`}
+                className={`mr-1 inline-block h-3 w-3 rounded-full border shadow-[0_0_0_1.5px_var(--color-rim)] ${ring} ${ringBorder}`}
               />
               Player {player} ({name})
             </strong>
@@ -598,16 +601,16 @@ function Challenge({
             {taken} of {goal} captured
           </p>
         </div>
-        <p role="status" aria-atomic="true" className="text-sm leading-6 text-slate-200">
+        <p role="status" aria-atomic="true" className="text-base">
           {feedback}
         </p>
         {!finished && (
-          <details className="rounded-lg border border-slate-700 bg-slate-900">
-            <summary className="min-h-11 cursor-pointer rounded-lg px-3 py-3 text-sm font-medium focus-visible:ring-2 focus-visible:ring-emerald-300">
+          <details className="rounded-xl bg-raised">
+            <summary className="min-h-11 cursor-pointer rounded-xl px-3 py-3 font-display font-bold focus-visible:ring-2 focus-visible:ring-emerald-300">
               Play by coordinate
             </summary>
             <div className="px-3 pb-3">
-              <p tabIndex={-1} ref={prompt} className="mb-2 text-sm text-slate-300">
+              <p tabIndex={-1} ref={prompt} className="mb-2 text-soft">
                 {selected ? 'Land from ' + pos(selected) : 'Choose a stack'}
               </p>
               <div className="flex flex-wrap gap-2">
@@ -691,11 +694,8 @@ function Challenge({
           </button>
         </div>
         {revealed && (
-          <div className="space-y-2 rounded-lg border border-slate-700 bg-slate-900/70 p-3">
-            <ol
-              aria-label="One longest chain"
-              className="list-decimal pl-5 text-sm leading-6 text-slate-200"
-            >
+          <div className="space-y-2 rounded-xl bg-raised p-3">
+            <ol aria-label="One longest chain" className="list-decimal pl-5 text-base">
               {puzzle.solution.moves.map((move, i) => (
                 <li key={i} className={i < taken ? 'text-emerald-300' : undefined}>
                   {move.from && pos(move.from)} → {pos(move.to)}
@@ -721,14 +721,14 @@ function Challenge({
             type="button"
             ref={solved ? resultAction : null}
             onClick={next}
-            className="min-h-11 flex-1 rounded-lg bg-emerald-300 px-4 py-2 font-semibold text-slate-950 hover:bg-emerald-200"
+            className="min-h-11 flex-1 rounded-xl bg-accent px-4 py-2 font-display font-bold text-on-accent hover:bg-accent-hover"
           >
             Next puzzle <span aria-hidden="true">→</span>
           </button>
         </div>
         <button
           type="button"
-          className="min-h-11 text-sm text-slate-300 underline"
+          className="min-h-11 text-soft underline"
           onClick={() => setHelp(true)}
         >
           How to play
@@ -738,7 +738,7 @@ function Challenge({
         isOpen={help}
         labelledBy="capture-help"
         onClose={() => setHelp(false)}
-        className="mx-4 max-w-sm space-y-4 rounded-2xl border border-slate-600 bg-slate-900 p-5 text-slate-100"
+        className="mx-4 max-w-sm space-y-4 rounded-2xl bg-ground p-5 text-ink"
       >
         <h2 id="capture-help" className="text-xl font-bold">
           Chain captures

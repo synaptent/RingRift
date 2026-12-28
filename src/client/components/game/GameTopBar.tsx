@@ -14,7 +14,7 @@ export interface GameTopBarProps {
 /** A slim bar in place of the full site menu, so that the board keeps the room. */
 export function GameTopBar({ title, children, onShowControls }: GameTopBarProps) {
   return (
-    <header className="flex min-h-14 items-center gap-1 px-3 sm:gap-2 lg:min-h-16 lg:px-[max(1rem,4vw)]">
+    <header className="flex min-h-14 items-center gap-1 px-3 max-[359px]:[&_button]:px-1.5 max-[359px]:[&_button]:text-xs sm:gap-2 lg:min-h-16 lg:px-[max(1rem,4vw)]">
       <Link
         to="/"
         aria-label="RingRift home"
