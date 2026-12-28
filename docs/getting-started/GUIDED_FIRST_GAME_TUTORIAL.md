@@ -205,6 +205,9 @@ BEFORE (3 markers)              AFTER (line collapses!)
 
 ### What's Next?
 
+During a chain of jumps or a forced elimination, choose **Why is this forced?**
+in the turn guide. It explains what has to happen and what you still get to choose.
+
 - **Chain captures:** After a jump, keep jumping with the same stack if you can. You choose the route.
 - **Territory claims:** Unlike a line, a normal region claim costs the entire cap of one stack outside the region. You need a second stack outside to keep after paying.
 - **Forced elimination:** If you're stuck with stacks and have to give up a cap, those rings score no points.
