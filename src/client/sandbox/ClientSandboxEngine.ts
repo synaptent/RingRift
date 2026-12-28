@@ -34,6 +34,7 @@ import {
   playsOnAfterDeparture,
 } from '../../shared/engine/departures';
 import type { GameEndExplanation } from '../../shared/engine/gameEndExplanation';
+import { edgesForRules } from '../../shared/engine/joinedEdges';
 import type { RulesOptions } from '../../shared/types/game';
 import type {
   BoardState,
@@ -168,7 +169,6 @@ import {
 import { chooseLineDecisionMove } from '../../shared/engine/lineDecisionChoices';
 import { goesBy, waysTo } from './joinedEdgeWays';
 import { captureSegmentsFrom } from './sandboxCaptures';
-import { createEmptyBoard } from './localSandboxController';
 
 const SANDBOX_AI_STALL_DIAGNOSTICS = isSandboxAiStallDiagnosticsEnabled();
 const normalizeMoveType = (moveType: Move['type']): Move['type'] =>
@@ -486,7 +486,7 @@ export class ClientSandboxEngine {
     // Initialize with temporary seed; will be set from gameState if provided
     this.rng = new SeededRNG(generateGameSeed());
 
-    const board = createEmptyBoard(config.boardType, config.rulesOptions);
+    const board = this.createEmptyBoard(config.boardType, config.rulesOptions);
     const clampDifficulty = (value: number) => Math.max(1, Math.min(10, Math.round(value)));
 
     // Store AI difficulties for use by sandbox AI hooks (default to D4 if not provided)
@@ -2162,6 +2162,20 @@ export class ClientSandboxEngine {
 
   // === Internal helpers ===
 
+  private createEmptyBoard(boardType: BoardType, rules: RulesOptions | undefined): BoardState {
+    const config = BOARD_CONFIGS[boardType];
+    return {
+      stacks: new Map<string, RingStack>(),
+      markers: new Map(),
+      collapsedSpaces: new Map(),
+      territories: new Map(),
+      formedLines: [],
+      eliminatedRings: {},
+      size: config.size,
+      type: boardType,
+      ...edgesForRules(boardType, rules),
+    };
+  }
   private createHypotheticalBoardWithPlacement(
     board: BoardState,
     position: Position,
