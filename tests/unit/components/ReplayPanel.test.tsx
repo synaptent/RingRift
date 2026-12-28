@@ -832,6 +832,12 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
           typeof import('../../../src/client/services/ReplayService')
         >('../../../src/client/services/ReplayService');
         mockAdaptHistoryToGameRecord.mockImplementationOnce(adaptHistoryToGameRecord);
+        if (reason === 'timeout') {
+          const { reconstructStateAtMove } = jest.requireActual<
+            typeof import('../../../src/shared/engine/replayHelpers')
+          >('../../../src/shared/engine/replayHelpers');
+          mockReconstructStateAtMove.mockImplementationOnce(reconstructStateAtMove);
+        }
         // Use the two actions advertised by the selected game.
         const timestamp = '2025-01-01T00:00:00Z';
         const at = { x: 0, y: 0 };
@@ -945,6 +951,29 @@ describe('ReplayPanel (backend multi-game replay browser)', () => {
       expect(mockOnStateChange.mock.calls.at(-1)?.[0].index).toBe(2);
       fireEvent.click(screen.getByTestId('move-0'));
       expect(mockOnStateChange.mock.calls.at(-1)?.[0].index).toBe(1);
+      expect(mockOnStateChange.mock.calls.at(-1)?.[0]).not.toBe(fork);
+    });
+
+    it('keeps a fork at the opening on repeated Home until the player seeks elsewhere', async () => {
+      mockReconstructStateAtMove.mockImplementation((_record, index) => ({
+        gameStatus: 'active',
+        currentPhase: 'ring_placement',
+        index,
+      }));
+      await act(async () => select());
+      fireEvent.keyDown(window, { key: 'Home' });
+      fireEvent.click(screen.getByText('Fork'));
+      const fork = mockOnForkFromPosition.mock.calls[0][0];
+      expect(fork.index).toBe(0);
+      expect(mockOnStateChange.mock.calls.at(-1)?.[0]).toBe(fork);
+
+      fireEvent.keyDown(window, { key: 'Home' });
+      expect(mockOnStateChange.mock.calls.at(-1)?.[0]).toBe(fork);
+
+      fireEvent.keyDown(window, { key: 'ArrowRight' });
+      expect(mockOnStateChange.mock.calls.at(-1)?.[0].index).toBe(1);
+      fireEvent.keyDown(window, { key: 'Home' });
+      expect(mockOnStateChange.mock.calls.at(-1)?.[0].index).toBe(0);
       expect(mockOnStateChange.mock.calls.at(-1)?.[0]).not.toBe(fork);
     });
 

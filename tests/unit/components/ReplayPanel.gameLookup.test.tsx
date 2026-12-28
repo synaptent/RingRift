@@ -1151,6 +1151,172 @@ describe('completed game browser', () => {
     });
 
     it.each([
+      ['square8', 2, 'opening player won on time', 1, 'timeout'],
+      ['hex8', 3, 'wrong opponent', 3, 'timeout'],
+      ['square8', 4, 'AI clock', 2, 'timeout'],
+      ['hex8', 2, 'abandoned', 2, 'timeout'],
+      ['square8', 2, 'abandoned', 1, 'resignation'],
+    ] as const)(
+      'rejects %s with %s seats (%s, P%s, %s) before the first move, then accepts a corrected retry',
+      async (boardType, seats, problem, winner, reason) => {
+        const page = rows('opening');
+        const game = page.games[0];
+        Object.assign(game, { boardType, maxPlayers: seats, playerCount: seats, moveCount: 0 });
+        list.mockResolvedValueOnce(page);
+        const details = detailsFor(game);
+        const history = { gameId: game.id, moves: [], totalMoves: 0 };
+        jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+          ...details,
+          players: problem === 'AI clock' ? [] : details.players,
+          status: problem === 'abandoned' ? 'abandoned' : 'completed',
+        });
+        jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+          ...history,
+          result: { reason, winner },
+        });
+        const animate = jest.fn();
+        render(<ReplayPanel {...props} onAnimationChange={animate} />);
+        const row = await screen.findByText(game.id);
+        await act(async () => {
+          fireEvent.click(row);
+        });
+        expect(screen.getByRole('alert')).toHaveTextContent(reason);
+        expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
+        expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+        expect(animate).not.toHaveBeenCalledWith(expect.anything());
+        expect(screen.queryByText('Fork')).toBeNull();
+
+        const corrected = reason === 'resignation' ? winner : 2;
+        jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce(details);
+        jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+          ...history,
+          result: { reason, winner: corrected },
+        });
+        await act(async () => {
+          fireEvent.click(screen.getByText(game.id));
+        });
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.getByText('P' + corrected + ' won · ' + reason)).toBeVisible();
+        expect(props.onStateChange).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            boardType,
+            winner: corrected,
+            gameStatus: 'completed',
+            moveHistory: [],
+          })
+        );
+      }
+    );
+
+    it.each([
+      ['square8', 2, 'expired seat won', 2],
+      ['hex8', 3, 'wrong opponent won', 3],
+      ['square8', 4, 'AI clock expired', 1],
+      ['hex8', 2, 'abandoned', 1],
+    ] as const)(
+      'checks the running clock after a full turn on %s with %i seats (%s)',
+      async (boardType, seats, problem, winner) => {
+        const page = rows('handoff');
+        const game = page.games[0];
+        Object.assign(game, { boardType, maxPlayers: seats, playerCount: seats, moveCount: 4 });
+        list.mockResolvedValueOnce(page);
+        const [from, to] =
+          boardType === 'hex8'
+            ? [
+                { x: 0, y: 0, z: 0 },
+                { x: 1, y: 0, z: -1 },
+              ]
+            : [
+                { x: 3, y: 3 },
+                { x: 4, y: 3 },
+              ];
+        const moves = [
+          { type: 'place_ring', player: 1, to: from, placementCount: 1 },
+          { type: 'move_stack', player: 1, from, to },
+          { type: 'no_line_action', player: 1 },
+          { type: 'no_territory_action', player: 1 },
+        ].map((moveData, index) => ({
+          moveNumber: index + 1,
+          playerId: first.id,
+          playerName: first.username,
+          moveType: moveData.type,
+          moveData,
+          timestamp: game.createdAt,
+        }));
+        const history = { gameId: game.id, totalMoves: moves.length, moves };
+        const details = detailsFor(game);
+        jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+          ...details,
+          players: problem === 'AI clock expired' ? [first] : details.players,
+          status: problem === 'abandoned' ? 'abandoned' : 'completed',
+        });
+        jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+          ...history,
+          result: { reason: 'timeout', winner },
+        });
+        const animate = jest.fn();
+        render(<ReplayPanel {...props} onAnimationChange={animate} />);
+        const row = await screen.findByText(game.id);
+        await act(async () => {
+          fireEvent.click(row);
+        });
+        expect(screen.getByRole('alert')).toHaveTextContent(/timeout/i);
+        expect(props.onStateChange).not.toHaveBeenCalledWith(expect.anything());
+        expect(props.onReplayModeChange).not.toHaveBeenCalledWith(true);
+        expect(animate).not.toHaveBeenCalledWith(expect.anything());
+
+        jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce(details);
+        jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+          ...history,
+          result: { reason: 'timeout', winner: 1 },
+        });
+        await act(async () => {
+          fireEvent.click(screen.getByText(game.id));
+        });
+        expect(screen.getByText('P1 won · timeout')).toBeVisible();
+        expect(props.onStateChange).toHaveBeenLastCalledWith(
+          expect.objectContaining({ currentPlayer: 2, winner: 1, gameStatus: 'completed' })
+        );
+        // The clock ended on the last frame. P1 can still play on an earlier one.
+        fireEvent.keyDown(window, { key: 'Home' });
+        expect(props.onStateChange).toHaveBeenLastCalledWith(
+          expect.objectContaining({ currentPlayer: 1, gameStatus: 'active' })
+        );
+        expect(screen.queryByRole('alert')).toBeNull();
+      }
+    );
+
+    it('does not expire the survivor again after a recorded departure', async () => {
+      const page = rows('clock');
+      const game = page.games[0];
+      Object.assign(game, { boardType: 'square8', moveCount: 1 });
+      list.mockResolvedValueOnce(page);
+      jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce(detailsFor(game));
+      jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+        gameId: game.id,
+        totalMoves: 1,
+        moves: [
+          {
+            moveNumber: 1,
+            playerId: first.id,
+            playerName: first.username,
+            moveType: 'timeout',
+            moveData: { type: 'timeout', player: 1 },
+            timestamp: game.createdAt,
+          },
+        ],
+        rulesOptions: { turnProtocol: 'explicit-v2', departureProtocol: 'r185-v1' },
+        result: { reason: 'timeout', winner: 2 },
+      });
+      render(panel());
+      fireEvent.click(await screen.findByText(game.id));
+      expect(await screen.findByText('P2 won · timeout')).toBeVisible();
+      expect(props.onStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ currentPlayer: 2, winner: 2, gameStatus: 'completed' })
+      );
+    });
+
+    it.each([
       ['another bot seat', { winnerSeat: 3 }, 4, 3, false],
       ['no winner instead of a bot', { winnerSeat: 3 }, null, 3, false],
       ['a different account', { winnerId: first.id }, 2, 1, false],
@@ -1174,7 +1340,8 @@ describe('completed game browser', () => {
             gameId: game.id,
             moves: [],
             totalMoves: 0,
-            result: { reason: winner ? 'timeout' : 'abandonment', winner },
+            // A resignation can be off turn. A timeout would constrain the winner.
+            result: { reason: winner ? 'resignation' : 'abandonment', winner },
           });
         };
         queue(wrong);
@@ -1196,7 +1363,7 @@ describe('completed game browser', () => {
         await act(async () => {
           fireEvent.click(screen.getByText(game.id));
         });
-        expect(screen.getByText('P' + right + ' won · timeout')).toBeVisible();
+        expect(screen.getByText('P' + right + ' won · resignation')).toBeVisible();
         expect(screen.queryByRole('alert')).toBeNull();
         fireEvent.click(screen.getByText('Exit Replay'));
         expect(screen.queryByRole('button', { name: 'Refresh games' })).toBeNull();
@@ -1326,8 +1493,9 @@ describe('completed game browser', () => {
           Object.assign(page.games[0], {
             boardType: 'square8',
             moveCount: moves.length,
-            winnerId: first.id,
-            winnerSeat: page === stale ? 1 : 2,
+            // The swap changes who owns the running seat, not which clock is up.
+            winnerId: second.id,
+            winnerSeat: page === stale ? 2 : 1,
           });
         }
         list.mockResolvedValueOnce(stale).mockResolvedValueOnce(fresh);
@@ -1335,14 +1503,14 @@ describe('completed game browser', () => {
         const queue = () => {
           jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
             ...detailsFor(game),
-            winner: missing === 'profile' ? null : first,
+            winner: missing === 'profile' ? null : second,
           });
           jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
             gameId: game.id,
             moves,
             totalMoves: moves.length,
             rulesOptions: { swapRuleEnabled: true },
-            result: { reason: 'timeout', ...(missing === 'profile' ? { winner: 2 } : {}) },
+            result: { reason: 'timeout', ...(missing === 'profile' ? { winner: 1 } : {}) },
           });
         };
         queue();
@@ -1360,9 +1528,9 @@ describe('completed game browser', () => {
         await act(async () => {
           fireEvent.click(screen.getByText(game.id));
         });
-        expect(screen.getByText('P2 won · timeout')).toBeVisible();
+        expect(screen.getByText('P1 won · timeout')).toBeVisible();
         expect(props.onStateChange).toHaveBeenLastCalledWith(
-          expect.objectContaining({ winner: 2 })
+          expect.objectContaining({ currentPlayer: 2, winner: 1 })
         );
       }
     );

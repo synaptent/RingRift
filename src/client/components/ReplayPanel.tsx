@@ -22,6 +22,7 @@ import {
   type GameDetailsResponse,
 } from '../services/api';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
+import { reviewClock } from '../services/gameReview';
 import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
 import type { GameRecord } from '../../shared/types/gameRecord';
 import type {
@@ -551,8 +552,12 @@ function AccountReplayPanel({
   const updateStateForIndex = useCallback(
     (nextRecord: GameRecord, targetIndex: number) => {
       const clamped = Math.max(0, Math.min(targetIndex, nextRecord.moves.length));
+      const finalTimeout = clamped === nextRecord.moves.length && nextRecord.outcome === 'timeout';
       try {
         const nextState = reconstructStateAtMove(nextRecord, clamped);
+        // Only the final frame has the running clock at expiry. Earlier
+        // positions can have a different player or precede a seat swap.
+        if (finalTimeout) reviewClock(nextState, nextRecord.winner);
         setCurrentState(nextState);
         setReplayError(null);
         return true;
@@ -564,7 +569,9 @@ function AccountReplayPanel({
         setReplayError(
           err instanceof Error && err.message.startsWith('Cannot replay move')
             ? err.message
-            : 'Failed to reconstruct game state for this replay.'
+            : finalTimeout
+              ? 'Could not verify the timeout against the last position. Select the game to retry.'
+              : 'Failed to reconstruct game state for this replay.'
         );
         return false;
       }

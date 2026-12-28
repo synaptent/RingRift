@@ -621,21 +621,57 @@ describe('GameHistoryPanel', () => {
       };
     }
 
-    function won() {
+    it.each([4, 5])(
+      'withdraws a timeout winner contradicted by the reconstructed turn after %i actions',
+      async (count) => {
+        const record = legacyHistory();
+        const history = { ...record, moves: record.moves.slice(0, count), totalMoves: count };
+        mockGetGameHistory.mockResolvedValueOnce({
+          ...history,
+          result: { reason: 'timeout', winner: 2 },
+        });
+        mockGetGameDetails.mockResolvedValueOnce(createGameDetails({ moveCount: count }));
+        render(<GameHistoryPanel gameId="game-1" />);
+        fireEvent.click(await screen.findByTestId('open-replay-button'));
+        expect(await screen.findByText(/Replay unavailable/i)).toBeVisible();
+        expect(screen.queryByTestId('board-view')).toBeNull();
+        expect(screen.queryByText('Won by player 2')).toBeNull();
+        expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+
+        mockGetGameHistory.mockResolvedValueOnce({
+          ...history,
+          result: { reason: 'timeout', winner: 1 },
+        });
+        mockGetGameDetails.mockResolvedValueOnce(createGameDetails({ moveCount: count }));
+        fireEvent.click(screen.getByRole('button', { name: 'Reload history' }));
+        fireEvent.click(await screen.findByTestId('open-replay-button'));
+        expect(await screen.findByTestId('board-view')).toBeVisible();
+        expect(screen.getByText('Won by player 1')).toBeVisible();
+        fireEvent.click(screen.getByLabelText('Jump to start'));
+        expect(screen.getByTestId('board-view')).toBeVisible();
+        expect(screen.queryByText(/Replay unavailable/i)).toBeNull();
+      }
+    );
+
+    function won(winnerSeat = 2) {
       return createGameDetails({
         moveCount: 5,
-        winner: { id: 'player-1', username: 'Player One' },
+        // P2 still has the turn after swapping. The second account now owns P1.
+        winner:
+          winnerSeat === 1
+            ? { id: 'player-2', username: 'Player Two' }
+            : { id: 'player-1', username: 'Player One' },
       });
     }
 
     it.each([
-      ['resignation', 'Result: Resignation'],
-      ['timeout', 'Result: Timeout'],
+      ['resignation', 'Result: Resignation', 2],
+      ['timeout', 'Result: Timeout', 1],
     ] as const)(
       'shows the final seat for %s once the replay resolves it',
-      async (reason, label) => {
+      async (reason, label, winner) => {
         mockGetGameHistory.mockResolvedValueOnce(legacyHistory({ reason }));
-        mockGetGameDetails.mockResolvedValueOnce(won());
+        mockGetGameDetails.mockResolvedValueOnce(won(winner));
         render(<GameHistoryPanel gameId="game-1" />);
         const open = await screen.findByTestId('open-replay-button');
         expect(mockGetGameDetails).not.toHaveBeenCalled();
@@ -643,15 +679,125 @@ describe('GameHistoryPanel', () => {
         fireEvent.click(open);
         expect(await screen.findByTestId('board-view')).toBeVisible();
         expect(screen.queryByText('Result: Draw')).not.toBeInTheDocument();
-        expect(screen.getByText('Won by player 2')).toBeVisible();
+        expect(screen.getByText('Won by player ' + winner)).toBeVisible();
         expect(screen.getByText(label)).toBeVisible();
 
         fireEvent.click(open);
         expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
-        expect(screen.getByText('Won by player 2')).toBeVisible();
+        expect(screen.getByText('Won by player ' + winner)).toBeVisible();
         expect(mockGetGameDetails).toHaveBeenCalledTimes(1);
       }
     );
+
+    it.each(['wrong account', 'abandoned'] as const)(
+      'withdraws a reported winner on %s until a corrected retry succeeds',
+      async (problem) => {
+        mockGetGameHistory.mockResolvedValueOnce(legacyHistory({ reason: 'timeout', winner: 1 }));
+        mockGetGameDetails.mockResolvedValueOnce(
+          problem === 'wrong account' ? won(2) : { ...won(1), status: 'abandoned' }
+        );
+        render(<GameHistoryPanel gameId="game-1" />);
+        const open = await screen.findByTestId('open-replay-button');
+        expect(screen.getByText('Won by player 1')).toBeVisible();
+        await act(async () => {
+          fireEvent.click(open);
+        });
+        expect(screen.queryByTestId('board-view')).toBeNull();
+        expect(screen.queryByText(/Won by player /)).toBeNull();
+        expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+        expect(screen.getByText(/Replay unavailable/)).toBeVisible();
+
+        let finish!: (details: GameDetailsResponse) => void;
+        const delayed = new Promise<GameDetailsResponse>((resolve) => {
+          finish = resolve;
+        });
+        mockGetGameDetails.mockReturnValueOnce(delayed);
+        fireEvent.click(screen.getByRole('button', { name: 'Retry replay' }));
+        expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+        expect(screen.queryByText(/Won by player /)).toBeNull();
+        await act(async () => {
+          finish({ ...won(1), status: 'finished' });
+          await delayed;
+        });
+        expect(screen.getByTestId('board-view')).toBeVisible();
+        expect(screen.getByText('Won by player 1')).toBeVisible();
+        expect(screen.getByText('Result: Timeout')).toBeVisible();
+        expect(mockGetGameHistory).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each([false, true])(
+      'does not reinstate a disputed winner on reload (failed read: %s)',
+      async (failedRead) => {
+        const disputed = legacyHistory({ reason: 'timeout', winner: 1 });
+        mockGetGameHistory.mockResolvedValueOnce(disputed);
+        if (failedRead) mockGetGameHistory.mockRejectedValueOnce(new Error('History unavailable'));
+        mockGetGameHistory.mockResolvedValueOnce({ ...disputed });
+        mockGetGameDetails.mockResolvedValueOnce(won(2)).mockResolvedValueOnce(won(1));
+        render(<GameHistoryPanel gameId="game-1" />);
+        fireEvent.click(await screen.findByTestId('open-replay-button'));
+        expect(await screen.findByText(/Inconsistent replay winner/)).toBeVisible();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Reload history' }));
+        if (failedRead) {
+          const retry = await screen.findByRole('button', { name: 'Retry' });
+          expect(screen.queryByTestId('open-replay-button')).toBeNull();
+          expect(screen.queryByText(/Won by player /)).toBeNull();
+          fireEvent.click(retry);
+        }
+        const reopen = await screen.findByTestId('open-replay-button');
+        expect(screen.queryByText(/Won by player /)).toBeNull();
+        expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+        fireEvent.click(reopen);
+        expect(await screen.findByTestId('board-view')).toBeVisible();
+        expect(screen.getByText('Won by player 1')).toBeVisible();
+        expect(mockGetGameDetails).toHaveBeenCalledTimes(2);
+      }
+    );
+
+    it('does not treat a failed details read as evidence for or against the winner', async () => {
+      mockGetGameHistory.mockResolvedValueOnce(legacyHistory({ reason: 'timeout', winner: 1 }));
+      mockGetGameDetails
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockResolvedValueOnce(won(2))
+        .mockRejectedValueOnce(new Error('Offline again'))
+        .mockResolvedValueOnce(won(1));
+      render(<GameHistoryPanel gameId="game-1" />);
+      fireEvent.click(await screen.findByTestId('open-replay-button'));
+      expect(await screen.findByText(/Replay unavailable: Offline/)).toBeVisible();
+      expect(screen.getByText('Won by player 1')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry replay' }));
+      expect(await screen.findByText(/Inconsistent replay winner/)).toBeVisible();
+      expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry replay' }));
+      expect(await screen.findByText(/Offline again/)).toBeVisible();
+      expect(screen.queryByText(/Won by player /)).toBeNull();
+      expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry replay' }));
+      expect(await screen.findByTestId('board-view')).toBeVisible();
+      expect(screen.getByText('Won by player 1')).toBeVisible();
+    });
+
+    it('withdraws a reported territory winner if the final board is still active', async () => {
+      mockGetGameHistory.mockResolvedValueOnce(
+        legacyHistory({ reason: 'territory_control', winner: 2 })
+      );
+      mockGetGameDetails.mockResolvedValueOnce(won(2));
+      render(<GameHistoryPanel gameId="game-1" />);
+      const open = await screen.findByTestId('open-replay-button');
+      const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        fireEvent.click(open);
+        expect(await screen.findByText(/Replay unavailable/)).toBeVisible();
+        expect(screen.queryByText(/Won by player /)).toBeNull();
+        expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+        fireEvent.click(open);
+        expect(screen.queryByText(/Won by player /)).toBeNull();
+        expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
+      } finally {
+        log.mockRestore();
+      }
+    });
 
     it('keeps a draw category unconfirmed when the recording is only a prefix', async () => {
       mockGetGameHistory.mockResolvedValueOnce(legacyHistory());
@@ -692,6 +838,8 @@ describe('GameHistoryPanel', () => {
       expect(await screen.findByText('Result: Draw')).toBeVisible();
       fireEvent.click(screen.getByTestId('open-replay-button'));
       expect(await screen.findByText(/Inconsistent replay winner/)).toBeVisible();
+      expect(screen.queryByText('Result: Draw')).toBeNull();
+      expect(screen.getByText('Result: Unconfirmed')).toBeVisible();
       expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
       expect(screen.queryByText(/Won by player /)).not.toBeInTheDocument();
     });
@@ -700,11 +848,11 @@ describe('GameHistoryPanel', () => {
       mockGetGameHistory
         .mockResolvedValueOnce(legacyHistory({ reason: 'timeout' }))
         .mockResolvedValueOnce(legacyHistory({ reason: 'draw', winner: null }));
-      mockGetGameDetails.mockResolvedValueOnce(won());
+      mockGetGameDetails.mockResolvedValueOnce(won(1));
       const { rerender } = render(<GameHistoryPanel gameId="game-1" historyRevision="old" />);
       fireEvent.click(await screen.findByTestId('open-replay-button'));
       expect(await screen.findByTestId('board-view')).toBeVisible();
-      expect(screen.getByText('Won by player 2')).toBeVisible();
+      expect(screen.getByText('Won by player 1')).toBeVisible();
       rerender(<GameHistoryPanel gameId="game-1" historyRevision="new" />);
       expect(await screen.findByText('Result: Draw')).toBeVisible();
       expect(screen.queryByText(/Won by player /)).not.toBeInTheDocument();
