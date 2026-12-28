@@ -9,6 +9,7 @@ import { MoveHistory } from './MoveHistory';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 import { ZodMoveTypeSchema } from '../../shared/engine/contracts/validators';
 import { reconstructStateAtMove } from '../../shared/engine/replayHelpers';
+import { reviewClock } from '../services/gameReview';
 import { adaptHistoryToGameRecord } from '../services/ReplayService';
 import type { GameRecord } from '../../shared/types/gameRecord';
 import { BOARD_CONFIGS, type BoardType, type Move } from '../../shared/types/game';
@@ -440,7 +441,11 @@ export function GameHistoryPanel({
     if (!replayRecord || !replayOpen) return null;
     const index = isViewingHistory ? currentMoveIndex : replayRecord.moves.length;
     try {
-      return { state: reconstructStateAtMove(replayRecord, index) };
+      const state = reconstructStateAtMove(replayRecord, index);
+      if (replayRecord.moves.length === 0 && replayRecord.outcome === 'timeout') {
+        reviewClock(state, replayRecord.winner);
+      }
+      return { state };
     } catch (error) {
       return {
         error,
@@ -470,8 +475,14 @@ export function GameHistoryPanel({
   };
 
   const retryMetadata = replayOpen && !replayRecord && !!replayError;
+  // These external endings can have a final board without a first action.
+  const canReplay =
+    history?.result &&
+    (history.moves.length > 0 ||
+      history.result.reason === 'timeout' ||
+      history.result.reason === 'resignation');
   const handleToggleReplay = async () => {
-    if (!history || history.moves.length === 0) {
+    if (!history || !canReplay) {
       return;
     }
 
@@ -500,6 +511,9 @@ export function GameHistoryPanel({
         gameApi.getGameDetails(gameId, signal)
       );
       if (request !== replayRequest.current) return;
+      if (history.moves.length === 0 && !['completed', 'finished'].includes(details.status)) {
+        throw new Error('The recorded game does not confirm an ending before the first move.');
+      }
       const { record, movesForDisplay } = adaptHistoryToGameRecord(history, details);
       setReplayRecord(record);
       setReplayMoves(movesForDisplay);
@@ -602,7 +616,7 @@ export function GameHistoryPanel({
           )}
 
           {/* Backend replay entry point for finished games */}
-          {history && history.result && history.moves.length > 0 && !loading && !error && (
+          {canReplay && !loading && !error && (
             <div className="grid gap-2 border-b border-line/50 px-3 py-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold">Replay this game</span>
@@ -668,17 +682,21 @@ export function GameHistoryPanel({
                             />
                           </div>
                           <div className="w-full md:w-56">
-                            <MoveHistory
-                              moves={replayMoves}
-                              boardType={replayRecord.boardType}
-                              notationOptions={{
-                                boardType: replayRecord.boardType,
-                                squareRankFromBottom: true,
-                              }}
-                              currentMoveIndex={activeMoveIndex}
-                              onMoveClick={handleMoveClick}
-                              maxHeight="max-h-48"
-                            />
+                            {replayMoves.length === 0 ? (
+                              <p>The game ended before the first move.</p>
+                            ) : (
+                              <MoveHistory
+                                moves={replayMoves}
+                                boardType={replayRecord.boardType}
+                                notationOptions={{
+                                  boardType: replayRecord.boardType,
+                                  squareRankFromBottom: true,
+                                }}
+                                currentMoveIndex={activeMoveIndex}
+                                onMoveClick={handleMoveClick}
+                                maxHeight="max-h-48"
+                              />
+                            )}
                           </div>
                         </div>
                       )}
@@ -710,8 +728,10 @@ export function GameHistoryPanel({
           )}
 
           {/* Empty state */}
-          {!loading && !error && history && history.moves.length === 0 && (
-            <div className="px-3 py-4 text-soft">No moves recorded yet.</div>
+          {!loading && !error && history && history.moves.length === 0 && !canReplay && (
+            <div className="px-3 py-4 text-soft">
+              {history.result ? 'No moves were recorded.' : 'No moves recorded yet.'}
+            </div>
           )}
 
           {/* Move list */}

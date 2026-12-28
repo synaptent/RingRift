@@ -1137,7 +1137,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           // verify the last move or the final position of this recording.
           victoryState &&
           gameId === routeGameId &&
-          canOfferReview(gameState, victoryState) &&
+          canOfferReview(gameState, victoryState, 'hosted') &&
           isFinalBoard(gameState)
             ? (signal) =>
                 loadOnlineReview(

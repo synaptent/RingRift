@@ -89,6 +89,19 @@ function markStep(move: Move | undefined): BoardDecisionHighlightsViewModel | un
   return marks.length ? { choiceKind: 'capture_direction', highlights: marks } : undefined;
 }
 
+function describeEnding(review: GameReview, step: number): string {
+  if (step !== review.moves.length) return '';
+  const before = step === 0 ? ' before the first move' : '';
+  const { clockEnding, resignationWinner } = review;
+  if (clockEnding) {
+    return `Player ${clockEnding.expiredSeat} ran out of time${before}. Player ${clockEnding.winner} won.`;
+  }
+  if (resignationWinner !== undefined) {
+    return `Player ${resignationWinner} won by resignation${before}.`;
+  }
+  return '';
+}
+
 export function GameReviewDialog({
   load,
   onBack,
@@ -171,7 +184,7 @@ export function GameReviewDialog({
     return nameOf(step - 1 <= swapIndex ? 3 - seat : seat);
   }
   const decisionHighlights = markStep(last);
-  const clock = review && step === review.moves.length ? review.clockEnding : undefined;
+  const ending = review ? describeEnding(review, step) : '';
   const issue =
     error || (review && !board ? 'There is no picture of the board for this move.' : '');
   const joinedEdges = hasJoinedEdges(
@@ -183,7 +196,20 @@ export function GameReviewDialog({
     const finalState = review.stateAt?.(review.moves.length) ?? null;
     const initialState = review.stateAt?.(0) ?? null;
     // Notation starts from the empty board. Lessons and set-up positions do not.
-    if (initialState && !isStandardOpening(initialState)) return '';
+    if (initialState) {
+      // With zero actions the only frame is already terminal. Check the
+      // opening layout without changing the saved phase or the exported result.
+      const endedBeforePlay =
+        review.moves.length === 0 &&
+        initialState.currentPhase === 'game_over' &&
+        initialState.gameStatus === 'completed' &&
+        initialState.winner !== undefined &&
+        initialState.winner === (review.clockEnding?.winner ?? review.resignationWinner);
+      const opening = endedBeforePlay
+        ? { ...initialState, currentPhase: 'ring_placement' as const }
+        : initialState;
+      if (!isStandardOpening(opening)) return '';
+    }
     const maxPlayer = review.moves.reduce(
       (max, m) => (Number.isInteger(m.player) ? Math.max(max, m.player) : max),
       2
@@ -326,9 +352,7 @@ export function GameReviewDialog({
               className="min-h-12 text-center text-base wrap-anywhere"
             >
               {last && describeStep(last, board.type, nameAtStep)}
-              {clock
-                ? `${last ? ' ' : ''}Player ${clock.expiredSeat} ran out of time${last ? '' : ' before the first move'}. Player ${clock.winner} won.`
-                : !last && 'The board before the first move.'}
+              {ending ? `${last ? ' ' : ''}${ending}` : !last && 'The board before the first move.'}
             </p>
             <HistoryPlaybackPanel
               reviewOnly
