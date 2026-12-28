@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 
+test.describe.configure({ retries: 0 });
 test.use({ serviceWorkers: 'block', viewport: { width: 375, height: 812 } });
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() =>
@@ -9,6 +10,35 @@ test.beforeEach(async ({ page }) => {
     )
   );
 });
+
+for (const width of [375, 1280]) {
+  test(`solve a direct puzzle link on the board at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 812 });
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto('/puzzles/hex8_2p_9aad35fe-868_56');
+    const board = page.getByTestId('board-view');
+    const path = page.getByTestId('chain-capture-path');
+    const feedback = page.locator('section [role=status]').first();
+    await page.getByRole('button', { name: 'Show solution' }).click();
+    await expect(path.locator('line')).toHaveCount(3);
+    await testInfo.attach(`solution-${width}`, {
+      body: await board.screenshot({ animations: 'disabled' }),
+      contentType: 'image/png',
+    });
+    await page.getByRole('button', { name: 'Restart', exact: true }).click();
+    await expect(path).toHaveCount(0);
+    for (const label of ['h4', 'h9', 'c4', 'f7']) {
+      await board.locator('button[aria-label^="Cell ' + label + '."]').first().click();
+      if (label === 'h9') await expect(feedback).toContainText('Correct first jump');
+    }
+    await expect(feedback).toContainText('Solved!');
+    await page.getByRole('button', { name: 'Next puzzle' }).click();
+    const next = page.getByRole('heading', { name: /Chain capture, puzzle 2 of 60/i });
+    await expect(next).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}
 
 test('clear, ask for help and finish a chain using an accessible coordinate at a time', async ({
   page,

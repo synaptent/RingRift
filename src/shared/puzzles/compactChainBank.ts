@@ -1,15 +1,35 @@
 import type { SerializedGameState } from '../engine/contracts/serialization';
 import type { Move } from '../types/game';
 
-export interface ChainPuzzle {
+/** The public projection omits replay history and source metadata. */
+export interface PuzzleBundleV1 {
+  schema_version: 1;
+  theme: 'chain_capture';
+  count: number;
+  puzzles: PuzzleV1[];
+}
+
+export interface PuzzleSolutionV1 {
+  moves: Pick<Move, 'type' | 'player' | 'from' | 'to' | 'captureTarget'>[];
+  score: number;
+  second_best_score: number;
+  margin: number;
+}
+
+export interface PuzzleV1 {
   id: string;
   state: SerializedGameState;
-  solution: {
-    moves: Pick<Move, 'type' | 'player' | 'from' | 'to' | 'captureTarget'>[];
-    score: number;
-    second_best_score: number;
-    margin: number;
-  };
+  solution: PuzzleSolutionV1;
+}
+
+export type ChainPuzzle = PuzzleV1;
+
+interface SourcePuzzle extends PuzzleV1 {
+  schema_version: number;
+  theme: string;
+  board_type: string;
+  num_players: number;
+  player_to_move: number;
 }
 
 /** Publish only the puzzle, keeping stable links and Python's bottom-first
@@ -24,7 +44,8 @@ export function compactChainBank(json: string): string {
     bank.count !== bank.puzzles.length
   )
     throw Error('Invalid chain puzzle file');
-  const puzzles = bank.puzzles.map(({ id, state, solution }: ChainPuzzle): ChainPuzzle => {
+  const puzzles: PuzzleV1[] = bank.puzzles.map((entry: SourcePuzzle): PuzzleV1 => {
+    const { id, state, solution } = entry;
     const {
       board,
       currentPlayer,
@@ -39,6 +60,11 @@ export function compactChainBank(json: string): string {
     } = state;
     const { moves, score, second_best_score, margin } = solution;
     if (
+      entry.schema_version !== bank.schema_version ||
+      entry.theme !== bank.theme ||
+      entry.board_type !== board.type ||
+      entry.num_players !== state.players.length ||
+      entry.player_to_move !== currentPlayer ||
       board.type !== 'hex8' ||
       state.players.length !== 2 ||
       currentPhase !== 'movement' ||
@@ -90,5 +116,5 @@ export function compactChainBank(json: string): string {
     theme: 'chain_capture',
     count: puzzles.length,
     puzzles,
-  });
+  } satisfies PuzzleBundleV1);
 }

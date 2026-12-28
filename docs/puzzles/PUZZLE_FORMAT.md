@@ -36,10 +36,10 @@ tracking: [#104](https://github.com/synaptent/RingRift/issues/104).
 
 ## Semantics and validation contract
 
-- **Objective (chain_capture theme)**: from `state`, the solver must find
-  the first move of the maximum forced capture chain. Only
-  `solution.moves[0]` is graded; the remaining moves document the forced
-  line for reveal/teaching UI.
+- **Objective (chain_capture theme)**: find the opening jump that captures
+  the most rings, then finish the chain. The page grades the first jump
+  against `solution.moves[0]` immediately. The arrows and step button show
+  one longest line. Stepping through it does not earn a solve.
 - **Uniqueness**: `margin >= 1` by construction, so exactly one first move
   achieves `score`. The miner re-validates every emitted puzzle by
   recomputing all chain scores from the stored state
@@ -55,6 +55,10 @@ tracking: [#104](https://github.com/synaptent/RingRift/issues/104).
 
 ## Browser copy
 
+Open `/puzzles` or link to a specific position at
+`/puzzles/hex8_2p_9aad35fe-868_56`, for example. Older `/puzzles?id=…`
+links still work. If both IDs are present the path wins.
+
 The full 60-puzzle source lives in `src/shared/puzzles/hex8_2p_chain_capture.json`.
 Vite serves a projection at the original URL `/puzzles/hex8_2p_chain_capture.json`
 in development and in the installed client. The puzzle ID, starting position,
@@ -62,6 +66,12 @@ allowed source stack, target, margin and solution cells are unchanged. The
 browser starts at action zero and needs no previous moves, player identities,
 timestamps or database provenance. Its JSON is for play only. Run the Python
 validator against the source file, which retains all v1 fields.
+
+The [browser types](../../src/shared/puzzles/compactChainBank.ts) are
+`PuzzleBundleV1`, `PuzzleV1` and `PuzzleSolutionV1`. The client rejects
+an unsupported version, inconsistent count or ambiguous IDs at load time.
+It validates the selected position and replays each jump using legal moves
+before showing the board, so one corrupt entry need not disable the others.
 
 ## Mining
 
