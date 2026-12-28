@@ -2,12 +2,18 @@
 
 RingRift is a deterministic abstract board game and an AlphaZero-style training project built around it.
 
-The repository contains:
+## Start here
 
-- a playable web app
-- a canonical TypeScript rules engine
-- a Python AI/parity mirror
-- a minimal self-play training loop used to produce the current results
+- [Player](docs/start-here/PLAYER.md) — play without an account, learn the rules or try a [chain capture puzzle](https://ringrift.ai/puzzles).
+- [Researcher](docs/start-here/RESEARCHER.md) — check the results, reproduce a run or build an agent.
+- [Contributor](docs/start-here/CONTRIBUTOR.md) — set up the project and trace a move through the rules engine.
+
+## What's in the repository
+
+- A playable web app
+- The canonical TypeScript rules engine
+- A Python mirror for AI and replay checks
+- The self-play training loop used to produce the published results
 
 ## Why It Is Interesting
 
@@ -170,16 +176,7 @@ What is not proven yet:
 
 ## Supported Path Through The Repo
 
-If you want the shortest path to understanding the project, use this order:
-
-1. [README.md](/README.md)
-2. [QUICKSTART.md](/QUICKSTART.md)
-3. [docs/REVIEWER_GUIDE.md](/docs/REVIEWER_GUIDE.md)
-4. [docs/RESULTS.md](/docs/RESULTS.md)
-5. [docs/REPRODUCIBILITY.md](/docs/REPRODUCIBILITY.md)
-6. [docs/ARCHITECTURE_OVERVIEW.md](/docs/ARCHITECTURE_OVERVIEW.md)
-7. [docs/GAME_RULES.md](/docs/GAME_RULES.md)
-8. [docs/rules/HUMAN_RULES.md](/docs/rules/HUMAN_RULES.md)
+See the [documentation index](DOCUMENTATION_INDEX.md) for the reading guides and maintainer references.
 
 Core code directories:
 

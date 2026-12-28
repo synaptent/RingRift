@@ -15,11 +15,36 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
+ENTRY_PAGES = ("README.md", "DOCUMENTATION_INDEX.md", "docs/INDEX.md")
+AUDIENCE_GUIDES = {
+    "docs/start-here/PLAYER.md": {
+        "https://ringrift.ai/sandbox",
+        "docs/getting-started/LEARN_IN_2_MINUTES.md",
+        "docs/getting-started/GUIDED_FIRST_GAME_TUTORIAL.md",
+        "docs/rules/HUMAN_RULES.md",
+        "https://ringrift.ai/puzzles",
+    },
+    "docs/start-here/RESEARCHER.md": {
+        "docs/RESULTS.md",
+        "docs/REPRODUCIBILITY.md",
+        "packages/ringrift-env/README.md",
+        "https://github.com/synaptent/RingRift/releases/tag/public-model-artifacts-2026-04-28",
+        "docs/research/SILENT_ALPHAZERO_FAILURES_ARTICLE.md",
+    },
+    "docs/start-here/CONTRIBUTOR.md": {
+        "QUICKSTART.md",
+        "docs/ARCHITECTURE_OVERVIEW.md",
+        "RULES_CANONICAL_SPEC.md",
+        "docs/PARITY_RUNBOOK.md",
+        "tests/README.md",
+        "CONTRIBUTING.md",
+    },
+}
+
 SUPPORTED_DOCS = (
-    "README.md",
+    *ENTRY_PAGES,
+    *AUDIENCE_GUIDES,
     "QUICKSTART.md",
-    "DOCUMENTATION_INDEX.md",
-    "docs/INDEX.md",
     "docs/PROJECT_BRIEF.md",
     "docs/RESEARCH_SNAPSHOT.md",
     "docs/RESULTS.md",
@@ -36,11 +61,19 @@ SUPPORTED_DOCS = (
 MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 
 
-def _iter_local_link_targets(doc_path: Path) -> list[tuple[str, Path]]:
-    targets: list[tuple[str, Path]] = []
-    for match in MARKDOWN_LINK_RE.finditer(doc_path.read_text(encoding="utf-8")):
+def _links(doc_path: Path, *, navigation_only: bool = False) -> list[tuple[str, Path | None]]:
+    text = doc_path.read_text(encoding="utf-8")
+    if navigation_only:
+        # Examples, comments and images are not clickable navigation.
+        text = re.sub(r"<!--.*?-->|^```.*?^```\s*$|^~~~.*?^~~~\s*$", "", text, flags=re.M | re.S)
+        text = re.sub(r"`[^`\n]*`", "", text)
+
+    targets: list[tuple[str, Path | None]] = []
+    for match in MARKDOWN_LINK_RE.finditer(text):
+        if navigation_only and match.group().startswith("!"):
+            continue
         raw_target = match.group(1).strip()
-        if not raw_target or raw_target.startswith("#"):
+        if not raw_target:
             continue
 
         if raw_target.startswith("<") and raw_target.endswith(">"):
@@ -49,13 +82,11 @@ def _iter_local_link_targets(doc_path: Path) -> list[tuple[str, Path]]:
             raw_target = raw_target.split()[0]
 
         parsed = urllib.parse.urlparse(raw_target)
-        if parsed.scheme or raw_target.startswith(("mailto:", "tel:")):
+        if parsed.scheme or parsed.netloc or not parsed.path:
+            targets.append((raw_target, None))
             continue
 
         link_path = urllib.parse.unquote(parsed.path)
-        if not link_path:
-            continue
-
         if link_path.startswith("/"):
             resolved = REPO_ROOT / link_path.lstrip("/")
         else:
@@ -63,6 +94,43 @@ def _iter_local_link_targets(doc_path: Path) -> list[tuple[str, Path]]:
         targets.append((raw_target, resolved))
 
     return targets
+
+
+def _navigation(doc: str) -> list[str]:
+    return [
+        resolved.resolve().relative_to(REPO_ROOT).as_posix() if resolved else raw
+        for raw, resolved in _links(REPO_ROOT / doc, navigation_only=True)
+    ]
+
+
+def test_audience_destinations_are_within_two_clicks() -> None:
+    for entry in ENTRY_PAGES:
+        links = set(_navigation(entry))
+        missing = AUDIENCE_GUIDES.keys() - links
+        assert not missing, f"{entry} must link directly to {sorted(missing)}"
+        if entry == "README.md":
+            assert "https://ringrift.ai/puzzles" in links
+
+    for guide, destinations in AUDIENCE_GUIDES.items():
+        links = _navigation(guide)
+        assert 5 <= len(links) <= 10, f"{guide}: expected 5–10 links, got {len(links)}"
+        missing = destinations - set(links)
+        assert not missing, f"{guide} must link directly to {sorted(missing)}"
+
+
+def test_navigation_ignores_examples_and_images(tmp_path: Path) -> None:
+    page = tmp_path / "guide.md"
+    page.write_text(
+        "![image](image.png) `[example](inline.md)` <!-- [hidden](draft.md) -->\n"
+        "```md\n[example](sample.md)\n```\n"
+        "[Rules](rules.md) [Play](https://ringrift.ai/sandbox)\n",
+        encoding="utf-8",
+    )
+    assert _links(page, navigation_only=True) == [
+        ("rules.md", tmp_path / "rules.md"),
+        ("https://ringrift.ai/sandbox", None),
+    ]
+    assert ("image.png", tmp_path / "image.png") in _links(page)
 
 
 def test_supported_docs_exist() -> None:
@@ -85,8 +153,8 @@ def test_supported_docs_local_links_resolve() -> None:
     missing_links: list[str] = []
     for doc in SUPPORTED_DOCS:
         doc_path = REPO_ROOT / doc
-        for raw_target, resolved in _iter_local_link_targets(doc_path):
-            if not resolved.exists():
+        for raw_target, resolved in _links(doc_path):
+            if resolved is not None and not resolved.exists():
                 try:
                     display = resolved.relative_to(REPO_ROOT)
                 except ValueError:
