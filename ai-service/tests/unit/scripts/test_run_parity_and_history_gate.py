@@ -79,7 +79,7 @@ def test_combined_summary_cannot_replace_the_input(monkeypatch, tmp_path, alias)
         assert not report.exists()
 
 
-@pytest.mark.parametrize("flag", ["--db", "--d"])
+@pytest.mark.parametrize("flag", ["--db", "--d", "--json", "--j", "--include-game-ids-file", "--include-game-ids"])
 def test_forwarded_options_cannot_switch_the_input_behind_the_report(monkeypatch, tmp_path, flag):
     db = tmp_path / "experimental_second.db"
     db.write_bytes(b"keep this input")
@@ -190,9 +190,11 @@ def test_relative_paths_follow_the_caller_when_children_run_from_repo_root(monke
     monkeypatch.setattr(gate, "run_cmd", run)
     monkeypatch.setattr(gate, "infer_board_type", lambda _: None)
     args = ["--db", "synthetic.db", "--emit-state-bundles-dir", "bundles", "--summary-json", "gate.json"]
+    args += ["--", "--game-id", "one"]
     assert gate.main(args) == 0
     parity, history = commands
     for cmd in (parity, history):
         assert cmd[cmd.index("--db") + 1] == str(tmp_path / "synthetic.db")
+        assert cmd[cmd.index("--game-id") + 1] == "one"
     assert parity[parity.index("--emit-state-bundles-dir") + 1] == str(tmp_path / "bundles")
     assert json.loads(Path("gate.json").read_text(encoding="utf-8"))["db_path"] == "synthetic.db"

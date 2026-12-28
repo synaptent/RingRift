@@ -148,9 +148,14 @@ def main(argv: list[str]) -> int:
     scripts_dir = Path(__file__).resolve().parent
     # Both children run from repo_root, which may differ from the caller's cwd.
     db_path = Path(args.db).absolute()
-    # Child parsers accept --d as an abbreviation and take the last --db.
-    if any(arg.partition("=")[0] in {"--d", "--db"} for arg in args.extra_args):
-        parser.error("specify --db on the gate, not in forwarded arguments")
+    # Both children must check the named database. A forwarded input could
+    # also be overwritten by our report. argparse accepts option prefixes.
+    for arg in args.extra_args:
+        option = arg.partition("=")[0]
+        if not option.startswith("--") or option in {"--", "--include-game-id"}:
+            continue
+        if any(flag.startswith(option) for flag in ("--db", "--json", "--include-game-ids-file")):
+            parser.error(f"cannot forward input option {option} to the combined gate")
     check_summary_path(parser, args.summary_json, [db_path])
 
     # Parity command: always thread through an explicit --mode, and when acting
