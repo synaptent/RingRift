@@ -86,6 +86,63 @@ it('reads signed-in rooms and Resume with a same-account renewal', async () => {
   expect(result.current.activeGames.map((g) => g.id)).toEqual(['resume']);
   expect(sent).toHaveLength(3);
 });
+it('keeps Resume after a failed empty page until a confirmed empty read', async () => {
+  const { result } = await load();
+  let confirmed = false;
+  api.defaults.adapter = async (config) => ({
+    config,
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    data: {
+      success: config.url !== active || confirmed,
+      data: { games: [], pagination: { limit: 20, total: 0, offset: 0 } },
+    },
+  });
+  await act(async () => {
+    await result.current.fetchAvailableGames();
+  });
+  expect(result.current.activeGames.map((game) => game.id)).toEqual(['resume']);
+  expect(errors).toHaveBeenCalledWith('Failed to fetch active games:', expect.any(Error));
+  confirmed = true;
+  await act(async () => {
+    await result.current.fetchAvailableGames();
+  });
+  expect(result.current.activeGames).toEqual([]);
+});
+it('does not offer an unconfirmed waiting seat after a failed refresh', async () => {
+  const { result } = await load();
+  api.defaults.adapter = async (config) => ({
+    config,
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    data: {
+      success: config.url !== '/games',
+      data: { games: config.url === '/games' ? [mine] : [] },
+    },
+  });
+  await act(async () => {
+    await result.current.fetchAvailableGames();
+  });
+  expect(result.current.availableGames).toEqual([]);
+  expect(errors).toHaveBeenCalledWith('Failed to fetch games:', expect.any(Error));
+});
+it('retires a waiting seat when its lookup fails despite a plausible room', async () => {
+  const { result } = await load();
+  api.defaults.adapter = async (config) => ({
+    config,
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    data: { success: false, data: { game: mine } },
+  });
+  await act(async () => {
+    await fire('lobby:game_joined');
+  });
+  expect(result.current.availableGames).toEqual([]);
+  expect(result.current.checkingSeatIds.size).toBe(0);
+});
 it('never reads the replacement account’s rooms before the storage event reaches React', async () => {
   second();
   const { result } = await load();

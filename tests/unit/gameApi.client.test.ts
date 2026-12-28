@@ -118,6 +118,67 @@ describe('Client Game API Service', () => {
     });
   });
 
+  describe('game list responses', () => {
+    const room = { id: 'waiting-seat', status: 'waiting' };
+    const page = { games: [room], pagination: { total: 1, limit: 20, offset: 0, hasMore: false } };
+    const failure = 'Could not load the game list. Please try again.';
+
+    it.each([
+      ['public rooms', () => gameApi.getAvailableGames()],
+      ['private rooms', () => gameApi.getGames({ status: 'waiting' })],
+      ['Resume links', () => gameApi.getUserGames('u1', { status: 'active' })],
+      ['completed games', () => gameApi.getUserGames('u1', { status: 'completed' })],
+    ] as const)('does not publish %s from a failed HTTP 200 reply', async (_, read) => {
+      for (const body of [
+        { success: false, data: page },
+        { success: false, data: { games: [] } },
+        { success: 'false', data: page },
+        { error: { message: 'private detail' }, data: page },
+        { success: true, data: { games: 'unreadable' } },
+        '<html>Sign in again</html>',
+      ]) {
+        mockedAxios.get.mockResolvedValueOnce({ data: body });
+        await expect(read()).rejects.toThrow(failure);
+      }
+    });
+
+    it.each([
+      {},
+      { success: true },
+      { success: true, data: { games: null } },
+      { data: { games: false } },
+    ])(
+      'does not turn a missing or invalid public list into an empty lobby (case %#)',
+      async (body) => {
+        mockedAxios.get.mockResolvedValueOnce({ data: body });
+        await expect(gameApi.getAvailableGames()).rejects.toThrow(failure);
+      }
+    );
+
+    it('keeps a valid empty list distinct from an unsuccessful read', async () => {
+      mockedAxios.get.mockResolvedValueOnce({ data: { success: true, data: { games: [] } } });
+      await expect(gameApi.getAvailableGames()).resolves.toEqual({ games: [] });
+    });
+
+    it.each([
+      { success: false, data: { game: room } },
+      { error: 'internal detail', data: { game: room } },
+      { success: true, data: {} },
+      { success: false, ...room },
+    ])('rejects failed or incomplete room lookups (case %#)', async (body) => {
+      mockedAxios.get.mockResolvedValueOnce({ data: body });
+      await expect(gameApi.getGame(room.id)).rejects.toThrow(
+        'Could not load the game. Please try again.'
+      );
+    });
+
+    it('unwraps waiting rooms with legacy page fields in a data envelope', async () => {
+      const legacy = { games: [room], total: 1, page: 1, totalPages: 1 };
+      mockedAxios.get.mockResolvedValueOnce({ data: { success: true, data: legacy } });
+      await expect(gameApi.getGames({ status: 'waiting' })).resolves.toEqual(legacy);
+    });
+  });
+
   it('sends the lobby list deadline signal to Axios without serializing it as a filter', async () => {
     const { signal } = new AbortController();
     mockedAxios.get.mockResolvedValue({ data: { data: { games: [] } } });
