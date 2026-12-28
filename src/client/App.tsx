@@ -1,5 +1,5 @@
 import { authDestination } from './utils/authDestination';
-import { Suspense, lazy, useEffect, useRef } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Routes, Route, Navigate, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { useAuth } from './contexts/AuthContext';
@@ -7,6 +7,8 @@ import { AccessibilityProvider } from './contexts/AccessibilityContext';
 import { SoundProvider } from './contexts/SoundContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import Layout from './components/Layout';
+import { AccountPage } from './components/AccountPage';
+import { ButtonLink } from './components/ui/ButtonLink';
 import LoadingSpinner from './components/LoadingSpinner';
 
 // Lazy load pages for code splitting
@@ -51,10 +53,38 @@ type BackendGameHostRouteParams = {
 
 function BackendGameHostRoute() {
   const { gameId } = useParams<BackendGameHostRouteParams>();
+  const { pathname } = useLocation();
+  const viewerId = useAuth().user?.id;
 
-  if (!gameId) {
-    return <Navigate to="/" replace />;
+  // GameProvider survives navigation between /game and /spectate. Mount the
+  // host after the previous host's cleanup has disconnected and cleared chat,
+  // including when a new account opens the same room without navigating.
+  const [room, setRoom] = useState<{ gameId: string; viewerId: string } | null>(null);
+  useEffect(() => {
+    setRoom(gameId && viewerId ? { gameId, viewerId } : null);
+  }, [gameId, viewerId]);
+
+  if (!gameId) return <Navigate to="/" replace />;
+
+  // Spectator links are public, but the game socket requires authentication.
+  if (!viewerId) {
+    return (
+      <AccountPage
+        title="Watch a game"
+        intro="Sign in to watch. If the host allows spectators, you can follow the game without taking a seat."
+      >
+        <div className="flex flex-wrap gap-3">
+          <ButtonLink to="/login" state={{ from: pathname }}>
+            Sign in to watch
+          </ButtonLink>
+          <ButtonLink to="/" variant="secondary">
+            Back to home
+          </ButtonLink>
+        </div>
+      </AccountPage>
+    );
   }
+  if (room?.gameId !== gameId || room.viewerId !== viewerId) return <PageLoader />;
 
   return <BackendGameHost gameId={gameId} />;
 }
@@ -162,6 +192,7 @@ function App() {
               <Route path="/sandbox" element={<SandboxGameHost />} />
               <Route path="/friend" element={<FriendPage />} />
               <Route path="/puzzles" element={<ChainPuzzlePage />} />
+              <Route path="/puzzles/:puzzleId" element={<ChainPuzzlePage />} />
               <Route path="/help" element={<HelpPage />} />
               <Route path="/help/:topic" element={<HelpPage />} />
               {/* Public invite link - resolves code and joins game */}

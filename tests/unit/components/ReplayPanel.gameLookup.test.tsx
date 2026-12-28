@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react';
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
@@ -153,13 +154,45 @@ describe('completed game browser', () => {
         updatedAt: first.createdAt,
         moveCount: 0,
       });
-      render(panel());
+      const view = render(panel());
       fireEvent.click(await screen.findByText(first.id));
       expect(screen.getByText(/Preparing replay/)).toBeVisible();
       props.onReplayModeChange.mockClear();
       props.onStateChange.mockClear();
-      return { finish, fail, signal: history.mock.calls[0][1], sibling: details.mock.calls[0][1] };
+      return {
+        view,
+        finish,
+        fail,
+        signal: history.mock.calls[0][1],
+        sibling: details.mock.calls[0][1],
+      };
     }
+
+    it.each(['finish', 'fail'] as const)(
+      'ignores a previous session’s late %s even after signing back in',
+      async (outcome) => {
+        const request = await selectPending();
+        mockUserId = 'other';
+        await act(async () => {
+          request.view.rerender(panel());
+        });
+        expect(request.signal?.aborted).toBe(true);
+        expect(request.sibling?.aborted).toBe(true);
+        mockUserId = 'player';
+        await act(async () => {
+          request.view.rerender(panel());
+        });
+        expect(screen.getByText('second')).toBeVisible();
+        props.onStateChange.mockClear();
+        props.onReplayModeChange.mockClear();
+        await act(async () => request[outcome]());
+        expect(props.onStateChange).not.toHaveBeenCalled();
+        expect(props.onReplayModeChange).not.toHaveBeenCalled();
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.queryByText('Fork')).toBeNull();
+        expect(screen.getByText('second')).toBeVisible();
+      }
+    );
 
     const boardFilter = (value: string) =>
       fireEvent.change(screen.getByLabelText('Filter by board type'), { target: { value } });
@@ -790,6 +823,98 @@ describe('completed game browser', () => {
     expect(screen.getByText('second')).toBeVisible();
     expect(screen.queryByText('obsolete')).toBeNull();
   });
+
+  it.each([
+    { viewer: null, playing: false },
+    { viewer: 'another', playing: false },
+    { viewer: null, playing: true },
+    { viewer: 'another', playing: true },
+  ])(
+    'releases the replay board before painting for $viewer (playing=$playing)',
+    async ({ viewer, playing }) => {
+      const page = rows('opening');
+      const game = page.games[0];
+      game.moveCount = 1;
+      list.mockResolvedValueOnce(page);
+      jest.mocked(gameApi.getGameDetails).mockResolvedValueOnce({
+        ...game,
+        isRated: false,
+        allowSpectators: true,
+        updatedAt: game.createdAt,
+        players: [{ id: 'player', username: 'First', rating: 1200 }],
+      });
+      jest.mocked(gameApi.getGameHistory).mockResolvedValueOnce({
+        gameId: game.id,
+        totalMoves: 1,
+        moves: [
+          {
+            moveNumber: 1,
+            playerId: 'player',
+            playerName: 'First',
+            moveType: 'place_ring',
+            moveData: {
+              type: 'place_ring',
+              player: 1,
+              to: { x: 0, y: 0, z: 0 },
+              placementCount: 1,
+            },
+            timestamp: game.createdAt,
+          },
+        ],
+      });
+
+      const animate = jest.fn();
+      const layout = jest.fn();
+      function Host() {
+        useLayoutEffect(() => {
+          layout(
+            props.onStateChange.mock.lastCall?.[0],
+            props.onReplayModeChange.mock.lastCall?.[0],
+            animate.mock.lastCall?.[0]
+          );
+        });
+        return <ReplayPanel {...props} onAnimationChange={animate} />;
+      }
+      const view = render(<Host />);
+      const row = await screen.findByText(game.id);
+      await act(async () => {
+        fireEvent.click(row);
+      });
+      view.rerender(<Host />);
+      expect(screen.getByText('Fork')).toBeVisible();
+      expect(layout).toHaveBeenLastCalledWith(
+        expect.objectContaining({ boardType: 'hex8' }),
+        true,
+        expect.objectContaining({ type: 'place' })
+      );
+
+      jest.useFakeTimers();
+      try {
+        if (playing) {
+          fireEvent.click(screen.getByLabelText('Play'));
+          view.rerender(<Host />);
+          expect(screen.getByLabelText('Pause')).toBeVisible();
+        }
+        mockUserId = viewer;
+        await act(async () => {
+          view.rerender(<Host />);
+        });
+        expect(layout).toHaveBeenLastCalledWith(null, false, null);
+        expect(screen.queryByText('Fork')).toBeNull();
+        const animationCount = animate.mock.calls.length;
+        act(() => {
+          jest.advanceTimersByTime(2000);
+        });
+        expect(animate).toHaveBeenCalledTimes(animationCount);
+        expect(props.onStateChange).toHaveBeenLastCalledWith(null);
+        expect(props.onReplayModeChange).toHaveBeenLastCalledWith(false);
+        expect(animate).toHaveBeenLastCalledWith(null);
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
   it('retains a nonempty list on reopen until the viewer changes', async () => {
     const page = render(panel());
     await act(async () => {

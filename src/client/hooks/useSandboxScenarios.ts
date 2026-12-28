@@ -109,6 +109,7 @@ export interface SandboxScenariosState<T extends ScenarioData = ScenarioData> {
   setReplayState: (state: GameState | null) => void;
   replayAnimation: MoveAnimation | null;
   setReplayAnimation: (anim: MoveAnimation | null) => void;
+  clearReplay: () => void;
 
   // History playback
   isViewingHistory: boolean;
@@ -157,6 +158,11 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
   const [isInReplayMode, setIsInReplayMode] = useState(false);
   const [replayState, setReplayState] = useState<GameState | null>(null);
   const [replayAnimation, setReplayAnimation] = useState<MoveAnimation | null>(null);
+  const clearReplay = useCallback(() => {
+    setIsInReplayMode(false);
+    setReplayState(null);
+    setReplayAnimation(null);
+  }, []);
 
   // History playback
   const [isViewingHistory, setIsViewingHistory] = useState(false);
@@ -216,10 +222,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
       setHistoryViewIndex(0);
       setHasHistorySnapshots(true);
 
-      // Exit replay mode if active
-      setIsInReplayMode(false);
-      setReplayState(null);
-      setReplayAnimation(null);
+      clearReplay();
 
       // Note: Move replay for self-play scenarios is handled by the parent
       // after receiving the onScenarioLoaded callback
@@ -229,7 +232,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
       // Return the engine so caller can use it immediately for replay
       return engine;
     },
-    [initSandboxWithScenario, onScenarioLoaded, onStateVersionChange, onUIStateReset]
+    [initSandboxWithScenario, onScenarioLoaded, onStateVersionChange, onUIStateReset, clearReplay]
   );
 
   // Fork from a replay position to start a new playable game
@@ -276,9 +279,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
       originalScenarioRef.current = null;
 
       // Exit replay and history-viewing modes cleanly
-      setIsInReplayMode(false);
-      setReplayState(null);
-      setReplayAnimation(null);
+      clearReplay();
       setIsViewingHistory(false);
       setHistoryViewIndex(0);
       setHasHistorySnapshots(true);
@@ -287,7 +288,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
       onStateVersionChange?.();
       return engine;
     },
-    [initSandboxWithScenario, onStateVersionChange, onUIStateReset]
+    [initSandboxWithScenario, onStateVersionChange, onUIStateReset, clearReplay]
   );
 
   // Reset to last loaded scenario
@@ -310,10 +311,8 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
     setIsViewingHistory(false);
     setHistoryViewIndex(0);
     setHasHistorySnapshots(true);
-    setIsInReplayMode(false);
-    setReplayState(null);
-    setReplayAnimation(null);
-  }, []);
+    clearReplay();
+  }, [clearReplay]);
 
   return {
     // Scenario state
@@ -330,6 +329,7 @@ export function useSandboxScenarios<T extends ScenarioData = ScenarioData>(
     setReplayState,
     replayAnimation,
     setReplayAnimation,
+    clearReplay,
 
     // History playback
     isViewingHistory,

@@ -21,7 +21,7 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useState, useMemo, useEffect, useLayoutEffect, useCallback } from 'react';
 import type { Position, GameState, Move } from '../../shared/types/game';
 import { positionsEqual } from '../../shared/types/game';
 
@@ -94,11 +94,13 @@ function parseStackKey(key: string): Position | undefined {
  *
  * @param gameState - Current game state from backend
  * @param validMoves - Array of valid moves from backend (can be null)
+ * @param isSendingMove - A move has left and the server has yet to answer
  * @returns Object with selection state and actions
  */
 export function useBackendBoardSelection(
   gameState: GameState | null,
-  validMoves: Move[] | null
+  validMoves: Move[] | null,
+  isSendingMove = false
 ): UseBackendBoardSelectionReturn {
   // Currently selected cell on the board
   const [selected, setSelected] = useState<Position | undefined>(undefined);
@@ -235,9 +237,11 @@ export function useBackendBoardSelection(
   const isMovementPhase = currentPhase === 'movement';
   const hasMustMoveFrom = !!mustMoveFrom;
 
-  useEffect(() => {
+  // Before the browser paints, or the page would briefly show a stack that has
+  // to move and nowhere to go. A refused move picks the stack again.
+  useLayoutEffect(() => {
     // Only auto-select during movement phase when mustMoveFrom is set
-    if (!isMovementPhase || !hasMustMoveFrom || !mustMoveFrom) return;
+    if (isSendingMove || !isMovementPhase || !hasMustMoveFrom || !mustMoveFrom) return;
     if (!Array.isArray(validMoves) || validMoves.length === 0) return;
 
     // Auto-select the mustMoveFrom position
@@ -266,7 +270,7 @@ export function useBackendBoardSelection(
       }
       return landings;
     });
-  }, [decision, isMovementPhase, hasMustMoveFrom, mustMoveFrom, validMoves]);
+  }, [decision, isMovementPhase, hasMustMoveFrom, mustMoveFrom, validMoves, isSendingMove]);
 
   return {
     selected,

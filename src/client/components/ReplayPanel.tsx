@@ -235,8 +235,17 @@ function getAnimationTypeFromMove(move: Move): MoveAnimationData['type'] {
  */
 export function ReplayPanel(props: ReplayPanelProps) {
   const userId = useAuth().user?.id;
-  // The list, selected history and playback position belong to this account.
-  return <AccountReplayPanel key={userId ?? null} {...props} userId={userId} />;
+  const previousViewer = useRef(userId);
+  const { onAnimationChange } = props;
+  // The host keeps the last animated move outside the keyed replay browser.
+  // A profile refresh for the same viewer must leave playback alone.
+  useLayoutEffect(() => {
+    if (previousViewer.current === userId) return;
+    previousViewer.current = userId;
+    onAnimationChange?.(null);
+  }, [userId, onAnimationChange]);
+
+  return <AccountReplayPanel key={userId} {...props} userId={userId} />;
 }
 
 function AccountReplayPanel({
@@ -297,7 +306,6 @@ function AccountReplayPanel({
     activeRead.current = null;
     request?.abort();
   }, []);
-  useEffect(() => retireRead, [retireRead]);
   const totalMoves = record?.moves.length ?? 0;
   const canStepBack = currentMoveIndex > 0;
   const canStepForward = currentMoveIndex < totalMoves;
@@ -378,25 +386,15 @@ function AccountReplayPanel({
     };
   }, [isCollapsed, userId, batchOffset, listRetry]);
 
-  // Update parent with current GameState when it changes.
-  useEffect(() => {
+  // The host draws the board. Publish the new viewer's empty position and
+  // mode before the browser can paint the previous viewer's recording.
+  useLayoutEffect(() => {
     onStateChange(currentState);
   }, [currentState, onStateChange]);
 
-  // Notify parent when entering/exiting replay mode.
-  useEffect(() => {
+  useLayoutEffect(() => {
     onReplayModeChange(inReplayMode);
   }, [inReplayMode, onReplayModeChange]);
-
-  // Clean up timer on unmount.
-  useEffect(() => {
-    return () => {
-      if (playTimerRef.current !== null) {
-        window.clearTimeout(playTimerRef.current);
-        playTimerRef.current = null;
-      }
-    };
-  }, []);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Replay helpers
@@ -408,6 +406,13 @@ function AccountReplayPanel({
       playTimerRef.current = null;
     }
   }, []);
+
+  useLayoutEffect(() => {
+    return () => {
+      retireRead();
+      clearPlaybackTimer();
+    };
+  }, [retireRead, clearPlaybackTimer]);
 
   const exitReplay = useCallback(() => {
     retireRead();

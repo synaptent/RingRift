@@ -49,6 +49,8 @@ it.each([
   '/assets/old.js',
   '/scenarios/vectors/missing.json',
   '/puzzles/stale.json',
+  '/puzzles/stale.json?version=2',
+  '/puzzles/bank/missing',
   '/sw.js',
   '/stats.html?x',
   '/.env',
@@ -64,6 +66,8 @@ it.each([
   '/sandbox?file=test.json',
   '/puzzles',
   '/puzzles/',
+  '/puzzles/hex8_2p_9aad35fe-868_56',
+  '/puzzles/unknown/?from=example.json',
   '/help/lines',
 ])('retains %s as an app route', (path) => {
   expect(nonPagePaths.some((rule) => rule.test(path))).toBe(false);
@@ -89,6 +93,7 @@ it('serves only HTML navigations from a build under a hidden checkout directory'
       '/game/abc',
       '/puzzles',
       '/puzzles?id=trial',
+      '/puzzles/hex8_2p_9aad35fe-868_56',
     ]) {
       await request(app)
         .get(link)

@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Layout from '../components/Layout';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Dialog } from '../components/ui/Dialog';
 import { BoardView } from '../components/BoardView';
-import { getPlayerColors } from '../adapters/gameViewModels';
+import { getPlayerColors, toBoardViewModel } from '../adapters/gameViewModels';
 import { useAccessibility, type ColorVisionMode } from '../contexts/AccessibilityContext';
 import { useLook, type Look } from '../contexts/ThemeContext';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
   captures,
+  matchesCapture,
   playablePuzzle,
+  puzzleIndex,
   puzzleRingTarget,
   readPuzzleBank,
   sameCell,
@@ -54,12 +56,18 @@ const button =
 const chipBase =
   'min-h-9 rounded-full border-2 px-3 py-1 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-emerald-300';
 
+function puzzlePath(id: string) {
+  return '/puzzles/' + encodeURIComponent(id);
+}
+
 export default function ChainPuzzlePage() {
   useDocumentTitle('Chain capture puzzles');
   const [bank, setBank] = useState<ChainPuzzle[]>([]);
   const [failed, setFailed] = useState(false);
   const [attempt, retry] = useState(0);
   const [params, setParams] = useSearchParams();
+  const { puzzleId: pathId } = useParams();
+  const navigate = useNavigate();
   const [solvedIds, setSolvedIds] = useState<Set<string>>(() => loadSolvedPuzzleIds());
   const [filter, setFilter] = useState<PuzzleFilter>('all');
   const [copyStatus, setCopyStatus] = useState<string>('');
@@ -101,8 +109,8 @@ export default function ChainPuzzlePage() {
     };
   }, []);
 
-  const id = params.get('id');
-  const index = id === null ? 0 : bank.findIndex((p) => p.id === id);
+  const id = pathId ?? params.get('id');
+  const index = puzzleIndex(bank, id);
   const puzzle = bank[index];
   const initial = useMemo(() => (puzzle ? playablePuzzle(puzzle) : null), [puzzle]);
   const dailyIndex = useMemo(() => getDailyPuzzleIndex(bank.length), [bank.length]);
@@ -125,9 +133,11 @@ export default function ChainPuzzlePage() {
   const open = useCallback(
     (i: number) => {
       const target = bank[i];
-      if (target) setParams({ id: target.id });
+      if (!target) return;
+      if (pathId !== undefined) navigate(puzzlePath(target.id));
+      else setParams({ id: target.id });
     },
-    [bank, setParams]
+    [bank, navigate, pathId, setParams]
   );
   const next = useCallback(() => {
     if (bank.length > 0) open((index + 1) % bank.length);
@@ -176,11 +186,9 @@ export default function ChainPuzzlePage() {
   const copyShareLink = useCallback(async () => {
     if (!puzzle) return;
     const attempt = ++copyAttemptRef.current;
-    const shareUrl = buildPuzzleShareUrl(
-      window.location.origin,
-      window.location.pathname,
-      puzzle.id
-    );
+    const shareUrl = pathId
+      ? window.location.origin + puzzlePath(puzzle.id)
+      : buildPuzzleShareUrl(window.location.origin, '/puzzles', puzzle.id);
     let copied = false;
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -202,7 +210,7 @@ export default function ChainPuzzlePage() {
         setCopyStatus('');
       }, 3000);
     }
-  }, [puzzle]);
+  }, [puzzle, pathId]);
 
   return (
     <Layout>
@@ -426,8 +434,20 @@ function Challenge({
   const taken = state.moveHistory.length;
   const goal = puzzle.solution.score;
   const finished = taken > 0 && state.currentPhase !== 'chain_capture';
-  const solved = finished && taken === goal && !usedSolutionStep;
+  const line = puzzle.solution.moves;
+  const opening = line[0];
+  const divergence = state.moveHistory.findIndex((move, i) => !matchesCapture(move, line[i]));
+  const matchedSteps = divergence < 0 ? taken : divergence;
+  const solved = finished && matchedSteps > 0 && taken === goal && !usedSolutionStep;
   const targets = moves.filter((m) => sameCell(m.from, selected)).map((m) => m.to);
+  const validTargets = hint ? [hint.to] : targets;
+  const viewModel = toBoardViewModel(state.board, {
+    selectedPosition: selected,
+    validTargets,
+    colorVisionMode,
+  });
+  const solutionPath =
+    revealed && opening.from ? [opening.from, ...line.map((m) => m.to)] : undefined;
   const pos = (p: Position) => formatPosition(p, { boardType: state.boardType });
 
   const starts = moves.flatMap((move, i) =>
@@ -455,19 +475,22 @@ function Challenge({
       (prompt.current ?? resultAction.current)?.focus();
     });
   }
-  function play(move: Move, fromSolution = false) {
+  function play(move: Move) {
     const after = takeSegment(state, move);
+    const correctStart = matchesCapture(state.moveHistory[0] ?? move, opening);
     setHistory((h) => [...h, after]);
     setHint(undefined);
     select(after.currentPhase === 'chain_capture' ? move.to : undefined);
-    if (after.currentPhase === 'chain_capture') {
+    if (!correctStart) {
       say(
-        fromSolution
-          ? `Solution step ${taken + 1} of ${goal}: ${move.from ? pos(move.from) + ' → ' : ''}${pos(move.to)}.`
-          : 'Keep capturing with the same stack.'
+        after.currentPhase === 'chain_capture'
+          ? 'That first jump cannot reach the target. Restart or finish this chain.'
+          : 'That chain ended early. Try a different first jump.'
       );
+    } else if (after.currentPhase === 'chain_capture') {
+      say((taken === 0 ? 'Correct first jump! ' : '') + 'Keep capturing with the same stack.');
     } else if (taken + 1 === goal) {
-      if (!fromSolution && !usedSolutionStep) {
+      if (!usedSolutionStep) {
         onSolved();
         say('Solved! You found the longest chain.');
       } else {
@@ -524,28 +547,12 @@ function Challenge({
   }
   function stepSolution() {
     // If the player diverged off the solution line, reset first then play step 0.
-    const matchesSolutionPrefix = state.moveHistory.every((m, idx) => {
-      const sol = puzzle.solution.moves[idx];
-      return (
-        !!sol &&
-        m.type === sol.type &&
-        sameCell(m.from, sol.from) &&
-        sameCell(m.to, sol.to) &&
-        sameCell(m.captureTarget, sol.captureTarget)
-      );
-    });
+    const matchesSolutionPrefix = matchedSteps === taken;
     const baseState = matchesSolutionPrefix ? state : initial;
     const stepIndex = matchesSolutionPrefix ? taken : 0;
-    const targetStep = puzzle.solution.moves[stepIndex];
+    const targetStep = line[stepIndex];
     if (!targetStep) return;
-    const legal = captures(baseState).find(
-      (m) =>
-        m.type === targetStep.type &&
-        m.player === targetStep.player &&
-        sameCell(m.from, targetStep.from) &&
-        sameCell(m.to, targetStep.to) &&
-        sameCell(m.captureTarget, targetStep.captureTarget)
-    );
+    const legal = captures(baseState).find((move) => matchesCapture(move, targetStep));
     if (!legal) return;
     setUsedSolutionStep(true);
     const after = takeSegment(baseState, legal);
@@ -567,6 +574,8 @@ function Challenge({
         <BoardView
           board={state.board}
           boardType={state.boardType}
+          viewModel={viewModel}
+          chainCapturePath={solutionPath}
           onCellClick={attempt}
           stackDrag={
             finished
@@ -580,7 +589,7 @@ function Challenge({
           onClearSelection={clear}
           onShowKeyboardHelp={() => setHelp(true)}
           selectedPosition={selected}
-          validTargets={hint ? [hint.to] : targets}
+          validTargets={validTargets}
           showCoordinateLabels={true}
         />
       </div>
@@ -696,8 +705,8 @@ function Challenge({
         {revealed && (
           <div className="space-y-2 rounded-xl bg-raised p-3">
             <ol aria-label="One longest chain" className="list-decimal pl-5 text-base">
-              {puzzle.solution.moves.map((move, i) => (
-                <li key={i} className={i < taken ? 'text-emerald-300' : undefined}>
+              {line.map((move, i) => (
+                <li key={i} className={i < matchedSteps ? 'text-emerald-300' : undefined}>
                   {move.from && pos(move.from)} → {pos(move.to)}
                   {move.captureTarget && ' over ' + pos(move.captureTarget)}
                 </li>

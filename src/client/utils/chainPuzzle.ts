@@ -1,11 +1,21 @@
 import { deserializeGameState } from '../../shared/engine/contracts/serialization';
 import { reverseStackOrder } from '../../shared/engine/contracts/ringOrder';
 import { getValidMoves, processTurn } from '../../shared/engine/orchestration/turnOrchestrator';
+import { moveMatchKey } from '../../shared/engine/serviceMove';
 import type { GameState, Move, Position } from '../../shared/types/game';
 
 import { scenarioPositionError } from '../sandbox/scenarioValidation';
-import type { ChainPuzzle } from '../../shared/puzzles/compactChainBank';
-export type { ChainPuzzle } from '../../shared/puzzles/compactChainBank';
+import type {
+  ChainPuzzle,
+  PuzzleBundleV1,
+  PuzzleSolutionV1,
+} from '../../shared/puzzles/compactChainBank';
+export type {
+  ChainPuzzle,
+  PuzzleBundleV1,
+  PuzzleSolutionV1,
+  PuzzleV1,
+} from '../../shared/puzzles/compactChainBank';
 
 function startingPosition(puzzle: ChainPuzzle) {
   const { board } = puzzle.state;
@@ -23,23 +33,31 @@ export function puzzleState(puzzle: ChainPuzzle): GameState {
 /** Only check the index up front. An invalid position should not hide all
  * the other puzzles. Validate that position and the route when selected. */
 export function readPuzzleBank(value: unknown): ChainPuzzle[] {
-  const bank = value as {
-    schema_version: number;
-    theme: string;
-    count: number;
-    puzzles: ChainPuzzle[];
-  };
+  const bank = value as Partial<PuzzleBundleV1> | null;
   if (
     bank?.schema_version !== 1 ||
     bank.theme !== 'chain_capture' ||
     !Array.isArray(bank.puzzles) ||
     !bank.puzzles.length ||
     bank.count !== bank.puzzles.length ||
-    bank.puzzles.some((p) => typeof p?.id !== 'string' || !p.id.trim()) ||
+    bank.puzzles.some((p) => typeof p?.id !== 'string' || !/^[\w-]+$/.test(p.id)) ||
     new Set(bank.puzzles.map((p) => p.id)).size !== bank.count
   )
     throw Error('Invalid chain puzzle index');
   return bank.puzzles;
+}
+
+export function puzzleIndex(bank: readonly ChainPuzzle[], id: string | null): number {
+  if (id === null) return bank.length === 0 ? -1 : 0;
+  return bank.findIndex((puzzle) => puzzle.id === id);
+}
+
+/** Match just the stored choice against a canonical capture. Generated IDs,
+ * timing and effects are not puzzle data. The phase still matters in v1. */
+export function matchesCapture(move: Move, step: PuzzleSolutionV1['moves'][number]): boolean {
+  if (!step?.from || !step.to || !step.captureTarget || move.type !== step.type) return false;
+  const { player, from, to, captureTarget } = step;
+  return moveMatchKey(move) === moveMatchKey({ ...move, player, from, to, captureTarget });
 }
 
 /** Check a target for the puzzle list without replaying every solution.
@@ -64,6 +82,10 @@ export function puzzleRingTarget(puzzle: ChainPuzzle): number | null {
 
 export function playablePuzzle(puzzle: ChainPuzzle): GameState | null {
   try {
+    // The browser projection starts at action zero. Do not silently discard a
+    // malformed history when converting the stored stack order.
+    const { turnNumber, moveHistory } = puzzle.state;
+    if (turnNumber !== 1 || !Array.isArray(moveHistory) || moveHistory.length !== 0) return null;
     const position = startingPosition(puzzle);
     if (
       position.currentPhase !== 'movement' ||
@@ -76,14 +98,7 @@ export function playablePuzzle(puzzle: ChainPuzzle): GameState | null {
     const start = deserializeGameState(position);
     let state = start;
     for (const step of puzzle.solution.moves) {
-      const legal = captures(state).find(
-        (m) =>
-          m.type === step.type &&
-          m.player === step.player &&
-          sameCell(m.from, step.from) &&
-          sameCell(m.to, step.to) &&
-          sameCell(m.captureTarget, step.captureTarget)
-      );
+      const legal = captures(state).find((move) => matchesCapture(move, step));
       if (!legal) return null;
       state = takeSegment(state, legal);
     }

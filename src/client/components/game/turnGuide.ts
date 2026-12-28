@@ -66,6 +66,8 @@ export interface TurnGuideInput {
     | undefined;
   /** Pressing the picked stack again puts another ring on it. */
   canAddRing?: boolean | undefined;
+  /** The player's move is on its way to the server. */
+  isSending?: boolean | undefined;
   /** The player holds no stack and can only slide a marker. */
   mustSlide: boolean;
   /** The stack in the middle of a chain of jumps, and what it can jump next. */
@@ -234,6 +236,8 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
       topic: 'forced_elimination',
     };
   }
+
+  if (input.isSending) return { title: 'Sending your move', text: '', topic: null };
 
   if (mustSlide) {
     return picked
