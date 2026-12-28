@@ -75,18 +75,14 @@ export function HistoryPlaybackPanel({
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(1);
   useImperativeHandle(pauseRef, () => () => setIsPlaying(false), []);
-  const hasNext = currentMoveIndex < totalMoves;
-
-  // Stop playback when we reach the end
-  useEffect(() => {
-    if (isPlaying && currentMoveIndex >= totalMoves) {
-      setIsPlaying(false);
-    }
-  }, [isPlaying, currentMoveIndex, totalMoves]);
+  const showTimeline = visible && Number.isFinite(totalMoves) && totalMoves > 0;
+  const canAdvance =
+    showTimeline && hasSnapshots && isViewingHistory && currentMoveIndex < totalMoves;
 
   // Parents may supply a fresh handler on every render. Use the latest
   // handler without restarting the delay until the displayed move changes.
   const advance = useEffectEvent((index: number) => {
+    if (!isPlaying || !canAdvance) return;
     // A dialog can open between ticks, including just before the return to live play.
     if (
       !isTimelineOpen(panelRef.current) ||
@@ -98,7 +94,12 @@ export function HistoryPlaybackPanel({
     onMoveIndexChange(index);
   });
   useEffect(() => {
-    if (!visible || !hasSnapshots || !isPlaying || !isViewingHistory || !hasNext) return;
+    if (!isPlaying) return;
+    if (!canAdvance) {
+      // Losing the timeline must not restart playback when it returns.
+      setIsPlaying(false);
+      return;
+    }
 
     // Each displayed move gets one request, even if the parent takes
     // longer than a playback interval to show the next snapshot.
@@ -107,22 +108,7 @@ export function HistoryPlaybackPanel({
       () => advance(currentMoveIndex + 1),
       () => setIsPlaying(false)
     );
-  }, [
-    visible,
-    hasSnapshots,
-    isPlaying,
-    isViewingHistory,
-    hasNext,
-    currentMoveIndex,
-    playbackSpeed,
-  ]);
-
-  // Stop playback when exiting history view
-  useEffect(() => {
-    if (!isViewingHistory) {
-      setIsPlaying(false);
-    }
-  }, [isViewingHistory]);
+  }, [isPlaying, canAdvance, currentMoveIndex, playbackSpeed]);
 
   const handleStepBack = useCallback(() => {
     if (currentMoveIndex > 0) {
@@ -196,7 +182,7 @@ export function HistoryPlaybackPanel({
 
   // Keyboard shortcuts
   useEffect(() => {
-    if (!visible || !hasSnapshots || totalMoves === 0) return;
+    if (!showTimeline || !hasSnapshots) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isTimelineOpen(panelRef.current)) return;
@@ -240,10 +226,9 @@ export function HistoryPlaybackPanel({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
-    visible,
+    showTimeline,
     shortcutScope,
     hasSnapshots,
-    totalMoves,
     isViewingHistory,
     handleStepBack,
     handleStepForward,
@@ -253,7 +238,7 @@ export function HistoryPlaybackPanel({
     onExitHistoryView,
   ]);
 
-  if (!visible || !Number.isFinite(totalMoves) || totalMoves <= 0) {
+  if (!showTimeline) {
     return null;
   }
 
@@ -323,6 +308,10 @@ export function HistoryPlaybackPanel({
           min={0}
           max={totalMoves}
           value={shownMove}
+          onPointerDown={(event) => {
+            // A drag can start just before the last tick, without a value change.
+            if (event.button === 0) setIsPlaying(false);
+          }}
           onChange={hasSnapshots ? handleScrubberChange : undefined}
           className="h-6 min-w-0 flex-1 cursor-pointer accent-accent disabled:cursor-not-allowed"
           aria-label="Move scrubber"
