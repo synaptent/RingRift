@@ -137,7 +137,7 @@ def test_distillation_dry_run_rejects_inline_before_loading_models(inline_db, mo
 
 
 @pytest.mark.parametrize("normalized", [[], ["good"]])
-def test_mixed_layout_only_uses_games_with_normalized_rows(tmp_path, monkeypatch, normalized):
+def test_mixed_layout_only_uses_games_with_normalized_rows(tmp_path, monkeypatch, normalized, capsys):
     from scripts import distill_to_nnue as distill
 
     source = _make_db(tmp_path / "experimental_mixed.db", ["old", *normalized])
@@ -154,6 +154,7 @@ def test_mixed_layout_only_uses_games_with_normalized_rows(tmp_path, monkeypatch
     with GameReplayDB(str(output)) as dest:
         merge_game_dbs._merge_single_db(dest, str(source), store_history_entries=False, compress_states=False)
     assert (available, sampled, _game_ids(output)) == (8 * len(normalized), normalized, normalized)
+    assert "Skipped 1 game(s) with inline moves only" in capsys.readouterr().err
 
 
 def _break_first_placement(path, game_id):

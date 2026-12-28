@@ -209,6 +209,17 @@ def _merge_single_db(
     src_label = os.path.basename(src_path)
 
     try:
+        if "moves" in (src_db._schema_columns or set()):
+            with src_db._get_conn() as conn:
+                omitted = conn.execute("""
+                    SELECT COUNT(*) FROM games WHERE moves IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM game_moves m WHERE m.game_id = games.game_id)
+                """).fetchone()[0]
+            if omitted:
+                print(
+                    f"[merge_game_dbs] WARNING: Skipped {omitted} game(s) with inline moves only in {src_label}",
+                    file=sys.stderr,
+                )
         # Even in a mixed database the batch reader can fall back to inline
         # moves per game. Keep only normalized rows and lift the 10,000 limit.
         for game_meta, initial_state, moves in src_db.iterate_games(limit=sys.maxsize, require_moves=True):
