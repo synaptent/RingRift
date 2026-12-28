@@ -1591,6 +1591,31 @@ describe('useLobbyGames unmount', () => {
 });
 
 describe('lobby account boundary', () => {
+  it.each(['list', 'socket'])(
+    'after sign-out during a %s check, reports a pause only if the socket retired',
+    async (source) => {
+      const { result } = await mount();
+      act(() => socket().fire('connect'));
+      signInAs('');
+      jest.mocked(gameViewerSession).mockReturnValueOnce(null);
+      await act(async () => {
+        if (source === 'socket') socket().fire('lobby:my_games_changed');
+        else await result.current.fetchAvailableGames();
+      });
+      expect(result.current.roomsIncomplete).toBe(true);
+      expect(result.current.activeIncomplete).toBe(true);
+      expect(result.current.isRefreshingGames).toBe(false);
+      signInAs('u1');
+      await act(async () => {
+        await result.current.fetchAvailableGames();
+      });
+      expect(result.current.roomsIncomplete).toBe(false);
+      expect(result.current.activeIncomplete).toBe(false);
+      expect(socket().disconnect).toHaveBeenCalledTimes(source === 'socket' ? 1 : 0);
+      expect(result.current.updatesPaused).toBe(source === 'socket');
+    }
+  );
+
   it.each(['u2', ''])(
     'hides private and active rooms in the first frame after switching to "%s"',
     async (nextId) => {

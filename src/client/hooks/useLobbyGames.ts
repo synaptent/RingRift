@@ -221,7 +221,6 @@ export function useLobbyGames(userId: string) {
         setRefreshing(false);
         setRoomsIncomplete(true);
         setActiveIncomplete(true);
-        setUpdatesPaused(true);
         viewerSession = null;
       }
       // Only a fresh list request may adopt a new session.
@@ -427,6 +426,7 @@ export function useLobbyGames(userId: string) {
       const keepViewer = (account: string | undefined) => {
         if (retired || closed) return false;
         if (checkViewer('read') && account === userId) return true;
+        setUpdatesPaused(true);
         socket.auth = {};
         stopSocket?.();
         return false;
