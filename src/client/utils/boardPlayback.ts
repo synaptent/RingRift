@@ -12,6 +12,8 @@ import { positionToString, stringToPosition } from '../../shared/types/game';
 import { processTurn } from '../../shared/engine/orchestration/turnOrchestrator';
 import { moveMatchKey } from '../../shared/engine/serviceMove';
 import type { MoveAnimationData } from '../components/BoardView';
+import { usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
+import { boardPoints } from './boardScores';
 import { positionlessMoveLabel } from './moveTypeLabels';
 
 /** Spaces a player is taking, in the order they fill. */
@@ -155,6 +157,19 @@ const makeStack = (position: Position, rings: number[]): RingStack => {
   };
 };
 
+// A server update may already contain the points from the entire turn.
+// Reveal those only when the last claim or payment has finished playing.
+function beforeCredit(before: GameState, after: GameState): GameState {
+  if (!usesMultiplierScoring(after)) return after;
+  const { turnPoints: _later, ...frame } = after;
+  const points = boardPoints(before, after.players);
+  if (!points) return frame;
+  return {
+    ...frame,
+    turnPoints: { points, ringsAtTurnStart: before.turnPoints?.ringsAtTurnStart ?? 0 },
+  };
+}
+
 /** The rings of `before`, from the top, that `after` no longer has. */
 function missingRings(before: readonly number[], after: readonly number[]): number[] {
   let kept = 0;
@@ -272,7 +287,7 @@ function stepsForMove(
     add({
       kind: 'slide',
       state: {
-        ...after,
+        ...beforeCredit(before, after),
         players: withTotalsOf(after, before, ['eliminatedRings', 'territorySpaces']),
         board: motion ? underWay : reached,
       },
@@ -308,7 +323,7 @@ function stepsForMove(
   // Spaces taken in passing go quicker than an area or a line.
   const inPassing = slides && !isRecovery;
   let shown: GameState = {
-    ...after,
+    ...beforeCredit(before, after),
     players: withTotalsOf(after, before, ['eliminatedRings', 'territorySpaces']),
     board: reached,
   };
@@ -557,7 +572,14 @@ function stepsBetween(
     } catch {
       return null;
     }
-    return looksLike(state, after) ? steps : null;
+    if (!looksLike(state, after)) return null;
+    if (!usesMultiplierScoring(from) || boardPoints(from)) return steps;
+    // processTurn can rebuild the moves from a partial snapshot, but it
+    // starts missing totals at zero. Only the next actual update knows them.
+    return steps.map((step) => {
+      const { turnPoints: _inferred, ...frame } = step.state;
+      return { ...step, state: frame };
+    });
   }
 }
 

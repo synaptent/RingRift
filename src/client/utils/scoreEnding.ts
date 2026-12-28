@@ -1,3 +1,4 @@
+import { recordedPoints } from './boardScores';
 import { usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import type { GameResult, GameState, RulesOptions } from '../../shared/types/game';
 
@@ -30,15 +31,6 @@ export function scoreEndingLabel(
   const target = recordedTarget(rules);
   const label = ending === 'points' ? 'Points' : 'Points or ring tiebreak';
   return target === undefined ? label : `${label} (target ${target})`;
-}
-
-function recordedPoints(state: ScoreState) {
-  const scores = state.turnPoints?.points;
-  if (!Array.isArray(scores) || scores.length !== state.players.length) return undefined;
-  for (const total of scores) {
-    if (!Number.isSafeInteger(total) || total < 0) return undefined;
-  }
-  return scores;
 }
 
 // The score vector follows the board's seat order. The result roster may

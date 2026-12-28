@@ -49,13 +49,10 @@ import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
 import type { ChoiceKind } from './choiceViewModels';
+import { boardPoints } from '../utils/boardScores';
 import { finalPointTable, scoreEndingLabel, type ScoreEnding } from '../utils/scoreEnding';
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
-import {
-  pointsOf,
-  pointsTarget,
-  usesMultiplierScoring,
-} from '../../shared/engine/multiplierScoring';
+import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import { departureOf } from '../../shared/engine/departures';
 import { rankingForResult } from '../../shared/engine/finalRanking';
 import type { FinalRanking } from '../../shared/engine/rankPlayers';
@@ -955,7 +952,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
 
   let phase = toPhaseViewModel(gameState.currentPhase);
   const territory = territoryBySeat(gameState);
-  const points = usesMultiplierScoring(gameState) ? pointsOf(gameState) : undefined;
+  const points = boardPoints(gameState);
   const players = gameState.players.map((p, seat) =>
     toPlayerViewModel(
       p,

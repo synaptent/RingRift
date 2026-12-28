@@ -1,0 +1,51 @@
+import { boardPoints } from '../../src/client/utils/boardScores';
+import { toHUDViewModel } from '../../src/client/adapters/gameViewModels';
+import { createTestGameState, createTestMove } from '../utils/fixtures';
+
+function position(points?: number[], moved = true) {
+  return Object.assign(createTestGameState({ numPlayers: 2, gameStatus: 'active' }), {
+    rulesOptions: { scoring: 'multiplier' as const, pointsTarget: 48 },
+    moveHistory: moved ? [createTestMove(1)] : [],
+    ...(points && { turnPoints: { points, ringsAtTurnStart: 0 } }),
+  });
+}
+function panelPoints(points?: number[], moved = true) {
+  const hud = toHUDViewModel(position(points, moved), {
+    connectionStatus: 'connected',
+    lastHeartbeatAt: null,
+    isSpectator: false,
+  });
+  return hud.players.map((player) => player.points);
+}
+
+describe('points in the live player panels', () => {
+  it('starts at zero before any moves', () =>
+    expect(panelPoints(undefined, false)).toEqual([0, 0]));
+  it('preserves an earned score and a real zero', () =>
+    expect(panelPoints([0, 15])).toEqual([0, 15]));
+  it('does not invent a zero on a restored board missing the totals', () =>
+    expect(panelPoints()).toEqual([undefined, undefined]));
+  it.each([[7], [7, -1], [7, 2.5], [7, 0, 1]].map((points) => ({ points })))(
+    'withholds incomplete or invalid totals %j',
+    ({ points }) => {
+      expect(panelPoints(points)).toEqual([undefined, undefined]);
+    }
+  );
+
+  it('aligns a previous award with the displayed seat order without rewriting the record', () => {
+    const state = position([9, 2]);
+    expect(boardPoints(state, [...state.players].reverse())).toEqual([2, 9]);
+    expect(state.turnPoints?.points).toEqual([9, 2]);
+  });
+  it('leaves a classic board on the rings display', () => {
+    const classic = createTestGameState({ numPlayers: 2 });
+    expect(boardPoints(classic)).toBeUndefined();
+  });
+});
+
+it('keeps a late snapshot without move rows distinct from the opening', () => {
+  const state = position(undefined, false);
+  state.players[0].eliminatedRings = 5;
+  state.totalRingsEliminated = 5;
+  expect(boardPoints(state)).toBeUndefined();
+});

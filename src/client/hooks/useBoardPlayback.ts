@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GameState } from '../../shared/types/game';
+import { boardPoints } from '../utils/boardScores';
 import type { HUDViewModel } from '../adapters/gameViewModels';
 import type { MoveAnimationData } from '../components/BoardView';
 import { useAccessibility } from '../contexts/AccessibilityContext';
@@ -307,17 +308,21 @@ export function withShownTotals<T extends Pick<HUDViewModel, 'players'>>(
   viewModel: T,
   shown: GameState | null
 ): T {
+  if (!shown) return viewModel;
+  const points = boardPoints(shown);
   return {
     ...viewModel,
     players: viewModel.players.map((player) => {
-      const seat = shown?.players.find((p) => p.playerNumber === player.playerNumber);
-      return seat
-        ? {
-            ...player,
-            territorySpaces: seat.territorySpaces ?? 0,
-            ringStats: { ...player.ringStats, eliminated: seat.eliminatedRings ?? 0 },
-          }
-        : player;
+      const index = shown.players.findIndex((p) => p.playerNumber === player.playerNumber);
+      const seat = shown.players[index];
+      const { points: _latest, ...identity } = player;
+      if (!seat) return identity;
+      return {
+        ...identity,
+        ...(points && { points: points[index] }),
+        territorySpaces: seat.territorySpaces ?? 0,
+        ringStats: { ...player.ringStats, eliminated: seat.eliminatedRings ?? 0 },
+      };
     }),
   };
 }
