@@ -15,6 +15,7 @@ import { configuredApiBase } from '../utils/apiBase';
 import { AUTH_UNAUTHORIZED_EVENT } from '../utils/authEvents';
 import { tokenAccount } from '../utils/tokenAccount';
 import { isTerminalReplayStatus } from '../utils/replayRead';
+import { readHumanSeats } from '../utils/roomSeats';
 
 /**
  * Response format for game history endpoint
@@ -613,7 +614,7 @@ interface InvitedGame {
   createdAt: string;
 }
 
-// Failed reads can include plausible games or moves. Older hosts omit success.
+// Even failed requests can include plausible games or moves. Older hosts omit success.
 type GameReadEnvelope = { success?: unknown; error?: unknown } | null | undefined;
 
 function gameReadSucceeded(body: GameReadEnvelope) {
@@ -630,19 +631,32 @@ function requireGameList(body: GameReadEnvelope, games: unknown) {
   }
 }
 
+type GameReply<T> = GameReadEnvelope & { data?: { game?: T } };
+
 // Launch and invitation callers use the returned id as a route segment.
 // An invalid response to a POST cannot tell us whether it committed.
 function confirmedGame<T extends { id: string }>(
-  body: { success?: unknown; data?: { game?: T } } | null | undefined,
+  body: GameReply<T> | null | undefined,
   failureMessage: string
 ): T {
   const game = body?.data?.game;
   if (
-    (body?.success !== undefined && body.success !== true) ||
+    !gameReadSucceeded(body) ||
     typeof game?.id !== 'string' ||
     !/^[A-Za-z0-9._~-]{3,64}$/.test(game.id)
   ) {
     throw new Error(failureMessage);
+  }
+  return game;
+}
+
+function confirmedJoin<T extends { id: string }>(body: GameReply<T>, expectedId?: string): T {
+  const message = 'Could not confirm your seat. Check your games in the lobby.';
+  const game = confirmedGame(body, message);
+  // Already-seated invitees receive just an ID. When a roster is present,
+  // use the same human identity checks as the waiting room.
+  if ((expectedId !== undefined && game.id !== expectedId) || !readHumanSeats(game)) {
+    throw new Error(message);
   }
   return game;
 }
@@ -812,13 +826,12 @@ export const gameApi = {
       undefined,
       viewerId
     );
-    const message = 'Could not confirm your seat. Check your games in the lobby.';
     // Older servers returned the game directly. Never reinterpret a failed envelope as a room.
     const envelope =
-      body?.data === undefined && body?.success === undefined ? { data: { game: body } } : body;
-    const game = confirmedGame<Game>(envelope, message);
-    if (game.id !== gameId) throw new Error(message);
-    return game;
+      body?.data === undefined && body?.success === undefined && body?.error == null
+        ? { data: { game: body } }
+        : body;
+    return confirmedJoin<Game>(envelope, gameId);
   },
 
   async getGameByInvite(
@@ -841,10 +854,7 @@ export const gameApi = {
   ): Promise<{ id: string }> {
     const url = `/games/invite/${encodeURIComponent(inviteCode)}/join`;
     const response = await inviteRequest('post', url, signal, viewerId);
-    return confirmedGame(
-      response.data,
-      'Could not confirm your seat. Check your games in the lobby.'
-    );
+    return confirmedJoin(response.data);
   },
 
   async leaveGame(
@@ -862,7 +872,7 @@ export const gameApi = {
     const body = response.data;
     if (body === undefined || body === '') return;
     if (body !== null && typeof body === 'object' && !Array.isArray(body)) {
-      if (body.success === true || Object.keys(body).length === 0) return;
+      if ((body.success === true && body.error == null) || Object.keys(body).length === 0) return;
     }
     throw new Error('Could not confirm you left the game. Check the game before trying again.');
   },

@@ -96,6 +96,8 @@ describe('Client Game API Service', () => {
       { data: { game: null } },
       { data: { game: {} } },
       { success: false, data: { game: { id: 'game-123' } } },
+      { error: { code: 'STALE' }, data: { game: { id: 'game-123' } } },
+      { success: true, error: 'failed', data: { game: { id: 'game-123' } } },
       { success: 'false', data: { game: { id: 'game-123' } } },
       ...[
         null,
@@ -232,6 +234,8 @@ describe('Client Game API Service', () => {
       { success: true, data: {} },
       { success: false, error: { message: 'private failure' } },
       { success: false, data: { game: { id: 'expected' } } },
+      { error: { code: 'STALE' }, data: { game: { id: 'expected' } } },
+      { success: true, error: 'failed', data: { game: { id: 'expected' } } },
       { success: 'true', data: { game: { id: 'expected' } } },
       ...[null, 123, undefined, '', ' ', 'abc/xyz'].map((id) => ({
         success: true,
@@ -269,23 +273,61 @@ describe('Client Game API Service', () => {
     expect(mockedAxios.get.mock.calls[1]).toEqual(['/games/room']);
   });
 
+  describe.each(['public', 'invite'])('joined %s room', (route) => {
+    const join = () =>
+      route === 'invite' ? gameApi.joinByInvite('abcdefgh') : gameApi.joinGame('game-123');
+
+    it.each([
+      { player1Id: 'alice', player2Id: 'alice' },
+      { player1Id: 'alice', player3: { id: 'alice' } },
+      { player1Id: 'alice', player1: { id: 'bob' } },
+    ])('rejects inconsistent human seats in a successful POST (case %#)', async (seats) => {
+      const game = { id: 'game-123', status: 'waiting', maxPlayers: 4, ...seats };
+      mockedAxios.post.mockResolvedValueOnce({ data: { success: true, data: { game } } });
+      await expect(join()).rejects.toThrow(/could not confirm your seat/i);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepts two computer reservations without human seat IDs', async () => {
+      const game = {
+        id: 'game-123',
+        status: 'active',
+        maxPlayers: 4,
+        player1Id: 'alice',
+        player2Id: 'bob',
+        player3Id: null,
+        player4Id: null,
+        gameState: { aiOpponents: { count: 2 } },
+      };
+      mockedAxios.post.mockResolvedValueOnce({
+        data: { success: true, error: null, data: { game } },
+      });
+      await expect(join()).resolves.toEqual(game);
+    });
+  });
+
   describe('public seat', () => {
     const game = { id: 'game-123', status: 'waiting' };
 
-    it.each([game, { data: { game } }, { success: true, data: { game } }])(
-      'preserves the matching room from a confirmed response (case %#)',
-      async (body) => {
-        mockedAxios.post.mockResolvedValueOnce({ data: body });
-        await expect(gameApi.joinGame(game.id)).resolves.toEqual(game);
-        expect(mockedAxios.post.mock.calls).toEqual([['/games/game-123/join']]);
-      }
-    );
+    it.each([
+      game,
+      { data: { game } },
+      { success: true, data: { game } },
+      { error: null, data: { game } },
+    ])('preserves the matching room from a confirmed response (case %#)', async (body) => {
+      mockedAxios.post.mockResolvedValueOnce({ data: body });
+      await expect(gameApi.joinGame(game.id)).resolves.toEqual(game);
+      expect(mockedAxios.post.mock.calls).toEqual([['/games/game-123/join']]);
+    });
 
     it.each([
       null,
       {},
       { id: 'another-room' },
       { success: false, id: game.id },
+      { ...game, error: 'failed' },
+      { error: 'failed', data: { game } },
+      { success: true, error: { code: 'STALE' }, data: { game } },
       { success: true, data: { game: { id: 'another-room' } } },
       { success: false, data: { game } },
       { success: 'false', data: { game } },
@@ -325,6 +367,7 @@ describe('Client Game API Service', () => {
       [
         { message: 'Room is still active' },
         { error: 'Not accepted' },
+        { success: true, error: { code: 'GAME_STATUS_CHANGED' } },
         '<html>Sign in</html>',
         'false',
         false,
@@ -336,13 +379,17 @@ describe('Client Game API Service', () => {
       await expect(gameApi.leaveGame('game-123', status)).rejects.toThrow(/could not confirm/i);
     });
 
-    it.each([{}, { success: true }, { success: true, data: { winnerId: null } }, undefined, ''])(
-      'accepts a hosted or legacy acknowledgment (case %#)',
-      async (data) => {
-        mockedAxios.post.mockResolvedValueOnce({ data });
-        await expect(gameApi.leaveGame('game-123', status)).resolves.toBeUndefined();
-      }
-    );
+    it.each([
+      {},
+      { success: true },
+      { success: true, error: null },
+      { success: true, data: { winnerId: null } },
+      undefined,
+      '',
+    ])('accepts a hosted or legacy acknowledgment (case %#)', async (data) => {
+      mockedAxios.post.mockResolvedValueOnce({ data });
+      await expect(gameApi.leaveGame('game-123', status)).resolves.toBeUndefined();
+    });
 
     it('preserves the original status conflict', async () => {
       const conflict = new Error('Game status changed');

@@ -189,7 +189,8 @@ describe('invite lifecycle', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it.each(['invalid', 'active', 'completed', 'unconfirmed'])(
+  const closed = ['paused', 'completed', 'finished', 'abandoned', 'cancelled'];
+  it.each(['invalid', 'active', ...closed, 'unconfirmed'])(
     'offers no retry for %s invitations',
     async (mode) => {
       read
@@ -220,6 +221,10 @@ describe('invite lifecycle', () => {
       { players: [null] },
       { players: [{ id: '' }] },
       { players: [me, null] },
+      { players: [me, { ...me }], playerCount: 2 },
+      { players: [{ id: 'host' }, { id: 'host' }], playerCount: 2, maxPlayers: 3 },
+      { players: [me], status: 'active ' },
+      { status: 'unknown' },
       { allowSpectators: 'false', status: 'active' },
       { maxPlayers: 2, playerCount: 3 },
     ])(
@@ -234,6 +239,30 @@ describe('invite lifecycle', () => {
         expect(screen.getByText(/could not verify the invitation/i)).toBeVisible();
         expect(screen.queryByText(/Board |undefined|Cannot read/)).toBeNull();
         expect(screen.queryByRole('button', { name: 'Watch this game' })).toBeNull();
+      }
+    );
+
+    it.each(['member', 'spectator'])(
+      'does not treat duplicated seats as confirmation for a %s after a lost reply',
+      async (role) => {
+        const player = role === 'member' ? me : { ...me, id: 'host' };
+        read.mockResolvedValueOnce(waiting).mockResolvedValueOnce({
+          ...waiting,
+          status: 'active',
+          allowSpectators: true,
+          players: [player, { ...player }],
+          playerCount: 2,
+        });
+        submit.mockRejectedValueOnce(new Error('Lost reply'));
+        await act(async () => {
+          render(visit());
+        });
+        expect(screen.queryByText('Board expected')).toBeNull();
+        expect(screen.queryByRole('button', { name: /^(Spectate|Watch this game)$/i })).toBeNull();
+        expect(screen.getByText('Lost reply')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(submit).toHaveBeenCalledTimes(1);
       }
     );
 

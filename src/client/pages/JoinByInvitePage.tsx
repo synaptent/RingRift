@@ -21,7 +21,16 @@ const inviteDetails = z
     id: z.string().regex(/^[A-Za-z0-9._~-]{3,64}$/),
     inviteCode: InviteCodeSchema,
     boardType: z.enum(['square8', 'square19', 'hex8', 'hexagonal']),
-    status: z.string().min(1),
+    // The invite endpoint returns the database status, including cancelled rooms.
+    status: z.enum([
+      'waiting',
+      'active',
+      'completed',
+      'finished',
+      'cancelled',
+      'paused',
+      'abandoned',
+    ]),
     maxPlayers: z.number().int().min(2).max(4),
     playerCount: z.number().int().nonnegative(),
     allowSpectators: z.boolean(),
@@ -34,7 +43,8 @@ const inviteDetails = z
             .refine((id) => id === id.trim()),
         })
       )
-      .max(4),
+      .max(4)
+      .refine((players) => new Set(players.map((player) => player.id)).size === players.length),
   })
   .refine(
     ({ players, playerCount, maxPlayers }) =>

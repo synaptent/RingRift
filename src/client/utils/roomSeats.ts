@@ -14,8 +14,7 @@ function reservedSeats(game: Game) {
 
 // List and detail responses can include just the ID or just the profile.
 // Never choose different identities for membership and invitation rights.
-export function roomSeats(game: Game, live: readonly Player[] = []) {
-  if (!Number.isInteger(game.maxPlayers) || game.maxPlayers < 2 || game.maxPlayers > 4) return;
+export function readHumanSeats(game: Partial<Game>) {
   const seats = [
     [game.player1Id, game.player1?.id],
     [game.player2Id, game.player2?.id],
@@ -30,6 +29,14 @@ export function roomSeats(game: Game, live: readonly Player[] = []) {
     if (typeof player !== 'string' || !player.trim() || humanIds.includes(player)) return;
     humanIds.push(player);
   }
+  return { seats, humanIds };
+}
+
+export function roomSeats(game: Game, live: readonly Player[] = []) {
+  if (!Number.isInteger(game.maxPlayers) || game.maxPlayers < 2 || game.maxPlayers > 4) return;
+  const roster = readHumanSeats(game);
+  if (!roster) return;
+  const { seats, humanIds } = roster;
   // Either roster can arrive first. Never count a computer both as a
   // reservation in the HTTP response and as a player on the socket.
   const liveHumans = live.filter((player) => player.type === 'human').length;

@@ -130,3 +130,41 @@ it('still joins once with a renewed token for the same account', async () => {
   ]);
   expect(screen.getByText('Game board')).toBeVisible();
 });
+
+it.each(['failed preview', 'duplicate seats', 'verified seat'])(
+  'handles contradictory invitation replies with %s',
+  async (outcome) => {
+    const methods: (string | undefined)[] = [];
+    api.defaults.adapter = async (config) => {
+      methods.push(config.method);
+      const recovery = methods.length === 3;
+      const viewer = { id: 'alice' };
+      const game = recovery
+        ? {
+            ...waiting,
+            playerCount: 2,
+            players: [outcome === 'verified seat' ? { id: 'host' } : viewer, viewer],
+          }
+        : waiting;
+      const error = config.method === 'post' || outcome === 'failed preview' ? 'stale' : null;
+      return {
+        config,
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: { success: true, error, data: { game } },
+      };
+    };
+
+    await openInvite();
+    expect(methods).toEqual(outcome === 'failed preview' ? ['get'] : ['get', 'post', 'get']);
+    if (outcome === 'verified seat') {
+      expect(screen.getByText('Game board')).toBeVisible();
+    } else {
+      expect(screen.queryByText('Game board')).toBeNull();
+      expect(
+        screen.getByText(/could not (verify the invitation|confirm your seat)/i)
+      ).toBeVisible();
+    }
+  }
+);
