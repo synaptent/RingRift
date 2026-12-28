@@ -53,6 +53,11 @@ export interface HistoryPlaybackPanelProps {
 type PlaybackSpeed = 0.5 | 1 | 2 | 5;
 const PLAYBACK_SPEEDS: PlaybackSpeed[] = [0.5, 1, 2, 5];
 
+// More closes before the browser delivers its toggle event and React removes the controls.
+function isTimelineOpen(panel: HTMLElement | null): boolean {
+  return panel !== null && !panel.closest('details:not([open])');
+}
+
 export function HistoryPlaybackPanel({
   totalMoves,
   currentMoveIndex,
@@ -84,7 +89,8 @@ export function HistoryPlaybackPanel({
   const advance = useEffectEvent((index: number) => {
     // A dialog can open between ticks, including just before the return to live play.
     if (
-      shortcutScope === 'sidebar' ? isSidebarPlaybackBlocked() : !isInTopDialog(panelRef.current)
+      !isTimelineOpen(panelRef.current) ||
+      (shortcutScope === 'sidebar' ? isSidebarPlaybackBlocked() : !isInTopDialog(panelRef.current))
     ) {
       setIsPlaying(false);
       return;
@@ -167,13 +173,10 @@ export function HistoryPlaybackPanel({
   }, [isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
 
   const handleJumpToEnd = useCallback(() => {
+    // As with stepping and scrubbing, the host owns the transition back to live play.
     onMoveIndexChange(totalMoves);
     setIsPlaying(false);
-    // If at end, can exit history view
-    if (!reviewOnly && currentMoveIndex === totalMoves - 1) {
-      onExitHistoryView();
-    }
-  }, [reviewOnly, totalMoves, currentMoveIndex, onMoveIndexChange, onExitHistoryView]);
+  }, [totalMoves, onMoveIndexChange]);
 
   const handleScrubberChange = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
@@ -196,6 +199,7 @@ export function HistoryPlaybackPanel({
     if (!visible || !hasSnapshots || totalMoves === 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isTimelineOpen(panelRef.current)) return;
       // Board controls can open over a finished review. The timeline keeps its keys
       // when a click beside the buttons has moved the focus to the page.
       if (shortcutScope === 'review' && !isInTopDialog(panelRef.current)) return;

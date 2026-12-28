@@ -232,6 +232,65 @@ describe('HistoryPlaybackPanel', () => {
     }
   );
 
+  describe('sandbox More panel', () => {
+    function openTimeline() {
+      // The sandbox returns to the live board when the last position is selected.
+      const { container } = render(
+        <details open>
+          <summary>More</summary>
+          <HistoryPlaybackPanel
+            {...defaultProps}
+            currentMoveIndex={9}
+            onMoveIndexChange={(index) => {
+              defaultProps.onMoveIndexChange(index);
+              if (index === defaultProps.totalMoves) defaultProps.onExitHistoryView();
+            }}
+          />
+        </details>
+      );
+      const more = container.querySelector('details');
+      if (!more) throw new Error('Expected the sandbox disclosure');
+      return more;
+    }
+
+    it('stops a final playback tick before the queued close event', () => {
+      const more = openTimeline();
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => jest.advanceTimersByTime(999));
+      more.open = false;
+      act(() => jest.advanceTimersByTime(1));
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      more.open = true;
+      expect(screen.getByLabelText('Play')).toBeEnabled();
+      fireEvent.click(screen.getByLabelText('Step forward'));
+      expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['ArrowLeft', 'ArrowRight', 'Home', 'End', ' ', 'Escape'])(
+      'leaves %p to the page while More is closed',
+      (key) => {
+        const more = openTimeline();
+        more.open = false;
+        expect(fireEvent.keyDown(window, { key })).toBe(true);
+        act(() => jest.advanceTimersByTime(1000));
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+        expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['End', 'button'])(
+      'returns to live exactly once on the final jump with %s',
+      (action) => {
+        openTimeline();
+        if (action === 'End') fireEvent.keyDown(window, { key: 'End' });
+        else fireEvent.click(screen.getByLabelText('Jump to end'));
+        expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[10]]);
+        expect(defaultProps.onExitHistoryView).toHaveBeenCalledTimes(1);
+      }
+    );
+  });
+
   describe('playback callback lifetime', () => {
     const tick = (ms: number) =>
       act(() => {
