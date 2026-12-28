@@ -20,6 +20,10 @@ or **Upload .rgn file**. If you paste moves, choose **Validate & Preview**.
 Open **Review game** to step through the moves. To continue an unfinished game,
 choose **Back to import** and **Load into Sandbox**. Finished games are review-only.
 
+For a finished game, expand **Points over time** (or **Rings eliminated over time**
+for older rules). Select a gain to jump to that step. The lines follow board colours
+even if the players swapped. These are recorded scores, not AI predictions.
+
 In **Game review**, choose **Export notation** and **Download .rgn** or **Copy RGN**.
 Check the player names before sharing. [RingRift Game Notation](../rules/RINGRIFT_NOTATION_SPEC.md)
 records moves from an empty board and cannot export set-up positions or joined edges.
