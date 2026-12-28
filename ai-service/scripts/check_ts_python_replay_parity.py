@@ -79,6 +79,7 @@ from pathlib import Path
 from typing import Optional
 
 from scripts.lib.paths import AI_SERVICE_ROOT, REPO_ROOT
+from scripts.replay_summary import check_summary_path
 
 # Ensure `app.*` imports resolve when invoked from repo root.
 if str(AI_SERVICE_ROOT) not in sys.path:
@@ -1670,6 +1671,13 @@ def main() -> None:
         )
         sys.exit(2)
 
+    # Check every input before importing JSON or opening a replay for migration.
+    db_paths = find_dbs(args.db) if args.db or not args.json else []
+    other_inputs = [Path(args.json)] if args.json else []
+    if args.include_game_ids_file:
+        other_inputs.append(Path(args.include_game_ids_file).expanduser())
+    check_summary_path(parser, args.summary_json, db_paths, other_inputs)
+
     # Handle JSON input mode: import to temp DB and check single game
     temp_db_path: Path | None = None
     json_game_id: str | None = None
@@ -1683,7 +1691,8 @@ def main() -> None:
             print(f"[json] Failed to import {args.json}: {e}")
             sys.exit(1)
 
-    db_paths = find_dbs(args.db) if not temp_db_path else [temp_db_path]
+    if temp_db_path:
+        db_paths = [temp_db_path]
     if not db_paths:
         print("No GameReplayDB databases found, so nothing was checked.")
         sys.exit(1)

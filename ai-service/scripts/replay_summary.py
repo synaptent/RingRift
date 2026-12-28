@@ -1,0 +1,32 @@
+"""Keep parity reports separate from their inputs, including SQLite sidecars."""
+
+from argparse import ArgumentParser
+from collections.abc import Iterable
+from pathlib import Path
+
+
+def check_summary_path(
+    parser: ArgumentParser,
+    summary: str | None,
+    databases: Iterable[Path],
+    other_inputs: Iterable[Path] = (),
+) -> None:
+    if not summary:
+        return
+
+    def protected_paths() -> Iterable[Path]:
+        yield from other_inputs
+        for db in databases:
+            path = db.resolve()
+            yield path
+            # SQLite can create these after the initial check.
+            for suffix in ("-wal", "-shm", "-journal"):
+                yield path.with_name(path.name + suffix)
+
+    try:
+        output = Path(summary).resolve()
+        for source in protected_paths():
+            if output == source.resolve() or (output.exists() and source.exists() and output.samefile(source)):
+                parser.error(f"--summary-json must be separate from replay input {source}")
+    except (OSError, RuntimeError) as exc:
+        parser.error(f"cannot check --summary-json path: {exc}")

@@ -54,6 +54,11 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+if __package__:
+    from .replay_summary import check_summary_path
+else:
+    from replay_summary import check_summary_path
+
 
 def run_cmd(
     cmd: Sequence[str],
@@ -65,6 +70,9 @@ def run_cmd(
     env = os.environ.copy()
     if env_overrides:
         env.update(env_overrides)
+    # PYTHONPATH=. points at a different directory after changing cwd.
+    service_root = str(Path(__file__).resolve().parents[1])
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (service_root, env.get("PYTHONPATH"))))
     proc = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, env=env)
     return proc
 
@@ -72,7 +80,7 @@ def run_cmd(
 def infer_board_type(db_path: Path) -> str | None:
     """Best-effort board_type inference from the replay DB."""
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1.0)
     except (sqlite3.Error, OSError, PermissionError):
         return None
 
@@ -140,6 +148,10 @@ def main(argv: list[str]) -> int:
     scripts_dir = Path(__file__).resolve().parent
     # Both children run from repo_root, which may differ from the caller's cwd.
     db_path = Path(args.db).absolute()
+    # Child parsers accept --d as an abbreviation and take the last --db.
+    if any(arg.partition("=")[0] in {"--d", "--db"} for arg in args.extra_args):
+        parser.error("specify --db on the gate, not in forwarded arguments")
+    check_summary_path(parser, args.summary_json, [db_path])
 
     # Parity command: always thread through an explicit --mode, and when acting
     # as a canonical gate we also force --view post_move regardless of any view
