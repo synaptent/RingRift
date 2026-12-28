@@ -161,6 +161,96 @@ describe('zero actions do not excuse an inconsistent result', () => {
     await expect(loadGuestReview(row.id)).rejects.toThrow(/recorded|score|winner|timeout|replay/i);
   }
 
+  it.each([
+    { swapRuleEnabled: true },
+    { ringsPerPlayer: 24 },
+    { lpsRoundsRequired: 4 },
+    { turnProtocol: 'explicit-v2' as const },
+    { scoring: 'multiplier' as const },
+    { territoryClaim: 'keep-a-stack' as const },
+    { boardEdges: 'joined' as const },
+    { territoryJoins: 'corners' as const },
+  ])('rejects different closing rules %j', async (change) => {
+    const row = await save('square8', 2);
+    const { finalState } = row;
+    await reject({
+      ...row,
+      finalState: { ...finalState, rulesOptions: { ...finalState.rulesOptions, ...change } },
+    });
+  });
+
+  it.each([{ lpsRoundsRequired: 4 }, { victoryThreshold: 24 }, { territoryVictoryMinimum: 12 }])(
+    'rejects a changed threshold on the final state %j',
+    async (change) => {
+      const row = await save('hex8', 2);
+      await reject({ ...row, finalState: { ...row.finalState, ...change } });
+    }
+  );
+
+  it('honours a lowered legacy territory target but caps the old majority at the derived minimum', async () => {
+    const row = await save('square8', 3);
+    const initialState = { ...row.initialState };
+    const finalState = { ...row.finalState };
+    delete initialState.territoryVictoryMinimum;
+    delete finalState.territoryVictoryMinimum;
+    // A legacy majority of 33 is capped at the three-player minimum of 22.
+    expect(initialState.territoryVictoryThreshold).toBe(33);
+    jest.mocked(getGuestGame).mockResolvedValue({
+      ...row,
+      initialState,
+      finalState: { ...finalState, territoryVictoryMinimum: 22 },
+    });
+    expect((await loadGuestReview(row.id)).boardAt(0)).toEqual(initialState.board);
+    await reject({
+      ...row,
+      initialState,
+      finalState: { ...finalState, territoryVictoryThreshold: 21 },
+    });
+  });
+
+  it('allows the implicit zero score before play but rejects a missing seat or invented points', async () => {
+    const row = await save('square8', 2);
+    const rulesOptions = { scoring: 'multiplier' as const };
+    const initialState = { ...row.initialState, rulesOptions };
+    const finalState = { ...row.finalState, rulesOptions: { ...rulesOptions, pointsTarget: 36 } };
+    jest.mocked(getGuestGame).mockResolvedValue({ ...row, initialState, finalState });
+    expect((await loadGuestReview(row.id)).boardAt(0)).toEqual(initialState.board);
+    for (const points of [[0], [0, 1], [0, 0, 0]]) {
+      await reject({
+        ...row,
+        initialState,
+        finalState: { ...finalState, turnPoints: { points, ringsAtTurnStart: 0 } },
+      });
+    }
+  });
+
+  it('accepts explicit defaults on an older recording', async () => {
+    const row = await save('hex8', 2);
+    const initialState = { ...row.initialState };
+    delete initialState.rulesOptions;
+    jest.mocked(getGuestGame).mockResolvedValue({
+      ...row,
+      initialState,
+      finalState: {
+        ...row.finalState,
+        rulesOptions: { lpsRoundsRequired: 3, ringsPerPlayer: 18, swapRuleEnabled: false },
+      },
+    });
+    expect((await loadGuestReview(row.id)).boardAt(0)).toEqual(row.initialState.board);
+  });
+
+  it('treats null optional settings in saved JSON like omitted ones', async () => {
+    const row = await save('square8', 2);
+    const rulesOptions = JSON.parse(
+      '{"scoring":null,"territoryClaim":null,"boardEdges":null,"territoryJoins":null,"turnProtocol":null,"departureProtocol":null}'
+    );
+    jest.mocked(getGuestGame).mockResolvedValue({
+      ...row,
+      finalState: { ...row.finalState, rulesOptions },
+    });
+    expect((await loadGuestReview(row.id)).boardAt(0)).toEqual(row.initialState.board);
+  });
+
   it.each([2, 3])('rejects the wrong clock or winner for %i seats', async (seats) => {
     const row = await save('square8', seats);
     const { finalState, metadata } = row;
