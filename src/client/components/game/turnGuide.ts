@@ -196,7 +196,14 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return { title: `Waiting for ${actor.name}`, text: '', topic: null };
   }
 
-  if (choice) return forChoice(choice, optionalStep === 'territory', input);
+  if (choice) {
+    const guide = forChoice(choice, optionalStep === 'territory', input);
+    // A choice of landings does not make continuing a chain optional.
+    if (choice.type === 'capture_direction' && phase === 'chain_capture') {
+      return { ...guide, topic: 'chain_capture' };
+    }
+    return guide;
+  }
   if (input.owesRingsFor) return forPayment(input.owesRingsFor);
 
   if (phase === 'chain_capture') {

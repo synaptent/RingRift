@@ -76,6 +76,27 @@ function guide(
   );
 }
 
+describe('explaining a forced step', () => {
+  it.each([
+    ['chain_capture', 'Jumping again', 'Keep using the stack that just landed'],
+    ['forced_elimination', 'Giving up rings when stuck', 'settle a line or claim an area'],
+  ] as const)('opens the explanation for %s without answering', async (phase, title, reason) => {
+    const user = userEvent.setup();
+    const onDecline = jest.fn();
+    render(guide(null, onDecline, [], { phase, moves: [] }));
+    await user.click(screen.getByRole('button', { name: 'Why is this forced?' }));
+    expect(await screen.findByRole('dialog', { name: title })).toHaveTextContent(reason);
+    expect(onDecline).not.toHaveBeenCalled();
+  });
+
+  it('keeps the first jump optional', () => {
+    render(guide(null, jest.fn()));
+    expect(screen.queryByText('Why is this forced?')).toBeNull();
+    expect(screen.getByRole('button', { name: "Don't jump" })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'How this works' })).toBeVisible();
+  });
+});
+
 describe('automatic steps in the turn guide', () => {
   const passes: [GamePhase, Move['type'], string][] = [
     ['ring_placement', 'no_placement_action', 'No ring can be placed'],

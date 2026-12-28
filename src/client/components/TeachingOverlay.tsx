@@ -113,7 +113,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     ...card('chain_capture'),
     alsoKnownAs: 'chain capture',
     tips: [
-      'If you can jump more than one stack, you choose which.',
+      'Keep using the stack that just landed. If it can jump more than one stack, you choose which.',
       'You can change direction, and even jump back the way you came.',
       'Look ahead before the first jump: the last one decides where your stack ends up.',
     ],

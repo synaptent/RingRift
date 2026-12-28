@@ -98,6 +98,12 @@ describe('getTurnGuide', () => {
     expect(getTurnGuide({ ...base, phase: 'chain_capture' }).title).toBe('Keep jumping');
   });
 
+  it('explains a choice of landings according to the phase', () => {
+    const choice = { type: 'capture_direction', options: [] } as unknown as PlayerChoice;
+    expect(getTurnGuide({ ...base, phase: 'capture', choice }).topic).toBe('capturing');
+    expect(getTurnGuide({ ...base, phase: 'chain_capture', choice }).topic).toBe('chain_capture');
+  });
+
   it('names the stack that has to jump again and what it can jump', () => {
     const jump = (x: number, y: number) =>
       ({
