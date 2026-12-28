@@ -10,11 +10,12 @@ interface Props {
   /** Who the notice is about, as the page names them. */
   name: string;
   status?: AIFallbackStatus;
+  hostName?: string | undefined;
   userId: string | undefined;
   respond: (offerId: string, action: 'retry' | 'local') => void;
 }
 
-export function OpponentNotice({ fallback, name, userId, respond, status }: Props) {
+export function OpponentNotice({ fallback, name, hostName, userId, respond, status }: Props) {
   const { offerId, hostId, aiTier, reason } = fallback;
   if (!offerId) {
     return (
@@ -59,7 +60,7 @@ export function OpponentNotice({ fallback, name, userId, respond, status }: Prop
           )}
         </div>
       ) : (
-        <p>Waiting for the player who set up the game to choose what to do.</p>
+        <p>Waiting for {hostName || 'the host'} to choose what to do.</p>
       )}
     </StatusBanner>
   );

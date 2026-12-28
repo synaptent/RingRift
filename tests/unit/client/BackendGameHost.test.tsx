@@ -1,6 +1,7 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { render as renderBare, screen, fireEvent, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import type {
   BoardState,
@@ -955,6 +956,104 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent(why);
   });
 
+  describe('computer opponent handoff', () => {
+    const offer = {
+      offerId: 'first',
+      playerNumber: 3,
+      aiTier: 7,
+      reason: 'timeout',
+      hostId: 'user-1',
+    };
+    const retry = 'Try level 7 again';
+    const local = 'Play a weaker opponent';
+
+    function pauseGame(watching = false) {
+      const state = createGameState();
+      const [first, second] = state.players;
+      if (!first || !second) throw new Error('Missing people');
+      const computer: Player = {
+        ...second,
+        id: 'computer',
+        username: 'Ada',
+        playerNumber: 3,
+        type: 'ai',
+      };
+      mockPlayers = [watching ? { ...first, id: 'user-4' } : first, second, computer];
+      mockCurrentPlayer = computer;
+      mockGameState = {
+        ...state,
+        players: mockPlayers,
+        maxPlayers: 3,
+        currentPlayer: 3,
+        totalRingsInPlay: inferTotalRingsInPlay(mockPlayers, state.board),
+      };
+      mockFallback = { ...offer };
+    }
+
+    it.each(['reconnecting', 'disconnected'] as const)(
+      'waits for the active room before offering a level change while %s',
+      (status) => {
+        pauseGame();
+        mockConnectionStatus = status;
+        const view = render(<BackendGameHost gameId="game-123" />);
+        expect(screen.queryByRole('button', { name: retry })).toBeNull();
+        expect(screen.queryByRole('button', { name: local })).toBeNull();
+        mockConnectionStatus = 'connected';
+        mockFallback = { ...offer, offerId: 'fresh', retryOnly: true };
+        view.rerender(<BackendGameHost gameId="game-123" />);
+        expect(screen.queryByRole('button', { name: local })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: retry }));
+        expect(mockFallbackReply.mock.calls).toEqual([['fresh', 'retry']]);
+      }
+    );
+
+    it.each([
+      { name: retry, action: 'retry' },
+      { name: local, action: 'local' },
+    ])('does not carry a held $action click into a replacement offer', async ({ name, action }) => {
+      const user = userEvent.setup();
+      pauseGame();
+      const view = render(<BackendGameHost gameId="game-123" />);
+      const answer = () => screen.getByRole('button', { name });
+      await user.pointer({ target: answer(), keys: '[MouseLeft>]' });
+      mockFallback = { ...offer };
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(answer()).toHaveFocus();
+      mockFallback = { ...offer, offerId: 'another' };
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      await user.pointer({ target: answer(), keys: '[/MouseLeft]' });
+      expect(mockFallbackReply).not.toHaveBeenCalled();
+      await user.click(answer());
+      expect(mockFallbackReply.mock.calls).toEqual([['another', action]]);
+    });
+
+    it('names the new host and retires the old controls', () => {
+      pauseGame();
+      const view = render(<BackendGameHost gameId="game-123" />);
+      const old = screen.getByRole('button', { name: retry });
+      mockFallback = { ...offer, hostId: 'user-2', offerId: 'new-host' };
+      view.rerender(<BackendGameHost gameId="game-123" />);
+      expect(screen.getByText(/waiting for Bob/i)).toBeVisible();
+      expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      fireEvent.click(old);
+      expect(mockFallbackReply).not.toHaveBeenCalled();
+    });
+
+    it('does not give an observer controls from an outdated host ID', () => {
+      pauseGame(true);
+      render(<BackendGameHost gameId="game-123" />);
+      expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      expect(screen.queryByRole('button', { name: local })).toBeNull();
+    });
+
+    it('hides a computer choice left on the previous board during navigation', () => {
+      pauseGame();
+      render(<BackendGameHost gameId="another" />);
+      expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      expect(screen.queryByRole('button', { name: local })).toBeNull();
+    });
+  });
+
   it('shows fallback feedback and enables another attempt only after the send fails', () => {
     setBackendHostState({});
     mockFallback = {
@@ -985,7 +1084,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     mockFallback = { ...mockFallback, hostId: 'other' };
     view.rerender(<BackendGameHost gameId="game-123" />);
     expect(screen.queryByText(/may not have gone through/i)).toBeNull();
-    expect(screen.getByText(/Waiting for the player who set up/i)).toBeInTheDocument();
+    expect(screen.getByText(/Waiting for the host/i)).toBeInTheDocument();
   });
 
   describe('rematch after a result', () => {

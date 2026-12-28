@@ -290,6 +290,11 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const currentPlayer = gameState?.players.find((p) => p.playerNumber === gameState.currentPlayer);
   const myPlayer = gameState?.players.find((p) => p.id === user?.id);
   const isPlayer = !!myPlayer;
+  // In a game that continues after a departure, the server can hand the
+  // opponent decision to another person. Use the host named on this offer.
+  const fallbackHost = aiFallback?.hostId
+    ? gameState?.players.find((p) => p.id === aiFallback.hostId && p.type === 'human')
+    : undefined;
   // Resigning during someone else's turn takes effect when that turn ends.
   const hasLeft =
     !!gameState &&
@@ -1050,18 +1055,25 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           </StatusBanner>
         )}
 
-        {!victoryState && aiFallback && (
-          <OpponentNotice
-            fallback={aiFallback}
-            name={
-              hudViewModel.players.find((p) => p.playerNumber === aiFallback.playerNumber)
-                ?.username ?? 'The computer'
-            }
-            status={aiFallbackStatus}
-            userId={user?.id}
-            respond={respondToAIFallback}
-          />
-        )}
+        {/* A held click must not answer a replacement offer. Keep the same
+            controls when the server repeats the original offer. */}
+        {!victoryState &&
+          gameId === routeGameId &&
+          aiFallback &&
+          (!aiFallback.offerId || (playing && isConnectionActive)) && (
+            <OpponentNotice
+              key={aiFallback.offerId}
+              fallback={aiFallback}
+              hostName={fallbackHost?.username}
+              name={
+                hudViewModel.players.find((p) => p.playerNumber === aiFallback.playerNumber)
+                  ?.username ?? 'The computer'
+              }
+              status={aiFallbackStatus}
+              userId={fallbackHost ? user?.id : undefined}
+              respond={respondToAIFallback}
+            />
+          )}
 
         {/* Opponents have disconnected but the game continues */}
         {awaitedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
