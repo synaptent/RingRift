@@ -9,7 +9,7 @@
 
 # Core FastAPI dependencies (Python 3.13 compatible)
 fastapi==0.168.3
-starlette==1.10.0
+starlette==1.11.2
 uvicorn[standard]==0.58.0
 pydantic==2.14.4
 
@@ -31,7 +31,7 @@ scikit-learn==1.9.1
 # PyTorch - Neural networks for position evaluation and policy learning
 # TorchVision 0.28.0 declares an exact torch 2.13.0 requirement. Keep this pair
 # synchronized and validate it with the dl-torch guardrails after either pin moves.
-filelock>=4.6.2
+filelock>=4.7.0
 torch==2.13.0
 torchvision==0.28.0
 
