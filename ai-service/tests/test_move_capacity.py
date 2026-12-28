@@ -53,34 +53,33 @@ async def test_no_reuse_or_second_worker_while_abandoned_search_finishes(
         main, "_create_ai_instance", lambda *args, **kwargs: next(workers)
     )
     monkeypatch.setattr(main, "ai_instances", {})
-    monkeypatch.setattr(
-        main,
-        "_selection_timeout",
-        lambda _: 0.25 if end == "timeout" else 10,
-        raising=False,
-    )
     req = request()
-    work = asyncio.create_task(main.get_ai_move(req, Response()))
-    try:
-        assert await asyncio.to_thread(first.started.wait, 2)
-        if end == "cancel":
-            work.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await work
-        else:
-            with pytest.raises(HTTPException) as timeout:
-                await asyncio.wait_for(work, 1.5)
-            assert timeout.value.status_code == 504
-        assert not main.ai_instances
-        with pytest.raises(HTTPException) as busy:
-            await main.get_ai_move(req, Response())
-        assert busy.value.status_code == 503
-        assert busy.value.detail == "ai_turn_in_progress"
-        assert first.calls == 1
-        assert next_worker.calls == 0
-    finally:
-        first.release.set()
-        await asyncio.gather(work, return_exceptions=True)
+    # Only the abandoned search should time out early. The replacement
+    # worker must have its normal budget to produce a legal move.
+    with monkeypatch.context() as initial:
+        if end == "timeout":
+            initial.setattr(main, "_selection_timeout", lambda _: 0.25)
+        work = asyncio.create_task(main.get_ai_move(req, Response()))
+        try:
+            assert await asyncio.to_thread(first.started.wait, 2)
+            if end == "cancel":
+                work.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await work
+            else:
+                with pytest.raises(HTTPException) as timeout:
+                    await asyncio.wait_for(work, 1.5)
+                assert timeout.value.status_code == 504
+            assert not main.ai_instances
+            with pytest.raises(HTTPException) as busy:
+                await main.get_ai_move(req, Response())
+            assert busy.value.status_code == 503
+            assert busy.value.detail == "ai_turn_in_progress"
+            assert first.calls == 1
+            assert next_worker.calls == 0
+        finally:
+            first.release.set()
+            await asyncio.gather(work, return_exceptions=True)
     assert await asyncio.to_thread(first.done.wait, 2)
     for _ in range(100):
         try:
@@ -179,7 +178,7 @@ async def test_move_without_search_leaves_the_seat_free_for_the_next_decision(mo
 @pytest.mark.asyncio
 @pytest.mark.parametrize("end", ["timeout", "cancel"])
 async def test_batch_reserves_every_seat_until_worker_exits(monkeypatch, end):
-    from app.ai.move_capacity import MoveCapacity, MoveBusy
+    from app.ai.move_capacity import MoveBusy, MoveCapacity
     from app.ai.tensor_gumbel_tree import MultiTreeMCTS
     from app.ai.turn_budget import decision_expired
 
@@ -339,6 +338,7 @@ async def test_http_disconnect_signals_worker_but_preserves_seat_until_exit(monk
 @pytest.mark.asyncio
 async def test_service_forwards_a_think_deadline_only_during_selection(monkeypatch):
     import time
+
     from app.ai.turn_budget import active_deadline
 
     seen = []
