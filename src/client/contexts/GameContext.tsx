@@ -370,7 +370,7 @@ export function GameProvider({
   const connectionRef = useRef<GameConnection | null>(null);
   const lastStatusRef = useRef<ConnectionStatus | null>(null);
   const hasEverConnectedRef = useRef(false);
-  const hasJoinedRoomRef = useRef(false);
+  const joinedRoom = useRef<'waiting' | 'started' | null>(null);
   // A join starts before the server supplies the first board. Track the
   // request separately from the displayed game, including same-room retries.
   const requestedGame = useRef<{ gameId: string; failed: boolean } | null>(null);
@@ -378,7 +378,7 @@ export function GameProvider({
   const disconnect = useCallback(() => {
     retireLiveBoard();
     requestedGame.current = null;
-    hasJoinedRoomRef.current = false;
+    joinedRoom.current = null;
     if (connectionRef.current) {
       connectionRef.current.disconnect();
     }
@@ -420,9 +420,9 @@ export function GameProvider({
         const { data } = payload || ({} as GameStateUpdateMessage);
         if (!data?.gameState || !matchesRoom(data)) return;
 
-        hasJoinedRoomRef.current = true;
         setGameId(data.gameId);
         const board = hydrateGameState(data.gameState);
+        joinedRoom.current = board.gameStatus === 'waiting' ? 'waiting' : 'started';
         activeBoard.current = board.gameStatus === 'active' ? board : null;
         if (!activeBoard.current) {
           retireSession();
@@ -457,7 +457,7 @@ export function GameProvider({
         if (!matchesRoom(data)) return;
 
         retireLiveBoard();
-        hasJoinedRoomRef.current = true;
+        joinedRoom.current = 'started';
         setGameId(data.gameId);
         if (data.gameState) {
           setGameState(hydrateGameState(data.gameState));
@@ -512,11 +512,12 @@ export function GameProvider({
           // a late refusal for a room that already has a newer snapshot.
           if (
             err.event === 'join_game' &&
-            err.code === 'ACCESS_DENIED' &&
-            (!hasJoinedRoomRef.current || connectionRef.current?.status === 'disconnected')
+            (err.code === 'ACCESS_DENIED' ||
+              (err.code === 'GAME_NOT_FOUND' && joinedRoom.current === 'waiting')) &&
+            (!joinedRoom.current || connectionRef.current?.status === 'disconnected')
           ) {
-            // Retrying a dropped connection can retain the board and chat.
-            // Once access is denied, start the next join with an empty room.
+            // Retire the socket too. A buffered roster must not restore an
+            // invitation after the room disappeared or access was denied.
             disconnect();
           }
           if (err.event === 'ai_fallback_response') {

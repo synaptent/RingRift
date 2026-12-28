@@ -309,3 +309,200 @@ it('keeps chat editable until the server confirms the room after a reconnect', (
   expect(sent.mock.calls).toEqual([[{ gameId, text: 'not sent yet' }]]);
   expect(screen.getByLabelText('Chat message')).toHaveValue('');
 });
+
+it('preserves a started board when the server refuses a rejoin', () => {
+  const { socket } = openReturningGame();
+  act(() => {
+    socket.emit('error', {
+      type: 'error',
+      event: 'join_game',
+      code: 'GAME_NOT_FOUND',
+      message: 'Game not found',
+    });
+  });
+  expect(screen.getByTestId('board-view')).toBeVisible();
+  expect(retryButton()).toBeEnabled();
+});
+
+describe('waiting room reconnect', () => {
+  const game = createTestGameState({ numPlayers: 3 });
+  const userId = game.players[0].id;
+  const board = serializeBoardState(game.board);
+
+  beforeEach(() => {
+    localStorage.setItem('token', 'header.' + btoa(JSON.stringify({ userId })) + '.test');
+    jest
+      .mocked(useAuth)
+      .mockReturnValue({ user: game.players[0] } as unknown as ReturnType<typeof useAuth>);
+  });
+
+  afterEach(() => localStorage.removeItem('token'));
+
+  function send(target: EventEmitter, waiting: boolean) {
+    target.emit('game_state', {
+      type: 'game_update',
+      data: {
+        gameId: game.id,
+        gameState: waiting
+          ? { ...game, board, gameStatus: 'waiting', players: game.players.slice(0, 1) }
+          : { ...game, board },
+      },
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  async function returnToRoom() {
+    const get = jest.spyOn(gameApi, 'getGame').mockResolvedValue({
+      id: game.id,
+      player1Id: userId,
+      status: 'waiting',
+      inviteCode: 'invite-a',
+      maxPlayers: 3,
+      allowSpectators: false,
+    } as Awaited<ReturnType<typeof gameApi.getGame>>);
+    const { socket, join } = nextSocket();
+    render(
+      <MemoryRouter>
+        <GameProvider viewerId={userId}>
+          <BackendGameHost gameId={game.id} />
+        </GameProvider>
+      </MemoryRouter>
+    );
+    await act(async () => {
+      socket.emit('connect');
+      send(socket, true);
+    });
+    expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+    act(() => {
+      socket.connected = false;
+      socket.emit('disconnect', 'transport close');
+      socket.io.emit('reconnect_attempt', 1);
+      socket.connected = true;
+      socket.emit('connect');
+    });
+    expect(join).toHaveBeenCalledTimes(2);
+    expect(retryButton()).toBeDisabled();
+    return { get, socket, join };
+  }
+
+  it('keeps the details retry separate from a timed-out socket retry', async () => {
+    const visible = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      const { get, join } = await returnToRoom();
+      act(() => {
+        jest.advanceTimersByTime(10_000);
+      });
+      expect(retryButton()).toBeEnabled();
+      get.mockRejectedValueOnce(new Error('Details unavailable'));
+      fireEvent(document, new Event('visibilitychange'));
+      await act(async () => {});
+      expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Retry game details' }));
+      await act(async () => {});
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(io).toHaveBeenCalledTimes(1);
+      expect(join).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(/join\//)).toBeNull();
+      const retry = nextSocket();
+      fireEvent.click(retryButton());
+      act(() => {
+        retry.socket.emit('connect');
+        send(retry.socket, false);
+      });
+      expect(retry.join).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('board-view')).toBeVisible();
+      expect(get).toHaveBeenCalledTimes(3);
+    } finally {
+      visible.mockRestore();
+    }
+  });
+
+  it('retires the invite until the returning game board arrives', async () => {
+    const { get, socket, join } = await returnToRoom();
+    expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+    act(() => send(socket, false));
+    expect(screen.getByTestId('board-view')).toBeVisible();
+    expect(screen.queryByTestId('waiting-room')).toBeNull();
+    expect(join).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['ACCESS_DENIED', 'You are not allowed to join this game'],
+    ['GAME_NOT_FOUND', 'Game not found'],
+  ])(
+    'retires the previous roster on %s and recovers only on manual retry',
+    async (code, message) => {
+      const leave = jest.spyOn(gameApi, 'leaveGame').mockResolvedValue(undefined);
+      const { socket, join, get } = await returnToRoom();
+      act(() => {
+        socket.emit('error', { type: 'error', event: 'join_game', code, message });
+      });
+      expect(screen.queryByTestId('waiting-room')).toBeNull();
+      expect(screen.queryByText(/join\/invite-a/)).toBeNull();
+      expect(screen.queryByRole('button', { name: /cancel game|leave game/i })).toBeNull();
+      expect(screen.getByRole('heading', { name: 'Unable to load game' })).toBeVisible();
+      expect(screen.getByText(message)).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Lobby' })).toBeEnabled();
+      // A buffered waiting snapshot from the failed socket cannot restore the invite.
+      await act(async () => send(socket, true));
+      expect(screen.queryByTestId('waiting-room')).toBeNull();
+      expect(screen.getByText(message)).toBeVisible();
+      act(() => {
+        jest.advanceTimersByTime(20_000);
+      });
+      expect(join).toHaveBeenCalledTimes(2);
+      expect(io).toHaveBeenCalledTimes(1);
+      const retry = nextSocket();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(screen.queryByTestId('waiting-room')).toBeNull();
+      act(() => {
+        retry.socket.emit('connect');
+        send(retry.socket, false);
+      });
+      expect(retry.join.mock.calls).toEqual([[{ gameId: game.id }]]);
+      expect(screen.getByTestId('board-view')).toBeVisible();
+      expect(screen.queryByText(message)).toBeNull();
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(leave).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the waiting roster for unrelated errors and transient join failures', async () => {
+    const { socket } = await returnToRoom();
+    act(() => {
+      socket.emit('error', {
+        type: 'error',
+        event: 'chat_message',
+        code: 'ACCESS_DENIED',
+        message: 'Cannot chat',
+      });
+    });
+    expect(screen.getByTestId('waiting-room')).toBeVisible();
+    act(() => {
+      socket.emit('error', {
+        type: 'error',
+        event: 'join_game',
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to join game',
+      });
+    });
+    expect(screen.getByTestId('waiting-room')).toBeVisible();
+    expect(retryButton()).toBeEnabled();
+  });
+
+  it('keeps a newer waiting snapshot if a join refusal arrives late', async () => {
+    const { socket } = await returnToRoom();
+    await act(async () => {
+      send(socket, true);
+      socket.emit('error', {
+        type: 'error',
+        event: 'join_game',
+        code: 'GAME_NOT_FOUND',
+        message: 'Game not found',
+      });
+    });
+    expect(screen.getByTestId('waiting-room')).toBeVisible();
+    expect(screen.getByText(/join\/invite-a/)).toBeVisible();
+  });
+});
