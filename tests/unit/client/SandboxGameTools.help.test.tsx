@@ -38,7 +38,10 @@ it.each([false, true])(
     );
     fireEvent.click(within(hud).getByText('More'));
     await within(hud).findByRole('heading', { name: 'About this game' });
-    expect(Boolean(within(hud).queryByText(/saved in this browser only/i))).toBe(!signedIn);
+    expect(within(hud).getByText(/Guest recordings stay in this browser/i)).toBeVisible();
+    expect(Boolean(within(hud).queryByText(/recordings can sync to the replay server/i))).toBe(
+      signedIn
+    );
     const header = screen.getByTestId('board-controls-button');
     expect(header).toHaveAccessibleName('Show board controls');
     expect(hud).not.toContainElement(header);

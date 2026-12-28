@@ -7,15 +7,23 @@ import {
 } from '../../../src/client/components/sandbox/SandboxGameTools';
 import { createTestGameState, createTestPlayer } from '../../utils/fixtures';
 import { GameSyncService } from '../../../src/client/services/GameSyncService';
+import { useSandboxPersistence } from '../../../src/client/hooks/useSandboxPersistence';
+import type { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 
 jest.mock('../../../src/client/components/ReplayPanel', () => ({ ReplayPanel: () => null }));
 jest.mock('../../../src/client/components/GameEventLog', () => ({ GameEventLog: () => null }));
 jest.mock('../../../src/client/services/GameSyncService', () => ({
-  GameSyncService: { triggerSync: jest.fn() },
+  GameSyncService: {
+    triggerSync: jest.fn(),
+    start: jest.fn(),
+    stop: jest.fn(),
+    subscribe: () => () => {},
+  },
 }));
 const mockConfigured = jest.fn();
+const mockSave = jest.fn();
 jest.mock('../../../src/client/services/ReplayService', () => ({
-  getReplayService: () => ({ isConfigured: mockConfigured }),
+  getReplayService: () => ({ isConfigured: mockConfigured, storeGame: mockSave }),
 }));
 
 function sidebar(
@@ -97,6 +105,10 @@ it.each(['isViewingHistory', 'isInReplayMode'] as const)(
 );
 
 describe('about this game', () => {
+  beforeEach(() => {
+    mockConfigured.mockReturnValue(true);
+  });
+
   const human = createTestPlayer(1);
   const service = createTestPlayer(2, {
     type: 'ai',
@@ -120,7 +132,7 @@ describe('about this game', () => {
     expect(notes()).toHaveTextContent(
       /sends positions to our server to choose moves for player 2/i
     );
-    expect(notes()).toHaveTextContent(/Finished games are saved in this browser only/i);
+    expect(notes()).toHaveTextContent(/Guest recordings stay in this browser/i);
     expect(notes()).not.toHaveTextContent(/entirely|weaker one|your account/i);
   });
 
@@ -158,14 +170,101 @@ describe('about this game', () => {
   it('explains possible server sync independently of AI seats or an upload receipt', () => {
     const { rerender } = render(sidebar(0));
     expect(notes()).toHaveTextContent('Small square with 2 people and 0 computers.');
-    expect(notes()).toHaveTextContent(/saved to your account/i);
+    expect(notes()).toHaveTextContent(/recordings can sync to the replay server/i);
+    expect(notes()).toHaveTextContent(/guest recordings stay in this browser/i);
+    expect(notes()).not.toHaveTextContent(/saved to your account/i);
     expect(notes()).not.toHaveTextContent(/entirely|our server|weaker one|browser only/i);
     rerender(sidebar(1, 'offline', null, { autoSaveGames: false }));
-    expect(notes()).toHaveTextContent(/saved to your account/i);
+    expect(notes()).not.toHaveTextContent(/saved to your account/i);
+    expect(notes()).toHaveTextContent(/earlier recordings may still sync/i);
+    expect(notes()).toHaveTextContent(/automatic saving is off/i);
     rerender(sidebar(0, 'idle', null, { autoSaveGames: false }));
+    expect(notes()).toHaveTextContent(/automatic saving is off/i);
+    expect(notes()).not.toHaveTextContent(/earlier recordings|may sync/i);
     expect(notes()).not.toHaveTextContent(/saved to your account/);
     expect(GameSyncService.triggerSync).not.toHaveBeenCalled();
   });
+
+  it('saves with the panel closed and shows the result only to the returning owner', async () => {
+    const state = createTestGameState();
+    let finished = false;
+    const engine = {
+      getGameState: () => state,
+      getVictoryResult: () => (finished ? { winner: 1, reason: 'territory_control' } : null),
+    } as unknown as ClientSandboxEngine;
+    let finishUpload!: (value: { success: boolean }) => void;
+    mockSave.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishUpload = resolve;
+      })
+    );
+    function Panel({ accountId, open }: { accountId: string; open: boolean }) {
+      const { gameSaveStatus } = useSandboxPersistence({
+        engine,
+        accountId,
+        numPlayers: 2,
+        playerTypes: ['human', 'human'],
+      });
+      return sidebar(0, 'idle', null, { gameSaveStatus, showAdvancedSidebarPanels: open });
+    }
+    const { rerender } = render(<Panel accountId="A" open={false} />);
+    finished = true;
+    rerender(<Panel accountId="A" open={false} />);
+    expect(mockSave).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('About this game')).toBeNull();
+    expect(screen.queryByText(/sync is unavailable/i)).toBeNull();
+    rerender(<Panel accountId="A" open />);
+    expect(notes()).toHaveTextContent(/recordings can sync to the replay server/i);
+    expect(screen.getByText('Saving…')).toBeVisible();
+    rerender(<Panel accountId="B" open />);
+    expect(screen.queryByText('Saving…')).toBeNull();
+    await act(async () => finishUpload({ success: true }));
+    expect(screen.queryByText('Saved to the replay server.')).toBeNull();
+    rerender(<Panel accountId="A" open />);
+    expect(screen.getByText('Saved to the replay server.')).toBeVisible();
+    expect(mockSave).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not promise a guest recording after turning automatic saving off', () => {
+    render(sidebar(0, 'idle', null, { ...guest, autoSaveGames: false }));
+    expect(notes()).toHaveTextContent(/automatic saving is off/i);
+    expect(notes()).not.toHaveTextContent(/guest recordings|may sync|saved to your account/i);
+  });
+
+  it('does not promise a transfer when replay sync is unavailable', () => {
+    mockConfigured.mockReturnValue(false);
+    const { rerender } = render(sidebar(0));
+    expect(notes()).toHaveTextContent(/replay sync is unavailable/i);
+    expect(notes()).not.toHaveTextContent(/can sync|saved to your account/i);
+    rerender(sidebar(1, 'idle', null, { autoSaveGames: false }));
+    expect(notes()).toHaveTextContent(/automatic saving is off/i);
+    expect(notes()).not.toHaveTextContent(/may still sync|can sync/i);
+    expect(screen.getByText('1 game saved on this device')).toBeVisible();
+  });
+
+  it.each([{ boardEdges: 'joined' }, { territoryJoins: 'corners' }] as const)(
+    'explains why a game with %j cannot be recorded without changing the preference or queue',
+    (rulesOptions) => {
+      const onToggleAutoSave = jest.fn();
+      const { rerender } = render(
+        sidebar(1, 'offline', null, {
+          gameState: createTestGameState({ rulesOptions }),
+          gameSaveStatus: 'idle',
+          onToggleAutoSave,
+        })
+      );
+      expect(notes()).toHaveTextContent(/automatic saving is unavailable for this board setup/i);
+      expect(notes()).not.toHaveTextContent(/saved to your account|saving is on/i);
+      expect(screen.getByText('1 game waiting for a connection')).toBeVisible();
+      expect(
+        screen.getByRole('checkbox', { name: 'Save finished games on supported boards' })
+      ).toBeChecked();
+      rerender(sidebar(0, 'idle', null, { gameState: createTestGameState(), onToggleAutoSave }));
+      expect(notes()).toHaveTextContent(/automatic saving is on/i);
+      expect(screen.getByRole('checkbox', { name: 'Save finished games' })).toBeChecked();
+      expect(onToggleAutoSave).not.toHaveBeenCalled();
+    }
+  );
 
   it('does not describe an active opponent or game recording during replay', () => {
     render(
@@ -187,7 +286,7 @@ describe('recording sync availability', () => {
 
   it.each([
     ['saving', 'Saving…'],
-    ['saved', 'Saved to your account.'],
+    ['saved', 'Saved to the replay server.'],
     ['saved-local', 'Saved in this browser.'],
     ['error', 'This game could not be saved.'],
   ] as const)(

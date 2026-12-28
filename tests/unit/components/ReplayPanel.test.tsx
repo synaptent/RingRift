@@ -66,6 +66,7 @@ jest.mock('../../../src/client/services/api', () => ({
 // Shared adapter that projects backend history+details into canonical GameRecord
 // + Move[] for replay. We stub this so tests don't depend on its internal mapping.
 jest.mock('../../../src/client/services/ReplayService', () => ({
+  getReplayService: () => ({ isConfigured: () => true }),
   adaptHistoryToGameRecord: (...args: any[]) => mockAdaptHistoryToGameRecord(...args),
 }));
 

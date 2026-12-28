@@ -205,39 +205,58 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   const victoryResult = engine?.getVictoryResult() ?? null;
 
   // State
-  const [autoSaveGames, setAutoSaveGames] = useState(
-    () => defaultAutoSave && (!engine || !recordingDisabled.has(engine))
+  const [savingEnabled, setSavingEnabled] = useState(defaultAutoSave);
+  // The retained board can arrive after mount. Respect its opt-out on the
+  // first render, before a completed game can trigger a save.
+  const autoSaveGames = savingEnabled && (!engine || !recordingDisabled.has(engine));
+  const setAutoSaveGames = useCallback(
+    (enabled: boolean) => {
+      // Navigation can unmount us in this same update, before effects run.
+      if (!enabled) {
+        // Only an explicit switch-off cancels guest writes on other boards.
+        for (const [pending, controller] of pendingGuestWrites) {
+          recordingDisabled.add(pending);
+          controller.abort();
+        }
+      }
+      if (engine) {
+        const recording = recordings.get(engine);
+        if (!enabled) {
+          recordingDisabled.add(engine);
+          recording?.discard?.();
+        } else if (recordingDisabled.delete(engine) && recording?.status === 'error') {
+          // Only an explicit opt-in retries a failed recording.
+          setRecordingStatus(recording, 'idle');
+        }
+      }
+      setSavingEnabled(enabled);
+    },
+    [engine]
   );
-  const wasSaving = useRef(autoSaveGames);
-  useLayoutEffect(() => {
-    // Apply a switch-off before yielding to IndexedDB. Mounting another
-    // board with saving already disabled is not itself a change of consent.
-    if (wasSaving.current && !autoSaveGames) {
-      for (const [pending, controller] of pendingGuestWrites) {
-        // A later opt-in on the new board must not retry the old write.
-        recordingDisabled.add(pending);
-        controller.abort();
-      }
-    }
-    wasSaving.current = autoSaveGames;
-  }, [autoSaveGames]);
 
-  useEffect(() => {
-    if (!engine) return;
-    const recording = recordings.get(engine);
-    if (autoSaveGames) {
-      // Retry only on an explicit transition. A failed opt-out cleanup
-      // must stay visible even when the victory object is recreated.
-      if (recordingDisabled.delete(engine) && recording?.status === 'error') {
-        setRecordingStatus(recording, 'idle');
-      }
-    } else {
+  useLayoutEffect(() => {
+    if (engine && !autoSaveGames) {
+      // Carry OFF through a reset, including when the board supplied the choice.
+      setSavingEnabled(false);
       recordingDisabled.add(engine);
-      recording?.discard?.();
+      recordings.get(engine)?.discard?.();
     }
   }, [autoSaveGames, engine]);
 
-  const [gameSaveStatus, setGameSaveStatus] = useState<GameSaveStatus>('idle');
+  const [save, setSave] = useState<{
+    engine: ClientSandboxEngine | null;
+    status: GameSaveStatus;
+    accountId: string | undefined;
+    localOnly: boolean;
+  } | null>(null);
+  // A board can outlive its viewer, and a new board renders before the old
+  // listener detaches. Keep the original result for the player's return.
+  const gameSaveStatus =
+    save &&
+    save.engine === engine &&
+    (save.localOnly || (serverPersistenceEnabled && save.accountId === accountId))
+      ? save.status
+      : 'idle';
   const [syncSnapshot, setSyncSnapshot] = useState<{
     accountId: string | undefined;
     state: SyncState;
@@ -289,7 +308,12 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     initialGameStateRef.current = recording?.opening ?? null;
     const reflect = (status: GameSaveStatus) => {
       gameSavedRef.current = status === 'saved' || status === 'saved-local';
-      setGameSaveStatus(status);
+      setSave({
+        engine,
+        status,
+        accountId: recording?.accountId,
+        localOnly: recording?.localOnly === true,
+      });
     };
     reflect(recording?.status ?? 'idle');
     recording?.listeners.add(reflect);
@@ -407,7 +431,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
           'success',
           localOnly
             ? 'Game saved on this device'
-            : 'Game saved on this device. It joins your account when the connection is back.',
+            : 'Game saved on this device. It may sync to the replay server later.',
           () => localOnly || ownerSessionActive()
         );
       };
