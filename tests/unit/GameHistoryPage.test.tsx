@@ -1,4 +1,4 @@
-import { StrictMode } from 'react';
+import { Profiler, StrictMode } from 'react';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
@@ -25,6 +25,7 @@ function makeGame(id: string, overrides: Record<string, unknown> = {}) {
     status: 'completed',
     playerCount: 2,
     maxPlayers: 2,
+    isRated: false,
     winnerId: 'user-1',
     createdAt: new Date('2026-01-01T00:00:00Z').toISOString(),
     moveCount: 42,
@@ -122,6 +123,135 @@ describe('GameHistoryPage', () => {
     expect(screen.queryByText('7 moves')).toBeNull();
   });
 
+  describe('page recovery', () => {
+    const first = Array.from({ length: 20 }, (_, i) => makeGame('first-' + i));
+
+    it('never offers the previous rows for download under a new page number', async () => {
+      getUserGames
+        .mockResolvedValueOnce(reply(first, 21))
+        .mockResolvedValueOnce(reply([makeGame('last')], 21, 20));
+      const downloadable: Array<string | null> = [];
+      render(
+        <Profiler
+          id="history"
+          onRender={() => {
+            // Observe even the first commit before the loading effect runs.
+            if (screen.queryByText('Page 2 of 2') && screen.queryByText('JSON')) {
+              downloadable.push(
+                screen.getAllByRole('link', { name: 'View' })[0].getAttribute('href')
+              );
+            }
+          }}
+        >
+          {page()}
+        </Profiler>
+      );
+      fireEvent.click(await screen.findByText('Next'));
+      await screen.findByText('Page 2 of 2');
+      expect(new Set(downloadable)).toEqual(new Set(['/game/last']));
+    });
+
+    it.each([
+      ['a new game', ['a', 'b', 'c']],
+      ['a removed game', ['a']],
+      ['a repeated game at the same total', ['first-19', 'b']],
+    ] as const)('offers a fresh start after %s without mixing downloads', async (_, ids) => {
+      getUserGames
+        .mockResolvedValueOnce(reply(first, 22))
+        .mockResolvedValueOnce(
+          reply(
+            ids.map((id) => makeGame(id)),
+            20 + ids.length,
+            20
+          )
+        )
+        .mockResolvedValueOnce(reply(first, 20 + ids.length));
+      renderPage();
+      fireEvent.click(await screen.findByText('Next'));
+      await screen.findByText('Page 2 of 2');
+      expect(screen.getByText(/history changed between pages/i)).toBeVisible();
+      const [json, csv] = await downloadBoth();
+      expect(JSON.parse(json).map((row: { gameId: string }) => row.gameId)).toEqual(ids);
+      expect(csv).not.toContain('"first-0"');
+      expect(csv.split('\n')).toHaveLength(ids.length + 1);
+      expect(getUserGames).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh from first page' }));
+      await screen.findByText('Page 1 of 2');
+      expect(screen.queryByText(/history changed between pages/i)).toBeNull();
+      expect(getUserGames.mock.calls.map(([, options]) => options.offset)).toEqual([0, 20, 0]);
+    });
+
+    it('keeps the warning on later pages but never across accounts', async () => {
+      const original = mockAuth.user;
+      const second = Array.from({ length: 20 }, (_, i) => makeGame('second-' + i));
+      getUserGames
+        .mockResolvedValueOnce(reply(first, 41))
+        .mockResolvedValueOnce(reply(second, 42, 20))
+        .mockResolvedValueOnce(reply([makeGame('a'), makeGame('b')], 42, 40))
+        .mockResolvedValueOnce(reply([makeGame('other', { moveCount: 7 })]));
+      const view = renderPage();
+      fireEvent.click(await screen.findByText('Next'));
+      await screen.findByText('Page 2 of 3');
+      fireEvent.click(screen.getByText('Next'));
+      await screen.findByText('Page 3 of 3');
+      expect(screen.getByText('Refresh from first page')).toBeVisible();
+      try {
+        mockAuth.user = { id: 'user-2', username: 'Other' };
+        view.rerender(page());
+        await screen.findByText('7 moves');
+        expect(screen.queryByText('Refresh from first page')).toBeNull();
+        expect(screen.queryByText('Reload this page')).toBeNull();
+      } finally {
+        mockAuth.user = original;
+      }
+    });
+
+    it('detects a repeated game that appears only when a short page is reloaded', async () => {
+      const last = makeGame('last');
+      getUserGames
+        .mockResolvedValueOnce(reply(first, 22))
+        .mockResolvedValueOnce(reply([last], 22, 20))
+        .mockResolvedValueOnce(reply([first[19], last], 22, 20));
+      renderPage();
+      fireEvent.click(await screen.findByText('Next'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Reload this page' }));
+      await screen.findByText('Page 2 of 2');
+      expect(screen.getByText(/history changed between pages/i)).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Refresh from first page' })).toBeEnabled();
+    });
+
+    it('reloads an incomplete final page at the same offset and preserves the filter', async () => {
+      const known = makeGame('known');
+      const recovered = makeGame('recovered', { boardType: 'hex8' });
+      getUserGames
+        .mockResolvedValueOnce(reply(first, 22))
+        .mockResolvedValueOnce(reply([known], 22, 20))
+        .mockResolvedValueOnce(reply([known, recovered], 22, 20));
+      renderPage();
+      fireEvent.click(await screen.findByText('Next'));
+      await screen.findByText('Page 2 of 2');
+      expect(screen.getByText('Next')).toBeDisabled();
+      expect(screen.getByText('Downloads include only 1 of 22 games.')).toBeVisible();
+      fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'hex8' } });
+      expect(screen.queryByText('JSON')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Reload this page' }));
+      await screen.findByText('JSON');
+      expect(screen.queryByText('Reload this page')).toBeNull();
+      expect(screen.queryByText('Refresh from first page')).toBeNull();
+      expect(screen.getAllByRole('combobox')[0]).toHaveValue('hex8');
+      expect(getUserGames.mock.calls.map(([, options]) => options.offset)).toEqual([0, 20, 20]);
+      const names: string[] = [];
+      const [json, csv] = await downloadBoth(names);
+      expect(names).toEqual([
+        'ringrift-games-partial-page-2.json',
+        'ringrift-games-partial-page-2.csv',
+      ]);
+      expect(JSON.parse(json)).toEqual([expect.objectContaining({ gameId: 'recovered' })]);
+      expect(csv).toContain('"recovered"');
+      expect(csv).not.toContain('"known"');
+    });
+  });
+
   describe('download scope', () => {
     it('identifies the visible subset by count and page on both downloads', async () => {
       const rows = Array.from({ length: 20 }, (_, i) => makeGame('first-' + i));
@@ -180,6 +310,67 @@ describe('GameHistoryPage', () => {
       const names: string[] = [];
       await downloadBoth(names);
       expect(names).toEqual(['ringrift-games.json', 'ringrift-games.csv']);
+    });
+  });
+
+  describe('recorded history metadata', () => {
+    it.each([
+      ['missing counts', { playerCount: null }],
+      ['only one surviving account', { playerCount: 1, numPlayers: 1 }],
+      ['contradictory counts', { playerCount: 2, numPlayers: 3 }],
+      ['non-numeric alias', { playerCount: undefined, numPlayers: '3' }],
+      ['fractional alias', { playerCount: undefined, numPlayers: 2.5 }],
+      ['alias above capacity', { playerCount: undefined, numPlayers: 5 }],
+    ] as const)('does not invent a player count for %s', async (_, fields) => {
+      getUserGames.mockResolvedValueOnce(reply([makeGame('old', { maxPlayers: 4, ...fields })]));
+      renderPage();
+      await screen.findByText('JSON');
+      expect(screen.getByText('Player count unavailable')).toBeVisible();
+      expect(screen.getByRole('link', { name: 'View' })).toHaveAttribute('href', '/game/old');
+      const [json, csv] = await downloadBoth();
+      expect(JSON.parse(json)).toEqual([expect.objectContaining({ players: null })]);
+      expect(csv).toContain('"Square 8x8","","Win"');
+    });
+
+    it('uses the recorded count or its valid alias even in a larger room', async () => {
+      getUserGames.mockResolvedValueOnce(
+        reply([
+          makeGame('present', { maxPlayers: 4, playerCount: 2 }),
+          makeGame('alias', { maxPlayers: 4, playerCount: undefined, numPlayers: 3 }),
+        ])
+      );
+      renderPage();
+      await screen.findByText('JSON');
+      expect(screen.getByText('2p')).toBeVisible();
+      expect(screen.getByText('3p')).toBeVisible();
+      const [json, csv] = await downloadBoth();
+      expect(JSON.parse(json)).toEqual([
+        expect.objectContaining({ players: 2 }),
+        expect.objectContaining({ players: 3 }),
+      ]);
+      expect(csv).toContain('"Square 8x8","2","Win"');
+      expect(csv).toContain('"Square 8x8","3","Win"');
+    });
+
+    it('keeps a missing rating flag distinct from explicit rated and unrated games', async () => {
+      getUserGames.mockResolvedValueOnce(
+        reply([
+          makeGame('unknown', { isRated: undefined }),
+          makeGame('casual', { isRated: false }),
+          makeGame('ranked', { isRated: true }),
+        ])
+      );
+      renderPage();
+      await screen.findByText('Rated');
+      const [json, csv] = await downloadBoth();
+      expect(JSON.parse(json)).toEqual([
+        expect.objectContaining({ gameId: 'unknown', rated: null }),
+        expect.objectContaining({ gameId: 'casual', rated: 'No' }),
+        expect.objectContaining({ gameId: 'ranked', rated: 'Yes' }),
+      ]);
+      expect(csv).toContain('"42","","unknown"');
+      expect(csv).toContain('"42","No","casual"');
+      expect(csv).toContain('"42","Yes","ranked"');
     });
   });
 
