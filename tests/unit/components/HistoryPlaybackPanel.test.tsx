@@ -503,6 +503,37 @@ describe('HistoryPlaybackPanel', () => {
       expect(moved).toHaveBeenCalledTimes(10);
     });
 
+    it('does not repeat an outstanding advance when the playback speed changes', () => {
+      const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
+      play();
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+      fireEvent.click(screen.getByText('5x'));
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+
+      rerender(<HistoryPlaybackPanel {...defaultProps} currentMoveIndex={6} />);
+      tick(199);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+      tick(1);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6], [7]]);
+    });
+
+    it('allows a deliberate retry after leaving the page with a pending advance', () => {
+      render(<HistoryPlaybackPanel {...defaultProps} />);
+      play();
+      tick(1000);
+      fireEvent.click(screen.getByText('2x'));
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      tick(1000);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+      play();
+      tick(500);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6], [6]]);
+    });
+
     it('waits for a changed index before asking for another advance', () => {
       const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
       play();
