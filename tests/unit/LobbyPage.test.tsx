@@ -890,26 +890,46 @@ describe('LobbyPage', () => {
       expect(card().queryByRole('button', { name: 'Join Game' })).toBeNull();
     });
 
-    it.each(['private', 'last player', 'signed out'])(
-      'skips public rediscovery for %s',
-      async (mode) => {
-        const finish = await leave(
-          mode === 'last player'
-            ? {
-                ...open,
-                player1: { ...open.player1, id: 'test-user' },
-                player1Id: 'test-user',
-                player2Id: null,
-              }
-            : { ...seated, allowSpectators: mode !== 'private' }
-        );
-        if (mode === 'signed out') localStorage.removeItem('token');
+    it.each(['joined', 'empty'])(
+      'checks the current roster after a solo host cancels (%s)',
+      async (outcome) => {
+        const finish = await leave({
+          ...open,
+          player1: { ...open.player1, id: 'test-user' },
+          player1Id: 'test-user',
+          player2Id: null,
+        });
+        if (outcome === 'joined') {
+          const joined = mockSocket.on.mock.calls.find(
+            ([name]) => name === 'lobby:game_joined'
+          )?.[1];
+          (gameApi.getGame as jest.Mock).mockResolvedValueOnce(open);
+          await act(async () => joined({ gameId: open.id, playerCount: 1 }));
+          expect(card().queryByRole('button', { name: /Watch/ })).toBeNull();
+        }
+        (gameApi.getAvailableGames as jest.Mock).mockResolvedValueOnce({
+          games: outcome === 'joined' ? [neighbor, open] : [neighbor],
+        });
         await finish();
-        expect(screen.queryByTestId('lobby-game-game-1')).toBeNull();
-        expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(1);
-        expect(gameApi.getGames).toHaveBeenCalledTimes(1);
+        if (outcome === 'joined') {
+          expect(card().getByRole('button', { name: 'Join Game' })).toBeEnabled();
+          expect(card().getByRole('button', { name: /Watch/ })).toBeEnabled();
+          expect(card().queryByRole('button', { name: 'Cancel' })).toBeNull();
+        } else {
+          expect(screen.queryByTestId('lobby-game-game-1')).toBeNull();
+        }
+        expect(screen.getByTestId('lobby-game-other')).toBeVisible();
       }
     );
+
+    it.each(['private', 'signed out'])('skips public rediscovery for %s', async (mode) => {
+      const finish = await leave({ ...seated, allowSpectators: mode !== 'private' });
+      if (mode === 'signed out') localStorage.removeItem('token');
+      await finish();
+      expect(screen.queryByTestId('lobby-game-game-1')).toBeNull();
+      expect(gameApi.getAvailableGames).toHaveBeenCalledTimes(1);
+      expect(gameApi.getGames).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('waiting room seat conflicts', () => {

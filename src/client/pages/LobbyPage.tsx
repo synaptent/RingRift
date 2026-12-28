@@ -138,7 +138,6 @@ function GameCard({
   const seated = humanIds.includes(currentUserId);
   const isFull = playerCount >= game.maxPlayers;
   const canJoin = !seated && !isFull && game.status === 'waiting';
-  const staysPublic = game.allowSpectators === true && humanIds.length > 1;
 
   return (
     <div
@@ -217,7 +216,7 @@ function GameCard({
             type="button"
             variant="danger"
             size="sm"
-            onClick={() => onCancel(game.id, staysPublic)}
+            onClick={() => onCancel(game.id, game.allowSpectators === true)}
           >
             {isCreator && humanIds.length === 1 ? 'Cancel' : 'Leave game'}
           </Button>
@@ -821,8 +820,8 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       if (!lobbyActive.current) return;
       if (finish()) {
         removeGame(gameId);
-        // The server can announce the open seat before acknowledging our leave.
-        // Drop the old controls, then check who can join or return now.
+        // Another player may have joined even a solo host's room, and the
+        // open-seat notice can arrive before this reply. Read the new roster.
         if (rediscover) refreshSeats(gameId);
       } else {
         // After the deadline the seat may already have been reclaimed.
