@@ -85,6 +85,7 @@ describe('ReplayService adaptHistoryToGameRecord – outcome mapping', () => {
     });
     const adapt = (aiPlayers: NonNullable<GameHistoryResponse['aiPlayers']>) =>
       adaptHistoryToGameRecord({ ...history, aiPlayers }, details).record;
+
     it('changes only the selected bot when both start at the same level without IDs', () => {
       const record = adapt(opponents);
       const names = (step: number) =>
@@ -117,7 +118,7 @@ describe('ReplayService adaptHistoryToGameRecord – outcome mapping', () => {
         { ...opponents[0], id },
         { ...opponents[1], ...(otherId && { id: otherId }) },
       ];
-      expect(() => adapt(ambiguous)).toThrow(/duplicate replay/i);
+      expect(() => adapt(ambiguous)).toThrow('Duplicate replay player identity');
     });
   });
 
