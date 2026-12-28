@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import shlex
 import subprocess
 import sys
 from datetime import date
@@ -268,12 +269,20 @@ def test_audited_runtime_pins_and_ci_entrypoint_are_aligned() -> None:
     ci_workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
     runtime_pins = {line.partition("#")[0].strip() for line in requirements.splitlines()}
-    inference_packages = {
-        token.strip("'\"")
-        for line in inference_dockerfile.splitlines()
-        if not line.lstrip().startswith("#")
-        for token in line.split()
-    }
+    # Shell-form RUN treats an unquoted > as a redirect, even inside numpy>=1.26.0.
+    inference_packages: set[str] = set()
+    for line in inference_dockerfile.replace("\\\n", " ").splitlines():
+        if line.startswith("RUN pip install "):
+            args = shlex.shlex(line, posix=True, punctuation_chars="<>")
+            args.whitespace_split = True
+            inference_packages.update(args)
+    assert {
+        "numpy>=1.26.0",
+        "scipy>=1.12.0",
+        "httpx>=0.27.0",
+        "psutil>=7.0.0",
+        "prometheus_client>=0.17.0",
+    } <= inference_packages
     inference_pins = ("fastapi==0.168.3", "starlette==1.11.2", "torch==2.13.0")
     for pin in inference_pins:
         assert pin in runtime_pins
@@ -296,11 +305,9 @@ def test_audited_runtime_pins_and_ci_entrypoint_are_aligned() -> None:
     assert "torch==2.13.0" in main_dockerfile
     assert "torch-scatter" not in main_dockerfile
     assert "torch-sparse" not in main_dockerfile
-    worker_requirement_filter = next(
-        line for line in worker_dockerfile.splitlines() if "grep -E" in line
-    )
+    worker_requirement_filter = next(line for line in worker_dockerfile.splitlines() if "grep -E" in line)
     assert "fastapi" not in worker_requirement_filter
-    assert 'fastapi==0.122.0' in worker_dockerfile
+    assert "fastapi==0.122.0" in worker_dockerfile
     assert "starlette==1.11.2" not in worker_dockerfile
     assert "python scripts/check_python_dependency_audit.py" in ci_workflow
     assert "pip-audit -r requirements.txt" not in ci_workflow
