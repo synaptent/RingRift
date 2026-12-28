@@ -53,23 +53,50 @@ With the standard rules they play legal moves, but their strength is not known.
 
 ## What is known about the claim rule
 
-Computer players of several strengths played the same openings with both claim rules (two players, 24 rings).
+Computer players played the same openings with both claim rules (two players, 24 rings). Each cell is
+sudden death → keep a stack.
 
-| Measure                                   | `square8` to 48 | Joined sides to 36 | `hex8` to 56 and 60 |
-| ----------------------------------------- | --------------: | -----------------: | ------------------: |
-| Turns that end without a stack            |        52 → 34% |           75 → 25% |            46 → 40% |
-| The player with more stacks wins          |        44 → 62% |           65 → 45% |            46 → 60% |
-| Games with one claim of 24 or more spaces |        68 → 33% |           32 → 18% |            65 → 29% |
-| Endings other than territory and points   |        14 → 12% |           68 → 12% |            10 → 16% |
+**Strong players**: three strengths, each with a judgement tuned under one claim rule and one tuned under the other.
+Every cell averages the six groups; 760 games a rule and column.
 
-Each cell is sudden death → keep a stack, from 360 games a rule on `square8` and joined sides, and 200 a rule and target
-on `hex8`, where only medium players have been compared. On `hex8` games of more than 40 turns rose from 14 to 30%.
+| Measure                                   | `square8` to 48 | Joined sides to 36 | `hex8` to 56 | `hex8` to 60 |
+| ----------------------------------------- | --------------: | -----------------: | -----------: | -----------: |
+| Turns that end without a stack            |        28 → 19% |           52 → 50% |     26 → 22% |     28 → 24% |
+| The player with more stacks wins          |        37 → 50% |           48 → 48% |     51 → 55% |     51 → 54% |
+| Games with one claim of 24 or more spaces |        49 → 23% |            38 → 9% |     21 → 10% |     27 → 11% |
+| Endings by territory                      |        75 → 56% |           52 → 25% |     75 → 70% |     82 → 70% |
+| Endings by points                         |        16 → 26% |           15 → 26% |     10 → 11% |       5 → 8% |
+| Other endings                             |         9 → 18% |           33 → 50% |     15 → 19% |     13 → 22% |
+| Games of more than 40 turns               |          7 → 8% |           43 → 47% |     48 → 46% |     44 → 51% |
 
-What would decide it for hex boards: strong players on `hex8` with both rules, a target for each rule at which both
-territory and points win a fair share, the first player's share, the length of games, whether one style of play is still
-too strong, opinions of people and language-model players, and the same on a larger hex board.
+**Medium players** alone show a stronger effect: on `hex8` one claim of 24 or more spaces fell from 65 to 29% of games, the
+player with more stacks won 60 instead of 46%, and games of more than 40 turns rose from 14 to 30%.
 
-One doubt remains on joined sides to 36: the first player wins 63 to 74% of games between strong computer players.
+What this says:
+
+- Keeping a stack halves the giant claims on every board, or better. That is its clearest benefit.
+- On `square8` it also makes keeping stacks pay, and moves endings from territory to points.
+- It has a price everywhere: more games end with the last player standing or a stuck board.
+- On `hex8` the benefit is smaller, because strong players make fewer giant claims there under either rule.
+- On joined sides the answer depends on the players. Those tuned with keep a stack ended 8% of games in other ways,
+  those tuned with sudden death 91%, by running out of rings.
+
+### What would decide it for hex boards
+
+1. **A target that works for each rule.** At 56 and 60 territory ends 70 to 82% of games between these strong players, with
+   either rule. Compare the rules at the target that suits each one, from 36 upwards, and not at one shared target.
+2. **Whether people and language models enjoy it more**: games lost to one sudden claim against games that end
+   because someone runs out of moves. Reports so far are too few to decide.
+3. **Which style wins**: whether spending down to one stack still beats keeping several.
+4. **The first player's share and the length of games** at those targets.
+5. **The joined `hex8` board and the large `hexagonal` board on their own.** The joined one has no target yet that gives a
+   fair mix, and the large one has not been studied.
+
+Keep a stack should become the standard on a hex board if, at its best target, it reduces giant claims without pushing
+other endings above 15%, and players prefer it. Otherwise sudden death stays.
+
+One doubt remains on joined sides to 36: in several groups of strong computer players the first player wins 60 to 74% of
+games.
 
 ## Points
 
