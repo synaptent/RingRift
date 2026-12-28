@@ -1138,6 +1138,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
       <VictoryModal
         isOpen={!!victoryState && !playback.ending && !isVictoryModalDismissed}
+        gameResult={victoryState}
         viewModel={victoryViewModel}
         gameEndExplanation={gameEndExplanation}
         key={routeGameId}
