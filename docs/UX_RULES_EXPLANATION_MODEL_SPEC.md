@@ -434,7 +434,7 @@ const exampleRingMajority: GameEndExplanation = {
       id: 'RR-CANON-R170',
       doc: 'RULES_CANON',
       anchor: 'R170',
-      label: 'RR‑CANON R170 – Ring elimination victory',
+      label: 'RR‑CANON R170 – Points victory, or ring elimination in a classic game',
     },
   ],
 

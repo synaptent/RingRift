@@ -257,7 +257,7 @@ ringrift_v5_hex8_4p.pth
      guarantees termination regardless of line formation rate per RR-CANON-R191.
 
 2. **Victory thresholds:** Should hex8 use same victory thresholds as square8?
-   - **RESOLVED:** Ring elimination is 18/24/30 for 2/3/4 players, as on square8. The territory minimum comes from the 61 cells: 31/21/16, plus more than all opponents combined.
+   - **RESOLVED for classic games:** Ring elimination is 18/24/30 for 2/3/4 players, as on square8. The territory minimum comes from the 61 cells: 31/21/16, plus more than all opponents combined.
 
 3. **Tournament priority:** Should hex8 be included in standard tournament rotations?
    - **Recommendation:** Yes, after initial validation

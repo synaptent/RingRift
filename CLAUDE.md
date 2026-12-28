@@ -39,6 +39,10 @@ The game rules are defined in `src/shared/engine/`. The Python `ai-service` **mi
 2. Update Python to match
 3. Run parity tests to verify they agree
 
+A new game gets its rules from `src/shared/engine/standardRules.ts` (points decide on every board). A game without
+`rulesOptions.scoring` is a classic game: all earlier games, training data and published ratings are classic.
+See `docs/rules/STANDARD_RULES.md`.
+
 ## Where To Start Reading
 
 If you are orienting in the repo rather than changing one known file, start here:
